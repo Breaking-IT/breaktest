@@ -92,6 +92,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
     let versions = match program.http_version {
         HttpVersion::Http11 => Versions::Http11,
         HttpVersion::Http2 => Versions::Http2,
+        HttpVersion::Http3 => Versions::Http3,
         _ => Versions::Auto,
     };
     if !program.scripts.is_empty() {

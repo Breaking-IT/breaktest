@@ -10,6 +10,9 @@ bt-writer-db = { path = "../bt-writer-db" }
 bytes = "1"
 fastrand = "2"
 flate2 = "1"
+h3 = "0.0.8"
+h3-quinn = "0.0.10"
+quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 hdrhistogram = { version = "7", default-features = false }
 http = "1"
@@ -29,6 +32,7 @@ v8 = "152"
 webpki-roots = "1"
 
 [dev-dependencies]
+rcgen = "0.14"
 ureq = "3"
 hyper = { version = "1", features = ["server"] }
 tokio = { version = "1", features = ["rt", "net", "time", "macros", "sync"] }
