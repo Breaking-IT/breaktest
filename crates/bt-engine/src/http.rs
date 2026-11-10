@@ -175,12 +175,13 @@ impl Client {
     }
 
     /// Sends a request and reads the whole response, following redirects when asked.
-    pub async fn send(&self, mut request: Prepared, want_body: bool, follow: bool) -> Result<Response, String> {
+    /// `request` is left as it was last sent, so after a redirect it holds the final URL.
+    pub async fn send(&self, request: &mut Prepared, want_body: bool, follow: bool) -> Result<Response, String> {
         let mut connect = None;
         let mut sent = 0;
         let mut received = 0;
         for _ in 0..10 {
-            let mut response = self.once(&request, want_body).await?;
+            let mut response = self.once(request, want_body).await?;
             connect = connect.or(response.connect);
             sent += response.sent;
             received += response.received;

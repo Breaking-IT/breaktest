@@ -26,6 +26,10 @@ pub struct Sample<'a> {
     pub status: u16,
     /// Why it failed, when it did.
     pub error: Option<&'a str>,
+    /// The transaction this request ran in.
+    pub parent: Option<&'a str>,
+    /// Request and response of a failed request, for the results store.
+    pub detail: Option<&'a bt_writer_db::ErrorDetail<'a>>,
 }
 
 pub struct Stats {
@@ -49,6 +53,8 @@ pub struct Progress {
     pub requests: AtomicU64,
     pub errors: AtomicU64,
     pub users: AtomicI64,
+    pub users_started: AtomicU64,
+    pub users_finished: AtomicU64,
     pub dropped_arrivals: AtomicU64,
 }
 
@@ -58,11 +64,13 @@ pub struct Recorder {
     pub progress: std::sync::Arc<Progress>,
     /// Print every request as it finishes (validation runs).
     pub trace: bool,
+    /// Rows for BreakTest DB, when the run writes there.
+    pub rows: Option<bt_writer_db::Rows>,
 }
 
 impl Recorder {
     pub fn new(progress: std::sync::Arc<Progress>, trace: bool) -> Recorder {
-        Recorder { entries: IndexMap::new(), progress, trace }
+        Recorder { entries: IndexMap::new(), progress, trace, rows: None }
     }
 
     pub fn record(&mut self, sample: &Sample) {
@@ -78,6 +86,18 @@ impl Recorder {
             println!("  {mark} {label:>11} {:>9}  {}", human(sample.elapsed), sample.name);
             if let Some(error) = sample.error {
                 println!("       {error}");
+            }
+        }
+        if let Some(rows) = &mut self.rows {
+            let end = std::time::SystemTime::now();
+            match sample.kind {
+                Kind::Transaction => rows.transaction(end, sample.name, sample.ok, sample.sent, sample.received, sample.elapsed),
+                Kind::Request => {
+                    let mut digits = [0u8; 5];
+                    let code = if sample.status == 0 { "error" } else { status_text(sample.status, &mut digits) };
+                    let row = bt_writer_db::RequestRow { end, transaction: sample.parent, name: sample.name, ok: sample.ok, sent: sample.sent, received: sample.received, code, connect: sample.connect, latency: sample.latency, elapsed: sample.elapsed };
+                    rows.request(&row, sample.detail);
+                }
             }
         }
         let key = (sample.kind, sample.name.to_owned());
@@ -126,6 +146,8 @@ pub struct Summary {
     /// From the launch of the process to the first byte sent, with the start-up phases.
     pub time_to_first_byte: Option<Duration>,
     pub startup_phases: Vec<(&'static str, Duration)>,
+    /// What was written to BreakTest DB, or why that failed.
+    pub written: Option<Result<bt_writer_db::Totals, String>>,
 }
 
 impl Summary {
@@ -136,6 +158,21 @@ impl Summary {
     pub fn errors(&self) -> u64 {
         self.entries.iter().filter(|((kind, _), _)| *kind == Kind::Request).map(|(_, s)| s.errors).sum()
     }
+}
+
+/// A status code as text, without allocating.
+fn status_text(status: u16, buffer: &mut [u8; 5]) -> &str {
+    let mut at = buffer.len();
+    let mut value = status;
+    loop {
+        at -= 1;
+        buffer[at] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    std::str::from_utf8(&buffer[at..]).unwrap_or("0")
 }
 
 pub fn human(duration: Duration) -> String {
@@ -207,6 +244,11 @@ impl fmt::Display for Summary {
             let phases: Vec<String> = self.startup_phases.iter().map(|(name, at)| format!("{name} at {}", human(*at))).collect();
             let detail = if phases.is_empty() { String::new() } else { format!(" ({})", phases.join(", ")) };
             writeln!(f, "Start-up: first byte sent {} after launch{detail}", human(start))?;
+        }
+        match &self.written {
+            Some(Ok(totals)) => writeln!(f, "BreakTest DB: {} request rows in {} batches, {:.1} MB sent, {} retries", totals.request_rows, totals.batches, totals.wire_bytes as f64 / 1e6, totals.retries)?,
+            Some(Err(message)) => writeln!(f, "BreakTest DB: FAILED, results are incomplete there: {message}")?,
+            None => {}
         }
         if self.dropped_arrivals > 0 {
             writeln!(f, "{} arrivals were dropped because `maxUsers` was reached", self.dropped_arrivals)?;

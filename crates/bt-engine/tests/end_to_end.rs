@@ -36,7 +36,7 @@ fn run(name: &str, yaml: &str, options: Options) -> Summary {
 }
 
 fn options() -> Options {
-    Options { scenario: None, profile: None, workers: Some(2), insecure: false, validate: false, quiet: true }
+    Options { scenario: None, profile: None, workers: Some(2), insecure: false, validate: false, quiet: true, writer: None }
 }
 
 fn count(summary: &Summary, kind: Kind, name: &str) -> (u64, u64) {

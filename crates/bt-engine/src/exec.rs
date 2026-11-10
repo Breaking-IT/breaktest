@@ -24,6 +24,7 @@ pub enum Abort {
 
 /// A running transaction: what its steps add up to.
 struct Tx {
+    name: String,
     failed: Cell<bool>,
     sent: Cell<u64>,
     received: Cell<u64>,
@@ -78,7 +79,7 @@ impl<'p> User<'p> {
     /// in the results.
     fn script_failed(&self, id: usize, error: &str, tx: Option<&Tx>) -> Result<(), Abort> {
         let name = format!("script: {}", self.program.scripts[id].name);
-        self.recorder.borrow_mut().record(&Sample { kind: Kind::Request, name: &name, ok: false, elapsed: Duration::ZERO, latency: Duration::ZERO, connect: None, sent: 0, received: 0, status: 0, error: Some(error) });
+        self.recorder.borrow_mut().record(&Sample { kind: Kind::Request, name: &name, ok: false, elapsed: Duration::ZERO, latency: Duration::ZERO, connect: None, sent: 0, received: 0, status: 0, error: Some(error), parent: tx.map(|t| t.name.as_str()), detail: None });
         if let Some(tx) = tx {
             tx.failed.set(true);
         }
@@ -108,13 +109,14 @@ impl<'p> User<'p> {
                 match node {
                     Node::Request(request) => self.request(request, tx).await?,
                     Node::Transaction { name, steps } => {
-                        let inner = Tx { failed: Cell::new(false), sent: Cell::new(0), received: Cell::new(0) };
+                        let inner = Tx { name: self.render(name), failed: Cell::new(false), sent: Cell::new(0), received: Cell::new(0) };
                         let started = Instant::now();
                         let result = self.run(steps, Some(&inner)).await;
-                        let name = self.render(name);
                         self.recorder.borrow_mut().record(&Sample {
                             kind: Kind::Transaction,
-                            name: &name,
+                            name: &inner.name,
+                            parent: None,
+                            detail: None,
                             ok: !inner.failed.get(),
                             elapsed: started.elapsed(),
                             latency: Duration::ZERO,
@@ -252,16 +254,19 @@ impl<'p> User<'p> {
                 // `before` scripts can change the request that is about to be sent.
                 let prepared = RefCell::new(prepared);
                 let refused = request.before.iter().find_map(|id| self.script(*id, Some(&prepared), None).err());
-                match refused {
+                let mut prepared = prepared.into_inner();
+                let result = match refused {
                     Some(error) => Err(error),
-                    None => match tokio::time::timeout(limit, self.client.send(prepared.into_inner(), request.needs_body, request.follow_redirects)).await {
+                    None => match tokio::time::timeout(limit, self.client.send(&mut prepared, request.needs_body, request.follow_redirects)).await {
                         Ok(result) => result,
                         Err(_) => Err(format!("no complete response within {}", crate::metrics::human(limit))),
                     },
-                }
+                };
+                (result, Some(prepared))
             }
-            Err(message) => Err(message),
+            Err(message) => (Err(message), None),
         };
+        let (outcome, prepared) = outcome;
         let elapsed = started.elapsed();
         let (ok, error, response) = match outcome {
             Ok(response) => {
@@ -272,9 +277,36 @@ impl<'p> User<'p> {
             Err(message) => (false, Some(message), None),
         };
         let (sent, received) = response.as_ref().map(|r| (r.sent, r.received)).unwrap_or((0, 0));
+        // The results store keeps what was sent and received for every failed request.
+        let texts = if !ok && self.recorder.borrow().rows.is_some() {
+            let url = prepared.as_ref().map(|p| p.url.to_string()).unwrap_or_default();
+            let mut sent_headers = prepared.as_ref().map(|p| format!("{} {}\n", p.method, p.url)).unwrap_or_default();
+            for (header, value) in prepared.iter().flat_map(|p| p.headers.iter()) {
+                sent_headers.push_str(&format!("{header}: {}\n", value.to_str().unwrap_or("")));
+            }
+            let mut received_headers = String::new();
+            for (header, value) in response.iter().flat_map(|r| r.headers.iter()) {
+                received_headers.push_str(&format!("{header}: {}\n", value.to_str().unwrap_or("")));
+            }
+            let body = response.as_ref().filter(|r| !r.body.is_empty()).map(|r| String::from_utf8_lossy(&r.body[..r.body.len().min(64 * 1024)]).into_owned());
+            Some((url, sent_headers, received_headers, body))
+        } else {
+            None
+        };
+        let message = error.as_deref().unwrap_or("");
+        let detail = texts.as_ref().map(|(url, sent_headers, received_headers, body)| bt_writer_db::ErrorDetail {
+            url,
+            assertions: if response.is_some() { message } else { "" },
+            message: if response.is_some() { "" } else { message },
+            request_headers: sent_headers,
+            response_headers: received_headers,
+            response_body: body.as_deref(),
+        });
         self.recorder.borrow_mut().record(&Sample {
             kind: Kind::Request,
             name: &name,
+            parent: tx.map(|t| t.name.as_str()),
+            detail: detail.as_ref(),
             ok,
             elapsed,
             latency: response.as_ref().map(|r| r.latency).unwrap_or(elapsed),
