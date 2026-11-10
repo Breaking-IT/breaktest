@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/bt-plan",
+    "crates/bt-cli",
     "benches/script-engines/common",
     "benches/script-engines/native",
     "benches/script-engines/quickjs",

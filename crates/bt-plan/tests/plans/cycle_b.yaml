@@ -1,0 +1,2 @@
+steps:
+  - include: cycle_a.yaml

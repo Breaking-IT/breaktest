@@ -1,0 +1,41 @@
+version: 2
+name: Broken on purpose
+defaults:
+  http:
+    responseTimeout: 60s
+profiles:
+  a:
+    default: true
+    variables: {host: one}
+  b:
+    default: true
+flows:
+  main:
+    steps:
+      - request:
+          path: /without-base-url
+          method: post
+          useHeaders: [nope]
+          extract:
+            token: {regex: '(', jsonpath: $.x}
+            2bad: {header: X-Id}
+          assert:
+            - {}
+            - status: 999
+      - request:
+          name: Neither url nor path
+      - think: {random: {min: 5s, max: 1s}}
+      - include: missing.yaml
+      - csv: {file: nowhere.csv, delimiter: ';;'}
+      - set: {greeting: 'hello ${unknownName} ${open'}
+      - repeat:
+          count: -1
+          steps: []
+scenarios:
+  one:
+    workloads:
+      - {flow: ghost, users: 1, duration: 1m}
+      - {flow: main, duration: 1m}
+      - {flow: main, users: 5, rampUp: 2m, duration: 1m, rate: 5/min}
+      - {flow: main, name: Open, rate: lots, users: 3}
+      - {flow: main, name: Open, rate: 2/s, duration: 1m, profile: zzz}

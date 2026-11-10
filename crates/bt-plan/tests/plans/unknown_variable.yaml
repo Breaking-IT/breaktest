@@ -1,0 +1,8 @@
+version: 2
+name: Vars
+flows:
+  main:
+    steps:
+      - set: {known: one}
+      - request:
+          url: https://example.com/${known}/${mystery}
