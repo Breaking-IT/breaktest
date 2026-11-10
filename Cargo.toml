@@ -1,0 +1,20 @@
+[workspace]
+resolver = "3"
+members = [
+    "benches/script-engines/common",
+    "benches/script-engines/native",
+    "benches/script-engines/quickjs",
+    "benches/script-engines/luau",
+    "benches/script-engines/v8",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
