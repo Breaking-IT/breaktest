@@ -90,3 +90,18 @@ store):
 
 The CPU difference is within the run-to-run spread. Start-up with the writer is about 30 ms
 instead of 4 ms: creating the run in the store and registering with it take two round trips.
+
+### HTTP/3
+
+Against `cargo run --release -p bt-engine --example h3_server` (single-threaded, 1 KB
+responses), plan with `version: "3"`:
+
+| Users | Rate         | CPU per request | Peak memory |
+|------:|-------------:|----------------:|------------:|
+|  1000 | 4800 /s      |           66 µs |      100 MB |
+|  1000 |  250 /s      |          257 µs |       77 MB |
+|  5000 | 1250 /s      |          294 µs |      352 MB |
+
+Growth per extra, mostly idle user: about 69 KB. HTTP/3 goes through `quinn` and `h3` with
+their defaults; nothing here is tuned yet. At low rates the CPU per request is dominated by
+the handshakes and by QUIC's own timers and acknowledgements, not by the requests.

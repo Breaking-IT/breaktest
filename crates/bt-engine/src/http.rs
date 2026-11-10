@@ -45,6 +45,8 @@ pub struct Tls {
     config: Arc<rustls::ClientConfig>,
     /// The same settings offering only HTTP/1.1, for the lean connection.
     http11: Arc<rustls::ClientConfig>,
+    /// The same settings for QUIC, offering HTTP/3.
+    quic: quinn::ClientConfig,
     versions: Versions,
 }
 
@@ -53,6 +55,7 @@ pub enum Versions {
     Auto,
     Http11,
     Http2,
+    Http3,
 }
 
 impl Tls {
@@ -69,12 +72,15 @@ impl Tls {
         config.alpn_protocols = match versions {
             Versions::Auto => vec![b"h2".to_vec(), b"http/1.1".to_vec()],
             Versions::Http11 => vec![b"http/1.1".to_vec()],
-            Versions::Http2 => vec![b"h2".to_vec()],
+            Versions::Http2 | Versions::Http3 => vec![b"h2".to_vec()],
         };
         config.resumption = rustls::client::Resumption::disabled();
         let mut http11 = config.clone();
         http11.alpn_protocols = vec![b"http/1.1".to_vec()];
-        Tls { config: Arc::new(config), http11: Arc::new(http11), versions }
+        let mut http3 = config.clone();
+        http3.alpn_protocols = vec![b"h3".to_vec()];
+        let quic = quinn::ClientConfig::new(Arc::new(quinn::crypto::rustls::QuicClientConfig::try_from(http3).expect("TLS 1.3 is enabled")));
+        Tls { config: Arc::new(config), http11: Arc::new(http11), quic, versions }
     }
 }
 
@@ -106,7 +112,10 @@ pub struct Origin {
     port: u16,
 }
 
+type H3Sender = h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>;
+
 enum Conn {
+    H3(H3Sender),
     Lean(Box<LeanConn>),
     H1(http1::SendRequest<Full<Bytes>>),
     H2(http2::SendRequest<Full<Bytes>>),
@@ -128,6 +137,10 @@ pub struct Net {
     names: RefCell<HashMap<(Box<str>, u16), SocketAddr>>,
     /// Whether an HTTPS server chose HTTP/2 the first time it was asked.
     http2: RefCell<HashMap<Origin, bool>>,
+    /// Servers that advertised HTTP/3 (Alt-Svc), with the UDP port they named.
+    http3: RefCell<HashMap<Origin, u16>>,
+    /// QUIC sockets of this thread: one for IPv4, one for IPv6, shared by all connections.
+    quic: RefCell<[Option<quinn::Endpoint>; 2]>,
     buffers: Buffers,
 }
 
@@ -230,6 +243,26 @@ impl Client {
                 }
             };
             let reused = connect.is_none();
+            if let Conn::H3(sender) = &mut conn {
+                match self.exchange_h3(sender, request, want_body, begin).await {
+                    Ok(mut response) => {
+                        if self.use_cookies {
+                            self.store_cookies(&origin, request.url.path(), &response.headers);
+                        }
+                        response.connect = connect;
+                        self.checkin(origin, conn, reused);
+                        return Ok(response);
+                    }
+                    Err(_) if reused && attempt == 1 => {
+                        // The connection died while idle: forget it and open a new one.
+                        if let Some(conns) = self.idle.borrow_mut().get_mut(&origin) {
+                            conns.retain(|c| !matches!(c, Conn::H3(_)));
+                        }
+                        continue;
+                    }
+                    Err(message) => return Err(message),
+                }
+            }
             if let Conn::Lean(lean) = &mut conn {
                 let headers = self.headers(request, &origin, true)?;
                 let mut head = Vec::with_capacity(512);
@@ -258,6 +291,7 @@ impl Client {
                         }
                         let latency = reply.first_byte.saturating_duration_since(begin);
                         let body = if want_body { decode(&reply.headers, Bytes::from(reply.body))? } else { Bytes::new() };
+                        self.note_alt_svc(&origin, &reply.headers);
                         let (status, headers, sent, received) = (reply.status, reply.headers, reply.sent, reply.received);
                         self.checkin(origin, conn, reused);
                         return Ok(Response { status, headers, body, latency, connect, sent, received, http2: false });
@@ -269,7 +303,7 @@ impl Client {
             }
             let (built, sent) = self.build(request, &origin, matches!(conn, Conn::H2(_)))?;
             let result = match &mut conn {
-                Conn::Lean(_) => unreachable!("handled above"),
+                Conn::Lean(_) | Conn::H3(_) => unreachable!("handled above"),
                 Conn::H1(sender) => match sender.ready().await {
                     Ok(()) => sender.send_request(built).await,
                     Err(e) => Err(e),
@@ -297,6 +331,7 @@ impl Client {
             if self.use_cookies {
                 self.store_cookies(&origin, request.url.path(), &parts.headers);
             }
+            self.note_alt_svc(&origin, &parts.headers);
             let http2 = matches!(conn, Conn::H2(_));
             self.checkin(origin, conn, reused);
             let body = if want_body { decode(&parts.headers, kept.freeze())? } else { Bytes::new() };
@@ -310,6 +345,7 @@ impl Client {
         loop {
             match conns.last() {
                 Some(Conn::H2(sender)) if !sender.is_closed() => return Some(Conn::H2(sender.clone())),
+                Some(Conn::H3(sender)) => return Some(Conn::H3(sender.clone())),
                 Some(Conn::H1(sender)) if !sender.is_closed() => return conns.pop(),
                 Some(Conn::Lean(lean)) if !lean.closed => return conns.pop(),
                 Some(_) => {
@@ -323,7 +359,8 @@ impl Client {
     fn checkin(&self, origin: Origin, conn: Conn, reused: bool) {
         match conn {
             // A multiplexed connection stays in the pool while in use; only a new one is added.
-            Conn::H2(_) if reused => {}
+            Conn::H2(_) | Conn::H3(_) if reused => {}
+            Conn::H3(sender) => self.idle.borrow_mut().entry(origin).or_default().push(Conn::H3(sender)),
             Conn::H2(sender) => self.idle.borrow_mut().entry(origin).or_default().push(Conn::H2(sender)),
             Conn::Lean(lean) => {
                 if !lean.closed {
@@ -339,6 +376,18 @@ impl Client {
     }
 
     async fn connect(&self, origin: &Origin) -> Result<Conn, String> {
+        // HTTP/3 when the plan asks for it, or when this server advertised it earlier.
+        let advertised = self.net.http3.borrow().get(origin).copied();
+        if origin.https && (self.tls.versions == Versions::Http3 || (self.tls.versions == Versions::Auto && advertised.is_some())) {
+            match self.connect_h3(origin, advertised.unwrap_or(origin.port)).await {
+                Ok(sender) => return Ok(Conn::H3(sender)),
+                Err(message) if self.tls.versions == Versions::Http3 => return Err(message),
+                Err(_) => {
+                    // The advertisement did not hold (UDP blocked, for instance): stay on TCP.
+                    self.net.http3.borrow_mut().remove(origin);
+                }
+            }
+        }
         let tcp = self.open(origin).await?;
         // Plain HTTP, and HTTPS servers known to speak HTTP/1.1, get the lean connection.
         let lean = !origin.https || self.tls.versions == Versions::Http11 || self.net.http2.borrow().get(origin) == Some(&false);
@@ -376,6 +425,105 @@ impl Client {
             });
             Ok(Conn::H1(sender))
         }
+    }
+
+    /// Remembers that a server offers HTTP/3, from its `Alt-Svc` header (`h3=":443"`).
+    fn note_alt_svc(&self, origin: &Origin, headers: &HeaderMap) {
+        if self.tls.versions != Versions::Auto || !origin.https {
+            return;
+        }
+        for value in headers.get_all("alt-svc").iter().filter_map(|v| v.to_str().ok()) {
+            if value.trim() == "clear" {
+                self.net.http3.borrow_mut().remove(origin);
+            }
+            for entry in value.split(',') {
+                let Some(rest) = entry.trim().strip_prefix("h3=\"") else { continue };
+                let Some(authority) = rest.split('"').next() else { continue };
+                // Only the same host on another port is followed; another host would need its own certificate check.
+                if let Some(port) = authority.strip_prefix(':').and_then(|p| p.parse::<u16>().ok()) {
+                    self.net.http3.borrow_mut().insert(origin.clone(), port);
+                }
+            }
+        }
+    }
+
+    async fn connect_h3(&self, origin: &Origin, port: u16) -> Result<H3Sender, String> {
+        // QUIC gets no "connection refused": an address nobody listens on just stays silent.
+        // So each address but the last gets a short time to answer, and the one that does is
+        // remembered. `localhost` is the usual case: IPv6 first, server on IPv4 only.
+        let key = (origin.host.clone(), port);
+        let cached = self.net.names.borrow().get(&key).copied();
+        let candidates: Vec<SocketAddr> = match cached {
+            Some(address) => vec![address],
+            None => tokio::net::lookup_host((&*origin.host, port)).await.map_err(|e| format!("cannot resolve {}: {e}", origin.host))?.collect(),
+        };
+        let mut connection = Err(format!("{} has no address", origin.host));
+        for (index, address) in candidates.iter().enumerate() {
+            let slot = usize::from(address.is_ipv6());
+            let existing = self.net.quic.borrow()[slot].clone();
+            let endpoint = match existing {
+                Some(endpoint) => endpoint,
+                None => {
+                    let local: SocketAddr = if address.is_ipv6() { "[::]:0".parse().unwrap() } else { "0.0.0.0:0".parse().unwrap() };
+                    let endpoint = quinn::Endpoint::client(local).map_err(|e| format!("cannot open a UDP socket for HTTP/3: {e}"))?;
+                    self.net.quic.borrow_mut()[slot] = Some(endpoint.clone());
+                    endpoint
+                }
+            };
+            let connecting = endpoint.connect_with(self.tls.quic.clone(), *address, &origin.host).map_err(|e| format!("cannot start HTTP/3 to {}: {e}", origin.host))?;
+            crate::startup::byte_sent();
+            let last = index + 1 == candidates.len();
+            let patience = if last { self.connect_timeout } else { std::time::Duration::from_millis(400) };
+            connection = match tokio::time::timeout(patience, connecting).await {
+                Ok(Ok(connection)) => Ok(connection),
+                Ok(Err(e)) => Err(format!("HTTP/3 connection to {}:{port} ({address}) failed: {e}", origin.host)),
+                Err(_) => Err(format!("HTTP/3 connection to {}:{port} ({address}) got no answer", origin.host)),
+            };
+            if connection.is_ok() {
+                self.net.names.borrow_mut().insert(key.clone(), *address);
+                break;
+            }
+        }
+        let connection = connection?;
+        let (mut driver, sender) = h3::client::new(h3_quinn::Connection::new(connection)).await.map_err(|e| format!("HTTP/3 set-up with {} failed: {e}", origin.host))?;
+        tokio::task::spawn_local(async move {
+            let _ = std::future::poll_fn(|cx| driver.poll_close(cx)).await;
+        });
+        Ok(sender)
+    }
+
+    async fn exchange_h3(&self, sender: &mut H3Sender, request: &Prepared, want_body: bool, begin: Instant) -> Result<Response, String> {
+        use bytes::Buf;
+        let origin = Origin { https: true, host: request.url.host_str().unwrap_or("").into(), port: request.url.port_or_known_default().unwrap_or(443) };
+        let headers = self.headers(request, &origin, false)?;
+        let mut sent = (request.method.as_str().len() + request.url.path().len() + 12 + request.body.len()) as u64 + headers.iter().map(|(k, v)| k.as_str().len() + v.len() + 4).sum::<usize>() as u64;
+        let mut built = Request::builder().method(request.method.clone()).uri(request.url.as_str());
+        *built.headers_mut().ok_or("invalid request")? = headers;
+        let built = built.body(()).map_err(|e| format!("invalid request: {e}"))?;
+        let mut stream = sender.send_request(built).await.map_err(|e| format!("HTTP/3 request failed: {e}"))?;
+        if !request.body.is_empty() {
+            stream.send_data(request.body.clone()).await.map_err(|e| format!("HTTP/3 request failed: {e}"))?;
+        }
+        stream.finish().await.map_err(|e| format!("HTTP/3 request failed: {e}"))?;
+        let response = stream.recv_response().await.map_err(|e| format!("HTTP/3 response failed: {e}"))?;
+        let latency = begin.elapsed();
+        let (parts, ()) = response.into_parts();
+        let mut received: u64 = 20 + parts.headers.iter().map(|(k, v)| k.as_str().len() + v.len() + 4).sum::<usize>() as u64;
+        let mut kept = BytesMut::new();
+        while let Some(mut chunk) = stream.recv_data().await.map_err(|e| format!("HTTP/3 response failed: {e}"))? {
+            received += chunk.remaining() as u64;
+            while chunk.has_remaining() {
+                let piece = chunk.chunk();
+                let length = piece.len();
+                if want_body && kept.len() < BODY_LIMIT {
+                    kept.extend_from_slice(piece);
+                }
+                chunk.advance(length);
+            }
+        }
+        sent += 0;
+        let body = if want_body { decode(&parts.headers, kept.freeze())? } else { Bytes::new() };
+        Ok(Response { status: parts.status.as_u16(), headers: parts.headers, body, latency, connect: None, sent, received, http2: false })
     }
 
     /// Opens a TCP connection. A name can have several addresses (`localhost` is often both

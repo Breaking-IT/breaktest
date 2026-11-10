@@ -254,9 +254,6 @@ pub fn compile(loaded: &Loaded) -> Result<Program, Vec<String>> {
         scenarios.insert(id.clone(), Scenario { enabled: scenario.enabled, workloads });
     }
 
-    if plan.defaults.http.version == Some(m::HttpVersion::Http3) {
-        c.errors.push("HTTP/3 is not available yet; use `version: auto`, `1.1` or `2`".into());
-    }
     if !c.errors.is_empty() {
         return Err(c.errors);
     }
