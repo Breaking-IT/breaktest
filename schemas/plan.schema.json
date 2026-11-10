@@ -1,0 +1,1214 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Plan",
+  "description": "A test plan: what users do (flows), how many do it (scenarios) and against what (profiles).",
+  "type": "object",
+  "properties": {
+    "version": {
+      "description": "Format version. This is version 2.",
+      "type": "integer",
+      "format": "uint32",
+      "minimum": 0
+    },
+    "name": {
+      "type": "string"
+    },
+    "description": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "defaults": {
+      "description": "Settings every request starts from.",
+      "$ref": "#/$defs/Defaults",
+      "default": {
+        "http": {},
+        "cookies": {
+          "enabled": true
+        }
+      }
+    },
+    "headerProfiles": {
+      "description": "Named sets of headers a request can pull in with `useHeaders`.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "string"
+        }
+      }
+    },
+    "profiles": {
+      "description": "Environments. A workload picks one; validation uses the default one.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Profile"
+      }
+    },
+    "flows": {
+      "description": "What a user does, keyed by id.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Flow"
+      }
+    },
+    "scenarios": {
+      "description": "Workloads: how many users run which flow, and how.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Scenario"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "name",
+    "flows"
+  ],
+  "$defs": {
+    "Defaults": {
+      "type": "object",
+      "properties": {
+        "http": {
+          "$ref": "#/$defs/HttpDefaults",
+          "default": {}
+        },
+        "headers": {
+          "description": "Headers sent with every request.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "cookies": {
+          "$ref": "#/$defs/CookieDefaults",
+          "default": {
+            "enabled": true
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "HttpDefaults": {
+      "type": "object",
+      "properties": {
+        "baseUrl": {
+          "description": "Prefix for requests that give a `path`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "connectTimeout": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "responseTimeout": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "followRedirects": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "version": {
+          "description": "`auto` negotiates: HTTP/2 when the server offers it, HTTP/3 when it advertises it.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HttpVersion"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Duration": {
+      "description": "A duration: 500ms, 10s, 1m, 2h, or combined as 1m30s.",
+      "type": "string",
+      "pattern": "^(0|([0-9]+(\\.[0-9]+)?(ms|s|m|min|h))+)$"
+    },
+    "HttpVersion": {
+      "type": "string",
+      "enum": [
+        "auto",
+        "1.1",
+        "2",
+        "3"
+      ]
+    },
+    "CookieDefaults": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "Profile": {
+      "type": "object",
+      "properties": {
+        "default": {
+          "description": "The profile used when a workload names none, and for validation runs.",
+          "type": "boolean"
+        },
+        "variables": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Scalar"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Scalar": {
+      "description": "A plain value: text, number or true/false.",
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "Flow": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Display name; the id is used when absent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Step"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "steps"
+      ]
+    },
+    "Step": {
+      "description": "One thing a user does. Written as a single-key mapping, for example `- request: {...}`.",
+      "oneOf": [
+        {
+          "description": "Send an HTTP request.",
+          "type": "object",
+          "properties": {
+            "request": {
+              "$ref": "#/$defs/Request"
+            }
+          },
+          "required": [
+            "request"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Group steps and report their total time under one name.",
+          "type": "object",
+          "properties": {
+            "transaction": {
+              "$ref": "#/$defs/Transaction"
+            }
+          },
+          "required": [
+            "transaction"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Run steps at the same time, as a browser fetches page resources.",
+          "type": "object",
+          "properties": {
+            "parallel": {
+              "$ref": "#/$defs/Parallel"
+            }
+          },
+          "required": [
+            "parallel"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Run steps a number of times.",
+          "type": "object",
+          "properties": {
+            "repeat": {
+              "$ref": "#/$defs/Repeat"
+            }
+          },
+          "required": [
+            "repeat"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Run steps while a condition holds.",
+          "type": "object",
+          "properties": {
+            "while": {
+              "$ref": "#/$defs/While"
+            }
+          },
+          "required": [
+            "while"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Run steps when a condition holds.",
+          "type": "object",
+          "properties": {
+            "if": {
+              "$ref": "#/$defs/If"
+            }
+          },
+          "required": [
+            "if"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Run steps once per value.",
+          "type": "object",
+          "properties": {
+            "forEach": {
+              "$ref": "#/$defs/ForEach"
+            }
+          },
+          "required": [
+            "forEach"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Insert the steps of another file, relative to this one.",
+          "type": "object",
+          "properties": {
+            "include": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "include"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Wait.",
+          "type": "object",
+          "properties": {
+            "think": {
+              "$ref": "#/$defs/Think"
+            }
+          },
+          "required": [
+            "think"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Read the next row of a CSV file into variables.",
+          "type": "object",
+          "properties": {
+            "csv": {
+              "$ref": "#/$defs/Csv"
+            }
+          },
+          "required": [
+            "csv"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Set variables.",
+          "type": "object",
+          "properties": {
+            "set": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            }
+          },
+          "required": [
+            "set"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Run a script.",
+          "type": "object",
+          "properties": {
+            "script": {
+              "$ref": "#/$defs/ScriptRef"
+            }
+          },
+          "required": [
+            "script"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Request": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Name in the results. Defaults to method and path.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "Full URL. Give this or `path`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Path appended to `defaults.http.baseUrl`. Give this or `url`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "query": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Scalar"
+          }
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "useHeaders": {
+          "description": "Header profiles to add, in order.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "body": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Body"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "before": {
+          "description": "Scripts run before the request is sent; they can change it.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Hook"
+          }
+        },
+        "after": {
+          "description": "Scripts run after the response arrived.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Hook"
+          }
+        },
+        "extract": {
+          "description": "Values taken from the response into variables.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Extract"
+          }
+        },
+        "assert": {
+          "description": "Checks on the response; a failed check fails the request.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Assert"
+          }
+        },
+        "timeout": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "followRedirects": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Body": {
+      "description": "A request body: text as it is, or one of `json`, `form`, `file`.",
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/StructuredBody"
+        }
+      ]
+    },
+    "StructuredBody": {
+      "oneOf": [
+        {
+          "description": "Sent as JSON; text values may contain `${variables}`.",
+          "type": "object",
+          "properties": {
+            "json": true
+          },
+          "required": [
+            "json"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Sent as `application/x-www-form-urlencoded`.",
+          "type": "object",
+          "properties": {
+            "form": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/Scalar"
+              }
+            }
+          },
+          "required": [
+            "form"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Contents of a file, relative to the plan file.",
+          "type": "object",
+          "properties": {
+            "file": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "file"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Hook": {
+      "type": "object",
+      "properties": {
+        "script": {
+          "$ref": "#/$defs/ScriptRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "script"
+      ]
+    },
+    "ScriptRef": {
+      "description": "JavaScript, in a file next to the plan or written inline. Give exactly one.",
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "inline": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Extract": {
+      "description": "Where a value comes from. Give exactly one of `regex`, `jsonpath`, `header`, `css`,\n`xpath`, `boundary`.",
+      "type": "object",
+      "properties": {
+        "regex": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "jsonpath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "header": {
+          "description": "Name of a response header.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "css": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "xpath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "boundary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Boundary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "group": {
+          "description": "Capture group for `regex` (default 1), attribute name for `css`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Scalar"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "match": {
+          "description": "Which match to take: `first` (default), `random`, `all`, or a number starting at 1.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Scalar"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "default": {
+          "description": "Value when nothing matches. Without it, no match fails the request.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Boundary": {
+      "type": "object",
+      "properties": {
+        "left": {
+          "type": "string"
+        },
+        "right": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "left",
+        "right"
+      ]
+    },
+    "Assert": {
+      "description": "A check on the response. Every key given must hold.",
+      "type": "object",
+      "properties": {
+        "status": {
+          "description": "Expected status code, or a list of accepted codes.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StatusCheck"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "contains": {
+          "description": "Text the body must contain.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "notContains": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "regex": {
+          "description": "Regular expression the body must match.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "jsonpath": {
+          "description": "JSONPath that must select something; with `equals`, the value it must have.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "equals": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Scalar"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "maxDuration": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "maxSize": {
+          "description": "Largest accepted body, in bytes.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "StatusCheck": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "minimum": 0,
+            "maximum": 65535
+          }
+        }
+      ]
+    },
+    "Transaction": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Step"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "steps"
+      ]
+    },
+    "Parallel": {
+      "type": "object",
+      "properties": {
+        "maxConcurrency": {
+          "description": "Most steps in flight at once. Default 6, like a browser per host.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Step"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "steps"
+      ]
+    },
+    "Repeat": {
+      "type": "object",
+      "properties": {
+        "count": {
+          "description": "A number, or a `${variable}` holding one.",
+          "$ref": "#/$defs/Scalar"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Step"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "count",
+        "steps"
+      ]
+    },
+    "While": {
+      "type": "object",
+      "properties": {
+        "condition": {
+          "description": "JavaScript expression, for example `vars.get(\"page\") < 5`.",
+          "type": "string"
+        },
+        "maxIterations": {
+          "description": "Safety stop. Default 1000.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Step"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "condition",
+        "steps"
+      ]
+    },
+    "If": {
+      "type": "object",
+      "properties": {
+        "condition": {
+          "description": "JavaScript expression.",
+          "type": "string"
+        },
+        "then": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Step"
+          }
+        },
+        "else": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Step"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "condition",
+        "then"
+      ]
+    },
+    "ForEach": {
+      "type": "object",
+      "properties": {
+        "in": {
+          "description": "The values: a list, or a `${variable}` filled by an extractor with `match: all`.",
+          "$ref": "#/$defs/ForEachItems"
+        },
+        "as": {
+          "description": "Variable that holds the current value.",
+          "type": "string"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Step"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "in",
+        "as",
+        "steps"
+      ]
+    },
+    "ForEachItems": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Scalar"
+          }
+        }
+      ]
+    },
+    "Think": {
+      "description": "A pause: a duration such as `2s`, or `{random: {min: 1s, max: 3s}}`.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Duration"
+        },
+        {
+          "$ref": "#/$defs/ShapedDelay"
+        }
+      ]
+    },
+    "ShapedDelay": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "fixed": {
+              "$ref": "#/$defs/Duration"
+            }
+          },
+          "required": [
+            "fixed"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Evenly spread between `min` and `max`.",
+          "type": "object",
+          "properties": {
+            "random": {
+              "$ref": "#/$defs/Range"
+            }
+          },
+          "required": [
+            "random"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Range": {
+      "type": "object",
+      "properties": {
+        "min": {
+          "$ref": "#/$defs/Duration"
+        },
+        "max": {
+          "$ref": "#/$defs/Duration"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "min",
+        "max"
+      ]
+    },
+    "Csv": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "description": "Path relative to the plan file.",
+          "type": "string"
+        },
+        "variables": {
+          "description": "Variable per column. Without it, the first row names the columns.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "delimiter": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sharing": {
+          "description": "`shared`: all users draw from one cursor (default). `perUser`: each user reads from the top.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CsvSharing"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "onEnd": {
+          "description": "At the end of the file: `recycle` (default) or `stopUser`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CsvEnd"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "file"
+      ]
+    },
+    "CsvSharing": {
+      "type": "string",
+      "enum": [
+        "shared",
+        "perUser"
+      ]
+    },
+    "CsvEnd": {
+      "type": "string",
+      "enum": [
+        "recycle",
+        "stopUser"
+      ]
+    },
+    "Scenario": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "The enabled scenario runs by default; `--scenario` picks another.",
+          "type": "boolean",
+          "default": true
+        },
+        "workloads": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Workload"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "workloads"
+      ]
+    },
+    "Workload": {
+      "description": "How many users run a flow. Closed model: a fixed number of users. Open model: users arrive\nat a rate, however long each takes.",
+      "type": "object",
+      "properties": {
+        "flow": {
+          "description": "Id of the flow to run.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Name in the results. Defaults to the flow's name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkloadModel"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "users": {
+          "description": "Closed model: number of users.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "rampUp": {
+          "description": "Closed model: time over which the users start.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "duration": {
+          "description": "How long the workload runs, ramp-up included.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "iterations": {
+          "description": "Closed model: iterations per user, instead of or on top of `duration`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "pacing": {
+          "description": "Closed model: time from the start of one iteration to the start of the next.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ShapedDelay"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rate": {
+          "description": "Open model: arrivals, for example `6/min` or `20/s`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "arrivals": {
+          "description": "Open model: `even` spacing (default) or `random` arrivals.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Arrivals"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "maxUsers": {
+          "description": "Open model: most users alive at once; arrivals beyond it are dropped and counted.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "profile": {
+          "description": "Profile to run with. Defaults to the default profile.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "onError": {
+          "description": "After a failed request: `continue` (default), `nextIteration`, `stopUser`, `stopTest`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OnError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "newUserEachIteration": {
+          "description": "Start every iteration as a new user: no cookies, connections or TLS sessions kept.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "flow"
+      ]
+    },
+    "WorkloadModel": {
+      "type": "string",
+      "enum": [
+        "closed",
+        "open"
+      ]
+    },
+    "Arrivals": {
+      "type": "string",
+      "enum": [
+        "even",
+        "random"
+      ]
+    },
+    "OnError": {
+      "type": "string",
+      "enum": [
+        "continue",
+        "nextIteration",
+        "stopUser",
+        "stopTest"
+      ]
+    }
+  }
+}

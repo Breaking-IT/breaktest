@@ -1,0 +1,6 @@
+version: 2
+name: Cycle
+flows:
+  main:
+    steps:
+      - include: cycle_a.yaml

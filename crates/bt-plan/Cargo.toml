@@ -1,0 +1,14 @@
+[package]
+name = "bt-plan"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+saphyr = "0.3"
+schemars = { version = "1", features = ["indexmap2"] }
+indexmap = { version = "2", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+serde_path_to_error = "0.1"
+regex = "1"
