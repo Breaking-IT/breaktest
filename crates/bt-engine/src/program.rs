@@ -29,6 +29,10 @@ pub struct Program {
     pub http_version: m::HttpVersion,
     /// Number of CSV sources, for per-user cursors.
     pub csv_sources: usize,
+    /// Every script of the plan; steps refer to them by index.
+    pub scripts: Vec<crate::script::Source>,
+    /// Slot per variable name, for scripts.
+    pub slots: std::collections::HashMap<String, usize>,
 }
 
 pub struct Flow {
@@ -123,6 +127,9 @@ pub enum Node {
     Think(Delay),
     Csv(Arc<CsvSource>),
     Set(Vec<(usize, Tpl)>),
+    Script(usize),
+    If { condition: usize, then: Vec<Node>, otherwise: Vec<Node> },
+    While { condition: usize, max: u32, steps: Vec<Node> },
 }
 
 pub enum Count {
@@ -159,6 +166,9 @@ pub struct Request {
     /// Whether anything reads the response body. When nothing does, it is discarded as it
     /// arrives and never decompressed.
     pub needs_body: bool,
+    /// Scripts run before sending and after the response, by index.
+    pub before: Vec<usize>,
+    pub after: Vec<usize>,
 }
 
 pub enum Body {
@@ -215,6 +225,7 @@ struct Compiler<'a> {
     plan: &'a m::Plan,
     slots: IndexMap<String, usize>,
     csv_sources: usize,
+    scripts: Vec<crate::script::Source>,
     errors: Vec<String>,
 }
 
@@ -222,7 +233,7 @@ struct Compiler<'a> {
 /// run yet, or values that only fail when built (a JSONPath, a header name).
 pub fn compile(loaded: &Loaded) -> Result<Program, Vec<String>> {
     let Some(plan) = &loaded.plan else { return Err(vec!["the plan could not be read".into()]) };
-    let mut c = Compiler { loaded, plan, slots: IndexMap::new(), csv_sources: 0, errors: Vec::new() };
+    let mut c = Compiler { loaded, plan, slots: IndexMap::new(), csv_sources: 0, scripts: Vec::new(), errors: Vec::new() };
 
     let mut profiles = IndexMap::new();
     for (name, profile) in &plan.profiles {
@@ -252,6 +263,8 @@ pub fn compile(loaded: &Loaded) -> Result<Program, Vec<String>> {
     Ok(Program {
         name: plan.name.clone(),
         vars: c.slots.keys().cloned().collect(),
+        slots: c.slots.iter().map(|(name, slot)| (name.clone(), *slot)).collect(),
+        scripts: c.scripts,
         flows,
         profiles,
         default_profile,
@@ -387,12 +400,54 @@ impl Compiler<'_> {
                     let pairs = values.iter().map(|(name, value)| (self.slot(name), self.tpl(value))).collect();
                     out.push(Node::Set(pairs));
                 }
-                m::Step::While(_) | m::Step::If(_) | m::Step::Script(_) => {
-                    self.errors.push(format!("{place}: `{}` needs scripting, which the engine does not run yet", step.kind()));
+                m::Step::Script(script) => {
+                    if let Some(id) = self.script(file, script) {
+                        out.push(Node::Script(id));
+                    }
+                }
+                m::Step::If(branch) => {
+                    let condition = self.condition(&branch.condition);
+                    let then = self.steps(file, &branch.then, place);
+                    let otherwise = self.steps(file, &branch.otherwise, place);
+                    out.push(Node::If { condition, then, otherwise });
+                }
+                m::Step::While(w) => {
+                    let condition = self.condition(&w.condition);
+                    let steps = self.steps(file, &w.steps, place);
+                    out.push(Node::While { condition, max: w.max_iterations.unwrap_or(1000), steps });
                 }
             }
         }
         out
+    }
+
+    /// Registers a script and returns its index.
+    fn script(&mut self, file: usize, script: &m::ScriptRef) -> Option<usize> {
+        let (name, code) = match (&script.file, &script.inline) {
+            (Some(relative), _) => {
+                let path = self.loaded.dir_of(file).join(relative);
+                match std::fs::read_to_string(&path) {
+                    Ok(code) => (relative.clone(), code),
+                    Err(e) => {
+                        self.errors.push(format!("cannot read script {}: {e}", path.display()));
+                        return None;
+                    }
+                }
+            }
+            (None, Some(code)) => (format!("inline script {}", self.scripts.len() + 1), code.clone()),
+            (None, None) => return None,
+        };
+        // A file used in several places is compiled once.
+        if let Some(existing) = self.scripts.iter().position(|s| s.name == name && s.code == code) {
+            return Some(existing);
+        }
+        self.scripts.push(crate::script::Source { name, code, kind: crate::script::Kind::Body });
+        Some(self.scripts.len() - 1)
+    }
+
+    fn condition(&mut self, expression: &str) -> usize {
+        self.scripts.push(crate::script::Source { name: format!("condition `{}`", expression.trim()), code: expression.to_owned(), kind: crate::script::Kind::Condition });
+        self.scripts.len() - 1
     }
 
     fn csv(&mut self, file: usize, csv: &m::Csv) -> Option<CsvSource> {
@@ -488,9 +543,8 @@ impl Compiler<'_> {
                 }
             }
         };
-        if !r.before.is_empty() || !r.after.is_empty() {
-            self.errors.push(format!("request `{}`: `before` and `after` scripts need scripting, which the engine does not run yet", r.name.as_deref().unwrap_or(&target)));
-        }
+        let before: Vec<usize> = r.before.iter().filter_map(|hook| self.script(file, &hook.script)).collect();
+        let after: Vec<usize> = r.after.iter().filter_map(|hook| self.script(file, &hook.script)).collect();
 
         let extract: Vec<Extractor> = r.extract.iter().filter_map(|(name, e)| self.extractor(name, e)).collect();
         let checks: Vec<Check> = r.assert.iter().map(|a| self.check(a)).collect();
@@ -507,7 +561,9 @@ impl Compiler<'_> {
             checks,
             timeout: r.timeout.map(|d| d.0),
             follow_redirects: r.follow_redirects.or(plan.defaults.http.follow_redirects).unwrap_or(true),
-            needs_body,
+            needs_body: needs_body || !after.is_empty(),
+            before,
+            after,
         })
     }
 

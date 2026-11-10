@@ -123,6 +123,9 @@ pub struct Summary {
     pub entries: IndexMap<(Kind, String), Stats>,
     pub elapsed: Duration,
     pub dropped_arrivals: u64,
+    /// From the launch of the process to the first byte sent, with the start-up phases.
+    pub time_to_first_byte: Option<Duration>,
+    pub startup_phases: Vec<(&'static str, Duration)>,
 }
 
 impl Summary {
@@ -200,6 +203,11 @@ impl fmt::Display for Summary {
             received as f64 / 1e6,
             sent as f64 / 1e6
         )?;
+        if let Some(start) = self.time_to_first_byte {
+            let phases: Vec<String> = self.startup_phases.iter().map(|(name, at)| format!("{name} at {}", human(*at))).collect();
+            let detail = if phases.is_empty() { String::new() } else { format!(" ({})", phases.join(", ")) };
+            writeln!(f, "Start-up: first byte sent {} after launch{detail}", human(start))?;
+        }
         if self.dropped_arrivals > 0 {
             writeln!(f, "{} arrivals were dropped because `maxUsers` was reached", self.dropped_arrivals)?;
         }

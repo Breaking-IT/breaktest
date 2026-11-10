@@ -38,12 +38,19 @@ pub struct User<'p> {
     pub recorder: Rc<RefCell<Recorder>>,
     pub csv_cursors: RefCell<Vec<usize>>,
     pub on_error: OnError,
+    /// Variables scripts created under names the plan does not use.
+    pub extra: RefCell<std::collections::HashMap<String, String>>,
+    /// The worker thread's script engine, shared by its users.
+    pub scripts: Option<Rc<RefCell<crate::script::Engine>>>,
+    pub id: u64,
+    pub iteration: Cell<u64>,
+    pub verbose: bool,
 }
 
 type Step<'a> = Pin<Box<dyn Future<Output = Result<(), Abort>> + 'a>>;
 
 impl<'p> User<'p> {
-    pub fn new(program: &'p Program, client: Client, recorder: Rc<RefCell<Recorder>>, on_error: OnError) -> User<'p> {
+    pub fn new(program: &'p Program, client: Client, recorder: Rc<RefCell<Recorder>>, on_error: OnError, scripts: Option<Rc<RefCell<crate::script::Engine>>>, id: u64, verbose: bool) -> User<'p> {
         User {
             program,
             vars: RefCell::new(vec![None; program.vars.len()]),
@@ -52,6 +59,34 @@ impl<'p> User<'p> {
             recorder,
             csv_cursors: RefCell::new(vec![0; program.csv_sources]),
             on_error,
+            extra: RefCell::new(std::collections::HashMap::new()),
+            scripts,
+            id,
+            iteration: Cell::new(0),
+            verbose,
+        }
+    }
+
+    /// Runs a script for this user.
+    fn script(&self, id: usize, request: Option<&RefCell<Prepared>>, response: Option<&Response>) -> Result<bool, String> {
+        let engine = self.scripts.as_ref().ok_or("the plan has scripts but no script engine was started")?;
+        let call = crate::script::Call { vars: &self.vars, extra: &self.extra, slots: &self.program.slots, request, response, user: self.id, iteration: self.iteration.get(), verbose: self.verbose };
+        engine.borrow_mut().run(id, &call)
+    }
+
+    /// A script step or condition that failed is counted like a failed request, so it shows
+    /// in the results.
+    fn script_failed(&self, id: usize, error: &str, tx: Option<&Tx>) -> Result<(), Abort> {
+        let name = format!("script: {}", self.program.scripts[id].name);
+        self.recorder.borrow_mut().record(&Sample { kind: Kind::Request, name: &name, ok: false, elapsed: Duration::ZERO, latency: Duration::ZERO, connect: None, sent: 0, received: 0, status: 0, error: Some(error) });
+        if let Some(tx) = tx {
+            tx.failed.set(true);
+        }
+        match self.on_error {
+            OnError::Continue => Ok(()),
+            OnError::NextIteration => Err(Abort::NextIteration),
+            OnError::StopUser => Err(Abort::StopUser),
+            OnError::StopTest => Err(Abort::StopTest),
         }
     }
 
@@ -148,6 +183,28 @@ impl<'p> User<'p> {
                             self.set(*slot, value);
                         }
                     }
+                    Node::Script(id) => {
+                        if let Err(error) = self.script(*id, None, None) {
+                            self.script_failed(*id, &error, tx)?;
+                        }
+                    }
+                    Node::If { condition, then, otherwise } => match self.script(*condition, None, None) {
+                        Ok(true) => self.run(then, tx).await?,
+                        Ok(false) => self.run(otherwise, tx).await?,
+                        Err(error) => self.script_failed(*condition, &error, tx)?,
+                    },
+                    Node::While { condition, max, steps } => {
+                        for _ in 0..*max {
+                            match self.script(*condition, None, None) {
+                                Ok(true) => self.run(steps, tx).await?,
+                                Ok(false) => break,
+                                Err(error) => {
+                                    self.script_failed(*condition, &error, tx)?;
+                                    break;
+                                }
+                            }
+                        }
+                    }
                 }
             }
             Ok(())
@@ -191,16 +248,25 @@ impl<'p> User<'p> {
         let started = Instant::now();
         let limit = request.timeout.unwrap_or(self.program.response_timeout);
         let outcome = match self.prepare(request) {
-            Ok(prepared) => match tokio::time::timeout(limit, self.client.send(prepared, request.needs_body, request.follow_redirects)).await {
-                Ok(result) => result,
-                Err(_) => Err(format!("no complete response within {}", crate::metrics::human(limit))),
-            },
+            Ok(prepared) => {
+                // `before` scripts can change the request that is about to be sent.
+                let prepared = RefCell::new(prepared);
+                let refused = request.before.iter().find_map(|id| self.script(*id, Some(&prepared), None).err());
+                match refused {
+                    Some(error) => Err(error),
+                    None => match tokio::time::timeout(limit, self.client.send(prepared.into_inner(), request.needs_body, request.follow_redirects)).await {
+                        Ok(result) => result,
+                        Err(_) => Err(format!("no complete response within {}", crate::metrics::human(limit))),
+                    },
+                }
+            }
             Err(message) => Err(message),
         };
         let elapsed = started.elapsed();
         let (ok, error, response) = match outcome {
             Ok(response) => {
-                let problems = self.evaluate(request, &response, elapsed);
+                let mut problems = self.evaluate(request, &response, elapsed);
+                problems.extend(request.after.iter().filter_map(|id| self.script(*id, None, Some(&response)).err()));
                 (problems.is_empty(), if problems.is_empty() { None } else { Some(problems.join("\n       ")) }, Some(response))
             }
             Err(message) => (false, Some(message), None),

@@ -203,6 +203,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "url",
+ "v8",
  "webpki-roots",
 ]
 

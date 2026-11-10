@@ -92,6 +92,12 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
         HttpVersion::Http2 => Versions::Http2,
         _ => Versions::Auto,
     };
+    if !program.scripts.is_empty() {
+        // Compile every script once up front, so a mistake is reported before any load starts.
+        crate::script::Engine::new(&program.scripts)?;
+    }
+    crate::startup::phase("engine ready");
+    let next_user = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let tls = Arc::new(Tls::new(versions, options.insecure));
     let progress = Arc::new(Progress::default());
     let stop = Arc::new(AtomicBool::new(false));
@@ -103,22 +109,30 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
         .filter(|tasks| !tasks.is_empty())
         .map(|tasks| {
             let (program, tls, progress, stop, scenario_name) = (program.clone(), tls.clone(), progress.clone(), stop.clone(), scenario_name.clone());
-            let (validate, profile) = (options.validate, options.profile.clone());
+            let (validate, profile, next_user) = (options.validate, options.profile.clone(), next_user.clone());
             std::thread::spawn(move || {
                 let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
                 let local = tokio::task::LocalSet::new();
                 let recorder = Rc::new(RefCell::new(Recorder::new(progress.clone(), validate)));
-                let worker = Rc::new(Worker { program, tls, dns: Dns::default(), recorder: recorder.clone(), stop, started, validate, profile, scenario: scenario_name });
+                // Compiled once here, shared by every user of this thread.
+                let scripts = if program.scripts.is_empty() { None } else { Some(Rc::new(RefCell::new(crate::script::Engine::new(&program.scripts).expect("scripts were checked before the run")))) };
+                let worker = Rc::new(Worker { program, tls, dns: Dns::default(), recorder: recorder.clone(), stop, started, validate, profile, scenario: scenario_name, scripts, users: next_user });
                 local.block_on(&runtime, async {
                     let mut running = Vec::new();
                     for task in tasks {
                         let worker = worker.clone();
-                        running.push(tokio::task::spawn_local(async move {
+                        let handle = tokio::task::spawn_local(async move {
                             match task {
                                 Task::User { workload, after } => worker.closed_user(workload, after).await,
                                 Task::Arrivals { workload, per_second, max_users } => worker.arrivals(workload, per_second, max_users).await,
                             }
-                        }));
+                        });
+                        if validate {
+                            // A validation run shows one flow after the other.
+                            let _ = handle.await;
+                        } else {
+                            running.push(handle);
+                        }
                     }
                     for task in running {
                         let _ = task.await;
@@ -171,7 +185,13 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
         done.store(true, Ordering::Relaxed);
         let _ = handle.join();
     }
-    Ok(Summary { entries: merged.entries, elapsed, dropped_arrivals: progress.dropped_arrivals.load(Ordering::Relaxed) })
+    Ok(Summary {
+        entries: merged.entries,
+        elapsed,
+        dropped_arrivals: progress.dropped_arrivals.load(Ordering::Relaxed),
+        time_to_first_byte: crate::startup::time_to_first_byte(),
+        startup_phases: crate::startup::phases(),
+    })
 }
 
 struct Worker {
@@ -184,6 +204,9 @@ struct Worker {
     validate: bool,
     profile: Option<String>,
     scenario: String,
+    scripts: Option<Rc<RefCell<crate::script::Engine>>>,
+    /// Numbers users across all workers, starting at 1.
+    users: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Worker {
@@ -193,7 +216,8 @@ impl Worker {
 
     fn user(&self, workload: &Workload) -> User<'_> {
         let client = Client::new(self.tls.clone(), self.dns.clone(), self.program.cookies, self.program.connect_timeout);
-        let user = User::new(&self.program, client, self.recorder.clone(), workload.on_error);
+        let id = self.users.fetch_add(1, Ordering::Relaxed) + 1;
+        let user = User::new(&self.program, client, self.recorder.clone(), workload.on_error, self.scripts.clone(), id, self.validate);
         let profile = self.profile.as_ref().or(workload.profile.as_ref()).or(self.program.default_profile.as_ref());
         if let Some(values) = profile.and_then(|name| self.program.profiles.get(name)) {
             for (slot, value) in values {
@@ -227,6 +251,7 @@ impl Worker {
             if workload.new_user_each_iteration && done > 0 {
                 user.client.reset();
             }
+            user.iteration.set(done);
             let result = match deadline {
                 // At the end of the run, a user stops where it is.
                 Some(deadline) => tokio::time::timeout_at(deadline, user.iteration(steps)).await.unwrap_or(Ok(())),

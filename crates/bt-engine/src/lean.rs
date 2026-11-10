@@ -9,7 +9,6 @@ use http::{HeaderMap, HeaderName, HeaderValue};
 use rustls::pki_types::ServerName;
 use std::cell::RefCell;
 use std::io::{self, Read, Write};
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::net::TcpStream;
@@ -81,9 +80,7 @@ impl Write for TryWriter<'_> {
 }
 
 impl LeanConn {
-    pub async fn connect(address: SocketAddr, tls: Option<(Arc<rustls::ClientConfig>, ServerName<'static>)>, buffers: &Buffers) -> Result<LeanConn, String> {
-        let tcp = TcpStream::connect(address).await.map_err(|e| format!("cannot connect to {address}: {e}"))?;
-        let _ = tcp.set_nodelay(true);
+    pub async fn connect(tcp: TcpStream, tls: Option<(Arc<rustls::ClientConfig>, ServerName<'static>)>, buffers: &Buffers) -> Result<LeanConn, String> {
         let mut conn = LeanConn { tcp, tls: None, closed: false, used: false };
         if let Some((config, name)) = tls {
             let host = name.to_str().into_owned();
@@ -129,7 +126,10 @@ impl LeanConn {
         let Some(tls) = self.tls.as_mut() else { return Ok(0) };
         while tls.wants_write() {
             match tls.write_tls(&mut TryWriter(&self.tcp)) {
-                Ok(n) => sent += n as u64,
+                Ok(n) => {
+                    crate::startup::byte_sent();
+                    sent += n as u64;
+                }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => self.tcp.writable().await.map_err(|e| e.to_string())?,
                 Err(e) => return Err(e.to_string()),
             }
@@ -152,6 +152,7 @@ impl LeanConn {
         while !data.is_empty() {
             match self.tcp.try_write(data) {
                 Ok(n) => {
+                    crate::startup::byte_sent();
                     data = &data[n..];
                     sent += n as u64;
                 }

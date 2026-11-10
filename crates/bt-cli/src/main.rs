@@ -70,6 +70,7 @@ enum Format {
 }
 
 fn main() -> ExitCode {
+    bt_engine::startup::launched();
     match Cli::parse().command {
         Command::Check { plan, format, strict } => check(&plan, format, strict),
         Command::Validate { plan, target } => execute(&plan, target, None, true, true),
@@ -130,6 +131,7 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
     for diagnostic in &loaded.diagnostics {
         eprintln!("{diagnostic}");
     }
+    bt_engine::startup::phase("plan checked");
     if loaded.has_errors() {
         eprintln!("the plan has errors; nothing was run");
         return ExitCode::FAILURE;

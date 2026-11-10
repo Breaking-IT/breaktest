@@ -338,20 +338,7 @@ impl Client {
     }
 
     async fn connect(&self, origin: &Origin) -> Result<Conn, String> {
-        let key = (origin.host.clone(), origin.port);
-        let cached = self.net.names.borrow().get(&key).copied();
-        let address = match cached {
-            Some(address) => address,
-            None => {
-                let address = tokio::net::lookup_host((&*origin.host, origin.port))
-                    .await
-                    .map_err(|e| format!("cannot resolve {}: {e}", origin.host))?
-                    .next()
-                    .ok_or_else(|| format!("{} has no address", origin.host))?;
-                self.net.names.borrow_mut().insert(key, address);
-                address
-            }
-        };
+        let tcp = self.open(origin).await?;
         // Plain HTTP, and HTTPS servers known to speak HTTP/1.1, get the lean connection.
         let lean = !origin.https || self.tls.versions == Versions::Http11 || self.net.http2.borrow().get(origin) == Some(&false);
         if lean {
@@ -361,10 +348,10 @@ impl Client {
             } else {
                 None
             };
-            return Ok(Conn::Lean(Box::new(LeanConn::connect(address, tls, &self.net.buffers).await?)));
+            return Ok(Conn::Lean(Box::new(LeanConn::connect(tcp, tls, &self.net.buffers).await?)));
         }
-        let tcp = TcpStream::connect(address).await.map_err(|e| format!("cannot connect to {}:{}: {e}", origin.host, origin.port))?;
-        let _ = tcp.set_nodelay(true);
+        // hyper writes from here on: the TLS hello goes out next.
+        crate::startup::byte_sent();
         let (stream, http2): (Box<dyn Stream>, bool) = if origin.https {
             let name = ServerName::try_from(origin.host.to_string()).map_err(|_| format!("`{}` is not a valid server name", origin.host))?;
             let tls = tokio_rustls::TlsConnector::from(self.tls.config.clone()).connect(name, tcp).await.map_err(|e| format!("TLS handshake with {} failed: {e}", origin.host))?;
@@ -388,6 +375,30 @@ impl Client {
             });
             Ok(Conn::H1(sender))
         }
+    }
+
+    /// Opens a TCP connection. A name can have several addresses (`localhost` is often both
+    /// IPv6 and IPv4); they are tried in order and the one that answers is remembered.
+    async fn open(&self, origin: &Origin) -> Result<TcpStream, String> {
+        let key = (origin.host.clone(), origin.port);
+        let cached = self.net.names.borrow().get(&key).copied();
+        let candidates: Vec<SocketAddr> = match cached {
+            Some(address) => vec![address],
+            None => tokio::net::lookup_host((&*origin.host, origin.port)).await.map_err(|e| format!("cannot resolve {}: {e}", origin.host))?.collect(),
+        };
+        let mut last = format!("{} has no address", origin.host);
+        for address in candidates {
+            match TcpStream::connect(address).await {
+                Ok(tcp) => {
+                    let _ = tcp.set_nodelay(true);
+                    self.net.names.borrow_mut().insert(key, address);
+                    return Ok(tcp);
+                }
+                Err(e) => last = format!("cannot connect to {}:{} ({address}): {e}", origin.host, origin.port),
+            }
+        }
+        self.net.names.borrow_mut().remove(&key);
+        Err(last)
     }
 
     fn build(&self, request: &Prepared, origin: &Origin, http2: bool) -> Result<(Request<Full<Bytes>>, u64), String> {
