@@ -192,6 +192,7 @@ dependencies = [
  "hdrhistogram",
  "http",
  "http-body-util",
+ "httparse",
  "hyper",
  "hyper-util",
  "indexmap",

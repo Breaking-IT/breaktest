@@ -264,11 +264,10 @@ impl<'p> User<'p> {
                     problems.push(format!("the body contains `{needle}`"));
                 }
             }
-            if let Some(regex) = &check.regex {
-                if !regex.is_match(&text) {
+            if let Some(regex) = &check.regex
+                && !regex.is_match(&text) {
                     problems.push(format!("the body does not match `{}`", regex.as_str()));
                 }
-            }
             if let Some(path) = &check.jsonpath {
                 match parsed(&text) {
                     None => problems.push("the body is not JSON".to_owned()),
@@ -278,7 +277,7 @@ impl<'p> User<'p> {
                             _ if found.is_empty() => problems.push(format!("`{path}` selects nothing")),
                             Some(expected) => {
                                 let expected = self.render(expected);
-                                if !found.iter().any(|v| *v == expected) {
+                                if !found.contains(&expected) {
                                     problems.push(format!("`{path}` is `{}`, expected `{expected}`", found[0]));
                                 }
                             }
@@ -287,16 +286,14 @@ impl<'p> User<'p> {
                     }
                 }
             }
-            if let Some(limit) = check.max_duration {
-                if elapsed > limit {
+            if let Some(limit) = check.max_duration
+                && elapsed > limit {
                     problems.push(format!("took {}, limit {}", crate::metrics::human(elapsed), crate::metrics::human(limit)));
                 }
-            }
-            if let Some(limit) = check.max_size {
-                if response.received > limit {
+            if let Some(limit) = check.max_size
+                && response.received > limit {
                     problems.push(format!("received {} bytes, limit {limit}", response.received));
                 }
-            }
         }
 
         for extractor in &request.extract {

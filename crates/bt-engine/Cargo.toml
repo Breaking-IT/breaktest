@@ -13,6 +13,7 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 hdrhistogram = { version = "7", default-features = false }
 http = "1"
 http-body-util = "0.1"
+httparse = "1"
 hyper = { version = "1", features = ["client", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 indexmap = "2"

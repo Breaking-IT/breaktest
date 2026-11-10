@@ -2,6 +2,7 @@
 
 pub mod exec;
 pub mod http;
+pub mod lean;
 pub mod metrics;
 pub mod program;
 pub mod runner;
