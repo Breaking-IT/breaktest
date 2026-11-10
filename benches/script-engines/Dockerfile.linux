@@ -1,0 +1,11 @@
+# Linux run of the script-engine benchmark (no Groovy row).
+#
+#   docker build -f benches/script-engines/Dockerfile.linux -t script-bench .
+#   docker run --rm -v "$PWD/benches/script-engines/results:/src/benches/script-engines/results" script-bench
+FROM rust:1-bookworm
+RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY benches ./benches
+RUN cargo build --release
+CMD ["python3", "benches/script-engines/run.py", "--engines", "rust,quickjs,luau-jit,luau,v8,v8-jitless"]

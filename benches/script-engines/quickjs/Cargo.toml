@@ -1,0 +1,9 @@
+[package]
+name = "bench-quickjs"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+bench-common = { path = "../common" }
+rquickjs = "0.14"
