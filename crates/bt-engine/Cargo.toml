@@ -24,6 +24,7 @@ serde_json_path = "0.7"
 tokio = { version = "1", features = ["rt", "net", "time", "macros", "sync"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 url = "2"
+v8 = "152"
 webpki-roots = "1"
 
 [dev-dependencies]

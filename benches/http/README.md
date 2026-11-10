@@ -46,3 +46,34 @@ HTTP/2 still goes through hyper.
 On macOS most of the CPU at this rate is thread wake-ups, and runs differ by 10 to 20
 percent, so read the CPU column as "no worse than the raw client". Repeat on Linux with
 pinned cores for numbers to quote.
+
+### With a script before every request
+
+`PLAN=benches/http/plan-script.yaml` runs the IBAN generator in a `before` hook of every
+request and sends the result as a header. 1000 users, 5000 requests/s:
+
+| Protocol | CPU per request, no script | With script | Peak memory, no script | With script |
+|----------|---------------------------:|------------:|-----------------------:|------------:|
+| HTTP     |                      35 µs |       43 µs |                   9 MB |       73 MB |
+| HTTPS    |                      32 µs |       47 µs |                  20 MB |       81 MB |
+
+The extra memory is fixed, not per user: one V8 engine per worker thread, about 4.5 MB
+each on this 14-core machine. With 5000 users the same plan peaks at 66 MB. `--workers`
+lowers it for small runs.
+
+### Start-up: launch to first byte on the wire
+
+`bt run` prints this at the end of every run ("Start-up: first byte sent ... after launch").
+It is measured from the first line of `main` to the first byte the process sends (the
+request, or the TLS hello before it). One user, warm file cache, median of three:
+
+| Plan                       | HTTP   | HTTPS  | HTTP/2 |
+|----------------------------|-------:|-------:|-------:|
+| No scripts                 | 1.7 ms | 2.0 ms | 1.8 ms |
+| IBAN script before request | 5.1 ms | 4.7 ms | 4.0 ms |
+
+Reading and checking the plan takes about 0.2 to 0.3 ms; starting V8 and compiling the
+script about 2 ms, done twice at the moment (once to check the scripts, once on the worker).
+Loading the 61 MB binary before `main` adds about 1.5 ms more, measured separately as the
+difference between launching `bt --version` and `/usr/bin/true`. The very first run after
+a build is slower (12 to 34 ms) because the binary is not in the file cache yet.

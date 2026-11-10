@@ -189,3 +189,68 @@ scenarios:
     assert!((35..=41).contains(&arrivals), "arrivals {arrivals}\n{summary}");
     assert!(summary.elapsed.as_secs_f64() < 3.0);
 }
+
+#[test]
+fn scripts_hooks_and_conditions_run_per_user() {
+    let yaml = r#"
+version: 2
+name: Scripted
+defaults: {http: {baseUrl: BASE}}
+flows:
+  main:
+    steps:
+      - script:
+          inline: |
+            vars.put("email", "user" + vu.id + "@example.com");
+            vars.put("page", 0);
+      - request:
+          name: Pay
+          method: POST
+          path: /api/checkout
+          before:
+            - script: {file: iban.js}
+            - script:
+                inline: |
+                  request.setHeader("X-Iban", vars.get("iban"));
+                  request.body = JSON.stringify({ email: vars.get("email"), iban: vars.get("iban") });
+          after:
+            - script:
+                inline: |
+                  if (response.status !== 201) fail("checkout answered " + response.status);
+                  vars.put("orderId", response.json().id);
+                  vars.put("kind", response.header("content-type"));
+      - if:
+          condition: vars.get("kind") === "application/json"
+          then:
+            - request: {name: Order status, path: '/api/orders/${orderId}', assert: [{jsonpath: $.status, equals: paid}]}
+          else:
+            - request: {name: Never, path: /nope}
+      - while:
+          condition: Number(vars.get("page")) < 3
+          steps:
+            - request: {name: Page, path: /api/products, query: {page: '${page}'}}
+            - script: {inline: 'vars.put("page", Number(vars.get("page")) + 1)'}
+      - request:
+          name: Refused by script
+          path: /api/home
+          after:
+            - script: {inline: 'fail("title was " + response.json().title)'}
+      - script: {inline: 'undefinedFunction()'}
+scenarios:
+  one: {workloads: [{flow: main, users: 3, iterations: 2}]}
+"#
+    .replace("BASE", &server());
+    let dir = std::env::temp_dir().join(format!("bt-e2e-{}-scripted", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/shop/scripts/iban.js"), dir.join("iban.js")).unwrap();
+    let summary = run("scripted", &yaml, options());
+    // 3 users x 2 iterations.
+    assert_eq!(count(&summary, Kind::Request, "Pay"), (6, 0), "{summary}");
+    assert_eq!(count(&summary, Kind::Request, "Order status"), (6, 0), "{summary}");
+    assert_eq!(count(&summary, Kind::Request, "Page"), (18, 0), "{summary}");
+    assert_eq!(count(&summary, Kind::Request, "Refused by script"), (6, 6), "{summary}");
+    assert!(!summary.entries.contains_key(&(Kind::Request, "Never".to_owned())));
+    let text = summary.to_string();
+    assert!(text.contains("title was Shop"), "{text}");
+    assert!(text.contains("undefinedFunction is not defined"), "{text}");
+}

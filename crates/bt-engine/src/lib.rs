@@ -6,6 +6,8 @@ pub mod lean;
 pub mod metrics;
 pub mod program;
 pub mod runner;
+pub mod script;
+pub mod startup;
 
 pub use metrics::Summary;
 pub use program::{Program, compile};
