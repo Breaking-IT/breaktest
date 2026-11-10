@@ -1,0 +1,208 @@
+//! Results: every finished request and transaction is recorded on its worker thread and the
+//! per-worker results are merged when the run ends.
+
+use hdrhistogram::Histogram;
+use indexmap::IndexMap;
+use std::collections::BTreeMap;
+use std::fmt;
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::time::Duration;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Kind {
+    Request,
+    Transaction,
+}
+
+pub struct Sample<'a> {
+    pub kind: Kind,
+    pub name: &'a str,
+    pub ok: bool,
+    pub elapsed: Duration,
+    pub latency: Duration,
+    pub connect: Option<Duration>,
+    pub sent: u64,
+    pub received: u64,
+    pub status: u16,
+    /// Why it failed, when it did.
+    pub error: Option<&'a str>,
+}
+
+pub struct Stats {
+    pub times: Histogram<u64>,
+    pub count: u64,
+    pub errors: u64,
+    pub sent: u64,
+    pub received: u64,
+    pub reasons: BTreeMap<String, u64>,
+}
+
+impl Stats {
+    fn new() -> Stats {
+        Stats { times: Histogram::new(3).expect("histogram"), count: 0, errors: 0, sent: 0, received: 0, reasons: BTreeMap::new() }
+    }
+}
+
+/// Live counters, readable from any thread while the run is going.
+#[derive(Default)]
+pub struct Progress {
+    pub requests: AtomicU64,
+    pub errors: AtomicU64,
+    pub users: AtomicI64,
+    pub dropped_arrivals: AtomicU64,
+}
+
+/// One worker thread's results.
+pub struct Recorder {
+    pub entries: IndexMap<(Kind, String), Stats>,
+    pub progress: std::sync::Arc<Progress>,
+    /// Print every request as it finishes (validation runs).
+    pub trace: bool,
+}
+
+impl Recorder {
+    pub fn new(progress: std::sync::Arc<Progress>, trace: bool) -> Recorder {
+        Recorder { entries: IndexMap::new(), progress, trace }
+    }
+
+    pub fn record(&mut self, sample: &Sample) {
+        if sample.kind == Kind::Request {
+            self.progress.requests.fetch_add(1, Ordering::Relaxed);
+            if !sample.ok {
+                self.progress.errors.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        if self.trace {
+            let label = if sample.kind == Kind::Transaction { "transaction".to_owned() } else if sample.status == 0 { "---".to_owned() } else { sample.status.to_string() };
+            let mark = if sample.ok { "ok  " } else { "FAIL" };
+            println!("  {mark} {label:>11} {:>9}  {}", human(sample.elapsed), sample.name);
+            if let Some(error) = sample.error {
+                println!("       {error}");
+            }
+        }
+        let key = (sample.kind, sample.name.to_owned());
+        let stats = match self.entries.get_mut(&key) {
+            Some(stats) => stats,
+            None => self.entries.entry(key).or_insert_with(Stats::new),
+        };
+        stats.count += 1;
+        stats.sent += sample.sent;
+        stats.received += sample.received;
+        let _ = stats.times.record((sample.elapsed.as_micros() as u64).max(1));
+        if !sample.ok {
+            stats.errors += 1;
+            let reason = sample.error.unwrap_or("failed");
+            let reason = reason.split('\n').next().unwrap_or(reason);
+            *stats.reasons.entry(reason.to_owned()).or_insert(0) += 1;
+        }
+    }
+
+    pub fn merge(&mut self, other: Recorder) {
+        for (key, stats) in other.entries {
+            match self.entries.get_mut(&key) {
+                Some(mine) => {
+                    mine.count += stats.count;
+                    mine.errors += stats.errors;
+                    mine.sent += stats.sent;
+                    mine.received += stats.received;
+                    let _ = mine.times.add(&stats.times);
+                    for (reason, count) in stats.reasons {
+                        *mine.reasons.entry(reason).or_insert(0) += count;
+                    }
+                }
+                None => {
+                    self.entries.insert(key, stats);
+                }
+            }
+        }
+    }
+}
+
+/// The merged results of a run.
+pub struct Summary {
+    pub entries: IndexMap<(Kind, String), Stats>,
+    pub elapsed: Duration,
+    pub dropped_arrivals: u64,
+}
+
+impl Summary {
+    pub fn requests(&self) -> u64 {
+        self.entries.iter().filter(|((kind, _), _)| *kind == Kind::Request).map(|(_, s)| s.count).sum()
+    }
+
+    pub fn errors(&self) -> u64 {
+        self.entries.iter().filter(|((kind, _), _)| *kind == Kind::Request).map(|(_, s)| s.errors).sum()
+    }
+}
+
+pub fn human(duration: Duration) -> String {
+    let us = duration.as_micros() as f64;
+    if us >= 1_000_000.0 {
+        format!("{:.2} s", us / 1e6)
+    } else if us >= 1000.0 {
+        format!("{:.1} ms", us / 1e3)
+    } else {
+        format!("{us:.0} µs")
+    }
+}
+
+impl fmt::Display for Summary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let seconds = self.elapsed.as_secs_f64().max(0.001);
+        for (kind, title) in [(Kind::Transaction, "Transactions"), (Kind::Request, "Requests")] {
+            let rows: Vec<_> = self.entries.iter().filter(|((k, _), _)| *k == kind).collect();
+            if rows.is_empty() {
+                continue;
+            }
+            let width = rows.iter().map(|((_, name), _)| name.chars().count()).max().unwrap_or(4).clamp(12, 48);
+            writeln!(f, "\n{title:<width$} {:>9} {:>7} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}", "count", "errors", "avg", "p50", "p95", "p99", "max", "per s")?;
+            for ((_, name), stats) in rows {
+                let at = |q: f64| human(Duration::from_micros(stats.times.value_at_quantile(q)));
+                let shown: String = name.chars().take(width).collect();
+                writeln!(
+                    f,
+                    "{shown:<width$} {:>9} {:>7} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9.1}",
+                    stats.count,
+                    stats.errors,
+                    human(Duration::from_micros(stats.times.mean() as u64)),
+                    at(0.50),
+                    at(0.95),
+                    at(0.99),
+                    human(Duration::from_micros(stats.times.max())),
+                    stats.count as f64 / seconds
+                )?;
+            }
+        }
+        let mut reasons: BTreeMap<&str, u64> = BTreeMap::new();
+        for ((kind, _), stats) in &self.entries {
+            if *kind == Kind::Request {
+                for (reason, count) in &stats.reasons {
+                    *reasons.entry(reason).or_insert(0) += count;
+                }
+            }
+        }
+        if !reasons.is_empty() {
+            writeln!(f, "\nErrors")?;
+            let mut sorted: Vec<_> = reasons.into_iter().collect();
+            sorted.sort_by(|a, b| b.1.cmp(&a.1));
+            for (reason, count) in sorted.into_iter().take(10) {
+                writeln!(f, "{count:>9}  {reason}")?;
+            }
+        }
+        let (sent, received): (u64, u64) = self.entries.iter().filter(|((k, _), _)| *k == Kind::Request).fold((0, 0), |acc, (_, s)| (acc.0 + s.sent, acc.1 + s.received));
+        writeln!(
+            f,
+            "\n{} requests in {:.1} s ({:.1}/s), {} failed, {:.1} MB received, {:.1} MB sent",
+            self.requests(),
+            seconds,
+            self.requests() as f64 / seconds,
+            self.errors(),
+            received as f64 / 1e6,
+            sent as f64 / 1e6
+        )?;
+        if self.dropped_arrivals > 0 {
+            writeln!(f, "{} arrivals were dropped because `maxUsers` was reached", self.dropped_arrivals)?;
+        }
+        Ok(())
+    }
+}

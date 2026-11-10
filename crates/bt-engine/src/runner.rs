@@ -1,0 +1,292 @@
+//! Runs a scenario: one single-threaded async runtime per worker thread, every virtual user an
+//! async task pinned to one worker.
+
+use crate::exec::{Abort, User};
+use crate::http::{Client, Dns, Tls, Versions};
+use crate::metrics::{Progress, Recorder, Summary};
+use crate::program::{Program, Shape, Workload};
+use bt_plan::model::HttpVersion;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+pub struct Options {
+    /// Scenario to run; the enabled one when absent.
+    pub scenario: Option<String>,
+    /// Profile for every workload, overriding the plan.
+    pub profile: Option<String>,
+    /// Worker threads; one per core when absent.
+    pub workers: Option<usize>,
+    /// Accept any TLS certificate.
+    pub insecure: bool,
+    /// Run every flow of the scenario once with one user and print each request.
+    pub validate: bool,
+    /// No progress lines.
+    pub quiet: bool,
+}
+
+/// What one worker thread has to start.
+#[derive(Clone)]
+enum Task {
+    /// A closed-model user, starting `after` the run begins.
+    User { workload: usize, after: Duration },
+    /// This worker's share of an open workload's arrivals.
+    Arrivals { workload: usize, per_second: f64, max_users: u32 },
+}
+
+pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> {
+    let (scenario_name, scenario) = match &options.scenario {
+        Some(name) => program.scenarios.get_key_value(name).ok_or_else(|| {
+            let known = program.scenarios.keys().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", ");
+            format!("scenario `{name}` does not exist; defined: {known}")
+        })?,
+        None => {
+            let enabled: Vec<_> = program.scenarios.iter().filter(|(_, s)| s.enabled).collect();
+            match enabled.as_slice() {
+                [one] => *one,
+                [] => return Err("no scenario is enabled; pass --scenario".into()),
+                _ => return Err(format!("several scenarios are enabled ({}); pass --scenario", enabled.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", "))),
+            }
+        }
+    };
+    if let Some(profile) = &options.profile {
+        if !program.profiles.contains_key(profile) {
+            return Err(format!("profile `{profile}` does not exist"));
+        }
+    }
+
+    let workers = if options.validate { 1 } else { options.workers.unwrap_or_else(|| std::thread::available_parallelism().map(usize::from).unwrap_or(1)).max(1) };
+    let mut plans: Vec<Vec<Task>> = vec![Vec::new(); workers];
+    let mut next = 0;
+    let mut seen_flows = Vec::new();
+    for (index, workload) in scenario.workloads.iter().enumerate() {
+        if options.validate {
+            if !seen_flows.contains(&&workload.flow) {
+                seen_flows.push(&workload.flow);
+                plans[0].push(Task::User { workload: index, after: Duration::ZERO });
+            }
+            continue;
+        }
+        match &workload.shape {
+            Shape::Closed { users, ramp_up, .. } => {
+                for user in 0..*users {
+                    let after = if *users > 1 { ramp_up.mul_f64(user as f64 / *users as f64) } else { Duration::ZERO };
+                    plans[next % workers].push(Task::User { workload: index, after });
+                    next += 1;
+                }
+            }
+            Shape::Open { per_second, max_users, .. } => {
+                // Low rates run on one worker; higher ones are split evenly.
+                let share = if *per_second < workers as f64 { 1 } else { workers };
+                for worker in 0..share {
+                    plans[(next + worker) % workers].push(Task::Arrivals { workload: index, per_second: per_second / share as f64, max_users: (*max_users / share as u32).max(1) });
+                }
+                next += share;
+            }
+        }
+    }
+
+    let versions = match program.http_version {
+        HttpVersion::Http11 => Versions::Http11,
+        HttpVersion::Http2 => Versions::Http2,
+        _ => Versions::Auto,
+    };
+    let tls = Arc::new(Tls::new(versions, options.insecure));
+    let progress = Arc::new(Progress::default());
+    let stop = Arc::new(AtomicBool::new(false));
+    let started = Instant::now();
+    let scenario_name = scenario_name.clone();
+
+    let handles: Vec<_> = plans
+        .into_iter()
+        .filter(|tasks| !tasks.is_empty())
+        .map(|tasks| {
+            let (program, tls, progress, stop, scenario_name) = (program.clone(), tls.clone(), progress.clone(), stop.clone(), scenario_name.clone());
+            let (validate, profile) = (options.validate, options.profile.clone());
+            std::thread::spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+                let local = tokio::task::LocalSet::new();
+                let recorder = Rc::new(RefCell::new(Recorder::new(progress.clone(), validate)));
+                let worker = Rc::new(Worker { program, tls, dns: Dns::default(), recorder: recorder.clone(), stop, started, validate, profile, scenario: scenario_name });
+                local.block_on(&runtime, async {
+                    let mut running = Vec::new();
+                    for task in tasks {
+                        let worker = worker.clone();
+                        running.push(tokio::task::spawn_local(async move {
+                            match task {
+                                Task::User { workload, after } => worker.closed_user(workload, after).await,
+                                Task::Arrivals { workload, per_second, max_users } => worker.arrivals(workload, per_second, max_users).await,
+                            }
+                        }));
+                    }
+                    for task in running {
+                        let _ = task.await;
+                    }
+                });
+                drop(worker);
+                drop(local);
+                Rc::try_unwrap(recorder).ok().expect("recorder still in use").into_inner()
+            })
+        })
+        .collect();
+
+    let reporter = if options.quiet || options.validate {
+        None
+    } else {
+        let (progress, stop) = (progress.clone(), Arc::new(AtomicBool::new(false)));
+        let done = stop.clone();
+        let handle = std::thread::spawn(move || {
+            let mut last = 0;
+            let mut ticks = 0u64;
+            while !done.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(200));
+                ticks += 1;
+                if ticks % 25 == 0 {
+                    let requests = progress.requests.load(Ordering::Relaxed);
+                    let seconds = started.elapsed().as_secs();
+                    eprintln!(
+                        "[{:02}:{:02}] users {:>5}  requests {:>9} ({:.1}/s)  errors {}",
+                        seconds / 60,
+                        seconds % 60,
+                        progress.users.load(Ordering::Relaxed),
+                        requests,
+                        (requests - last) as f64 / 5.0,
+                        progress.errors.load(Ordering::Relaxed)
+                    );
+                    last = requests;
+                }
+            }
+        });
+        Some((handle, stop))
+    };
+
+    let mut merged = Recorder::new(progress.clone(), false);
+    for handle in handles {
+        let recorder = handle.join().map_err(|_| "a worker thread failed".to_owned())?;
+        merged.merge(recorder);
+    }
+    let elapsed = started.elapsed();
+    if let Some((handle, done)) = reporter {
+        done.store(true, Ordering::Relaxed);
+        let _ = handle.join();
+    }
+    Ok(Summary { entries: merged.entries, elapsed, dropped_arrivals: progress.dropped_arrivals.load(Ordering::Relaxed) })
+}
+
+struct Worker {
+    program: Arc<Program>,
+    tls: Arc<Tls>,
+    dns: Dns,
+    recorder: Rc<RefCell<Recorder>>,
+    stop: Arc<AtomicBool>,
+    started: Instant,
+    validate: bool,
+    profile: Option<String>,
+    scenario: String,
+}
+
+impl Worker {
+    fn workload(&self, index: usize) -> &Workload {
+        &self.program.scenarios[&self.scenario].workloads[index]
+    }
+
+    fn user(&self, workload: &Workload) -> User<'_> {
+        let client = Client::new(self.tls.clone(), self.dns.clone(), self.program.cookies, self.program.connect_timeout);
+        let user = User::new(&self.program, client, self.recorder.clone(), workload.on_error);
+        let profile = self.profile.as_ref().or(workload.profile.as_ref()).or(self.program.default_profile.as_ref());
+        if let Some(values) = profile.and_then(|name| self.program.profiles.get(name)) {
+            for (slot, value) in values {
+                user.set(*slot, value.clone());
+            }
+        }
+        user
+    }
+
+    async fn closed_user(&self, index: usize, after: Duration) {
+        let workload = self.workload(index);
+        let steps = &self.program.flows[&workload.flow].steps;
+        let (duration, iterations, pacing) = match &workload.shape {
+            Shape::Closed { duration, iterations, pacing, .. } => (*duration, *iterations, *pacing),
+            Shape::Open { .. } => (None, Some(1), None),
+        };
+        let (deadline, iterations, pacing) = if self.validate { (None, Some(1), None) } else { (duration.map(|d| tokio::time::Instant::from_std(self.started + d)), iterations, pacing) };
+        if self.validate {
+            println!("\nFlow `{}`", self.program.flows[&workload.flow].name);
+        }
+        tokio::time::sleep(after).await;
+        let user = self.user(workload);
+        let progress = self.recorder.borrow().progress.clone();
+        progress.users.fetch_add(1, Ordering::Relaxed);
+        let mut done = 0u64;
+        loop {
+            if self.stop.load(Ordering::Relaxed) || iterations.is_some_and(|n| done >= n) || deadline.is_some_and(|d| tokio::time::Instant::now() >= d) {
+                break;
+            }
+            let began = tokio::time::Instant::now();
+            if workload.new_user_each_iteration && done > 0 {
+                user.client.reset();
+            }
+            let result = match deadline {
+                // At the end of the run, a user stops where it is.
+                Some(deadline) => tokio::time::timeout_at(deadline, user.iteration(steps)).await.unwrap_or(Ok(())),
+                None => user.iteration(steps).await,
+            };
+            done += 1;
+            match result {
+                Err(Abort::StopUser) => break,
+                Err(Abort::StopTest) => {
+                    self.stop.store(true, Ordering::Relaxed);
+                    break;
+                }
+                Ok(()) | Err(Abort::NextIteration) => {}
+            }
+            if let Some(pacing) = pacing {
+                let next = began + pacing.pick(&mut user.rng.borrow_mut());
+                let next = deadline.map_or(next, |d| next.min(d));
+                tokio::time::sleep_until(next).await;
+            }
+        }
+        progress.users.fetch_sub(1, Ordering::Relaxed);
+    }
+
+    /// Open model: users arrive at a rate, each runs the flow once.
+    async fn arrivals(self: &Rc<Self>, index: usize, per_second: f64, max_users: u32) {
+        let workload = self.workload(index);
+        let Shape::Open { random, duration, .. } = &workload.shape else { return };
+        let deadline = tokio::time::Instant::from_std(self.started + *duration);
+        let mean = Duration::from_secs_f64(1.0 / per_second);
+        let alive = Rc::new(std::cell::Cell::new(0u32));
+        let mut rng = fastrand::Rng::new();
+        let mut next = tokio::time::Instant::now() + mean.mul_f64(rng.f64());
+        let mut running = Vec::new();
+        while next < deadline && !self.stop.load(Ordering::Relaxed) {
+            tokio::time::sleep_until(next).await;
+            next += if *random { mean.mul_f64(-(1.0 - rng.f64()).ln()) } else { mean };
+            let progress = self.recorder.borrow().progress.clone();
+            if alive.get() >= max_users {
+                progress.dropped_arrivals.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+            alive.set(alive.get() + 1);
+            let (worker, alive) = (self.clone(), alive.clone());
+            running.push(tokio::task::spawn_local(async move {
+                let workload = worker.workload(index);
+                let steps = &worker.program.flows[&workload.flow].steps;
+                let user = worker.user(workload);
+                progress.users.fetch_add(1, Ordering::Relaxed);
+                if let Err(Abort::StopTest) = user.iteration(steps).await {
+                    worker.stop.store(true, Ordering::Relaxed);
+                }
+                progress.users.fetch_sub(1, Ordering::Relaxed);
+                alive.set(alive.get() - 1);
+            }));
+            running.retain(|task| !task.is_finished());
+        }
+        // Users that already arrived finish their flow.
+        for task in running {
+            let _ = task.await;
+        }
+    }
+}

@@ -1,0 +1,359 @@
+//! Runs the steps of a flow for one virtual user.
+
+use crate::http::{Client, Prepared, Response};
+use crate::metrics::{Kind, Recorder, Sample};
+use crate::program::*;
+use bt_plan::model::OnError;
+use bytes::Bytes;
+use futures_util::StreamExt;
+use http::HeaderValue;
+use std::cell::{Cell, RefCell};
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+/// Why an iteration ends early.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Abort {
+    NextIteration,
+    StopUser,
+    StopTest,
+}
+
+/// A running transaction: what its steps add up to.
+struct Tx {
+    failed: Cell<bool>,
+    sent: Cell<u64>,
+    received: Cell<u64>,
+}
+
+/// What one virtual user owns.
+pub struct User<'p> {
+    pub program: &'p Program,
+    pub vars: RefCell<Vec<Option<String>>>,
+    pub client: Client,
+    pub rng: RefCell<fastrand::Rng>,
+    pub recorder: Rc<RefCell<Recorder>>,
+    pub csv_cursors: RefCell<Vec<usize>>,
+    pub on_error: OnError,
+}
+
+type Step<'a> = Pin<Box<dyn Future<Output = Result<(), Abort>> + 'a>>;
+
+impl<'p> User<'p> {
+    pub fn new(program: &'p Program, client: Client, recorder: Rc<RefCell<Recorder>>, on_error: OnError) -> User<'p> {
+        User {
+            program,
+            vars: RefCell::new(vec![None; program.vars.len()]),
+            client,
+            rng: RefCell::new(fastrand::Rng::new()),
+            recorder,
+            csv_cursors: RefCell::new(vec![0; program.csv_sources]),
+            on_error,
+        }
+    }
+
+    pub fn set(&self, slot: usize, value: String) {
+        self.vars.borrow_mut()[slot] = Some(value);
+    }
+
+    fn render(&self, tpl: &Tpl) -> String {
+        tpl.render(&self.vars.borrow(), &self.program.vars)
+    }
+
+    pub async fn iteration(&self, steps: &'p [Node]) -> Result<(), Abort> {
+        self.run(steps, None).await
+    }
+
+    fn run<'a>(&'a self, steps: &'a [Node], tx: Option<&'a Tx>) -> Step<'a> {
+        Box::pin(async move {
+            for node in steps {
+                match node {
+                    Node::Request(request) => self.request(request, tx).await?,
+                    Node::Transaction { name, steps } => {
+                        let inner = Tx { failed: Cell::new(false), sent: Cell::new(0), received: Cell::new(0) };
+                        let started = Instant::now();
+                        let result = self.run(steps, Some(&inner)).await;
+                        let name = self.render(name);
+                        self.recorder.borrow_mut().record(&Sample {
+                            kind: Kind::Transaction,
+                            name: &name,
+                            ok: !inner.failed.get(),
+                            elapsed: started.elapsed(),
+                            latency: Duration::ZERO,
+                            connect: None,
+                            sent: inner.sent.get(),
+                            received: inner.received.get(),
+                            status: 0,
+                            error: None,
+                        });
+                        if let Some(outer) = tx {
+                            outer.failed.set(outer.failed.get() || inner.failed.get());
+                            outer.sent.set(outer.sent.get() + inner.sent.get());
+                            outer.received.set(outer.received.get() + inner.received.get());
+                        }
+                        result?;
+                    }
+                    Node::Parallel { max, steps } => {
+                        let branches = steps.iter().map(|step| self.run(std::slice::from_ref(step), tx));
+                        let results: Vec<Result<(), Abort>> = futures_util::stream::iter(branches).buffer_unordered(*max).collect().await;
+                        for result in results {
+                            result?;
+                        }
+                    }
+                    Node::Repeat { count, steps } => {
+                        let times = match count {
+                            Count::Fixed(n) => *n,
+                            Count::Dynamic(tpl) => self.render(tpl).trim().parse().unwrap_or(0),
+                        };
+                        for _ in 0..times {
+                            self.run(steps, tx).await?;
+                        }
+                    }
+                    Node::ForEach { items, slot, steps } => {
+                        let values: Vec<String> = match items {
+                            Items::Variable(source) => self.vars.borrow()[*source].as_deref().map(|v| v.lines().map(str::to_owned).collect()).unwrap_or_default(),
+                            Items::List(list) => list.iter().map(|tpl| self.render(tpl)).collect(),
+                        };
+                        for value in values {
+                            self.set(*slot, value);
+                            self.run(steps, tx).await?;
+                        }
+                    }
+                    Node::Think(delay) => {
+                        let pause = delay.pick(&mut self.rng.borrow_mut());
+                        tokio::time::sleep(pause).await;
+                    }
+                    Node::Csv(source) => {
+                        let index = if source.shared {
+                            source.cursor.fetch_add(1, Ordering::Relaxed)
+                        } else {
+                            let mut cursors = self.csv_cursors.borrow_mut();
+                            cursors[source.id] += 1;
+                            cursors[source.id] - 1
+                        };
+                        if index >= source.rows.len() && !source.recycle {
+                            return Err(Abort::StopUser);
+                        }
+                        let row = &source.rows[index % source.rows.len()];
+                        for (slot, value) in source.slots.iter().zip(row) {
+                            self.set(*slot, value.clone());
+                        }
+                    }
+                    Node::Set(pairs) => {
+                        for (slot, tpl) in pairs {
+                            let value = self.render(tpl);
+                            self.set(*slot, value);
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn prepare(&self, request: &Request) -> Result<Prepared, String> {
+        let vars = self.vars.borrow();
+        let names = &self.program.vars;
+        let target = request.url.render(&vars, names);
+        let mut url = url::Url::parse(&target).map_err(|e| format!("`{target}` is not a valid URL: {e}"))?;
+        if !request.query.is_empty() {
+            let mut pairs = url.query_pairs_mut();
+            for (key, value) in &request.query {
+                pairs.append_pair(key, &value.render(&vars, names));
+            }
+        }
+        let mut headers = Vec::with_capacity(request.headers.len());
+        for (name, value) in &request.headers {
+            let text = value.render(&vars, names);
+            headers.push((name.clone(), HeaderValue::from_str(&text).map_err(|_| format!("header `{name}` has a value that cannot be sent: {text:?}"))?));
+        }
+        let body = match &request.body {
+            Body::None => Bytes::new(),
+            Body::Text(tpl) => Bytes::from(tpl.render(&vars, names)),
+            Body::Json(json) => Bytes::from(render_json(json, &vars, names).to_string()),
+            Body::Form(fields) => {
+                let mut form = url::form_urlencoded::Serializer::new(String::new());
+                for (key, value) in fields {
+                    form.append_pair(key, &value.render(&vars, names));
+                }
+                Bytes::from(form.finish())
+            }
+            Body::File(bytes) => bytes.clone(),
+        };
+        Ok(Prepared { method: request.method.clone(), url, headers, body })
+    }
+
+    async fn request(&self, request: &Request, tx: Option<&Tx>) -> Result<(), Abort> {
+        let name = self.render(&request.name);
+        let started = Instant::now();
+        let limit = request.timeout.unwrap_or(self.program.response_timeout);
+        let outcome = match self.prepare(request) {
+            Ok(prepared) => match tokio::time::timeout(limit, self.client.send(prepared, request.needs_body, request.follow_redirects)).await {
+                Ok(result) => result,
+                Err(_) => Err(format!("no complete response within {}", crate::metrics::human(limit))),
+            },
+            Err(message) => Err(message),
+        };
+        let elapsed = started.elapsed();
+        let (ok, error, response) = match outcome {
+            Ok(response) => {
+                let problems = self.evaluate(request, &response, elapsed);
+                (problems.is_empty(), if problems.is_empty() { None } else { Some(problems.join("\n       ")) }, Some(response))
+            }
+            Err(message) => (false, Some(message), None),
+        };
+        let (sent, received) = response.as_ref().map(|r| (r.sent, r.received)).unwrap_or((0, 0));
+        self.recorder.borrow_mut().record(&Sample {
+            kind: Kind::Request,
+            name: &name,
+            ok,
+            elapsed,
+            latency: response.as_ref().map(|r| r.latency).unwrap_or(elapsed),
+            connect: response.as_ref().and_then(|r| r.connect),
+            sent,
+            received,
+            status: response.as_ref().map(|r| r.status).unwrap_or(0),
+            error: error.as_deref(),
+        });
+        if let Some(tx) = tx {
+            tx.sent.set(tx.sent.get() + sent);
+            tx.received.set(tx.received.get() + received);
+            if !ok {
+                tx.failed.set(true);
+            }
+        }
+        if ok {
+            return Ok(());
+        }
+        match self.on_error {
+            OnError::Continue => Ok(()),
+            OnError::NextIteration => Err(Abort::NextIteration),
+            OnError::StopUser => Err(Abort::StopUser),
+            OnError::StopTest => Err(Abort::StopTest),
+        }
+    }
+
+    /// Runs checks and extractors. Returns what failed, in the author's terms.
+    fn evaluate(&self, request: &Request, response: &Response, elapsed: Duration) -> Vec<String> {
+        let mut problems = Vec::new();
+        let text = String::from_utf8_lossy(&response.body);
+        let mut json: Option<Option<serde_json::Value>> = None;
+        let mut parsed = |text: &str| json.get_or_insert_with(|| serde_json::from_str(text).ok()).clone();
+
+        let checks_status = request.checks.iter().any(|c| !c.status.is_empty());
+        if !checks_status && response.status >= 400 {
+            problems.push(format!("status {}", response.status));
+        }
+        for check in &request.checks {
+            if !check.status.is_empty() && !check.status.contains(&response.status) {
+                let wanted = check.status.iter().map(u16::to_string).collect::<Vec<_>>().join(" or ");
+                problems.push(format!("status {}, expected {wanted}", response.status));
+            }
+            if let Some(needle) = &check.contains {
+                let needle = self.render(needle);
+                if !text.contains(&needle) {
+                    problems.push(format!("the body does not contain `{needle}`"));
+                }
+            }
+            if let Some(needle) = &check.not_contains {
+                let needle = self.render(needle);
+                if text.contains(&needle) {
+                    problems.push(format!("the body contains `{needle}`"));
+                }
+            }
+            if let Some(regex) = &check.regex {
+                if !regex.is_match(&text) {
+                    problems.push(format!("the body does not match `{}`", regex.as_str()));
+                }
+            }
+            if let Some(path) = &check.jsonpath {
+                match parsed(&text) {
+                    None => problems.push("the body is not JSON".to_owned()),
+                    Some(value) => {
+                        let found: Vec<String> = path.query(&value).all().into_iter().map(json_text).collect();
+                        match &check.equals {
+                            _ if found.is_empty() => problems.push(format!("`{path}` selects nothing")),
+                            Some(expected) => {
+                                let expected = self.render(expected);
+                                if !found.iter().any(|v| *v == expected) {
+                                    problems.push(format!("`{path}` is `{}`, expected `{expected}`", found[0]));
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                }
+            }
+            if let Some(limit) = check.max_duration {
+                if elapsed > limit {
+                    problems.push(format!("took {}, limit {}", crate::metrics::human(elapsed), crate::metrics::human(limit)));
+                }
+            }
+            if let Some(limit) = check.max_size {
+                if response.received > limit {
+                    problems.push(format!("received {} bytes, limit {limit}", response.received));
+                }
+            }
+        }
+
+        for extractor in &request.extract {
+            let found: Vec<String> = match &extractor.source {
+                Source::Regex(regex, group) => regex.captures_iter(&text).filter_map(|c| c.get(*group).map(|m| m.as_str().to_owned())).collect(),
+                Source::JsonPath(path) => match parsed(&text) {
+                    Some(value) => path.query(&value).all().into_iter().map(json_text).collect(),
+                    None => Vec::new(),
+                },
+                Source::Header(name) => response.headers.get_all(name).iter().filter_map(|v| v.to_str().ok().map(str::to_owned)).collect(),
+                Source::Boundary(left, right) => {
+                    let mut out = Vec::new();
+                    let mut rest: &str = &text;
+                    while let Some(start) = rest.find(left.as_str()) {
+                        let after = &rest[start + left.len()..];
+                        match after.find(right.as_str()) {
+                            Some(end) => {
+                                out.push(after[..end].to_owned());
+                                rest = &after[end + right.len()..];
+                            }
+                            None => break,
+                        }
+                    }
+                    out
+                }
+            };
+            let chosen = match extractor.which {
+                _ if found.is_empty() => None,
+                Which::First => found.into_iter().next(),
+                Which::Random => {
+                    let index = self.rng.borrow_mut().usize(0..found.len());
+                    found.into_iter().nth(index)
+                }
+                Which::Nth(n) => found.into_iter().nth(n - 1),
+                Which::All => Some(found.join("\n")),
+            };
+            match chosen.or_else(|| extractor.default.as_ref().map(|d| self.render(d))) {
+                Some(value) => self.set(extractor.slot, value),
+                None => problems.push(format!("extractor `{}` found nothing", self.program.vars[extractor.slot])),
+            }
+        }
+        problems
+    }
+}
+
+fn json_text(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn render_json(json: &Json, vars: &[Option<String>], names: &[String]) -> serde_json::Value {
+    match json {
+        Json::Literal(value) => value.clone(),
+        Json::Text(tpl) => serde_json::Value::String(tpl.render(vars, names)),
+        Json::Array(items) => serde_json::Value::Array(items.iter().map(|j| render_json(j, vars, names)).collect()),
+        Json::Object(fields) => serde_json::Value::Object(fields.iter().map(|(k, j)| (k.clone(), render_json(j, vars, names))).collect()),
+    }
+}
