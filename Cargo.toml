@@ -4,6 +4,7 @@ members = [
     "crates/bt-plan",
     "crates/bt-cli",
     "crates/bt-engine",
+    "crates/bt-writer-db",
     "benches/script-engines/common",
     "benches/script-engines/native",
     "benches/script-engines/quickjs",

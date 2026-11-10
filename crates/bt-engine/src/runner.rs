@@ -25,6 +25,8 @@ pub struct Options {
     pub validate: bool,
     /// No progress lines.
     pub quiet: bool,
+    /// Write results to BreakTest DB.
+    pub writer: Option<bt_writer_db::Config>,
 }
 
 /// What one worker thread has to start.
@@ -103,21 +105,46 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
     let stop = Arc::new(AtomicBool::new(false));
     let started = Instant::now();
     let scenario_name = scenario_name.clone();
+    let plans: Vec<Vec<Task>> = plans.into_iter().filter(|tasks| !tasks.is_empty()).collect();
+    // Registering with the store first means a wrong URL or token stops the run before any load.
+    let writer = match &options.writer {
+        Some(config) if !options.validate => Some((bt_writer_db::Writer::start(config.clone(), plans.len(), stop.clone())?, config.clone())),
+        _ => None,
+    };
+    crate::startup::phase("results store ready");
 
     let handles: Vec<_> = plans
         .into_iter()
-        .filter(|tasks| !tasks.is_empty())
-        .map(|tasks| {
+        .enumerate()
+        .map(|(index, tasks)| {
+            let sink = writer.as_ref().map(|(writer, config)| (writer.sender(), bt_writer_db::Rows::new(config)));
             let (program, tls, progress, stop, scenario_name) = (program.clone(), tls.clone(), progress.clone(), stop.clone(), scenario_name.clone());
             let (validate, profile, next_user) = (options.validate, options.profile.clone(), next_user.clone());
             std::thread::spawn(move || {
                 let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
                 let local = tokio::task::LocalSet::new();
                 let recorder = Rc::new(RefCell::new(Recorder::new(progress.clone(), validate)));
+                let sender = sink.map(|(sender, rows)| {
+                    recorder.borrow_mut().rows = Some(rows);
+                    sender
+                });
                 // Compiled once here, shared by every user of this thread.
                 let scripts = if program.scripts.is_empty() { None } else { Some(Rc::new(RefCell::new(crate::script::Engine::new(&program.scripts).expect("scripts were checked before the run")))) };
                 let worker = Rc::new(Worker { program, tls, dns: Dns::default(), recorder: recorder.clone(), stop, started, validate, profile, scenario: scenario_name, scripts, users: next_user });
                 local.block_on(&runtime, async {
+                    // Hand this thread's rows to the writer once a second.
+                    let handover = sender.clone().map(|sender| {
+                        let recorder = recorder.clone();
+                        tokio::task::spawn_local(async move {
+                            loop {
+                                tokio::time::sleep(Duration::from_secs(1)).await;
+                                let chunk = recorder.borrow_mut().rows.as_mut().map(|rows| rows.take());
+                                if let Some(chunk) = chunk {
+                                    let _ = sender.send(bt_writer_db::Message::Rows { worker: index, chunk, last: false });
+                                }
+                            }
+                        })
+                    });
                     let mut running = Vec::new();
                     for task in tasks {
                         let worker = worker.clone();
@@ -137,6 +164,15 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
                     for task in running {
                         let _ = task.await;
                     }
+                    if let Some(handover) = handover {
+                        handover.abort();
+                    }
+                    if let Some(sender) = sender {
+                        let chunk = recorder.borrow_mut().rows.as_mut().map(|rows| rows.take());
+                        if let Some(chunk) = chunk {
+                            let _ = sender.send(bt_writer_db::Message::Rows { worker: index, chunk, last: true });
+                        }
+                    }
                 });
                 drop(worker);
                 drop(local);
@@ -145,7 +181,9 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
         })
         .collect();
 
-    let reporter = if options.quiet || options.validate {
+    let print = !(options.quiet || options.validate);
+    let users_to = writer.as_ref().map(|(writer, _)| writer.sender());
+    let reporter = if !print && users_to.is_none() {
         None
     } else {
         let (progress, stop) = (progress.clone(), Arc::new(AtomicBool::new(false)));
@@ -153,10 +191,24 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
         let handle = std::thread::spawn(move || {
             let mut last = 0;
             let mut ticks = 0u64;
+            let report_users = |progress: &Progress| {
+                if let Some(sender) = &users_to {
+                    let message = bt_writer_db::Message::Users {
+                        at: std::time::SystemTime::now(),
+                        active: progress.users.load(Ordering::Relaxed) as i32,
+                        started: progress.users_started.load(Ordering::Relaxed) as i32,
+                        finished: progress.users_finished.load(Ordering::Relaxed) as i32,
+                    };
+                    let _ = sender.send(message);
+                }
+            };
             while !done.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(200));
                 ticks += 1;
-                if ticks.is_multiple_of(25) {
+                if ticks.is_multiple_of(5) {
+                    report_users(&progress);
+                }
+                if print && ticks.is_multiple_of(25) {
                     let requests = progress.requests.load(Ordering::Relaxed);
                     let seconds = started.elapsed().as_secs();
                     eprintln!(
@@ -171,6 +223,8 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
                     last = requests;
                 }
             }
+            // One last count, so the store sees the users end.
+            report_users(&progress);
         });
         Some((handle, stop))
     };
@@ -185,7 +239,9 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
         done.store(true, Ordering::Relaxed);
         let _ = handle.join();
     }
+    let written = writer.map(|(writer, _)| writer.finish());
     Ok(Summary {
+        written,
         entries: merged.entries,
         elapsed,
         dropped_arrivals: progress.dropped_arrivals.load(Ordering::Relaxed),
@@ -242,6 +298,7 @@ impl Worker {
         let user = self.user(workload);
         let progress = self.recorder.borrow().progress.clone();
         progress.users.fetch_add(1, Ordering::Relaxed);
+        progress.users_started.fetch_add(1, Ordering::Relaxed);
         let mut done = 0u64;
         loop {
             if self.stop.load(Ordering::Relaxed) || iterations.is_some_and(|n| done >= n) || deadline.is_some_and(|d| tokio::time::Instant::now() >= d) {
@@ -273,6 +330,7 @@ impl Worker {
             }
         }
         progress.users.fetch_sub(1, Ordering::Relaxed);
+        progress.users_finished.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Open model: users arrive at a rate, each runs the flow once.
@@ -300,10 +358,12 @@ impl Worker {
                 let steps = &worker.program.flows[&workload.flow].steps;
                 let user = worker.user(workload);
                 progress.users.fetch_add(1, Ordering::Relaxed);
+                progress.users_started.fetch_add(1, Ordering::Relaxed);
                 if let Err(Abort::StopTest) = user.iteration(steps).await {
                     worker.stop.store(true, Ordering::Relaxed);
                 }
                 progress.users.fetch_sub(1, Ordering::Relaxed);
+                progress.users_finished.fetch_add(1, Ordering::Relaxed);
                 alive.set(alive.get() - 1);
             }));
             running.retain(|task| !task.is_finished());

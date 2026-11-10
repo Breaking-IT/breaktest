@@ -14,6 +14,7 @@ The plan and the decisions behind it are in [docs/PLAN.md](docs/PLAN.md).
 | 1. Plan format | `bt check` and `bt schema` work; `bt fmt` waits for the comment-preserving YAML editing needed by the Studio |
 | 2. Engine core | First slice runs: `bt run` and `bt validate` over HTTP/1.1 and HTTP/2, closed and open workloads. [Measurement](benches/http/README.md). HTTP/1.1 uses a lean connection: 1.5 KB per idle user over HTTP, 10 KB over HTTPS. Not yet: lean HTTP/2, HTTP/3 |
 | 3. Scripting | JavaScript on V8 runs: `script` steps, `before`/`after` hooks, `if`, `while`. Not yet: browser-style globals (`atob`, `crypto`, `URL`), script time limits |
+| 4. BreakTest DB writer | `bt run --db-url ...` writes requests, transactions, failed-request details and virtual users, verified by reading a run back from the real store. Not yet: generator CPU/memory metrics, live results stream for the Studio |
 
 ## Try it
 
@@ -29,6 +30,20 @@ cargo run -p bt-engine --example shop_server
 cargo test
 ```
 
+Writing results to BreakTest DB:
+
+```bash
+bt run plan.yaml --db-url http://localhost:8099 --db-run-id RUN --db-token TOKEN
+```
+
+The platform supplies the run and its producer token. For a stand-alone run, give
+`--db-admin-token` instead and `bt` creates the run itself. The test that writes to a real
+store and reads it back needs the store's binary:
+
+```bash
+BREAKTEST_DB_BIN=/path/to/breaktest-db cargo test -p bt-engine --test breaktest_db
+```
+
 `bt check` reads a plan and the files it includes and reports everything it can find wrong
 without running it, each with file, line and column. `--format json` gives the same list to
 tools; `--strict` fails on warnings too.
@@ -38,6 +53,7 @@ tools; `--strict` fails on warnings too.
 ```
 crates/bt-plan           plan format: YAML model, loading with includes, static checks, JSON Schema
 crates/bt-engine         the load engine: plan compiler, HTTP client, step executor, runner, results
+crates/bt-writer-db      BreakTest DB writer (`breaktest-db-v1`)
 crates/bt-cli            the `bt` command
 schemas/                 generated JSON Schema for editors (`bt schema`)
 examples/shop            example plan with an included flow, a CSV file and a script
@@ -45,5 +61,5 @@ benches/script-engines   scripting-language benchmark
 benches/http             CPU and memory next to a raw hyper + rustls client
 ```
 
-Planned crates: `bt-http` (split out of the engine with the lean buffers), `bt-script`, `bt-metrics`, `bt-writer-db`,
+Planned crates: `bt-http` (split out of the engine with the lean buffers), `bt-script`, `bt-metrics`,
 `bt-control`, `bt-recorder`, and `apps/studio`.

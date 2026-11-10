@@ -77,3 +77,16 @@ script about 2 ms, done twice at the moment (once to check the scripts, once on 
 Loading the 61 MB binary before `main` adds about 1.5 ms more, measured separately as the
 difference between launching `bt --version` and `/usr/bin/true`. The very first run after
 a build is slower (12 to 34 ms) because the binary is not in the file cache yet.
+
+### Writing to BreakTest DB
+
+1000 users, about 4800 requests/s over HTTPS for 15 s, with and without `--db-url` (a local
+store):
+
+|                 | CPU, whole run | Peak memory | Sent to the store            |
+|-----------------|---------------:|------------:|------------------------------|
+| No writer       |          2.6 s |       20 MB | –                            |
+| BreakTest DB    |          2.3 s |       28 MB | 72,394 rows, 16 batches, 0.2 MB |
+
+The CPU difference is within the run-to-run spread. Start-up with the writer is about 30 ms
+instead of 4 ms: creating the run in the store and registering with it take two round trips.

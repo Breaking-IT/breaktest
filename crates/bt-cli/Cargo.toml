@@ -11,5 +11,6 @@ path = "src/main.rs"
 [dependencies]
 bt-plan = { path = "../bt-plan" }
 bt-engine = { path = "../bt-engine" }
-clap = { version = "4", features = ["derive"] }
+bt-writer-db = { path = "../bt-writer-db" }
+clap = { version = "4", features = ["derive", "env"] }
 serde_json = "1"

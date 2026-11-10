@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 bt-plan = { path = "../bt-plan" }
+bt-writer-db = { path = "../bt-writer-db" }
 bytes = "1"
 fastrand = "2"
 flate2 = "1"
@@ -28,5 +29,6 @@ v8 = "152"
 webpki-roots = "1"
 
 [dev-dependencies]
+ureq = "3"
 hyper = { version = "1", features = ["server"] }
 tokio = { version = "1", features = ["rt", "net", "time", "macros", "sync"] }
