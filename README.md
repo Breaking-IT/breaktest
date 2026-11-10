@@ -12,7 +12,7 @@ The plan and the decisions behind it are in [docs/PLAN.md](docs/PLAN.md).
 |---|---|
 | 0. Scripting language | Done: JavaScript on V8. [Report](benches/script-engines/REPORT.md) |
 | 1. Plan format | `bt check` and `bt schema` work; `bt fmt` waits for the comment-preserving YAML editing needed by the Studio |
-| 2. Engine core | Not started |
+| 2. Engine core | First slice runs: `bt run` and `bt validate` over HTTP/1.1 and HTTP/2, closed and open workloads. [Measurement](benches/http/README.md). Not yet: scripts, lean connection buffers, HTTP/3 |
 
 ## Try it
 
@@ -21,7 +21,11 @@ cargo run -p bt-cli -- check examples/shop/shop.yaml
 ```
 
 ```bash
-cargo test -p bt-plan
+cargo run -p bt-engine --example shop_server
+```
+
+```bash
+cargo test
 ```
 
 `bt check` reads a plan and the files it includes and reports everything it can find wrong
@@ -32,11 +36,13 @@ tools; `--strict` fails on warnings too.
 
 ```
 crates/bt-plan           plan format: YAML model, loading with includes, static checks, JSON Schema
+crates/bt-engine         the load engine: plan compiler, HTTP client, step executor, runner, results
 crates/bt-cli            the `bt` command
 schemas/                 generated JSON Schema for editors (`bt schema`)
 examples/shop            example plan with an included flow, a CSV file and a script
 benches/script-engines   scripting-language benchmark
+benches/http             CPU and memory next to a raw hyper + rustls client
 ```
 
-Planned crates: `bt-http`, `bt-script`, `bt-engine`, `bt-metrics`, `bt-writer-db`,
+Planned crates: `bt-http` (split out of the engine with the lean buffers), `bt-script`, `bt-metrics`, `bt-writer-db`,
 `bt-control`, `bt-recorder`, and `apps/studio`.

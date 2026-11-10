@@ -1,0 +1,81 @@
+//! A tiny shop API to try plans against.
+//!
+//!     cargo run -p bt-engine --example shop_server            (listens on 127.0.0.1:8080)
+//!
+//! The end-to-end tests start the same server on a free port.
+
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::body::Incoming;
+use hyper::service::service_fn;
+use hyper::{Request, Response, StatusCode};
+use hyper_util::rt::TokioIo;
+use std::convert::Infallible;
+use std::io::Write;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static ORDERS: AtomicU64 = AtomicU64::new(1000);
+
+fn json(status: StatusCode, body: String) -> Response<Full<Bytes>> {
+    Response::builder().status(status).header("content-type", "application/json").body(Full::new(Bytes::from(body))).unwrap()
+}
+
+async fn handle(request: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infallible> {
+    let path = request.uri().path().to_owned();
+    let query = request.uri().query().unwrap_or("").to_owned();
+    let cookie = request.headers().get("cookie").and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
+    let method = request.method().clone();
+    let body = request.into_body().collect().await.map(|b| b.to_bytes()).unwrap_or_default();
+    Ok(match (method.as_str(), path.as_str()) {
+        ("GET", "/api/home") => json(StatusCode::OK, r#"{"title":"Shop","ok":true}"#.into()),
+        ("GET", "/api/categories") => json(StatusCode::OK, r#"{"categories":[{"slug": "shoes"},{"slug": "hats"},{"slug": "coats"}]}"#.into()),
+        ("GET", "/api/products") => json(StatusCode::OK, format!(r#"{{"query":"{query}","products":[{{"id":1,"name":"Boot"}},{{"id":2,"name":"Cap"}}]}}"#)),
+        ("POST", "/api/checkout") => {
+            let valid = serde_json::from_slice::<serde_json::Value>(&body).is_ok_and(|v| v.get("email").is_some());
+            if !valid {
+                json(StatusCode::BAD_REQUEST, r#"{"error":"email is required"}"#.into())
+            } else {
+                let id = ORDERS.fetch_add(1, Ordering::Relaxed);
+                let mut response = json(StatusCode::CREATED, format!(r#"{{"id":{id}}}"#));
+                response.headers_mut().insert("set-cookie", format!("session=s{id}; Path=/").parse().unwrap());
+                response
+            }
+        }
+        ("GET", p) if p.starts_with("/api/orders/") => {
+            // Only the buyer, recognised by the session cookie, may see the order.
+            if cookie.contains(&format!("session=s{}", &p["/api/orders/".len()..])) {
+                json(StatusCode::OK, r#"{"status":"paid"}"#.into())
+            } else {
+                json(StatusCode::UNAUTHORIZED, r#"{"error":"not your order"}"#.into())
+            }
+        }
+        ("GET", "/redirect") => Response::builder().status(StatusCode::FOUND).header("location", "/api/home").body(Full::new(Bytes::new())).unwrap(),
+        ("GET", "/gzip") => {
+            let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            encoder.write_all(br#"{"compressed":true,"token":"abc123"}"#).unwrap();
+            Response::builder().header("content-encoding", "gzip").header("content-type", "application/json").body(Full::new(Bytes::from(encoder.finish().unwrap()))).unwrap()
+        }
+        ("GET", "/slow") => {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            json(StatusCode::OK, r#"{"slow":true}"#.into())
+        }
+        _ => json(StatusCode::NOT_FOUND, r#"{"error":"not found"}"#.into()),
+    })
+}
+
+pub async fn serve(listener: tokio::net::TcpListener) {
+    loop {
+        let Ok((stream, _)) = listener.accept().await else { continue };
+        tokio::spawn(async move {
+            let _ = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(stream), service_fn(handle)).await;
+        });
+    }
+}
+
+#[allow(dead_code)]
+#[tokio::main(flavor = "current_thread")]
+async fn main() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await.expect("port 8080 is in use");
+    println!("shop server on http://127.0.0.1:8080");
+    serve(listener).await;
+}

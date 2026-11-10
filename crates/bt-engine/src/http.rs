@@ -1,0 +1,423 @@
+//! The HTTP client of one virtual user: its own connections and cookies, like a browser.
+//!
+//! Everything here runs on one worker thread, so nothing is locked. HTTP/2 is used when the
+//! server offers it through ALPN, HTTP/1.1 otherwise.
+
+use bytes::{Bytes, BytesMut};
+use http::header::{ACCEPT_ENCODING, CONTENT_ENCODING, COOKIE, HOST, LOCATION, SET_COOKIE};
+use http::{HeaderMap, HeaderName, HeaderValue, Method, Request};
+use http_body_util::{BodyExt, Full};
+use hyper::client::conn::{http1, http2};
+use hyper_util::rt::TokioIo;
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::io::Read;
+use std::net::SocketAddr;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::TcpStream;
+use url::Url;
+
+/// Largest response body kept for extractors and checks.
+const BODY_LIMIT: usize = 16 * 1024 * 1024;
+
+trait Stream: AsyncRead + AsyncWrite + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Unpin> Stream for T {}
+
+#[derive(Clone)]
+struct LocalExec;
+
+impl<F: Future + 'static> hyper::rt::Executor<F> for LocalExec {
+    fn execute(&self, future: F) {
+        tokio::task::spawn_local(async move {
+            future.await;
+        });
+    }
+}
+
+/// TLS settings shared by all users. Sessions are not resumed across users: every new
+/// connection is a full handshake.
+pub struct Tls {
+    config: Arc<rustls::ClientConfig>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Versions {
+    Auto,
+    Http11,
+    Http2,
+}
+
+impl Tls {
+    pub fn new(versions: Versions, insecure: bool) -> Tls {
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let builder = rustls::ClientConfig::builder_with_provider(provider.clone()).with_safe_default_protocol_versions().expect("tls versions");
+        let mut config = if insecure {
+            builder.dangerous().with_custom_certificate_verifier(Arc::new(NoVerify(provider))).with_no_client_auth()
+        } else {
+            let mut roots = rustls::RootCertStore::empty();
+            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            builder.with_root_certificates(roots).with_no_client_auth()
+        };
+        config.alpn_protocols = match versions {
+            Versions::Auto => vec![b"h2".to_vec(), b"http/1.1".to_vec()],
+            Versions::Http11 => vec![b"http/1.1".to_vec()],
+            Versions::Http2 => vec![b"h2".to_vec()],
+        };
+        config.resumption = rustls::client::Resumption::disabled();
+        Tls { config: Arc::new(config) }
+    }
+}
+
+#[derive(Debug)]
+struct NoVerify(Arc<rustls::crypto::CryptoProvider>);
+
+impl rustls::client::danger::ServerCertVerifier for NoVerify {
+    fn verify_server_cert(&self, _: &CertificateDer<'_>, _: &[CertificateDer<'_>], _: &ServerName<'_>, _: &[u8], _: UnixTime) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &rustls::DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+    }
+
+    fn verify_tls13_signature(&self, message: &[u8], cert: &CertificateDer<'_>, dss: &rustls::DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+#[derive(Clone, Hash, PartialEq, Eq)]
+struct Origin {
+    https: bool,
+    host: Box<str>,
+    port: u16,
+}
+
+enum Conn {
+    H1(http1::SendRequest<Full<Bytes>>),
+    H2(http2::SendRequest<Full<Bytes>>),
+}
+
+struct Cookie {
+    name: String,
+    value: String,
+    domain: String,
+    host_only: bool,
+    path: String,
+    secure: bool,
+}
+
+/// Name resolution, cached per worker thread.
+pub type Dns = Rc<RefCell<HashMap<(Box<str>, u16), SocketAddr>>>;
+
+pub struct Client {
+    tls: Arc<Tls>,
+    dns: Dns,
+    idle: RefCell<HashMap<Origin, Vec<Conn>>>,
+    cookies: RefCell<Vec<Cookie>>,
+    use_cookies: bool,
+    connect_timeout: Duration,
+}
+
+pub struct Prepared {
+    pub method: Method,
+    pub url: Url,
+    pub headers: Vec<(HeaderName, HeaderValue)>,
+    pub body: Bytes,
+}
+
+pub struct Response {
+    pub status: u16,
+    pub headers: HeaderMap,
+    /// Decoded body when it was asked for, empty otherwise.
+    pub body: Bytes,
+    /// Time to the first byte of the response, connect time included.
+    pub latency: Duration,
+    /// Set when this request opened a connection.
+    pub connect: Option<Duration>,
+    pub sent: u64,
+    pub received: u64,
+    pub http2: bool,
+}
+
+impl Client {
+    pub fn new(tls: Arc<Tls>, dns: Dns, use_cookies: bool, connect_timeout: Duration) -> Client {
+        Client { tls, dns, idle: RefCell::new(HashMap::new()), cookies: RefCell::new(Vec::new()), use_cookies, connect_timeout }
+    }
+
+    /// Become a new user: no connections, no cookies.
+    pub fn reset(&self) {
+        self.idle.borrow_mut().clear();
+        self.cookies.borrow_mut().clear();
+    }
+
+    /// Sends a request and reads the whole response, following redirects when asked.
+    pub async fn send(&self, mut request: Prepared, want_body: bool, follow: bool) -> Result<Response, String> {
+        let mut connect = None;
+        let mut sent = 0;
+        let mut received = 0;
+        for _ in 0..10 {
+            let mut response = self.once(&request, want_body).await?;
+            connect = connect.or(response.connect);
+            sent += response.sent;
+            received += response.received;
+            let redirect = matches!(response.status, 301 | 302 | 303 | 307 | 308);
+            let location = response.headers.get(LOCATION).and_then(|v| v.to_str().ok()).and_then(|l| request.url.join(l).ok());
+            match location {
+                Some(next) if follow && redirect => {
+                    if matches!(response.status, 301 | 302 | 303) && request.method != Method::GET && request.method != Method::HEAD {
+                        request.method = Method::GET;
+                        request.body = Bytes::new();
+                        request.headers.retain(|(name, _)| name != http::header::CONTENT_TYPE && name != http::header::CONTENT_LENGTH);
+                    }
+                    request.url = next;
+                }
+                _ => {
+                    response.connect = connect;
+                    response.sent = sent;
+                    response.received = received;
+                    return Ok(response);
+                }
+            }
+        }
+        Err("more than 10 redirects".into())
+    }
+
+    async fn once(&self, request: &Prepared, want_body: bool) -> Result<Response, String> {
+        let origin = Origin {
+            https: match request.url.scheme() {
+                "https" => true,
+                "http" => false,
+                other => return Err(format!("unsupported URL scheme `{other}`")),
+            },
+            host: request.url.host_str().ok_or("the URL has no host")?.into(),
+            port: request.url.port_or_known_default().unwrap_or(80),
+        };
+        let begin = Instant::now();
+        // A kept-alive connection can have been closed by the server; retry once on a new one.
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let (mut conn, connect) = match self.checkout(&origin) {
+                Some(conn) => (conn, None),
+                None => {
+                    let conn = tokio::time::timeout(self.connect_timeout, self.connect(&origin)).await.map_err(|_| format!("connect to {}:{} timed out", origin.host, origin.port))??;
+                    (conn, Some(begin.elapsed()))
+                }
+            };
+            let reused = connect.is_none();
+            let (built, sent) = self.build(request, &origin, matches!(conn, Conn::H2(_)))?;
+            let result = match &mut conn {
+                Conn::H1(sender) => match sender.ready().await {
+                    Ok(()) => sender.send_request(built).await,
+                    Err(e) => Err(e),
+                },
+                Conn::H2(sender) => sender.send_request(built).await,
+            };
+            let response = match result {
+                Ok(response) => response,
+                Err(_) if reused && attempt == 1 => continue,
+                Err(e) => return Err(describe(&e)),
+            };
+            let latency = begin.elapsed();
+            let (parts, mut body) = response.into_parts();
+            let mut received: u64 = 20 + parts.headers.iter().map(|(k, v)| k.as_str().len() + v.len() + 4).sum::<usize>() as u64;
+            let mut kept = BytesMut::new();
+            while let Some(frame) = body.frame().await {
+                let frame = frame.map_err(|e| describe(&e))?;
+                if let Some(data) = frame.data_ref() {
+                    received += data.len() as u64;
+                    if want_body && kept.len() < BODY_LIMIT {
+                        kept.extend_from_slice(data);
+                    }
+                }
+            }
+            if self.use_cookies {
+                self.store_cookies(&origin, request.url.path(), &parts.headers);
+            }
+            let http2 = matches!(conn, Conn::H2(_));
+            self.checkin(origin, conn, reused);
+            let body = if want_body { decode(&parts.headers, kept.freeze())? } else { Bytes::new() };
+            return Ok(Response { status: parts.status.as_u16(), headers: parts.headers, body, latency, connect, sent, received, http2 });
+        }
+    }
+
+    fn checkout(&self, origin: &Origin) -> Option<Conn> {
+        let mut idle = self.idle.borrow_mut();
+        let conns = idle.get_mut(origin)?;
+        loop {
+            match conns.last() {
+                Some(Conn::H2(sender)) if !sender.is_closed() => return Some(Conn::H2(sender.clone())),
+                Some(Conn::H1(sender)) if !sender.is_closed() => return conns.pop(),
+                Some(_) => {
+                    conns.pop();
+                }
+                None => return None,
+            }
+        }
+    }
+
+    fn checkin(&self, origin: Origin, conn: Conn, reused: bool) {
+        match conn {
+            // A multiplexed connection stays in the pool while in use; only a new one is added.
+            Conn::H2(_) if reused => {}
+            Conn::H2(sender) => self.idle.borrow_mut().entry(origin).or_default().push(Conn::H2(sender)),
+            Conn::H1(sender) => {
+                if !sender.is_closed() {
+                    self.idle.borrow_mut().entry(origin).or_default().push(Conn::H1(sender));
+                }
+            }
+        }
+    }
+
+    async fn connect(&self, origin: &Origin) -> Result<Conn, String> {
+        let key = (origin.host.clone(), origin.port);
+        let cached = self.dns.borrow().get(&key).copied();
+        let address = match cached {
+            Some(address) => address,
+            None => {
+                let address = tokio::net::lookup_host((&*origin.host, origin.port))
+                    .await
+                    .map_err(|e| format!("cannot resolve {}: {e}", origin.host))?
+                    .next()
+                    .ok_or_else(|| format!("{} has no address", origin.host))?;
+                self.dns.borrow_mut().insert(key, address);
+                address
+            }
+        };
+        let tcp = TcpStream::connect(address).await.map_err(|e| format!("cannot connect to {}:{}: {e}", origin.host, origin.port))?;
+        let _ = tcp.set_nodelay(true);
+        let (stream, http2): (Box<dyn Stream>, bool) = if origin.https {
+            let name = ServerName::try_from(origin.host.to_string()).map_err(|_| format!("`{}` is not a valid server name", origin.host))?;
+            let tls = tokio_rustls::TlsConnector::from(self.tls.config.clone()).connect(name, tcp).await.map_err(|e| format!("TLS handshake with {} failed: {e}", origin.host))?;
+            let http2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");
+            (Box::new(tls), http2)
+        } else {
+            (Box::new(tcp), false)
+        };
+        let io = TokioIo::new(stream);
+        if http2 {
+            let (sender, connection) = http2::handshake(LocalExec, io).await.map_err(|e| describe(&e))?;
+            tokio::task::spawn_local(async move {
+                let _ = connection.await;
+            });
+            Ok(Conn::H2(sender))
+        } else {
+            let (sender, connection) = http1::handshake(io).await.map_err(|e| describe(&e))?;
+            tokio::task::spawn_local(async move {
+                let _ = connection.await;
+            });
+            Ok(Conn::H1(sender))
+        }
+    }
+
+    fn build(&self, request: &Prepared, origin: &Origin, http2: bool) -> Result<(Request<Full<Bytes>>, u64), String> {
+        let path = match request.url.query() {
+            Some(query) => format!("{}?{query}", request.url.path()),
+            None => request.url.path().to_owned(),
+        };
+        // HTTP/2 carries scheme and authority in the request; HTTP/1.1 sends the path and a Host header.
+        let target = if http2 { request.url.as_str().to_owned() } else { path.clone() };
+        let mut builder = Request::builder().method(request.method.clone()).uri(target);
+        let mut sent = (request.method.as_str().len() + path.len() + 12) as u64 + request.body.len() as u64;
+        let headers = builder.headers_mut().ok_or("invalid request")?;
+        for (name, value) in &request.headers {
+            headers.append(name.clone(), value.clone());
+        }
+        if !http2 && !headers.contains_key(HOST) {
+            let default_port = if origin.https { 443 } else { 80 };
+            let host = if origin.port == default_port { origin.host.to_string() } else { format!("{}:{}", origin.host, origin.port) };
+            headers.insert(HOST, HeaderValue::from_str(&host).map_err(|_| "invalid host")?);
+        }
+        if !headers.contains_key(ACCEPT_ENCODING) {
+            headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+        }
+        if self.use_cookies && !headers.contains_key(COOKIE) {
+            if let Some(cookies) = self.cookie_header(origin, request.url.path()) {
+                headers.insert(COOKIE, HeaderValue::from_str(&cookies).map_err(|_| "invalid cookie value")?);
+            }
+        }
+        sent += headers.iter().map(|(k, v)| k.as_str().len() + v.len() + 4).sum::<usize>() as u64;
+        let built = builder.body(Full::new(request.body.clone())).map_err(|e| format!("invalid request: {e}"))?;
+        Ok((built, sent))
+    }
+
+    fn cookie_header(&self, origin: &Origin, path: &str) -> Option<String> {
+        let cookies = self.cookies.borrow();
+        let mut out = String::new();
+        for cookie in cookies.iter() {
+            let domain_ok = if cookie.host_only { *origin.host == *cookie.domain } else { *origin.host == *cookie.domain || origin.host.ends_with(&format!(".{}", cookie.domain)) };
+            if domain_ok && path.starts_with(&cookie.path) && (!cookie.secure || origin.https) {
+                if !out.is_empty() {
+                    out.push_str("; ");
+                }
+                out.push_str(&cookie.name);
+                out.push('=');
+                out.push_str(&cookie.value);
+            }
+        }
+        if out.is_empty() { None } else { Some(out) }
+    }
+
+    fn store_cookies(&self, origin: &Origin, request_path: &str, headers: &HeaderMap) {
+        for header in headers.get_all(SET_COOKIE) {
+            let Ok(text) = header.to_str() else { continue };
+            let mut parts = text.split(';');
+            let Some((name, value)) = parts.next().and_then(|pair| pair.split_once('=')) else { continue };
+            let mut cookie = Cookie {
+                name: name.trim().to_owned(),
+                value: value.trim().to_owned(),
+                domain: origin.host.to_string(),
+                host_only: true,
+                path: request_path.rsplit_once('/').map(|(dir, _)| if dir.is_empty() { "/" } else { dir }).unwrap_or("/").to_owned(),
+                secure: false,
+            };
+            let mut expired = false;
+            for attribute in parts {
+                let (key, value) = attribute.split_once('=').map(|(k, v)| (k.trim(), v.trim())).unwrap_or((attribute.trim(), ""));
+                match key.to_ascii_lowercase().as_str() {
+                    "domain" if !value.is_empty() => {
+                        cookie.domain = value.trim_start_matches('.').to_ascii_lowercase();
+                        cookie.host_only = false;
+                    }
+                    "path" if value.starts_with('/') => cookie.path = value.to_owned(),
+                    "secure" => cookie.secure = true,
+                    "max-age" => expired = value.parse::<i64>().is_ok_and(|age| age <= 0),
+                    _ => {}
+                }
+            }
+            let mut cookies = self.cookies.borrow_mut();
+            cookies.retain(|c| !(c.name == cookie.name && c.domain == cookie.domain && c.path == cookie.path));
+            if !expired {
+                cookies.push(cookie);
+            }
+        }
+    }
+}
+
+fn decode(headers: &HeaderMap, body: Bytes) -> Result<Bytes, String> {
+    let gzip = headers.get(CONTENT_ENCODING).is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"gzip"));
+    if !gzip {
+        return Ok(body);
+    }
+    let mut out = Vec::with_capacity(body.len() * 4);
+    flate2::read::GzDecoder::new(&body[..]).take(BODY_LIMIT as u64).read_to_end(&mut out).map_err(|e| format!("the gzip body is damaged: {e}"))?;
+    Ok(Bytes::from(out))
+}
+
+fn describe(error: &hyper::Error) -> String {
+    let mut text = error.to_string();
+    let mut source = std::error::Error::source(error);
+    while let Some(inner) = source {
+        text = format!("{text}: {inner}");
+        source = inner.source();
+    }
+    text
+}

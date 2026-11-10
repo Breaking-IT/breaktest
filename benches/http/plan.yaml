@@ -1,0 +1,15 @@
+# Kept-alive users, each pacing one request: the `keepalive` scenario of BreakTest's
+# extras/http-cpu-bench. compare.sh fills in URL, USERS and PACING.
+version: 2
+name: Keepalive
+defaults:
+  http:
+    version: "VERSION"
+flows:
+  get:
+    steps:
+      - request: {name: GET, url: "URL"}
+scenarios:
+  keepalive:
+    workloads:
+      - {flow: get, users: USERS, rampUp: 1s, duration: DURATIONs, pacing: {fixed: PACINGms}}
