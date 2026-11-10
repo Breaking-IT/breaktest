@@ -1,0 +1,522 @@
+//! A lean HTTP/1.1 connection.
+//!
+//! An idle connection holds no buffers. Reading goes through buffers borrowed from the worker
+//! thread's pool for the length of one read: only one connection on a thread is being read at
+//! any instant, so a few buffers serve every connection. A connection keeps bytes of its own
+//! only while a response head is split across reads, and a body only when a step asked for it.
+
+use http::{HeaderMap, HeaderName, HeaderValue};
+use rustls::pki_types::ServerName;
+use std::cell::RefCell;
+use std::io::{self, Read, Write};
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Instant;
+use tokio::net::TcpStream;
+
+/// Size of a pooled buffer: room for a full TLS record and more.
+const BUFFER: usize = 32 * 1024;
+const HEAD_LIMIT: usize = 64 * 1024;
+
+/// Buffers shared by every connection of one worker thread.
+#[derive(Default)]
+pub struct Buffers {
+    free: RefCell<Vec<Vec<u8>>>,
+}
+
+impl Buffers {
+    pub fn take(&self) -> Vec<u8> {
+        self.free.borrow_mut().pop().unwrap_or_else(|| vec![0; BUFFER])
+    }
+
+    pub fn put(&self, buffer: Vec<u8>) {
+        let mut free = self.free.borrow_mut();
+        if free.len() < 8 && buffer.len() == BUFFER {
+            free.push(buffer);
+        }
+    }
+}
+
+pub enum Failure {
+    /// A kept-alive connection turned out to be closed before any reply; safe to retry on a
+    /// new connection.
+    Stale,
+    Error(String),
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Failure {
+        Failure::Error(message)
+    }
+}
+
+pub struct Reply {
+    pub status: u16,
+    pub headers: HeaderMap,
+    pub body: Vec<u8>,
+    pub first_byte: Instant,
+    /// Bytes on the wire, TLS framing included.
+    pub sent: u64,
+    pub received: u64,
+}
+
+pub struct LeanConn {
+    tcp: TcpStream,
+    tls: Option<Box<rustls::ClientConnection>>,
+    pub closed: bool,
+    used: bool,
+}
+
+/// `io::Write` over a non-blocking socket: reports `WouldBlock` instead of waiting.
+struct TryWriter<'a>(&'a TcpStream);
+
+impl Write for TryWriter<'_> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.0.try_write(data)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl LeanConn {
+    pub async fn connect(address: SocketAddr, tls: Option<(Arc<rustls::ClientConfig>, ServerName<'static>)>, buffers: &Buffers) -> Result<LeanConn, String> {
+        let tcp = TcpStream::connect(address).await.map_err(|e| format!("cannot connect to {address}: {e}"))?;
+        let _ = tcp.set_nodelay(true);
+        let mut conn = LeanConn { tcp, tls: None, closed: false, used: false };
+        if let Some((config, name)) = tls {
+            let host = name.to_str().into_owned();
+            let session = rustls::ClientConnection::new(config, name).map_err(|e| format!("TLS setup for {host} failed: {e}"))?;
+            conn.tls = Some(Box::new(session));
+            conn.handshake(buffers).await.map_err(|e| format!("TLS handshake with {host} failed: {e}"))?;
+        }
+        Ok(conn)
+    }
+
+    async fn handshake(&mut self, buffers: &Buffers) -> Result<(), String> {
+        loop {
+            self.flush_tls().await?;
+            let tls = self.tls.as_mut().expect("tls");
+            if !tls.is_handshaking() {
+                return Ok(());
+            }
+            self.tcp.readable().await.map_err(|e| e.to_string())?;
+            let mut net = buffers.take();
+            let read = self.tcp.try_read(&mut net);
+            let result = match read {
+                Ok(0) => Err("the server closed the connection".to_owned()),
+                Ok(n) => {
+                    let tls = self.tls.as_mut().expect("tls");
+                    let mut slice = &net[..n];
+                    let mut outcome = Ok(());
+                    while !slice.is_empty() && outcome.is_ok() {
+                        outcome = tls.read_tls(&mut slice).map_err(|e| e.to_string()).and_then(|_| tls.process_new_packets().map(|_| ()).map_err(|e| e.to_string()));
+                    }
+                    outcome
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(()),
+                Err(e) => Err(e.to_string()),
+            };
+            buffers.put(net);
+            result?;
+        }
+    }
+
+    /// Sends whatever TLS has ready. Returns the bytes written.
+    async fn flush_tls(&mut self) -> Result<u64, String> {
+        let mut sent = 0;
+        let Some(tls) = self.tls.as_mut() else { return Ok(0) };
+        while tls.wants_write() {
+            match tls.write_tls(&mut TryWriter(&self.tcp)) {
+                Ok(n) => sent += n as u64,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => self.tcp.writable().await.map_err(|e| e.to_string())?,
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Ok(sent)
+    }
+
+    async fn write(&mut self, mut data: &[u8]) -> Result<u64, String> {
+        let mut sent = 0;
+        if self.tls.is_some() {
+            // rustls buffers what it encrypts; hand it a record's worth at a time.
+            while !data.is_empty() {
+                let tls = self.tls.as_mut().expect("tls");
+                let n = tls.writer().write(&data[..data.len().min(16 * 1024)]).map_err(|e| e.to_string())?;
+                data = &data[n..];
+                sent += self.flush_tls().await?;
+            }
+            return Ok(sent);
+        }
+        while !data.is_empty() {
+            match self.tcp.try_write(data) {
+                Ok(n) => {
+                    data = &data[n..];
+                    sent += n as u64;
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => self.tcp.writable().await.map_err(|e| e.to_string())?,
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Ok(sent)
+    }
+
+    /// Sends one request and reads its response. `head` is the request line and headers.
+    pub async fn exchange(&mut self, buffers: &Buffers, head: &[u8], body: &[u8], head_method: bool, want_body: bool) -> Result<Reply, Failure> {
+        let reused = self.used;
+        self.used = true;
+        self.closed = true; // until the response is complete and the connection is known to be reusable
+        let mut sent = match self.write(head).await {
+            Ok(n) => n,
+            Err(_) if reused => return Err(Failure::Stale),
+            Err(e) => return Err(Failure::Error(e)),
+        };
+        sent += self.write(body).await?;
+
+        let mut parser = Parser::new(head_method, want_body);
+        let mut received = 0u64;
+        loop {
+            self.tcp.readable().await.map_err(|e| Failure::Error(e.to_string()))?;
+            let mut net = buffers.take();
+            let read = self.tcp.try_read(&mut net);
+            let n = match read {
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    buffers.put(net);
+                    continue;
+                }
+                Err(e) => {
+                    return Err(if reused && received == 0 { Failure::Stale } else { Failure::Error(e.to_string()) });
+                }
+            };
+            received += n as u64;
+            let mut eof = n == 0;
+            let fed = match self.tls.as_mut() {
+                None => parser.feed(&net[..n]),
+                Some(tls) => {
+                    let mut plain = buffers.take();
+                    let mut slice = &net[..n];
+                    let mut outcome = Ok(());
+                    'records: while outcome.is_ok() {
+                        if !slice.is_empty() {
+                            outcome = tls.read_tls(&mut slice).map_err(|e| e.to_string()).and_then(|_| tls.process_new_packets().map(|_| ()).map_err(|e| e.to_string()));
+                        }
+                        loop {
+                            match tls.reader().read(&mut plain) {
+                                Ok(0) => {
+                                    eof = true;
+                                    break 'records;
+                                }
+                                Ok(m) => outcome = parser.feed(&plain[..m]),
+                                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                                Err(e) => outcome = Err(e.to_string()),
+                            }
+                            if outcome.is_err() {
+                                break;
+                            }
+                        }
+                        if slice.is_empty() {
+                            break;
+                        }
+                    }
+                    buffers.put(plain);
+                    outcome
+                }
+            };
+            buffers.put(net);
+            fed?;
+            if self.tls.as_ref().is_some_and(|tls| tls.wants_write()) {
+                sent += self.flush_tls().await?;
+            }
+            if eof && !parser.done() {
+                if reused && parser.first_byte.is_none() {
+                    return Err(Failure::Stale);
+                }
+                parser.end_of_stream()?;
+            }
+            if parser.done() {
+                self.closed = eof || !parser.keep_alive;
+                return Ok(Reply {
+                    status: parser.status,
+                    headers: parser.headers.take().unwrap_or_default(),
+                    body: std::mem::take(&mut parser.body),
+                    first_byte: parser.first_byte.unwrap_or_else(Instant::now),
+                    sent,
+                    received,
+                });
+            }
+        }
+    }
+}
+
+enum Framing {
+    Head,
+    Length(u64),
+    Chunked(Chunk),
+    UntilClose,
+    Done,
+}
+
+enum Chunk {
+    Size(u64),
+    Extension(u64),
+    SizeEnd(u64),
+    Data(u64),
+    DataCr,
+    DataLf,
+    /// Trailer lines after the last chunk; the value is the length of the current line.
+    Trailer(usize),
+}
+
+/// Incremental parser of one HTTP/1.1 response.
+struct Parser {
+    framing: Framing,
+    /// A response head that did not arrive in one read.
+    partial: Vec<u8>,
+    status: u16,
+    headers: Option<HeaderMap>,
+    keep_alive: bool,
+    head_method: bool,
+    want_body: bool,
+    body: Vec<u8>,
+    first_byte: Option<Instant>,
+}
+
+impl Parser {
+    fn new(head_method: bool, want_body: bool) -> Parser {
+        Parser { framing: Framing::Head, partial: Vec::new(), status: 0, headers: None, keep_alive: true, head_method, want_body, body: Vec::new(), first_byte: None }
+    }
+
+    fn done(&self) -> bool {
+        matches!(self.framing, Framing::Done)
+    }
+
+    fn end_of_stream(&mut self) -> Result<(), String> {
+        match self.framing {
+            Framing::UntilClose => {
+                self.framing = Framing::Done;
+                Ok(())
+            }
+            Framing::Done => Ok(()),
+            _ => Err("the server closed the connection before the response was complete".into()),
+        }
+    }
+
+    fn keep(&mut self, data: &[u8]) {
+        if self.want_body && self.body.len() < crate::http::BODY_LIMIT {
+            self.body.extend_from_slice(data);
+        }
+    }
+
+    fn feed(&mut self, mut data: &[u8]) -> Result<(), String> {
+        if self.first_byte.is_none() && !data.is_empty() {
+            self.first_byte = Some(Instant::now());
+        }
+        while !data.is_empty() {
+            match &mut self.framing {
+                Framing::Done => return Ok(()),
+                Framing::Head => {
+                    if !self.partial.is_empty() {
+                        self.partial.extend_from_slice(data);
+                        let joined = std::mem::take(&mut self.partial);
+                        return match self.head(&joined)? {
+                            Some(used) => self.feed(&joined[used..]),
+                            None => {
+                                self.partial = joined;
+                                Ok(())
+                            }
+                        };
+                    }
+                    match self.head(data)? {
+                        Some(used) => data = &data[used..],
+                        None => {
+                            self.partial.extend_from_slice(data);
+                            return Ok(());
+                        }
+                    }
+                }
+                Framing::Length(left) => {
+                    let take = (*left).min(data.len() as u64) as usize;
+                    *left -= take as u64;
+                    if *left == 0 {
+                        self.framing = Framing::Done;
+                    }
+                    self.keep(&data[..take]);
+                    data = &data[take..];
+                }
+                Framing::UntilClose => {
+                    self.keep(data);
+                    return Ok(());
+                }
+                Framing::Chunked(state) => {
+                    let byte = data[0];
+                    match state {
+                        Chunk::Size(size) => match byte {
+                            b'0'..=b'9' | b'a'..=b'f' | b'A'..=b'F' => {
+                                let digit = (byte as char).to_digit(16).unwrap_or(0) as u64;
+                                *size = size.checked_mul(16).and_then(|s| s.checked_add(digit)).ok_or("a chunk size is too large")?;
+                                data = &data[1..];
+                            }
+                            b';' | b' ' | b'\t' => {
+                                *state = Chunk::Extension(*size);
+                                data = &data[1..];
+                            }
+                            b'\r' => {
+                                *state = Chunk::SizeEnd(*size);
+                                data = &data[1..];
+                            }
+                            _ => return Err("the chunked body is damaged".into()),
+                        },
+                        Chunk::Extension(size) => {
+                            if byte == b'\r' {
+                                *state = Chunk::SizeEnd(*size);
+                            }
+                            data = &data[1..];
+                        }
+                        Chunk::SizeEnd(size) => {
+                            if byte != b'\n' {
+                                return Err("the chunked body is damaged".into());
+                            }
+                            *state = if *size == 0 { Chunk::Trailer(0) } else { Chunk::Data(*size) };
+                            data = &data[1..];
+                        }
+                        Chunk::Data(left) => {
+                            let take = (*left).min(data.len() as u64) as usize;
+                            *left -= take as u64;
+                            if *left == 0 {
+                                *state = Chunk::DataCr;
+                            }
+                            self.keep(&data[..take]);
+                            data = &data[take..];
+                        }
+                        Chunk::DataCr | Chunk::DataLf => {
+                            let expected = if matches!(state, Chunk::DataCr) { b'\r' } else { b'\n' };
+                            if byte != expected {
+                                return Err("the chunked body is damaged".into());
+                            }
+                            *state = if matches!(state, Chunk::DataCr) { Chunk::DataLf } else { Chunk::Size(0) };
+                            data = &data[1..];
+                        }
+                        Chunk::Trailer(line) => {
+                            match byte {
+                                b'\n' if *line == 0 => self.framing = Framing::Done,
+                                b'\n' => *line = 0,
+                                b'\r' => {}
+                                _ => *line += 1,
+                            }
+                            data = &data[1..];
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Parses a response head. Returns how many bytes it took, or `None` when it is not
+    /// complete yet.
+    fn head(&mut self, data: &[u8]) -> Result<Option<usize>, String> {
+        let mut storage = [httparse::EMPTY_HEADER; 96];
+        let mut response = httparse::Response::new(&mut storage);
+        let used = match response.parse(data).map_err(|e| format!("the response is not valid HTTP: {e}"))? {
+            httparse::Status::Complete(used) => used,
+            httparse::Status::Partial if data.len() > HEAD_LIMIT => return Err("the response headers are larger than 64 KB".into()),
+            httparse::Status::Partial => return Ok(None),
+        };
+        let status = response.code.unwrap_or(0);
+        if (100..200).contains(&status) && status != 101 {
+            // Interim response (100 Continue, 103 Early Hints): the real one follows.
+            return Ok(Some(used));
+        }
+        let mut headers = HeaderMap::with_capacity(response.headers.len());
+        let mut length = None;
+        let mut chunked = false;
+        let mut keep_alive = response.version == Some(1);
+        for header in response.headers.iter() {
+            let (Ok(name), Ok(value)) = (HeaderName::from_bytes(header.name.as_bytes()), HeaderValue::from_bytes(header.value)) else { continue };
+            if name == http::header::CONTENT_LENGTH {
+                length = std::str::from_utf8(header.value).ok().and_then(|v| v.trim().parse::<u64>().ok());
+            } else if name == http::header::TRANSFER_ENCODING {
+                chunked = header.value.to_ascii_lowercase().windows(7).any(|w| w == b"chunked");
+            } else if name == http::header::CONNECTION {
+                let value = header.value.to_ascii_lowercase();
+                if value.windows(5).any(|w| w == b"close") {
+                    keep_alive = false;
+                } else if value.windows(10).any(|w| w == b"keep-alive") {
+                    keep_alive = true;
+                }
+            }
+            headers.append(name, value);
+        }
+        self.status = status;
+        self.headers = Some(headers);
+        self.keep_alive = keep_alive;
+        self.framing = if self.head_method || status == 204 || status == 304 {
+            Framing::Done
+        } else if chunked {
+            Framing::Chunked(Chunk::Size(0))
+        } else {
+            match length {
+                Some(0) => Framing::Done,
+                Some(n) => Framing::Length(n),
+                None => {
+                    self.keep_alive = false;
+                    Framing::UntilClose
+                }
+            }
+        };
+        Ok(Some(used))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(pieces: &[&[u8]]) -> Parser {
+        let mut parser = Parser::new(false, true);
+        for piece in pieces {
+            parser.feed(piece).unwrap();
+        }
+        parser
+    }
+
+    #[test]
+    fn content_length_body_in_one_read() {
+        let p = parse(&[b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nX-A: b\r\n\r\nhello"]);
+        assert!(p.done() && p.keep_alive);
+        assert_eq!((p.status, &p.body[..]), (200, &b"hello"[..]));
+        assert_eq!(p.headers.unwrap()["x-a"], "b");
+    }
+
+    #[test]
+    fn head_and_body_split_at_every_byte() {
+        let whole = b"HTTP/1.1 201 Created\r\nTransfer-Encoding: chunked\r\n\r\n4;x=y\r\nWiki\r\n6\r\npedia \r\n0\r\nTrailer: 1\r\n\r\n";
+        for cut in 1..whole.len() {
+            let p = parse(&[&whole[..cut], &whole[cut..]]);
+            assert!(p.done(), "cut at {cut}");
+            assert_eq!((p.status, &p.body[..]), (201, &b"Wikipedia "[..]), "cut at {cut}");
+        }
+        let bytes: Vec<&[u8]> = whole.chunks(1).collect();
+        assert_eq!(&parse(&bytes).body[..], b"Wikipedia ");
+    }
+
+    #[test]
+    fn interim_response_is_skipped_and_close_is_honoured() {
+        let p = parse(&[b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"]);
+        assert!(p.done() && !p.keep_alive);
+        assert_eq!(p.status, 404);
+    }
+
+    #[test]
+    fn body_without_length_ends_with_the_connection() {
+        let mut p = parse(&[b"HTTP/1.0 200 OK\r\n\r\npart one, ", b"part two"]);
+        assert!(!p.done());
+        p.end_of_stream().unwrap();
+        assert!(p.done() && !p.keep_alive);
+        assert_eq!(&p.body[..], b"part one, part two");
+        let mut cut = parse(&[b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nshort"]);
+        assert!(cut.end_of_stream().is_err());
+    }
+}

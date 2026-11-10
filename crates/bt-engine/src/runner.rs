@@ -51,11 +51,10 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
             }
         }
     };
-    if let Some(profile) = &options.profile {
-        if !program.profiles.contains_key(profile) {
+    if let Some(profile) = &options.profile
+        && !program.profiles.contains_key(profile) {
             return Err(format!("profile `{profile}` does not exist"));
         }
-    }
 
     let workers = if options.validate { 1 } else { options.workers.unwrap_or_else(|| std::thread::available_parallelism().map(usize::from).unwrap_or(1)).max(1) };
     let mut plans: Vec<Vec<Task>> = vec![Vec::new(); workers];
@@ -143,7 +142,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
             while !done.load(Ordering::Relaxed) {
                 std::thread::sleep(Duration::from_millis(200));
                 ticks += 1;
-                if ticks % 25 == 0 {
+                if ticks.is_multiple_of(25) {
                     let requests = progress.requests.load(Ordering::Relaxed);
                     let seconds = started.elapsed().as_secs();
                     eprintln!(
