@@ -8,7 +8,6 @@ use bt_plan::template::{self, Segment};
 use bytes::Bytes;
 use http::{HeaderName, Method};
 use indexmap::IndexMap;
-use regex::Regex;
 use serde_json_path::JsonPath;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;

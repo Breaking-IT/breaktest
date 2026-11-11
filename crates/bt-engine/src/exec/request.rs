@@ -135,6 +135,11 @@ impl<'p> User<'p> {
                 let prepared = RefCell::new(prepared);
                 let refused = request.before.iter().find_map(|id| self.script(*id, Some(&prepared), None).err());
                 let mut prepared = prepared.into_inner();
+                // Extracting from or checking the request head needs it as sent.
+                let wire = request.needs_wire && !self.client.capture.get();
+                if wire {
+                    self.client.capture.set(true);
+                }
                 let result = match refused {
                     Some(error) => Err(error),
                     None => match tokio::time::timeout(limit, self.client.send(&mut prepared, request.needs_body || capture, request.follow_redirects)).await {
@@ -142,6 +147,9 @@ impl<'p> User<'p> {
                         Err(_) => Err(format!("no complete response within {}", crate::metrics::human(limit))),
                     },
                 };
+                if wire {
+                    self.client.capture.set(false);
+                }
                 (result, Some(prepared))
             }
             Err(message) => (Err(message), None),
@@ -150,7 +158,7 @@ impl<'p> User<'p> {
         let elapsed = started.elapsed();
         let (ok, error, response) = match outcome {
             Ok(response) => {
-                let mut problems = self.evaluate(request, &response, elapsed);
+                let mut problems = self.evaluate(request, &response, elapsed, prepared.as_ref());
                 problems.extend(request.after.iter().filter_map(|id| self.script(*id, None, Some(&response)).err()));
                 (problems.is_empty(), if problems.is_empty() { None } else { Some(problems.join("\n       ")) }, Some(response))
             }
