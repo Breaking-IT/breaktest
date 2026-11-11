@@ -6,6 +6,7 @@ pub mod functions;
 pub mod load;
 pub mod model;
 pub mod outline;
+pub mod pattern;
 pub mod source;
 pub mod template;
 pub mod validate;

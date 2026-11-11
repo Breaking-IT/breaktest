@@ -22,6 +22,8 @@ pub struct Request {
     /// Whether anything reads the response body. When nothing does, it is discarded as it
     /// arrives and never decompressed.
     pub needs_body: bool,
+    /// Whether an extractor or check reads the request head as sent.
+    pub needs_wire: bool,
     /// Character set for the body and form fields; UTF-8 when absent.
     pub encoding: Option<&'static encoding_rs::Encoding>,
     /// The character set as the plan names it, for the Content-Type header.
@@ -143,8 +145,8 @@ impl Compiler<'_> {
 
         let extract: Vec<Extractor> = r.extract.iter().filter_map(|(name, e)| self.extractor(name, e)).collect();
         let checks: Vec<Check> = r.assert.iter().map(|a| self.check(a)).collect();
-        let needs_body = extract.iter().any(|e| !matches!(e.source, Source::Header(_)))
-            || checks.iter().any(|c| c.contains.is_some() || c.not_contains.is_some() || c.regex.is_some() || c.jsonpath.is_some());
+        let needs_body = extract.iter().any(Extractor::needs_body) || checks.iter().any(Check::needs_body);
+        let needs_wire = extract.iter().any(Extractor::needs_wire) || checks.iter().any(Check::needs_wire);
         let route = if r.proxy.is_some() || r.source_address.is_some() || !r.hosts.is_empty() || r.cache.is_some() || r.cache_expires.is_some() {
             let mut settings = self.http_settings();
             if let Some(proxy) = &r.proxy {
@@ -178,6 +180,7 @@ impl Compiler<'_> {
             timeout: r.timeout.map(|d| d.0),
             follow_redirects: r.follow_redirects.or(plan.defaults.http.follow_redirects).unwrap_or(true),
             needs_body: needs_body || !after.is_empty(),
+            needs_wire,
             charset: r.encoding.clone(),
             keep_alive: r.keep_alive.or(plan.defaults.http.keep_alive).unwrap_or(true),
             connect_timeout: r.connect_timeout.map(|d| d.0),

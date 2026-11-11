@@ -107,6 +107,7 @@ fn steps_of(plan: &Plan, steps: &[Step], base: &[String], line: &dyn Fn(&[String
                 Step::Csv(csv) => (csv.file.clone(), "csv".into()),
                 Step::Set(values) => ("Set".into(), values.keys().cloned().collect::<Vec<_>>().join(", ")),
                 Step::Script(script) => (script.file.clone().unwrap_or_else(|| "Script".into()), "script".into()),
+                Step::Throttle(throttle) => ("Throttle".into(), throttle.rate().to_owned()),
             };
             let nested = crate::load::child_blocks(step).into_iter().flat_map(|(keys, children)| {
                 let mut child = path.clone(); child.extend(keys); steps_of(plan, children, &child, line)

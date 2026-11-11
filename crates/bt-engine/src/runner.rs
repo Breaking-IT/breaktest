@@ -36,13 +36,21 @@ pub struct Options {
     pub stop: Option<Arc<AtomicBool>>,
 }
 
-/// What one worker thread has to start.
+/// What one worker thread has to start. Times count from the workload's start.
 #[derive(Clone)]
 enum Task {
-    /// A closed-model user, starting `after` the run begins.
-    User { workload: usize, after: Duration },
-    /// This worker's share of an open workload's arrivals.
-    Arrivals { workload: usize, per_second: f64, max_users: u32 },
+    /// A closed-model user, starting `after`, leaving at the end of its iteration from `until`.
+    User { workload: usize, after: Duration, until: Option<Duration> },
+    /// This worker's share of an open workload's arrivals: one in every `share`.
+    Arrivals { workload: usize, share: u32, max_users: u32 },
+}
+
+/// In a sequence: the next workload starts when every task of this one has ended.
+struct Gate {
+    tasks: usize,
+    left: std::sync::atomic::AtomicUsize,
+    ended: std::sync::OnceLock<Instant>,
+    notify: tokio::sync::Notify,
 }
 
 pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> {
@@ -69,32 +77,35 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
     let mut plans: Vec<Vec<Task>> = vec![Vec::new(); workers];
     let mut next = 0;
     let mut seen_flows = Vec::new();
+    let mut tasks_of = vec![0usize; scenario.workloads.len()];
     for (index, workload) in scenario.workloads.iter().enumerate() {
         if options.validate {
             if !seen_flows.contains(&&workload.flow) {
                 seen_flows.push(&workload.flow);
-                plans[0].push(Task::User { workload: index, after: Duration::ZERO });
+                plans[0].push(Task::User { workload: index, after: Duration::ZERO, until: None });
             }
             continue;
         }
         match &workload.shape {
-            Shape::Closed { users, ramp_up, .. } => {
-                for user in 0..*users {
-                    let after = if *users > 1 { ramp_up.mul_f64(user as f64 / *users as f64) } else { Duration::ZERO };
-                    plans[next % workers].push(Task::User { workload: index, after });
+            Shape::Closed { users, .. } => {
+                for slot in users {
+                    plans[next % workers].push(Task::User { workload: index, after: slot.start, until: slot.stop });
                     next += 1;
                 }
+                tasks_of[index] = users.len();
             }
-            Shape::Open { per_second, max_users, .. } => {
+            Shape::Open { rate, max_users, .. } => {
                 // Low rates run on one worker; higher ones are split evenly.
-                let share = if *per_second < workers as f64 { 1 } else { workers };
+                let share = if rate.peak() < workers as f64 { 1 } else { workers };
                 for worker in 0..share {
-                    plans[(next + worker) % workers].push(Task::Arrivals { workload: index, per_second: per_second / share as f64, max_users: (*max_users / share as u32).max(1) });
+                    plans[(next + worker) % workers].push(Task::Arrivals { workload: index, share: share as u32, max_users: (*max_users / share as u32).max(1) });
                 }
                 next += share;
+                tasks_of[index] = share;
             }
         }
     }
+    let gates: Option<Arc<[Gate]>> = (scenario.sequence && !options.validate).then(|| tasks_of.iter().map(|&tasks| Gate { tasks, left: tasks.into(), ended: Default::default(), notify: Default::default() }).collect());
 
     let versions = match program.http_version {
         HttpVersion::Http11 => Versions::Http11,
@@ -149,7 +160,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
         recorder.borrow_mut().csv = csv.as_ref().map(|w| w.sender());
         if let Some((_, config)) = &writer { recorder.borrow_mut().rows = Some(bt_writer_db::Rows::new(config)); }
         let scripts = if program.scripts.is_empty() { None } else { Some(Rc::new(RefCell::new(crate::script::Engine::new(&program.scripts)?))) };
-        let worker = Worker { program: program.clone(), tls: tls.clone(), dns: Dns::default(), recorder: recorder.clone(), stop: stop.clone(), started, validate: options.validate, profile: options.profile.clone(), scenario: scenario_name.clone(), scripts, users: next_user.clone() };
+        let worker = Worker { program: program.clone(), tls: tls.clone(), dns: Dns::default(), recorder: recorder.clone(), stop: stop.clone(), started, validate: options.validate, profile: options.profile.clone(), scenario: scenario_name.clone(), scripts, users: next_user.clone(), gates: None };
         let local = tokio::task::LocalSet::new();
         local.block_on(&runtime, worker.lifecycle(&scenario.setup, false));
         Some((runtime, local, worker, recorder, plans.len()))
@@ -165,7 +176,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
             let sink = writer.as_ref().map(|(writer, config)| (writer.sender(), bt_writer_db::Rows::new(config)));
             let (events, live_to) = (options.events, live_sender.clone());
             let (program, tls, progress, stop, scenario_name) = (program.clone(), tls.clone(), progress.clone(), stop.clone(), scenario_name.clone());
-            let (validate, profile, next_user) = (options.validate, options.profile.clone(), next_user.clone());
+            let (validate, profile, next_user, gates) = (options.validate, options.profile.clone(), next_user.clone(), gates.clone());
             std::thread::spawn(move || {
                 let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
                 let local = tokio::task::LocalSet::new();
@@ -177,7 +188,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
                 });
                 // Compiled once here, shared by every user of this thread.
                 let scripts = if program.scripts.is_empty() { None } else { Some(Rc::new(RefCell::new(crate::script::Engine::new(&program.scripts).expect("scripts were checked before the run")))) };
-                let worker = Rc::new(Worker { program, tls, dns: Dns::default(), recorder: recorder.clone(), stop, started, validate, profile, scenario: scenario_name, scripts, users: next_user });
+                let worker = Rc::new(Worker { program, tls, dns: Dns::default(), recorder: recorder.clone(), stop, started, validate, profile, scenario: scenario_name, scripts, users: next_user, gates });
                 if events {
                     let mut recorder = recorder.borrow_mut();
                     recorder.json = true;
@@ -214,10 +225,17 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
                     for task in tasks {
                         let worker = worker.clone();
                         let handle = tokio::task::spawn_local(async move {
-                            match task {
-                                Task::User { workload, after } => worker.closed_user(workload, after).await,
-                                Task::Arrivals { workload, per_second, max_users } => worker.arrivals(workload, per_second, max_users).await,
-                            }
+                            let index = match task {
+                                Task::User { workload, after, until } => {
+                                    worker.closed_user(workload, after, until).await;
+                                    workload
+                                }
+                                Task::Arrivals { workload, share, max_users } => {
+                                    worker.arrivals(workload, share, max_users).await;
+                                    workload
+                                }
+                            };
+                            worker.task_ended(index);
                         });
                         if validate {
                             // A validation run shows one flow after the other.
@@ -387,6 +405,8 @@ struct Worker {
     scripts: Option<Rc<RefCell<crate::script::Engine>>>,
     /// Numbers users across all workers, starting at 1.
     users: Arc<std::sync::atomic::AtomicU64>,
+    /// Per workload, when the scenario runs them in sequence.
+    gates: Option<Arc<[Gate]>>,
 }
 
 impl Worker {
@@ -395,7 +415,11 @@ impl Worker {
     }
 
     fn user(&self, workload: &Workload, index: usize) -> User<'_> {
-        self.create_user(workload.on_error, workload.profile.as_deref(), index)
+        let mut user = self.create_user(workload.on_error, workload.profile.as_deref(), index);
+        if !self.validate {
+            user.max_rate = workload.max_rate.clone();
+        }
+        user
     }
 
     fn create_user(&self, on_error: bt_plan::model::OnError, workload_profile: Option<&str>, index: usize) -> User<'_> {
@@ -446,14 +470,53 @@ impl Worker {
         }
     }
 
-    async fn closed_user(&self, index: usize, after: Duration) {
+    /// When workload `index` starts: the run start, or in a sequence the end of the workload
+    /// before it, plus its `startAfter`. `None` when the run is stopped while waiting.
+    async fn start_of(&self, index: usize) -> Option<tokio::time::Instant> {
+        let mut base = self.started;
+        if let Some(gates) = &self.gates
+            && let Some(before) = (0..index).rev().find(|&j| gates[j].tasks > 0) {
+                let gate = &gates[before];
+                loop {
+                    let notified = gate.notify.notified();
+                    if let Some(ended) = gate.ended.get() {
+                        base = *ended;
+                        break;
+                    }
+                    if self.stop.load(Ordering::Relaxed) {
+                        return None;
+                    }
+                    tokio::select! {
+                        _ = notified => {}
+                        _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+                    }
+                }
+            }
+        Some(tokio::time::Instant::from_std(base + self.workload(index).start_after))
+    }
+
+    fn task_ended(&self, index: usize) {
+        if let Some(gate) = self.gates.as_ref().map(|gates| &gates[index])
+            && gate.left.fetch_sub(1, Ordering::AcqRel) == 1 {
+                let _ = gate.ended.set(Instant::now());
+                gate.notify.notify_waiters();
+            }
+    }
+
+    async fn closed_user(&self, index: usize, after: Duration, until: Option<Duration>) {
         let workload = self.workload(index);
         let steps = &self.program.flows[&workload.flow].steps;
         let (duration, iterations, pacing) = match &workload.shape {
             Shape::Closed { duration, iterations, pacing, .. } => (*duration, *iterations, *pacing),
             Shape::Open { .. } => (None, Some(1), None),
         };
-        let (deadline, iterations, pacing) = if self.validate { (None, Some(1), None) } else { (duration.map(|d| tokio::time::Instant::from_std(self.started + d)), iterations, pacing) };
+        let base = if self.validate { tokio::time::Instant::now() } else {
+            match self.start_of(index).await {
+                Some(base) => base,
+                None => return,
+            }
+        };
+        let (deadline, until, iterations, pacing) = if self.validate { (None, None, Some(1), None) } else { (duration.map(|d| base + d), until.map(|u| base + u), iterations, pacing) };
         if self.validate {
             if self.recorder.borrow().json {
                 println!("{}", serde_json::json!({ "type": "flow", "name": self.program.flows[&workload.flow].name }));
@@ -461,7 +524,7 @@ impl Worker {
                 println!("\nFlow `{}`", self.program.flows[&workload.flow].name);
             }
         }
-        if !self.wait_until(tokio::time::Instant::now() + after).await { return; }
+        if !self.wait_until(base + after).await { return; }
         let user = self.user(workload, index);
         let progress = self.recorder.borrow().progress.clone();
         progress.users.fetch_add(1, Ordering::Relaxed);
@@ -471,7 +534,8 @@ impl Worker {
         if matches!(setup, Err(Abort::StopTest)) { self.stop.store(true, Ordering::Relaxed); }
         let mut done = 0u64;
         loop {
-            if setup.is_err() || self.stop.load(Ordering::Relaxed) || iterations.is_some_and(|n| done >= n) || deadline.is_some_and(|d| tokio::time::Instant::now() >= d) {
+            let now = tokio::time::Instant::now();
+            if setup.is_err() || self.stop.load(Ordering::Relaxed) || iterations.is_some_and(|n| done >= n) || deadline.is_some_and(|d| now >= d) || until.is_some_and(|u| now >= u) {
                 break;
             }
             let began = tokio::time::Instant::now();
@@ -496,6 +560,7 @@ impl Worker {
             if let Some(pacing) = pacing {
                 let next = began + pacing.pick(&mut user.rng.borrow_mut());
                 let next = deadline.map_or(next, |d| next.min(d));
+                let next = until.map_or(next, |u| next.min(u));
                 if !self.wait_until(next).await { break; }
             }
         }
@@ -505,18 +570,22 @@ impl Worker {
     }
 
     /// Open model: users arrive at a rate, each runs the flow once.
-    async fn arrivals(self: &Rc<Self>, index: usize, per_second: f64, max_users: u32) {
+    async fn arrivals(self: &Rc<Self>, index: usize, share: u32, max_users: u32) {
         let workload = self.workload(index);
-        let Shape::Open { random, duration, .. } = &workload.shape else { return };
-        let deadline = tokio::time::Instant::from_std(self.started + *duration);
-        let mean = Duration::from_secs_f64(1.0 / per_second);
+        let Shape::Open { rate, random, .. } = &workload.shape else { return };
+        let Some(base) = self.start_of(index).await else { return };
         let alive = Rc::new(std::cell::Cell::new(0u32));
         let mut rng = fastrand::Rng::new();
-        let mut next = tokio::time::Instant::now() + mean.mul_f64(rng.f64());
+        // Arrivals are counted over the whole workload; this worker takes one in `share`.
+        let share = share as f64;
+        let gap = |rng: &mut fastrand::Rng| if *random { -(1.0 - rng.f64()).ln() * share } else { share };
+        let mut due = if *random { gap(&mut rng) } else { rng.f64() * share };
+        let mut cursor = 0;
         let mut running = Vec::new();
-        while next < deadline && !self.stop.load(Ordering::Relaxed) {
-            if !self.wait_until(next).await { break; }
-            next += if *random { mean.mul_f64(-(1.0 - rng.f64()).ln()) } else { mean };
+        while !self.stop.load(Ordering::Relaxed) {
+            let Some(at) = rate.time_of(due, &mut cursor) else { break };
+            if !self.wait_until(base + Duration::from_secs_f64(at)).await { break; }
+            due += gap(&mut rng);
             let progress = self.recorder.borrow().progress.clone();
             if alive.get() >= max_users {
                 progress.dropped_arrivals.fetch_add(1, Ordering::Relaxed);

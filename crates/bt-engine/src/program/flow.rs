@@ -87,6 +87,8 @@ pub enum Node {
         max: u32,
         steps: Vec<Node>,
     },
+    /// Wait for a turn at a rate.
+    Throttle(Throttle),
 }
 
 pub struct Choice {
@@ -282,6 +284,11 @@ impl Compiler<'_> {
                 m::Step::Script(script) => {
                     if let Some(id) = self.script(file, script) {
                         out.push(Node::Script(id));
+                    }
+                }
+                m::Step::Throttle(throttle) => {
+                    if let Ok(per_second) = bt_plan::duration::parse_rate(throttle.rate()) {
+                        out.push(Node::Throttle(self.throttle(per_second, throttle.per_user())));
                     }
                 }
                 m::Step::If(branch) => {
