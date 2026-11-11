@@ -103,6 +103,9 @@
           "default": {
             "enabled": true
           }
+        },
+        "scripts": {
+          "$ref": "#/$defs/ScriptDefaults"
         }
       },
       "additionalProperties": false
@@ -358,6 +361,24 @@
         "enabled": {
           "type": "boolean",
           "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "ScriptDefaults": {
+      "description": "Settings for every script of the plan.",
+      "type": "object",
+      "properties": {
+        "timeout": {
+          "description": "Longest one script call may run (default 5s). A script that runs longer is stopped\nand counted as a failed step; the user carries on as `onError` says.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false
