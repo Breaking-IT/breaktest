@@ -27,6 +27,9 @@ pub struct Options {
     pub quiet: bool,
     /// Write results to BreakTest DB.
     pub writer: Option<bt_writer_db::Config>,
+    /// Print what happens as JSON lines on standard output: one `tick` a second during a run,
+    /// one `sample` per request during validation. For the Studio.
+    pub events: bool,
 }
 
 /// What one worker thread has to start.
@@ -114,11 +117,15 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
     };
     crate::startup::phase("results store ready");
 
+    let (live_sender, live_receiver) = std::sync::mpsc::channel::<std::collections::HashMap<(crate::metrics::Kind, String), crate::metrics::Window>>();
+    let live_sender = options.events.then_some(live_sender);
+
     let handles: Vec<_> = plans
         .into_iter()
         .enumerate()
         .map(|(index, tasks)| {
             let sink = writer.as_ref().map(|(writer, config)| (writer.sender(), bt_writer_db::Rows::new(config)));
+            let (events, live_to) = (options.events, live_sender.clone());
             let (program, tls, progress, stop, scenario_name) = (program.clone(), tls.clone(), progress.clone(), stop.clone(), scenario_name.clone());
             let (validate, profile, next_user) = (options.validate, options.profile.clone(), next_user.clone());
             std::thread::spawn(move || {
@@ -132,7 +139,25 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
                 // Compiled once here, shared by every user of this thread.
                 let scripts = if program.scripts.is_empty() { None } else { Some(Rc::new(RefCell::new(crate::script::Engine::new(&program.scripts).expect("scripts were checked before the run")))) };
                 let worker = Rc::new(Worker { program, tls, dns: Dns::default(), recorder: recorder.clone(), stop, started, validate, profile, scenario: scenario_name, scripts, users: next_user });
+                if events {
+                    let mut recorder = recorder.borrow_mut();
+                    recorder.json = true;
+                    recorder.window = Some(Default::default());
+                }
                 local.block_on(&runtime, async {
+                    // For the live view: what this thread saw in the last second.
+                    let live = live_to.clone().filter(|_| !validate).map(|live_to| {
+                        let recorder = recorder.clone();
+                        tokio::task::spawn_local(async move {
+                            loop {
+                                tokio::time::sleep(Duration::from_secs(1)).await;
+                                let window = recorder.borrow_mut().window.as_mut().map(std::mem::take);
+                                if let Some(window) = window {
+                                    let _ = live_to.send(window);
+                                }
+                            }
+                        })
+                    });
                     // Hand this thread's rows to the writer once a second.
                     let handover = sender.clone().map(|sender| {
                         let recorder = recorder.clone();
@@ -168,6 +193,9 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
                     if let Some(handover) = handover {
                         handover.abort();
                     }
+                    if let Some(live) = live {
+                        live.abort();
+                    }
                     if let Some(sender) = sender {
                         let chunk = recorder.borrow_mut().rows.as_mut().map(|rows| rows.take());
                         if let Some(chunk) = chunk {
@@ -182,9 +210,10 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
         })
         .collect();
 
-    let print = !(options.quiet || options.validate);
+    let print = !(options.quiet || options.validate || options.events);
+    let events = options.events && !options.validate;
     let users_to = writer.as_ref().map(|(writer, _)| writer.sender());
-    let reporter = if !print && users_to.is_none() {
+    let reporter = if !print && users_to.is_none() && !events {
         None
     } else {
         let (progress, stop) = (progress.clone(), Arc::new(AtomicBool::new(false)));
@@ -208,6 +237,43 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
                 ticks += 1;
                 if ticks.is_multiple_of(5) {
                     report_users(&progress);
+                    if events {
+                        // Join what every worker saw in the last second.
+                        let mut joined: std::collections::HashMap<(crate::metrics::Kind, String), crate::metrics::Window> = Default::default();
+                        while let Ok(window) = live_receiver.try_recv() {
+                            for (key, value) in window {
+                                let entry = joined.entry(key).or_default();
+                                entry.count += value.count;
+                                entry.errors += value.errors;
+                                entry.total_us += value.total_us;
+                                entry.max_us = entry.max_us.max(value.max_us);
+                            }
+                        }
+                        let rows: Vec<serde_json::Value> = joined
+                            .iter()
+                            .map(|((kind, name), w)| {
+                                serde_json::json!({
+                                    "kind": if *kind == crate::metrics::Kind::Transaction { "transaction" } else { "request" },
+                                    "name": name,
+                                    "count": w.count,
+                                    "errors": w.errors,
+                                    "avgMs": w.total_us as f64 / w.count.max(1) as f64 / 1000.0,
+                                    "maxMs": w.max_us as f64 / 1000.0,
+                                })
+                            })
+                            .collect();
+                        println!(
+                            "{}",
+                            serde_json::json!({
+                                "type": "tick",
+                                "seconds": started.elapsed().as_secs_f64(),
+                                "users": progress.users.load(Ordering::Relaxed),
+                                "requests": progress.requests.load(Ordering::Relaxed),
+                                "errors": progress.errors.load(Ordering::Relaxed),
+                                "rows": rows,
+                            })
+                        );
+                    }
                 }
                 if print && ticks.is_multiple_of(25) {
                     let requests = progress.requests.load(Ordering::Relaxed);
@@ -273,9 +339,14 @@ impl Worker {
 
     fn user(&self, workload: &Workload) -> User<'_> {
         let client = Client::new(self.tls.clone(), self.dns.clone(), self.program.cookies, self.program.connect_timeout);
+        // A validation run for the Studio shows each exchange as it went over the wire.
+        client.capture.set(self.validate && self.recorder.borrow().json);
         let id = self.users.fetch_add(1, Ordering::Relaxed) + 1;
         let user = User::new(&self.program, client, self.recorder.clone(), workload.on_error, self.scripts.clone(), id, self.validate);
-        let profile = self.profile.as_ref().or(workload.profile.as_ref()).or(self.program.default_profile.as_ref());
+        // A validation run is a try-out: it uses the default profile, not the one the workload
+        // would put load on, unless one is asked for.
+        let from_workload = if self.validate { None } else { workload.profile.as_ref() };
+        let profile = self.profile.as_ref().or(from_workload).or(self.program.default_profile.as_ref());
         if let Some(values) = profile.and_then(|name| self.program.profiles.get(name)) {
             for (slot, value) in values {
                 user.set(*slot, value.clone());
@@ -293,7 +364,11 @@ impl Worker {
         };
         let (deadline, iterations, pacing) = if self.validate { (None, Some(1), None) } else { (duration.map(|d| tokio::time::Instant::from_std(self.started + d)), iterations, pacing) };
         if self.validate {
-            println!("\nFlow `{}`", self.program.flows[&workload.flow].name);
+            if self.recorder.borrow().json {
+                println!("{}", serde_json::json!({ "type": "flow", "name": self.program.flows[&workload.flow].name }));
+            } else {
+                println!("\nFlow `{}`", self.program.flows[&workload.flow].name);
+            }
         }
         tokio::time::sleep(after).await;
         let user = self.user(workload);

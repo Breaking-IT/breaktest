@@ -153,6 +153,8 @@ pub struct Client {
     cookies: RefCell<Vec<Cookie>>,
     use_cookies: bool,
     connect_timeout: Duration,
+    /// Keep the request and response heads of every exchange (validation runs).
+    pub capture: std::cell::Cell<bool>,
 }
 
 pub struct Prepared {
@@ -174,11 +176,33 @@ pub struct Response {
     pub sent: u64,
     pub received: u64,
     pub http2: bool,
+    /// What went over the wire, when the client was asked to keep it.
+    pub wire: Option<Wire>,
+}
+
+/// The request and response heads as they were on the wire. HTTP/1.1 is text and is kept
+/// byte for byte. HTTP/2 and HTTP/3 are binary; their heads are shown as the header fields
+/// that were sent, pseudo-headers (`:method`, `:path`, `:status`) first.
+pub struct Wire {
+    pub protocol: &'static str,
+    pub request: String,
+    pub response: String,
+}
+
+fn fields(pseudo: &[(&str, &str)], headers: &HeaderMap) -> String {
+    let mut out = String::new();
+    for (name, value) in pseudo {
+        out.push_str(&format!("{name}: {value}\n"));
+    }
+    for (name, value) in headers {
+        out.push_str(&format!("{name}: {}\n", value.to_str().unwrap_or("")));
+    }
+    out
 }
 
 impl Client {
     pub fn new(tls: Arc<Tls>, dns: Dns, use_cookies: bool, connect_timeout: Duration) -> Client {
-        Client { tls, net: dns, idle: RefCell::new(HashMap::new()), cookies: RefCell::new(Vec::new()), use_cookies, connect_timeout }
+        Client { tls, net: dns, idle: RefCell::new(HashMap::new()), cookies: RefCell::new(Vec::new()), use_cookies, connect_timeout, capture: std::cell::Cell::new(false) }
     }
 
     /// Become a new user: no connections, no cookies.
@@ -284,7 +308,8 @@ impl Client {
                     head.extend_from_slice(format!("content-length: {}\r\n", request.body.len()).as_bytes());
                 }
                 head.extend_from_slice(b"\r\n");
-                match lean.exchange(&self.net.buffers, &head, &request.body, request.method == Method::HEAD, want_body).await {
+                let capture = self.capture.get();
+                match lean.exchange(&self.net.buffers, &head, &request.body, request.method == Method::HEAD, want_body, capture).await {
                     Ok(reply) => {
                         if self.use_cookies {
                             self.store_cookies(&origin, request.url.path(), &reply.headers);
@@ -294,7 +319,8 @@ impl Client {
                         self.note_alt_svc(&origin, &reply.headers);
                         let (status, headers, sent, received) = (reply.status, reply.headers, reply.sent, reply.received);
                         self.checkin(origin, conn, reused);
-                        return Ok(Response { status, headers, body, latency, connect, sent, received, http2: false });
+                        let wire = reply.head.map(|response| Wire { protocol: "HTTP/1.1", request: String::from_utf8_lossy(&head).into_owned(), response });
+                        return Ok(Response { status, headers, body, latency, connect, sent, received, http2: false, wire });
                     }
                     Err(Failure::Stale) if attempt == 1 => continue,
                     Err(Failure::Stale) => return Err("the server closed the connection".into()),
@@ -302,6 +328,7 @@ impl Client {
                 }
             }
             let (built, sent) = self.build(request, &origin, matches!(conn, Conn::H2(_)))?;
+            let sent_headers = if self.capture.get() { built.headers().clone() } else { HeaderMap::new() };
             let result = match &mut conn {
                 Conn::Lean(_) | Conn::H3(_) => unreachable!("handled above"),
                 Conn::H1(sender) => match sender.ready().await {
@@ -335,7 +362,15 @@ impl Client {
             let http2 = matches!(conn, Conn::H2(_));
             self.checkin(origin, conn, reused);
             let body = if want_body { decode(&parts.headers, kept.freeze())? } else { Bytes::new() };
-            return Ok(Response { status: parts.status.as_u16(), headers: parts.headers, body, latency, connect, sent, received, http2 });
+            let wire = self.capture.get().then(|| {
+                let status = parts.status.as_u16().to_string();
+                if http2 {
+                    Wire { protocol: "HTTP/2", request: fields(&[(":method", request.method.as_str()), (":scheme", request.url.scheme()), (":authority", request.url.authority()), (":path", &request.url[url::Position::BeforePath..])], &sent_headers), response: fields(&[(":status", &status)], &parts.headers) }
+                } else {
+                    Wire { protocol: "HTTP/1.1", request: format!("{} {} HTTP/1.1\n{}", request.method, &request.url[url::Position::BeforePath..], fields(&[], &sent_headers)), response: format!("HTTP/1.1 {}\n{}", parts.status, fields(&[], &parts.headers)) }
+                }
+            });
+            return Ok(Response { status: parts.status.as_u16(), headers: parts.headers, body, latency, connect, sent, received, http2, wire });
         }
     }
 
@@ -498,6 +533,7 @@ impl Client {
         let headers = self.headers(request, &origin, false)?;
         let mut sent = (request.method.as_str().len() + request.url.path().len() + 12 + request.body.len()) as u64 + headers.iter().map(|(k, v)| k.as_str().len() + v.len() + 4).sum::<usize>() as u64;
         let mut built = Request::builder().method(request.method.clone()).uri(request.url.as_str());
+        let sent_headers = if self.capture.get() { headers.clone() } else { HeaderMap::new() };
         *built.headers_mut().ok_or("invalid request")? = headers;
         let built = built.body(()).map_err(|e| format!("invalid request: {e}"))?;
         let mut stream = sender.send_request(built).await.map_err(|e| format!("HTTP/3 request failed: {e}"))?;
@@ -523,7 +559,11 @@ impl Client {
         }
         sent += 0;
         let body = if want_body { decode(&parts.headers, kept.freeze())? } else { Bytes::new() };
-        Ok(Response { status: parts.status.as_u16(), headers: parts.headers, body, latency, connect: None, sent, received, http2: false })
+        let wire = self.capture.get().then(|| {
+            let status = parts.status.as_u16().to_string();
+            Wire { protocol: "HTTP/3", request: fields(&[(":method", request.method.as_str()), (":scheme", "https"), (":authority", request.url.authority()), (":path", &request.url[url::Position::BeforePath..])], &sent_headers), response: fields(&[(":status", &status)], &parts.headers) }
+        });
+        Ok(Response { status: parts.status.as_u16(), headers: parts.headers, body, latency, connect: None, sent, received, http2: false, wire })
     }
 
     /// Opens a TCP connection. A name can have several addresses (`localhost` is often both

@@ -286,6 +286,11 @@ impl Checker<'_> {
         if let Some(name) = &r.name {
             self.text(file, &at(here, &["name"]), name);
         }
+        if let Some(label) = &r.encoding {
+            if encoding_rs::Encoding::for_label(label.as_bytes()).is_none() {
+                self.error(file, &at(here, &["encoding"]), "encoding", format!("`{label}` is not a known character set; write for example UTF-8, ISO-8859-1 or windows-1252"));
+            }
+        }
         if let Some(method) = &r.method
             && (method.is_empty() || !method.bytes().all(|b| b.is_ascii_uppercase())) {
                 self.error(file, &at(here, &["method"]), "method", format!("`{method}` is not an HTTP method; write it in capitals, for example {}", method.to_ascii_uppercase()));
@@ -313,6 +318,25 @@ impl Checker<'_> {
             }
             Some(Body::Structured(StructuredBody::File(path))) => {
                 self.file_exists(file, &at(here, &["body", "file"]), path, "body file");
+            }
+            Some(Body::Structured(StructuredBody::Multipart(multipart))) => {
+                let base = at(here, &["body", "multipart"]);
+                if multipart.fields.is_empty() && multipart.files.is_empty() {
+                    self.error(file, &base, "empty-body", "a multipart body needs `fields`, `files` or both");
+                }
+                for (name, value) in &multipart.fields {
+                    self.scalar(file, &at(&base, &["fields", name]), value);
+                }
+                for (index, upload) in multipart.files.iter().enumerate() {
+                    let part = at(&base, &["files", &index.to_string()]);
+                    if upload.name.trim().is_empty() {
+                        self.error(file, &at(&part, &["name"]), "empty-name", "an upload needs the name of its form field");
+                    }
+                    self.file_exists(file, &at(&part, &["file"]), &upload.file, "upload file");
+                    if let Some(filename) = &upload.filename {
+                        self.text(file, &at(&part, &["filename"]), filename);
+                    }
+                }
             }
             None => {}
         }

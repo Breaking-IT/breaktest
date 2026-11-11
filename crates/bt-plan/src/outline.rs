@@ -1,0 +1,95 @@
+//! The structure of a plan as a tree, for editors: what is in it and on which line.
+
+use crate::load::{Loaded, children};
+use crate::model::{Plan, Step, Think};
+use serde::Serialize;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Node {
+    /// `flow`, `scenario`, `workload`, `profile`, or a step kind such as `request`.
+    pub kind: String,
+    pub label: String,
+    /// Extra text shown dimmed, for example a method or a duration.
+    pub detail: String,
+    /// Where it is in the document, for example `["flows", "browse", "steps", "0", "request"]`.
+    pub path: Vec<String>,
+    /// 1-based line in the plan file.
+    pub line: usize,
+    pub children: Vec<Node>,
+}
+
+fn at(base: &[String], more: &[&str]) -> Vec<String> {
+    base.iter().cloned().chain(more.iter().map(|s| (*s).to_owned())).collect()
+}
+
+pub fn outline(loaded: &Loaded) -> Vec<Node> {
+    let Some(plan) = &loaded.plan else { return Vec::new() };
+    let line = |path: &[String]| loaded.files[0].source.as_ref().map(|s| s.position(path).0).unwrap_or(0);
+    let mut out = Vec::new();
+    for (id, flow) in &plan.flows {
+        let path = at(&[], &["flows", id]);
+        let steps = at(&path, &["steps"]);
+        out.push(Node { kind: "flow".into(), label: flow.name.clone().unwrap_or_else(|| id.clone()), detail: id.clone(), line: line(&path), children: steps_of(plan, &flow.steps, &steps, &line), path });
+    }
+    for (id, scenario) in &plan.scenarios {
+        let path = at(&[], &["scenarios", id]);
+        let children = scenario
+            .workloads
+            .iter()
+            .enumerate()
+            .map(|(i, w)| {
+                let path = at(&path, &["workloads", &i.to_string()]);
+                let load = match (&w.users, &w.rate) {
+                    (Some(users), _) => format!("{users} users"),
+                    (None, Some(rate)) => rate.clone(),
+                    _ => String::new(),
+                };
+                Node { kind: "workload".into(), label: w.name.clone().unwrap_or_else(|| w.flow.clone()), detail: load, line: line(&path), children: Vec::new(), path }
+            })
+            .collect();
+        out.push(Node { kind: "scenario".into(), label: id.clone(), detail: if scenario.enabled { String::new() } else { "off".into() }, line: line(&path), children, path });
+    }
+    for (id, profile) in &plan.profiles {
+        let path = at(&[], &["profiles", id]);
+        out.push(Node { kind: "profile".into(), label: id.clone(), detail: if profile.default { "default".into() } else { String::new() }, line: line(&path), children: Vec::new(), path });
+    }
+    out
+}
+
+fn steps_of(plan: &Plan, steps: &[Step], base: &[String], line: &dyn Fn(&[String]) -> usize) -> Vec<Node> {
+    steps
+        .iter()
+        .enumerate()
+        .map(|(index, step)| {
+            let path = at(base, &[&index.to_string(), step.kind()]);
+            let (label, detail) = match step {
+                Step::Request(r) => {
+                    let method = r.method.clone().unwrap_or_else(|| "GET".into());
+                    let target = r.path.clone().or_else(|| r.url.clone()).unwrap_or_default();
+                    (r.name.clone().unwrap_or_else(|| target.clone()), format!("{method} {target}"))
+                }
+                Step::Transaction(t) => (t.name.clone(), String::new()),
+                Step::Parallel(p) => ("Parallel".into(), format!("{} at once", p.max_concurrency.unwrap_or(6))),
+                Step::Repeat(r) => ("Repeat".into(), format!("{} times", r.count.as_text())),
+                Step::While(w) => ("While".into(), w.condition.clone()),
+                Step::If(branch) => ("If".into(), branch.condition.clone()),
+                Step::ForEach(each) => ("For each".into(), each.variable.clone()),
+                Step::Include(file) => (file.clone(), "include".into()),
+                Step::Think(Think::Fixed(d)) => ("Think".into(), crate::duration::format(d.0)),
+                Step::Think(_) => ("Think".into(), "random".into()),
+                Step::Csv(csv) => (csv.file.clone(), "csv".into()),
+                Step::Set(values) => ("Set".into(), values.keys().cloned().collect::<Vec<_>>().join(", ")),
+                Step::Script(script) => (script.file.clone().unwrap_or_else(|| "Script".into()), "script".into()),
+            };
+            let nested = match step {
+                Step::If(branch) => {
+                    let mut nested = steps_of(plan, &branch.then, &at(&path, &["then"]), line);
+                    nested.extend(steps_of(plan, &branch.otherwise, &at(&path, &["else"]), line));
+                    nested
+                }
+                other => children(other).map(|steps| steps_of(plan, steps, &at(&path, &["steps"]), line)).unwrap_or_default(),
+            };
+            Node { kind: step.kind().to_owned(), label, detail, line: line(&path), children: nested, path }
+        })
+        .collect()
+}

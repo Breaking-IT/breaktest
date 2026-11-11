@@ -89,6 +89,9 @@ struct Target {
     /// Accept any TLS certificate.
     #[arg(long)]
     insecure: bool,
+    /// Print what happens as JSON lines instead of text (for the Studio and other tools).
+    #[arg(long)]
+    events: bool,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -199,10 +202,15 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
             return ExitCode::FAILURE;
         }
     };
-    let options = bt_engine::Options { scenario: target.scenario, profile: target.profile, workers, insecure: target.insecure, validate, quiet, writer };
+    let events = target.events;
+    let options = bt_engine::Options { scenario: target.scenario, profile: target.profile, workers, insecure: target.insecure, validate, quiet, writer, events };
     match bt_engine::run(program, &options) {
         Ok(summary) => {
-            print!("{summary}");
+            if events {
+                println!("{}", summary.to_json());
+            } else {
+                print!("{summary}");
+            }
             let unwritten = matches!(summary.written, Some(Err(_)));
             if (validate && summary.errors() > 0) || unwritten { ExitCode::FAILURE } else { ExitCode::SUCCESS }
         }

@@ -96,7 +96,7 @@ scenarios:
     let token = "producer-token-0123456789abcdef0123456789";
     bt_writer_db::create_run(&url, ADMIN, run_id, token).unwrap();
     let writer = bt_writer_db::Config { url: url.clone(), run_id: run_id.into(), token: token.into(), location: "Test".into(), node_name: "node-1".into(), response_bodies: true };
-    let summary = bt_engine::run(program, &Options { scenario: None, profile: None, workers: Some(3), insecure: false, validate: false, quiet: true, writer: Some(writer) }).unwrap();
+    let summary = bt_engine::run(program, &Options { scenario: None, profile: None, workers: Some(3), insecure: false, validate: false, quiet: true, writer: Some(writer), events: false }).unwrap();
 
     let totals = summary.written.clone().expect("writer was on").expect("everything was written");
     assert_eq!(totals.request_rows, summary.requests(), "{summary}");

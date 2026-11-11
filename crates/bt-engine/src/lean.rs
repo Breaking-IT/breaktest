@@ -57,6 +57,8 @@ pub struct Reply {
     /// Bytes on the wire, TLS framing included.
     pub sent: u64,
     pub received: u64,
+    /// The response head exactly as received, when it was asked for.
+    pub head: Option<String>,
 }
 
 pub struct LeanConn {
@@ -164,7 +166,7 @@ impl LeanConn {
     }
 
     /// Sends one request and reads its response. `head` is the request line and headers.
-    pub async fn exchange(&mut self, buffers: &Buffers, head: &[u8], body: &[u8], head_method: bool, want_body: bool) -> Result<Reply, Failure> {
+    pub async fn exchange(&mut self, buffers: &Buffers, head: &[u8], body: &[u8], head_method: bool, want_body: bool, capture: bool) -> Result<Reply, Failure> {
         let reused = self.used;
         self.used = true;
         self.closed = true; // until the response is complete and the connection is known to be reusable
@@ -176,6 +178,7 @@ impl LeanConn {
         sent += self.write(body).await?;
 
         let mut parser = Parser::new(head_method, want_body);
+        parser.capture = capture;
         let mut received = 0u64;
         loop {
             self.tcp.readable().await.map_err(|e| Failure::Error(e.to_string()))?;
@@ -241,6 +244,7 @@ impl LeanConn {
                 return Ok(Reply {
                     status: parser.status,
                     headers: parser.headers.take().unwrap_or_default(),
+                    head: parser.raw_head.take(),
                     body: std::mem::take(&mut parser.body),
                     first_byte: parser.first_byte.unwrap_or_else(Instant::now),
                     sent,
@@ -282,11 +286,14 @@ struct Parser {
     want_body: bool,
     body: Vec<u8>,
     first_byte: Option<Instant>,
+    /// Keep the response head as text, for showing what came over the wire.
+    capture: bool,
+    raw_head: Option<String>,
 }
 
 impl Parser {
     fn new(head_method: bool, want_body: bool) -> Parser {
-        Parser { framing: Framing::Head, partial: Vec::new(), status: 0, headers: None, keep_alive: true, head_method, want_body, body: Vec::new(), first_byte: None }
+        Parser { framing: Framing::Head, partial: Vec::new(), status: 0, headers: None, keep_alive: true, head_method, want_body, body: Vec::new(), first_byte: None, capture: false, raw_head: None }
     }
 
     fn done(&self) -> bool {
@@ -449,6 +456,9 @@ impl Parser {
                 }
             }
             headers.append(name, value);
+        }
+        if self.capture {
+            self.raw_head = Some(String::from_utf8_lossy(&data[..used]).into_owned());
         }
         self.status = status;
         self.headers = Some(headers);

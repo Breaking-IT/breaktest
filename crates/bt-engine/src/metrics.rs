@@ -66,11 +66,24 @@ pub struct Recorder {
     pub trace: bool,
     /// Rows for BreakTest DB, when the run writes there.
     pub rows: Option<bt_writer_db::Rows>,
+    /// Print events as JSON lines instead of text, for the Studio.
+    pub json: bool,
+    /// What happened since the last hand-over, per name, for the live view.
+    pub window: Option<std::collections::HashMap<(Kind, String), Window>>,
+}
+
+/// A short stretch of results for one name.
+#[derive(Default, Clone, Copy)]
+pub struct Window {
+    pub count: u64,
+    pub errors: u64,
+    pub total_us: u64,
+    pub max_us: u64,
 }
 
 impl Recorder {
     pub fn new(progress: std::sync::Arc<Progress>, trace: bool) -> Recorder {
-        Recorder { entries: IndexMap::new(), progress, trace, rows: None }
+        Recorder { entries: IndexMap::new(), progress, trace, rows: None, json: false, window: None }
     }
 
     pub fn record(&mut self, sample: &Sample) {
@@ -80,7 +93,37 @@ impl Recorder {
                 self.progress.errors.fetch_add(1, Ordering::Relaxed);
             }
         }
-        if self.trace {
+        if let Some(window) = &mut self.window {
+            let entry = window.entry((sample.kind, sample.name.to_owned())).or_default();
+            let us = sample.elapsed.as_micros() as u64;
+            entry.count += 1;
+            entry.errors += u64::from(!sample.ok);
+            entry.total_us += us;
+            entry.max_us = entry.max_us.max(us);
+        }
+        if self.trace && self.json {
+            println!(
+                "{}",
+                serde_json::json!({
+                    "type": "sample",
+                    "kind": if sample.kind == Kind::Transaction { "transaction" } else { "request" },
+                    "name": sample.name,
+                    "ok": sample.ok,
+                    "status": sample.status,
+                    "ms": sample.elapsed.as_secs_f64() * 1000.0,
+                    "sent": sample.sent,
+                    "received": sample.received,
+                    "transaction": sample.parent,
+                    "error": sample.error,
+                    "url": sample.detail.map(|d| d.url),
+                    "requestHeaders": sample.detail.map(|d| d.request_headers),
+                    "responseHeaders": sample.detail.map(|d| d.response_headers),
+                    "responseBody": sample.detail.and_then(|d| d.response_body),
+                    "requestBody": sample.detail.and_then(|d| d.request_body),
+                    "protocol": sample.detail.map(|d| d.protocol),
+                })
+            );
+        } else if self.trace {
             let label = if sample.kind == Kind::Transaction { "transaction".to_owned() } else if sample.status == 0 { "---".to_owned() } else { sample.status.to_string() };
             let mark = if sample.ok { "ok  " } else { "FAIL" };
             println!("  {mark} {label:>11} {:>9}  {}", human(sample.elapsed), sample.name);
@@ -151,6 +194,44 @@ pub struct Summary {
 }
 
 impl Summary {
+    /// The results as JSON, for tools and the Studio.
+    pub fn to_json(&self) -> serde_json::Value {
+        let seconds = self.elapsed.as_secs_f64().max(0.001);
+        let rows: Vec<serde_json::Value> = self
+            .entries
+            .iter()
+            .map(|((kind, name), stats)| {
+                let ms = |q: f64| stats.times.value_at_quantile(q) as f64 / 1000.0;
+                serde_json::json!({
+                    "kind": if *kind == Kind::Transaction { "transaction" } else { "request" },
+                    "name": name,
+                    "count": stats.count,
+                    "errors": stats.errors,
+                    "avgMs": stats.times.mean() / 1000.0,
+                    "p50Ms": ms(0.50),
+                    "p95Ms": ms(0.95),
+                    "p99Ms": ms(0.99),
+                    "maxMs": stats.times.max() as f64 / 1000.0,
+                    "perSecond": stats.count as f64 / seconds,
+                    "reasons": stats.reasons,
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "type": "summary",
+            "seconds": seconds,
+            "requests": self.requests(),
+            "errors": self.errors(),
+            "rows": rows,
+            "startupMs": self.time_to_first_byte.map(|d| d.as_secs_f64() * 1000.0),
+            "written": match &self.written {
+                Some(Ok(totals)) => serde_json::json!({ "requestRows": totals.request_rows, "batches": totals.batches }),
+                Some(Err(message)) => serde_json::json!({ "error": message }),
+                None => serde_json::Value::Null,
+            },
+        })
+    }
+
     pub fn requests(&self) -> u64 {
         self.entries.iter().filter(|((kind, _), _)| *kind == Kind::Request).map(|(_, s)| s.count).sum()
     }

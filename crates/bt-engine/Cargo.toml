@@ -8,6 +8,7 @@ publish.workspace = true
 bt-plan = { path = "../bt-plan" }
 bt-writer-db = { path = "../bt-writer-db" }
 bytes = "1"
+encoding_rs = "0.8"
 fastrand = "2"
 flate2 = "1"
 h3 = "0.0.8"

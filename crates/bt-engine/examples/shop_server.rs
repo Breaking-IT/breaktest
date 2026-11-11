@@ -24,12 +24,32 @@ async fn handle(request: Request<Incoming>) -> Result<Response<Full<Bytes>>, Inf
     let path = request.uri().path().to_owned();
     let query = request.uri().query().unwrap_or("").to_owned();
     let cookie = request.headers().get("cookie").and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
+    let content_type = request.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
     let method = request.method().clone();
     let body = request.into_body().collect().await.map(|b| b.to_bytes()).unwrap_or_default();
     Ok(match (method.as_str(), path.as_str()) {
         ("GET", "/api/home") => json(StatusCode::OK, r#"{"title":"Shop","ok":true}"#.into()),
         ("GET", "/api/categories") => json(StatusCode::OK, r#"{"categories":[{"slug": "shoes"},{"slug": "hats"},{"slug": "coats"}]}"#.into()),
         ("GET", "/api/products") => json(StatusCode::OK, format!(r#"{{"query":"{query}","products":[{{"id":1,"name":"Boot"}},{{"id":2,"name":"Cap"}}]}}"#)),
+        // Says back what arrived, for upload and encoding tests: the content type, the body as
+        // hex, and for a multipart body its parts.
+        ("POST", "/echo") => {
+            let boundary = content_type.split("boundary=").nth(1).unwrap_or("").to_owned();
+            let mut parts = Vec::new();
+            if !boundary.is_empty() {
+                let marker = format!("--{boundary}");
+                let text = String::from_utf8_lossy(&body);
+                for part in text.split(&marker).skip(1) {
+                    let Some((head, content)) = part.split_once("\r\n\r\n") else { continue };
+                    let name = head.split("name=\"").nth(1).and_then(|n| n.split('"').next()).unwrap_or("");
+                    let filename = head.split("filename=\"").nth(1).and_then(|n| n.split('"').next());
+                    let part_type = head.lines().find_map(|l| l.strip_prefix("Content-Type: ")).unwrap_or("");
+                    parts.push(serde_json::json!({ "name": name, "filename": filename, "contentType": part_type, "size": content.trim_end_matches("\r\n").len(), "headers": head.trim().lines().count() }));
+                }
+            }
+            let hex: String = body.iter().take(64).map(|b| format!("{b:02x}")).collect();
+            json(StatusCode::OK, serde_json::json!({ "contentType": content_type, "hex": hex, "length": body.len(), "parts": parts }).to_string())
+        }
         ("POST", "/api/checkout") => {
             let valid = serde_json::from_slice::<serde_json::Value>(&body).is_ok_and(|v| v.get("email").is_some());
             if !valid {

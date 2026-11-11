@@ -36,7 +36,7 @@ fn run(name: &str, yaml: &str, options: Options) -> Summary {
 }
 
 fn options() -> Options {
-    Options { scenario: None, profile: None, workers: Some(2), insecure: false, validate: false, quiet: true, writer: None }
+    Options { scenario: None, profile: None, workers: Some(2), insecure: false, validate: false, quiet: true, writer: None, events: false }
 }
 
 fn count(summary: &Summary, kind: Kind, name: &str) -> (u64, u64) {
@@ -253,4 +253,80 @@ scenarios:
     let text = summary.to_string();
     assert!(text.contains("title was Shop"), "{text}");
     assert!(text.contains("undefinedFunction is not defined"), "{text}");
+}
+
+#[test]
+fn uploads_and_character_sets_go_out_as_a_browser_sends_them() {
+    let dir = std::env::temp_dir().join(format!("bt-e2e-{}-uploads", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Bytes that look like multipart framing must pass through untouched.
+    std::fs::write(dir.join("photo.bin"), b"ab\r\n--cd\0").unwrap();
+    let yaml = r#"
+version: 2
+name: Uploads
+defaults: {http: {baseUrl: BASE}}
+flows:
+  main:
+    steps:
+      - set: {who: Anna}
+      - request:
+          name: Upload
+          method: POST
+          path: /echo
+          body:
+            multipart:
+              fields: {title: 'Photo of ${who}', count: 2}
+              files:
+                - {name: photo, file: photo.bin, contentType: image/png, filename: '${who}.png'}
+          assert:
+            - {contains: 'multipart/form-data; boundary=----BreakTestBoundary'}
+            - {jsonpath: '$.parts[0].name', equals: title}
+            - {jsonpath: '$.parts[0].size', equals: 13}
+            - {jsonpath: '$.parts[0].headers', equals: 1}
+            - {jsonpath: '$.parts[2].name', equals: photo}
+            - {jsonpath: '$.parts[2].filename', equals: Anna.png}
+            - {jsonpath: '$.parts[2].contentType', equals: image/png}
+            - {jsonpath: '$.parts[2].size', equals: 9}
+      - request:
+          name: Upload with every header
+          method: POST
+          path: /echo
+          body:
+            multipart:
+              browserCompatible: false
+              fields: {title: plain}
+          assert: [{jsonpath: '$.parts[0].headers', equals: 3}]
+      - request:
+          name: Latin form
+          method: POST
+          path: /echo
+          encoding: ISO-8859-1
+          body: {form: {name: 'café au lait'}}
+          assert:
+            - {contains: 'application/x-www-form-urlencoded; charset=ISO-8859-1'}
+            # name=caf%E9+au+lait : the e-acute is one byte in ISO-8859-1.
+            - {jsonpath: $.hex, equals: '6e616d653d6361662545392b61752b6c616974'}
+      - request:
+          name: Latin text
+          method: POST
+          path: /echo
+          encoding: windows-1252
+          headers: {Content-Type: text/plain}
+          body: 'café'
+          assert:
+            - {jsonpath: $.hex, equals: '636166e9'}
+            - {contains: 'text/plain; charset=windows-1252'}
+      - request:
+          name: Default is UTF-8
+          method: POST
+          path: /echo
+          body: 'café'
+          assert: [{jsonpath: $.hex, equals: '636166c3a9'}]
+scenarios:
+  one: {workloads: [{flow: main, users: 1, iterations: 1}]}
+"#
+    .replace("BASE", &server());
+    let summary = run("uploads", &yaml, options());
+    assert_eq!(summary.errors(), 0, "{summary}");
+    assert_eq!(summary.requests(), 5);
 }
