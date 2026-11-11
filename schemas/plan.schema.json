@@ -492,6 +492,28 @@
           ]
         },
         {
+          "type": "object",
+          "properties": {
+            "counter": {
+              "$ref": "#/$defs/Counter"
+            }
+          },
+          "required": [
+            "counter"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "random": {
+              "$ref": "#/$defs/RandomVariable"
+            }
+          },
+          "required": [
+            "random"
+          ]
+        },
+        {
           "description": "Set variables.",
           "type": "object",
           "properties": {
@@ -1328,6 +1350,40 @@
           "description": "Path relative to the plan file.",
           "type": "string"
         },
+        "header": {
+          "description": "Read or skip the first record as headers. Defaults true when variables are omitted.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "quoted": {
+          "description": "Parse CSV quoting and multiline quoted fields (default true).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "order": {
+          "description": "Sequential (default) or one shuffled permutation, reused when recycling.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CsvOrder"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "seed": {
+          "description": "Optional reproducible seed; independent from Java/JMeter random sequences.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
         "variables": {
           "description": "Variable per column. Without it, the first row names the columns.",
           "type": "array",
@@ -1342,7 +1398,7 @@
           ]
         },
         "sharing": {
-          "description": "`shared`: all users draw from one cursor (default). `perUser`: each user reads from the top.",
+          "description": "`all`/`shared` (default), `workload`, or `user`/`perUser` cursors.",
           "anyOf": [
             {
               "$ref": "#/$defs/CsvSharing"
@@ -1353,7 +1409,7 @@
           ]
         },
         "onEnd": {
-          "description": "At the end of the file: `recycle` (default) or `stopUser`.",
+          "description": "At the end of the file: `recycle` (default), `stopUser`, or `stopTest`.",
           "anyOf": [
             {
               "$ref": "#/$defs/CsvEnd"
@@ -1369,10 +1425,20 @@
         "file"
       ]
     },
+    "CsvOrder": {
+      "type": "string",
+      "enum": [
+        "sequential",
+        "random"
+      ]
+    },
     "CsvSharing": {
       "type": "string",
       "enum": [
+        "all",
         "shared",
+        "workload",
+        "user",
         "perUser"
       ]
     },
@@ -1380,7 +1446,109 @@
       "type": "string",
       "enum": [
         "recycle",
-        "stopUser"
+        "stopUser",
+        "stopTest"
+      ]
+    },
+    "Counter": {
+      "description": "Increment a named variable each time this step runs.",
+      "type": "object",
+      "properties": {
+        "variable": {
+          "description": "Variable to assign when this step executes.",
+          "type": "string"
+        },
+        "start": {
+          "description": "Initial value (default 1).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "step": {
+          "description": "Positive increment (default 1).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "max": {
+          "description": "Wrap to start after this inclusive maximum.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "perUser": {
+          "description": "Independent sequence per virtual user (default true); false shares a sequence.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "format": {
+          "description": "Zero-padding pattern, for example `000`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "variable"
+      ]
+    },
+    "RandomVariable": {
+      "description": "Uniform random integer in the inclusive range, written to a variable.",
+      "type": "object",
+      "properties": {
+        "variable": {
+          "description": "Variable to assign when this step executes.",
+          "type": "string"
+        },
+        "min": {
+          "description": "Inclusive lower bound.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "max": {
+          "description": "Inclusive upper bound.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "perUser": {
+          "description": "Independent stream per user (default true); false shares one stream.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "seed": {
+          "description": "Repeatable stream; shared stream assignment depends on scheduling.\nOptional reproducible seed; independent from Java/JMeter random sequences.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "format": {
+          "description": "Zero-padding pattern, for example `000`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "variable",
+        "min",
+        "max"
       ]
     },
     "Scenario": {

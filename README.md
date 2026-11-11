@@ -14,7 +14,7 @@ The plan and the decisions behind it are in [docs/PLAN.md](docs/PLAN.md); what c
 | Phase | State |
 |---|---|
 | 0. Scripting language | Done: JavaScript on V8. [Report](benches/script-engines/REPORT.md) |
-| 1. Plan format | `bt check` and `bt schema` work; `bt fmt` waits for the comment-preserving YAML editing needed by the Studio |
+| 1. Plan format | `bt check` and `bt schema` work; [WP5](docs/WP5-RESULTS.md) adds native template functions, conditions, CLI parameters, counters, random variables and CSV scope/order/EOF controls; `bt fmt` waits for the comment-preserving YAML editing needed by the Studio |
 | 2. Engine core | First slice runs: `bt run` and `bt validate` over HTTP/1.1 and HTTP/2, closed and open workloads. [Measurement](benches/http/README.md). HTTP/1.1 uses a lean connection: 1.5 KB per idle user over HTTP, 10 KB over HTTPS. Not yet: lean HTTP/2 |
 | 3. Scripting | JavaScript on V8 runs: `script` steps, `before`/`after` hooks, `if`, `while`. Not yet: browser-style globals (`atob`, `crypto`, `URL`), script time limits |
 | 4. BreakTest DB writer | `bt run --db-url ...` writes requests, transactions, failed-request details and virtual users, verified by reading a run back from the real store. CSV samples can be written alongside the DB sink using `--csv`. Live aggregates stream to Studio. Not yet: generator CPU/memory metrics |
