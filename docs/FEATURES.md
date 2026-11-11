@@ -658,3 +658,10 @@ Only those leading columns are assigned; extra trailing columns are ignored,
 even when rows have different numbers of extras. This also applies when
 `header: true` skips the header. Rows missing selected columns remain errors.
 When variables are inferred from the header, the existing exact-width check remains.
+
+### Validation without scenarios
+
+`bt validate plan.yaml` (including Studio’s Validate action) runs each flow once with
+one user when the plan has no scenarios. It uses the default profile, or `--profile`,
+and does not add a scenario to the YAML. Load runs still require a scenario; an
+explicit `--scenario` must name an existing scenario.

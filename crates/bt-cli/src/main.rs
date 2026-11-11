@@ -46,7 +46,7 @@ enum Command {
         #[arg(long)]
         strict: bool,
     },
-    /// Run every flow of a scenario once with one user and show each request.
+    /// Run scenario flows (or all flows when no scenarios exist) once and show each request.
     Validate {
         plan: PathBuf,
         #[command(flatten)]
