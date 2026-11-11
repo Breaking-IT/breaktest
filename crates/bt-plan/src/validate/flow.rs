@@ -98,6 +98,7 @@ impl Checker<'_> {
                     }
                 }
                 Step::Script(script) => self.script(file, &here, script),
+                Step::Throttle(throttle) => self.throttle(file, &here, throttle),
             }
         }
     }

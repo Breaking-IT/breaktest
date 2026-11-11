@@ -45,6 +45,8 @@ pub struct Program {
     pub http_version: m::HttpVersion,
     /// Number of CSV sources, for per-user cursors.
     pub csv_sources: usize,
+    /// Number of per-user rate limits, for each user's next turn.
+    pub user_turns: usize,
     /// Proxy, fixed host addresses, source address, keep-alive and cache.
     pub http: Arc<crate::settings::HttpSettings>,
     /// Credentials by URL prefix, first match wins.
@@ -145,13 +147,15 @@ struct Compiler<'a> {
     csv_sources: usize,
     scripts: Vec<crate::script::Source>,
     errors: Vec<String>,
+    /// Per-user rate limits handed out so far.
+    user_turns: usize,
 }
 
 /// Compiles a plan that passed `bt check`. Errors here are features the engine does not
 /// run yet, or values that only fail when built (a JSONPath, a header name).
 pub fn compile(loaded: &Loaded) -> Result<Program, Vec<String>> {
     let Some(plan) = &loaded.plan else { return Err(vec!["the plan could not be read".into()]) };
-    let mut c = Compiler { loaded, plan, slots: IndexMap::new(), csv_sources: 0, scripts: Vec::new(), errors: Vec::new() };
+    let mut c = Compiler { loaded, plan, slots: IndexMap::new(), csv_sources: 0, scripts: Vec::new(), errors: Vec::new(), user_turns: 0 };
 
     let mut profiles = IndexMap::new();
     for (name, profile) in &plan.profiles {
@@ -169,7 +173,7 @@ pub fn compile(loaded: &Loaded) -> Result<Program, Vec<String>> {
     let mut scenarios = IndexMap::new();
     for (id, scenario) in &plan.scenarios {
         let workloads = scenario.workloads.iter().map(|w| c.workload(w)).collect();
-        scenarios.insert(id.clone(), Scenario { enabled: scenario.enabled, workloads });
+        scenarios.insert(id.clone(), Scenario { enabled: scenario.enabled, sequence: scenario.order == Some(m::Order::Sequence), workloads });
     }
 
     let http = &plan.defaults.http;
@@ -213,6 +217,7 @@ pub fn compile(loaded: &Loaded) -> Result<Program, Vec<String>> {
         http_version: plan.defaults.http.version.unwrap_or(m::HttpVersion::Auto),
         params: Default::default(),
         csv_sources: if c.csv_sources == 0 { 0 } else { c.csv_sources + 1 },
+        user_turns: c.user_turns,
     })
 }
 

@@ -29,6 +29,8 @@ pub enum Node {
     Script(usize),
     If { condition: Condition, then: Vec<Node>, otherwise: Vec<Node> },
     While { condition: Condition, max: u32, steps: Vec<Node> },
+    /// Wait for a turn at a rate.
+    Throttle(Throttle),
 }
 
 pub enum Count {
@@ -122,6 +124,11 @@ impl Compiler<'_> {
                 m::Step::Script(script) => {
                     if let Some(id) = self.script(file, script) {
                         out.push(Node::Script(id));
+                    }
+                }
+                m::Step::Throttle(throttle) => {
+                    if let Ok(per_second) = bt_plan::duration::parse_rate(throttle.rate()) {
+                        out.push(Node::Throttle(self.throttle(per_second, throttle.per_user())));
                     }
                 }
                 m::Step::If(branch) => {

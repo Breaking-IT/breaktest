@@ -35,7 +35,13 @@ impl<'p> User<'p> {
         Box::pin(async move {
             for node in steps {
                 match node {
-                    Node::Request(request) => self.request(request, tx).await?,
+                    Node::Request(request) => {
+                        if let Some(limit) = &self.max_rate {
+                            self.throttle(limit).await;
+                        }
+                        self.request(request, tx).await?
+                    }
+                    Node::Throttle(limit) => self.throttle(limit).await,
                     Node::Transaction { name, steps, source_path, delay, pacing } => {
                         let cycle_started = Instant::now();
                         if let Some(delay) = delay { self.pause(delay, Duration::ZERO, tx).await?; }
