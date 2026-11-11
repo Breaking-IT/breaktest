@@ -431,6 +431,7 @@ dependencies = [
  "bt-recorder",
  "bytes",
  "http",
+ "libc",
  "saphyr",
  "serde_json",
 ]

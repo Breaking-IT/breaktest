@@ -37,6 +37,10 @@ enum Command {
     InitAgent {
         #[arg(default_value = ".")]
         directory: PathBuf,
+        /// Configure the server with --allow-scripts, so the agent can validate plans with
+        /// scripts and use script_run (trusted code, not an OS sandbox).
+        #[arg(long)]
+        allow_scripts: bool,
     },
     /// Check a plan without running it: syntax, references, files, values.
     Check {
@@ -245,8 +249,8 @@ fn main() -> ExitCode {
             }
         }
         Command::Guide {} => { match format { Format::Text => print!("{}", bt_agent::GUIDE), Format::Json => println!("{}", serde_json::json!({"guide":bt_agent::GUIDE})) }; ExitCode::SUCCESS }
-        Command::InitAgent { directory } => {
-            match std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| bt_agent::init_agent(&directory, &exe)) {
+        Command::InitAgent { directory, allow_scripts } => {
+            match std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| bt_agent::init_agent(&directory, &exe, allow_scripts)) {
                 Ok(v) => { println!("{v}"); ExitCode::SUCCESS }
                 Err(e) => { eprintln!("{e}"); ExitCode::FAILURE }
             }

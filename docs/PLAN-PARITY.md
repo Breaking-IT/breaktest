@@ -490,7 +490,7 @@ function name), and the import report view from WP7.
 ## WP10 AI support
 
 The bounded MCP server, agent CLI and Studio bridge are integrated. [Implementation, verification and remaining acceptance](WP10-RESULTS.md).
-The full imported-Demo repair acceptance remains pending WP6/WP7 integration.
+The imported-Demo repair acceptance passed with Claude Code and Codex, headless and in Studio ([WP10-ACCEPTANCE.md](WP10-ACCEPTANCE.md)). Open from it: `before` hooks run after the request is rendered, which breaks imported JSR223 PreProcessors that set their sampler's variables.
 
 Owns: new crate `crates/bt-agent` (the MCP server), `bt mcp` and `bt guide` in the CLI,
 `apps/studio/src-tauri/src/bridge.rs` and `apps/studio/src/lib/Assistant.svelte`.
