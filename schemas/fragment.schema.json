@@ -282,6 +282,13 @@
             "boolean",
             "null"
           ]
+        },
+        "encoding": {
+          "description": "Character set used to encode the body and form fields, for example `ISO-8859-1`.\nDefault UTF-8.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false
@@ -301,7 +308,7 @@
       ]
     },
     "Body": {
-      "description": "A request body: text as it is, or one of `json`, `form`, `file`.",
+      "description": "A request body: text as it is, or one of `json`, `form`, `file`, `multipart`.",
       "anyOf": [
         {
           "type": "string"
@@ -352,7 +359,78 @@
             "file"
           ],
           "additionalProperties": false
+        },
+        {
+          "description": "Sent as `multipart/form-data`: text fields and file uploads, as a browser form does.",
+          "type": "object",
+          "properties": {
+            "multipart": {
+              "$ref": "#/$defs/Multipart"
+            }
+          },
+          "required": [
+            "multipart"
+          ],
+          "additionalProperties": false
         }
+      ]
+    },
+    "Multipart": {
+      "type": "object",
+      "properties": {
+        "fields": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Scalar"
+          }
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Upload"
+          }
+        },
+        "browserCompatible": {
+          "description": "Browsers send only `Content-Disposition` with a text field. Set to false to add\n`Content-Type` and `Content-Transfer-Encoding` to every field as well.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Upload": {
+      "description": "One uploaded file in a multipart body.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Name of the form field.",
+          "type": "string"
+        },
+        "file": {
+          "description": "Path relative to the plan file.",
+          "type": "string"
+        },
+        "contentType": {
+          "description": "MIME type sent with the file. Default `application/octet-stream`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "filename": {
+          "description": "File name sent to the server. Default: the name of the file.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "file"
       ]
     },
     "Hook": {

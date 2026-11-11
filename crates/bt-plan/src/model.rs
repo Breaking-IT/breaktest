@@ -230,9 +230,13 @@ pub struct Request {
     pub timeout: Option<Dur>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow_redirects: Option<bool>,
+    /// Character set used to encode the body and form fields, for example `ISO-8859-1`.
+    /// Default UTF-8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
 }
 
-/// A request body: text as it is, or one of `json`, `form`, `file`.
+/// A request body: text as it is, or one of `json`, `form`, `file`, `multipart`.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Body {
@@ -249,6 +253,37 @@ pub enum StructuredBody {
     Form(Map<Scalar>),
     /// Contents of a file, relative to the plan file.
     File(String),
+    /// Sent as `multipart/form-data`: text fields and file uploads, as a browser form does.
+    Multipart(Multipart),
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Multipart {
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub fields: Map<Scalar>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<Upload>,
+    /// Browsers send only `Content-Disposition` with a text field. Set to false to add
+    /// `Content-Type` and `Content-Transfer-Encoding` to every field as well.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_compatible: Option<bool>,
+}
+
+/// One uploaded file in a multipart body.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Upload {
+    /// Name of the form field.
+    pub name: String,
+    /// Path relative to the plan file.
+    pub file: String,
+    /// MIME type sent with the file. Default `application/octet-stream`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    /// File name sent to the server. Default: the name of the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]

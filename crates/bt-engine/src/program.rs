@@ -166,6 +166,10 @@ pub struct Request {
     /// Whether anything reads the response body. When nothing does, it is discarded as it
     /// arrives and never decompressed.
     pub needs_body: bool,
+    /// Character set for the body and form fields; UTF-8 when absent.
+    pub encoding: Option<&'static encoding_rs::Encoding>,
+    /// The character set as the plan names it, for the Content-Type header.
+    pub charset: Option<String>,
     /// Scripts run before sending and after the response, by index.
     pub before: Vec<usize>,
     pub after: Vec<usize>,
@@ -177,6 +181,15 @@ pub enum Body {
     Json(Json),
     Form(Vec<(String, Tpl)>),
     File(Bytes),
+    Multipart { fields: Vec<(String, Tpl)>, files: Vec<Upload>, browser_compatible: bool },
+}
+
+pub struct Upload {
+    pub name: String,
+    pub filename: Tpl,
+    pub content_type: String,
+    /// Read once when the plan is compiled and shared by every request.
+    pub bytes: Bytes,
 }
 
 pub enum Json {
@@ -539,6 +552,27 @@ impl Compiler<'_> {
                     }
                 }
             }
+            Some(m::Body::Structured(m::StructuredBody::Multipart(multipart))) => {
+                // The boundary is chosen per request, so the Content-Type is set when sending.
+                headers.retain(|(name, _)| name != http::header::CONTENT_TYPE);
+                let mut files = Vec::new();
+                for upload in &multipart.files {
+                    let full = self.loaded.dir_of(file).join(&upload.file);
+                    match std::fs::read(&full) {
+                        Ok(bytes) => {
+                            let default_name = full.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            files.push(Upload {
+                                name: upload.name.clone(),
+                                filename: self.tpl(upload.filename.as_deref().unwrap_or(&default_name)),
+                                content_type: upload.content_type.clone().unwrap_or_else(|| "application/octet-stream".into()),
+                                bytes: Bytes::from(bytes),
+                            });
+                        }
+                        Err(e) => self.errors.push(format!("cannot read upload file {}: {e}", full.display())),
+                    }
+                }
+                Body::Multipart { fields: multipart.fields.iter().map(|(k, v)| (k.clone(), self.tpl(&v.as_text()))).collect(), files, browser_compatible: multipart.browser_compatible.unwrap_or(true) }
+            }
         };
         let before: Vec<usize> = r.before.iter().filter_map(|hook| self.script(file, &hook.script)).collect();
         let after: Vec<usize> = r.after.iter().filter_map(|hook| self.script(file, &hook.script)).collect();
@@ -559,6 +593,8 @@ impl Compiler<'_> {
             timeout: r.timeout.map(|d| d.0),
             follow_redirects: r.follow_redirects.or(plan.defaults.http.follow_redirects).unwrap_or(true),
             needs_body: needs_body || !after.is_empty(),
+            charset: r.encoding.clone(),
+            encoding: r.encoding.as_deref().and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes())).filter(|e| *e != encoding_rs::UTF_8),
             before,
             after,
         })

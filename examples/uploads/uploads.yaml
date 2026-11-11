@@ -1,0 +1,45 @@
+# yaml-language-server: $schema=../../schemas/plan.schema.json
+#
+# File upload and a form in another character set, against the example shop server:
+#   cargo run --release -p bt-engine --example shop_server
+#   bt validate examples/uploads/uploads.yaml
+version: 2
+name: Uploads
+defaults:
+  http:
+    baseUrl: http://127.0.0.1:8080
+flows:
+  upload:
+    name: Upload
+    steps:
+      - request:
+          name: Send file
+          method: POST
+          path: /echo
+          body:
+            multipart:
+              fields:
+                description: People for the import
+              files:
+                - name: file
+                  file: people.csv
+                  contentType: text/csv
+          assert:
+            - jsonpath: $.parts[1].filename
+              equals: people.csv
+      - request:
+          name: Latin formmm
+          method: POST
+          encoding: ISO-8859-1
+          assert:
+            - contains: charset=ISO-8859-1
+          path: /echo
+          query:
+            name: ""
+            name2: ""
+          headers:
+            X-Header: ""
+scenarios:
+  once:
+    workloads:
+      - { flow: upload, users: 1, iterations: 1 }

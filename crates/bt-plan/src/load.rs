@@ -40,9 +40,14 @@ impl Loaded {
     }
 
     fn open(&mut self, path: &Path) -> usize {
+        self.open_with(path, None)
+    }
+
+    /// Opens a file; `text` stands in for its contents (an editor's unsaved buffer).
+    fn open_with(&mut self, path: &Path, text: Option<&str>) -> usize {
         let index = self.files.len();
         self.files.push(FileInfo { path: path.to_path_buf(), source: None });
-        match std::fs::read_to_string(path) {
+        match text.map(|t| Ok(t.to_owned())).unwrap_or_else(|| std::fs::read_to_string(path)) {
             Err(e) => self.report(Severity::Error, "unreadable-file", index, &[], format!("cannot read file: {e}")),
             Ok(text) => match Source::parse(&text) {
                 Ok(source) => self.files[index].source = Some(source),
@@ -98,7 +103,7 @@ fn quoted_after(message: &str, prefix: &str) -> Option<String> {
 fn friendly(message: &str) -> String {
     let mut text = message.replace("unknown field ", "unknown key ").replace("unknown variant ", "unknown step or value ").replace("missing field ", "missing key ");
     for (needle, help) in [
-        ("untagged enum Body", "a body is text, or one of `json:`, `form:`, `file:`"),
+        ("untagged enum Body", "a body is text, or one of `json:`, `form:`, `file:`, `multipart:`"),
         ("untagged enum Think", "a pause is a duration such as `2s`, or `{random: {min: 1s, max: 3s}}`"),
         ("untagged enum StatusCheck", "`status` is a code such as 200, or a list of codes"),
         ("untagged enum Scalar", "expected text, a number or true/false"),
@@ -171,8 +176,13 @@ pub fn children(step: &Step) -> Option<&[Step]> {
 }
 
 pub fn load(path: &Path) -> Loaded {
+    load_text(path, None)
+}
+
+/// Loads a plan whose own text is given (not yet saved); included files are read from disk.
+pub fn load_text(path: &Path, text: Option<&str>) -> Loaded {
     let mut loaded = Loaded { plan: None, files: Vec::new(), fragments: IndexMap::new(), diagnostics: Vec::new() };
-    let root = loaded.open(path);
+    let root = loaded.open_with(path, text);
     loaded.plan = loaded.decode::<Plan>(root);
     let mut pending = Vec::new();
     if let Some(plan) = &loaded.plan {

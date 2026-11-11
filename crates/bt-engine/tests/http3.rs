@@ -83,7 +83,7 @@ fn run(name: &str, yaml: String) -> Summary {
     let loaded = bt_plan::check(&path);
     assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics.iter().map(|d| d.to_string()).collect::<Vec<_>>());
     let program = bt_engine::compile(&loaded).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
-    bt_engine::run(Arc::new(program), &Options { scenario: None, profile: None, workers: Some(2), insecure: true, validate: false, quiet: true, writer: None }).unwrap()
+    bt_engine::run(Arc::new(program), &Options { scenario: None, profile: None, workers: Some(2), insecure: true, validate: false, quiet: true, writer: None, events: false }).unwrap()
 }
 
 fn count(summary: &Summary, name: &str) -> (u64, u64) {

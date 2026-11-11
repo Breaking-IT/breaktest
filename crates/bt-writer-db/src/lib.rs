@@ -71,6 +71,9 @@ pub struct ErrorDetail<'a> {
     pub request_headers: &'a str,
     pub response_headers: &'a str,
     pub response_body: Option<&'a str>,
+    /// Not stored; for showing the exchange in the Studio.
+    pub request_body: Option<&'a str>,
+    pub protocol: &'a str,
 }
 
 pub struct RequestRow<'a> {
