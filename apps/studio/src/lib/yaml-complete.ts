@@ -74,7 +74,7 @@ export function yamlSuggestions(text:string,position:number):CompletionResult|nu
   let root:any;try{root=doc.toJS();}catch{return null;}
   const property=/^\d+$/.test(path.at(-1)??'')?path.at(-2):path.at(-1);
   const reference=property==='useHeaders'?'headerProfiles':property==='flow'?'flows':property==='profile'?'profiles':property==='call'?'fragments':null;
-  const labels=property==='method'?['GET','POST','PUT','PATCH','DELETE','HEAD','OPTIONS']:reference?Object.keys(root?.[reference] ?? {}):schemasAt(path).flatMap(s=>s.enum ?? ([s.type].flat().includes('boolean')?['true','false']:[])).map(String);
+  const labels=property==='method'?['GET','POST','PUT','PATCH','DELETE','HEAD','OPTIONS']:reference?Object.keys(root?.[reference] ?? {}):schemasAt(path).flatMap(s=>s.enum ?? (s.const !== undefined ? [s.const] : null) ?? ([s.type].flat().includes('boolean')?['true','false']:[])).map(String);
   return labels.length?{from,options:[...new Set(labels)].map(label=>({label,type:reference?'variable':'enum'})),validFor:/[\w.-]*/}:null;
 }
 export function planCompletion(context:CompletionContext):CompletionResult|null {

@@ -129,3 +129,12 @@ scenarios:
   assert.deepEqual(outline.find(n=>n.kind==='scenario')!.children[0].path,['scenarios','load','workloads','0']);
   assert.ok(outline.some(n=>n.kind==='fragment'));
 });
+
+test('const-based enums choose the existing value and complete all choices',()=>{
+  const scope=schemaAt(['scenarios','load','workloads',0,'rateScope']);
+  const variants=schemaVariants(scope);
+  assert.equal(variants[variantIndex(scope,'user')].const,'user');
+  assert.equal(variants[variantIndex(scope,'workload')].const,'workload');
+  const source='scenarios:\n  load:\n    workloads:\n      - flow: main\n        rateScope: ';
+  assert.deepEqual(yamlSuggestions(source,source.length)?.options.map(o=>o.label),['workload','user']);
+});

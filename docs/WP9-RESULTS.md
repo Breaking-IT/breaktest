@@ -34,8 +34,8 @@ instantiated only when expanded. Large flow step lists start collapsed.
 ## Verification
 
 - `pnpm check`: no errors or warnings.
-- `pnpm test`: 41 passing tests, including eight new cases for schema traversal, typed
-  editing, comment/unknown-field preservation, aliases, nested checks, once/fragment
+- `pnpm test`: 42 passing tests, including nine new cases for schema traversal, typed
+  editing, const-based enum choices, comment/unknown-field preservation, aliases, nested checks, once/fragment
   movement, function/variable hints and preview outline paths.
 - `pnpm build`: passes; Vite retains its existing large-chunk advisory.
 - `bt check apps/studio/tests/fixtures/parity.yaml`: no errors; the fixture intentionally

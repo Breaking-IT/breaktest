@@ -26,7 +26,7 @@
   const fields = $derived(Object.entries(active.properties ?? {}).filter(([key]) => (!only || only.includes(key)) && !exclude.includes(key) && (!extractor || visibleExtract(key)) && (!assertion || key === 'in' || plain?.[key] !== undefined)) as [string, FormSchema][]);
   const dynamic = $derived(active.additionalProperties && typeof active.additionalProperties === 'object' ? active.additionalProperties : null);
   const keys = $derived(plain && typeof plain === 'object' && !Array.isArray(plain) ? Object.keys(plain).filter(k => !(k in (active.properties ?? {})) && !(path.includes('extract') && ['match','source'].includes(k) && active.properties?.which)) : []);
-  const choices = $derived([...new Set((variants.every(v=>v.enum || v.type==='boolean') ? variants : [active]).flatMap(v => v.enum ?? ([v.type].flat().includes('boolean') ? [true,false] : []))) ]);
+  const choices = $derived([...new Set((variants.every(v=>v.enum || v.const !== undefined || v.type==='boolean') ? variants : [active]).flatMap(v => v.enum ?? (v.const !== undefined ? [v.const] : null) ?? ([v.type].flat().includes('boolean') ? [true,false] : []))) ]);
   let error = $state('');
   let expanded: Record<string,boolean> = $state({});
   let itemsExpanded: Record<number,boolean> = $state({});
@@ -57,7 +57,7 @@
     </div>
   {/if}
   {#if active.description && depth > 0}<p class="hint">{active.description}</p>{/if}
-  {#if variants.length > 1 && !variants.every(v => !v.properties && !['object','array'].includes(v.type) && (v.enum || v.type === 'boolean'))}
+  {#if variants.length > 1 && !variants.every(v => !v.properties && !['object','array'].includes(v.type) && (v.enum || v.const !== undefined || v.type === 'boolean'))}
     <label class="variant">Value type<select aria-label={`${label} value type`} value={index} onchange={e=>act(()=>editFormValue(text,path,initialValue(variants[Number(e.currentTarget.value)])))}>{#each variants as variant, i}<option value={i}>{variantLabel(variant)}</option>{/each}</select></label>
   {/if}
   {#if object}
