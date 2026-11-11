@@ -18,7 +18,8 @@ Neither option is enabled by default. Script execution is **not an OS sandbox**.
 
 `bt guide` explains the workflow. `bt init-agent [folder]` creates AGENTS.md, CLAUDE.md
 and Claude-compatible .mcp.json, refusing existing files; other clients can use the
-printed command/arguments. Global `--format json` preserves JSON check/schema output,
+printed command/arguments. `--allow-scripts` adds that flag to the configured server, which
+imported plans with script placeholders need in order to validate. Global `--format json` preserves JSON check/schema output,
 returns structured guide/import summaries, and selects execution JSON events.
 
 File tools canonicalize paths, reject traversal and outside-root symlinks, and preflight
@@ -86,6 +87,10 @@ Normal exit removes only this Studio instance's token-owned discovery file.
   for Gemini/Pi/OpenCode and client-specific persisted setup for all named agents remain.
 - Validation exposes current engine events; per-step extracted-variable snapshots require
   engine event support. Script probes do return resulting variables.
-- The full acceptance exercise (Claude Code and Codex each repairing an imported Demo
-  extractor and untranslated script, both headless and with Studio) still needs WP6/WP7
-  integration and interactive client verification. Unit/protocol tests do not prove it.
+- The full acceptance exercise passed on 2026-11-11. Claude Code and Codex each repaired an
+  imported `BenchMark_Rust` plan (one broken extractor, two untranslated scripts) to a clean
+  validation, both headless and through the Studio chat panel, with no YAML edited by hand.
+  See [WP10-ACCEPTANCE.md](WP10-ACCEPTANCE.md). Still open from those runs: the engine renders
+  a request before its `before` hooks run (a JMeter PreProcessor parity bug), `script_set` is
+  refused while Studio has the plan open, and every edit sends the whole document as its
+  precondition.

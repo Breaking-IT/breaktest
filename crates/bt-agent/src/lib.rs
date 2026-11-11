@@ -123,12 +123,40 @@ fn read(path: &Path) -> Result<String> {
     }
     fs::read_to_string(path).map_err(err)
 }
+/// Whether process `pid` still exists. Without a way to tell, assume it does.
+fn process_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        let Ok(pid) = libc::pid_t::try_from(pid) else { return false };
+        // Signal 0 checks existence only; EPERM means it exists under another user.
+        (unsafe { libc::kill(pid, 0) } == 0) || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        true
+    }
+}
+/// Removes `.bt-validate-<pid>-<n>.yaml` files in `dir` left by servers that no longer run.
+/// A client that kills `bt mcp` (instead of closing stdin) skips `Drop`, leaving them behind.
+fn remove_stale_temporaries(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(rest) = name.to_str().and_then(|n| n.strip_prefix(".bt-validate-")).and_then(|n| n.strip_suffix(".yaml")) else { continue };
+        let Some(pid) = rest.split_once('-').and_then(|(pid, _)| pid.parse::<u32>().ok()) else { continue };
+        if pid != std::process::id() && !process_alive(pid) && entry.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
 impl Server {
     pub fn new(root: &Path, exe: PathBuf, allow_load: bool, allow_scripts: bool) -> Result<Self> {
         let root = root.canonicalize().map_err(err)?;
         if !root.is_dir() {
             return Err("Root must be a directory".into());
         }
+        remove_stale_temporaries(&root);
         Ok(Self {
             root,
             plan: None,
@@ -408,6 +436,9 @@ impl Server {
             }
             "response_search" => {
                 let q = string(args, "query")?;
+                // Agents often read results by searching instead of polling run_status; refresh
+                // the run state so a finished validation also reaches Studio's Results panel.
+                self.status()?;
                 let run = self.run.as_ref().ok_or("No validation results yet")?;
                 let events = run.events.lock().map_err(err)?;
                 Ok(json!({
@@ -422,7 +453,7 @@ impl Server {
             }
             "script_set" => {
                 if self.bridge("snapshot", json!({}))?.is_some() {
-                    return Err("Script file writes require closing Studio; the live script editor cannot yet review these proposals".into());
+                    return Err("Script files cannot be written while Studio has this plan open (its script editor would not see the change). Put the JavaScript inline (`script: {inline: ...}`) through the plan tools, or close Studio and retry".into());
                 }
                 let p = self.resolve(string(args, "path")?, true)?;
                 if p.extension().and_then(|s| s.to_str()) != Some("js") {
@@ -724,6 +755,7 @@ impl Server {
         steps.drain(..index);
         value["scenarios"] =
             json!({"agent":{"workloads":[{"flow":selected[1],"users":1,"iterations":1}]}});
+        remove_stale_temporaries(path.parent().unwrap());
         let temporary = path.parent().unwrap().join(format!(
             ".bt-validate-{}-{}.yaml",
             std::process::id(),
@@ -808,6 +840,7 @@ impl Server {
             } else {
                 text
             };
+            remove_stale_temporaries(path.parent().unwrap());
             let temporary = path.parent().unwrap().join(format!(
                 ".bt-validate-{}-{}.yaml",
                 std::process::id(),
@@ -1373,9 +1406,14 @@ fn serve_io(mut server: Server, mut input: impl BufRead, mut output: impl Write)
     Ok(())
 }
 
-pub fn init_agent(root: &Path, exe: &Path) -> Result<Value> {
+/// Writes AGENTS.md, CLAUDE.md and .mcp.json. `allow_scripts` adds `--allow-scripts` to the
+/// configured server: imported plans with script placeholders cannot validate without it.
+pub fn init_agent(root: &Path, exe: &Path, allow_scripts: bool) -> Result<Value> {
     let root = root.canonicalize().map_err(err)?;
-    let args = json!(["mcp", "--root", root]);
+    let mut args = json!(["mcp", "--root", root]);
+    if allow_scripts {
+        args.as_array_mut().unwrap().push(json!("--allow-scripts"));
+    }
     let configuration = json!({"mcpServers":{"breaktest":{"command":exe,"args":args}}});
     let files = [
         ("AGENTS.md", GUIDE.to_owned()),

@@ -649,6 +649,19 @@ fn studio_mcp_edits_acknowledge_live_buffer_and_relay_validation_output() {
             .iter()
             .any(|v| v["result"]["events"][0]["name"] == "live validation")
     );
+    // Reading results through response_search alone also relays the finished run to Studio.
+    forwarded.lock().unwrap().clear();
+    let found = server
+        .call("response_search", &json!({"query":"live validation"}))
+        .unwrap();
+    assert_eq!(found["matches"].as_array().unwrap().len(), 1);
+    assert!(
+        forwarded
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|v| v["result"]["state"] == "finished")
+    );
     assert_eq!(
         fs::read_to_string(f.path.join("plan.yaml")).unwrap(),
         RUN_PLAN
@@ -656,4 +669,32 @@ fn studio_mcp_edits_acknowledge_live_buffer_and_relay_validation_output() {
     drop(server);
     done.store(true, Ordering::Relaxed);
     worker.join().unwrap();
+}
+#[test]
+fn init_agent_adds_allow_scripts_only_when_asked() {
+    let plain = Fixture::new();
+    let v = init_agent(&plain.path, Path::new("/bin/bt"), false).unwrap();
+    let args = v["mcp"]["mcpServers"]["breaktest"]["args"].as_array().unwrap().clone();
+    assert!(!args.contains(&json!("--allow-scripts")));
+    let scripts = Fixture::new();
+    let v = init_agent(&scripts.path, Path::new("/bin/bt"), true).unwrap();
+    assert_eq!(v["mcp"]["mcpServers"]["breaktest"]["args"].as_array().unwrap().last(), Some(&json!("--allow-scripts")));
+    let written: Value = serde_json::from_str(&fs::read_to_string(scripts.path.join(".mcp.json")).unwrap()).unwrap();
+    assert_eq!(written["mcpServers"]["breaktest"]["args"][3], "--allow-scripts");
+    assert!(init_agent(&scripts.path, Path::new("/bin/bt"), true).is_err());
+}
+#[test]
+fn stale_validation_temporaries_of_dead_servers_are_removed() {
+    let f = Fixture::new();
+    // pid 0x7fff_fff0 cannot be a live process; this server's own files stay.
+    let dead = format!(".bt-validate-{}-1.yaml", 0x7fff_fff0u32);
+    let own = format!(".bt-validate-{}-2.yaml", std::process::id());
+    for name in [&dead, &own, &".bt-validate-notapid.yaml".to_string(), &"plan.yaml".to_string()] {
+        f.write(name, "x");
+    }
+    drop(f.server());
+    assert!(!f.path.join(&dead).exists());
+    assert!(f.path.join(&own).exists());
+    assert!(f.path.join(".bt-validate-notapid.yaml").exists());
+    assert!(f.path.join("plan.yaml").exists());
 }
