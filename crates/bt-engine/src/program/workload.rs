@@ -43,6 +43,19 @@ pub fn ramp(users: u32, ramp_up: Duration) -> Vec<Slot> {
     (0..users).map(|user| Slot { start: if users > 1 { ramp_up.mul_f64(user as f64 / users as f64) } else { Duration::ZERO }, stop: None }).collect()
 }
 
+/// Most users running at once.
+pub fn peak(users: &[Slot]) -> u32 {
+    let mut changes: Vec<(Duration, i32)> = users.iter().flat_map(|slot| std::iter::once((slot.start, 1)).chain(slot.stop.map(|stop| (stop, -1)))).collect();
+    // A stop before a start at the same moment.
+    changes.sort();
+    let (mut now, mut most) = (0i32, 0i32);
+    for (_, change) in changes {
+        now += change;
+        most = most.max(now);
+    }
+    most as u32
+}
+
 /// Closed-model stages to user slots and the hard end. Ramping down stops the latest-started
 /// users first. The hard end is the end of the stages, unless they end with no users: then
 /// the last ones finish their iteration.
@@ -245,7 +258,7 @@ impl Program {
                             [.., last] if users.iter().all(|s| s.stop.is_none()) && users.len() > 1 => last.start.mul_f64(users.len() as f64 / (users.len() - 1) as f64),
                             _ => Duration::ZERO,
                         });
-                        let count = overrides.users.unwrap_or(users.len() as u32).max(1);
+                        let count = overrides.users.unwrap_or_else(|| peak(users)).max(1);
                         *users = ramp(count, ramp_up);
                         if let Some(d) = overrides.duration {
                             *duration = Some(d);
@@ -352,6 +365,8 @@ mod tests {
         assert_eq!(end, Some(secs(17)));
         let (_, end) = closed_stages(&[ramp_to(2, 0.0), hold(1.0), ramp_to(0, 0.0)]);
         assert_eq!(end, None, "no users left: the last ones finish their iteration");
+        let (slots, _) = closed_stages(&[ramp_to(3, 1.0), ramp_to(0, 1.0), ramp_to(2, 1.0), hold(1.0)]);
+        assert_eq!((slots.len(), peak(&slots)), (5, 3));
     }
 
     #[test]

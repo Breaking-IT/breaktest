@@ -115,6 +115,71 @@ Other expressions keep the JavaScript path. A native-only plan starts no V8 engi
 
 ## Workload (WP3)
 
+### Stages, closed model
+JMeter: Ultimate Thread Group, Concurrency Thread Group, stepping thread groups
+```yaml
+- flow: shop
+  stages: [{ rampTo: 50, over: 1m }, { hold: 5m }, { rampTo: 0, over: 30s }]
+```
+Replaces `users`/`rampUp`/`duration`. `rampTo` changes the number of users evenly over `over`
+(0 by default: at once); `hold` keeps it. Users leaving on a ramp down, latest-started first,
+finish their iteration. The run ends with the stages; if they end at 0 users, the last ones
+finish their iteration first. The schedule is worked out at plan compile.
+
+### Stages, open model
+JMeter: Arrivals Thread Group / Free-Form Arrivals schedule
+```yaml
+- flow: browse
+  stages: [{ rampRate: 50/s, over: 2m }, { rate: 50/s, for: 10m }, { rampRate: 0/s, over: 1m }]
+```
+Replaces `rate`/`duration`. `rate` holds a rate `for` a time, `rampRate` changes it evenly
+(from 0 at the start), `hold` keeps the current one. `arrivals` and `maxUsers` still apply.
+
+### Workloads one after another
+JMeter: Test Plan "Run Thread Groups consecutively"
+```yaml
+scenarios:
+  load: { order: sequence, workloads: [...] }
+```
+Each workload starts when every user of the one before it has finished. `together` (default)
+starts them all with the run.
+
+### Start delay
+JMeter: Thread Group "Startup delay"
+```yaml
+- { flow: shop, users: 10, duration: 5m, startAfter: 30s }
+```
+Waits before the workload starts: from the run start, or in a sequence from the end of the
+workload before. `duration` and `stages` count from the delayed start.
+
+### Target rate for a workload
+JMeter: Constant Throughput Timer, Precise Throughput Timer (at thread group level)
+```yaml
+- { flow: shop, users: 20, duration: 10m, maxRate: 600/min, rateScope: workload }
+```
+At most this many requests per time; each request waits for its turn. `rateScope: workload`
+(default) shares the rate between all users of the workload, like the timer's "all active
+threads in current thread group (shared)"; `user` gives each user the rate, like "this
+thread only". Turns are evenly spaced, so this is the Precise Throughput Timer's behaviour.
+
+### Throttle step
+JMeter: Constant Throughput Timer placed inside a controller
+```yaml
+- throttle: 120/min                       # or { rate: 120/min, scope: user }
+```
+Users pass this step at most at the rate, so the steps after it in the same loop run at most
+that often. Shared by every user that runs the step (across workloads) unless `scope: user`.
+Validation runs do not wait.
+
+### Load from the command line
+JMeter: `-J` properties read by the thread group (`${__P(users)}`)
+```bash
+bt run plan.yaml --users 50 --ramp-up 1m --duration 10m --rate 20/s --workload checkout
+```
+`--users`/`--ramp-up` apply to closed workloads and turn `stages` into a plain ramp;
+`--rate` applies to open workloads and makes the rate constant; `--duration` to both.
+`--workload` limits the change to the workload with that name.
+
 ## Extract and assert (WP4)
 
 ### Extract sources
