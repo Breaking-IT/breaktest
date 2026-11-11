@@ -15,6 +15,7 @@ pub enum Kind {
 }
 
 pub struct Sample<'a> {
+    pub response_stats: Option<&'a crate::http::ResponseStats>,
     pub source_path: Option<&'a [String]>,
     pub kind: Kind,
     pub name: &'a str,
@@ -134,6 +135,7 @@ impl Recorder {
                     "responseBody": sample.detail.and_then(|d| d.response_body),
                     "requestBody": sample.detail.and_then(|d| d.request_body),
                     "protocol": sample.detail.map(|d| d.protocol),
+                    "responseStats": sample.response_stats,
                 })
             );
         } else if self.trace {

@@ -198,6 +198,7 @@ impl<'p> User<'p> {
             protocol,
         });
         self.recorder.borrow_mut().record(&Sample {
+            response_stats: response.as_ref().and_then(|r| r.stats.as_ref()),
             source_path: Some(&request.source_path),
             kind: Kind::Request,
             name: &name,

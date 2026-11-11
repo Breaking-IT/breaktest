@@ -24,7 +24,7 @@ impl<'p> User<'p> {
         match self.pause_duration(delay) {
             Ok(duration) => { if !self.verbose { tokio::time::sleep(duration.saturating_sub(elapsed)).await; } Ok(()) },
             Err(error) => {
-                self.recorder.borrow_mut().record(&Sample { source_path: None, kind: Kind::Request, name: "Think time", parent: tx.map(|t| t.name.as_str()), detail: None, ok: false, elapsed: Duration::ZERO, latency: Duration::ZERO, connect: None, sent: 0, received: 0, status: 0, error: Some(&error) });
+                self.recorder.borrow_mut().record(&Sample { response_stats: None, source_path: None, kind: Kind::Request, name: "Think time", parent: tx.map(|t| t.name.as_str()), detail: None, ok: false, elapsed: Duration::ZERO, latency: Duration::ZERO, connect: None, sent: 0, received: 0, status: 0, error: Some(&error) });
                 if let Some(tx) = tx { tx.failed.set(true); }
                 Err(Abort::StopTest)
             }
@@ -43,6 +43,7 @@ impl<'p> User<'p> {
                         let started = Instant::now();
                         let result = self.run(steps, Some(&inner)).await;
                         self.recorder.borrow_mut().record(&Sample {
+                            response_stats: None,
                             source_path: Some(source_path),
                             kind: Kind::Transaction,
                             name: &inner.name,

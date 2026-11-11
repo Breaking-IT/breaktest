@@ -8,7 +8,15 @@ export type OutlineNode = { disabled?: boolean; kind: string; label: string; det
 export type Checked = { name: string | null; diagnostics: Diagnostic[]; outline: OutlineNode[]; scenarios: [string, boolean][] };
 export type Opened = { path: string; text: string; checked: Checked };
 
+export type ResponseStats = {
+  dnsMs: number | null; connectionMs: number | null; sslMs: number | null;
+  source: string | null; destination: string | null; tlsVersion: string | null;
+  reused: boolean; ttfbMs: number; receiveMs: number; totalMs: number;
+  encodedBytes: number; decodedBytes: number | null; compression: string | null;
+};
+
 export type Sample = {
+  responseStats?: ResponseStats | null;
   type: "sample";
   sourcePath?: string[] | null;
   kind: "request" | "transaction";
