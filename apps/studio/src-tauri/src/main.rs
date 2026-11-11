@@ -2,12 +2,13 @@
 //!
 //! Plans are parsed and checked here, in process, so the editor gets feedback without a
 //! round trip. Running load is left to the `bt` engine, started as a separate process whose
-//! events are passed on to the window: the interface can never take CPU from the load.
+//! events are passed on to the window. Engine execution is independent of the UI event loop;
+//! both processes still share the machine’s CPU and memory.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use serde::Serialize;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -56,6 +57,54 @@ fn save_plan(path: String, text: String) -> Result<(), String> {
     std::fs::write(&path, text).map_err(|e| format!("cannot save {path}: {e}"))
 }
 
+fn script_path(plan: &str, reference: &str) -> PathBuf {
+    let reference = Path::new(reference);
+    if reference.is_absolute() { reference.to_owned() } else { Path::new(plan).parent().unwrap_or(Path::new(".")).join(reference) }
+}
+#[tauri::command]
+fn read_script(plan: String, reference: String) -> Result<String, String> {
+    let path=script_path(&plan,&reference);
+    std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))
+}
+#[tauri::command]
+fn write_script(plan: String, reference: String, text: String, expected: Option<String>) -> Result<String, String> {
+    let path=script_path(&plan,&reference);
+    match expected {
+        Some(previous) => {
+            let current=std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+            if current!=previous { return Err("The script changed on disk. Reload it before saving.".into()); }
+            std::fs::write(&path,text).map_err(|e| e.to_string())?;
+        },
+        None => {
+            let mut file=std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| format!("Choose a new script file: {e}"))?;
+            file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(path.strip_prefix(Path::new(&plan).parent().unwrap_or(Path::new("."))).unwrap_or(&path).to_string_lossy().into_owned())
+}
+
+/// What a HAR recording contains: requests per host, uploads, recorder markers.
+#[tauri::command]
+fn har_analyze(path: String) -> Result<bt_recorder::har::Analysis, String> {
+    let json = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {path}: {e}"))?;
+    Ok(bt_recorder::har::analyze(&bt_recorder::har::parse(&json)?))
+}
+
+#[derive(Serialize)]
+struct Imported {
+    path: String,
+    requests: usize,
+    transactions: usize,
+    notes: Vec<String>,
+}
+
+/// Converts a HAR recording into a plan file (and its upload files) at `out`.
+#[tauri::command]
+fn har_import(path: String, out: String, options: bt_recorder::har::Options) -> Result<Imported, String> {
+    let converted = bt_recorder::har::import(Path::new(&path), Path::new(&out), &options)?;
+    Ok(Imported { path: out, requests: converted.requests, transactions: converted.transactions, notes: converted.notes })
+}
+
 /// The plan given on the command line, if any.
 #[tauri::command]
 fn initial_path() -> Option<String> {
@@ -92,25 +141,26 @@ fn engine() -> PathBuf {
 }
 
 #[tauri::command]
-fn start(app: AppHandle, running: State<Running>, path: String, scenario: Option<String>, validate: bool, insecure: bool) -> Result<(), String> {
+fn start(app: AppHandle, running: State<Running>, path: String, scenario: Option<String>, validate: bool, insecure: bool, csv: Option<String>, on_error: Option<String>) -> Result<(), String> {
     let mut slot = running.0.lock().unwrap();
-    if let Some(child) = slot.as_mut() {
-        if child.try_wait().ok().flatten().is_none() {
-            return Err("a run is already in progress".into());
-        }
+    if slot.is_some() {
+        return Err("a run is already in progress or draining results".into());
     }
     let engine = engine();
     let mut command = Command::new(&engine);
-    command.arg(if validate { "validate" } else { "run" }).arg(&path).arg("--events");
+    command.arg(if validate { "validate" } else { "run" }).arg(&path).arg("--events").arg("--control");
+    if let Some(csv) = csv { command.arg("--csv").arg(csv); }
     if let Some(scenario) = scenario {
         command.args(["--scenario", &scenario]);
     }
     if insecure {
         command.arg("--insecure");
     }
-    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("cannot start the engine ({}): {e}", engine.display()))?;
+    if let Some(policy) = on_error { command.args(["--on-error", &policy]); }
+    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("cannot start the engine ({}): {e}", engine.display()))?;
     let stdout = child.stdout.take().expect("stdout");
     let stderr = child.stderr.take().expect("stderr");
+    let _ = app.emit("bt-event", serde_json::json!({"type": "engine", "path": engine, "pid": child.id()}));
     *slot = Some(child);
 
     let events = app.clone();
@@ -122,7 +172,7 @@ fn start(app: AppHandle, running: State<Running>, path: String, scenario: Option
         }
         // Standard output closing means the engine is done.
         let state = events.state::<Running>();
-        let code = state.0.lock().unwrap().as_mut().and_then(|child| child.wait().ok()).and_then(|status| status.code());
+        let code = state.0.lock().unwrap().take().and_then(|mut child| child.wait().ok()).and_then(|status| status.code());
         let _ = events.emit("bt-exit", code);
     });
     let logs = app;
@@ -135,10 +185,12 @@ fn start(app: AppHandle, running: State<Running>, path: String, scenario: Option
 }
 
 #[tauri::command]
-fn stop(running: State<Running>) {
+fn stop(running: State<Running>) -> Result<(), String> {
     if let Some(child) = running.0.lock().unwrap().as_mut() {
-        let _ = child.kill();
+        let stdin = child.stdin.as_mut().ok_or("engine control pipe is unavailable")?;
+        stdin.write_all(b"stop\n").and_then(|_| stdin.flush()).map_err(|e| format!("cannot stop engine: {e}"))?;
     }
+    Ok(())
 }
 
 fn main() {
@@ -146,7 +198,27 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Running::default())
         .on_page_load(|webview, payload| eprintln!("[page] {:?} {}", payload.event(), webview.url().map(|u| u.to_string()).unwrap_or_default()))
-        .invoke_handler(tauri::generate_handler![open_plan, check_text, save_plan, initial_path, start, stop, note])
+        .invoke_handler(tauri::generate_handler![open_plan, check_text, save_plan, read_script, write_script, initial_path, start, stop, note, har_analyze, har_import])
         .run(tauri::generate_context!())
         .expect("the Studio could not start");
+}
+
+#[cfg(test)]
+mod script_file_tests {
+    use super::*;
+    #[test]
+    fn referenced_scripts_roundtrip_and_reject_external_changes() {
+        let dir=std::env::temp_dir().join(format!("bt-script-editor-{}",std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let plan=dir.join("plan.yaml").to_string_lossy().into_owned();
+        let file="test.js".to_owned();
+        let _=std::fs::remove_file(dir.join(&file));
+        assert_eq!(write_script(plan.clone(),file.clone(),"log.info('a');".into(),None).unwrap(),file);
+        assert_eq!(read_script(plan.clone(),file.clone()).unwrap(),"log.info('a');");
+        assert!(write_script(plan.clone(),file.clone(),"overwrite".into(),None).is_err());
+        write_script(plan.clone(),file.clone(),"log.info('b');".into(),Some("log.info('a');".into())).unwrap();
+        assert!(write_script(plan.clone(),file.clone(),"stale".into(),Some("log.info('a');".into())).is_err());
+        assert_eq!(read_script(plan,file).unwrap(),"log.info('b');");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

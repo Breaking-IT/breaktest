@@ -4,12 +4,13 @@
 import { parseDocument, isMap, isSeq, type Document } from "yaml";
 
 export type Diagnostic = { severity: "error" | "warning"; code: string; message: string; file: string; line: number; column: number; path: string };
-export type OutlineNode = { kind: string; label: string; detail: string; path: string[]; line: number; children: OutlineNode[] };
+export type OutlineNode = { disabled?: boolean; kind: string; label: string; detail: string; path: string[]; line: number; children: OutlineNode[] };
 export type Checked = { name: string | null; diagnostics: Diagnostic[]; outline: OutlineNode[]; scenarios: [string, boolean][] };
 export type Opened = { path: string; text: string; checked: Checked };
 
 export type Sample = {
   type: "sample";
+  sourcePath?: string[] | null;
   kind: "request" | "transaction";
   name: string;
   ok: boolean;
@@ -29,16 +30,29 @@ export type Sample = {
 export type TickRow = { kind: string; name: string; count: number; errors: number; avgMs: number; maxMs: number };
 export type Tick = { type: "tick"; seconds: number; users: number; requests: number; errors: number; rows: TickRow[] };
 export type SummaryRow = { kind: string; name: string; count: number; errors: number; avgMs: number; p50Ms: number; p95Ms: number; p99Ms: number; maxMs: number; perSecond: number; reasons: Record<string, number> };
-export type Summary = { type: "summary"; seconds: number; requests: number; errors: number; rows: SummaryRow[]; startupMs: number | null };
-export type EngineEvent = Sample | Tick | Summary | { type: "flow"; name: string };
+export type Summary = { type: "summary"; seconds: number; requests: number; errors: number; rows: SummaryRow[]; startupMs: number | null; csv?: { rows?: number; error?: string } | null };
+export type EngineEvent = { type: "phase"; message: string } | { type: "requestStart"; name: string } | Sample | Tick | Summary | { type: "engine"; path: string; pid: number } | { type: "flow"; name: string };
+
+export type HarAnalysis = { requests: number; hosts: [string, number][]; uploads: string[]; explicitTransactions: boolean };
+export type HarDelay = { mode: "asRecorded"; percent: number } | { mode: "fixed"; ms: number } | { mode: "random" | "gaussian"; minMs: number; maxMs: number } | { mode: "none" };
+export type HarOptions = { name: string; hosts: string[] | null; ignoreErrors: boolean; addIndex: boolean; idleSeconds: number; delay: HarDelay; uploads: "saveFiles" | "referenceOnly" | "recordedBody" };
+export type HarImported = { path: string; requests: number; transactions: number; notes: string[] };
 
 export interface Backend {
+  readScript(plan:string,reference:string):Promise<string>;
+  writeScript(plan:string,reference:string,text:string,expected:string|null):Promise<string>;
+  pickSaveScript():Promise<string|null>;
+  pickCsv(): Promise<string | null>;
+  pickHar(): Promise<string | null>;
+  pickSavePlan(suggested: string): Promise<string | null>;
+  harAnalyze(path: string): Promise<HarAnalysis>;
+  harImport(path: string, out: string, options: HarOptions): Promise<HarImported>;
   initialPath(): Promise<string | null>;
   pickPlan(): Promise<string | null>;
   open(path: string): Promise<Opened>;
   check(path: string, text: string): Promise<Checked>;
   save(path: string, text: string): Promise<void>;
-  start(path: string, scenario: string | null, validate: boolean): Promise<void>;
+  start(path: string, scenario: string | null, validate: boolean, csv: string | null, onError: string | null): Promise<void>;
   stop(): Promise<void>;
   onEvent(handler: (event: EngineEvent) => void): void;
   onLog(handler: (line: string) => void): void;
@@ -52,15 +66,26 @@ async function tauriBackend(): Promise<Backend> {
   const { listen } = await import("@tauri-apps/api/event");
   const dialog = await import("@tauri-apps/plugin-dialog");
   return {
+    readScript:(plan,reference)=>invoke("read_script",{plan,reference}),
+    writeScript:(plan,reference,text,expected)=>invoke("write_script",{plan,reference,text,expected}),
+    pickSaveScript:()=>dialog.save({defaultPath:"script.js",filters:[{name:"JavaScript",extensions:["js"]}]}),
+    pickCsv: () => dialog.save({ defaultPath: `results-${Date.now()}.csv`, filters: [{ name: "CSV results", extensions: ["csv"] }] }),
     initialPath: () => invoke("initial_path"),
     pickPlan: async () => {
       const picked = await dialog.open({ multiple: false, filters: [{ name: "Plans", extensions: ["yaml", "yml"] }] });
       return typeof picked === "string" ? picked : null;
     },
+    pickHar: async () => {
+      const picked = await dialog.open({ multiple: false, filters: [{ name: "HAR files", extensions: ["har"] }] });
+      return typeof picked === "string" ? picked : null;
+    },
+    pickSavePlan: (suggested) => dialog.save({ defaultPath: suggested, filters: [{ name: "Plans", extensions: ["yaml", "yml"] }] }),
+    harAnalyze: (path) => invoke("har_analyze", { path }),
+    harImport: (path, out, options) => invoke("har_import", { path, out, options }),
     open: (path) => invoke("open_plan", { path }),
     check: (path, text) => invoke("check_text", { path, text }),
     save: (path, text) => invoke("save_plan", { path, text }),
-    start: (path, scenario, validate) => invoke("start", { path, scenario, validate, insecure: false }),
+    start: (path, scenario, validate, csv, onError) => invoke("start", { path, scenario, validate, csv, onError, insecure: false }),
     stop: () => invoke("stop"),
     onEvent: (handler) => void listen<EngineEvent>("bt-event", (e) => handler(e.payload)),
     onLog: (handler) => void listen<string>("bt-log", (e) => handler(e.payload)),
@@ -136,14 +161,15 @@ function previewOutline(doc: Document): OutlineNode[] {
     if (!isSeq(node)) return [];
     return node.items.flatMap((item, index) => {
       if (!isMap(item) || item.items.length === 0) return [];
-      const pair = item.items[0];
+      const pair = item.items.find(pair=>String(pair.key) !== "enabled");
+      if (!pair) return [];
       const kind = String((pair.key as { value?: unknown }).value);
       const value = pair.value as any;
       const path = [...base, String(index), kind];
       const get = (key: string) => (isMap(value) ? value.get(key) : undefined);
       const label = String(get("name") ?? get("path") ?? (typeof value?.value === "string" ? value.value : kind));
       const detail = kind === "request" ? `${get("method") ?? "GET"} ${get("path") ?? get("url") ?? ""}` : "";
-      return [{ kind, label, detail, path, line: lines.lineOf((item.range ?? [0])[0]), children: steps(isMap(value) ? value.get("steps", true) : null, [...path, "steps"]) }];
+      return [{ disabled: item.get("enabled") === false, kind, label, detail, path, line: lines.lineOf((item.range ?? [0])[0]), children: steps(isMap(value) ? value.get("steps", true) : null, [...path, "steps"]) }];
     });
   };
   const out: OutlineNode[] = [];
@@ -155,6 +181,8 @@ function previewOutline(doc: Document): OutlineNode[] {
       out.push({ kind: "flow", label: String(flow?.get?.("name") ?? id), detail: id, path: ["flows", id], line: lines.lineOf(((pair.key as any).range ?? [0])[0]), children: steps(flow?.get?.("steps", true), ["flows", id, "steps"]) });
     }
   }
+  const groups = doc.get("headerProfiles", true);
+  if (isMap(groups)) for (const pair of groups.items) { const id=String(pair.key); out.push({kind:"headerProfile",label:id,detail:"headers",path:["headerProfiles",id],line:lines.lineOf((pair.key as any).range?.[0]??0),children:[]}); }
   const scenarios = doc.get("scenarios", true);
   if (isMap(scenarios)) {
     for (const pair of scenarios.items) {
@@ -183,6 +211,7 @@ class LineIndex {
 }
 
 function previewBackend(): Backend {
+  const scripts=new Map<string,string>();
   let onEvent: (event: EngineEvent) => void = () => {};
   let onExit: (code: number | null) => void = () => {};
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -200,8 +229,16 @@ function previewBackend(): Backend {
   };
   const names = ["Homepage content", "Categories", "Products"];
   return {
+    readScript:async (_plan,reference)=>{if(!scripts.has(reference))throw new Error("Script file not found in browser preview");return scripts.get(reference)!;},
+    writeScript:async (_plan,reference,text,expected)=>{if(expected===null&&scripts.has(reference))throw new Error("File exists");if(expected!==null&&scripts.get(reference)!==expected)throw new Error("File changed");scripts.set(reference,text);return reference;},
+    pickSaveScript:async()=>`scripts/preview-${scripts.size+1}.js`,
+    pickCsv: async () => "preview-results.csv",
     initialPath: async () => "preview.yaml",
     pickPlan: async () => "preview.yaml",
+    pickHar: async () => "recording.har",
+    pickSavePlan: async (suggested) => suggested,
+    harAnalyze: async () => ({ requests: 42, hosts: [["shop.example.com", 31], ["api.example.com", 8], ["cdn.example.net", 3]], uploads: ["photo.png"], explicitTransactions: false }),
+    harImport: async (_path, out) => ({ path: out, requests: 39, transactions: 4, notes: ["3 request(s) were answered from the browser cache or never sent, and are left out"] }),
     open: async (path) => ({ path, text: SAMPLE, checked: check(SAMPLE) }),
     check: async (_path, text) => check(text),
     save: async () => {},

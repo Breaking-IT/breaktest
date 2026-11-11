@@ -4,10 +4,14 @@
   import { EditorView, basicSetup } from "codemirror";
   import { EditorState, Compartment } from "@codemirror/state";
   import { keymap } from "@codemirror/view";
+  import { autocompletion } from "@codemirror/autocomplete";
+  import { openSearchPanel } from "@codemirror/search";
+  import { planCompletion } from "./yaml-complete";
   import { yaml } from "@codemirror/lang-yaml";
   import { setDiagnostics, type Diagnostic as Mark } from "@codemirror/lint";
-  import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
+  import { unfoldAll, HighlightStyle, syntaxHighlighting } from "@codemirror/language";
   import { tags } from "@lezer/highlight";
+  import { collapseNamed, namedYamlFolding, revealLine } from "./yaml-fold";
   import type { Diagnostic } from "./backend";
 
   let { text, diagnostics, onChange }: { text: string; diagnostics: Diagnostic[]; onChange: (text: string) => void } = $props();
@@ -25,6 +29,20 @@
     ".cm-cursor": { borderLeftColor: "var(--accent)" },
     "&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection": { backgroundColor: "var(--select)" },
     ".cm-tooltip": { backgroundColor: "var(--raised)", border: "1px solid var(--line)", color: "var(--text)", borderRadius: "6px" },
+    ".cm-foldPlaceholder": { backgroundColor: "var(--select)", color: "var(--accent)", border: "1px solid var(--line)", fontFamily: "var(--mono)", padding: "0 6px", marginLeft: "6px", cursor: "pointer" },
+    ".cm-search": { display: "grid", gridTemplateColumns: "minmax(140px, 1fr) repeat(6, auto)", alignItems: "center", gap: "8px", padding: "12px 36px 12px 12px !important", fontFamily: "var(--sans)", borderTop: "1px solid var(--line)" },
+    ".cm-search .cm-textfield": { background: "var(--panel)", color: "var(--text)", border: "1px solid var(--line)", borderRadius: "6px", padding: "7px 9px", fontSize: "12px", minWidth: "180px", outline: "none" },
+    ".cm-search .cm-textfield:focus": { borderColor: "var(--accent)", boxShadow: "0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent)" },
+    ".cm-search .cm-button": { background: "var(--panel)", color: "var(--text)", border: "1px solid var(--line)", borderRadius: "6px", padding: "6px 10px", fontSize: "12px", textTransform: "capitalize", cursor: "pointer" },
+    ".cm-search .cm-button:hover": { background: "var(--select)" },
+    ".cm-search .cm-button:disabled": { opacity: "0.4", cursor: "default" },
+    ".cm-search label": { display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", color: "var(--dim)" },
+    ".cm-search input[type=checkbox]": { accentColor: "var(--accent)" },
+    ".cm-search input[name=replace]": { gridColumn: "1", gridRow: "2" },
+    ".cm-search button[name=replace]": { gridColumn: "2 / span 2", gridRow: "2" },
+    ".cm-search button[name=replaceAll]": { gridColumn: "4 / span 2", gridRow: "2" },
+    ".cm-search br": { display: "none" },
+    ".cm-search button[name=close]": { color: "var(--dim)", padding: "6px", fontSize: "18px", top: "5px", right: "6px" },
     ".cm-panels": { backgroundColor: "var(--raised)", color: "var(--text)" },
   });
 
@@ -44,6 +62,8 @@
         extensions: [
           basicSetup,
           yaml(),
+          autocompletion({override:[planCompletion]}),
+          namedYamlFolding,
           theme,
           syntaxHighlighting(colours),
           readOnly.of(EditorState.readOnly.of(false)),
@@ -82,7 +102,7 @@
   export function goToLine(line: number) {
     if (!view || line < 1) return;
     const target = view.state.doc.line(Math.min(line, view.state.doc.lines));
-    view.dispatch({ selection: { anchor: target.from }, effects: EditorView.scrollIntoView(target.from, { y: "center" }) });
+    view.dispatch({ selection: { anchor: target.from }, effects: [...revealLine(view.state, target.from), EditorView.scrollIntoView(target.from, { y: "center" })] });
     view.focus();
   }
 
@@ -91,11 +111,25 @@
   }
 </script>
 
-<div class="editor" bind:this={host}></div>
+<div class="yaml-editor">
+  <div class="fold-toolbar" aria-label="YAML folding">
+    <button class="ghost" onclick={() => {if(view)openSearchPanel(view);}}>Find / Replace</button>
+    <button class="ghost" onclick={() => { if (view) { unfoldAll(view); view.dispatch({ effects: collapseNamed(view.state) }); } }}>Collapse all</button>
+    <button class="ghost" onclick={() => { if (view) { unfoldAll(view); view.dispatch({ effects: collapseNamed(view.state, true) }); } }}>Collapse requests</button>
+    <button class="ghost" onclick={() => { if (view) unfoldAll(view); }}>Expand all</button>
+    <span>Collapsed steps keep their names</span>
+  </div>
+  <div class="editor" bind:this={host}></div>
+</div>
 
 <style>
+  .yaml-editor { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+  .fold-toolbar { flex: none; display: flex; gap: 6px; align-items: center; padding: 4px 8px; border-bottom: 1px solid var(--line); overflow-x: auto; }
+  .fold-toolbar button { font-size: 11px; padding: 3px 6px; }
+  .fold-toolbar span { font-size: 11px; color: var(--dim); margin-left: auto; white-space: nowrap; }
+  :global(.cm-foldPlaceholder) { color: var(--accent); background: var(--select); border: 1px solid var(--line); font: inherit; padding: 0 6px; border-radius: 4px; }
   .editor {
-    height: 100%;
+    flex: 1; min-height: 0;
     overflow: hidden;
     user-select: text;
     cursor: text;

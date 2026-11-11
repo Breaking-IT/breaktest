@@ -1,0 +1,369 @@
+<script lang="ts">
+  // Import a HAR recording as a new plan: choose the file, the hosts, and how to shape it.
+  import { groupHosts, groupSelection } from "./host-groups";
+  import type { Backend, HarAnalysis, HarOptions } from "./backend";
+
+  let { api, initial = null, onClose, onImported }: { api: Backend; initial?: string | null; onClose: () => void; onImported: (path: string, notes: string[]) => void } = $props();
+
+  let expanded = $state<Record<string, boolean>>({});
+  let step = $state(1);
+  let harPath = $state<string | null>(null);
+  let analysis = $state<HarAnalysis | null>(null);
+  const hostGroups = $derived(groupHosts(analysis?.hosts ?? []));
+  let problem = $state("");
+  let busy = $state(false);
+
+  let hosts = $state<Record<string, boolean>>({});
+  let ignoreErrors = $state(true);
+  let addIndex = $state(false);
+  let idleSeconds = $state(4);
+  let delay = $state<"asRecorded" | "fixed" | "random" | "gaussian" | "none">("asRecorded");
+  let percent = $state(50);
+  let fixedMs = $state(1000);
+  let minMs = $state(5000);
+  let maxMs = $state(25000);
+  let uploads = $state<"saveFiles" | "referenceOnly" | "recordedBody">("saveFiles");
+  let out = $state("");
+
+  const chosen = $derived(Object.entries(hosts).filter(([, on]) => on).map(([host]) => host));
+  const rangeProblem = $derived((delay === "random" || delay === "gaussian") && minMs > maxMs ? "The shortest pause cannot be longer than the longest." : "");
+  const fileName = $derived(harPath?.split(/[\\/]/).pop() ?? "");
+
+  async function choose() {
+    const picked = await api.pickHar();
+    if (picked) await load(picked);
+  }
+
+  async function load(picked: string) {
+    harPath = picked;
+    problem = "";
+    busy = true;
+    try {
+      analysis = await api.harAnalyze(picked);
+      hosts = Object.fromEntries(analysis.hosts.map(([host]) => [host, true]));
+      out = picked.replace(/\.har$/i, "") + ".yaml";
+    } catch (error) {
+      analysis = null;
+      problem = String(error);
+    }
+    busy = false;
+  }
+
+  $effect(() => {
+    if (initial && !harPath) void load(initial);
+  });
+
+  async function browse() {
+    const picked = await api.pickSavePlan(out);
+    if (picked) out = picked;
+  }
+
+  function setAll(on: boolean) {
+    hosts = Object.fromEntries(Object.keys(hosts).map((host) => [host, on]));
+  }
+
+  async function finish() {
+    if (!harPath || !analysis) return;
+    const options: HarOptions = {
+      name: fileName.replace(/\.har$/i, ""),
+      hosts: chosen.length === analysis.hosts.length ? null : chosen,
+      ignoreErrors,
+      addIndex,
+      idleSeconds,
+      delay: delay === "asRecorded" ? { mode: delay, percent } : delay === "fixed" ? { mode: delay, ms: fixedMs } : delay === "none" ? { mode: delay } : { mode: delay, minMs, maxMs },
+      uploads,
+    };
+    busy = true;
+    problem = "";
+    try {
+      const result = await api.harImport(harPath, out, options);
+      onImported(result.path, [`Imported ${result.requests} requests in ${result.transactions} transactions`, ...result.notes]);
+    } catch (error) {
+      problem = String(error);
+    }
+    busy = false;
+  }
+</script>
+
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+<div class="backdrop" onclick={onClose}>
+  <div class="wizard" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.key === "Escape" && onClose()}>
+    <header>
+      <h3>Import HAR</h3>
+      <ol>
+        <li class:on={step === 1}>File</li>
+        <li class:on={step === 2}>Hosts</li>
+        <li class:on={step === 3}>Options</li>
+      </ol>
+    </header>
+
+    <div class="body">
+      {#if step === 1}
+        <p>Select a HAR file captured with a HAR recorder or your browser's network tab.</p>
+        <div class="file">
+          <button onclick={choose} disabled={busy}>Choose HAR file…</button>
+          <span class="mono dim">{harPath ?? "No file selected"}</span>
+        </div>
+        {#if busy}<p class="dim">Reading HAR…</p>{/if}
+        {#if analysis}<p class="ok">{analysis.requests} requests across {analysis.hosts.length} hosts</p>{/if}
+        <aside>
+          <b>Need a HAR recorder?</b>
+          <p class="dim">The BreakTest HAR recorder extension for Chrome, Edge and Firefox records requests and groups them into transactions. A recording made with it keeps those transactions here.</p>
+        </aside>
+      {:else if step === 2 && analysis}
+        <p>Select the hostnames to include:</p>
+        <div class="bulk">
+          <button onclick={() => setAll(true)}>Select All</button>
+          <button onclick={() => setAll(false)}>Unselect All</button>
+          <span class="dim">{chosen.length} of {analysis.hosts.length} selected</span>
+        </div>
+        <ul class="hosts">
+          {#each hostGroups as group (group.domain)}
+            {@const state = groupSelection(group, hosts)}
+            <li>
+              {#if group.hosts.length > 1}
+                <div class="host-group">
+                  <button class="ghost expand" aria-label={`${expanded[group.domain] ? 'Collapse' : 'Expand'} ${group.domain}`} aria-expanded={!!expanded[group.domain]} onclick={()=>expanded[group.domain]=!expanded[group.domain]}>{expanded[group.domain] ? '▾' : '▸'}</button>
+                  <label><input type="checkbox" checked={state.checked} indeterminate={state.indeterminate} onchange={e=>{for(const [host] of group.hosts)hosts[host]=e.currentTarget.checked;}} /> <span class="mono">*.{group.domain}</span> <span class="dim">({group.hosts.length} hosts · {group.requests} requests)</span></label>
+                </div>
+                {#if expanded[group.domain]}
+                  <ul class="subhosts">{#each group.hosts as [host, count] (host)}<li><label><input type="checkbox" bind:checked={hosts[host]} /> <span class="mono">{host}</span> <span class="dim">({count} requests)</span></label></li>{/each}</ul>
+                {/if}
+              {:else}
+                {@const [host, count] = group.hosts[0]}
+                <label class="single-host"><input type="checkbox" bind:checked={hosts[host]} /> <span class="mono">{host}</span> <span class="dim">({count} requests)</span></label>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      {:else if step === 3 && analysis}
+        <label class="check"><input type="checkbox" bind:checked={ignoreErrors} /> Ignore requests with recorded 4xx or 5xx responses</label>
+        <label class="check"><input type="checkbox" bind:checked={addIndex} /> Add index number -### to requests</label>
+        <label class="row">
+          <span>New transaction after idle (seconds)</span>
+          <input type="number" min="1" bind:value={idleSeconds} disabled={analysis.explicitTransactions} />
+        </label>
+        {#if analysis.explicitTransactions}<p class="dim small">This recording carries the recorder's own transactions; those are used.</p>{/if}
+
+        <fieldset>
+          <legend>Transaction delay</legend>
+          <div class="modes">
+            {#each [["asRecorded", "As Recorded"], ["fixed", "Fixed"], ["random", "Random"], ["gaussian", "Gaussian"], ["none", "None"]] as [value, label] (value)}
+              <label><input type="radio" name="delay" {value} bind:group={delay} /> {label}</label>
+            {/each}
+          </div>
+          {#if delay === "asRecorded"}
+            <label class="row"><span>Random +/- (%)</span><input type="number" min="0" max="100" bind:value={percent} /></label>
+          {:else if delay === "fixed"}
+            <label class="row"><span>Fixed delay (ms)</span><input type="number" min="0" bind:value={fixedMs} /></label>
+          {:else if delay === "random" || delay === "gaussian"}
+            <label class="row"><span>Minimum delay (ms)</span><input type="number" min="0" bind:value={minMs} /></label>
+            <label class="row"><span>Maximum delay (ms)</span><input type="number" min="0" bind:value={maxMs} /></label>
+            {#if rangeProblem}<p class="bad small">{rangeProblem}</p>{/if}
+          {/if}
+        </fieldset>
+
+        {#if analysis.uploads.length}
+          <fieldset>
+            <legend>File upload detected</legend>
+            <p class="dim small">Uploaded file(s): {analysis.uploads.join(", ")}</p>
+            <label class="check"><input type="radio" name="uploads" value="saveFiles" bind:group={uploads} /> Save files next to the plan (recommended)</label>
+            <label class="check"><input type="radio" name="uploads" value="referenceOnly" bind:group={uploads} /> Do not save files; reference the file names (provide files yourself)</label>
+            <label class="check"><input type="radio" name="uploads" value="recordedBody" bind:group={uploads} /> Keep the recorded upload content as the request body</label>
+          </fieldset>
+        {/if}
+
+        <label class="row out">
+          <span>Save plan as</span>
+          <input class="mono" bind:value={out} />
+          <button onclick={browse}>Browse…</button>
+        </label>
+      {/if}
+      {#if problem}<p class="bad">{problem}</p>{/if}
+    </div>
+
+    <footer>
+      <button class="ghost" onclick={onClose}>Cancel</button>
+      <span class="spacer"></span>
+      <button onclick={() => (step -= 1)} disabled={step === 1}>Back</button>
+      {#if step < 3}
+        <button class="primary" onclick={() => (step += 1)} disabled={!analysis || busy || (step === 2 && chosen.length === 0)}>Next</button>
+      {:else}
+        <button class="primary" onclick={finish} disabled={busy || !!rangeProblem || !out.trim()}>{busy ? "Importing HAR…" : "Finish"}</button>
+      {/if}
+    </footer>
+  </div>
+</div>
+
+<style>
+  .backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgb(0 0 0 / 0.4);
+    display: grid;
+    place-items: center;
+    z-index: 10;
+  }
+
+  .wizard {
+    width: min(680px, 94vw);
+    max-height: 86vh;
+    display: flex;
+    flex-direction: column;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    box-shadow: 0 18px 50px rgb(0 0 0 / 0.4);
+  }
+
+  header {
+    display: flex;
+    align-items: center;
+    padding: 14px 18px 10px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  h3 {
+    margin: 0;
+    flex: 1;
+  }
+
+  ol {
+    display: flex;
+    gap: 6px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    counter-reset: step;
+  }
+
+  ol li {
+    counter-increment: step;
+    color: var(--dim);
+    padding: 2px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    font-size: 12px;
+  }
+
+  ol li::before {
+    content: counter(step) ". ";
+  }
+
+  ol li.on {
+    color: var(--text);
+    background: var(--select);
+    font-weight: 600;
+  }
+
+  .body {
+    padding: 14px 18px;
+    overflow: auto;
+    min-height: 280px;
+    user-select: text;
+  }
+
+  .file,
+  .bulk {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 10px 0;
+  }
+
+  aside {
+    margin-top: 22px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 10px 12px;
+    background: var(--bg);
+  }
+
+  aside p {
+    margin: 4px 0 0;
+  }
+
+  .host-group { display: flex; align-items: center; gap: 3px; }
+  .expand { width: 22px; padding: 0; flex: none; }
+  .subhosts { list-style: none; padding-left: 25px; }
+  .single-host { padding-left: 25px; }
+  .hosts label { overflow-wrap: anywhere; }
+  .hosts {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    max-height: 40vh;
+    overflow: auto;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+  }
+
+  .hosts li {
+    padding: 4px 10px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .hosts li:last-child {
+    border-bottom: none;
+  }
+
+  .check {
+    display: block;
+    margin: 6px 0;
+  }
+
+  .row {
+    display: grid;
+    grid-template-columns: 260px 140px;
+    align-items: center;
+    gap: 10px;
+    margin: 8px 0;
+  }
+
+  .row.out {
+    grid-template-columns: 110px 1fr auto;
+    margin-top: 14px;
+  }
+
+  fieldset {
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    margin: 12px 0;
+    padding: 8px 12px 10px;
+  }
+
+  legend {
+    color: var(--dim);
+    padding: 0 6px;
+  }
+
+  .modes {
+    display: flex;
+    gap: 16px;
+    margin-bottom: 4px;
+  }
+
+  .small {
+    font-size: 12px;
+    margin: 4px 0;
+  }
+
+  footer {
+    display: flex;
+    gap: 8px;
+    padding: 10px 18px 14px;
+    border-top: 1px solid var(--line);
+  }
+
+  .spacer {
+    flex: 1;
+  }
+
+  .ok {
+    color: var(--ok);
+  }
+
+  .bad {
+    color: var(--bad);
+  }
+</style>
