@@ -33,7 +33,8 @@ active CLI process group; **New chat** starts a separate conversation.
 
 Codex uses `exec --json` and an explicit session ID with `resume`. Claude Code uses
 print mode with `stream-json`, partial messages and an explicit `--resume` ID.
-Both receive an explicit MCP configuration. Codex uses a read-only shell sandbox;
+Both receive an explicit MCP configuration. Codex explicitly approves tools from the
+configured BreakTest server for this noninteractive workflow and uses a read-only shell sandbox;
 Claude's built-in tool list is Read, with BreakTest MCP tools allowed.
 
 ## Verification
@@ -46,6 +47,10 @@ The Studio layout was inspected in browser preview. All 50 Rust tests across bt-
 bt-cli and bt-studio and 46 frontend tests passed. Svelte check reported no errors
 or warnings; the frontend production build and release engine / Studio builds passed.
 
-The authenticated providers have not been exercised end to end in this verification;
-adapter behavior is tested with representative CLI events and installed CLI argument
-help. Provider versions and authentication can still affect launch behavior.
+Authenticated end-to-end tests passed on 2026-11-11 using Codex CLI 0.166.0 and
+Claude Code 2.1.317 in the packaged macOS application. Both edited the live YAML,
+updated the visible outline, validated unsaved changes, read the actual response
+body and counts, and repeated the workflow after resuming the same session.
+See [the end-to-end report](AGENT-CHAT-E2E.md). The test exposed and fixed a Codex
+MCP approval configuration omission; a regression test covers initial and resumed
+launches while retaining the read-only shell sandbox.
