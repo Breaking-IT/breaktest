@@ -9,6 +9,9 @@ impl Checker<'_> {
             self.text(0, &at(&[], &["defaults", "http", "baseUrl"]), url);
         }
         let http = &plan.defaults.http;
+        if http.max_connections_per_host == Some(0) {
+            self.error(0, &at(&[], &["defaults", "http", "maxConnectionsPerHost"]), "connection-limit", "maxConnectionsPerHost must be at least 1");
+        }
         let base = at(&[], &["defaults", "http"]);
         if let Some(address) = &http.source_address
             && address.parse::<std::net::IpAddr>().is_err()
@@ -31,7 +34,7 @@ impl Checker<'_> {
             for (key, value) in [("url", &auth.url), ("username", &auth.username), ("password", &auth.password)] {
                 self.text(0, &at(&entry, &[key]), value);
             }
-            if !auth.url.contains("${") && !auth.url.starts_with("http://") && !auth.url.starts_with("https://") {
+            if !auth.url.is_empty() && !auth.url.contains("${") && !auth.url.starts_with("http://") && !auth.url.starts_with("https://") {
                 self.error(0, &at(&entry, &["url"]), "auth", "`url` is the start of the URLs these credentials are for; it must begin with http:// or https://");
             }
         }
