@@ -271,7 +271,7 @@ fn arguments(
             "read-only".into(),
             "-c".into(),
             format!(
-                "mcp_servers.breaktest={{command={},args={},enabled=true,required=true,tool_timeout_sec=130}}",
+                "mcp_servers.breaktest={{command={},args={},enabled=true,required=true,default_tools_approval_mode=\"approve\",tool_timeout_sec=130}}",
                 json!(engine),
                 mcp
             ),
@@ -553,6 +553,26 @@ mod tests {
                 } else {
                     "--resume"
                 }));
+        }
+    }
+    #[test]
+    fn codex_authorizes_only_the_configured_mcp_server_and_keeps_shell_read_only() {
+        for session in [None, Some("session-id")] {
+            let args = arguments(
+                "codex",
+                Path::new("/opt/bt"),
+                Path::new("/tmp/plan"),
+                false,
+                session,
+            )
+            .unwrap();
+            assert!(args.iter().any(|s| s.starts_with("mcp_servers.breaktest=")
+                && s.contains("default_tools_approval_mode=\"approve\"")));
+            assert!(
+                args.windows(2)
+                    .any(|pair| pair == ["--sandbox", "read-only"])
+            );
+            assert!(!args.iter().any(|s| s.contains("dangerously-bypass")));
         }
     }
     #[test]
