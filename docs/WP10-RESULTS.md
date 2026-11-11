@@ -45,7 +45,8 @@ Git-ignored. Agent edits appear as before/after proposals with accept/reject, st
 protection and undo. Accepted proposals change the buffer; saving remains explicit.
 Ask AI discovers Codex/Claude and injects BreakTest MCP configuration using Studio's
 resolved engine binary. Codex runs with a read-only workspace sandbox; Claude's direct
-tools are restricted to Read alongside BreakTest MCP. Both are told to edit through MCP.
+tools are restricted to Read alongside BreakTest MCP. Both are told to edit through MCP. The unchecked-by-default trusted-script checkbox
+explicitly enables `--allow-scripts` for that agent session.
 Normal exit removes only this Studio instance's token-owned discovery file.
 
 ## Evidence
