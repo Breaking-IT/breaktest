@@ -44,6 +44,7 @@ pub(crate) struct HttpDefaults {
 /// What applies to the samplers below a point in the tree.
 #[derive(Clone, Default)]
 pub(crate) struct Scope {
+    pub request_settings: Map<String, Value>,
     pub headers: Vec<(String, String)>,
     pub data_steps: Vec<Value>,
     pub http: HttpDefaults,
@@ -196,6 +197,7 @@ impl<'a> Converter<'a> {
                 scope.headers.extend(request::headers_of(element, "HeaderManager.headers"));
                 self.record(element, Outcome::Converted);
             }
+            "DNSCacheManager" | "AuthManager" | "CacheManager" => self.request_manager(element, scope),
             "ConfigTestElement" => self.http_defaults(element, scope),
             "CookieManager" => {
                 self.cookies = true;

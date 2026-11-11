@@ -31,7 +31,7 @@ pub fn kind(class: &str) -> Kind {
         "ThreadGroup" => ThreadGroup,
         "HTTPSamplerProxy" | "HTTPSampler" | "HTTPSampler2" | "JSR223Sampler" | "TestAction" => Sampler,
         "TransactionController" | "ParallelController" | "LoopController" | "IfController" | "WhileController" | "GenericController" => Controller,
-        "ConfigTestElement" | "HeaderManager" | "CookieManager" | "Arguments" | "CSVDataSet" | "CounterConfig" | "RandomVariableConfig" | "RandomCSVDataSetConfig" => Config,
+        "DNSCacheManager" | "AuthManager" | "CacheManager" | "ConfigTestElement" | "HeaderManager" | "CookieManager" | "Arguments" | "CSVDataSet" | "CounterConfig" | "RandomVariableConfig" | "RandomCSVDataSetConfig" => Config,
         "ConstantTimer" | "UniformRandomTimer" | "GaussianRandomTimer" => Timer,
         "JSR223PreProcessor" | "BeanShellPreProcessor" => PreProcessor,
         "RegexExtractor" | "JSONPostProcessor" | "BoundaryExtractor" | "HtmlExtractor" | "XPathExtractor" | "XPath2Extractor" | "JSR223PostProcessor" | "BeanShellPostProcessor" => PostProcessor,
@@ -41,7 +41,7 @@ pub fn kind(class: &str) -> Kind {
         | "ResultSaver" | "StatVisualizer" | "MissingTestElement" => Ignored,
 
         // WP1 requests and connection settings
-        "DNSCacheManager" | "AuthManager" | "CacheManager" | "KeystoreConfig" | "ClientCertificateConfig" => Pending("WP1"),
+        "KeystoreConfig" | "ClientCertificateConfig" => Pending("WP1"),
         // WP2 flow control
         "ModuleController" | "TestFragmentController" | "TestFragmentsSection" | "SwitchController" | "RandomController" | "RandomOrderController" | "InterleaveControl" | "OnceOnlyController" | "ThroughputController" | "RunTime"
         | "WeightedSwitchController" | "ForeachController" | "ForkController" | "SetupThreadGroup" | "PostThreadGroup" | "DummySampler" | "WaitForValue" | "IncludeController" | "CriticalSectionController"
