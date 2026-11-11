@@ -5,6 +5,13 @@ use super::*;
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct HttpDefaults {
+    /// HTTP/1.1 connections per user and origin during parallel requests (default 6).
+    /// Time waiting for a slot is excluded from response timing and response timeout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_connections_per_host: Option<u32>,
+    /// Default response body retention. Omitted: keep only for analysis/validation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response: Option<ResponsePolicy>,
     /// Prefix for requests that give a `path`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
@@ -35,6 +42,9 @@ pub struct HttpDefaults {
     /// Give every user a browser-like cache: unchanged resources are not fetched again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache: Option<bool>,
+    /// Honor cache freshness headers (default true); false always revalidates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_expires: Option<bool>,
     /// Certificate this client presents to servers that ask for one (mutual TLS).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_certificate: Option<ClientCertificate>,

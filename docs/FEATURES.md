@@ -111,6 +111,74 @@ Other expressions keep the JavaScript path. A native-only plan starts no V8 engi
 
 ## Requests (WP1)
 
+### Connection limits and wire headers
+```yaml
+defaults:
+  http:
+    maxConnectionsPerHost: 6
+```
+Parallel HTTP/1.1 requests share a per-user, per-origin connection limit (default six).
+Waiting for a slot is excluded from response time and response timeout. HTTP/2 and
+HTTP/3 multiplex streams on one connection. Sequential plans allocate no semaphore unless
+an explicit limit is configured. Different proxy/source/host-resolution settings use
+separate pools; equivalent scoped settings reuse their pool.
+
+HTTP/1.1 sends user header names with their original spelling, including the first request
+on a negotiated HTTPS connection and headers changed by JavaScript. Case-insensitive
+header merging still applies: request headers override profiles and defaults. HTTP/2 and
+HTTP/3 send lowercase names as required by those protocols.
+
+### Response retention and reporting
+JMeter: HTTPSampler response processing mode and `Sampler.ignore_policy`.
+```yaml
+defaults:
+  http: {response: keepOnError}
+flows:
+  main:
+    steps:
+      - request: {path: /health, response: discard, report: onError}
+      - request: {path: /download, response: keep, report: never}
+```
+`response` accepts `discard`, `keep`, or `keepOnError`, on a request or in HTTP defaults.
+When omitted, the engine buffers bodies only for extractors, assertions, scripts, or
+validation inspection. Analysis always receives the body it needs; explicit `discard`
+then removes it before result storage/inspection. `keepOnError` keeps HTTP failures and
+assertion/script failures; successful bodies are discarded. Without body analysis it
+streams successful responses without buffering. Retention is bounded to 16 MiB, with
+result details capped at 64 KiB. Successful bodies are not added to the results database.
+
+`report` defaults to `always`; `onError` omits successful requests and `never` omits all
+requests from metrics, CSV/database rows and sample events. The request, its extractors,
+assertions and hooks still execute. Ignored failures do not mark a parent transaction as
+failed or contribute bytes, matching the fork, but still obey workload `onError` actions.
+
+### Scoped connection and manager settings
+```yaml
+- request:
+    url: https://service.test/api
+    proxy: {url: 'http://127.0.0.1:8080'}
+    sourceAddress: 127.0.0.1
+    hosts: {service.test: 127.0.0.1}
+    auth: [{url: 'https://${host}/', username: '${user}', password: '${password}'}]
+    cache: true
+    cacheExpires: false
+```
+Requests can override proxy, source address, fixed host addresses, authentication and
+cache settings. Auth URL prefixes and credentials accept variables; an empty prefix matches every URL. An empty auth list
+clears inherited authentication. Fixed hosts merge with defaults. Proxy and source-address
+settings must be literal; HTTP proxies support Basic proxy authentication and HTTPS
+CONNECT. `cacheExpires: false` keeps conditional revalidation but disables fresh-cache
+shortcuts. Cache defaults to disabled, and expires handling defaults to enabled.
+
+JMX import maps scoped HTTP defaults, sampler proxy/source settings, static DNS mappings,
+Basic/Digest authorization, cache enablement/expires behavior, response processing and
+ignore policies. Custom DNS resolvers, DNS/auth/cache reset-on-iteration options, cache
+size limits, constrained auth realms/domains, dynamic proxy/source values and response-MD5
+modes receive explicit review notes. Legacy BASIC_DIGEST authorization maps to Basic with
+a review note; unsupported auth mechanisms remain review items. Manager settings stay in
+their original scope and do not leak into sibling thread groups. Embedded-resource
+fetching remains a review item.
+
 ## Flow control (WP2)
 
 ## Workload (WP3)

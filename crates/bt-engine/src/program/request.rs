@@ -3,6 +3,11 @@
 use super::*;
 
 pub struct Request {
+    pub auth: Option<Vec<AuthRule>>,
+    pub response: Option<m::ResponsePolicy>,
+    pub report: m::ReportPolicy,
+    pub route: Option<Arc<crate::settings::HttpSettings>>,
+    pub header_names: Option<Arc<std::collections::HashMap<HeaderName, String>>>,
     pub source_path: Vec<String>,
     pub name: Tpl,
     pub method: Method,
@@ -72,17 +77,18 @@ impl Compiler<'_> {
         };
 
         // Later sources replace earlier ones: defaults, then header profiles in order, then the request.
-        let mut merged: IndexMap<String, (HeaderName, String)> = IndexMap::new();
+        let mut merged: IndexMap<String, (HeaderName, String, String)> = IndexMap::new();
         let profile_headers = r.use_headers.iter().filter_map(|p| plan.header_profiles.get(p)).flat_map(|h| h.iter());
         for (key, value) in plan.defaults.headers.iter().chain(profile_headers).chain(r.headers.iter()) {
             match HeaderName::from_bytes(key.as_bytes()) {
                 Ok(header) => {
-                    merged.insert(key.to_ascii_lowercase(), (header, value.clone()));
+                    merged.insert(key.to_ascii_lowercase(), (header, key.clone(), value.clone()));
                 }
                 Err(_) => self.errors.push(format!("`{key}` is not a valid header name")),
             }
         }
-        let mut headers: Vec<(HeaderName, Tpl)> = merged.into_values().map(|(header, value)| (header, self.tpl(&value))).collect();
+        let header_names = merged.values().any(|(header,name,_)| header.as_str() != name).then(|| Arc::new(merged.values().map(|(header, name, _)| (header.clone(), name.clone())).collect()));
+        let mut headers: Vec<(HeaderName, Tpl)> = merged.into_values().map(|(header, _, value)| (header, self.tpl(&value))).collect();
         let has = |headers: &[(HeaderName, Tpl)], name: &HeaderName| headers.iter().any(|(h, _)| h == name);
 
         let body = match &r.body {
@@ -139,7 +145,27 @@ impl Compiler<'_> {
         let checks: Vec<Check> = r.assert.iter().map(|a| self.check(a)).collect();
         let needs_body = extract.iter().any(|e| !matches!(e.source, Source::Header(_)))
             || checks.iter().any(|c| c.contains.is_some() || c.not_contains.is_some() || c.regex.is_some() || c.jsonpath.is_some());
+        let route = if r.proxy.is_some() || r.source_address.is_some() || !r.hosts.is_empty() || r.cache.is_some() || r.cache_expires.is_some() {
+            let mut settings = self.http_settings();
+            if let Some(proxy) = &r.proxy {
+                match crate::settings::ProxySetting::parse(&proxy.url, proxy.username.as_deref(), proxy.password.as_deref(), &proxy.exclude) {
+                    Ok(proxy) => settings.proxy = Some(proxy), Err(e) => self.errors.push(e),
+                }
+            }
+            if let Some(source) = &r.source_address { settings.source = source.parse().ok(); }
+            settings.hosts.extend(r.hosts.iter().filter_map(|(name,address)| address.parse().ok().map(|ip| (name.clone(),ip))));
+            if let Some(cache) = r.cache { settings.cache = cache; }
+            if let Some(expires) = r.cache_expires { settings.cache_expires = expires; }
+            let route = self.routes.iter().find(|known| ***known == settings).cloned().unwrap_or_else(|| { let route = Arc::new(settings); self.routes.push(route.clone()); route });
+            Some(route)
+        } else { None };
+        let auth = r.auth.as_ref().map(|rules| rules.iter().map(|a| AuthRule { prefix: self.tpl(&a.url), username: self.tpl(&a.username), password: self.tpl(&a.password), digest: a.mechanism == Some(m::AuthMechanism::Digest) }).collect());
         Some(Request {
+            auth,
+            response: r.response.or(plan.defaults.http.response),
+            report: r.report.unwrap_or(m::ReportPolicy::Always),
+            route,
+            header_names,
             source_path: Vec::new(),
             name,
             method,
@@ -168,6 +194,33 @@ impl Compiler<'_> {
             serde_json::Value::Array(items) => Json::Array(items.iter().map(|v| self.json(v)).collect()),
             serde_json::Value::Object(map) => Json::Object(map.iter().map(|(k, v)| (k.clone(), self.json(v))).collect()),
             other => Json::Literal(other.clone()),
+        }
+    }
+}
+
+impl Compiler<'_> {
+    pub(super) fn http_settings(&mut self) -> crate::settings::HttpSettings {
+        fn parallel(steps: &[m::Step]) -> bool {
+            steps.iter().any(|s| match s {
+                m::Step::Parallel(_) => true,
+                m::Step::If(b) => parallel(&b.then) || parallel(&b.otherwise),
+                other => bt_plan::load::children(other).is_some_and(parallel),
+            })
+        }
+        let http = &self.plan.defaults.http;
+        let concurrent = self.plan.flows.values().any(|f| parallel(&f.steps))
+            || self.loaded.fragments.values().any(|(_,f)| parallel(&f.steps));
+        let proxy = http.proxy.as_ref().and_then(|p| match crate::settings::ProxySetting::parse(&p.url, p.username.as_deref(), p.password.as_deref(), &p.exclude) {
+            Ok(p) => Some(p), Err(e) => { self.errors.push(e); None }
+        });
+        crate::settings::HttpSettings {
+            keep_alive: http.keep_alive.unwrap_or(true),
+            max_connections_per_host: http.max_connections_per_host.map(|n| n as usize).or(concurrent.then_some(6)),
+            source: http.source_address.as_deref().and_then(|a| a.parse().ok()),
+            proxy,
+            hosts: http.hosts.iter().filter_map(|(name,address)| address.parse().ok().map(|ip| (name.clone(),ip))).collect(),
+            cache: http.cache.unwrap_or(false),
+            cache_expires: http.cache_expires.unwrap_or(true),
         }
     }
 }

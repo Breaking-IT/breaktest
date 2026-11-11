@@ -21,6 +21,18 @@ impl Checker<'_> {
 
     pub(super) fn request(&mut self, file: usize, here: &[String], r: &Request) {
         let plan = self.plan;
+        for (host,address) in &r.hosts { if address.parse::<std::net::IpAddr>().is_err() { self.error(file, &at(here, &["hosts",host]), "address", "hosts must map names to IP addresses"); } }
+        if let Some(rules) = &r.auth { for (i,a) in rules.iter().enumerate() {
+            let entry = at(here, &["auth", &i.to_string()]);
+            for (key,value) in [("url",&a.url),("username",&a.username),("password",&a.password)] { self.text(file, &at(&entry,&[key]),value); }
+            if !a.url.is_empty() && !a.url.contains("${") && !(a.url.starts_with("http://") || a.url.starts_with("https://")) { self.error(file,&entry,"auth","auth.url must be an HTTP URL prefix"); }
+        }}
+        if let Some(address) = &r.source_address {
+            if address.parse::<std::net::IpAddr>().is_err() { self.error(file, &at(here, &["sourceAddress"]), "address", "sourceAddress must be a local IP address"); }
+        }
+        if let Some(proxy) = &r.proxy {
+            if !proxy.url.starts_with("http://") || proxy.url.contains("${") || proxy.username.as_deref().is_some_and(|v|v.contains("${")) || proxy.password.as_deref().is_some_and(|v|v.contains("${")) { self.error(file, &at(here, &["proxy"]), "proxy", "proxy.url must be a literal http:// proxy address"); }
+        }
         match (&r.url, &r.path) {
             (None, None) => self.error(file, here, "request-target", "a request needs `url` or `path`"),
             (Some(_), Some(_)) => self.error(file, &at(here, &["path"]), "request-target", "give `url` or `path`, not both"),
