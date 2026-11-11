@@ -637,6 +637,9 @@ agent instructions and Claude-compatible MCP entry. Existing configuration is no
 Validation runs in a bounded child process. Trusted JavaScript requires `--allow-scripts`;
 load execution additionally requires `--allow-load`. File tools stay inside the configured
 folder and require the current text when editing. Scripts are executable code, not an OS
-sandbox. Studio plan edits become reviewable proposals; accepted edits remain in its buffer
-until saved. See [WP10 results](WP10-RESULTS.md) for exact tools, limits, and remaining
-WP6/WP7 integration and client acceptance work.
+sandbox. Studio has an attached Codex / Claude Code chat with streamed replies and
+follow-up messages in the same CLI session. MCP edits update its live YAML buffer,
+forms and outline immediately, with conflict detection and undo; saving remains explicit.
+Validation uses the current buffer even when unsaved, and shares captured output with
+the agent and Studio's results panel. See [agent chat](AGENT-CHAT.md) for setup and
+verification, and [WP10 results](WP10-RESULTS.md) for the core MCP tool inventory.

@@ -236,6 +236,12 @@ stacked encodings). The toolbar's **On error** selector overrides workload setti
 one execution; CLI equivalents use `--on-error continue|nextIteration|stopUser|stopTest`.
 Double-click a validation sample to select its source element in the current UI/YAML view.
 
+Use **Chat** beside the editor to work with your installed, signed-in Codex or Claude
+Code CLI. Follow-up messages retain the conversation. The agent can update the live
+YAML through MCP and validate unsaved changes; the forms, outline and results panel
+update alongside the conversation. **Undo edit** reverses the most recent agent edit.
+See [agent chat setup and behavior](docs/AGENT-CHAT.md).
+
 In **Scripts**, edit referenced JavaScript directly, **Store inline in YAML**, or
 **Save as file reference…**. **Inline all scripts** embeds all JavaScript references into
 one YAML document. Original script files are retained; CSV/upload files remain external.
