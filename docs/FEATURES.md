@@ -367,7 +367,9 @@ extract:
   inner: {jsonpath: $.inner}
   key:   {jsonpath: $.k, from: {variable: inner}}
 ```
-Extractors of a request run in the order written; a later one can read what an earlier one set.
+Extractors of a request run in the order written; a later one can read what an earlier one set. They run before the request's assertions, as JMeter's post-processors do, so an assertion
+sees what this response set. With `which: all`, `forEach` gets each match whole, also one
+that holds a newline.
 
 ### Which match
 JMeter: "Match No." (0 random, n, -1 all)

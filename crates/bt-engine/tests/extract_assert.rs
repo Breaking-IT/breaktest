@@ -32,6 +32,7 @@ async fn handle(request: Request<Incoming>) -> Result<Response<Full<Bytes>>, Inf
             response
         }
         "/one" => reply(200, "text/plain", "id=99&".into()),
+        "/lines" => reply(200, "text/html", "<b>first\nline</b><b>second</b>".into()),
         "/json" => reply(200, "application/json", r#"{"items":[{"id":"a"},{"id":"b"},{"id":"c"}],"inner":"{\"k\":\"v\"}"}"#.into()),
         "/xml" => reply(200, "application/xml", MPD.into()),
         "/redirect" => Response::builder().status(302).header("location", "/page").body(Full::new(Bytes::new())).unwrap(),
@@ -434,4 +435,40 @@ fn check_reports_wrong_use() {
     // Names written at run time by `compat: jmeterNames` are not reported as unknown.
     let ok = base("          extract: {ids: {regex: 'id=(\\d)', which: all, compat: jmeterNames}}\n      - request: {url: 'http://localhost/${ids_7}'}");
     assert!(!check(&ok).iter().any(|m| m.contains("ids_7")), "{:?}", check(&ok));
+}
+
+/// Review fixes: extractors run before assertions; `\<` is a literal `<` as in Java;
+/// `which: all` keeps a match that holds a newline as one `forEach` item.
+#[test]
+fn review_fixes() {
+    let summary = run("review", &plan(r#"
+      - request:
+          name: Assert on what this response set
+          path: /page
+          extract:
+            tok: {header: x-token}
+          assert:
+            - {contains: tok-1, in: {variable: tok}}
+      - request:
+          name: Java angle brackets
+          path: /page
+          extract:
+            value: {regex: '\<input name="t" value="(\w+)"/\>', required: true}
+          assert:
+            - {equals: abc, in: {variable: value}}
+      - request:
+          name: Multi-line matches
+          path: /lines
+          extract:
+            parts: {regex: '(?s)<b>(.*?)</b>', which: all}
+      - forEach:
+          in: '${parts}'
+          as: part
+          steps:
+            - request: {name: Each part, path: '/status/200'}
+"#));
+    for name in ["Assert on what this response set", "Java angle brackets", "Multi-line matches"] {
+        passed(&summary, name);
+    }
+    assert_eq!(outcome(&summary, "Each part").0, 2);
 }

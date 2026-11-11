@@ -22,19 +22,18 @@ pub enum Pattern {
 impl Pattern {
     /// Compiles a pattern; the error is a one-line reason.
     pub fn new(pattern: &str) -> Result<Pattern, String> {
-        let first = match regex::Regex::new(pattern) {
+        // Always the escaped text: some Java patterns also compile as written but mean something
+        // else in Rust (`\<` and `\>` are word boundaries there, literal characters in Java).
+        let escaped = escape_literals(pattern);
+        let first = match regex::Regex::new(&escaped) {
             Ok(regex) => return Ok(Pattern::Plain(regex)),
             Err(error) => error,
         };
-        let escaped = escape_literals(pattern);
-        if escaped != pattern
-            && let Ok(regex) = regex::Regex::new(&escaped) {
-                return Ok(Pattern::Plain(regex));
-            }
         match fancy_regex::Regex::new(&escaped) {
             Ok(regex) => Ok(Pattern::Fancy(Box::new(regex))),
             Err(_) => {
-                let reason = first.to_string();
+                // Report against what was written, not the escaped form.
+                let reason = regex::Regex::new(pattern).err().unwrap_or(first).to_string();
                 Err(reason.lines().last().unwrap_or("invalid").trim().trim_start_matches("error: ").to_owned())
             }
         }
@@ -279,6 +278,17 @@ mod tests {
         assert!(!Pattern::new(r"\Q1+1\E").unwrap().is_match("11"));
         // Ranges keep working.
         assert!(Pattern::new(r"^[a-c-]+$").unwrap().is_match("ab-c"));
+    }
+
+    #[test]
+    fn escaped_angle_brackets_are_literal_as_in_java() {
+        // Rust's `regex` compiles `\<` and `\>` as word boundaries; Java reads `<` and `>`.
+        let p = Pattern::new(r#"\<input value="(\w+)"\>"#).unwrap();
+        assert!(matches!(p, Pattern::Plain(_)));
+        let mut out = Vec::new();
+        p.group_of_each(r#"<input value="abc">"#, 1, &mut out);
+        assert_eq!(out, ["abc"]);
+        assert!(!p.is_match(r#"input value="abc""#));
     }
 
     #[test]
