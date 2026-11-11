@@ -1,0 +1,137 @@
+import { isMap, isSeq, parseDocument, type Node } from "yaml";
+
+export type Placement = "before" | "inside" | "after";
+export type TreeNode = { kind: string; path: string[] };
+const containers = new Set(["flow", "transaction", "parallel", "repeat", "while", "forEach"]);
+export function movable(node: TreeNode): boolean {
+  return ["flow", "profile", "scenario", "workload"].includes(node.kind) || /^\d+$/.test(node.path.at(-2) ?? "");
+}
+export function accepts(source: TreeNode, target: TreeNode, placement: Placement): boolean {
+  if (!movable(source) || source.path.every((s, i) => target.path[i] === s)) return false;
+  if (["flow", "profile", "scenario"].includes(source.kind)) return placement !== "inside" && source.kind === target.kind;
+  if (source.kind === "workload") return placement === "inside" ? target.kind === "scenario" : target.kind === "workload";
+  if (placement === "inside") return containers.has(target.kind) || target.kind === "if";
+  return /^\d+$/.test(target.path.at(-2) ?? "") && target.kind !== "workload";
+}
+
+/** Move existing YAML nodes, including their comments, without converting them to plain JS. */
+export function moveNode(text: string, source: TreeNode, target: TreeNode, placement: Placement): { text: string; path: string[] } {
+  if (!accepts(source, target, placement)) throw new Error("That item cannot be moved there.");
+  const doc = parseDocument(text);
+  if (doc.errors.length) throw new Error("Fix the YAML errors before moving items.");
+  function serialize() {
+    const next = doc.toString({ lineWidth: 0 });
+    try { parseDocument(next).toJS(); } catch { throw new Error("This move would put a YAML alias before its anchor."); }
+    return next;
+  }
+  const mapped = ["flow", "profile", "scenario"].includes(source.kind);
+  const sourcePath = mapped || source.kind === "workload" ? source.path : source.path.slice(0, -1);
+  const parent = doc.getIn(sourcePath.slice(0, -1), true);
+  let moved: unknown;
+  let selected: unknown;
+  if (mapped) {
+    if (!isMap(parent)) throw new Error("The source item is no longer in this file.");
+    const from = parent.items.findIndex(p => String(p.key) === sourcePath.at(-1));
+    const to = parent.items.findIndex(p => String(p.key) === target.path.at(-1));
+    if (from < 0 || to < 0) throw new Error("The outline changed. Select the item again.");
+    const pair = parent.items[from];
+    parent.items.splice(from, 1);
+    let index = to + (placement === "after" ? 1 : 0);
+    if (from < index) index--;
+    parent.items.splice(index, 0, pair);
+    return { text: serialize(), path: source.path };
+  }
+  if (!isSeq(parent)) throw new Error("Only items in the open file can be moved.");
+  const from = Number(sourcePath.at(-1));
+  moved = parent.items[from];
+  if (!moved) throw new Error("The source item is no longer in this file.");
+  selected = source.kind === "workload" ? moved : isMap(moved) ? moved.get(source.kind, true) : undefined;
+  if (!selected) throw new Error("The outline changed. Select the item again.");
+  const targetPath = placement === "inside"
+    ? [...target.path, target.kind === "scenario" ? "workloads" : target.kind === "if" ? "then" : "steps"]
+    : (target.kind === "workload" ? target.path.slice(0, -1) : target.path.slice(0, -2));
+  let destination = doc.getIn(targetPath, true);
+  if (destination === undefined && placement === "inside") {
+    doc.setIn(targetPath, doc.createNode([]));
+    destination = doc.getIn(targetPath, true);
+  }
+  if (!isSeq(destination)) throw new Error("The destination is not an editable list in this file.");
+  let index = placement === "inside" ? destination.items.length : Number(target.path.at(target.kind === "workload" ? -1 : -2)) + (placement === "after" ? 1 : 0);
+  if (!Number.isInteger(index) || index < 0 || index > destination.items.length) throw new Error("The destination changed. Try again.");
+  parent.items.splice(from, 1);
+  if (parent === destination && from < index) index--;
+  destination.items.splice(index, 0, moved as Node);
+  function locate(value: unknown, path: string[]): string[] | undefined {
+    if (value === selected) return path;
+    if (isSeq(value)) {
+      for (let i = 0; i < value.items.length; i++) { const found = locate(value.items[i], [...path, String(i)]); if (found) return found; }
+    } else if (isMap(value)) {
+      for (const pair of value.items) { const found = locate(pair.value, [...path, String(pair.key)]); if (found) return found; }
+    }
+  }
+  const next = serialize();
+  return { text: next, path: locate(doc.contents, []) ?? source.path };
+}
+
+export const elements = [
+  { kind: "request", label: "HTTP request", value: { name: "New request", path: "/" } },
+  { kind: "transaction", label: "Transaction", value: { name: "New transaction", steps: [] } },
+  { kind: "parallel", label: "Parallel controller", value: { steps: [] } },
+  { kind: "repeat", label: "Repeat controller", value: { count: 1, steps: [] } },
+  { kind: "while", label: "While controller", value: { condition: "false", steps: [] } },
+  { kind: "if", label: "If controller", value: { condition: "true", then: [] } },
+  { kind: "forEach", label: "For each controller", value: { in: ["value"], as: "item", steps: [] } },
+  { kind: "think", label: "Think time", value: "1s" },
+  { kind: "set", label: "Set variables", value: { variable: "value" } },
+  { kind: "script", label: "JavaScript", value: { inline: "// Add your JavaScript here\n" } },
+  { kind: "csv", label: "CSV data source", value: { file: "data.csv" } },
+  { kind: "include", label: "Include file", value: "steps.yaml" },
+];
+export function canInsert(target: TreeNode | null): boolean {
+  return !!target && (containers.has(target.kind) || target.kind === "if" || /^\d+$/.test(target.path.at(-2) ?? ""));
+}
+export function insertNode(text: string, target: TreeNode | null, kind: string, placement: Placement = "inside"): { text: string; path: string[] } {
+  const doc = parseDocument(text);
+  if (doc.errors.length) throw new Error("Fix the YAML syntax before adding elements.");
+  if (kind === "flow") {
+    if (!doc.has("flows")) doc.set("flows", doc.createNode({}));
+    const flows = doc.get("flows", true);
+    if (!isMap(flows)) throw new Error("Flows must be a mapping.");
+    let id = "flow", number = 1;
+    while (flows.has(id)) id = `flow${++number}`;
+    flows.set(id, doc.createNode({ name: "New flow", steps: [] }));
+    return { text: doc.toString({ lineWidth: 0 }), path: ["flows", id] };
+  }
+  const element = elements.find(e => e.kind === kind);
+  if (!element || !canInsert(target) || !target) throw new Error("Select a flow, controller or step first.");
+  const nested = placement === "inside" && (containers.has(target.kind) || target.kind === "if");
+  const path = nested ? [...target.path, target.kind === "if" ? "then" : "steps"] : target.path.slice(0, -2);
+  let list = doc.getIn(path, true);
+  if (list === undefined && nested) { doc.setIn(path, doc.createNode([])); list = doc.getIn(path, true); }
+  if (!isSeq(list)) throw new Error("The destination is not an editable step list.");
+  const index = nested ? list.items.length : Number(target.path.at(-2)) + (placement === "before" ? 0 : 1);
+  if (!Number.isInteger(index) || index < 0 || index > list.items.length) throw new Error("Select the destination again.");
+  list.items.splice(index, 0, doc.createNode({ [kind]: element.value }));
+  return { text: doc.toString({ lineWidth: 0 }), path: [...path, String(index), kind] };
+}
+
+export const elementGroups = [
+  {label: 'Samplers', kinds: ['request', 'script']},
+  {label: 'Controllers', kinds: ['transaction', 'parallel', 'repeat', 'while', 'if', 'forEach']},
+  {label: 'Timers', kinds: ['think']},
+  {label: 'Data and configuration', kinds: ['csv', 'set', 'include']},
+];
+export function canDisable(node: TreeNode | null): boolean {
+  return !!node && (node.kind === 'scenario' || /^\d+$/.test(node.path.at(-2) ?? '')) && node.kind !== 'workload';
+}
+export function toggleEnabled(text: string, node: TreeNode): string {
+  if (!canDisable(node)) throw new Error('Select a step or scenario to enable or disable.');
+  const doc = parseDocument(text);
+  if (doc.errors.length) throw new Error('Fix the YAML syntax before disabling elements.');
+  const path = node.kind === 'scenario' ? node.path : node.path.slice(0, -1);
+  const target = doc.getIn(path, true);
+  if (!isMap(target)) throw new Error('The element changed. Select it again.');
+  if (target.get('enabled') === false) target.delete('enabled');
+  else target.set('enabled', false);
+  return doc.toString({lineWidth: 0});
+}

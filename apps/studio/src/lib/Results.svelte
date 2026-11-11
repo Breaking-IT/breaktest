@@ -3,6 +3,9 @@
   import type { Sample, Summary, Tick } from "./backend";
 
   let {
+    onNavigate,
+    pending,
+    phase,
     mode,
     running,
     samples,
@@ -10,7 +13,7 @@
     summary,
     logs,
     exitCode,
-  }: { mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } = $props();
+  }: { onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } = $props();
 
   let picked = $state<Sample | null>(null);
 
@@ -68,7 +71,7 @@
           {#if "flow" in item}
             <div class="flow">{item.flow}</div>
           {:else}
-            <button class="sample ghost" class:picked={picked === item} class:nested={item.transaction !== null} onclick={() => (picked = item)}>
+            <button class="sample ghost" class:picked={picked === item} class:nested={item.transaction !== null} onclick={() => (picked = item)} ondblclick={() => onNavigate(item)} title="Double-click to open this element in the editor">
               <span class="mark" class:bad={!item.ok}>{item.ok ? "✓" : "✕"}</span>
               <span class="status mono">{item.kind === "transaction" ? "tx" : item.status || "—"}</span>
               <span class="name">{item.name}</span>
@@ -76,7 +79,9 @@
             </button>
           {/if}
         {/each}
-        {#if running}<div class="dim pad">Running…</div>{/if}
+        {#if running}<div class="dim pad" role="status">{pending.length ? `Waiting for ${pending.length} request(s): ${pending.slice(0, 4).join(", ")}` : samples.length ? "Executing flow…" : phase} · {(last?.seconds ?? 0).toFixed(0)} s · {samples.filter(s => "kind" in s && s.kind === "request").length} completed</div>{/if}
+        {#if logs.length}<details class="pad"><summary>Engine log ({logs.length})</summary><pre>{logs.slice(-30).join("\n")}</pre></details>{/if}
+        {#if !running}<div class="pad">{exitCode === 0 ? "Validation finished" : `Validation ended (exit ${exitCode ?? "unknown"})`}</div>{/if}
         {#if !running && samples.length === 0}<div class="dim pad">Nothing ran. {logs.at(-1) ?? ""}</div>{/if}
       </div>
       <div class="detail">

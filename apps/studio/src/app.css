@@ -1,5 +1,5 @@
 :root {
-  color-scheme: dark light;
+  color-scheme: dark;
   --bg: #0f1218;
   --panel: #151a22;
   --raised: #1c222d;
@@ -16,8 +16,10 @@
   --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", Roboto, sans-serif;
 }
 
+/* Light: when the system asks for it and no choice was made, or when chosen in the app. */
 @media (prefers-color-scheme: light) {
-  :root {
+  :root:not([data-theme="dark"]) {
+    color-scheme: light;
     --bg: #f6f7f9;
     --panel: #ffffff;
     --raised: #f0f2f5;
@@ -31,6 +33,26 @@
     --bad: #c62828;
     --select: #dbe7ff;
   }
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f6f7f9;
+  --panel: #ffffff;
+  --raised: #f0f2f5;
+  --line: #dfe3ea;
+  --text: #1b2130;
+  --dim: #647089;
+  --accent: #2563eb;
+  --accent-text: #ffffff;
+  --ok: #15803d;
+  --warn: #b45309;
+  --bad: #c62828;
+  --select: #dbe7ff;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
 }
 
 * {
@@ -140,3 +162,8 @@ kbd {
   border: 2px solid transparent;
   background-clip: content-box;
 }
+
+.variable-suggestions { position:fixed; z-index:300; max-height:170px; overflow:auto; padding:4px; border:1px solid var(--line); border-radius:5px; background:var(--panel); box-shadow:0 5px 20px #0006; }
+.variable-suggestions[hidden] { display:none; }
+.variable-suggestions button { display:block; width:100%; text-align:left; border:0; border-radius:3px; background:transparent; padding:6px 9px; font-family:var(--mono); }
+.variable-suggestions button[aria-selected="true"] { background:var(--select); color:var(--accent); }

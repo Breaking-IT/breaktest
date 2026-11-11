@@ -1,0 +1,14 @@
+<script lang="ts">
+  import {parseDocument} from 'yaml';
+  let {text,path,label,onEdit,optional=false}:{text:string;path:(string|number)[];label:string;onEdit:(text:string)=>void;optional?:boolean}=$props();
+  const value=$derived(parseDocument(text).getIn(path));
+  const plain=$derived(value&&typeof value==='object'&&'toJSON' in value?(value as any).toJSON():value);
+  const mode=$derived(plain==null?'none':typeof plain==='string'?'fixed':plain.random?'random':plain.gaussian?'gaussian':'fixed');
+  function change(next:unknown){const doc=parseDocument(text);if(next==null)doc.deleteIn(path);else doc.setIn(path,doc.createNode(next));onEdit(doc.toString({lineWidth:0}));}
+</script>
+<section class="delay-editor"><h4>{label}</h4>
+<label>Mode<select aria-label={`${label} mode`} value={mode} onchange={e=>change(e.currentTarget.value==='none'?null:e.currentTarget.value==='fixed'?'1s':{[e.currentTarget.value]:{min:'1s',max:'3s'}})}>{#if optional}<option value="none">Disabled</option>{/if}<option value="fixed">Fixed</option><option value="random">Random</option><option value="gaussian">Gaussian</option></select></label>
+{#if mode==='fixed'}<label>Duration<input aria-label={`${label} duration`} value={typeof plain==='string'?plain:plain?.fixed??'1s'} onchange={e=>change(e.currentTarget.value)}/></label>
+{:else if mode==='random'||mode==='gaussian'}{#each ['min','max'] as bound}<label>{bound==='min'?'Minimum':'Maximum'}<input aria-label={`${label} ${bound}`} value={plain?.[mode]?.[bound]??''} onchange={e=>change({[mode]:{...plain[mode],[bound]:e.currentTarget.value}})}/></label>{/each}{/if}
+<small class="dim">Durations include units, e.g. 2s, 500ms or {'${ThinkTimeMin}ms'}. Validate skips waits.</small></section>
+<style>.delay-editor{padding:12px 0;border-bottom:1px solid var(--line)}h4{margin:0 0 8px}label{display:flex;align-items:center;gap:10px;margin:6px 0}input,select{flex:1;min-width:0}small{font-size:11px}</style>

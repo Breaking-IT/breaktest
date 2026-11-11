@@ -1,27 +1,42 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { backend, isPreview, type Backend, type Checked, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
+  import { moveNode, insertNode, toggleEnabled, type Placement } from "./lib/plan-edit";
+  import PlanSearch from "./lib/PlanSearch.svelte";
+  import Workspace from "./lib/Workspace.svelte";
   import Editor from "./lib/Editor.svelte";
   import Outline from "./lib/Outline.svelte";
   import Inspector from "./lib/Inspector.svelte";
   import Results from "./lib/Results.svelte";
   import Palette, { type Command } from "./lib/Palette.svelte";
+  import {inlineScriptFiles} from "./lib/script-storage";
+  import HarWizard from "./lib/HarWizard.svelte";
 
-  let api: Backend | undefined;
-  let editor = $state<Editor>();
+  let api = $state.raw<Backend | undefined>();
+  let yamlEditor = $state<Editor>();
+  let workspace = $state<Workspace>();
+  let pending = $state<string[]>([]);
+  let phase = $state("");
 
   // The plan: the YAML text is the single source of truth for both views.
   let path = $state<string | null>(null);
   let text = $state("");
   let savedText = $state("");
+  let checkedText = $state("");
   let checked = $state<Checked>({ name: null, diagnostics: [], outline: [], scenarios: [] });
   let view = $state<"yaml" | "ui">("yaml");
+  let searchOpen = $state(false);
+  let onError = $state("plan");
+  let flags = $state<string[]>([]);
   let selected = $state<OutlineNode | null>(null);
   let message = $state("");
 
   // The run in the dock.
   let runMode = $state<"validate" | "run" | null>(null);
   let running = $state(false);
+  let csv = $state<string | null>(null);
+  let engineInfo = $state("");
+  let stopping = $state(false);
   let samples = $state<(Sample | { flow: string })[]>([]);
   let ticks = $state<Tick[]>([]);
   let summary = $state<Summary | null>(null);
@@ -29,7 +44,24 @@
   let exitCode = $state<number | null | undefined>(undefined);
   let scenario = $state<string | null>(null);
 
+  // Appearance: follow the system, or a choice kept between sessions.
+  type Theme = "system" | "light" | "dark";
+  let theme = $state<Theme>((localStorage.getItem("bt-theme") as Theme) ?? "system");
+  $effect(() => {
+    if (theme === "system") delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = theme;
+    localStorage.setItem("bt-theme", theme);
+  });
+  function nextTheme() {
+    theme = theme === "system" ? "light" : theme === "light" ? "dark" : "system";
+  }
+
   let palette = $state(false);
+  let importing = $state(false);
+  // A recording to start the import with: one given on the command line.
+  let importFrom = $state<string | null>(null);
+  let notes = $state<string[]>([]);
+  let ready = $state(false);
   let help = $state(false);
 
   const dirty = $derived(text !== savedText);
@@ -54,7 +86,9 @@
   let checkTimer: ReturnType<typeof setTimeout> | undefined;
   let checkRound = 0;
   function changed(next: string) {
+    if (next !== text) flags = [];
     text = next;
+    checkRound++;
     clearTimeout(checkTimer);
     checkTimer = setTimeout(recheck, 120);
   }
@@ -62,9 +96,11 @@
   async function recheck() {
     if (!api || path === null) return;
     const round = ++checkRound;
-    const result = await api.check(path, text);
+    const snapshot = text;
+    const result = await api.check(path, snapshot);
     if (round !== checkRound) return; // a newer check is on its way
     checked = result;
+    checkedText = snapshot;
     // Keep the selection on the same item when the text around it changed.
     if (selected) selected = findNode(result.outline, selected.path.join("/"));
     if (scenario && !result.scenarios.some(([id]) => id === scenario)) scenario = null;
@@ -75,9 +111,10 @@
     try {
       const opened = await api.open(target);
       path = opened.path;
-      text = savedText = opened.text;
+      text = savedText = checkedText = opened.text;
       checked = opened.checked;
       selected = null;
+      flags = [];
       scenario = null;
       message = "";
     } catch (error) {
@@ -91,11 +128,12 @@
   }
 
   async function save() {
-    if (!api || path === null) return;
+    if (!api || path === null) return false;
     try {
       await api.save(path, text);
       savedText = text;
       message = "Saved";
+      return true;
     } catch (error) {
       message = String(error);
     }
@@ -107,7 +145,10 @@
       message = `Fix ${errors.length} error${errors.length > 1 ? "s" : ""} first`;
       return;
     }
-    if (dirty) await save(); // the engine reads the file
+    if (dirty && !(await save())) return; // the engine reads the file
+    workspace?.showResults();
+    pending = [];
+    phase = "Starting standalone engine…";
     runMode = validate ? "validate" : "run";
     samples = [];
     ticks = [];
@@ -115,8 +156,10 @@
     logs = [];
     exitCode = undefined;
     running = true;
+    stopping = false;
+    engineInfo = "";
     try {
-      await api.start(path, scenario, validate);
+      await api.start(path, scenario, validate, csv, onError==="plan"?null:onError);
     } catch (error) {
       running = false;
       logs = [String(error)];
@@ -124,26 +167,108 @@
     }
   }
 
+  async function stop() {
+    try { await api?.stop(); stopping = true; }
+    catch (error) { logs.push(String(error)); }
+  }
+  async function chooseCsv() {
+    try { const picked = await api?.pickCsv(); if (picked) csv = picked; }
+    catch (error) { message = String(error); }
+  }
+
+  async function newPlan() {
+    if (!api) return;
+    if (dirty && !(await save())) return;
+    try {
+      const target = await api.pickSavePlan("untitled.yaml");
+      if (!target) return;
+      await api.save(target, "version: 2\nname: New test\nflows:\n  main:\n    steps: []\nscenarios:\n  load:\n    workloads:\n      - {flow: main, users: 1, iterations: 1}\n");
+      await openPath(target);
+    } catch (error) { message = String(error); }
+  }
+  async function add(target: OutlineNode | null, kind: string, placement: Placement) {
+    try {
+      if (text !== checkedText) throw new Error("Wait for the outline to finish updating.");
+      const result = insertNode(text, target, kind, placement);
+      changed(result.text); clearTimeout(checkTimer); await recheck();
+      const node = findNode(checked.outline, result.path.join("/"));
+      if (node) select(node);
+      message = `Added ${kind}`;
+    } catch (error) { message = String(error); }
+  }
+
+  async function move(source: OutlineNode, target: OutlineNode, placement: Placement) {
+    try {
+      if (text !== checkedText) throw new Error("Wait for the outline to finish updating.");
+      const result = moveNode(text, source, target, placement);
+      selected = { ...source, path: result.path };
+      changed(result.text);
+      clearTimeout(checkTimer);
+      await recheck();
+      message = `Moved ${source.label}`;
+    } catch (error) { message = String(error); }
+  }
+
+  async function toggleNode(node: OutlineNode) {
+    try {
+      if (text !== checkedText) throw new Error("Wait for the outline to finish updating.");
+      changed(toggleEnabled(text, node)); clearTimeout(checkTimer); await recheck();
+      const updated = findNode(checked.outline, node.path.join('/'));
+      if (updated) select(updated);
+    } catch (error) { message = String(error); }
+  }
+
   function select(node: OutlineNode) {
     selected = node;
-    if (view === "yaml") editor?.goToLine(node.line);
+    if (view === "yaml") yamlEditor?.goToLine(node.line);
+  }
+
+  async function inlineAllScripts() {
+    if(!api||!path)return;
+    const snapshot=text,plan=path;
+    try {
+      const next=await inlineScriptFiles(snapshot,ref=>api!.readScript(plan,ref));
+      if(text!==snapshot||path!==plan)throw new Error("The plan changed while reading scripts. Try again.");
+      changed(next);
+    }catch(error){notes=[String(error)];}
+  }
+
+  function navigateSample(sample:Sample) {
+    if(!sample.sourcePath)return;
+    let target=sample.sourcePath;
+    let node=findNode(checked.outline,target.join("/"));
+    while(!node&&target.length){target=target.slice(0,-1);node=findNode(checked.outline,target.join("/"));}
+    if(node)select(node);
+  }
+
+  function nextFlag() {
+    const flagged = flatten(checked.outline).filter(({node})=>flags.includes(node.path.join("/")));
+    if (!flagged.length) return;
+    const index = flagged.findIndex(({node})=>node.path.join("/")===selected?.path.join("/"));
+    select(flagged[(index+1)%flagged.length].node);
   }
 
   function nextProblem() {
     const all = checked.diagnostics;
     if (!all.length) return;
     view = "yaml";
-    queueMicrotask(() => editor?.goToLine(all[0].line));
+    queueMicrotask(() => yamlEditor?.goToLine(all[0].line));
   }
 
   const commands = $derived<Command[]>([
+    { id: "inline-scripts", title: "Store all JavaScript inline in YAML", run: inlineAllScripts },
+    { id: "search-plan", title: "Search, flags and replace", keys: `${mod}⇧F`, run: () => (searchOpen = true) },
     { id: "validate", title: "Validate", hint: "run every flow once and show each request", keys: `${mod}↵`, run: () => start(true) },
     { id: "run", title: "Run", hint: "start the load", keys: `${mod}R`, run: () => start(false) },
-    { id: "stop", title: "Stop", keys: `${mod}.`, run: () => api?.stop() },
-    { id: "save", title: "Save", keys: `${mod}S`, run: save },
+    { id: "stop", title: "Stop", keys: `${mod}.`, run: stop },
+    { id: "save", title: "Save", keys: `${mod}S`, run: async () => { await save(); } },
     { id: "open", title: "Open plan…", keys: `${mod}O`, run: open },
+    { id: "import-har", title: "Import HAR…", hint: "create a plan from a recording", keys: `${mod}I`, run: () => (importing = true) },
     { id: "toggle", title: view === "yaml" ? "Switch to UI-mode" : "Switch to YAML-mode", keys: `${mod}E`, run: () => (view = view === "yaml" ? "ui" : "yaml") },
     { id: "help", title: "Keyboard shortcuts", keys: "?", run: () => (help = true) },
+    { id: "theme-light", title: "Appearance: light", run: () => (theme = "light") },
+    { id: "theme-dark", title: "Appearance: dark", run: () => (theme = "dark") },
+    { id: "theme-system", title: "Appearance: follow the system", run: () => (theme = "system") },
     ...checked.scenarios.map(([id]) => ({ id: `scenario-${id}`, title: `Use scenario: ${id}`, run: () => (scenario = id) })),
     ...flatten(checked.outline).map(({ node, trail }) => ({ id: `go-${node.path.join("/")}`, title: node.label, hint: `${node.kind}${trail ? ` · ${trail}` : ""} · line ${node.line}`, run: () => select(node) })),
   ]);
@@ -152,14 +277,16 @@
     const command = event.metaKey || event.ctrlKey;
     const typing = (event.target as HTMLElement)?.closest("input, select, textarea, .cm-editor") !== null;
     if (command) {
+      if(event.shiftKey && event.key.toLowerCase() === "f") { event.preventDefault(); searchOpen=true; return; }
       const actions: Record<string, () => void> = {
         s: save,
         o: open,
+        i: () => (importing = true),
         k: () => (palette = true),
         p: () => (palette = true),
         e: () => (view = view === "yaml" ? "ui" : "yaml"),
         r: () => start(false),
-        ".": () => api?.stop(),
+        ".": stop,
         Enter: () => start(true),
       };
       const action = actions[event.key];
@@ -176,8 +303,15 @@
 
   onMount(async () => {
     api = await backend;
+    ready = true;
     api.onEvent((event) => {
-      if (event.type === "sample") samples.push(event);
+      if (event.type === "engine") engineInfo = `${event.path} · PID ${event.pid}`;
+      else if (event.type === "phase") phase = event.message;
+      else if (event.type === "requestStart") pending.push(event.name);
+      else if (event.type === "sample") {
+        samples.push(event);
+        if (event.kind === "request") { const i = pending.indexOf(event.name); if (i >= 0) pending.splice(i, 1); }
+      }
       else if (event.type === "flow") samples.push({ flow: event.name });
       else if (event.type === "tick") ticks.push(event);
       else if (event.type === "summary") summary = event;
@@ -188,13 +322,16 @@
       exitCode = code;
     });
     const initial = await api.initialPath();
-    if (initial) await openPath(initial);
+    if (initial && /\.har$/i.test(initial)) {
+      importFrom = initial;
+      importing = true;
+    } else if (initial) await openPath(initial);
   });
 </script>
 
 <svelte:window onkeydown={keydown} />
 
-<div class="app">
+<div class="app" class:has-plan={path !== null}>
   <header class="bar">
     <strong class="product">BreakTest Studio</strong>
     {#if path}
@@ -211,39 +348,58 @@
         <option value={null}>Enabled scenario</option>
         {#each checked.scenarios as [id] (id)}<option value={id}>{id}</option>{/each}
       </select>
+      <select aria-label="On execution error" bind:value={onError} disabled={running} title="Override error handling for this run">
+        <option value="plan">On error: plan setting</option><option value="continue">On error: continue</option><option value="nextIteration">On error: next iteration</option><option value="stopUser">On error: stop user</option><option value="stopTest">On error: stop test</option>
+      </select>
       <button onclick={() => start(true)} disabled={running} title="Run every flow once">Validate <kbd>{mod}↵</kbd></button>
       {#if running}
-        <button onclick={() => api?.stop()}>Stop <kbd>{mod}.</kbd></button>
+        <button onclick={stop} disabled={stopping}>{stopping ? "Finishing…" : "Stop"} <kbd>{mod}.</kbd></button>
       {:else}
         <button class="primary" onclick={() => start(false)}>Run <kbd>{mod}R</kbd></button>
       {/if}
     {/if}
+    <button class="ghost theme" onclick={nextTheme} title="Appearance: {theme === "system" ? "follows the system" : theme}. Click to change.">{theme === "light" ? "☀" : theme === "dark" ? "☾" : "◐"}</button>
     <button class="ghost" onclick={() => (palette = true)} title="Command palette"><kbd>{mod}K</kbd></button>
   </header>
 
+  {#if path}
+    <div class="run-settings">
+      <button onclick={inlineAllScripts} disabled={running} title="Embed all referenced JavaScript in this YAML plan">Inline all scripts</button>
+      <button onclick={()=>searchOpen=true}>Search / Replace{flags.length ? ` · ⚑ ${flags.length}` : ""}</button>
+      {#if flags.length}<button onclick={nextFlag}>Next flag</button><button onclick={()=>flags=[]}>Clear flags</button>{/if}
+      <span title={engineInfo || "Validate and Run launch the standalone bt process"}>{isPreview ? "Preview engine (simulated)" : engineInfo || "Standalone bt engine"}</span>
+      <span class="spacer"></span>
+      {#if summary?.csv?.error}<span class="bad" title={summary.csv.error}>CSV incomplete: {summary.csv.error}</span>{:else if summary?.csv?.rows !== undefined}<span>{summary.csv.rows} CSV rows saved</span>{/if}
+      <button onclick={chooseCsv} disabled={running}>CSV results…</button>
+      <span class="csv-path" title={csv ?? "CSV output is off"}>{csv ?? "Off"}</span>
+      {#if csv}<button class="ghost" disabled={running} onclick={() => csv = null} aria-label="Disable CSV output">×</button>{/if}
+    </div>
+  {/if}
   {#if path === null}
     <main class="welcome">
       <h1>BreakTest Studio</h1>
       <p class="dim">Open a plan to edit, validate and run it.</p>
-      <button class="primary" onclick={open}>Open plan… <kbd>{mod}O</kbd></button>
+      <div class="start">
+        <button onclick={newPlan}>New test plan…</button>
+        <button class="primary" onclick={open}>Open plan… <kbd>{mod}O</kbd></button>
+        <button onclick={() => (importing = true)}>Import HAR… <kbd>{mod}I</kbd></button>
+      </div>
       {#if message}<p class="bad">{message}</p>{/if}
     </main>
   {:else}
-    <aside class="sidebar">
-      <Outline nodes={checked.outline} selected={selected?.path.join("/") ?? ""} onSelect={select} />
-      {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
-    </aside>
-    <main class="center">
-      <div class="pane" class:hidden={view !== "yaml"}>
-        <Editor bind:this={editor} {text} diagnostics={checked.diagnostics} onChange={changed} />
-      </div>
-      {#if view === "ui"}
-        <div class="pane"><Inspector node={selected} {text} onEdit={changed} /></div>
-      {/if}
-    </main>
-    <section class="dock">
-      <Results mode={runMode} {running} {samples} {ticks} {summary} {logs} {exitCode} />
-    </section>
+    <Workspace bind:this={workspace}>
+      {#snippet outline()}
+        {#key path}<Outline nodes={checked.outline} selected={selected?.path.join("/") ?? ""} onSelect={select} onMove={move} onAdd={add} onNew={newPlan} onToggleEnabled={toggleNode} {flags} onToggleFlag={(node)=>{const key=node.path.join("/");flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={text === checkedText} />{/key}
+        {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
+      {/snippet}
+      {#snippet editor()}
+        <div class="pane" class:hidden={view !== "yaml"}>
+          <Editor bind:this={yamlEditor} {text} diagnostics={checked.diagnostics} onChange={changed} />
+        </div>
+        {#if view === "ui"}<div class="pane"><Inspector node={selected} {text} api={api!} planPath={path!} onEdit={changed} /></div>{/if}
+      {/snippet}
+      {#snippet results()}<Results onNavigate={navigateSample} mode={runMode} {pending} {phase} {running} {samples} {ticks} {summary} {logs} {exitCode} />{/snippet}
+    </Workspace>
     <footer class="status">
       <button class="ghost" onclick={nextProblem} disabled={checked.diagnostics.length === 0}>
         {#if errors.length}<span class="bad">✕ {errors.length}</span>{/if}
@@ -258,7 +414,36 @@
   {/if}
 </div>
 
+{#if searchOpen}<PlanSearch {text} nodes={checked.outline} {selected} current={text===checkedText} onEdit={changed} onFlags={(next)=>flags=next} onGo={(hit)=>{selected=hit.owner;view="yaml";queueMicrotask(()=>yamlEditor?.goToLine(hit.line));}} onClose={()=>searchOpen=false}/>{/if}
+
 {#if palette}<Palette {commands} onClose={() => (palette = false)} />{/if}
+
+{#if importing && ready && api}
+  <HarWizard
+    {api}
+    initial={importFrom}
+    onClose={() => ((importing = false), (importFrom = null))}
+    onImported={async (imported, importNotes) => {
+      importing = false;
+      importFrom = null;
+      await openPath(imported);
+      notes = importNotes;
+    }}
+  />
+{/if}
+
+{#if notes.length}
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+  <div class="backdrop" onclick={() => (notes = [])}>
+    <div class="sheet">
+      <h3>Import finished</h3>
+      <ul class="notes">
+        {#each notes as note}<li>{note}</li>{/each}
+      </ul>
+      <button class="primary" onclick={() => (notes = [])}>OK</button>
+    </div>
+  </div>
+{/if}
 
 {#if help}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
@@ -266,7 +451,7 @@
     <div class="sheet">
       <h3>Keyboard shortcuts</h3>
       <dl>
-        {#each [["Command palette, go to any step", `${mod}K`], ["Validate", `${mod}↵`], ["Run", `${mod}R`], ["Stop", `${mod}.`], ["Switch UI / YAML", `${mod}E`], ["Save", `${mod}S`], ["Open plan", `${mod}O`], ["Find in YAML", `${mod}F`], ["This list", "?"]] as [what, keys]}
+        {#each [["Command palette, go to any step", `${mod}K`], ["Validate", `${mod}↵`], ["Run", `${mod}R`], ["Stop", `${mod}.`], ["Switch UI / YAML", `${mod}E`], ["Save", `${mod}S`], ["Open plan", `${mod}O`], ["Import HAR", `${mod}I`], ["Find in YAML", `${mod}F`], ["This list", "?"]] as [what, keys]}
           <dt>{what}</dt>
           <dd><kbd>{keys}</kbd></dd>
         {/each}
@@ -279,9 +464,14 @@
   .app {
     height: 100%;
     display: grid;
-    grid-template-columns: 270px minmax(0, 1fr);
-    grid-template-rows: 44px minmax(0, 1fr) minmax(180px, 38%) 26px;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 44px minmax(0, 1fr) 26px;
   }
+
+  .app.has-plan { grid-template-rows: 44px 34px minmax(0, 1fr) 26px; }
+  .run-settings { display: flex; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid var(--line); font-size: 11px; min-width: 0; }
+  .run-settings > span:first-child, .csv-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40%; }
+  .run-settings button { font-size: 11px; padding: 2px 6px; }
 
   .bar {
     grid-column: 1 / -1;
@@ -291,6 +481,11 @@
     padding: 0 12px;
     border-bottom: 1px solid var(--line);
     background: var(--panel);
+  }
+
+  .theme {
+    font-size: 15px;
+    padding: 2px 6px;
   }
 
   .product {
@@ -339,23 +534,21 @@
     gap: 10px;
   }
 
+  .start {
+    display: flex;
+    gap: 8px;
+  }
+
+  .notes {
+    margin: 0 0 14px;
+    padding-left: 18px;
+    max-width: 520px;
+    user-select: text;
+  }
+
   .welcome h1 {
     margin: 0;
     font-size: 26px;
-  }
-
-  .sidebar {
-    grid-row: 2 / 4;
-    border-right: 1px solid var(--line);
-    background: var(--panel);
-    overflow: auto;
-    padding: 4px 0 12px;
-  }
-
-  .center {
-    position: relative;
-    overflow: hidden;
-    background: var(--panel);
   }
 
   .pane {
@@ -366,11 +559,6 @@
 
   .pane.hidden {
     visibility: hidden;
-  }
-
-  .dock {
-    border-top: 1px solid var(--line);
-    overflow: hidden;
   }
 
   .status {

@@ -1,11 +1,108 @@
 <script lang="ts">
   // The plan as a tree: flows with their steps, scenarios, profiles.
+  import { tick } from "svelte";
   import type { OutlineNode } from "./backend";
-  import Self from "./Outline.svelte";
+  import { accepts, movable, canInsert, canDisable, elements, elementGroups, type Placement } from "./plan-edit";
 
-  let { nodes, selected, depth = 0, onSelect }: { nodes: OutlineNode[]; selected: string; depth?: number; onSelect: (node: OutlineNode) => void } = $props();
+
+  let { nodes, selected, onSelect, onMove, onAdd, onNew, flags = [], onToggleFlag, onToggleEnabled, current = true }: { nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onNew: () => void; flags?: string[]; onToggleFlag: (node: OutlineNode) => void; onToggleEnabled: (node: OutlineNode) => void; current?: boolean } = $props();
+  let menu = $state<{x: number; y: number; node: OutlineNode | null} | null>(null);
+  let menuElement = $state<HTMLDivElement>();
+  let insertion = $state<Placement>("inside");
+  function context(event: MouseEvent, node: OutlineNode | null) {
+    event.preventDefault(); event.stopPropagation(); cancel();
+    if (node) onSelect(node);
+    insertion = "inside";
+    menu = {x: Math.max(0, Math.min(event.clientX, window.innerWidth - 250)), y: Math.max(0, Math.min(event.clientY, window.innerHeight - 510)), node};
+    void tick().then(() => menuElement?.querySelector<HTMLButtonElement>("button")?.focus());
+  }
+  function add(kind: string) { if (menu) onAdd(menu.node, kind, insertion); menu = null; }
+  let dragging = $state<OutlineNode | null>(null);
+  let drop = $state<{ key: string; placement: Placement } | null>(null);
+  let pending: { node: OutlineNode; x: number; y: number; id: number } | null = null;
+  let movedPointer = false;
+  let pointer = $state({ x: 0, y: 0 });
+  const flattened = $derived.by(() => {
+    const result: OutlineNode[] = [];
+    const visit = (items: OutlineNode[]) => { for (const node of items) { result.push(node); visit(node.children); } };
+    visit(nodes); return result;
+  });
+  const selectedNode = $derived(flattened.find(node => key(node) === selected));
+  const outer = $derived(selectedNode && flattened.find(node => node.path.join("/") === selectedNode.path.slice(0, -3).join("/") && node.kind !== "flow"));
+  function begin(event: PointerEvent, node: OutlineNode) {
+    movedPointer = false;
+    if (event.button !== 0 || !current || !movable(node)) return;
+    pending = { node, x: event.clientX, y: event.clientY, id: event.pointerId };
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+  }
+  function movePointer(event: PointerEvent) {
+    if (!pending || event.pointerId !== pending.id) return;
+    if (!dragging && Math.hypot(event.clientX - pending.x, event.clientY - pending.y) < 5) return;
+    dragging = pending.node; movedPointer = true;
+    event.preventDefault();
+    pointer = { x: event.clientX, y: event.clientY };
+    const element = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>("[data-outline-path]");
+    const node = flattened.find(node => key(node) === element?.dataset.outlinePath);
+    if (!element || !node || !current) { drop = null; return; }
+    const rect = element.getBoundingClientRect();
+    const fraction = (event.clientY - rect.top) / rect.height;
+    let placement: Placement = fraction < .3 ? "before" : fraction > .7 ? "after" : "inside";
+    if (!accepts(dragging, node, placement) && placement === "inside") placement = fraction < .5 ? "before" : "after";
+    drop = accepts(dragging, node, placement) ? { key: key(node), placement } : null;
+    const scroller = element.closest<HTMLElement>(".tree");
+    if (scroller) {
+      const bounds = scroller.getBoundingClientRect();
+      if (event.clientY < bounds.top + 30) scroller.scrollTop -= 12;
+      if (event.clientY > bounds.bottom - 30) scroller.scrollTop += 12;
+    }
+  }
+  function release(event: PointerEvent) {
+    if (!pending || event.pointerId !== pending.id) return;
+    const target = flattened.find(node => key(node) === drop?.key);
+    if (dragging && target && drop && current) {
+      onMove(dragging, target, drop.placement);
+      if (drop.placement === "inside") expanded[key(target)] = true;
+    }
+    pending = null; dragging = null; drop = null;
+  }
+  function cancel() { pending = null; dragging = null; drop = null; }
+  let expanded = $state<Record<string, boolean>>({});
+  const key = (node: OutlineNode) => node.path.join("/");
+  const isOpen = (node: OutlineNode, depth: number) => expanded[key(node)] ?? depth === 0;
+  function all(open: boolean) {
+    const next: Record<string, boolean> = {};
+    function visit(items: OutlineNode[]) { for (const node of items) { next[key(node)] = open; visit(node.children); } }
+    visit(nodes); expanded = next;
+  }
+  // Palette navigation reveals the selected node, including through collapsed ancestors.
+  $effect(() => {
+    const reveal = (items: OutlineNode[]): boolean => items.some(node => {
+      if (key(node) === selected) return true;
+      if (reveal(node.children)) { expanded[key(node)] = true; return true; }
+      return false;
+    });
+    reveal(nodes);
+    for (const flag of flags) for (const node of flattened) if(flag.startsWith(key(node)+"/")) expanded[key(node)]=true;
+  });
+  function navigate(event: KeyboardEvent, node: OutlineNode, depth: number) {
+    const row = event.currentTarget as HTMLElement;
+    if (event.key === "ArrowRight" && node.children.length) { event.preventDefault(); expanded[key(node)] = true; }
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      if (node.children.length && isOpen(node, depth)) expanded[key(node)] = false;
+      else (row.closest("li")?.parentElement?.closest("li")?.querySelector(".row") as HTMLElement | null)?.focus();
+    }
+    if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+      event.preventDefault();
+      const rows = [...(row.closest(".outline-tree")?.querySelectorAll<HTMLElement>(".row") ?? [])];
+      const index = rows.indexOf(row);
+      const next = event.key === "Home" ? 0 : event.key === "End" ? rows.length - 1 : index + (event.key === "ArrowDown" ? 1 : -1);
+      rows[Math.max(0, Math.min(rows.length - 1, next))]?.focus();
+    }
+  }
 
   const icons: Record<string, string> = {
+    defaults: "⚙",
     flow: "◆",
     scenario: "▶",
     workload: "◇",
@@ -25,23 +122,70 @@
   };
 </script>
 
-<ul class:root={depth === 0}>
-  {#each nodes as node (node.path.join("/"))}
-    {@const key = node.path.join("/")}
-    <li>
-      <button class="row ghost" class:selected={selected === key} class:top={depth === 0} style:padding-left="{8 + depth * 14}px" onclick={() => onSelect(node)} title={node.detail}>
-        <span class="icon {node.kind}">{icons[node.kind] ?? "·"}</span>
-        <span class="label">{node.label}</span>
-        {#if node.detail && node.kind !== "request"}<span class="detail">{node.detail}</span>{/if}
-      </button>
-      {#if node.children.length}
-        <Self nodes={node.children} {selected} depth={depth + 1} {onSelect} />
-      {/if}
-    </li>
-  {/each}
-</ul>
+<svelte:window onpointermove={movePointer} onpointerup={release} onpointercancel={cancel} onblur={cancel} onkeydown={(event) => { if (event.key === "Escape") { cancel(); menu = null; } }} />
+
+<div class="tree-tools"><button class="ghost" onclick={(event) => context(event, selectedNode ?? null)}>Add…</button><button class="ghost" onclick={() => all(true)}>Expand all</button><button class="ghost" onclick={() => all(false)}>Collapse all</button><button class="ghost" disabled={!outer || !selectedNode || !current} title="Move the selected step before its enclosing controller" onclick={() => { if (selectedNode && outer) onMove(selectedNode, outer, "before"); }}>Move out ↑</button></div>
+<p class="drag-hint">Drop above/below a row to reorder · middle to nest</p>
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class="outline-tree" oncontextmenu={(event) => context(event, null)}>
+  {@render branch(nodes, 0)}
+</div>
+{#snippet branch(items: OutlineNode[], depth: number)}
+  <ul>
+    {#each items as node (key(node))}
+      <li class:disabled-node={node.disabled}>
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div class="item" class:selected={selected === key(node)} class:dragging={dragging?.path.join("/") === key(node)} class:drop-before={drop?.key === key(node) && drop.placement === "before"} class:drop-after={drop?.key === key(node) && drop.placement === "after"} class:drop-inside={drop?.key === key(node) && drop.placement === "inside"} data-outline-path={key(node)} oncontextmenu={(event) => context(event, node)}>
+          {#if node.children.length}
+            <button class="disclosure ghost" style:margin-left="{4 + depth * 14}px" aria-label="{isOpen(node, depth) ? 'Collapse' : 'Expand'} {node.label}" aria-expanded={isOpen(node, depth)} onclick={() => expanded[key(node)] = !isOpen(node, depth)}>{isOpen(node, depth) ? "▾" : "▸"}</button>
+          {:else}<span class="spacer" style:margin-left="{4 + depth * 14}px"></span>{/if}
+          <button draggable={false} onpointerdown={(event) => begin(event, node)} class="row ghost" class:top={depth === 0} aria-current={selected === key(node) ? "true" : undefined} onclick={(event) => { if (!movedPointer || event.detail === 0) onSelect(node); }} onkeydown={(event) => navigate(event, node, depth)} ondblclick={() => { if (node.children.length) expanded[key(node)] = !isOpen(node, depth); }} title={`${node.label}${node.detail ? ' · ' + node.detail : ''}`}>
+            <span class="icon {node.kind}">{icons[node.kind] ?? "·"}</span>
+            <span class="label">{node.label}</span>{#if node.disabled}<span class="disabled-label">disabled</span>{/if}{#if flags.includes(key(node))}<span class="flag" aria-label="Flagged">⚑</span>{/if}
+            {#if node.children.length}<span class="count">{node.children.length}</span>{/if}
+          </button>
+        </div>
+        {#if node.children.length && isOpen(node, depth)}{@render branch(node.children, depth + 1)}{/if}
+      </li>
+    {/each}
+  </ul>
+{/snippet}
+
+{#if dragging}<div class="drag-preview" style:left="{pointer.x + 16}px" style:top="{pointer.y + 16}px">{drop ? `${drop.placement === "inside" ? "Into" : drop.placement === "before" ? "Before" : "After"} ${flattened.find(node => key(node) === drop?.key)?.label}` : "Choose a destination"}</div>{/if}
+
+{#if menu}
+  <button class="menu-backdrop" aria-label="Close add menu" onclick={() => menu = null} oncontextmenu={(event) => { event.preventDefault(); menu = null; }}></button>
+  <div class="add-menu" bind:this={menuElement} role="dialog" aria-label="Add plan element" style:left="{menu.x}px" style:top="{menu.y}px">
+    <strong>{menu.node?.label ?? "Plan"}</strong>
+    <button onclick={() => { menu = null; onNew(); }}>New test plan…</button>
+    <button disabled={!current} onclick={() => add("flow")}>Add flow</button>
+    {#if menu.node}<button onclick={()=>{if(menu?.node)onToggleFlag(menu.node);menu=null;}}>Toggle flag</button>{/if}
+    {#if canDisable(menu.node)}<button disabled={!current} onclick={()=>{if(menu?.node)onToggleEnabled(menu.node);menu=null;}}>{menu.node?.disabled || menu.node?.detail === 'off' ? 'Enable' : 'Disable'}</button>{/if}
+    {#if canInsert(menu.node)}
+      <label>Insert <select bind:value={insertion}><option value="inside">Inside controller / after step</option>{#if menu.node?.kind !== "flow"}<option value="before">Before selected</option><option value="after">After selected</option>{/if}</select></label>
+      <div class="element-groups">
+        {#each elementGroups as group}
+          <details><summary>{group.label}</summary><div class="submenu">{#each elements.filter(element=>group.kinds.includes(element.kind)) as element}<button disabled={!current} onclick={() => add(element.kind)}>{element.label}</button>{/each}</div></details>
+        {/each}
+      </div>
+    {:else}<span class="dim">Select a flow or step to add elements.</span>{/if}
+  </div>
+{/if}
 
 <style>
+  .disabled-node > .item, .disabled-node > ul { opacity: .5; }
+  .disabled-label { font-size: 10px; color: var(--dim); }
+  .element-groups { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 4px; }
+  .element-groups summary { padding: 6px 8px; cursor: pointer; border-radius: 4px; }
+  .element-groups summary:hover { background: var(--raised); }
+  .submenu { display: flex; flex-direction: column; padding-left: 14px; border-left: 1px solid var(--line); margin-left: 12px; }
+  .flag { color: var(--warn); }
+  .menu-backdrop { position: fixed; inset: 0; z-index: 199; background: transparent; border: 0; border-radius: 0; }
+  .add-menu { position: fixed; z-index: 200; display: flex; flex-direction: column; width: 250px; max-height: calc(100vh - 12px); overflow: auto; padding: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 30px #0006; }
+  .add-menu button { justify-content: flex-start; border: 0; padding: 5px 8px; }
+  .add-menu strong, .add-menu label { padding: 4px 8px; }
+  .add-menu select { max-width: 100%; }
+  .tree-tools { flex-wrap: wrap; }
   ul {
     list-style: none;
     margin: 0;
@@ -49,7 +193,8 @@
   }
 
   .row {
-    width: 100%;
+    flex: 1;
+    min-width: 0;
     justify-content: flex-start;
     border-radius: 0;
     padding-top: 3px;
@@ -63,7 +208,7 @@
     border-color: transparent;
   }
 
-  .row.selected {
+  .item.selected {
     background: var(--select);
   }
 
@@ -97,10 +242,17 @@
     text-overflow: ellipsis;
   }
 
-  .detail {
-    color: var(--dim);
-    font-size: 11px;
-    margin-left: auto;
-    flex: none;
-  }
+  .drag-hint { margin: 0 10px 6px; color: var(--dim); font-size: 10px; }
+  .dragging { opacity: .45; }
+  .drop-before { box-shadow: inset 0 2px var(--accent); }
+  .drop-after { box-shadow: inset 0 -2px var(--accent); }
+  .drop-inside { outline: 1px solid var(--accent); outline-offset: -1px; background: var(--select); }
+  .row { cursor: grab; touch-action: none; }
+  .drag-preview { position: fixed; z-index: 100; pointer-events: none; padding: 6px 10px; background: var(--raised); border: 1px solid var(--accent); border-radius: 5px; box-shadow: 0 4px 16px #0005; max-width: 320px; }
+  .item { display: flex; align-items: center; min-height: 29px; }
+  .disclosure, .spacer { width: 20px; flex: none; padding: 0; justify-content: center; }
+  .disclosure { height: 24px; }
+  .tree-tools { display: flex; padding: 3px 8px 7px; gap: 4px; }
+  .tree-tools button { font-size: 11px; padding: 2px 5px; }
+  .count { margin-left: auto; color: var(--dim); font-size: 10px; flex: none; }
 </style>
