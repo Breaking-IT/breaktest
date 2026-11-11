@@ -59,6 +59,10 @@ pub struct Program {
     pub scripts: Vec<crate::script::Source>,
     /// Slot per variable name, for scripts.
     pub slots: std::collections::HashMap<String, usize>,
+    /// Where scripts' `files.*` paths start: the plan's folder.
+    pub script_dir: std::path::PathBuf,
+    /// Longest one script call may run.
+    pub script_timeout: Duration,
 }
 
 pub struct AuthRule {
@@ -204,6 +208,8 @@ pub fn compile(loaded: &Loaded) -> Result<Program, Vec<String>> {
         vars: c.slots.keys().cloned().collect(),
         slots: c.slots.iter().map(|(name, slot)| (name.clone(), *slot)).collect(),
         scripts: c.scripts,
+        script_dir: loaded.dir_of(0),
+        script_timeout: plan.defaults.scripts.timeout.map(|d| d.0).unwrap_or(Duration::from_secs(5)),
         flows,
         fragments,
         seed: plan.seed,

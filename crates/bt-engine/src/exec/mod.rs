@@ -66,6 +66,8 @@ pub struct User<'p> {
     pub max_rate: Option<Throttle>,
     /// Next turn per per-user rate limit; empty when the plan has none.
     pub turns: Box<[Cell<u64>]>,
+    /// What scripts keep per user (`vu.*`, `stop.*`); `None` when the plan has no script.
+    pub script: Option<Box<crate::script::UserState>>,
 }
 
 /// A response as assertions and extractors see it. The body is parsed as JSON at most once.
@@ -98,20 +100,38 @@ impl<'p> User<'p> {
             on_error,
             extra: RefCell::new(std::collections::HashMap::new()),
             lists: RefCell::new(std::collections::HashMap::new()),
-            scripts,
             id,
             iteration: Cell::new(0),
             verbose,
             max_rate: None,
             turns: (0..program.user_turns).map(|_| Cell::new(0)).collect(),
+            script: (!program.scripts.is_empty()).then(Box::default),
+            scripts,
         }
     }
 
     /// Runs a script for this user.
     fn script(&self, id: usize, request: Option<&RefCell<Prepared>>, response: Option<&Response>) -> Result<bool, String> {
+        self.script_with(id, request, response, None)
+    }
+
+    /// Runs a script for this user, with a sample or response verdict it may change.
+    fn script_with(&self, id: usize, request: Option<&RefCell<Prepared>>, response: Option<&Response>, result: Option<&RefCell<crate::script::Outcome>>) -> Result<bool, String> {
         let engine = self.scripts.as_ref().ok_or("the plan has scripts but no script engine was started")?;
-        let call = crate::script::Call { vars: &self.vars, extra: &self.extra, slots: &self.program.slots, request, response, user: self.id, iteration: self.iteration.get(), verbose: self.verbose };
-        engine.borrow_mut().run(id, &call)
+        engine.borrow_mut().run(id, &self.script_call(request, response, result))
+    }
+
+    fn script_call<'a>(&'a self, request: Option<&'a RefCell<Prepared>>, response: Option<&'a Response>, result: Option<&'a RefCell<crate::script::Outcome>>) -> crate::script::Call<'a> {
+        crate::script::Call { vars: &self.vars, extra: &self.extra, slots: &self.program.slots, request, response, user: self.id, iteration: self.iteration.get(), verbose: self.verbose, client: Some(&self.client), result, state: self.script.as_deref() }
+    }
+
+    /// A `stop.*()` a script asked for, once.
+    fn script_stop(&self) -> Option<Abort> {
+        self.script.as_ref()?.stop.take().map(|stop| match stop {
+            crate::script::Stop::Iteration => Abort::NextIteration,
+            crate::script::Stop::User => Abort::StopUser,
+            crate::script::Stop::Test => Abort::StopTest,
+        })
     }
 
     /// A script step or condition that failed is counted like a failed request, so it shows
@@ -161,8 +181,7 @@ impl<'p> User<'p> {
                 }
                 Seg::Expr(id) => {
                     let value = self.scripts.as_ref().ok_or_else(|| "the plan has expressions but no script engine was started".to_owned()).and_then(|engine| {
-                        let call = crate::script::Call { vars: &self.vars, extra: &self.extra, slots: &self.program.slots, request: None, response: None, user: self.id, iteration: self.iteration.get(), verbose: self.verbose };
-                        engine.borrow_mut().value(*id, &call)
+                        engine.borrow_mut().value(*id, &self.script_call(None, None, None))
                     });
                     match value {
                         Ok(text) => out.push_str(&text),

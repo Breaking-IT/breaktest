@@ -6,13 +6,18 @@
 //! call. Scripts run in strict mode and the host objects are frozen, so one user's script
 //! cannot leave state behind for the next.
 
-use crate::http::{Prepared, Response};
-use bytes::Bytes;
-use http::{HeaderName, HeaderValue, Method};
+use crate::http::{Client, Prepared, Response};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Once;
+use std::sync::{Arc, Once};
+use std::time::Instant;
+
+mod host;
+mod runtime;
+mod web;
+
+pub use runtime::Runtime;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -43,220 +48,92 @@ pub struct Call<'a> {
     pub iteration: u64,
     /// Print `log.info` and `log.debug` too (validation runs).
     pub verbose: bool,
+    /// The user's HTTP client, for `cookies`.
+    pub client: Option<&'a Client>,
+    /// The sample of a `sample` step (`result`), or the verdict on a response in an `after`
+    /// script (`response.ok`, `response.message`).
+    pub result: Option<&'a RefCell<Outcome>>,
+    pub state: Option<&'a UserState>,
 }
 
-struct Host {
-    call: Cell<*const Call<'static>>,
-    /// Set by `fail(message)`.
-    failure: RefCell<Option<String>>,
+/// What a user keeps for its scripts; allocated only when the plan has a script.
+pub struct UserState {
+    /// The name of the workload the user belongs to; empty in setup and teardown.
+    pub workload: String,
+    pub started_at: std::time::SystemTime,
+    /// Set by `stop.*()`, taken by the flow after the step.
+    pub stop: Cell<Option<Stop>>,
 }
 
-const PRELUDE: &str = r#"
-"use strict";
-const text = (v) => (typeof v === "string" ? v : String(v));
-globalThis.vars = Object.freeze({
-    get: (name) => __get(text(name)),
-    put: (name, value) => __put(text(name), value === null || value === undefined ? undefined : text(value)),
-    set: (name, value) => __put(text(name), value === null || value === undefined ? undefined : text(value)),
-    has: (name) => __get(text(name)) !== undefined,
-    remove: (name) => __put(text(name), undefined),
-});
-globalThis.log = Object.freeze({
-    debug: (m) => __log(0, text(m)),
-    info: (m) => __log(1, text(m)),
-    warn: (m) => __log(2, text(m)),
-    error: (m) => __log(3, text(m)),
-});
-globalThis.console = Object.freeze({ log: log.info, info: log.info, debug: log.debug, warn: log.warn, error: log.error });
-globalThis.fail = (message) => __fail(text(message));
-globalThis.vu = Object.freeze({
-    get id() { return __vu(0); },
-    get iteration() { return __vu(1); },
-});
-globalThis.response = Object.freeze({
-    get status() { return __res(0); },
-    get body() { return __res(1); },
-    header: (name) => __res(2, text(name)),
-    json: () => JSON.parse(__res(1)),
-    select: (selector, html) => JSON.parse(__res(3, text(selector), html === undefined ? undefined : text(html))),
-});
-globalThis.request = Object.freeze({
-    get method() { return __req(0); },
-    set method(v) { __req(1, text(v)); },
-    get url() { return __req(2); },
-    set url(v) { __req(3, text(v)); },
-    get body() { return __req(4); },
-    set body(v) { __req(5, text(v)); },
-    header: (name) => __req(6, text(name)),
-    setHeader: (name, value) => __req(7, text(name), text(value)),
-    removeHeader: (name) => __req(8, text(name)),
-});
-"#;
-
-fn host(scope: &v8::PinScope) -> Rc<Host> {
-    scope.get_slot::<Rc<Host>>().expect("host").clone()
-}
-
-/// The call in progress. Only valid inside `Engine::run`, which is the only place scripts run.
-fn call<'a>(host: &'a Host) -> &'a Call<'a> {
-    let pointer = host.call.get();
-    assert!(!pointer.is_null(), "a script ran outside a call");
-    // SAFETY: `Engine::run` sets the pointer to a `Call` that outlives the script execution
-    // and clears it before returning; everything runs on one thread.
-    unsafe { &*(pointer as *const Call<'a>) }
-}
-
-fn arg(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments, index: i32) -> String {
-    args.get(index).to_rust_string_lossy(scope)
-}
-
-fn throw(scope: &mut v8::PinScope, message: &str) {
-    let message = v8::String::new(scope, message).unwrap();
-    let error = v8::Exception::error(scope, message);
-    scope.throw_exception(error);
-}
-
-fn set_text(scope: &mut v8::PinScope, rv: &mut v8::ReturnValue, text: &str) {
-    let value = v8::String::new(scope, text).unwrap();
-    rv.set(value.into());
-}
-
-fn get_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
-    let host = host(scope);
-    let call = call(&host);
-    let name = arg(scope, &args, 0);
-    let value = match call.slots.get(&name) {
-        Some(slot) => call.vars.borrow()[*slot].clone(),
-        None => call.extra.borrow().get(&name).cloned(),
-    };
-    if let Some(value) = value {
-        set_text(scope, &mut rv, &value);
+impl UserState {
+    pub fn new() -> UserState {
+        UserState { workload: String::new(), started_at: std::time::SystemTime::now(), stop: Cell::new(None) }
     }
 }
 
-fn put_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _rv: v8::ReturnValue) {
-    let host = host(scope);
-    let call = call(&host);
-    let name = arg(scope, &args, 0);
-    let value = if args.get(1).is_undefined() { None } else { Some(arg(scope, &args, 1)) };
-    match (call.slots.get(&name), value) {
-        (Some(slot), value) => call.vars.borrow_mut()[*slot] = value,
-        (None, Some(value)) => {
-            call.extra.borrow_mut().insert(name, value);
-        }
-        (None, None) => {
-            call.extra.borrow_mut().remove(&name);
-        }
+impl Default for UserState {
+    fn default() -> Self {
+        UserState::new()
     }
 }
 
-fn log_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _rv: v8::ReturnValue) {
-    let host = host(scope);
-    let level = args.get(0).int32_value(scope).unwrap_or(1);
-    if level >= 2 || call(&host).verbose {
-        let label = ["debug", "info", "warn", "error"][level.clamp(0, 3) as usize];
-        eprintln!("       [{label}] {}", arg(scope, &args, 1));
+/// What `stop.*()` asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    Iteration,
+    User,
+    Test,
+}
+
+/// A sample or response verdict that a script can read and change.
+#[derive(Debug, Default)]
+pub struct Outcome {
+    pub name: String,
+    pub ok: bool,
+    /// Whether a script set `ok`.
+    pub ok_set: bool,
+    pub status: Option<u16>,
+    pub message: Option<String>,
+    pub body: Option<String>,
+    pub started: Option<Instant>,
+    pub ended: Option<Instant>,
+    pub ignored: bool,
+}
+
+impl Outcome {
+    pub fn new(name: String, ok: bool) -> Outcome {
+        Outcome { name, ok, ..Outcome::default() }
+    }
+
+    /// The status: as set, or 200 / 500 by `ok`.
+    pub fn status(&self) -> u16 {
+        self.status.unwrap_or(if self.ok { 200 } else { 500 })
     }
 }
 
-fn fail_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _rv: v8::ReturnValue) {
-    let host = host(scope);
-    let message = arg(scope, &args, 0);
-    *host.failure.borrow_mut() = Some(message.clone());
-    throw(scope, &message);
-}
-
-fn vu_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
-    let host = host(scope);
-    let call = call(&host);
-    let value = if args.get(0).int32_value(scope) == Some(0) { call.user } else { call.iteration };
-    rv.set(v8::Number::new(scope, value as f64).into());
-}
-
-fn res_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
-    let host = host(scope);
-    let Some(response) = call(&host).response else {
-        return throw(scope, "`response` is only available in an `after` script");
-    };
-    match args.get(0).int32_value(scope).unwrap_or(-1) {
-        0 => rv.set(v8::Integer::new(scope, response.status as i32).into()),
-        1 => set_text(scope, &mut rv, &String::from_utf8_lossy(&response.body)),
-        3 => {
-            let selector_text = arg(scope, &args, 1);
-            let selector = match scraper::Selector::parse(&selector_text) {
-                Ok(selector) => selector,
-                Err(error) => return throw(scope, &format!("invalid CSS selector: {error}")),
-            };
-            let html = if args.get(2).is_undefined() { String::from_utf8_lossy(&response.body).into_owned() } else { arg(scope, &args, 2) };
-            let document = scraper::Html::parse_fragment(&html);
-            let matches: Vec<_> = document.select(&selector).map(|element| serde_json::json!({
-                "text": element.text().collect::<String>(), "html": element.inner_html(),
-            })).collect();
-            set_text(scope, &mut rv, &serde_json::to_string(&matches).unwrap());
-        }
-        _ => {
-            let name = arg(scope, &args, 1);
-            if let Some(value) = response.headers.get(name.as_str()).and_then(|v| v.to_str().ok()) {
-                set_text(scope, &mut rv, value);
-            }
-        }
-    }
-}
-
-fn req_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
-    let host = host(scope);
-    let Some(request) = call(&host).request else {
-        return throw(scope, "`request` is only available in a `before` script");
-    };
-    let op = args.get(0).int32_value(scope).unwrap_or(-1);
-    let first = if args.length() > 1 { arg(scope, &args, 1) } else { String::new() };
-    let mut request = request.borrow_mut();
-    match op {
-        0 => set_text(scope, &mut rv, request.method.as_str()),
-        1 => match Method::from_bytes(first.as_bytes()) {
-            Ok(method) => request.method = method,
-            Err(_) => throw(scope, &format!("`{first}` is not an HTTP method")),
-        },
-        2 => set_text(scope, &mut rv, request.url.as_str()),
-        3 => match url::Url::parse(&first) {
-            Ok(url) => request.url = url,
-            Err(e) => throw(scope, &format!("`{first}` is not a valid URL: {e}")),
-        },
-        4 => set_text(scope, &mut rv, &String::from_utf8_lossy(&request.body)),
-        5 => request.body = Bytes::from(first),
-        6 => {
-            let found = request.headers.iter().find(|(name, _)| name.as_str().eq_ignore_ascii_case(&first)).and_then(|(_, v)| v.to_str().ok().map(str::to_owned));
-            if let Some(value) = found {
-                set_text(scope, &mut rv, &value);
-            }
-        }
-        7 => {
-            let value = arg(scope, &args, 2);
-            match (HeaderName::from_bytes(first.as_bytes()), HeaderValue::from_str(&value)) {
-                (Ok(name), Ok(value)) => {
-                    request.headers.retain(|(existing, _)| existing != name);
-                    std::sync::Arc::make_mut(request.header_names.get_or_insert_with(Default::default)).insert(name.clone(), first.clone());
-                    request.headers.push((name, value));
-                }
-                _ => throw(scope, &format!("header `{first}` cannot be set to that value")),
-            }
-        }
-        _ => request.headers.retain(|(name, _)| !name.as_str().eq_ignore_ascii_case(&first)),
-    }
-}
+const PRELUDE: &str = include_str!("script/prelude.js");
 
 /// One worker thread's JavaScript engine.
 pub struct Engine {
     functions: Vec<v8::Global<v8::Function>>,
     names: Vec<String>,
     context: v8::Global<v8::Context>,
-    host: Rc<Host>,
+    host: Rc<host::Host>,
+    watch: Arc<runtime::Watch>,
+    /// V8's id of the built-in objects' script, to tell its stack frames from the author's.
+    prelude: usize,
     isolate: v8::OwnedIsolate,
 }
 
-fn exception_text(tc: &mut v8::PinnedRef<'_, v8::TryCatch<'_, '_, v8::HandleScope<'_>>>, wrapper_lines: usize) -> String {
+/// The exception as text, with the line in the author's script. An error thrown inside a
+/// built-in object (`prelude`) is placed at the author's line that called it.
+fn exception_text(tc: &mut v8::PinnedRef<'_, v8::TryCatch<'_, '_, v8::HandleScope<'_>>>, wrapper_lines: usize, prelude: Option<usize>) -> String {
     let message = tc.exception().map(|e| e.to_rust_string_lossy(tc)).unwrap_or_else(|| "unknown error".into());
-    match tc.message().and_then(|m| m.get_line_number(tc)) {
+    let from_stack = prelude.and_then(|prelude| {
+        let trace = tc.message()?.get_stack_trace(tc)?;
+        (0..trace.get_frame_count()).filter_map(|i| trace.get_frame(tc, i)).find(|frame| frame.get_script_id() != prelude).map(|frame| frame.get_line_number())
+    });
+    match from_stack.or_else(|| tc.message().and_then(|m| m.get_line_number(tc))) {
         Some(line) if line > wrapper_lines => format!("{message} (line {})", line - wrapper_lines),
         _ => message,
     }
@@ -264,8 +141,9 @@ fn exception_text(tc: &mut v8::PinnedRef<'_, v8::TryCatch<'_, '_, v8::HandleScop
 
 impl Engine {
     /// Starts an engine and compiles every script. Fails on the first script that does not
-    /// compile, naming it.
-    pub fn new(sources: &[Source]) -> Result<Engine, String> {
+    /// compile, naming it. The first engine of a run leaves V8's compiled code in `runtime`;
+    /// the engines after it start from that instead of compiling again.
+    pub fn new(sources: &[Source], runtime: &Arc<Runtime>) -> Result<Engine, String> {
         static PLATFORM: Once = Once::new();
         PLATFORM.call_once(|| {
             let platform = v8::new_default_platform(0, false).make_shared();
@@ -273,25 +151,43 @@ impl Engine {
             v8::V8::initialize();
         });
         let mut isolate = v8::Isolate::new(v8::CreateParams::default());
-        let host = Rc::new(Host { call: Cell::new(std::ptr::null()), failure: RefCell::new(None) });
+        isolate.set_capture_stack_trace_for_uncaught_exceptions(true, 8);
+        let host = Rc::new(host::Host { call: Cell::new(std::ptr::null()), failure: RefCell::new(None), stop: Cell::new(None), runtime: runtime.clone(), appended: Cell::new(false) });
         isolate.set_slot(host.clone());
+        let watch = runtime.watch(isolate.thread_safe_handle());
+        let cached = runtime.code.get();
+        let mut made = Vec::new();
+        let mut prelude_id = 0;
         let (context, functions) = {
             v8::scope!(let scope, &mut isolate);
             let global = v8::ObjectTemplate::new(scope);
             // Each callback must be passed by name: V8 bindings need its concrete type.
             macro_rules! native {
-                ($name:literal, $callback:ident) => {
+                ($name:literal, $callback:path) => {
                     let key = v8::String::new(scope, $name).unwrap();
                     global.set(key.into(), v8::FunctionTemplate::new(scope, $callback).into());
                 };
             }
-            native!("__get", get_callback);
-            native!("__put", put_callback);
-            native!("__log", log_callback);
-            native!("__fail", fail_callback);
-            native!("__vu", vu_callback);
-            native!("__res", res_callback);
-            native!("__req", req_callback);
+            native!("__get", host::get_callback);
+            native!("__put", host::put_callback);
+            native!("__log", host::log_callback);
+            native!("__fail", host::fail_callback);
+            native!("__vu", host::vu_callback);
+            native!("__res", host::res_callback);
+            native!("__req", host::req_callback);
+            native!("__result", host::result_callback);
+            native!("__stop", host::stop_callback);
+            native!("__shared", host::shared_callback);
+            native!("__cookie", host::cookie_callback);
+            native!("__random", web::random_callback);
+            native!("__digest", web::digest_callback);
+            native!("__hmac", web::hmac_callback);
+            native!("__base64", web::base64_callback);
+            native!("__date", web::date_callback);
+            native!("__text", web::text_callback);
+            native!("__url", web::url_callback);
+            native!("__xml", web::xml_callback);
+            native!("__file", web::file_callback);
             let context = v8::Context::new(scope, v8::ContextOptions { global_template: Some(global), ..Default::default() });
             let mut context_scope = v8::ContextScope::new(scope, context);
             v8::scope!(let scope, &mut context_scope);
@@ -305,19 +201,39 @@ impl Engine {
                     (_, Kind::Condition | Kind::Value) => format!("(function () {{ \"use strict\"; return (\n{}\n); }})", source.code),
                 };
                 let code = v8::String::new(tc, &wrapped).ok_or_else(|| format!("{}: the script is too large", source.name))?;
-                let value = v8::Script::compile(tc, code, None).and_then(|script| script.run(tc));
+                let cache = cached.and_then(|code| code.get(index)).and_then(Option::as_deref);
+                let script = match cache {
+                    Some(bytes) => {
+                        let mut source = v8::script_compiler::Source::new_with_cached_data(code, None, v8::script_compiler::CachedData::new(bytes));
+                        v8::script_compiler::compile(tc, &mut source, v8::script_compiler::CompileOptions::ConsumeCodeCache, v8::script_compiler::NoCacheReason::NoReason)
+                    }
+                    None => v8::Script::compile(tc, code, None),
+                };
+                let value = script.and_then(|script| {
+                    if index == 0 {
+                        prelude_id = script.script_id() as usize;
+                    }
+                    let value = script.run(tc);
+                    if cached.is_none() {
+                        made.push(script.get_unbound_script(tc).create_code_cache().map(|data| Box::<[u8]>::from(&data[..])));
+                    }
+                    value
+                });
                 match value {
                     Some(value) if index > 0 => {
                         let function = v8::Local::<v8::Function>::try_from(value).map_err(|_| format!("{}: not a script", source.name))?;
                         functions.push(v8::Global::new(tc, function));
                     }
                     Some(_) => {}
-                    None => return Err(format!("{}: {}", source.name, exception_text(tc, 1))),
+                    None => return Err(format!("{}: {}", source.name, exception_text(tc, 1, None))),
                 }
             }
             (v8::Global::new(tc, context), functions)
         };
-        Ok(Engine { functions, names: sources.iter().map(|s| s.name.clone()).collect(), context, host, isolate })
+        if cached.is_none() {
+            let _ = runtime.code.set(made);
+        }
+        Ok(Engine { functions, names: sources.iter().map(|s| s.name.clone()).collect(), context, host, watch, prelude: prelude_id, isolate })
     }
 
     /// Runs script `id` for one user. Returns the truth of the result (for conditions), or
@@ -332,9 +248,10 @@ impl Engine {
         self.evaluate(id, call, |scope, value| if value.is_null_or_undefined() { String::new() } else { value.to_rust_string_lossy(scope) })
     }
 
-    fn evaluate<T>(&mut self, id: usize, call: &Call<'_>, read: impl FnOnce(&mut v8::PinScope<'_, '_>, v8::Local<'_, v8::Value>) -> T) -> Result<T, String> {
+    fn evaluate<T: Default>(&mut self, id: usize, call: &Call<'_>, read: impl FnOnce(&mut v8::PinScope<'_, '_>, v8::Local<'_, v8::Value>) -> T) -> Result<T, String> {
         self.host.call.set(call as *const Call<'_> as *const Call<'static>);
         *self.host.failure.borrow_mut() = None;
+        self.watch.start(Instant::now() + self.host.runtime.timeout);
         let result = {
             v8::scope!(let scope, &mut self.isolate);
             let context = v8::Local::new(scope, &self.context);
@@ -345,24 +262,46 @@ impl Engine {
             let receiver = v8::undefined(tc).into();
             match function.call(tc, receiver, &[]) {
                 Some(value) => Ok(read(tc, value)),
-                None => Err(exception_text(tc, 1)),
+                None => Err(exception_text(tc, 1, Some(self.prelude))),
             }
         };
+        let timed_out = self.watch.end();
         self.host.call.set(std::ptr::null());
+        let stop = self.host.stop.take();
+        if timed_out || stop.is_some() || result.is_err() {
+            self.isolate.cancel_terminate_execution();
+        }
+        if let Some(stop) = stop {
+            if let Some(state) = call.state {
+                state.stop.set(Some(stop));
+            }
+            return Ok(T::default());
+        }
         result.map_err(|error| match self.host.failure.borrow_mut().take() {
             Some(message) => message,
+            None if timed_out => format!("script `{}` ran longer than its time limit of {:?} and was stopped", self.names[id], self.host.runtime.timeout),
             None => format!("script `{}` failed: {error}", self.names[id]),
         })
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        // Appends queued by this thread are written before the run ends.
+        if self.host.appended.get() {
+            self.host.runtime.flush();
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bytes::Bytes;
 
     fn engine(scripts: &[(&str, Kind)]) -> Engine {
         let sources: Vec<Source> = scripts.iter().enumerate().map(|(i, (code, kind))| Source { name: format!("s{i}"), code: (*code).into(), kind: *kind }).collect();
-        Engine::new(&sources).unwrap()
+        Engine::new(&sources, &Runtime::new(".", std::time::Duration::from_secs(5))).unwrap()
     }
 
     #[test]
@@ -376,7 +315,7 @@ mod tests {
         ]);
         let slots: HashMap<String, usize> = [("count".to_owned(), 0)].into();
         let users: Vec<(RefCell<Vec<Option<String>>>, RefCell<HashMap<String, String>>)> = (0..2).map(|_| (RefCell::new(vec![None]), RefCell::new(HashMap::new()))).collect();
-        let call = |user: usize| Call { vars: &users[user].0, extra: &users[user].1, slots: &slots, request: None, response: None, user: user as u64 + 1, iteration: 0, verbose: false };
+        let call = |user: usize| Call { vars: &users[user].0, extra: &users[user].1, slots: &slots, request: None, response: None, user: user as u64 + 1, iteration: 0, verbose: false, client: None, result: None, state: None };
 
         engine.run(0, &call(0)).unwrap();
         engine.run(0, &call(0)).unwrap();
@@ -411,20 +350,27 @@ mod tests {
             latency: std::time::Duration::ZERO, connect: None, sent: 0, received: 0, http2: false, wire: None,
         };
         {
-            let call = Call { vars: &vars, extra: &extra, slots: &slots, request: None, response: Some(&response), user: 1, iteration: 0, verbose: true };
+            let call = Call { vars: &vars, extra: &extra, slots: &slots, request: None, response: Some(&response), user: 1, iteration: 0, verbose: true, client: None, result: None, state: None };
             engine.run(0, &call).unwrap();
             assert_eq!(extra.borrow().get("tickets").unwrap(), r#"["AB01234","C&D00999"]"#);
             assert!(engine.run(1, &call).unwrap_err().contains("invalid CSS selector"));
         }
         response.body = Bytes::from_static(b"<html>No tickets</html>");
-        let call = Call { vars: &vars, extra: &extra, slots: &slots, request: None, response: Some(&response), user: 1, iteration: 0, verbose: true };
+        let call = Call { vars: &vars, extra: &extra, slots: &slots, request: None, response: Some(&response), user: 1, iteration: 0, verbose: true, client: None, result: None, state: None };
         engine.run(0, &call).unwrap();
         assert_eq!(extra.borrow().get("tickets").unwrap(), "[]");
     }
 
     #[test]
+    fn per_user_script_state_stays_small() {
+        // Stated in docs/FEATURES.md (WP6): one 48-byte allocation per user, only with scripts.
+        assert!(std::mem::size_of::<UserState>() <= 48);
+        assert_eq!(std::mem::size_of::<Option<Box<UserState>>>(), std::mem::size_of::<usize>());
+    }
+
+    #[test]
     fn a_script_that_does_not_compile_is_named() {
-        let error = Engine::new(&[Source { name: "scripts/bad.js".into(), code: "const = 1;".into(), kind: Kind::Body }]).err().unwrap();
+        let error = Engine::new(&[Source { name: "scripts/bad.js".into(), code: "const = 1;".into(), kind: Kind::Body }], &Runtime::new(".", std::time::Duration::from_secs(5))).err().unwrap();
         assert!(error.starts_with("scripts/bad.js: SyntaxError"), "{error}");
     }
 }

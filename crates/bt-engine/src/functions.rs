@@ -2,7 +2,7 @@
 use base64::Engine;
 use sha2::Digest;
 use std::{cell::RefCell, collections::HashMap};
-mod dates;
+pub(crate) mod dates;
 
 pub struct Context<'a> {
     pub rng: &'a mut fastrand::Rng,
