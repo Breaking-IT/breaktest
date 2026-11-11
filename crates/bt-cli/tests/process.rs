@@ -232,3 +232,60 @@ fn native_parameters_are_listed_and_cli_overrides_the_file() {
     for arg in ["missing-equals","=no-name"] { let failed=Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).args(["--param",arg]).output().unwrap();assert!(!failed.status.success()); }
     std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn validation_reports_compressed_body_timings_and_reused_socket() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let body: &[u8] = &[31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 171, 86, 202, 77, 45, 46, 78, 76, 79, 85, 178, 82, 202, 72, 205, 201, 201, 87, 24, 37, 137, 33, 149, 106, 1, 213, 253, 237, 40, 58, 1, 0, 0];
+        for _ in 0..2 {
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                socket.read_exact(&mut byte).unwrap();
+                head.push(byte[0]);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n", body.len()).unwrap();
+            std::thread::sleep(Duration::from_millis(30));
+            socket.write_all(body).unwrap();
+        }
+    });
+    let dir = std::env::temp_dir().join(format!("bt-stats-{}-{}", std::process::id(), address.port()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let plan = dir.join("plan.yaml");
+    std::fs::write(&plan, format!("version: 2\nname: Stats\ndefaults: {{http: {{baseUrl: 'http://{address}'}}}}\nflows:\n  main:\n    steps:\n      - request: {{name: First, path: /}}\n      - request: {{name: Second, path: /}}\nscenarios:\n  one: {{workloads: [{{flow: main, users: 1, iterations: 1}}]}}\n")).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).arg("--events").output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    server.join().unwrap();
+    let events: Vec<serde_json::Value> = String::from_utf8(output.stdout).unwrap().lines().map(|s| serde_json::from_str(s).unwrap()).filter(|s: &serde_json::Value| s["type"] == "sample").collect();
+    assert_eq!(events.len(), 2);
+    let first = &events[0]["responseStats"];
+    let second = &events[1]["responseStats"];
+    assert_eq!(first["reused"], false);
+    assert!(first["dnsMs"].is_number());
+    assert!(first["connectionMs"].is_number());
+    assert!(first["sslMs"].is_null());
+    assert!(first["tlsVersion"].is_null());
+    assert_eq!(first["destination"], address.to_string());
+    assert!(first["source"].as_str().unwrap().starts_with("127.0.0.1:"));
+    assert_eq!(second["reused"], true);
+    assert!(second["dnsMs"].is_null());
+    assert!(second["connectionMs"].is_null());
+    assert_eq!(first["source"], second["source"]);
+    for event in &events {
+        let stats = &event["responseStats"];
+        assert_eq!(stats["encodedBytes"], 43);
+        assert_eq!(stats["decodedBytes"], 314);
+        assert_eq!(stats["compression"], "gzip");
+        assert!(stats["ttfbMs"].as_f64().unwrap() >= 15.0);
+        assert!(stats["receiveMs"].as_f64().unwrap() >= 25.0);
+        let total = stats["ttfbMs"].as_f64().unwrap() + stats["receiveMs"].as_f64().unwrap();
+        assert!((stats["totalMs"].as_f64().unwrap() - total).abs() < 0.001);
+        assert_eq!(event["responseBody"].as_str().unwrap().len(), 314);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

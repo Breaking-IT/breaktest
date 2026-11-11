@@ -122,7 +122,49 @@ pub struct Origin {
 
 type H3Sender = h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>;
 
-enum Conn {
+struct Conn {
+    transport: Transport,
+    info: ConnectionInfo,
+}
+
+#[derive(Clone, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionInfo {
+    pub dns_ms: Option<f64>,
+    pub connection_ms: Option<f64>,
+    pub ssl_ms: Option<f64>,
+    pub source: Option<SocketAddr>,
+    pub destination: Option<SocketAddr>,
+    pub tls_version: Option<String>,
+}
+
+#[derive(Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResponseStats {
+    #[serde(flatten)]
+    pub connection: ConnectionInfo,
+    pub reused: bool,
+    pub ttfb_ms: f64,
+    pub receive_ms: f64,
+    pub total_ms: f64,
+    pub encoded_bytes: u64,
+    pub decoded_bytes: Option<u64>,
+    pub compression: Option<String>,
+}
+
+impl ResponseStats {
+    fn finish(&mut self, elapsed: Duration, latency: Duration, headers: &HeaderMap, encoded: u64, body: &Bytes, complete: bool) {
+        self.total_ms = elapsed.as_secs_f64() * 1000.0;
+        self.ttfb_ms = latency.as_secs_f64() * 1000.0;
+        self.receive_ms = (self.total_ms - self.ttfb_ms).max(0.0);
+        self.encoded_bytes = encoded;
+        self.decoded_bytes = complete.then_some(body.len() as u64);
+        let encodings = headers.get_all(CONTENT_ENCODING).iter().filter_map(|v| v.to_str().ok()).collect::<Vec<_>>().join(", ");
+        self.compression = (!encodings.is_empty() && encodings != "identity").then_some(encodings);
+    }
+}
+
+enum Transport {
     H3(H3Sender),
     Lean(Box<LeanConn>),
     H1(http1::SendRequest<Full<Bytes>>),
@@ -186,6 +228,7 @@ pub struct Prepared {
 }
 
 pub struct Response {
+    pub stats: Option<ResponseStats>,
     pub status: u16,
     pub headers: HeaderMap,
     /// Decoded body when it was asked for, empty otherwise.
@@ -244,7 +287,7 @@ impl Client {
         let cacheable = self.settings.cache && request.method == Method::GET;
         if cacheable && self.cache.borrow().get(request.url.as_str()).is_some_and(|c| c.fresh_until.is_some_and(|until| until > Instant::now())) {
             let wire = self.capture.get().then(|| Wire { protocol: "cache", request: format!("GET {} (not sent: the cached copy is still fresh)\n", request.url), response: "304 from the user's cache\n".into() });
-            return Ok(Response { status: 304, headers: HeaderMap::new(), body: Bytes::new(), latency: Duration::ZERO, connect: None, sent: 0, received: 0, http2: false, wire });
+            return Ok(Response { stats: None, status: 304, headers: HeaderMap::new(), body: Bytes::new(), latency: Duration::ZERO, connect: None, sent: 0, received: 0, http2: false, wire });
         }
         let mut challenged = false;
         for _ in 0..10 {
@@ -328,27 +371,30 @@ impl Client {
                 }
             };
             let reused = connect.is_none();
-            if let Conn::H3(sender) = &mut conn {
+            let mut stats = ResponseStats { connection: if self.capture.get() { conn.info.clone() } else { ConnectionInfo::default() }, reused, ..Default::default() };
+            if reused { stats.connection.dns_ms = None; stats.connection.connection_ms = None; stats.connection.ssl_ms = None; }
+            if let Transport::H3(sender) = &mut conn.transport {
                 match self.exchange_h3(sender, request, want_body, begin).await {
                     Ok(mut response) => {
                         if self.use_cookies {
                             self.store_cookies(&origin, request.url.path(), &response.headers);
                         }
                         response.connect = connect;
+                        if let Some(s) = response.stats.as_mut() { s.connection = stats.connection; s.reused = reused; }
                         self.checkin(origin, conn, reused);
                         return Ok(response);
                     }
                     Err(_) if reused && attempt == 1 => {
                         // The connection died while idle: forget it and open a new one.
                         if let Some(conns) = self.idle.borrow_mut().get_mut(&origin) {
-                            conns.retain(|c| !matches!(c, Conn::H3(_)));
+                            conns.retain(|c| !matches!(&c.transport, Transport::H3(_)));
                         }
                         continue;
                     }
                     Err(message) => return Err(message),
                 }
             }
-            if let Conn::Lean(lean) = &mut conn {
+            if let Transport::Lean(lean) = &mut conn.transport {
                 let headers = self.headers(request, &origin, true)?;
                 let mut head = Vec::with_capacity(512);
                 head.extend_from_slice(request.method.as_str().as_bytes());
@@ -384,7 +430,11 @@ impl Client {
                             self.store_cookies(&origin, request.url.path(), &reply.headers);
                         }
                         let latency = reply.first_byte.saturating_duration_since(begin);
+                        let encoded = reply.body_bytes;
+                        let received_in = begin.elapsed();
+                        let complete = want_body && encoded == reply.body.len() as u64;
                         let body = if want_body { decode(&reply.headers, Bytes::from(reply.body))? } else { Bytes::new() };
+                        if self.capture.get() { stats.finish(received_in, latency, &reply.headers, encoded, &body, complete); }
                         self.note_alt_svc(&origin, &reply.headers);
                         if !request.keep_alive {
                             lean.closed = true;
@@ -392,22 +442,22 @@ impl Client {
                         let (status, headers, sent, received) = (reply.status, reply.headers, reply.sent, reply.received);
                         self.checkin(origin, conn, reused);
                         let wire = reply.head.map(|response| Wire { protocol: "HTTP/1.1", request: String::from_utf8_lossy(&head).into_owned(), response });
-                        return Ok(Response { status, headers, body, latency, connect, sent, received, http2: false, wire });
+                        return Ok(Response { stats: self.capture.get().then_some(stats), status, headers, body, latency, connect, sent, received, http2: false, wire });
                     }
                     Err(Failure::Stale) if attempt == 1 => continue,
                     Err(Failure::Stale) => return Err("the server closed the connection".into()),
                     Err(Failure::Error(message)) => return Err(message),
                 }
             }
-            let (built, sent) = self.build(request, &origin, matches!(conn, Conn::H2(_)))?;
+            let (built, sent) = self.build(request, &origin, matches!(&conn.transport, Transport::H2(_)))?;
             let sent_headers = if self.capture.get() { built.headers().clone() } else { HeaderMap::new() };
-            let result = match &mut conn {
-                Conn::Lean(_) | Conn::H3(_) => unreachable!("handled above"),
-                Conn::H1(sender) => match sender.ready().await {
+            let result = match &mut conn.transport {
+                Transport::Lean(_) | Transport::H3(_) => unreachable!("handled above"),
+                Transport::H1(sender) => match sender.ready().await {
                     Ok(()) => sender.send_request(built).await,
                     Err(e) => Err(e),
                 },
-                Conn::H2(sender) => sender.send_request(built).await,
+                Transport::H2(sender) => sender.send_request(built).await,
             };
             let response = match result {
                 Ok(response) => response,
@@ -418,10 +468,12 @@ impl Client {
             let (parts, mut body) = response.into_parts();
             let mut received: u64 = 20 + parts.headers.iter().map(|(k, v)| k.as_str().len() + v.len() + 4).sum::<usize>() as u64;
             let mut kept = BytesMut::new();
+            let mut encoded = 0u64;
             while let Some(frame) = body.frame().await {
                 let frame = frame.map_err(|e| describe(&e))?;
                 if let Some(data) = frame.data_ref() {
                     received += data.len() as u64;
+                    encoded += data.len() as u64;
                     if want_body && kept.len() < BODY_LIMIT {
                         kept.extend_from_slice(data);
                     }
@@ -431,9 +483,12 @@ impl Client {
                 self.store_cookies(&origin, request.url.path(), &parts.headers);
             }
             self.note_alt_svc(&origin, &parts.headers);
-            let http2 = matches!(conn, Conn::H2(_));
+            let http2 = matches!(&conn.transport, Transport::H2(_));
             self.checkin(origin, conn, reused);
+            let received_in = begin.elapsed();
+            let complete = want_body && encoded == kept.len() as u64;
             let body = if want_body { decode(&parts.headers, kept.freeze())? } else { Bytes::new() };
+            if self.capture.get() { stats.finish(received_in, latency, &parts.headers, encoded, &body, complete); }
             let wire = self.capture.get().then(|| {
                 let status = parts.status.as_u16().to_string();
                 if http2 {
@@ -442,7 +497,7 @@ impl Client {
                     Wire { protocol: "HTTP/1.1", request: format!("{} {} HTTP/1.1\n{}", request.method, &request.url[url::Position::BeforePath..], fields(&[], &sent_headers)), response: format!("HTTP/1.1 {}\n{}", parts.status, fields(&[], &parts.headers)) }
                 }
             });
-            return Ok(Response { status: parts.status.as_u16(), headers: parts.headers, body, latency, connect, sent, received, http2, wire });
+            return Ok(Response { stats: self.capture.get().then_some(stats), status: parts.status.as_u16(), headers: parts.headers, body, latency, connect, sent, received, http2, wire });
         }
     }
 
@@ -450,36 +505,26 @@ impl Client {
         let mut idle = self.idle.borrow_mut();
         let conns = idle.get_mut(origin)?;
         loop {
-            match conns.last() {
-                Some(Conn::H2(sender)) if !sender.is_closed() => return Some(Conn::H2(sender.clone())),
-                Some(Conn::H3(sender)) => return Some(Conn::H3(sender.clone())),
-                Some(Conn::H1(sender)) if !sender.is_closed() => return conns.pop(),
-                Some(Conn::Lean(lean)) if !lean.closed => return conns.pop(),
-                Some(_) => {
-                    conns.pop();
-                }
-                None => return None,
-            }
+            let conn = conns.last()?;
+            let transport = match &conn.transport {
+                Transport::H2(sender) if !sender.is_closed() => Some(Transport::H2(sender.clone())),
+                Transport::H3(sender) => Some(Transport::H3(sender.clone())),
+                Transport::H1(sender) if !sender.is_closed() => return conns.pop(),
+                Transport::Lean(lean) if !lean.closed => return conns.pop(),
+                _ => None,
+            };
+            if let Some(transport) = transport { return Some(Conn { transport, info: conn.info.clone() }); }
+            conns.pop();
         }
     }
 
     fn checkin(&self, origin: Origin, conn: Conn, reused: bool) {
-        match conn {
-            // A multiplexed connection stays in the pool while in use; only a new one is added.
-            Conn::H2(_) | Conn::H3(_) if reused => {}
-            Conn::H3(sender) => self.idle.borrow_mut().entry(origin).or_default().push(Conn::H3(sender)),
-            Conn::H2(sender) => self.idle.borrow_mut().entry(origin).or_default().push(Conn::H2(sender)),
-            Conn::Lean(lean) => {
-                if !lean.closed {
-                    self.idle.borrow_mut().entry(origin).or_default().push(Conn::Lean(lean));
-                }
-            }
-            Conn::H1(sender) => {
-                if !sender.is_closed() {
-                    self.idle.borrow_mut().entry(origin).or_default().push(Conn::H1(sender));
-                }
-            }
-        }
+        let keep = match &conn.transport {
+            Transport::H2(_) | Transport::H3(_) => !reused,
+            Transport::Lean(lean) => !lean.closed,
+            Transport::H1(sender) => !sender.is_closed(),
+        };
+        if keep { self.idle.borrow_mut().entry(origin).or_default().push(conn); }
     }
 
     async fn connect(&self, origin: &Origin) -> Result<Conn, String> {
@@ -490,7 +535,7 @@ impl Client {
         let advertised = self.net.http3.borrow().get(origin).copied();
         if origin.https && !proxied && (version == Versions::Http3 || (version == Versions::Auto && advertised.is_some())) {
             match self.connect_h3(origin, advertised.unwrap_or(origin.port)).await {
-                Ok(sender) => return Ok(Conn::H3(sender)),
+                Ok(conn) => return Ok(conn),
                 Err(message) if version == Versions::Http3 => return Err(message),
                 Err(_) => {
                     // The advertisement did not hold (UDP blocked, for instance): stay on TCP.
@@ -498,7 +543,8 @@ impl Client {
                 }
             }
         }
-        let tcp = self.open(origin).await?;
+        let mut info = ConnectionInfo::default();
+        let tcp = self.open(origin, &mut info).await?;
         // Plain HTTP, and HTTPS servers known to speak HTTP/1.1, get the lean connection.
         let lean = !origin.https || version == Versions::Http11 || (version == Versions::Auto && self.net.http2.borrow().get(origin) == Some(&false));
         if lean {
@@ -508,14 +554,20 @@ impl Client {
             } else {
                 None
             };
-            return Ok(Conn::Lean(Box::new(LeanConn::connect(tcp, tls, &self.net.buffers).await?)));
+            let start = Instant::now();
+            let conn = LeanConn::connect(tcp, tls, &self.net.buffers).await?;
+            if origin.https { info.ssl_ms = Some(start.elapsed().as_secs_f64() * 1000.0); info.tls_version = conn.tls_version(); }
+            return Ok(Conn { transport: Transport::Lean(Box::new(conn)), info });
         }
         // hyper writes from here on: the TLS hello goes out next.
         crate::startup::byte_sent();
         let (stream, http2): (Box<dyn Stream>, bool) = if origin.https {
             let name = ServerName::try_from(origin.host.to_string()).map_err(|_| format!("`{}` is not a valid server name", origin.host))?;
             let config = if matches!(version, Versions::Http2 | Versions::Http3) { self.tls.http2.clone() } else { self.tls.config.clone() };
+            let start = Instant::now();
             let tls = tokio_rustls::TlsConnector::from(config).connect(name, tcp).await.map_err(|e| format!("TLS handshake with {} failed: {e}", origin.host))?;
+            info.ssl_ms = Some(start.elapsed().as_secs_f64() * 1000.0);
+            info.tls_version = tls.get_ref().1.protocol_version().map(|v| format!("{v:?}"));
             let http2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");
             self.net.http2.borrow_mut().insert(origin.clone(), http2);
             (Box::new(tls), http2)
@@ -528,13 +580,13 @@ impl Client {
             tokio::task::spawn_local(async move {
                 let _ = connection.await;
             });
-            Ok(Conn::H2(sender))
+            Ok(Conn { transport: Transport::H2(sender), info })
         } else {
             let (sender, connection) = http1::handshake(io).await.map_err(|e| describe(&e))?;
             tokio::task::spawn_local(async move {
                 let _ = connection.await;
             });
-            Ok(Conn::H1(sender))
+            Ok(Conn { transport: Transport::H1(sender), info })
         }
     }
 
@@ -558,16 +610,20 @@ impl Client {
         }
     }
 
-    async fn connect_h3(&self, origin: &Origin, port: u16) -> Result<H3Sender, String> {
+    async fn connect_h3(&self, origin: &Origin, port: u16) -> Result<Conn, String> {
         // QUIC gets no "connection refused": an address nobody listens on just stays silent.
         // So each address but the last gets a short time to answer, and the one that does is
         // remembered. `localhost` is the usual case: IPv6 first, server on IPv4 only.
+        let mut info = ConnectionInfo::default();
+        let dns_start = Instant::now();
         let key = (origin.host.clone(), port);
         let cached = self.net.names.borrow().get(&key).copied();
         let candidates: Vec<SocketAddr> = match cached {
             Some(address) => vec![address],
             None => tokio::net::lookup_host((&*origin.host, port)).await.map_err(|e| format!("cannot resolve {}: {e}", origin.host))?.collect(),
         };
+        info.dns_ms = Some(dns_start.elapsed().as_secs_f64() * 1000.0);
+        let start = Instant::now();
         let mut connection = Err(format!("{} has no address", origin.host));
         for (index, address) in candidates.iter().enumerate() {
             let slot = usize::from(address.is_ipv6());
@@ -581,6 +637,7 @@ impl Client {
                     endpoint
                 }
             };
+            info.source = endpoint.local_addr().ok();
             let connecting = endpoint.connect_with(self.tls.quic.clone(), *address, &origin.host).map_err(|e| format!("cannot start HTTP/3 to {}: {e}", origin.host))?;
             crate::startup::byte_sent();
             let last = index + 1 == candidates.len();
@@ -596,15 +653,31 @@ impl Client {
             }
         }
         let connection = connection?;
+        info.connection_ms = Some(start.elapsed().as_secs_f64() * 1000.0);
+        // QUIC integrates TLS into connection establishment; no separate SSL phase.
+        info.tls_version = Some("TLSv1_3".into());
+        info.destination = Some(connection.remote_address());
+        if let Some(local) = info.source.as_mut() {
+            // Quinn may report no local IP on a client wildcard socket. Ask the OS
+            // which interface routes to this peer, without sending any packets.
+            let ip = connection.local_ip().or_else(|| {
+                let route = std::net::UdpSocket::bind(SocketAddr::new(local.ip(), 0)).ok()?;
+                route.connect(connection.remote_address()).ok()?;
+                Some(route.local_addr().ok()?.ip())
+            });
+            if let Some(ip) = ip { local.set_ip(ip); }
+            if local.ip().is_unspecified() { info.source = None; }
+        }
         let (mut driver, sender) = h3::client::new(h3_quinn::Connection::new(connection)).await.map_err(|e| format!("HTTP/3 set-up with {} failed: {e}", origin.host))?;
         tokio::task::spawn_local(async move {
             let _ = std::future::poll_fn(|cx| driver.poll_close(cx)).await;
         });
-        Ok(sender)
+        Ok(Conn { transport: Transport::H3(sender), info })
     }
 
     async fn exchange_h3(&self, sender: &mut H3Sender, request: &Prepared, want_body: bool, begin: Instant) -> Result<Response, String> {
         use bytes::Buf;
+        let mut stats = ResponseStats::default();
         let origin = Origin { https: true, host: request.url.host_str().unwrap_or("").into(), port: request.url.port_or_known_default().unwrap_or(443), version: request.version.unwrap_or(self.tls.versions) };
         let headers = self.headers(request, &origin, false)?;
         let mut sent = (request.method.as_str().len() + request.url.path().len() + 12 + request.body.len()) as u64 + headers.iter().map(|(k, v)| k.as_str().len() + v.len() + 4).sum::<usize>() as u64;
@@ -622,8 +695,10 @@ impl Client {
         let (parts, ()) = response.into_parts();
         let mut received: u64 = 20 + parts.headers.iter().map(|(k, v)| k.as_str().len() + v.len() + 4).sum::<usize>() as u64;
         let mut kept = BytesMut::new();
+        let mut encoded = 0u64;
         while let Some(mut chunk) = stream.recv_data().await.map_err(|e| format!("HTTP/3 response failed: {e}"))? {
             received += chunk.remaining() as u64;
+            encoded += chunk.remaining() as u64;
             while chunk.has_remaining() {
                 let piece = chunk.chunk();
                 let length = piece.len();
@@ -634,17 +709,20 @@ impl Client {
             }
         }
         sent += 0;
+        let received_in = begin.elapsed();
+        let complete = want_body && encoded == kept.len() as u64;
         let body = if want_body { decode(&parts.headers, kept.freeze())? } else { Bytes::new() };
+        if self.capture.get() { stats.finish(received_in, latency, &parts.headers, encoded, &body, complete); }
         let wire = self.capture.get().then(|| {
             let status = parts.status.as_u16().to_string();
             Wire { protocol: "HTTP/3", request: fields(&[(":method", request.method.as_str()), (":scheme", "https"), (":authority", request.url.authority()), (":path", &request.url[url::Position::BeforePath..])], &sent_headers), response: fields(&[(":status", &status)], &parts.headers) }
         });
-        Ok(Response { status: parts.status.as_u16(), headers: parts.headers, body, latency, connect: None, sent, received, http2: false, wire })
+        Ok(Response { stats: self.capture.get().then_some(stats), status: parts.status.as_u16(), headers: parts.headers, body, latency, connect: None, sent, received, http2: false, wire })
     }
 
     /// Opens a TCP connection. A name can have several addresses (`localhost` is often both
     /// IPv6 and IPv4); they are tried in order and the one that answers is remembered.
-    async fn open(&self, origin: &Origin) -> Result<TcpStream, String> {
+    async fn open(&self, origin: &Origin, info: &mut ConnectionInfo) -> Result<TcpStream, String> {
         // Through a proxy the connection goes to the proxy; for HTTPS it is then asked to
         // open a tunnel to the server.
         let proxy = self.settings.proxy.as_ref().filter(|p| p.applies(&origin.host));
@@ -652,6 +730,7 @@ impl Client {
             Some(proxy) => (&proxy.host, proxy.port),
             None => (&origin.host, origin.port),
         };
+        let dns_start = Instant::now();
         let key: (Box<str>, u16) = (host.into(), port);
         let cached = self.net.names.borrow().get(&key).copied();
         let candidates: Vec<SocketAddr> = match (cached, self.settings.hosts.get(host)) {
@@ -660,6 +739,8 @@ impl Client {
             (None, Some(ip)) => vec![SocketAddr::new(*ip, port)],
             (None, None) => tokio::net::lookup_host((host, port)).await.map_err(|e| format!("cannot resolve {host}: {e}"))?.collect(),
         };
+        info.dns_ms = Some(dns_start.elapsed().as_secs_f64() * 1000.0);
+        let start = Instant::now();
         let mut last = format!("{host} has no address");
         for address in candidates {
             let attempt = match self.settings.source {
@@ -675,6 +756,9 @@ impl Client {
             };
             match attempt {
                 Ok(tcp) => {
+                    info.connection_ms = Some(start.elapsed().as_secs_f64() * 1000.0);
+                    info.source = tcp.local_addr().ok();
+                    info.destination = tcp.peer_addr().ok();
                     let _ = tcp.set_nodelay(true);
                     self.net.names.borrow_mut().insert(key, address);
                     if let Some(proxy) = proxy.filter(|_| origin.https) {

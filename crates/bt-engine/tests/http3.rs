@@ -202,3 +202,37 @@ scenarios:
     // One tunnel per user: the second request reuses the kept-alive connection inside it.
     assert_eq!(tunnels.load(std::sync::atomic::Ordering::Relaxed), 2, "{summary}");
 }
+
+#[test]
+fn validation_stats_keep_tls_and_endpoints_on_reused_connections() {
+    use bt_engine::http::{Client, Net, Prepared, Tls, Versions};
+    use bt_engine::settings::HttpSettings;
+    use std::{rc::Rc, time::Duration};
+    let (tcp, udp) = servers();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    tokio::task::LocalSet::new().block_on(&runtime, async {
+        for (version, port) in [(Versions::Http11, tcp), (Versions::Auto, tcp), (Versions::Http3, udp)] {
+            let client = Client::new(Arc::new(Tls::new(version, true, None).unwrap()), Rc::new(Net::default()), Arc::new(HttpSettings::default()), false, Duration::from_secs(3));
+            client.capture.set(true);
+            let mut request = Prepared {
+                method: http::Method::GET, url: format!("https://127.0.0.1:{port}/").parse().unwrap(), headers: Vec::new(), body: Bytes::new(),
+                keep_alive: true, connect_timeout: None, version: None, credentials: None,
+            };
+            let first = client.send(&mut request, true, false).await.unwrap().stats.unwrap();
+            let second = client.send(&mut request, true, false).await.unwrap().stats.unwrap();
+            assert!(!first.reused);
+            assert!(second.reused);
+            assert_eq!(first.connection.tls_version.as_deref(), Some("TLSv1_3"));
+            assert_eq!(first.connection.tls_version, second.connection.tls_version);
+            assert_eq!(first.connection.source, second.connection.source);
+            assert!(!first.connection.source.unwrap().ip().is_unspecified());
+            assert_eq!(first.connection.destination.unwrap().port(), port);
+            assert!(first.connection.connection_ms.is_some());
+            assert_eq!(first.connection.ssl_ms.is_some(), version != Versions::Http3);
+            assert!(second.connection.ssl_ms.is_none());
+            assert!(second.connection.connection_ms.is_none());
+            assert_eq!(first.decoded_bytes, Some(first.encoded_bytes));
+            assert!(first.compression.is_none());
+        }
+    });
+}

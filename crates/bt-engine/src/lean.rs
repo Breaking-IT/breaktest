@@ -53,6 +53,7 @@ pub struct Reply {
     pub status: u16,
     pub headers: HeaderMap,
     pub body: Vec<u8>,
+    pub body_bytes: u64,
     pub first_byte: Instant,
     /// Bytes on the wire, TLS framing included.
     pub sent: u64,
@@ -82,6 +83,10 @@ impl Write for TryWriter<'_> {
 }
 
 impl LeanConn {
+    pub fn tls_version(&self) -> Option<String> {
+        self.tls.as_ref().and_then(|tls| tls.protocol_version()).map(|v| format!("{v:?}"))
+    }
+
     pub async fn connect(tcp: TcpStream, tls: Option<(Arc<rustls::ClientConfig>, ServerName<'static>)>, buffers: &Buffers) -> Result<LeanConn, String> {
         let mut conn = LeanConn { tcp, tls: None, closed: false, used: false };
         if let Some((config, name)) = tls {
@@ -246,6 +251,7 @@ impl LeanConn {
                     headers: parser.headers.take().unwrap_or_default(),
                     head: parser.raw_head.take(),
                     body: std::mem::take(&mut parser.body),
+                    body_bytes: parser.body_bytes,
                     first_byte: parser.first_byte.unwrap_or_else(Instant::now),
                     sent,
                     received,
@@ -285,6 +291,7 @@ struct Parser {
     head_method: bool,
     want_body: bool,
     body: Vec<u8>,
+    body_bytes: u64,
     first_byte: Option<Instant>,
     /// Keep the response head as text, for showing what came over the wire.
     capture: bool,
@@ -293,7 +300,7 @@ struct Parser {
 
 impl Parser {
     fn new(head_method: bool, want_body: bool) -> Parser {
-        Parser { framing: Framing::Head, partial: Vec::new(), status: 0, headers: None, keep_alive: true, head_method, want_body, body: Vec::new(), first_byte: None, capture: false, raw_head: None }
+        Parser { framing: Framing::Head, partial: Vec::new(), status: 0, headers: None, keep_alive: true, head_method, want_body, body: Vec::new(), body_bytes: 0, first_byte: None, capture: false, raw_head: None }
     }
 
     fn done(&self) -> bool {
@@ -312,6 +319,7 @@ impl Parser {
     }
 
     fn keep(&mut self, data: &[u8]) {
+        self.body_bytes += data.len() as u64;
         if self.want_body && self.body.len() < crate::http::BODY_LIMIT {
             self.body.extend_from_slice(data);
         }

@@ -16,6 +16,15 @@
   }: { onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } = $props();
 
   let picked = $state<Sample | null>(null);
+  let pretty = $state(false);
+  const formattedBody = $derived.by(() => {
+    if (!picked?.responseBody) return null;
+    try { return JSON.stringify(JSON.parse(picked.responseBody), null, 2); }
+    catch { return null; }
+  });
+  const timing = (value: number | null | undefined) => value == null ? "—" : ms(value);
+  const bytes = (value: number | null) => value == null ? "Unavailable" : `${value.toLocaleString()} B`;
+  const tlsLabel = (value: string | null) => value?.replace("TLSv1_", "TLS 1.") ?? "None";
 
   // A new run starts with nothing picked.
   $effect(() => {
@@ -94,8 +103,25 @@
             <pre class="wire">{picked.requestHeaders.trimEnd()}{#if picked.requestBody}<span class="payload">{picked.requestBody}</span>{/if}</pre>
           {/if}
           {#if picked.responseHeaders}
-            <h5>Response · {picked.received} bytes · {ms(picked.ms)}</h5>
-            <pre class="wire">{picked.responseHeaders.trimEnd()}{#if picked.responseBody}<span class="payload">{picked.responseBody}</span>{/if}</pre>
+            <div class="response-heading">
+              <h5>Response · {picked.received} bytes · {ms(picked.ms)}</h5>
+              {#if picked.responseBody}<button class="ghost" disabled={formattedBody === null} aria-pressed={pretty} onclick={() => pretty = !pretty} title={formattedBody === null ? "Pretty print requires a complete JSON body" : "Format the JSON response body"}>{pretty ? "Raw body" : "Pretty print"}</button>{/if}
+            </div>
+            {#if picked.responseStats}
+              {@const stats = picked.responseStats}
+              <dl class="response-stats" title="Stats for the displayed response. The request duration above also includes redirects and authentication retries.">
+                <div><dt>DNS</dt><dd>{timing(stats.dnsMs)}</dd></div>
+                <div><dt>Connection</dt><dd>{stats.reused ? "Reused" : timing(stats.connectionMs)}</dd></div>
+                <div><dt>SSL / TLS</dt><dd>{stats.reused ? "Reused" : picked.protocol === "HTTP/3" ? "Included in QUIC" : timing(stats.sslMs)}</dd></div>
+                <div title="From request start to the first response byte (complete response headers for HTTP/2 and HTTP/3), including connection setup"><dt>TTFB</dt><dd>{ms(stats.ttfbMs)}</dd></div>
+                <div><dt>Receive</dt><dd>{ms(stats.receiveMs)}</dd></div>
+                <div><dt>Total response</dt><dd>{ms(stats.totalMs)}</dd></div>
+                <div class="wide"><dt>Source → destination</dt><dd>{stats.source ?? "Unavailable"} → {stats.destination ?? "Unavailable"}</dd></div>
+                <div class="wide"><dt>Size · {stats.compression ? "compressed / decompressed" : "received / decoded"}</dt><dd>{bytes(stats.encodedBytes)} / {bytes(stats.decodedBytes)}{#if stats.compression} · {stats.compression}{#if stats.decodedBytes !== null && stats.decodedBytes > 0} ({((stats.encodedBytes / stats.decodedBytes - 1) * 100).toFixed(1)}%){/if}{/if}</dd></div>
+                <div><dt>TLS version</dt><dd>{tlsLabel(stats.tlsVersion)}</dd></div>
+              </dl>
+            {/if}
+            <pre class="wire">{picked.responseHeaders.trimEnd()}{#if picked.responseBody}<span class="payload">{pretty && formattedBody !== null ? formattedBody : picked.responseBody}</span>{/if}</pre>
           {/if}
         {:else}
           <p class="dim pad">Select a request to see what was sent and received.</p>
@@ -147,6 +173,13 @@
 </div>
 
 <style>
+  .response-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .response-heading button { font-size: 11px; }
+  .response-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px 16px; margin: 8px 0; padding: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
+  .response-stats dt { color: var(--dim); font-size: 11px; }
+  .response-stats dd { margin: 2px 0 0; font: 12px/1.5 var(--mono); overflow-wrap: anywhere; }
+  .response-stats .wide { grid-column: 1 / -1; }
+
   .results {
     height: 100%;
     overflow: hidden;
