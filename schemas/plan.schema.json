@@ -1191,6 +1191,13 @@
             }
           ]
         },
+        "template": {
+          "description": "With `regex`: the value built from the groups of a match, JMeter style: `$1$,$2$` is\ngroup 1, a comma and group 2. Instead of `group`. JMeter: Regular Expression Extractor\ntemplate.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "which": {
           "description": "Which match to take: `first` (default), `random`, `all` (one per line, for `forEach`),\nor a number starting at 1. `match` is the older spelling.",
           "anyOf": [
@@ -2023,6 +2030,13 @@
           "description": "Zero-padding pattern, for example `000`.",
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "resetEachIteration": {
+          "description": "Per user only: begin again at `start` in every iteration. JMeter: Counter \"Reset\ncounter on each Thread Group Iteration\".",
+          "type": [
+            "boolean",
             "null"
           ]
         }
