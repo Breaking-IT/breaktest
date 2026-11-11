@@ -1,0 +1,8 @@
+{
+  "target/release/bt": "d08005ef828fe2ec4db47ad48599d3db0d67da156675ebf0c25ea894e7ad668c",
+  "target/release/examples/mock_https": "9af5649a797d813d6ced080eecd8d9282bac8b0ececaaa0aacadb098b6d35368",
+  "benches/k6-https/k6.js": "2d1c75947f58041bfa21bc1293aa3dd15907ac331bd15b4e2c778b56ce61169d",
+  "benches/k6-https/plan.yaml": "70f99697de204933ff90aaddc9deed817ccd3eaef3b882351089f7bb28d42f77",
+  "benches/k6-https/run.py": "13258dd19a33220f31e820d9be22f8271b97fe9da5d946604ef59f260940f668",
+  "Cargo.lock": "e9add1ed18d41e424d2045a9d1a8e600a748cb71cd60bf560cb3358ff320753b"
+}
