@@ -12,6 +12,14 @@
   import {inlineScriptFiles} from "./lib/script-storage";
   import HarWizard from "./lib/HarWizard.svelte";
   import Backdrop from "./lib/Backdrop.svelte";
+  import { readRecentPlans, storeRecentPlans, type RecentPlan } from "./lib/recent-plans";
+
+  let recentPlans = $state<RecentPlan[]>(readRecentPlans());
+  let opening = $state(false);
+  function forgetRecent(target: string) {
+    recentPlans = recentPlans.filter((item) => item.path !== target);
+    storeRecentPlans(recentPlans);
+  }
 
   let api = $state.raw<Backend | undefined>();
   let yamlEditor = $state<Editor>();
@@ -108,18 +116,26 @@
   }
 
   async function openPath(target: string) {
-    if (!api) return;
+    if (!api || opening) return;
+    opening = true;
     try {
       const opened = await api.open(target);
       path = opened.path;
       text = savedText = checkedText = opened.text;
       checked = opened.checked;
+      if (!isPreview) {
+        const item = { path: opened.path, name: opened.checked.name?.trim() || opened.path.split(/[\\/]/).pop() || opened.path };
+        recentPlans = [item, ...recentPlans.filter((previous) => previous.path !== item.path)].slice(0, 10);
+        storeRecentPlans(recentPlans);
+      }
       selected = null;
       flags = [];
       scenario = null;
       message = "";
     } catch (error) {
       message = String(error);
+    } finally {
+      opening = false;
     }
   }
 
@@ -386,7 +402,29 @@
         <button class="primary" onclick={open}>Open plan… <kbd>{mod}O</kbd></button>
         <button onclick={() => (importing = true)}>Import HAR… <kbd>{mod}I</kbd></button>
       </div>
-      {#if message}<p class="bad">{message}</p>{/if}
+      <section class="recent" aria-labelledby="recent-heading">
+        <div class="recent-heading">
+          <h2 id="recent-heading">Recently opened</h2>
+          <span class="dim">{recentPlans.length ? `${recentPlans.length} of 10` : "Your plans appear here"}</span>
+        </div>
+        {#if recentPlans.length}
+          <ul>
+            {#each recentPlans as item (item.path)}
+              <li>
+                <button class="recent-open" onclick={() => openPath(item.path)} disabled={!ready || opening || isPreview} title={item.path}>
+                  <span class="recent-icon" aria-hidden="true">▤</span>
+                  <span class="recent-label"><strong>{item.name}</strong><span class="recent-path">{item.path}</span></span>
+                  <span class="recent-arrow" aria-hidden="true">↗</span>
+                </button>
+                <button class="ghost recent-remove" onclick={() => forgetRecent(item.path)} aria-label={`Remove ${item.name} from recently opened`} title="Remove from list">×</button>
+              </li>
+            {/each}
+          </ul>
+        {:else}
+          <p class="recent-empty dim">Open or create a test plan to pick up where you left off next time.</p>
+        {/if}
+      </section>
+      {#if message}<p class="bad" role="alert">{message}</p>{/if}
     </main>
   {:else}
     <Workspace bind:this={workspace}>
@@ -533,14 +571,35 @@
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: center;
+    justify-content: safe center;
     gap: 10px;
+    padding: 32px 20px;
+    overflow-y: auto;
   }
 
   .start {
     display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
     gap: 8px;
   }
+
+  .recent { width: min(640px, 100%); margin-top: 24px; flex-shrink: 0; }
+  .recent-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+  .recent-heading h2 { margin: 0; font-size: 14px; font-weight: 600; }
+  .recent-heading > span { font-size: 12px; }
+  .recent ul { list-style: none; padding: 4px; margin: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); max-height: min(440px, 46vh); overflow-y: auto; }
+  .recent li { display: flex; align-items: center; border-radius: 8px; }
+  .recent li:hover, .recent li:focus-within { background: var(--raised); }
+  .recent-open { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; text-align: left; border: 0; background: transparent; padding: 10px 12px; }
+  .recent-label { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
+  .recent-label strong { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .recent-path { font-size: 11px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .recent-icon { color: var(--accent); font-size: 20px; }
+  .recent-arrow { color: var(--dim); }
+  .recent-remove { margin-right: 6px; color: var(--dim); }
+  .recent-empty { margin: 0; padding: 20px; border: 1px dashed var(--line); border-radius: 12px; font-size: 13px; }
+
 
   .notes {
     margin: 0 0 14px;
