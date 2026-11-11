@@ -6,6 +6,10 @@ Scope is HTTP traffic only. Sources: the working tree of this repo, the BreakTes
 (`~/git/breakingit/breaktest`), and the platform (`~/git/jgaalen/breaktest`: backend,
 load-generator agent, `breaktest-db`).
 
+> **Changed 2026-11-11:** platform integration (Phase B) is postponed. Phases C and G are
+> replaced by [PLAN-PARITY.md](PLAN-PARITY.md): JMX import and the engine features it needs,
+> split into work packages.
+
 ## Goals, in order
 
 1. **Fastest start**: launch to first request on the wire.
