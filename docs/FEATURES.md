@@ -541,6 +541,121 @@ per-user RNG. Parameter mappings and CSV records are shared by all users.
 
 ## Scripts (WP6)
 
+JavaScript on V8, in `script` and `sample` steps, `before`/`after` hooks, `if`/`while`
+conditions and `${= ...}` expressions. Types for every object below are in
+`apps/studio/src/lib/bt.d.ts`. V8 starts only when the plan has a script.
+
+### Sample result
+JMeter: JSR223 Sampler's `SampleResult` (`setSuccessful`, `setResponseCode`, `setResponseMessage`, `setResponseData`, `sampleStart`/`sampleEnd`, `setIgnore`).
+```yaml
+- sample: {name: lookup, script: {inline: 'result.status = 201; result.body = "..."; if (bad) { result.ok = false; result.message = "why" }'}}
+```
+`result.name`, `.ok`, `.status` (default 200, or 500 when not ok), `.message`, `.body`
+(its length counts as bytes received), `.start()`/`.end()` (default: the whole script) and
+`.ignore()` (nothing recorded). A thrown error fails the sample with the error.
+
+### Response in an `after` hook
+JMeter: `prev` in a JSR223 PostProcessor / Assertion (`getResponseCode`, `getResponseDataAsString`, `getTime`, `getLatency`, `getBytes`, `setSuccessful`, `setResponseMessage`).
+```yaml
+after: [{script: {inline: 'if (response.json().state !== "OK") { response.ok = false; response.message = "not OK" }'}}]
+```
+`response.status`, `.headers` (lower-case names, repeats joined with ", "), `.header(name)`,
+`.body`, `.json()`, `.select(css)`, `.time`, `.latency` (ms), `.size` (bytes received).
+`response.ok` starts as the verdict of the request's assertions: setting `false` fails the
+request with `response.message`; setting `true` passes it whatever the assertions found.
+
+### Random, UUID, Base64, digests and HMAC
+JMeter: `${__UUID}`, `java.util.UUID`, `Base64`, `DigestUtils`, `javax.crypto.Mac` in Groovy.
+```js
+crypto.randomUUID(); crypto.getRandomValues(new Uint8Array(16)); btoa("text"); atob("dGV4dA==");
+hash("SHA-256", text); hmac("HmacSHA256", key, data, "base64"); crypto.subtle.digest("SHA-1", bytes).then(...)
+```
+Random bytes come from the operating system. `hash` and `hmac` take MD5, SHA-1, SHA-256,
+SHA-384, SHA-512 (also Java's `HmacSHA256` names) and give hex, `base64` or `bytes`.
+`crypto.subtle.digest` returns a promise as in browsers; it settles before the step ends.
+
+### Dates in Java patterns
+JMeter: `SimpleDateFormat` in Groovy, `${__time(pattern)}`.
+```js
+format(new Date(), "yyyy-MM-dd'T'HH:mm:ss.SSSZ"); parseDate("29/02/2024", "dd/MM/yyyy")
+```
+The same pattern letters as the `time` function (local time zone). Letters the engine does
+not support fail with their name, rather than giving a wrong date.
+
+### Files
+JMeter: `new File(...).text`, `readLines()`, `FileWriter(..., true)` in Groovy.
+```js
+files.read("data/token.txt"); files.lines("data/users.txt"); files.append("out/orders.csv", id + "\n")
+```
+Paths are relative to the plan's folder. Appends are written in order on one thread of
+their own, so a worker never waits on the disk; a later `files.read` on the same thread
+sees them, and all are on disk when the run ends.
+
+### The virtual user
+JMeter: `ctx.getThreadNum()`, `vars.getIteration()`, `ctx.getThreadGroup().getName()`.
+```js
+vu.number; vu.iteration; vu.workload; vu.startedAt
+```
+`vu.number` (alias `vu.id`) counts from 1 across the run; `vu.iteration` from 0.
+`vu.workload` is empty in scenario setup and teardown.
+
+### Cookies
+JMeter: `CookieManager` from a script (`ctx.getCurrentSampler().getCookieManager()`).
+```js
+cookies.get("session"); cookies.get("session", "https://shop.example/cart"); cookies.set({name: "consent", value: "yes", domain: "shop.example"}); cookies.clear()
+```
+The jar the user's requests use. `get` with a URL gives the cookie that would be sent there.
+
+### XML
+JMeter: `XmlSlurper` / `XmlParser` in Groovy.
+```js
+const doc = xml.parse(response.body); doc.find("//item[price > 5]").map((n) => n.attr("id")); doc.first("//name").text
+```
+`find(xpath)` uses the XPath engine of the XPath extractor (XPath 1.0, `*:name`); each node
+has `.text`, `.xml`, `.attr(name)`, `.find()` and `.first()`. Not well-formed XML throws.
+
+### Shared values
+JMeter: `props.get` / `props.put`.
+```js
+shared.set("token", value); shared.get("token"); shared.remove("token")
+```
+One map of text for every user on every thread of the run, emptied when the run ends.
+
+### Stop
+JMeter: `ctx.getThread().stop()`, `prev.setStopThread`, `prev.setStopTest`, `ctx.setTestLogicalAction(START_NEXT_ITERATION_OF_THREAD)`.
+```js
+stop.iteration(); stop.user(); stop.test()
+```
+Ends the script at once (a `try`/`catch` cannot keep it going) and then the iteration, the
+user (its teardown still runs) or the test. In a `before` hook the request is not sent.
+Not counted as a failure.
+
+### Browser globals
+JMeter: `java.net.URI`, `URLEncoder`, `String.getBytes(charset)` in Groovy.
+```js
+new URL("/a?b=1", base).searchParams.get("b"); new URLSearchParams({q: "x y"}).toString();
+new TextEncoder().encode(s); new TextDecoder("windows-1252").decode(bytes); structuredClone(obj); console.log(...)
+```
+`URL` follows the WHATWG URL standard (the `url` crate); `URLSearchParams` uses form
+encoding; `TextDecoder` takes any WHATWG encoding label; `console` writes to `log`.
+
+### Time limit
+JMeter: none (a hung JSR223 element hangs the thread).
+```yaml
+defaults: {scripts: {timeout: 2s}}
+```
+Each script call may run this long (default 5s). One watchdog thread per run stops a call
+that runs over, which counts as a failed step; the user goes on as `onError` says.
+
+Start-up: the scripts are compiled once, for the up-front check. That engine runs scenario
+setup and teardown; the worker threads start from V8's code cache of it rather than
+compiling again.
+
+Memory: plans without a script start no V8 and add one 8-byte `None` pointer per user. With
+a script, each user has one 48-byte allocation plus a copy of its workload's name (`vu`,
+`stop`). Each worker thread has one V8 isolate, shared by its users; the run has one
+watchdog thread and, once a script appends to a file, one writer thread.
+
 ## Importing a JMX (WP0, WP7)
 
 ```bash

@@ -120,6 +120,23 @@ impl<'p> User<'p> {
         Ok(Prepared { header_names: request.header_names.clone(), route: request.route.clone(), response_timeout: request.timeout.unwrap_or(self.program.response_timeout), queued: Cell::new(Duration::ZERO), method: request.method.clone(), url, headers, body, keep_alive: request.keep_alive, connect_timeout: request.connect_timeout, version, credentials })
     }
 
+    /// Runs the `after` scripts. They see the verdict so far as `response.ok` and can change
+    /// it: `response.ok = false` fails the request, `response.ok = true` passes it whatever
+    /// the assertions found (JMeter's `prev.setSuccessful`).
+    fn after_scripts(&self, request: &Request, response: &Response, problems: Vec<String>) -> Vec<String> {
+        let verdict = RefCell::new(crate::script::Outcome::new(String::new(), problems.is_empty()));
+        let errors: Vec<String> = request.after.iter().filter_map(|id| self.script_with(*id, None, Some(response), Some(&verdict)).err()).collect();
+        let verdict = verdict.into_inner();
+        let mut out = match (verdict.ok_set, verdict.ok) {
+            (true, true) => Vec::new(),
+            (true, false) if problems.is_empty() => vec![verdict.message.unwrap_or_else(|| "an `after` script set response.ok = false".into())],
+            (true, false) => verdict.message.into_iter().chain(problems).collect(),
+            (false, _) => problems,
+        };
+        out.extend(errors);
+        out
+    }
+
     pub(super) async fn request(&self, request: &Request, tx: Option<&Tx>) -> Result<(), Abort> {
         let name = self.render(&request.name);
         if self.verbose && self.recorder.borrow().json && request.report == bt_plan::model::ReportPolicy::Always {
@@ -134,6 +151,10 @@ impl<'p> User<'p> {
                 // `before` scripts can change the request that is about to be sent.
                 let prepared = RefCell::new(prepared);
                 let refused = request.before.iter().find_map(|id| self.script(*id, Some(&prepared), None).err());
+                // `stop.*()` in a `before` script: the request is not sent.
+                if let Some(abort) = self.script_stop() {
+                    return Err(abort);
+                }
                 let mut prepared = prepared.into_inner();
                 // Extracting from or checking the request head needs it as sent.
                 let wire = request.needs_wire && !self.client.capture.get();
@@ -161,7 +182,9 @@ impl<'p> User<'p> {
             Ok(mut response) => {
                 if let Some(stats) = response.stats.as_mut() { stats.finish_sample(wall_elapsed); }
                 let mut problems = self.evaluate(request, &response, elapsed, prepared.as_ref());
-                problems.extend(request.after.iter().filter_map(|id| self.script(*id, None, Some(&response)).err()));
+                if !request.after.is_empty() {
+                    problems = self.after_scripts(request, &response, problems);
+                }
                 (problems.is_empty(), if problems.is_empty() { None } else { Some(problems.join("\n       ")) }, Some(response))
             }
             Err(message) => (false, Some(message), None),

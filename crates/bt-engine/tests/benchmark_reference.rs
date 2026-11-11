@@ -71,7 +71,7 @@ fn card_preprocessor_updates_the_wire_body_with_valid_luhn_numbers() {
         code: include_str!("../../../examples/benchmark-rust/scripts/card.js").into(),
         kind: Kind::Body,
     }];
-    let mut engine = Engine::new(&sources).unwrap();
+    let mut engine = Engine::new(&sources, &bt_engine::script::Runtime::new(".", std::time::Duration::from_secs(5))).unwrap();
     let slots = HashMap::new();
     let vars = RefCell::new(Vec::new());
     let extra = RefCell::new(HashMap::new());
@@ -102,6 +102,9 @@ fn card_preprocessor_updates_the_wire_body_with_valid_luhn_numbers() {
                     user,
                     iteration: 0,
                     verbose: false,
+                    client: None,
+                    result: None,
+                    state: None,
                 },
             )
             .unwrap();

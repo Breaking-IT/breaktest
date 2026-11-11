@@ -233,18 +233,24 @@ impl<'p> User<'p> {
                         script,
                         source_path,
                     } => {
-                        let name = self.render(name);
                         let start = Instant::now();
-                        let result = self.script(*script, None, None);
-                        self.synthetic(
-                            &name,
-                            source_path,
-                            if result.is_ok() { 200 } else { 500 },
-                            None,
-                            start.elapsed(),
-                            result.err().as_deref(),
-                            tx,
-                        )?;
+                        let outcome = RefCell::new(crate::script::Outcome::new(self.render(name), true));
+                        let result = self.script_with(*script, None, None, Some(&outcome));
+                        let ended = Instant::now();
+                        let outcome = outcome.into_inner();
+                        // `result.ignore()`: the sample is not recorded, as JMeter's
+                        // SampleResult.setIgnore().
+                        if !outcome.ignored {
+                            let ok = outcome.ok && result.is_ok();
+                            let status = if result.is_ok() { outcome.status.unwrap_or(if ok { 200 } else { 500 }) } else { 500 };
+                            let error = match result {
+                                Err(error) => Some(error),
+                                Ok(_) if !ok => Some(outcome.message.clone().unwrap_or_else(|| "the script set result.ok = false".into())),
+                                Ok(_) => None,
+                            };
+                            let elapsed = outcome.ended.unwrap_or(ended).saturating_duration_since(outcome.started.unwrap_or(start));
+                            self.synthetic(&outcome.name, source_path, status, outcome.body.as_deref(), elapsed, error.as_deref(), tx)?;
+                        }
                     }
                     Node::Dummy {
                         name,
@@ -441,6 +447,10 @@ impl<'p> User<'p> {
                             }
                         }
                     }
+                }
+                // `stop.iteration()`, `stop.user()` or `stop.test()` in a script of that step.
+                if let Some(abort) = self.script_stop() {
+                    return Err(abort);
                 }
             }
             Ok(())

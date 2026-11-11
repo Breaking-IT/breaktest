@@ -126,10 +126,14 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
         HttpVersion::Http3 => Versions::Http3,
         _ => Versions::Auto,
     };
-    if !program.scripts.is_empty() {
-        // Compile every script once up front, so a mistake is reported before any load starts.
-        crate::script::Engine::new(&program.scripts)?;
-    }
+    // What the script engines of this run share; V8 starts only when the plan has a script.
+    let script_runtime = (!program.scripts.is_empty()).then(|| crate::script::Runtime::new(&program.script_dir, program.script_timeout));
+    // Compile every script up front, so a mistake is reported before any load starts. This
+    // engine runs setup and teardown; the worker threads start from its compiled code.
+    let mut checked = match &script_runtime {
+        Some(runtime) => Some(crate::script::Engine::new(&program.scripts, runtime)?),
+        None => None,
+    };
     crate::startup::phase("engine ready");
     let next_user = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let client_certificate = match &program.client_certificate {
@@ -173,7 +177,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
         recorder.borrow_mut().json = options.events;
         recorder.borrow_mut().csv = csv.as_ref().map(|w| w.sender());
         if let Some((_, config)) = &writer { recorder.borrow_mut().rows = Some(bt_writer_db::Rows::new(config)); }
-        let scripts = if program.scripts.is_empty() { None } else { Some(Rc::new(RefCell::new(crate::script::Engine::new(&program.scripts)?))) };
+        let scripts = checked.take().map(|engine| Rc::new(RefCell::new(engine)));
         let worker = Worker { program: program.clone(), tls: tls.clone(), dns: Dns::default(), recorder: recorder.clone(), stop: stop.clone(), started, validate: options.validate, profile: options.profile.clone(), scenario: scenario_name.clone(), validation_scenario: validation_scenario.clone(), scripts, users: next_user.clone(), gates: None };
         let local = tokio::task::LocalSet::new();
         local.block_on(&runtime, worker.lifecycle(&scenario.setup, false));
@@ -192,6 +196,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
             let (program, tls, progress, stop, scenario_name) = (program.clone(), tls.clone(), progress.clone(), stop.clone(), scenario_name.clone());
             let (validate, profile, next_user, gates) = (options.validate, options.profile.clone(), next_user.clone(), gates.clone());
             let validation_scenario = validation_scenario.clone();
+            let script_runtime = script_runtime.clone();
             std::thread::spawn(move || {
                 let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
                 let local = tokio::task::LocalSet::new();
@@ -202,7 +207,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
                     sender
                 });
                 // Compiled once here, shared by every user of this thread.
-                let scripts = if program.scripts.is_empty() { None } else { Some(Rc::new(RefCell::new(crate::script::Engine::new(&program.scripts).expect("scripts were checked before the run")))) };
+                let scripts = script_runtime.map(|runtime| Rc::new(RefCell::new(crate::script::Engine::new(&program.scripts, &runtime).expect("scripts were checked before the run"))));
                 let worker = Rc::new(Worker { program, tls, dns: Dns::default(), recorder: recorder.clone(), stop, started, validate, profile, scenario: scenario_name, validation_scenario, scripts, users: next_user, gates });
                 if events {
                     let mut recorder = recorder.borrow_mut();
@@ -282,6 +287,9 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
             })
         })
         .collect();
+    // Without setup or teardown the checking engine has done its work (the worker threads
+    // start from its compiled code); freed only now, so it does not delay the first request.
+    drop(checked);
 
     let print = !(options.quiet || options.validate || options.events || csv_stdout);
     let events = options.events;
@@ -437,6 +445,9 @@ impl Worker {
 
     fn user(&self, workload: &Workload, index: usize) -> User<'_> {
         let mut user = self.create_user(workload.on_error, workload.profile.as_deref(), index);
+        if let Some(state) = user.script.as_mut() {
+            state.workload = workload.name.clone();
+        }
         if !self.validate {
             user.max_rate = workload.max_rate.clone();
         }

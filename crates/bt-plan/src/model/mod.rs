@@ -67,6 +67,24 @@ pub struct Defaults {
     pub headers: Map<String>,
     #[serde(default)]
     pub cookies: CookieDefaults,
+    #[serde(default, skip_serializing_if = "ScriptDefaults::is_empty")]
+    pub scripts: ScriptDefaults,
+}
+
+/// Settings for every script of the plan.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScriptDefaults {
+    /// Longest one script call may run (default 5s). A script that runs longer is stopped
+    /// and counted as a failed step; the user carries on as `onError` says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<Dur>,
+}
+
+impl ScriptDefaults {
+    fn is_empty(&self) -> bool {
+        self.timeout.is_none()
+    }
 }
 
 fn yes() -> bool {

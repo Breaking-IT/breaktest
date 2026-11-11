@@ -8,6 +8,9 @@ impl Checker<'_> {
         if let Some(url) = &plan.defaults.http.base_url {
             self.text(0, &at(&[], &["defaults", "http", "baseUrl"]), url);
         }
+        if plan.defaults.scripts.timeout.is_some_and(|t| t.0.is_zero()) {
+            self.error(0, &at(&[], &["defaults", "scripts", "timeout"]), "script-timeout", "a script time limit must be more than 0s; leave it out for the default of 5s");
+        }
         let http = &plan.defaults.http;
         if http.max_connections_per_host == Some(0) {
             self.error(0, &at(&[], &["defaults", "http", "maxConnectionsPerHost"]), "connection-limit", "maxConnectionsPerHost must be at least 1");

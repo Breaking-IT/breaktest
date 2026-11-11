@@ -1108,6 +1108,40 @@ impl Client {
     }
 }
 
+/// The cookie jar as scripts see it (`cookies.*`).
+impl Client {
+    /// The value of cookie `name`: the one that would be sent to `url`, or the first of that
+    /// name when no URL is given.
+    pub fn script_cookie(&self, name: &str, url: Option<&url::Url>) -> Option<String> {
+        let cookies = self.cookies.borrow();
+        let mut matching = cookies.iter().filter(|c| c.name == name);
+        match url {
+            None => matching.next(),
+            Some(url) => {
+                let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+                let https = url.scheme() == "https";
+                matching.find(|c| {
+                    let domain_ok = if c.host_only { host == c.domain } else { host == c.domain || host.ends_with(&format!(".{}", c.domain)) };
+                    domain_ok && url.path().starts_with(&c.path) && (!c.secure || https)
+                })
+            }
+        }
+        .map(|c| c.value.clone())
+    }
+
+    /// Adds or replaces a cookie, as a `Set-Cookie` with `Domain` would.
+    pub fn script_set_cookie(&self, name: String, value: String, domain: String, path: String, secure: bool) {
+        let domain = domain.trim_start_matches('.').to_ascii_lowercase();
+        let mut cookies = self.cookies.borrow_mut();
+        cookies.retain(|c| !(c.name == name && c.domain == domain && c.path == path));
+        cookies.push(Cookie { name, value, domain, host_only: false, path, secure });
+    }
+
+    pub fn script_clear_cookies(&self) {
+        self.cookies.borrow_mut().clear();
+    }
+}
+
 /// Asks a proxy to open a tunnel to `host:port` (HTTP CONNECT) and waits for its answer.
 async fn tunnel(tcp: &TcpStream, host: &str, port: u16, authorization: Option<&str>) -> Result<(), String> {
     let mut request = format!("CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n");
