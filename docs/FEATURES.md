@@ -554,6 +554,23 @@ JMeter: JSR223 Sampler's `SampleResult` (`setSuccessful`, `setResponseCode`, `se
 (its length counts as bytes received), `.start()`/`.end()` (default: the whole script) and
 `.ignore()` (nothing recorded). A thrown error fails the sample with the error.
 
+### Variables and the request in a `before` hook
+JMeter: JSR223 PreProcessor (`vars.put` before the sampler is filled in; `sampler.setPath`, `sampler.getHeaderManager()`).
+```yaml
+- request:
+    path: /pay
+    body: {json: {cardNumber: '${card}'}}
+    before:
+      - script: {inline: 'vars.put("card", nextCard());'}          # runs before ${card} is filled in
+      - script: {inline: 'request.setHeader("X-Sig", hmac("HmacSHA256", key, request.body))'}
+```
+`before` hooks run in order. The request's `${…}` are filled in just before the first hook
+that uses `request` (that name appears in its code), or after the last hook if none does. So
+a variable an earlier hook sets reaches the same request, as with JMeter's PreProcessors, and
+a hook that uses `request` sees it as it will be sent and can change it. Variables set from
+then on reach only later steps. Templates are filled in once, so `${__counter}` and
+`${= …}` run once per request.
+
 ### Response in an `after` hook
 JMeter: `prev` in a JSR223 PostProcessor / Assertion (`getResponseCode`, `getResponseDataAsString`, `getTime`, `getLatency`, `getBytes`, `setSuccessful`, `setResponseMessage`).
 ```yaml
