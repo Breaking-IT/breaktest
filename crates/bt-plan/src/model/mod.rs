@@ -168,6 +168,8 @@ pub enum Step {
     Once(Vec<Step>),
     Group(Group),
     Call(String),
+    /// Pass at most at a rate.
+    Throttle(Throttle),
 }
 
 /// One thing a user does. Written as a single-key mapping, for example `- request: {...}`.
@@ -209,6 +211,8 @@ enum StepBody {
     Once(Vec<Step>),
     Group(Group),
     Call(String),
+    /// Pass at most at a rate.
+    Throttle(Throttle),
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -260,7 +264,8 @@ impl<'de> Deserialize<'de> for Step {
                         "sample" => Step::Sample(map.next_value()?),
                         "dummy" => Step::Dummy(map.next_value()?),
                         "script" => Step::Script(map.next_value()?),
-                        other => return Err(serde::de::Error::unknown_variant(other, &["request", "transaction", "parallel", "repeat", "while", "if", "forEach", "include", "think", "csv", "counter", "random", "set", "script"])),
+                        "throttle" => Step::Throttle(map.next_value()?),
+                        other => return Err(serde::de::Error::unknown_variant(other, &["request", "transaction", "parallel", "repeat", "while", "if", "forEach", "include", "think", "csv", "counter", "random", "set", "script", "throttle"])),
                     });
                 }
                 let step = step.ok_or_else(|| serde::de::Error::custom("a step must contain an element"))?;
@@ -297,6 +302,7 @@ impl Serialize for Step {
             Step::Sample(value) => StepBody::Sample(value.clone()),
             Step::Dummy(value) => StepBody::Dummy(value.clone()),
             Step::Script(value) => StepBody::Script(value.clone()),
+            Step::Throttle(value) => StepBody::Throttle(value.clone()),
             Step::Disabled(_) => return Err(serde::ser::Error::custom("nested disabled wrappers")),
         };
         EnabledStep { enabled, body }.serialize(serializer)
@@ -336,6 +342,7 @@ impl Step {
             Step::Sample(_) => "sample",
             Step::Dummy(_) => "dummy",
             Step::Script(_) => "script",
+            Step::Throttle(_) => "throttle",
         }
     }
 }

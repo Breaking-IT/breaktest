@@ -281,7 +281,198 @@ sections and wait-for-value remain reported as pending; no substitutes are silen
 
 ## Workload (WP3)
 
+### Stages, closed model
+JMeter: Ultimate Thread Group, Concurrency Thread Group, stepping thread groups
+```yaml
+- flow: shop
+  stages: [{ rampTo: 50, over: 1m }, { hold: 5m }, { rampTo: 0, over: 30s }]
+```
+Replaces `users`/`rampUp`/`duration`. `rampTo` changes the number of users evenly over `over`
+(0 by default: at once); `hold` keeps it. Users leaving on a ramp down, latest-started first,
+finish their iteration. The run ends with the stages; if they end at 0 users, the last ones
+finish their iteration first. The schedule is worked out at plan compile.
+
+### Stages, open model
+JMeter: Arrivals Thread Group / Free-Form Arrivals schedule
+```yaml
+- flow: browse
+  stages: [{ rampRate: 50/s, over: 2m }, { rate: 50/s, for: 10m }, { rampRate: 0/s, over: 1m }]
+```
+Replaces `rate`/`duration`. `rate` holds a rate `for` a time, `rampRate` changes it evenly
+(from 0 at the start), `hold` keeps the current one. `arrivals` and `maxUsers` still apply.
+
+### Workloads one after another
+JMeter: Test Plan "Run Thread Groups consecutively"
+```yaml
+scenarios:
+  load: { order: sequence, workloads: [...] }
+```
+Each workload starts when every user of the one before it has finished. `together` (default)
+starts them all with the run.
+
+### Start delay
+JMeter: Thread Group "Startup delay"
+```yaml
+- { flow: shop, users: 10, duration: 5m, startAfter: 30s }
+```
+Waits before the workload starts: from the run start, or in a sequence from the end of the
+workload before. `duration` and `stages` count from the delayed start.
+
+### Target rate for a workload
+JMeter: Constant Throughput Timer, Precise Throughput Timer (at thread group level)
+```yaml
+- { flow: shop, users: 20, duration: 10m, maxRate: 600/min, rateScope: workload }
+```
+At most this many requests per time; each request waits for its turn. `rateScope: workload`
+(default) shares the rate between all users of the workload, like the timer's "all active
+threads in current thread group (shared)"; `user` gives each user the rate, like "this
+thread only". Turns are evenly spaced, so this is the Precise Throughput Timer's behaviour.
+
+### Throttle step
+JMeter: Constant Throughput Timer placed inside a controller
+```yaml
+- throttle: 120/min                       # or { rate: 120/min, scope: user }
+```
+Users pass this step at most at the rate, so the steps after it in the same loop run at most
+that often. Shared by every user that runs the step (across workloads) unless `scope: user`.
+Validation runs do not wait.
+
+### Load from the command line
+JMeter: `-J` properties read by the thread group (`${__P(users)}`)
+```bash
+bt run plan.yaml --users 50 --ramp-up 1m --duration 10m --rate 20/s --workload checkout
+```
+`--users`/`--ramp-up` apply to closed workloads and turn `stages` into a plain ramp;
+`--rate` applies to open workloads and makes the rate constant; `--duration` to both.
+`--workload` limits the change to the workload with that name.
+
 ## Extract and assert (WP4)
+
+### Extract sources
+JMeter: "Field to check" of the Regular Expression Extractor (body, headers, URL, response code, request headers), "Apply to: JMeter Variable"
+```yaml
+extract:
+  code: {from: status}                                  # body (default) | headers | status | url | requestHeaders
+  part: {regex: 'x=(\w+)', from: {variable: page}}
+```
+`from` alone takes the whole text. `url` is the URL that answered, after redirects;
+`requestHeaders` is the request head as sent, cookies included (only requests that use it keep
+it). `header: Name` reads a response header; with `from: requestHeaders`, a sent one. The older
+`source: responseHeaders` still works.
+
+### Extractor order
+JMeter: post-processors run in tree order
+```yaml
+extract:
+  inner: {jsonpath: $.inner}
+  key:   {jsonpath: $.k, from: {variable: inner}}
+```
+Extractors of a request run in the order written; a later one can read what an earlier one set.
+
+### Which match
+JMeter: "Match No." (0 random, n, -1 all)
+```yaml
+extract:
+  one: {regex: 'id=(\d+)', which: random}               # first (default) | random | all | <n>
+  ids: {jsonpath: '$.items[*].id', which: all}          # one value per line, for forEach
+```
+`match` is the older spelling of `which`.
+
+### JMeter variable names for all matches
+JMeter: `name_1` … `name_N`, `name_matchNr` of an extractor with Match No. -1
+```yaml
+extract:
+  ids: {regex: 'id=(\d+)', which: all, compat: jmeterNames}   # ids, ids_1, ids_2, …, ids_matchNr
+```
+Only with `compat: jmeterNames`; numbered names left from a longer earlier result are removed.
+Names the plan never mentions (`${ids_7}`) are kept only when the plan has scripts, which can
+read them with `vars.get`.
+
+### Required and default
+JMeter: "Default Value", "Use empty default value", fail on no match
+```yaml
+extract:
+  token: {regex: 'name="t" value="(.+?)"', required: true}   # nothing found fails the request
+  safe:  {regex: 'x=(\d+)', default: ''}                      # empty default allowed
+  keep:  {regex: 'x=(\d+)', required: false}                  # leaves the variable as it was
+```
+Without `default`, an extractor is required: the request fails with "extractor `token` found
+nothing: regex `…` in the body". JMeter leaves the variable unchanged instead; write
+`required: false` for that.
+
+### Java and Perl regular expressions
+JMeter: Regular Expression Extractor and Response Assertion patterns (ORO / `java.util.regex`)
+```yaml
+extract:
+  id: {regex: '"data":{"id":(\d+)}'}                    # literal `{`, `[\w-_]`, look-around, \1
+```
+Patterns are compiled with Rust's `regex`; literal `{`, `-` next to `\w` in brackets, `[` in
+brackets and `\Q…\E` are escaped first, and look-around or back-references use `fancy-regex`.
+All 794 extractor patterns of the corpus compile on the fast engine. A pattern holding `${...}`
+is filled in and compiled per request.
+
+### XPath: namespaces, `*:name`, XPath 2 functions, fragments
+JMeter: XPath Extractor, XPath2 Extractor (namespaces, "Return entire XPath fragment")
+```yaml
+extract:
+  d:   {xpath: "//*:MPD/*:Period[1]/*:AdaptationSet/@id", which: all}
+  set: {xpath: '//d:AdaptationSet', namespaces: {d: 'urn:mpeg:dash:schema:mpd:2011'}, fragment: true}
+```
+XPath 1.0 plus `*:name` (any namespace) and the XPath 2 functions `lower-case`, `upper-case`,
+`ends-with`, `matches`, `replace`, `string-join`, `exists`, `empty`, `abs`. Without
+`namespaces`, elements in a default namespace match by plain name and the document's own
+prefixes work, as JMeter without "use namespaces"; with `namespaces`, matching is
+namespace-aware. A body that is not well-formed XML selects nothing (no HTML tidy).
+
+### Status
+JMeter: Response Assertion on "Response Code", "Ignore Status"
+```yaml
+assert:
+  - status: [200, 201]           # also '2xx', or a list of both
+  - not: {status: 500}
+```
+Any check on `status`, also inside `not`, replaces the rule that 4xx and 5xx responses fail.
+
+### Header
+JMeter: Response Assertion on "Response Headers"
+```yaml
+assert:
+  - header: {name: Content-Type, contains: json}       # or equals / regex; name alone: present
+```
+
+### Contains, equals, regex on any input
+JMeter: Response Assertion "Contains", "Substring", "Equals", "Matches", fields to test, JMeter Variable
+```yaml
+assert:
+  - contains: Welcome
+    in: body                     # body | headers | status | url | requestHeaders | {variable: name}
+  - {equals: '200', in: status}
+  - regex: 'order-\d+'
+```
+`regex` matches anywhere (JMeter "Contains" pattern); anchor it with `^…$` for "Matches".
+`equals` without `jsonpath` compares the whole input.
+
+### Not
+JMeter: Response Assertion "Not"
+```yaml
+assert:
+  - not: {contains: Error}       # notContains: Error is the same
+```
+Every key inside `not` must be false, as JMeter negates each pattern.
+
+### Size
+JMeter: Size Assertion
+```yaml
+assert:
+  - size: {min: 100, max: 2MB}   # bytes received; KB, MB, GB are units of 1024
+```
+
+### Duration
+JMeter: Duration Assertion
+```yaml
+assert:
+  - duration: {max: 2s}          # maxDuration: 2s is the older spelling
+```
 
 ## Data (WP5)
 
@@ -364,7 +555,6 @@ Known differences, until the named package lands:
   as it was (WP4).
 - Disabled elements are left out and counted, not written as disabled steps (WP7).
 - Scripts are not translated (WP7). Supported JMeter functions now map to WP5 native calls; unknown calls remain visible and fail `bt check`. Loop-index variables remain a WP2/WP7 task.
-- Java regular expressions that Rust's `regex` does not accept fail `bt check` (WP4).
 - Arguments are written as a `query` or `form` table only when that sends the same bytes;
   otherwise they are written raw in the path or body.
 

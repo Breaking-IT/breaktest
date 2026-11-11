@@ -707,6 +707,18 @@
           "required": [
             "call"
           ]
+        },
+        {
+          "description": "Pass at most at a rate.",
+          "type": "object",
+          "properties": {
+            "throttle": {
+              "$ref": "#/$defs/Throttle"
+            }
+          },
+          "required": [
+            "throttle"
+          ]
         }
       ]
     },
@@ -1089,11 +1101,22 @@
       "additionalProperties": false
     },
     "Extract": {
-      "description": "Where a value comes from. Give exactly one of `regex`, `jsonpath`, `header`, `css`,\n`xpath`, `boundary`.",
+      "description": "Where a value comes from. Give one of `regex`, `jsonpath`, `header`, `css`, `xpath`,\n`boundary`; or only `from`, to take that whole text. Extractors of a request run in the\norder written, so a later one can read what an earlier one set.",
       "type": "object",
       "properties": {
+        "from": {
+          "description": "The text to search: `body` (default), `headers`, `status`, `url`, `requestHeaders`, or\n`{variable: name}`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Input"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "source": {
-          "description": "Input for regex/boundary extraction: body (default) or responseHeaders.",
+          "description": "Older spelling of `from` (`responseHeaders` is `from: headers`).",
           "anyOf": [
             {
               "$ref": "#/$defs/ExtractInput"
@@ -1104,6 +1127,7 @@
           ]
         },
         "regex": {
+          "description": "Regular expression; Perl and Java syntax (look-around, literal `{`) is accepted.",
           "type": [
             "string",
             "null"
@@ -1116,7 +1140,7 @@
           ]
         },
         "header": {
-          "description": "Name of a response header.",
+          "description": "Name of a response header (of a sent header with `from: requestHeaders`).",
           "type": [
             "string",
             "null"
@@ -1129,10 +1153,22 @@
           ]
         },
         "xpath": {
+          "description": "XPath 1.0, plus `*:name` for any namespace and the XPath 2 functions `lower-case`,\n`upper-case`, `ends-with`, `matches`, `replace`, `string-join`, `exists`, `empty`, `abs`.",
           "type": [
             "string",
             "null"
           ]
+        },
+        "namespaces": {
+          "description": "Prefixes for `xpath`, as `prefix: namespace URI`. Without them, the document's own\nprefixes work and elements in a default namespace match by plain name.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "fragment": {
+          "description": "With `xpath`: take the matched node as XML, not its text.",
+          "type": "boolean"
         },
         "boundary": {
           "anyOf": [
@@ -1155,8 +1191,8 @@
             }
           ]
         },
-        "match": {
-          "description": "Which match to take: `first` (default), `random`, `all`, or a number starting at 1.",
+        "which": {
+          "description": "Which match to take: `first` (default), `random`, `all` (one per line, for `forEach`),\nor a number starting at 1. `match` is the older spelling.",
           "anyOf": [
             {
               "$ref": "#/$defs/Scalar"
@@ -1166,17 +1202,91 @@
             }
           ]
         },
+        "required": {
+          "description": "Whether finding nothing fails the request. Default: true, unless `default` is given.\n`false` leaves the variable as it was, as JMeter does.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "default": {
-          "description": "Value when nothing matches. Without it, no match fails the request.",
+          "description": "Value when nothing matches; may be empty.",
           "type": [
             "string",
             "null"
+          ]
+        },
+        "compat": {
+          "description": "`jmeterNames`: with `which: all`, also write `name_1` … `name_<n>` and `name_matchNr`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Compat"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
       "additionalProperties": false
     },
+    "Input": {
+      "description": "The text an extractor reads, or an assertion tests.",
+      "anyOf": [
+        {
+          "description": "`body`, `headers` (response headers), `status`, `url` (after redirects) or\n`requestHeaders` (the request head as sent, cookies included).",
+          "$ref": "#/$defs/InputName"
+        },
+        {
+          "description": "The value of a variable, for example `{variable: page}`.",
+          "$ref": "#/$defs/VariableInput"
+        }
+      ]
+    },
+    "InputName": {
+      "oneOf": [
+        {
+          "description": "The response body (the default).",
+          "type": "string",
+          "const": "body"
+        },
+        {
+          "description": "The response headers, one `Name: value` per line.",
+          "type": "string",
+          "const": "headers"
+        },
+        {
+          "description": "The status code, as text.",
+          "type": "string",
+          "const": "status"
+        },
+        {
+          "description": "The URL that answered, after redirects.",
+          "type": "string",
+          "const": "url"
+        },
+        {
+          "description": "The request as sent: request line and headers, cookies included.",
+          "type": "string",
+          "const": "requestHeaders"
+        }
+      ]
+    },
+    "VariableInput": {
+      "type": "object",
+      "properties": {
+        "variable": {
+          "description": "Name of the variable.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "variable"
+      ]
+    },
     "ExtractInput": {
+      "description": "Older spelling of `from`: `body` or `responseHeaders`.",
       "type": "string",
       "enum": [
         "body",
@@ -1199,12 +1309,22 @@
         "right"
       ]
     },
+    "Compat": {
+      "description": "Variable names written besides the extractor's own.",
+      "oneOf": [
+        {
+          "description": "With `which: all`, also write JMeter's `name_1`, `name_2`, … and `name_matchNr`.",
+          "type": "string",
+          "const": "jmeterNames"
+        }
+      ]
+    },
     "Assert": {
-      "description": "A check on the response. Every key given must hold.",
+      "description": "A check on the response. Every key given must hold. Any check on `status`, also inside\n`not`, replaces the rule that a 4xx or 5xx response fails.",
       "type": "object",
       "properties": {
         "status": {
-          "description": "Expected status code, or a list of accepted codes.",
+          "description": "Accepted status: a code, a class such as `2xx`, or a list of them.",
           "anyOf": [
             {
               "$ref": "#/$defs/StatusCheck"
@@ -1214,21 +1334,33 @@
             }
           ]
         },
+        "header": {
+          "description": "A response header: present, or with `contains`, `equals` or `regex` on its value.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HeaderCheck"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "contains": {
-          "description": "Text the body must contain.",
+          "description": "Text that must occur in the input (`in`, the body by default).",
           "type": [
             "string",
             "null"
           ]
         },
         "notContains": {
+          "description": "Text that must not occur in the input. Same as `not: {contains: ...}`.",
           "type": [
             "string",
             "null"
           ]
         },
         "regex": {
-          "description": "Regular expression the body must match.",
+          "description": "Regular expression that must match somewhere in the input. Perl and Java syntax is accepted.",
           "type": [
             "string",
             "null"
@@ -1242,6 +1374,7 @@
           ]
         },
         "equals": {
+          "description": "With `jsonpath`, the value selected; without, the whole input.",
           "anyOf": [
             {
               "$ref": "#/$defs/Scalar"
@@ -1251,7 +1384,41 @@
             }
           ]
         },
+        "in": {
+          "description": "What `contains`, `notContains`, `regex`, `equals` and `jsonpath` test: `body` (default),\n`headers`, `status`, `url`, `requestHeaders` or `{variable: name}`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Input"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "size": {
+          "description": "Bytes received for the response: `{min: 100, max: 2MB}`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SizeCheck"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "duration": {
+          "description": "Time the request took: `{max: 2s}`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DurationCheck"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "maxDuration": {
+          "description": "Same as `duration: {max: ...}`.",
           "anyOf": [
             {
               "$ref": "#/$defs/Duration"
@@ -1262,18 +1429,43 @@
           ]
         },
         "maxSize": {
-          "description": "Largest accepted body, in bytes.",
+          "description": "Same as `size: {max: ...}`, in bytes.",
           "type": [
             "integer",
             "null"
           ],
           "format": "uint64",
           "minimum": 0
+        },
+        "not": {
+          "description": "Checks that must all be false, for example `not: {status: 500}` or\n`not: {contains: Error}`. As JMeter's \"Not\": each key inside is negated.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Assert"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false
     },
     "StatusCheck": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/StatusCode"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/StatusCode"
+          }
+        }
+      ]
+    },
+    "StatusCode": {
+      "description": "A status code such as `200`, or a class such as `2xx`.",
       "anyOf": [
         {
           "type": "integer",
@@ -1282,15 +1474,99 @@
           "maximum": 65535
         },
         {
-          "type": "array",
-          "items": {
-            "type": "integer",
-            "format": "uint16",
-            "minimum": 0,
-            "maximum": 65535
-          }
+          "type": "string"
         }
       ]
+    },
+    "HeaderCheck": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Header name, any case.",
+          "type": "string"
+        },
+        "contains": {
+          "description": "Text the value must contain.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "equals": {
+          "description": "The whole value.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "regex": {
+          "description": "Regular expression the value must match.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    },
+    "SizeCheck": {
+      "type": "object",
+      "properties": {
+        "min": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Size"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "max": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Size"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Size": {
+      "description": "A number of bytes, or text with a unit: `512`, `100KB`, `2MB`, `1GB` (units of 1024).",
+      "anyOf": [
+        {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "DurationCheck": {
+      "type": "object",
+      "properties": {
+        "max": {
+          "description": "Longest accepted time, for example `2s` or `500ms`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
     },
     "Transaction": {
       "type": "object",
@@ -2012,6 +2288,55 @@
         "steps"
       ]
     },
+    "Throttle": {
+      "description": "Wait so that the users reaching this step pass it at most at a rate. Write `120/min`, or\n`{ rate: 120/min, scope: user }`. JMeter: a Constant Throughput Timer placed inside a\ncontroller.",
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/ThrottleSpec"
+        }
+      ]
+    },
+    "ThrottleSpec": {
+      "type": "object",
+      "properties": {
+        "rate": {
+          "description": "Most passes per time, for example `120/min`.",
+          "type": "string"
+        },
+        "scope": {
+          "description": "`workload` (default): shared by every user that runs this step. `user`: per user.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RateScope"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "rate"
+      ]
+    },
+    "RateScope": {
+      "oneOf": [
+        {
+          "description": "Shared by every user (of the workload, or that runs the step).",
+          "type": "string",
+          "const": "workload"
+        },
+        {
+          "description": "Each user keeps to the rate on its own.",
+          "type": "string",
+          "const": "user"
+        }
+      ]
+    },
     "Fragment": {
       "description": "A file pulled in with `include`: a list of steps.",
       "type": "object",
@@ -2050,6 +2375,17 @@
           "type": "boolean",
           "default": true
         },
+        "order": {
+          "description": "`together` (default): every workload starts with the run. `sequence`: each workload\nstarts when the one before it has finished (JMeter: \"Run Thread Groups consecutively\").",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Order"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "workloads": {
           "type": "array",
           "items": {
@@ -2060,6 +2396,13 @@
       "additionalProperties": false,
       "required": [
         "workloads"
+      ]
+    },
+    "Order": {
+      "type": "string",
+      "enum": [
+        "together",
+        "sequence"
       ]
     },
     "Workload": {
@@ -2189,6 +2532,45 @@
             "boolean",
             "null"
           ]
+        },
+        "startAfter": {
+          "description": "Wait this long before the workload starts: after the run starts, or with\n`order: sequence` after the workload before it has finished. `duration` and `stages`\ncount from here. JMeter: thread group \"Startup delay\".",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stages": {
+          "description": "The load as a list of steps, instead of `users`/`rampUp`/`duration` (closed model) or\n`rate`/`duration` (open model). Closed: `{ rampTo: 50, over: 1m }`, `{ hold: 5m }`.\nOpen: `{ rate: 10/s, for: 5m }`, `{ rampRate: 50/s, over: 2m }`, `{ hold: 1m }`.\nUsers leaving on a ramp down finish their iteration first. JMeter: Ultimate / Concurrency\nThread Group, Arrivals Thread Group schedules.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/Stage"
+          }
+        },
+        "maxRate": {
+          "description": "Most requests per time for this workload, for example `600/min`; requests wait for\ntheir turn. JMeter: Constant Throughput Timer, Precise Throughput Timer.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rateScope": {
+          "description": "Who shares `maxRate`: `workload` (default, all its users together) or `user` (each\nuser on its own).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RateScope"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false,
@@ -2218,6 +2600,69 @@
         "stopUser",
         "stopTest"
       ]
+    },
+    "Stage": {
+      "description": "One step of a workload's schedule. Give exactly one of `rampTo`, `hold`, `rate` or\n`rampRate`.",
+      "type": "object",
+      "properties": {
+        "rampTo": {
+          "description": "Closed model: change the number of users to this, spread over `over`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "over": {
+          "description": "Time a `rampTo` or `rampRate` takes; 0 (default) changes at once.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hold": {
+          "description": "Keep the current number of users, or the current rate, this long.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rate": {
+          "description": "Open model: arrivals at this rate, for example `10/s`, for `for`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "for": {
+          "description": "How long a `rate` stage lasts.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rampRate": {
+          "description": "Open model: change the arrival rate evenly to this over `over`; `0/s` ramps down.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
     }
   }
 }

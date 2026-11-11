@@ -256,7 +256,13 @@ impl<'p> User<'p> {
                             tx,
                         )?;
                     }
-                    Node::Request(request) => self.request(request, tx).await?,
+                    Node::Request(request) => {
+                        if let Some(limit) = &self.max_rate {
+                            self.throttle(limit).await;
+                        }
+                        self.request(request, tx).await?
+                    }
+                    Node::Throttle(limit) => self.throttle(limit).await,
                     Node::Transaction {
                         name,
                         steps,

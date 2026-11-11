@@ -44,6 +44,8 @@ enum Command {
         quiet: bool,
         #[command(flatten)]
         store: Store,
+        #[command(flatten)]
+        load: Load,
     },
     /// Create a plan from a JMeter or BreakTest test plan (.jmx, or a BreakTest archive).
     ImportJmx {
@@ -136,6 +138,26 @@ struct Store {
     response_bodies: bool,
 }
 
+/// Change the load without editing the plan.
+#[derive(clap::Args)]
+struct Load {
+    /// Closed workloads: this many users (replaces `users` or `stages`).
+    #[arg(long)]
+    users: Option<u32>,
+    /// Closed workloads: start the users over this time, for example 1m.
+    #[arg(long = "ramp-up", value_parser = bt_plan::duration::parse)]
+    ramp_up: Option<std::time::Duration>,
+    /// How long each workload runs, for example 10m.
+    #[arg(long, value_parser = bt_plan::duration::parse)]
+    duration: Option<std::time::Duration>,
+    /// Open workloads: arrivals at this rate, for example 20/s (replaces `rate` or `stages`).
+    #[arg(long, value_parser = bt_plan::duration::parse_rate)]
+    rate: Option<f64>,
+    /// Apply the above to this workload only (by name).
+    #[arg(long)]
+    workload: Option<String>,
+}
+
 #[derive(clap::Args)]
 struct Target {
     /// Parameters as NAME=VALUE; repeated values override --params and earlier flags.
@@ -193,8 +215,11 @@ fn main() -> ExitCode {
     bt_engine::startup::launched();
     match Cli::parse().command {
         Command::Check { plan, format, strict } => check(&plan, format, strict),
-        Command::Validate { plan, target } => execute(&plan, target, None, true, true, None),
-        Command::Run { plan, target, workers, quiet, store } => execute(&plan, target, workers, false, quiet, Some(store)),
+        Command::Validate { plan, target } => execute(&plan, target, None, true, true, None, Default::default()),
+        Command::Run { plan, target, workers, quiet, store, load } => {
+            let overrides = bt_engine::program::Overrides { users: load.users, ramp_up: load.ramp_up, duration: load.duration, rate: load.rate, workload: load.workload };
+            execute(&plan, target, workers, false, quiet, Some(store), overrides)
+        }
         Command::ImportJmx { jmx, out, report, dry_run } => {
             let out = out.unwrap_or_else(|| jmx.with_extension(""));
             let imported = if dry_run {
@@ -346,7 +371,7 @@ fn writer(store: Store) -> Result<Option<bt_writer_db::Config>, String> {
     Ok(Some(bt_writer_db::Config { url, run_id, token, location: store.location, node_name, response_bodies: store.response_bodies }))
 }
 
-fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, validate: bool, quiet: bool, store: Option<Store>) -> ExitCode {
+fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, validate: bool, quiet: bool, store: Option<Store>, overrides: bt_engine::program::Overrides) -> ExitCode {
     if target.events { println!("{}", serde_json::json!({"type": "phase", "message": "Checking and compiling plan…"})); }
     let loaded = bt_plan::check(plan);
     for diagnostic in &loaded.diagnostics {
@@ -365,6 +390,10 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
             if let Some(policy) = &target.on_error {
                 let policy = match policy.as_str() { "continue" => bt_plan::model::OnError::Continue, "nextIteration" => bt_plan::model::OnError::NextIteration, "stopUser" => bt_plan::model::OnError::StopUser, _ => bt_plan::model::OnError::StopTest };
                 for scenario in program.scenarios.values_mut() { for workload in &mut scenario.workloads { workload.on_error = policy; } }
+            }
+            if let Err(message) = program.apply(&overrides) {
+                eprintln!("error: {message}");
+                return ExitCode::FAILURE;
             }
             std::sync::Arc::new(program)
         },

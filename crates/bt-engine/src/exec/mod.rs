@@ -20,6 +20,7 @@ mod condition;
 mod flow;
 mod extract;
 mod assert;
+mod workload;
 
 
 /// Why an iteration ends early.
@@ -56,6 +57,10 @@ pub struct User<'p> {
     pub id: u64,
     pub iteration: Cell<u64>,
     pub verbose: bool,
+    /// The workload's `maxRate`, waited for before every request.
+    pub max_rate: Option<Throttle>,
+    /// Next turn per per-user rate limit; empty when the plan has none.
+    pub turns: Box<[Cell<u64>]>,
 }
 
 /// A response as assertions and extractors see it. The body is parsed as JSON at most once.
@@ -64,6 +69,8 @@ pub(super) struct Seen<'r> {
     pub(super) text: std::borrow::Cow<'r, str>,
     json: std::cell::OnceCell<Option<serde_json::Value>>,
     pub(super) elapsed: Duration,
+    /// The request as it was last sent (after redirects), when it could be prepared.
+    pub(super) prepared: Option<&'r Prepared>,
 }
 
 impl Seen<'_> {
@@ -89,6 +96,8 @@ impl<'p> User<'p> {
             id,
             iteration: Cell::new(0),
             verbose,
+            max_rate: None,
+            turns: (0..program.user_turns).map(|_| Cell::new(0)).collect(),
         }
     }
 
@@ -162,8 +171,8 @@ impl<'p> User<'p> {
 
     /// Runs checks and extractors. Returns what failed, in the author's terms.
     /// Runs the request's assertions and extractors; returns what is wrong, if anything.
-    fn evaluate(&self, request: &Request, response: &Response, elapsed: Duration) -> Vec<String> {
-        let seen = Seen { response, text: String::from_utf8_lossy(&response.body), json: std::cell::OnceCell::new(), elapsed };
+    fn evaluate(&self, request: &Request, response: &Response, elapsed: Duration, prepared: Option<&Prepared>) -> Vec<String> {
+        let seen = Seen { response, text: String::from_utf8_lossy(&response.body), json: std::cell::OnceCell::new(), elapsed, prepared };
         let mut problems = Vec::new();
         self.check(request, &seen, &mut problems);
         self.extract(request, &seen, &mut problems);

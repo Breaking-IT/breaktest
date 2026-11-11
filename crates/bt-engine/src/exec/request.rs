@@ -134,10 +134,18 @@ impl<'p> User<'p> {
                 let prepared = RefCell::new(prepared);
                 let refused = request.before.iter().find_map(|id| self.script(*id, Some(&prepared), None).err());
                 let mut prepared = prepared.into_inner();
+                // Extracting from or checking the request head needs it as sent.
+                let wire = request.needs_wire && !self.client.capture.get();
+                if wire {
+                    self.client.capture.set(true);
+                }
                 let result = match refused {
                     Some(error) => Err(error),
                     None => self.client.send(&mut prepared, if request.needs_body || capture || request.response == Some(bt_plan::model::ResponsePolicy::Keep) { crate::http::BodyMode::Keep } else if request.response == Some(bt_plan::model::ResponsePolicy::KeepOnError) { crate::http::BodyMode::OnError } else { crate::http::BodyMode::Discard }, request.follow_redirects).await,
                 };
+                if wire {
+                    self.client.capture.set(false);
+                }
                 (result, Some(prepared))
             }
             Err(message) => (Err(message), None),
@@ -146,7 +154,7 @@ impl<'p> User<'p> {
         let elapsed = started.elapsed().saturating_sub(prepared.as_ref().map_or(Duration::ZERO, |p| p.queued.get()));
         let (ok, error, mut response) = match outcome {
             Ok(response) => {
-                let mut problems = self.evaluate(request, &response, elapsed);
+                let mut problems = self.evaluate(request, &response, elapsed, prepared.as_ref());
                 problems.extend(request.after.iter().filter_map(|id| self.script(*id, None, Some(&response)).err()));
                 (problems.is_empty(), if problems.is_empty() { None } else { Some(problems.join("\n       ")) }, Some(response))
             }
