@@ -118,6 +118,7 @@ pub struct Origin {
     port: u16,
     /// The HTTP version asked for; connections for different versions are kept apart.
     version: Versions,
+    route: usize,
 }
 
 type H3Sender = h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>;
@@ -171,6 +172,15 @@ enum Transport {
     H2(http2::SendRequest<Full<Bytes>>),
 }
 
+#[derive(Default)]
+struct Pool {
+    connections: Vec<Conn>,
+    // Allocated only for plans that can execute concurrent requests.
+    gate: Option<Arc<tokio::sync::Semaphore>>,
+    negotiated: bool,
+    multiplexed: bool,
+}
+
 struct Cookie {
     name: String,
     value: String,
@@ -190,7 +200,7 @@ pub struct Net {
     /// Servers that advertised HTTP/3 (Alt-Svc), with the UDP port they named.
     http3: RefCell<HashMap<Origin, u16>>,
     /// QUIC sockets of this thread: one for IPv4, one for IPv6, shared by all connections.
-    quic: RefCell<[Option<quinn::Endpoint>; 2]>,
+    quic: RefCell<HashMap<SocketAddr, quinn::Endpoint>>,
     buffers: Buffers,
 }
 
@@ -199,7 +209,7 @@ pub type Dns = Rc<Net>;
 pub struct Client {
     tls: Arc<Tls>,
     net: Dns,
-    idle: RefCell<HashMap<Origin, Vec<Conn>>>,
+    idle: RefCell<HashMap<Origin, Pool>>,
     cookies: RefCell<Vec<Cookie>>,
     use_cookies: bool,
     connect_timeout: Duration,
@@ -213,6 +223,11 @@ pub struct Client {
 }
 
 pub struct Prepared {
+    pub header_names: Option<Arc<HashMap<HeaderName, String>>>,
+    pub route: Option<Arc<HttpSettings>>,
+    pub response_timeout: Duration,
+    /// Accumulated queue time, including redirects, excluded from sample timing.
+    pub queued: std::cell::Cell<Duration>,
     pub method: Method,
     pub url: Url,
     pub headers: Vec<(HeaderName, HeaderValue)>,
@@ -226,6 +241,10 @@ pub struct Prepared {
     /// Credentials for the server, when the plan has some for this URL.
     pub credentials: Option<Credentials>,
 }
+
+#[derive(Clone, Copy)]
+pub enum BodyMode { Discard, Keep, OnError }
+impl BodyMode { pub fn keeps(self, status: u16) -> bool { matches!(self, Self::Keep) || matches!(self, Self::OnError) && status >= 400 } }
 
 pub struct Response {
     pub stats: Option<ResponseStats>,
@@ -279,19 +298,20 @@ impl Client {
 
     /// Sends a request and reads the whole response, following redirects when asked.
     /// `request` is left as it was last sent, so after a redirect it holds the final URL.
-    pub async fn send(&self, request: &mut Prepared, want_body: bool, follow: bool) -> Result<Response, String> {
+    pub async fn send(&self, request: &mut Prepared, mode: BodyMode, follow: bool) -> Result<Response, String> {
+        let started = Instant::now();
         let mut connect = None;
         let mut sent = 0;
         let mut received = 0;
         // A cached copy that is still fresh is used without asking the server.
-        let cacheable = self.settings.cache && request.method == Method::GET;
-        if cacheable && self.cache.borrow().get(request.url.as_str()).is_some_and(|c| c.fresh_until.is_some_and(|until| until > Instant::now())) {
+        let cacheable = request.route.as_deref().unwrap_or(&self.settings).cache && request.method == Method::GET;
+        if cacheable && request.route.as_deref().unwrap_or(&self.settings).cache_expires && self.cache.borrow().get(request.url.as_str()).is_some_and(|c| c.fresh_until.is_some_and(|until| until > Instant::now())) {
             let wire = self.capture.get().then(|| Wire { protocol: "cache", request: format!("GET {} (not sent: the cached copy is still fresh)\n", request.url), response: "304 from the user's cache\n".into() });
             return Ok(Response { stats: None, status: 304, headers: HeaderMap::new(), body: Bytes::new(), latency: Duration::ZERO, connect: None, sent: 0, received: 0, http2: false, wire });
         }
         let mut challenged = false;
         for _ in 0..10 {
-            let mut response = self.once(request, want_body).await?;
+            let mut response = self.once(request, mode, started).await?;
             // A server that asks for Digest credentials gets them on a second try.
             if response.status == 401 && !challenged && request.credentials.as_ref().is_some_and(|c| c.digest) {
                 let challenge = response.headers.get_all("www-authenticate").iter().filter_map(|v| v.to_str().ok()).find_map(Challenge::parse);
@@ -347,7 +367,8 @@ impl Client {
         Err("more than 10 redirects".into())
     }
 
-    async fn once(&self, request: &Prepared, want_body: bool) -> Result<Response, String> {
+    async fn once(&self, request: &Prepared, mode: BodyMode, started: Instant) -> Result<Response, String> {
+        let settings = request.route.as_deref().unwrap_or(&self.settings);
         let origin = Origin {
             https: match request.url.scheme() {
                 "https" => true,
@@ -357,7 +378,19 @@ impl Client {
             host: request.url.host_str().ok_or("the URL has no host")?.into(),
             port: request.url.port_or_known_default().unwrap_or(80),
             version: request.version.unwrap_or(self.tls.versions),
+            route: request.route.as_ref().map_or(0, |r| Arc::as_ptr(r) as usize),
         };
+        let gate = if settings.max_connections_per_host.is_some() {
+            let mut pools = self.idle.borrow_mut();
+            let pool = pools.entry(origin.clone()).or_default();
+            if pool.multiplexed { None } else { Some(pool.gate.get_or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(1))).clone()) }
+        } else { None };
+        let mut permit = match gate {
+            Some(gate) => { let waiting = Instant::now(); let permit = gate.acquire_owned().await.map_err(|_| "connection pool closed")?; request.queued.set(request.queued.get() + waiting.elapsed()); Some(permit) },
+            None => None,
+        };
+        let remaining = request.response_timeout.saturating_sub(started.elapsed().saturating_sub(request.queued.get()));
+        tokio::time::timeout(remaining, async {
         let begin = Instant::now();
         // A kept-alive connection can have been closed by the server; retry once on a new one.
         let mut attempt = 0;
@@ -366,28 +399,44 @@ impl Client {
             let (mut conn, connect) = match self.checkout(&origin) {
                 Some(conn) => (conn, None),
                 None => {
-                    let conn = tokio::time::timeout(request.connect_timeout.unwrap_or(self.connect_timeout), self.connect(&origin)).await.map_err(|_| format!("connect to {}:{} timed out", origin.host, origin.port))??;
+                    let conn = tokio::time::timeout(request.connect_timeout.unwrap_or(self.connect_timeout), self.connect(&origin, settings)).await.map_err(|_| format!("connect to {}:{} timed out", origin.host, origin.port))??;
                     (conn, Some(begin.elapsed()))
                 }
             };
-            let reused = connect.is_none();
+            let mut reused = connect.is_none();
             let mut stats = ResponseStats { connection: if self.capture.get() { conn.info.clone() } else { ConnectionInfo::default() }, reused, ..Default::default() };
             if reused { stats.connection.dns_ms = None; stats.connection.connection_ms = None; stats.connection.ssl_ms = None; }
+            if !reused && settings.max_connections_per_host.is_some() {
+                let multiplexed = matches!(&conn.transport, Transport::H2(_) | Transport::H3(_));
+                let mut pools = self.idle.borrow_mut();
+                let pool = pools.entry(origin.clone()).or_default();
+                if !pool.negotiated {
+                    pool.negotiated = true;
+                    pool.multiplexed = multiplexed;
+                    if !multiplexed { if let Some(gate) = &pool.gate { gate.add_permits(settings.max_connections_per_host.unwrap_or(6).saturating_sub(1)); } }
+                }
+                match &conn.transport {
+                    Transport::H2(sender) => { pool.connections.push(Conn { transport: Transport::H2(sender.clone()), info: conn.info.clone() }); reused = true; },
+                    Transport::H3(sender) => { pool.connections.push(Conn { transport: Transport::H3(sender.clone()), info: conn.info.clone() }); reused = true; },
+                    _ => {}
+                }
+            }
+            if matches!(&conn.transport, Transport::H2(_) | Transport::H3(_)) { drop(permit.take()); }
             if let Transport::H3(sender) = &mut conn.transport {
-                match self.exchange_h3(sender, request, want_body, begin).await {
+                match self.exchange_h3(sender, request, mode, begin).await {
                     Ok(mut response) => {
                         if self.use_cookies {
                             self.store_cookies(&origin, request.url.path(), &response.headers);
                         }
                         response.connect = connect;
-                        if let Some(s) = response.stats.as_mut() { s.connection = stats.connection; s.reused = reused; }
+                        if let Some(s) = response.stats.as_mut() { s.connection = stats.connection; s.reused = stats.reused; }
                         self.checkin(origin, conn, reused);
                         return Ok(response);
                     }
                     Err(_) if reused && attempt == 1 => {
                         // The connection died while idle: forget it and open a new one.
                         if let Some(conns) = self.idle.borrow_mut().get_mut(&origin) {
-                            conns.retain(|c| !matches!(&c.transport, Transport::H3(_)));
+                            conns.connections.retain(|c| !matches!(&c.transport, Transport::H3(_)));
                         }
                         continue;
                     }
@@ -400,7 +449,7 @@ impl Client {
                 head.extend_from_slice(request.method.as_str().as_bytes());
                 head.push(b' ');
                 // Through a proxy, a plain HTTP request names the whole URL.
-                let proxied = !origin.https && self.settings.proxy.as_ref().is_some_and(|p| p.applies(&origin.host));
+                let proxied = !origin.https && settings.proxy.as_ref().is_some_and(|p| p.applies(&origin.host));
                 if proxied {
                     head.extend_from_slice(request.url[..url::Position::BeforePath].as_bytes());
                 }
@@ -411,25 +460,26 @@ impl Client {
                 }
                 head.extend_from_slice(b" HTTP/1.1\r\n");
                 for (name, value) in &headers {
-                    head.extend_from_slice(name.as_str().as_bytes());
+                    head.extend_from_slice(request.header_names.as_ref().and_then(|names| names.get(name)).map(String::as_str).unwrap_or(name.as_str()).as_bytes());
                     head.extend_from_slice(b": ");
                     head.extend_from_slice(value.as_bytes());
                     head.extend_from_slice(b"\r\n");
                 }
-                if let Some(authorization) = self.settings.proxy.as_ref().filter(|_| proxied).and_then(|p| p.authorization.as_deref()) {
+                if let Some(authorization) = settings.proxy.as_ref().filter(|_| proxied).and_then(|p| p.authorization.as_deref()) {
                     head.extend_from_slice(format!("proxy-authorization: {authorization}\r\n").as_bytes());
                 }
-                if !request.body.is_empty() || matches!(request.method, Method::POST | Method::PUT | Method::PATCH) {
+                if !headers.contains_key(http::header::CONTENT_LENGTH) && (!request.body.is_empty() || matches!(request.method, Method::POST | Method::PUT | Method::PATCH)) {
                     head.extend_from_slice(format!("content-length: {}\r\n", request.body.len()).as_bytes());
                 }
                 head.extend_from_slice(b"\r\n");
                 let capture = self.capture.get();
-                match lean.exchange(&self.net.buffers, &head, &request.body, request.method == Method::HEAD, want_body, capture).await {
+                match lean.exchange(&self.net.buffers, &head, &request.body, request.method == Method::HEAD, mode, capture).await {
                     Ok(reply) => {
                         if self.use_cookies {
                             self.store_cookies(&origin, request.url.path(), &reply.headers);
                         }
                         let latency = reply.first_byte.saturating_duration_since(begin);
+                        let want_body = mode.keeps(reply.status);
                         let encoded = reply.body_bytes;
                         let received_in = begin.elapsed();
                         let complete = want_body && encoded == reply.body.len() as u64;
@@ -467,6 +517,7 @@ impl Client {
             let latency = begin.elapsed();
             let (parts, mut body) = response.into_parts();
             let mut received: u64 = 20 + parts.headers.iter().map(|(k, v)| k.as_str().len() + v.len() + 4).sum::<usize>() as u64;
+            let want_body = mode.keeps(parts.status.as_u16());
             let mut kept = BytesMut::new();
             let mut encoded = 0u64;
             while let Some(frame) = body.frame().await {
@@ -475,7 +526,7 @@ impl Client {
                     received += data.len() as u64;
                     encoded += data.len() as u64;
                     if want_body && kept.len() < BODY_LIMIT {
-                        kept.extend_from_slice(data);
+                        kept.extend_from_slice(&data[..data.len().min(BODY_LIMIT - kept.len())]);
                     }
                 }
             }
@@ -499,11 +550,12 @@ impl Client {
             });
             return Ok(Response { stats: self.capture.get().then_some(stats), status: parts.status.as_u16(), headers: parts.headers, body, latency, connect, sent, received, http2, wire });
         }
+        }).await.unwrap_or_else(|_| Err(format!("no complete response within {}", crate::metrics::human(request.response_timeout))))
     }
 
     fn checkout(&self, origin: &Origin) -> Option<Conn> {
         let mut idle = self.idle.borrow_mut();
-        let conns = idle.get_mut(origin)?;
+        let conns = &mut idle.get_mut(origin)?.connections;
         loop {
             let conn = conns.last()?;
             let transport = match &conn.transport {
@@ -524,17 +576,17 @@ impl Client {
             Transport::Lean(lean) => !lean.closed,
             Transport::H1(sender) => !sender.is_closed(),
         };
-        if keep { self.idle.borrow_mut().entry(origin).or_default().push(conn); }
+        if keep { self.idle.borrow_mut().entry(origin).or_default().connections.push(conn); }
     }
 
-    async fn connect(&self, origin: &Origin) -> Result<Conn, String> {
+    async fn connect(&self, origin: &Origin, settings: &HttpSettings) -> Result<Conn, String> {
         // HTTP/3 when asked for, or when this server advertised it earlier. A proxy carries TCP
         // only, so HTTP/3 is not used through one.
         let version = origin.version;
-        let proxied = self.settings.proxy.as_ref().is_some_and(|p| p.applies(&origin.host));
+        let proxied = settings.proxy.as_ref().is_some_and(|p| p.applies(&origin.host));
         let advertised = self.net.http3.borrow().get(origin).copied();
         if origin.https && !proxied && (version == Versions::Http3 || (version == Versions::Auto && advertised.is_some())) {
-            match self.connect_h3(origin, advertised.unwrap_or(origin.port)).await {
+            match self.connect_h3(origin, advertised.unwrap_or(origin.port), settings).await {
                 Ok(conn) => return Ok(conn),
                 Err(message) if version == Versions::Http3 => return Err(message),
                 Err(_) => {
@@ -544,7 +596,7 @@ impl Client {
             }
         }
         let mut info = ConnectionInfo::default();
-        let tcp = self.open(origin, &mut info).await?;
+        let tcp = self.open(origin, settings, &mut info).await?;
         // Plain HTTP, and HTTPS servers known to speak HTTP/1.1, get the lean connection.
         let lean = !origin.https || version == Versions::Http11 || (version == Versions::Auto && self.net.http2.borrow().get(origin) == Some(&false));
         if lean {
@@ -570,6 +622,10 @@ impl Client {
             info.tls_version = tls.get_ref().1.protocol_version().map(|v| format!("{v:?}"));
             let http2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");
             self.net.http2.borrow_mut().insert(origin.clone(), http2);
+            if !http2 {
+                let (tcp, session) = tls.into_inner();
+                return Ok(Conn { transport: Transport::Lean(Box::new(LeanConn::from_tls(tcp, session))), info });
+            }
             (Box::new(tls), http2)
         } else {
             (Box::new(tcp), false)
@@ -610,7 +666,7 @@ impl Client {
         }
     }
 
-    async fn connect_h3(&self, origin: &Origin, port: u16) -> Result<Conn, String> {
+    async fn connect_h3(&self, origin: &Origin, port: u16, settings: &HttpSettings) -> Result<Conn, String> {
         // QUIC gets no "connection refused": an address nobody listens on just stays silent.
         // So each address but the last gets a short time to answer, and the one that does is
         // remembered. `localhost` is the usual case: IPv6 first, server on IPv4 only.
@@ -619,6 +675,7 @@ impl Client {
         let key = (origin.host.clone(), port);
         let cached = self.net.names.borrow().get(&key).copied();
         let candidates: Vec<SocketAddr> = match cached {
+            _ if settings.hosts.contains_key(&*origin.host) => vec![SocketAddr::new(settings.hosts[&*origin.host], port)],
             Some(address) => vec![address],
             None => tokio::net::lookup_host((&*origin.host, port)).await.map_err(|e| format!("cannot resolve {}: {e}", origin.host))?.collect(),
         };
@@ -626,14 +683,17 @@ impl Client {
         let start = Instant::now();
         let mut connection = Err(format!("{} has no address", origin.host));
         for (index, address) in candidates.iter().enumerate() {
-            let slot = usize::from(address.is_ipv6());
-            let existing = self.net.quic.borrow()[slot].clone();
+            let local: SocketAddr = match settings.source {
+                Some(ip) => SocketAddr::new(ip, 0),
+                None if address.is_ipv6() => "[::]:0".parse().unwrap(),
+                None => "0.0.0.0:0".parse().unwrap(),
+            };
+            let existing = self.net.quic.borrow().get(&local).cloned();
             let endpoint = match existing {
                 Some(endpoint) => endpoint,
                 None => {
-                    let local: SocketAddr = if address.is_ipv6() { "[::]:0".parse().unwrap() } else { "0.0.0.0:0".parse().unwrap() };
                     let endpoint = quinn::Endpoint::client(local).map_err(|e| format!("cannot open a UDP socket for HTTP/3: {e}"))?;
-                    self.net.quic.borrow_mut()[slot] = Some(endpoint.clone());
+                    self.net.quic.borrow_mut().insert(local, endpoint.clone());
                     endpoint
                 }
             };
@@ -675,10 +735,10 @@ impl Client {
         Ok(Conn { transport: Transport::H3(sender), info })
     }
 
-    async fn exchange_h3(&self, sender: &mut H3Sender, request: &Prepared, want_body: bool, begin: Instant) -> Result<Response, String> {
+    async fn exchange_h3(&self, sender: &mut H3Sender, request: &Prepared, mode: BodyMode, begin: Instant) -> Result<Response, String> {
         use bytes::Buf;
         let mut stats = ResponseStats::default();
-        let origin = Origin { https: true, host: request.url.host_str().unwrap_or("").into(), port: request.url.port_or_known_default().unwrap_or(443), version: request.version.unwrap_or(self.tls.versions) };
+        let origin = Origin { https: true, host: request.url.host_str().unwrap_or("").into(), port: request.url.port_or_known_default().unwrap_or(443), version: request.version.unwrap_or(self.tls.versions), route: request.route.as_ref().map_or(0, |r| Arc::as_ptr(r) as usize) };
         let headers = self.headers(request, &origin, false)?;
         let mut sent = (request.method.as_str().len() + request.url.path().len() + 12 + request.body.len()) as u64 + headers.iter().map(|(k, v)| k.as_str().len() + v.len() + 4).sum::<usize>() as u64;
         let mut built = Request::builder().method(request.method.clone()).uri(request.url.as_str());
@@ -694,6 +754,7 @@ impl Client {
         let latency = begin.elapsed();
         let (parts, ()) = response.into_parts();
         let mut received: u64 = 20 + parts.headers.iter().map(|(k, v)| k.as_str().len() + v.len() + 4).sum::<usize>() as u64;
+        let want_body = mode.keeps(parts.status.as_u16());
         let mut kept = BytesMut::new();
         let mut encoded = 0u64;
         while let Some(mut chunk) = stream.recv_data().await.map_err(|e| format!("HTTP/3 response failed: {e}"))? {
@@ -703,7 +764,7 @@ impl Client {
                 let piece = chunk.chunk();
                 let length = piece.len();
                 if want_body && kept.len() < BODY_LIMIT {
-                    kept.extend_from_slice(piece);
+                    kept.extend_from_slice(&piece[..piece.len().min(BODY_LIMIT - kept.len())]);
                 }
                 chunk.advance(length);
             }
@@ -722,10 +783,10 @@ impl Client {
 
     /// Opens a TCP connection. A name can have several addresses (`localhost` is often both
     /// IPv6 and IPv4); they are tried in order and the one that answers is remembered.
-    async fn open(&self, origin: &Origin, info: &mut ConnectionInfo) -> Result<TcpStream, String> {
+    async fn open(&self, origin: &Origin, settings: &HttpSettings, info: &mut ConnectionInfo) -> Result<TcpStream, String> {
         // Through a proxy the connection goes to the proxy; for HTTPS it is then asked to
         // open a tunnel to the server.
-        let proxy = self.settings.proxy.as_ref().filter(|p| p.applies(&origin.host));
+        let proxy = settings.proxy.as_ref().filter(|p| p.applies(&origin.host));
         let (host, port): (&str, u16) = match proxy {
             Some(proxy) => (&proxy.host, proxy.port),
             None => (&origin.host, origin.port),
@@ -733,17 +794,16 @@ impl Client {
         let dns_start = Instant::now();
         let key: (Box<str>, u16) = (host.into(), port);
         let cached = self.net.names.borrow().get(&key).copied();
-        let candidates: Vec<SocketAddr> = match (cached, self.settings.hosts.get(host)) {
+        let candidates: Vec<SocketAddr> = match (cached, settings.hosts.get(host)) {
+            (_, Some(ip)) => vec![SocketAddr::new(*ip, port)],
             (Some(address), _) => vec![address],
-            // The plan gives this host a fixed address.
-            (None, Some(ip)) => vec![SocketAddr::new(*ip, port)],
             (None, None) => tokio::net::lookup_host((host, port)).await.map_err(|e| format!("cannot resolve {host}: {e}"))?.collect(),
         };
         info.dns_ms = Some(dns_start.elapsed().as_secs_f64() * 1000.0);
         let start = Instant::now();
         let mut last = format!("{host} has no address");
         for address in candidates {
-            let attempt = match self.settings.source {
+            let attempt = match settings.source {
                 // Send from the address the plan names.
                 Some(source) => {
                     let socket = if address.is_ipv6() { tokio::net::TcpSocket::new_v6() } else { tokio::net::TcpSocket::new_v4() };
@@ -818,7 +878,7 @@ impl Client {
                 headers.insert(http::header::AUTHORIZATION, HeaderValue::from_str(&value).map_err(|_| "the credentials contain characters that cannot be sent")?);
             }
         }
-        if self.settings.cache && request.method == Method::GET {
+        if request.route.as_deref().unwrap_or(&self.settings).cache && request.method == Method::GET {
             // Ask whether the stored copy is still current.
             if let Some(entry) = self.cache.borrow().get(request.url.as_str()) {
                 if let Some(value) = entry.etag.as_deref().and_then(|v| HeaderValue::from_str(v).ok()) {

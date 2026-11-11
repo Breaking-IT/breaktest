@@ -156,9 +156,10 @@ impl Converter<'_> {
         if element.given("HTTPSampler.path").is_some() {
             notes.push("the default path is not applied");
         }
-        if element.given("HTTPSampler.proxyHost").is_some() {
-            notes.push("the proxy is not converted (WP1)");
-        }
+        let mut transport_notes = Vec::new();
+        transport(element, &mut scope.request_settings, &mut transport_notes);
+        let mut notes: Vec<String> = notes.into_iter().map(str::to_owned).collect();
+        notes.extend(transport_notes);
         self.record(element, if notes.is_empty() { Outcome::Converted } else { Outcome::Review(notes.join("; ")) });
     }
 
@@ -180,7 +181,8 @@ impl Converter<'_> {
         self.path.pop();
 
         let mut notes: Vec<String> = Vec::new();
-        let mut request = Map::new();
+        let mut request = scope.request_settings.clone();
+        transport(element, &mut request, &mut notes);
         request.insert("name".into(), json!(text(&element.name)));
         let method = element.given("HTTPSampler.method").unwrap_or("GET").trim().to_ascii_uppercase();
         if method != "GET" {
@@ -342,5 +344,81 @@ impl Converter<'_> {
         let mut steps: Vec<Value> = scope.timers.iter().map(|pause| json!({ "think": pause })).collect();
         steps.push(json!({ "request": request }));
         steps
+    }
+}
+
+/// Sampler transport properties, also inherited from HTTP Request Defaults.
+fn transport(element: &Element, request: &mut Map<String, Value>, notes: &mut Vec<String>) {
+    if let Some(host) = element.given("HTTPSampler.proxyHost") {
+        let scheme = element.given("HTTPSampler.proxyScheme").unwrap_or("http");
+        let port = element.given("HTTPSampler.proxyPort").unwrap_or("8080");
+        if scheme != "http" || host.contains("${") || port.parse::<u16>().is_err() || element.text("HTTPSampler.proxyUser").contains("${") || element.text("HTTPSampler.proxyPass").contains("${") {
+            notes.push("proxy needs review: only literal HTTP proxy addresses are supported".into());
+        } else {
+            let mut proxy = Map::new(); proxy.insert("url".into(), json!(format!("http://{host}:{port}")));
+            for (key,prop) in [("username","HTTPSampler.proxyUser"),("password","HTTPSampler.proxyPass")] { if let Some(value)=element.given(prop) { proxy.insert(key.into(),json!(text(value))); } }
+            request.insert("proxy".into(),Value::Object(proxy));
+        }
+    }
+    if let Some(source) = element.given("HTTPSampler.ipSource") {
+        if element.text("HTTPSampler.ipSourceType").trim().is_empty() || element.text("HTTPSampler.ipSourceType")=="0" {
+            if source.parse::<std::net::IpAddr>().is_ok() { request.insert("sourceAddress".into(),json!(source)); }
+            else { notes.push("source address must be a literal IP; host/interface names need review".into()); }
+        } else { notes.push("source interface selection needs review; sourceAddress requires an IP".into()); }
+    }
+    if let Some(mode)=element.given("HTTPSampler.responseProcessingMode") {
+        let mode=match mode {
+            "STORE_COMPRESSED"|"response_processing_store_compressed"=>Some("keep"),
+            "FETCH_AND_DISCARD"|"response_processing_fetch_discard"=>Some("discard"),
+            "STORE_ON_ERROR"|"response_processing_store_on_error"=>Some("keepOnError"),
+            _=>None,
+        };
+        match mode { Some(mode)=>{request.insert("response".into(),json!(mode));},None=>notes.push("response processing mode is unsupported (MD5 response modes are out of scope)".into()) }
+    }
+    match element.text("Sampler.ignore_policy") {
+        ""=>{},"on_success"=>{request.insert("report".into(),json!("onError"));},"always"=>{request.insert("report".into(),json!("never"));},
+        _=>notes.push("unknown sampler ignore policy; review reporting".into()),
+    }
+}
+impl Converter<'_> {
+    /// Resolve managers to request scope, preserving different settings in sibling groups.
+    pub(super) fn request_manager(&mut self, element: &Element, scope: &mut Scope) {
+        let mut notes:Vec<String>=Vec::new();
+        match element.class.as_str() {
+            "DNSCacheManager"=>{
+                let mut hosts=scope.request_settings.get("hosts").and_then(Value::as_object).cloned().unwrap_or_default();
+                for host in element.elements("DNSCacheManager.hosts") {
+                    let name=host.text("StaticHost.Name");let address=host.text("StaticHost.Address");
+                    if address.parse::<std::net::IpAddr>().is_ok() { hosts.insert(name.into(),json!(address)); }
+                    else { notes.push("DNS static-host entry needs a literal IP address".into()); }
+                }
+                if !hosts.is_empty(){scope.request_settings.insert("hosts".into(),Value::Object(hosts));}
+                if element.flag("DNSCacheManager.isCustomResolver",false) || !element.list("DNSCacheManager.servers").is_empty() {notes.push("custom DNS resolvers are not supported; fixed hosts were retained".into());}
+                if element.flag("DNSCacheManager.clearEachIteration",false) {notes.push("DNS cache clearing each iteration needs review; DNS is cached per worker".into());}
+            }
+            "AuthManager"=>{
+                let mut auth=Vec::new();
+                for item in element.elements("AuthManager.auth_list") {
+                    let mechanism=item.text("Authorization.mechanism");
+                    let mapped=match mechanism {""|"BASIC"=>Some("basic"),"DIGEST"=>Some("digest"),"BASIC_DIGEST"=>{notes.push("legacy BASIC_DIGEST was mapped to basic; verify the server's challenge".into());Some("basic")},_=>None};
+                    if let Some(mechanism)=mapped {
+                        let mut value=json!({"url":text(item.text("Authorization.url")),"username":text(item.text("Authorization.username")),"password":text(item.text("Authorization.password"))});
+                        if mechanism!="basic"{value["mechanism"]=json!(mechanism);}
+                        auth.push(value);
+                    }else{notes.push("authorization mechanism needs review; only Basic and Digest are supported".into());}
+                    if !item.text("Authorization.domain").is_empty() || !item.text("Authorization.realm").is_empty() {notes.push("authorization domain/realm restrictions need review".into());}
+                }
+                scope.request_settings.insert("auth".into(),json!(auth));
+                if element.flag("AuthManager.clearEachIteration",false){notes.push("clearing cached Digest challenges each iteration needs review".into());}
+            }
+            "CacheManager"=>{
+                scope.request_settings.insert("cache".into(),json!(true));
+                if element.flag("clearEachIteration",false){notes.push("cache clearing each iteration needs review".into());}
+                if !element.flag("useExpires",false){scope.request_settings.insert("cacheExpires".into(),json!(false));}
+                if element.given("maxSize").is_some(){notes.push("cache size limit is not converted".into());}
+            }
+            _=>unreachable!(),
+        }
+        self.record(element,if notes.is_empty(){Outcome::Converted}else{Outcome::Review(notes.join("; "))});
     }
 }

@@ -8,9 +8,11 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
-#[derive(Default)]
+#[derive(Default, Clone, PartialEq, Eq)]
 pub struct HttpSettings {
     pub keep_alive: bool,
+    /// Present only for plans with concurrent requests or an explicit limit.
+    pub max_connections_per_host: Option<usize>,
     /// Local address to send from.
     pub source: Option<IpAddr>,
     pub proxy: Option<ProxySetting>,
@@ -18,8 +20,10 @@ pub struct HttpSettings {
     pub hosts: HashMap<String, IpAddr>,
     /// Give each user a cache for unchanged resources.
     pub cache: bool,
+    pub cache_expires: bool,
 }
 
+#[derive(Clone, PartialEq, Eq)]
 pub struct ProxySetting {
     pub host: String,
     pub port: u16,
@@ -31,13 +35,13 @@ pub struct ProxySetting {
 
 impl ProxySetting {
     pub fn parse(url: &str, username: Option<&str>, password: Option<&str>, exclude: &[String]) -> Result<ProxySetting, String> {
-        let rest = url.strip_prefix("http://").ok_or_else(|| format!("`{url}` is not a proxy address; it must start with http://"))?;
-        let authority = rest.trim_end_matches('/');
-        let (host, port) = match authority.rsplit_once(':') {
-            Some((host, port)) => (host, port.parse::<u16>().map_err(|_| format!("`{port}` is not a port number"))?),
-            None => (authority, 8080),
-        };
-        Ok(ProxySetting { host: host.to_owned(), port, authorization: username.map(|user| basic(user, password.unwrap_or(""))), exclude: exclude.to_vec() })
+        let parsed = url::Url::parse(url).map_err(|_| format!("`{url}` is not a proxy URL"))?;
+        if parsed.scheme() != "http" || parsed.host_str().is_none() || parsed.path() != "/" || parsed.query().is_some() || parsed.fragment().is_some() || !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err("proxy must be http://host:port; put credentials in username/password fields".into());
+        }
+        let host = parsed.host_str().unwrap().trim_matches(['[',']']).to_owned();
+        let port = parsed.port().or_else(|| url.trim_end_matches('/').rsplit_once(':').and_then(|(_,port)|port.parse::<u16>().ok())).unwrap_or(8080);
+        Ok(ProxySetting { host, port, authorization: username.map(|user| basic(user, password.unwrap_or(""))), exclude: exclude.to_vec() })
     }
 
     pub fn applies(&self, host: &str) -> bool {

@@ -87,6 +87,11 @@ impl LeanConn {
         self.tls.as_ref().and_then(|tls| tls.protocol_version()).map(|v| format!("{v:?}"))
     }
 
+    /// Continue an already negotiated TLS connection without a second handshake.
+    pub fn from_tls(tcp: TcpStream, session: rustls::ClientConnection) -> Self {
+        Self { tcp, tls: Some(Box::new(session)), closed: false, used: false }
+    }
+
     pub async fn connect(tcp: TcpStream, tls: Option<(Arc<rustls::ClientConfig>, ServerName<'static>)>, buffers: &Buffers) -> Result<LeanConn, String> {
         let mut conn = LeanConn { tcp, tls: None, closed: false, used: false };
         if let Some((config, name)) = tls {
@@ -171,7 +176,7 @@ impl LeanConn {
     }
 
     /// Sends one request and reads its response. `head` is the request line and headers.
-    pub async fn exchange(&mut self, buffers: &Buffers, head: &[u8], body: &[u8], head_method: bool, want_body: bool, capture: bool) -> Result<Reply, Failure> {
+    pub async fn exchange(&mut self, buffers: &Buffers, head: &[u8], body: &[u8], head_method: bool, mode: crate::http::BodyMode, capture: bool) -> Result<Reply, Failure> {
         let reused = self.used;
         self.used = true;
         self.closed = true; // until the response is complete and the connection is known to be reusable
@@ -182,7 +187,8 @@ impl LeanConn {
         };
         sent += self.write(body).await?;
 
-        let mut parser = Parser::new(head_method, want_body);
+        let mut parser = Parser::new(head_method, mode.keeps(200));
+        parser.on_error = matches!(mode, crate::http::BodyMode::OnError);
         parser.capture = capture;
         let mut received = 0u64;
         loop {
@@ -290,6 +296,7 @@ struct Parser {
     keep_alive: bool,
     head_method: bool,
     want_body: bool,
+    on_error: bool,
     body: Vec<u8>,
     body_bytes: u64,
     first_byte: Option<Instant>,
@@ -300,7 +307,7 @@ struct Parser {
 
 impl Parser {
     fn new(head_method: bool, want_body: bool) -> Parser {
-        Parser { framing: Framing::Head, partial: Vec::new(), status: 0, headers: None, keep_alive: true, head_method, want_body, body: Vec::new(), body_bytes: 0, first_byte: None, capture: false, raw_head: None }
+        Parser { framing: Framing::Head, partial: Vec::new(), status: 0, headers: None, keep_alive: true, head_method, want_body, on_error: false, body: Vec::new(), body_bytes: 0, first_byte: None, capture: false, raw_head: None }
     }
 
     fn done(&self) -> bool {
@@ -321,7 +328,7 @@ impl Parser {
     fn keep(&mut self, data: &[u8]) {
         self.body_bytes += data.len() as u64;
         if self.want_body && self.body.len() < crate::http::BODY_LIMIT {
-            self.body.extend_from_slice(data);
+            self.body.extend_from_slice(&data[..data.len().min(crate::http::BODY_LIMIT - self.body.len())]);
         }
     }
 
@@ -469,6 +476,7 @@ impl Parser {
             self.raw_head = Some(String::from_utf8_lossy(&data[..used]).into_owned());
         }
         self.status = status;
+        self.want_body |= self.on_error && status >= 400;
         self.headers = Some(headers);
         self.keep_alive = keep_alive;
         self.framing = if self.head_method || status == 204 || status == 304 {

@@ -1,0 +1,42 @@
+{
+  "machine": {
+    "system": "Linux",
+    "machine": "aarch64",
+    "cpus": 14,
+    "quick": false,
+    "target_cores": "0-3",
+    "client_cores": "4-7",
+    "commit": "",
+    "dirty": false
+  },
+  "results": {
+    "startup.http.plain.first_byte_ms": 0.91625,
+    "startup.http.plain.process_ms": 3.4684999845921993,
+    "startup.http.script.first_byte_ms": 4.9378340000000005,
+    "startup.http.script.process_ms": 7.065624988172203,
+    "startup.https.plain.first_byte_ms": 0.627458,
+    "startup.https.plain.process_ms": 2.4979999870993197,
+    "startup.https.script.first_byte_ms": 4.7175,
+    "startup.https.script.process_ms": 6.950124981813133,
+    "startup.h2.plain.first_byte_ms": 0.530333,
+    "startup.h2.plain.process_ms": 2.3432919988408685,
+    "startup.h2.script.first_byte_ms": 4.107457999999999,
+    "startup.h2.script.process_ms": 6.17041700752452,
+    "startup.h3.plain.first_byte_ms": 0.6,
+    "startup.h3.plain.process_ms": 2.4276250042021275,
+    "startup.h3.script.first_byte_ms": 4.133333,
+    "startup.h3.script.process_ms": 6.253583007492125,
+    "cpu.http.1000.bt_us_per_request": 53.34233572814516,
+    "cpu.http.1000.bt_errors": 0,
+    "cpu.http.1000.bt_achieved_rps": 953.2097767904417,
+    "cpu.https.1000.bt_us_per_request": 66.89502907129012,
+    "cpu.https.1000.bt_errors": 0,
+    "cpu.https.1000.bt_achieved_rps": 954.4195582859446,
+    "cpu.h2.1000.bt_us_per_request": 72.95549257334802,
+    "cpu.h2.1000.bt_errors": 0,
+    "cpu.h2.1000.bt_achieved_rps": 952.5506068213441,
+    "cpu.h3.1000.bt_us_per_request": 108.87443172911115,
+    "cpu.h3.1000.bt_errors": 0,
+    "cpu.h3.1000.bt_achieved_rps": 956.7781475398037
+  }
+}

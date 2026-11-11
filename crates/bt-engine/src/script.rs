@@ -235,6 +235,7 @@ fn req_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, m
             match (HeaderName::from_bytes(first.as_bytes()), HeaderValue::from_str(&value)) {
                 (Ok(name), Ok(value)) => {
                     request.headers.retain(|(existing, _)| existing != name);
+                    std::sync::Arc::make_mut(request.header_names.get_or_insert_with(Default::default)).insert(name.clone(), first.clone());
                     request.headers.push((name, value));
                 }
                 _ => throw(scope, &format!("header `{first}` cannot be set to that value")),

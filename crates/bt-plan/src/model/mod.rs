@@ -46,6 +46,12 @@ pub struct Plan {
     pub profiles: Map<Profile>,
     /// What a user does, keyed by id.
     pub flows: Map<Flow>,
+    /// Reusable blocks invoked by `call`; recursion is rejected.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub fragments: Map<Fragment>,
+    /// Optional reproducible per-user seed for native flow choices and random functions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
     /// Workloads: how many users run which flow, and how.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub scenarios: Map<Scenario>,
@@ -103,6 +109,12 @@ impl Scalar {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Flow {
+    /// Once per virtual user, before the first iteration.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setup: Vec<Step>,
+    /// Once per virtual user, including graceful stop or duration expiry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub teardown: Vec<Step>,
     /// Display name; the id is used when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -147,6 +159,15 @@ pub enum Step {
     Set(Map<String>),
     /// Run a script.
     Script(ScriptRef),
+    Dummy(Dummy),
+    Sample(ScriptSample),
+    Stop(Stop),
+    TimeBox(TimeBox),
+    Choose(Choose),
+    Percent(Percent),
+    Once(Vec<Step>),
+    Group(Group),
+    Call(String),
 }
 
 /// One thing a user does. Written as a single-key mapping, for example `- request: {...}`.
@@ -179,6 +200,15 @@ enum StepBody {
     Set(Map<String>),
     /// Run a script.
     Script(ScriptRef),
+    Dummy(Dummy),
+    Sample(ScriptSample),
+    Stop(Stop),
+    TimeBox(TimeBox),
+    Choose(Choose),
+    Percent(Percent),
+    Once(Vec<Step>),
+    Group(Group),
+    Call(String),
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -220,6 +250,15 @@ impl<'de> Deserialize<'de> for Step {
                         "random" => Step::Random(map.next_value()?),
                         "csv" => Step::Csv(map.next_value()?),
                         "set" => Step::Set(map.next_value()?),
+                        "call" => Step::Call(map.next_value()?),
+                        "group" => Step::Group(map.next_value()?),
+                        "once" => Step::Once(map.next_value()?),
+                        "percent" => Step::Percent(map.next_value()?),
+                        "choose" => Step::Choose(map.next_value()?),
+                        "timeBox" => Step::TimeBox(map.next_value()?),
+                        "stop" => Step::Stop(map.next_value()?),
+                        "sample" => Step::Sample(map.next_value()?),
+                        "dummy" => Step::Dummy(map.next_value()?),
                         "script" => Step::Script(map.next_value()?),
                         other => return Err(serde::de::Error::unknown_variant(other, &["request", "transaction", "parallel", "repeat", "while", "if", "forEach", "include", "think", "csv", "counter", "random", "set", "script"])),
                     });
@@ -248,6 +287,15 @@ impl Serialize for Step {
             Step::Random(value) => StepBody::Random(value.clone()),
             Step::Csv(value) => StepBody::Csv(value.clone()),
             Step::Set(value) => StepBody::Set(value.clone()),
+            Step::Call(value) => StepBody::Call(value.clone()),
+            Step::Group(value) => StepBody::Group(value.clone()),
+            Step::Once(value) => StepBody::Once(value.clone()),
+            Step::Percent(value) => StepBody::Percent(value.clone()),
+            Step::Choose(value) => StepBody::Choose(value.clone()),
+            Step::TimeBox(value) => StepBody::TimeBox(value.clone()),
+            Step::Stop(value) => StepBody::Stop(value.clone()),
+            Step::Sample(value) => StepBody::Sample(value.clone()),
+            Step::Dummy(value) => StepBody::Dummy(value.clone()),
             Step::Script(value) => StepBody::Script(value.clone()),
             Step::Disabled(_) => return Err(serde::ser::Error::custom("nested disabled wrappers")),
         };
@@ -278,6 +326,15 @@ impl Step {
             Step::Random(_) => "random",
             Step::Csv(_) => "csv",
             Step::Set(_) => "set",
+            Step::Call(_) => "call",
+            Step::Group(_) => "group",
+            Step::Once(_) => "once",
+            Step::Percent(_) => "percent",
+            Step::Choose(_) => "choose",
+            Step::TimeBox(_) => "timeBox",
+            Step::Stop(_) => "stop",
+            Step::Sample(_) => "sample",
+            Step::Dummy(_) => "dummy",
             Step::Script(_) => "script",
         }
     }

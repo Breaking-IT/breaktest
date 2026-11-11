@@ -4,7 +4,66 @@ use super::*;
 
 impl<'p> User<'p> {
     pub async fn iteration(&self, steps: &'p [Node]) -> Result<(), Abort> {
-        self.run(steps, None).await
+        match self.run(steps, None).await {
+            Err(Abort::BreakLoop | Abort::ContinueLoop) => {
+                self.execution_failed("Flow control", "loop control used outside a loop", None)?;
+                Err(Abort::StopUser)
+            }
+            other => other,
+        }
+    }
+
+    fn synthetic(
+        &self,
+        name: &str,
+        source: &[String],
+        status: u16,
+        body: Option<&str>,
+        elapsed: Duration,
+        error: Option<&str>,
+        tx: Option<&Tx>,
+    ) -> Result<(), Abort> {
+        let ok = error.is_none();
+        let received = body.map_or(0, |s| s.len() as u64);
+        let detail = bt_writer_db::ErrorDetail {
+            url: "synthetic:",
+            assertions: "",
+            message: error.unwrap_or(""),
+            request_headers: "",
+            response_headers: "",
+            response_body: body,
+            request_body: None,
+            protocol: "synthetic",
+        };
+        self.recorder.borrow_mut().record(&Sample {
+            response_stats: None,
+            source_path: Some(source),
+            kind: Kind::Request,
+            name,
+            ok,
+            elapsed,
+            latency: elapsed,
+            connect: None,
+            sent: 0,
+            received,
+            status,
+            error,
+            parent: tx.map(|t| t.name.as_str()),
+            detail: (self.verbose || !ok).then_some(&detail),
+        });
+        if let Some(tx) = tx {
+            tx.failed.set(tx.failed.get() || !ok);
+            tx.received.set(tx.received.get() + received);
+        }
+        if ok {
+            return Ok(());
+        }
+        match self.on_error {
+            OnError::Continue => Ok(()),
+            OnError::NextIteration => Err(Abort::NextIteration),
+            OnError::StopUser => Err(Abort::StopUser),
+            OnError::StopTest => Err(Abort::StopTest),
+        }
     }
 
     pub(super) fn pause_duration(&self, delay: &RuntimeDelay) -> Result<Duration, String> {
@@ -14,15 +73,31 @@ impl<'p> User<'p> {
             RuntimeDelay::Range { min, max, gaussian } => {
                 let min = bt_plan::duration::parse(&self.render(min))?;
                 let max = bt_plan::duration::parse(&self.render(max))?;
-                if max < min { return Err("delay max must be at least min".into()); }
-                let delay = if *gaussian { Delay::Gaussian(min, max) } else { Delay::Random(min, max) };
+                if max < min {
+                    return Err("delay max must be at least min".into());
+                }
+                let delay = if *gaussian {
+                    Delay::Gaussian(min, max)
+                } else {
+                    Delay::Random(min, max)
+                };
                 Ok(delay.pick(&mut self.rng.borrow_mut()))
             }
         }
     }
-    async fn pause(&self, delay: &RuntimeDelay, elapsed: Duration, tx: Option<&Tx>) -> Result<(), Abort> {
+    async fn pause(
+        &self,
+        delay: &RuntimeDelay,
+        elapsed: Duration,
+        tx: Option<&Tx>,
+    ) -> Result<(), Abort> {
         match self.pause_duration(delay) {
-            Ok(duration) => { if !self.verbose { tokio::time::sleep(duration.saturating_sub(elapsed)).await; } Ok(()) },
+            Ok(duration) => {
+                if !self.verbose {
+                    tokio::time::sleep(duration.saturating_sub(elapsed)).await;
+                }
+                Ok(())
+            }
             Err(error) => {
                 self.recorder.borrow_mut().record(&Sample { response_stats: None, source_path: None, kind: Kind::Request, name: "Think time", parent: tx.map(|t| t.name.as_str()), detail: None, ok: false, elapsed: Duration::ZERO, latency: Duration::ZERO, connect: None, sent: 0, received: 0, status: 0, error: Some(&error) });
                 if let Some(tx) = tx { tx.failed.set(true); }
@@ -35,11 +110,170 @@ impl<'p> User<'p> {
         Box::pin(async move {
             for node in steps {
                 match node {
+                    Node::Call(id) => self.run(&self.program.fragments[id], tx).await?,
+                    Node::Group(steps) => self.run(steps, tx).await?,
+                    Node::Once { cursor, steps } => {
+                        let first = {
+                            let mut state = self.csv_cursors.borrow_mut();
+                            let first = state[*cursor] == 0;
+                            state[*cursor] = 1;
+                            first
+                        };
+                        if first && self.iteration.get() == 0 {
+                            self.run(steps, tx).await?;
+                        }
+                    }
+                    Node::Percent { of, steps } => {
+                        let selected = self.rng.borrow_mut().f64() * 100.0 < *of;
+                        if selected {
+                            self.run(steps, tx).await?;
+                        }
+                    }
+                    Node::Choose {
+                        by,
+                        value,
+                        options,
+                        cursor,
+                    } => {
+                        use bt_plan::model::ChoiceMode;
+                        let selected = match by {
+                            ChoiceMode::Random => {
+                                Some(self.rng.borrow_mut().usize(..options.len()))
+                            }
+                            ChoiceMode::RoundRobin => {
+                                let mut state = self.csv_cursors.borrow_mut();
+                                let n = &mut state[cursor.unwrap()];
+                                let selected = *n % options.len();
+                                *n = n.wrapping_add(1);
+                                Some(selected)
+                            }
+                            ChoiceMode::Weight => {
+                                let total: f64 = options.iter().map(|o| o.weight).sum();
+                                let mut n = self.rng.borrow_mut().f64() * total;
+                                options.iter().position(|o| {
+                                    if n < o.weight {
+                                        true
+                                    } else {
+                                        n -= o.weight;
+                                        false
+                                    }
+                                })
+                            }
+                            ChoiceMode::Switch => {
+                                let value =
+                                    value.as_ref().map(|s| self.render(s)).unwrap_or_default();
+                                let value = value.trim();
+                                let index = if value.is_empty() {
+                                    Some(0)
+                                } else if value.bytes().all(|b| b.is_ascii_digit()) {
+                                    value.parse::<i32>().ok().map(|i| i as usize)
+                                } else {
+                                    None
+                                };
+                                match index {
+                                    Some(i) => Some(if i < options.len() { i } else { 0 }),
+                                    None => options
+                                        .iter()
+                                        .position(|o| {
+                                            o.when.as_ref().is_some_and(|s| self.render(s) == value)
+                                        })
+                                        .or_else(|| options.iter().rposition(|o| o.default)),
+                                }
+                            }
+                            ChoiceMode::Value => {
+                                let value =
+                                    value.as_ref().map(|s| self.render(s)).unwrap_or_default();
+                                options
+                                    .iter()
+                                    .position(|o| {
+                                        o.when.as_ref().is_some_and(|s| self.render(s) == value)
+                                    })
+                                    .or_else(|| options.iter().position(|o| o.default))
+                            }
+                        };
+                        if let Some(i) = selected {
+                            self.run(&options[i].steps, tx).await?;
+                        }
+                    }
+                    Node::TimeBox { duration, steps } => {
+                        let deadline = tokio::time::Instant::now() + *duration;
+                        while tokio::time::Instant::now() < deadline {
+                            match tokio::time::timeout_at(deadline, self.run(steps, tx)).await {
+                                Err(_) | Ok(Err(Abort::BreakLoop)) => break,
+                                Ok(Ok(())) | Ok(Err(Abort::ContinueLoop)) => {}
+                                Ok(Err(abort)) => return Err(abort),
+                            }
+                            tokio::task::yield_now().await;
+                        }
+                    }
+                    Node::Stop(s) => {
+                        return Err(match s {
+                            bt_plan::model::Stop::Iteration => Abort::NextIteration,
+                            bt_plan::model::Stop::User => Abort::StopUser,
+                            bt_plan::model::Stop::Test => Abort::StopTest,
+                            bt_plan::model::Stop::Loop => Abort::BreakLoop,
+                            bt_plan::model::Stop::Next => Abort::ContinueLoop,
+                        });
+                    }
+                    Node::Sample {
+                        name,
+                        script,
+                        source_path,
+                    } => {
+                        let name = self.render(name);
+                        let start = Instant::now();
+                        let result = self.script(*script, None, None);
+                        self.synthetic(
+                            &name,
+                            source_path,
+                            if result.is_ok() { 200 } else { 500 },
+                            None,
+                            start.elapsed(),
+                            result.err().as_deref(),
+                            tx,
+                        )?;
+                    }
+                    Node::Dummy {
+                        name,
+                        status,
+                        body,
+                        latency,
+                        source_path,
+                    } => {
+                        let name = self.render(name);
+                        let body = self.render(body);
+                        let start = Instant::now();
+                        if !latency.is_zero() {
+                            tokio::time::sleep(*latency).await;
+                        }
+                        self.synthetic(
+                            &name,
+                            source_path,
+                            *status,
+                            Some(&body),
+                            start.elapsed(),
+                            (*status >= 400).then_some("dummy failure status"),
+                            tx,
+                        )?;
+                    }
                     Node::Request(request) => self.request(request, tx).await?,
-                    Node::Transaction { name, steps, source_path, delay, pacing } => {
+                    Node::Transaction {
+                        name,
+                        steps,
+                        source_path,
+                        delay,
+                        pacing,
+                    } => {
                         let cycle_started = Instant::now();
-                        if let Some(delay) = delay { self.pause(delay, Duration::ZERO, tx).await?; }
-                        let inner = Tx { name: self.render(name), failed: Cell::new(false), sent: Cell::new(0), received: Cell::new(0) };
+                        if let Some(delay) = delay {
+                            self.pause(delay, Duration::ZERO, tx).await?;
+                        }
+                        let inner = Tx {
+                            name: self.render(name),
+                            failed: Cell::new(false),
+                            sent: Cell::new(0),
+                            received: Cell::new(0),
+                        };
                         let started = Instant::now();
                         let result = self.run(steps, Some(&inner)).await;
                         self.recorder.borrow_mut().record(&Sample {
@@ -61,35 +295,76 @@ impl<'p> User<'p> {
                         if let Some(outer) = tx {
                             outer.failed.set(outer.failed.get() || inner.failed.get());
                             outer.sent.set(outer.sent.get() + inner.sent.get());
-                            outer.received.set(outer.received.get() + inner.received.get());
+                            outer
+                                .received
+                                .set(outer.received.get() + inner.received.get());
                         }
                         result?;
-                        if let Some(pacing) = pacing { self.pause(pacing, cycle_started.elapsed(), tx).await?; }
-                    }
-                    Node::Parallel { max, steps } => {
-                        let branches = steps.iter().map(|step| self.run(std::slice::from_ref(step), tx));
-                        let results: Vec<Result<(), Abort>> = futures_util::stream::iter(branches).buffer_unordered(*max).collect().await;
-                        for result in results {
-                            result?;
+                        if let Some(pacing) = pacing {
+                            self.pause(pacing, cycle_started.elapsed(), tx).await?;
                         }
                     }
-                    Node::Repeat { count, steps } => {
+                    Node::Parallel { max, steps } => {
+                        let branches = steps
+                            .iter()
+                            .map(|step| self.run(std::slice::from_ref(step), tx));
+                        let results: Vec<Result<(), Abort>> = futures_util::stream::iter(branches)
+                            .buffer_unordered(*max)
+                            .collect()
+                            .await;
+                        let abort =
+                            results
+                                .into_iter()
+                                .filter_map(Result::err)
+                                .max_by_key(|a| match a {
+                                    Abort::StopTest => 5,
+                                    Abort::StopUser => 4,
+                                    Abort::NextIteration => 3,
+                                    Abort::BreakLoop => 2,
+                                    Abort::ContinueLoop => 1,
+                                });
+                        if let Some(abort) = abort {
+                            return Err(abort);
+                        }
+                    }
+                    Node::Repeat {
+                        count,
+                        index,
+                        steps,
+                    } => {
                         let times = match count {
                             Count::Fixed(n) => *n,
                             Count::Dynamic(tpl) => self.render(tpl).trim().parse().unwrap_or(0),
                         };
-                        for _ in 0..times {
-                            self.run(steps, tx).await?;
+                        for i in 0..times {
+                            if i.is_multiple_of(256) {
+                                tokio::task::yield_now().await;
+                            }
+                            if let Some(slot) = index {
+                                self.set(*slot, i.to_string());
+                            }
+                            match self.run(steps, tx).await {
+                                Err(Abort::BreakLoop) => break,
+                                Ok(()) | Err(Abort::ContinueLoop) => {}
+                                Err(abort) => return Err(abort),
+                            }
                         }
                     }
                     Node::ForEach { items, slot, steps } => {
                         let values: Vec<String> = match items {
-                            Items::Variable(source) => self.vars.borrow()[*source].as_deref().map(|v| v.lines().map(str::to_owned).collect()).unwrap_or_default(),
+                            Items::Variable(source) => self.vars.borrow()[*source]
+                                .as_deref()
+                                .map(|v| v.lines().map(str::to_owned).collect())
+                                .unwrap_or_default(),
                             Items::List(list) => list.iter().map(|tpl| self.render(tpl)).collect(),
                         };
                         for value in values {
                             self.set(*slot, value);
-                            self.run(steps, tx).await?;
+                            match self.run(steps, tx).await {
+                                Err(Abort::BreakLoop) => break,
+                                Ok(()) | Err(Abort::ContinueLoop) => {}
+                                Err(abort) => return Err(abort),
+                            }
                         }
                     }
                     Node::Think(delay) => self.pause(delay, Duration::ZERO, tx).await?,
@@ -107,15 +382,30 @@ impl<'p> User<'p> {
                             self.script_failed(*id, &error, tx)?;
                         }
                     }
-                    Node::If { condition, then, otherwise } => match self.condition(condition) {
+                    Node::If {
+                        condition,
+                        then,
+                        otherwise,
+                    } => match self.condition(condition) {
                         Ok(true) => self.run(then, tx).await?,
                         Ok(false) => self.run(otherwise, tx).await?,
                         Err(error) => self.condition_failed(condition, &error, tx)?,
                     },
-                    Node::While { condition, max, steps } => {
-                        for _ in 0..*max {
+                    Node::While {
+                        condition,
+                        max,
+                        steps,
+                    } => {
+                        for i in 0..*max {
+                            if i.is_multiple_of(256) {
+                                tokio::task::yield_now().await;
+                            }
                             match self.condition(condition) {
-                                Ok(true) => self.run(steps, tx).await?,
+                                Ok(true) => match self.run(steps, tx).await {
+                                    Err(Abort::BreakLoop) => break,
+                                    Ok(()) | Err(Abort::ContinueLoop) => {}
+                                    Err(abort) => return Err(abort),
+                                },
                                 Ok(false) => break,
                                 Err(error) => {
                                     self.condition_failed(condition, &error, tx)?;

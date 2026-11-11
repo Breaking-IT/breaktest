@@ -205,21 +205,22 @@ scenarios:
 
 #[test]
 fn validation_stats_keep_tls_and_endpoints_on_reused_connections() {
-    use bt_engine::http::{Client, Net, Prepared, Tls, Versions};
+    use bt_engine::http::{BodyMode, Client, Net, Prepared, Tls, Versions};
     use bt_engine::settings::HttpSettings;
     use std::{rc::Rc, time::Duration};
     let (tcp, udp) = servers();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     tokio::task::LocalSet::new().block_on(&runtime, async {
         for (version, port) in [(Versions::Http11, tcp), (Versions::Auto, tcp), (Versions::Http3, udp)] {
-            let client = Client::new(Arc::new(Tls::new(version, true, None).unwrap()), Rc::new(Net::default()), Arc::new(HttpSettings::default()), false, Duration::from_secs(3));
+            let client = Client::new(Arc::new(Tls::new(version, true, None).unwrap()), Rc::new(Net::default()), Arc::new(HttpSettings { max_connections_per_host: Some(6), ..Default::default() }), false, Duration::from_secs(3));
             client.capture.set(true);
             let mut request = Prepared {
                 method: http::Method::GET, url: format!("https://127.0.0.1:{port}/").parse().unwrap(), headers: Vec::new(), body: Bytes::new(),
                 keep_alive: true, connect_timeout: None, version: None, credentials: None,
+                header_names: None, route: None, response_timeout: Duration::from_secs(3), queued: Default::default(),
             };
-            let first = client.send(&mut request, true, false).await.unwrap().stats.unwrap();
-            let second = client.send(&mut request, true, false).await.unwrap().stats.unwrap();
+            let first = client.send(&mut request, BodyMode::Keep, false).await.unwrap().stats.unwrap();
+            let second = client.send(&mut request, BodyMode::Keep, false).await.unwrap().stats.unwrap();
             assert!(!first.reused);
             assert!(second.reused);
             assert_eq!(first.connection.tls_version.as_deref(), Some("TLSv1_3"));
