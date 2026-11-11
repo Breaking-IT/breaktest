@@ -68,8 +68,9 @@ A stand-alone app: `pnpm tauri build --bundles app` (a plain `cargo build` of th
 loads the interface from the dev server and shows a blank window without it).
 
 It starts the `bt` engine as a separate process for Validate and Run, so build that first
-(`cargo build --release -p bt-cli`). In development, Studio prefers this release engine
-over a CLI in `target/debug`; `BT_BIN` overrides both. `pnpm dev` alone serves the interface in a browser with
+(`cargo build --release -p bt-cli`). In development, Studio uses whichever of
+`target/release/bt` and `target/debug/bt` was built last (release on a tie), so rebuild
+the engine after pulling; `BT_BIN` overrides both. `pnpm dev` alone serves the interface in a browser with
 stand-in data, for interface work.
 
 Studio shows the standalone engine path and PID during a run. Its **CSV results…** button
