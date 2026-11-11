@@ -359,15 +359,15 @@ fn assertions_pass() {
             - {contains: 'id=', in: {variable: page}}
             - {regex: '^id=\d+$', in: {variable: page}}
       - request:
-          name: Not 500 accepts 404
-          path: /status/404
+          name: Not 500 accepts 200
+          path: /status/200
           assert: [{not: {status: 500}}]
       - request:
           name: Size in MB
           path: /big
           assert: [{size: {min: 2KB, max: 2MB}}]
 "#));
-    for name in ["Page", "Variable and statuses", "Not 500 accepts 404", "Size in MB"] {
+    for name in ["Page", "Variable and statuses", "Not 500 accepts 200", "Size in MB"] {
         passed(&summary, name);
     }
 }
@@ -378,6 +378,7 @@ fn assertions_fail_with_clear_messages() {
       - request: {name: Wrong status, path: /status/503, assert: [{status: 2xx}]}
       - request: {name: Excluded status, path: /status/500, assert: [{not: {status: [500, 502]}}]}
       - request: {name: Default 4xx, path: /status/404}
+      - request: {name: Not 500 still fails 404, path: /status/404, assert: [{not: {status: 500}}]}
       - request: {name: Header missing, path: /page, assert: [{header: {name: X-Missing}}]}
       - request: {name: Header value, path: /page, assert: [{header: {name: X-Token, contains: nope}}]}
       - request: {name: Header present, path: /page, assert: [{not: {header: {name: X-Token}}}]}
@@ -393,6 +394,7 @@ fn assertions_fail_with_clear_messages() {
     failed_with(&summary, "Wrong status", "status 503, expected 2xx");
     failed_with(&summary, "Excluded status", "status 500, which `not` excludes");
     failed_with(&summary, "Default 4xx", "status 404");
+    failed_with(&summary, "Not 500 still fails 404", "status 404");
     failed_with(&summary, "Header missing", "header `x-missing` is missing");
     failed_with(&summary, "Header value", "header `x-token` is `tok-1`, expected it to contain `nope`");
     failed_with(&summary, "Header present", "header `x-token` is present");
@@ -471,4 +473,36 @@ fn review_fixes() {
         passed(&summary, name);
     }
     assert_eq!(outcome(&summary, "Each part").0, 2);
+}
+
+/// Review fixes: a timeBox pass that never waits does not spin; native `==` against a number
+/// compares numbers; condition `matches` takes Java syntax and `${...}`.
+#[test]
+fn review_fixes_conditions_and_time_box() {
+    let summary = run("review-conditions", &plan(r#"
+      - timeBox:
+          for: 300ms
+          steps:
+            - counter: {variable: passes, start: 1}
+            - if: {condition: 'false', then: [{request: {name: Never, path: /status/200}}]}
+      - if: {condition: '${passes} < 1000', then: [{request: {name: Few passes, path: /status/200}}]}
+      - set: {zero: '0.0', page: '<input value="x">', pat: 'val.e'}
+      - if:
+          condition: '${zero} == 0'
+          then: [{request: {name: Numbers equal, path: /status/200}}]
+      - if:
+          condition: "${zero} == '0'"
+          then: [{request: {name: Quoted compared as number, path: /status/200}}]
+          else: [{request: {name: Quoted is text, path: /status/200}}]
+      - if:
+          condition: "${page} matches '\\<input'"
+          then: [{request: {name: Java matches, path: /status/200}}]
+      - if:
+          condition: "${page} matches '${pat}'"
+          then: [{request: {name: Dynamic matches, path: /status/200}}]
+"#));
+    for name in ["Few passes", "Numbers equal", "Quoted is text", "Java matches", "Dynamic matches"] {
+        passed(&summary, name);
+    }
+    assert!(!summary.entries.keys().any(|(_, n)| n == "Never" || n == "Quoted compared as number"));
 }

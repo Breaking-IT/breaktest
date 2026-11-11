@@ -113,18 +113,23 @@ impl Tpl {
     /// need the user they run for: use `User::render`, which handles every kind.
     pub fn render_into(&self, vars: &[Option<String>], names: &[String], out: &mut String) {
         for seg in &self.0 {
-            match seg {
-                Seg::Text(text) => out.push_str(text),
-                Seg::Var(slot) => match &vars[*slot] {
-                    Some(value) => out.push_str(value),
-                    None => {
-                        out.push_str("${");
-                        out.push_str(&names[*slot]);
-                        out.push('}');
-                    }
-                },
-                Seg::Call(..) | Seg::Expr(_) => {}
-            }
+            Self::segment_into(seg, vars, names, out);
+        }
+    }
+
+    /// One text or variable segment; function calls and expressions write nothing here.
+    pub fn segment_into(seg: &Seg, vars: &[Option<String>], names: &[String], out: &mut String) {
+        match seg {
+            Seg::Text(text) => out.push_str(text),
+            Seg::Var(slot) => match &vars[*slot] {
+                Some(value) => out.push_str(value),
+                None => {
+                    out.push_str("${");
+                    out.push_str(&names[*slot]);
+                    out.push('}');
+                }
+            },
+            Seg::Call(..) | Seg::Expr(_) => {}
         }
     }
 

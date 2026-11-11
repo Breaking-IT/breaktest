@@ -104,9 +104,13 @@ JMeter: simple If/While conditions.
     then:
       - request: {path: /next}
 ```
-`==`, `!=`, numeric `< <= > >=`, `contains`, and literal-regex `matches` support `&&`,
-`||` and parentheses. Equality compares rendered text exactly; ordering requires finite
-numbers. `defined(name)` and boolean templates are supported. Regexes compile once.
+`==`, `!=`, numeric `< <= > >=`, `contains`, and `matches` support `&&`, `||` and
+parentheses. Equality compares rendered text, except against a bare number literal
+(`${n} == 0`), where two numbers compare as numbers (`0.0 == 0`), as in JavaScript and JEXL;
+a quoted literal (`'01234'`) always compares as text. Ordering requires finite numbers.
+`matches` uses the same regular expressions as extractors (Java syntax, `${...}` allowed)
+and matches anywhere in the text. `defined(name)` and boolean templates are supported.
+Literal regexes compile once.
 Other expressions keep the JavaScript path. A native-only plan starts no V8 engine.
 
 ## Requests (WP1)
@@ -255,7 +259,9 @@ reset behavior; lifecycle steps still run once per scheduled user.
 while, forEach or timeBox. In parallel branches, running branches drain and the strongest
 abort wins (test > user > iteration > break > continue). Test stop prevents new iterations;
 already running iterations drain. Native busy loops yield periodically so timeBox deadlines
-can fire. Synchronous JavaScript cannot be preempted here; script limits belong to WP6.
+can fire. Synchronous JavaScript cannot be preempted here; script limits belong to WP6. A
+timeBox pass that never waits (no request or pause, say an `if` that was false) waits 1 ms
+before the next pass, so it does not spin a core until the deadline.
 
 Synthetic samples participate in transaction errors/byte totals. Dummy bodies appear in
 validation details, and failed dummy samples can be stored with those details. A deadline
@@ -433,7 +439,9 @@ assert:
   - status: [200, 201]           # also '2xx', or a list of both
   - not: {status: 500}
 ```
-Any check on `status`, also inside `not`, replaces the rule that 4xx and 5xx responses fail.
+A `status` check replaces the rule that 4xx and 5xx responses fail. A `status` inside `not`
+only excludes codes: `not: {status: 500}` still fails a 404, as JMeter does without
+"Ignore Status". To accept a 4xx, name it: `status: [200, 404]`.
 
 ### Header
 JMeter: Response Assertion on "Response Headers"

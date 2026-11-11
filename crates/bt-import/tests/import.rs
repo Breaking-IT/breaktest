@@ -55,7 +55,8 @@ fn a_classic_plan_becomes_a_plan_that_checks_clean() {
     has("token:\n                    source: responseHeaders\n                    regex: \"x-token: (\\\\w+)\"\n                    default: none");
     has("first:\n                    jsonpath: $.items[0].id\n");
     has("any:\n                    jsonpath: $.items[*].id\n                    match: random");
-    has("csrf:\n              boundary:\n                left: name=\"csrf\" value=\"\n                right: \"\\\"\"\n              match: all");
+    // All matches with JMeter's numbered names; no default, so a miss keeps the variable.
+    has("csrf:\n              boundary:\n                left: name=\"csrf\" value=\"\n                right: \"\\\"\"\n              compat: jmeterNames\n              match: all\n              required: false");
     has("- contains: Welcome");
     has("- notContains: Error");
     has("- status:\n                - 200\n                - 201");
@@ -92,9 +93,8 @@ fn the_report_accounts_for_every_element() {
     assert_eq!(tally("ModuleController").review, 1);
     assert_eq!(tally("UDPSampler").unsupported, 1);
     assert_eq!(tally("SomethingNew").unsupported, 1);
-    // Converted with a note: all-matches naming, the jexl condition, the script.
-    assert_eq!((tally("BoundaryExtractor").review, tally("WhileController").review, tally("JSR223PostProcessor").review), (1, 1, 1));
-    assert!(report.review.iter().any(|n| n.path.ends_with("Shop users / Group / Login / Csrf") && n.reason.contains("all matches")), "{:?}", report.review);
+    // All-matches naming converts cleanly now; the jexl condition and the script keep a note.
+    assert_eq!((tally("BoundaryExtractor").converted, tally("WhileController").review, tally("JSR223PostProcessor").review), (1, 1, 1));
     assert!(report.review.iter().any(|n| n.element == "ModuleController" && n.reason.contains("target")));
     // Every element of the file is in exactly one column.
     let counted: usize = report.elements.values().map(|t| t.converted + t.review + t.pending + t.ignored + t.unsupported + t.disabled).sum();

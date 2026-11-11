@@ -40,9 +40,11 @@ impl Check {
         self.conds.iter().any(|c| matches!(c.test, Test::Text(In::RequestHeaders, _)))
     }
 
-    /// Whether this check decides which statuses pass.
+    /// Whether this check decides which statuses pass: a `status` that must hold. A status
+    /// inside `not` only excludes, so 4xx and 5xx still fail, as in JMeter without
+    /// "Ignore Status".
     pub fn tests_status(&self) -> bool {
-        self.conds.iter().any(|c| matches!(c.test, Test::Status(_)))
+        self.conds.iter().any(|c| c.want && matches!(c.test, Test::Status(_)))
     }
 }
 

@@ -198,12 +198,25 @@ impl<'p> User<'p> {
                     Node::TimeBox { duration, steps } => {
                         let deadline = tokio::time::Instant::now() + *duration;
                         while tokio::time::Instant::now() < deadline {
-                            match tokio::time::timeout_at(deadline, self.run(steps, tx)).await {
+                            // A pass that finishes on its first poll never waited (no request,
+                            // no pause: say an `if` that was false). Rerunning it at once would
+                            // spin a core until the deadline, so such a pass waits 1 ms.
+                            let mut pass = std::pin::pin!(tokio::time::timeout_at(deadline, self.run(steps, tx)));
+                            let first = std::future::poll_fn(|cx| std::task::Poll::Ready(pass.as_mut().poll(cx))).await;
+                            let (result, waited) = match first {
+                                std::task::Poll::Ready(result) => (result, false),
+                                std::task::Poll::Pending => (pass.await, true),
+                            };
+                            match result {
                                 Err(_) | Ok(Err(Abort::BreakLoop)) => break,
                                 Ok(Ok(())) | Ok(Err(Abort::ContinueLoop)) => {}
                                 Ok(Err(abort)) => return Err(abort),
                             }
-                            tokio::task::yield_now().await;
+                            if waited {
+                                tokio::task::yield_now().await;
+                            } else {
+                                tokio::time::sleep_until(deadline.min(tokio::time::Instant::now() + Duration::from_millis(1))).await;
+                            }
                         }
                     }
                     Node::Stop(s) => {

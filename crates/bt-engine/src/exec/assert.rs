@@ -18,7 +18,10 @@ fn short(text: &str) -> &str {
 impl<'p> User<'p> {
     pub(super) fn check(&self, request: &Request, seen: &Seen, problems: &mut Vec<String>) {
         let response = seen.response;
-        if response.status >= 400 && !request.checks.iter().any(Check::tests_status) {
+        // 4xx and 5xx fail unless a `status` check accepts them. A `not: {status}` naming this
+        // very code says so more clearly below, so the plain message is left out then.
+        let excluded = || request.checks.iter().flat_map(|c| &c.conds).any(|c| !c.want && matches!(&c.test, Test::Status(r) if r.iter().any(|&(lo, hi)| (lo..=hi).contains(&response.status))));
+        if response.status >= 400 && !request.checks.iter().any(Check::tests_status) && !excluded() {
             problems.push(format!("status {}", response.status));
         }
         for check in &request.checks {

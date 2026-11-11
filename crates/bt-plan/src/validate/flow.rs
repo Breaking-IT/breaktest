@@ -14,19 +14,16 @@ impl Checker<'_> {
                     Expr::Or(a, b) | Expr::And(a, b) => {
                         patterns(a).into_iter().chain(patterns(b)).collect()
                     }
-                    Expr::Compare(_, op, b) if op == "matches" => vec![b],
+                    Expr::Compare(_, op, b, _) if op == "matches" => vec![b],
                     _ => vec![],
                 }
             }
             for p in patterns(&expr) {
-                if p.contains("${") {
-                    self.error(
-                        file,
-                        here,
-                        "condition-regex",
-                        "native matches requires a literal pattern",
-                    );
-                } else if let Err(e) = regex::Regex::new(p) {
+                // The same regular expressions as extractors and assertions: Java syntax works,
+                // and a pattern holding `${...}` is checked when it is filled in.
+                if !p.contains("${")
+                    && let Err(e) = crate::pattern::Pattern::new(p)
+                {
                     self.error(
                         file,
                         here,
