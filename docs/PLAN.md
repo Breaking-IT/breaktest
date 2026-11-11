@@ -95,6 +95,7 @@ breaktest-rs/
     bt-engine      scheduler, VU runtime, step executors, extract/assert, data sources
     bt-metrics     sample events, per-second aggregation, histograms, sinks
     bt-writer-db   BreakTest DB writer (breaktest-db-v1)
+    bt-writer-csv  streaming request and transaction CSV writer
     bt-control     control protocol shared by engine, CLI and Studio
     bt-recorder    recording proxy, HAR import, correlation suggestions
     bt-cli         the `bt` binary: check / validate / run / record / fmt
@@ -104,7 +105,7 @@ breaktest-rs/
   examples/
 ```
 
-**Engine and Studio are separate processes.** Studio starts `bt` as a sidecar and talks to it over the control protocol (length-prefixed messages on stdio or a local socket). The UI can never take CPU from the load generator, and CLI, CI and later the platform agent run the exact same binary. Studio's Rust side links `bt-plan` directly for parsing, validation and formatting, so editing feedback needs no process hop.
+**Engine and Studio are separate processes.** Studio starts the standalone `bt` binary. The current protocol is newline-delimited JSON events on stdout, diagnostics on stderr, and a `stop` line on stdin with `--control`. CLI, CI and Studio execute the same binary. The processes have separate event loops but still share the machine’s CPU and memory. Studio's Rust side links `bt-plan` directly for parsing, validation and formatting, so editing feedback needs no process hop.
 
 ### Engine (`bt-engine`, `bt-http`)
 
@@ -260,3 +261,131 @@ Phases 1–2 start right after the benchmark harness is running; 3 waits for you
 
 - The new repo lives outside this session's folder; directory access to `~/git/breakingit/breaktest-rs` is requested at the start. The JMeter fork repo is not modified.
 - Open points that do not block Phase 0: product/repo name, licence, and the standalone token flow for BreakTest DB.
+
+## Implementation checkpoint — 2026-11-11
+
+- Studio now has a collapsible plan explorer (including transactions and parallel groups),
+  expand/collapse-all, arrow-key navigation, and automatic ancestor expansion when selecting
+  through the command palette. Disclosure controls do not change the selected step.
+- Explorer and results sizes can be changed by dragging dividers or using their arrow keys.
+  The explorer can move to either side. Results can dock below/beside the editor, hide, or
+  float in a movable, resizable in-app window. Dock position and panel sizes persist locally;
+  Reset layout restores defaults. Separate OS pop-out windows remain future work.
+- Studio stops launching a run when saving the edited plan fails.
+- `examples/benchmark-rust` translates the supplied `BenchMark_Rust.jmx` purchase scenario
+  into native YAML with JavaScript hooks and four protocol entry points. The initial live
+  replay completed all 97 requests and 11 transactions without errors; forced HTTP/1.1,
+  HTTP/2 and HTTP/3 replays also passed. See its README for
+  the mapping, regression checks, and remaining parity boundaries.
+
+### Studio editing follow-up
+
+- Drag/drop reorders steps, moves steps between flows/controllers, and reorders flows,
+  scenarios and profiles. Workloads can move between scenarios. The top/bottom of a row
+  inserts before/after; its middle appends inside a group (the `then` branch for `if`).
+  Moves operate on the open YAML document, preserve node comments, and reject cycles,
+  incompatible lists and aliases moved ahead of their anchors. Included files remain
+  separate editing surfaces; they are not rewritten by a drop on an include node.
+- Request settings now have Parameters, Body, Headers, Assertions, Extractors, Scripts and
+  Advanced tabs. Method, target and name stay visible; hooks can be edited inline or by
+  script-file reference. Tabs support arrow-key navigation.
+- YAML has Collapse all, Collapse requests and Expand all. Folded step bodies display their
+  name (or method/path fallback), and explorer navigation reveals the selected folded step.
+- Frontend regression checks: `cd apps/studio && pnpm test` (Node 22.6+ for type stripping),
+  plus `pnpm check` and `pnpm build`. Browser interaction checks cover dropping a request
+  inside a transaction, header edits, tab switching, named folds and fold navigation.
+
+### Standalone execution and CSV follow-up
+
+- Explorer dragging uses pointer capture and explicit before/after/inside targets, avoiding
+  native webview drag interception. A selected nested sampler also has a Move out action.
+  Verified dragging a sampler above its parallel parent updates both tree and YAML.
+- Studio retains only parser/recorder dependencies; it does not link `bt-engine`.
+  Validate and Run spawn `bt`, show its executable and PID, and stream events to results.
+  Stop requests a graceful drain instead of killing the child and losing buffered output.
+- `bt-writer-csv` runs alongside the DB sink, with `--csv` on both Validate and Run and a
+  Studio output picker. CSV failures are visible and cause a failing exit status; existing
+  files are preserved. See README for columns, units, queue bounds and stop semantics.
+- Tests cover CSV escaping, concurrent producers, overflow, complete engine sample output,
+  and standalone subprocess validation, overwrite refusal, live events and stop/drain.
+
+### Element creation and validation feedback
+
+- Explorer right-click / Add menu inserts all supported step types into the YAML AST,
+  with before/after/inside placement, unique flow IDs, and a New test plan action.
+  Existing comments are retained. CSV and include paths must be filled in by the user.
+- Validation skips simulated think time while preserving load-run behaviour. Standalone
+  events now include startup phase and requestStart, with ticks during validation too.
+  Studio reveals hidden results, displays pending requests and elapsed time, and exposes
+  engine diagnostics and the final exit status.
+- Regression tests cover all insertion templates, sibling/conditional placement and unique
+  flow keys, plus immediate streamed request-start and progress against a slow local server.
+
+### BreakTest JMX parity fixture
+
+- Added a reviewed conversion tool for the supplied `stl_sample.jmx` archive, with
+  executable-element rejection, per-flow inventory and source mapping. Generated
+  plans and account/recording data remain outside the repository. See `tools/README.md`.
+- Current active fixture: 506 requests, 8 transactions, 47 parallel controllers,
+  22 regex extractors, 8 assertions, 7 transaction delays, and one Groovy ticket
+  logger translated to JavaScript. Disabled backup remains a disabled scenario.
+- Runtime think-time templates preserve variable-based millisecond delays; validation
+  skips waits. JavaScript `response.select` supports the source Jsoup ticket logger
+  using parsed HTML, nested CSS selection and text extraction.
+- Offline playback exercises all 506 requests, including the purchased-ticket log.
+  Six original font responses have status 0 and remain visible replay failures.
+  This is not a claim of live authentication or purchase parity.
+
+### Header tables, search/flags and completion
+
+- Request headers, default headers and reusable header profiles use Name/Value tables.
+  Edits preserve comments/string values and reject case-insensitive duplicate names.
+- HAR conversion extracts common and repeated header sets into reusable profiles. Each
+  request applies only matching groups, preserving preflight headers. Requests list groups
+  in order with add/remove/up/down controls. The engine applies defaults, each group in
+  order, then request headers; matching names override case-insensitively.
+- Plan search supports text/regex, case sensitivity, whole-plan/flow/subtree scopes,
+  multiple field areas, header/parameter name/value filters, and element-type flagging.
+  Matches have review checkboxes, previous/next navigation and before/after replacement
+  previews. Users can replace selected/all fields, remove rows/elements, clean empty
+  controllers and undo the latest search edit. Explorer flags auto-expand ancestors and
+  can be toggled or cleared. Search waits for the edited outline to be checked.
+- Schema-based YAML completion suggests applicable keys, enums, methods, flow/profile
+  references and header group names. Variable hints index profile values and the selected
+  flow's set/extract/CSV/loop/inline-script variables. Both YAML and UI fields complete
+  `${...}`; UI inputs/textareas use an accessible keyboard popup. Escaped literals and
+  editing inside an existing variable are covered by regression tests.
+- Scope: search operates on the open native YAML plan. Separate include files and archived
+  JMeter recorded responses are not part of that document; raw YAML Find/Replace remains
+  available alongside structured plan search.
+- Verification: frontend regression tests plus Svelte checks/build; HAR tests compare
+  effective headers request-by-request including OPTIONS; a real HTTP engine test checks
+  header override order/casing. Browser checks cover header tables/group ordering, UI and
+  YAML completion, replacement preview/apply/undo, flags, multi-area search and cleanup.
+
+### Native parity follow-up
+
+- Transaction `delay` and `pacing` use the same fixed/random/Gaussian duration model as
+  native `think` steps. Ranges accept variable templates. Delay is before measured work;
+  pacing waits for a minimum cycle duration after recording. Validate skips waits.
+- Native regex extraction can use `source: responseHeaders`; CSS extraction supports text
+  or an attribute via `group`. The STL conversion now uses native extractors and timing,
+  retaining JavaScript only for scripted logic, argument preparation and ticket logging.
+- All HTTP transports decode gzip, Brotli, zlib/raw deflate, Zstandard and stacked
+  encodings before extraction/inspection. Unsupported/damaged data fails explicitly.
+- Studio and CLI offer an execution error-policy override, retaining workload settings
+  when no override is selected. Validation samples carry source paths, so double-click
+  navigation distinguishes duplicate sampler names and selects the current UI/YAML node.
+- The YAML search panel uses themed controls and a two-row layout. Script references can
+  be edited in UI, saved back with external-change detection, or moved inline. Inline
+  scripts can be saved to a new reference file. "Inline all scripts" embeds all executable
+  JavaScript references without altering arbitrary request JSON data or deleting files.
+
+### Studio import and node controls follow-up
+
+- HAR host selection now groups registrable domains, supports expansion and whole-group/partial selection, and keeps private suffix tenants separate.
+- HAR pauses are emitted as transaction `delay`, retaining the recorded inter-transaction gap and leaving the first transaction without an artificial initial wait.
+- Context-menu elements are grouped into Samplers, Controllers, Timers, and Data/configuration.
+- Steps support an optional sibling `enabled: false`; Studio retains their editable outline, while the CLI checker/compiler skip disabled execution and external includes/scripts. Scenarios retain their existing enabled flag.
+- Generated HAR/JMX plans and new UI elements omit optional runtime defaults. Required workload settings and deliberate overrides remain explicit.
+- Covered by host grouping/selection, editor enable/move, native round-trip/outline, HAR timing, and standalone CLI check/validate/run tests.
