@@ -76,6 +76,7 @@ globalThis.response = Object.freeze({
     get body() { return __res(1); },
     header: (name) => __res(2, text(name)),
     json: () => JSON.parse(__res(1)),
+    select: (selector, html) => JSON.parse(__res(3, text(selector), html === undefined ? undefined : text(html))),
 });
 globalThis.request = Object.freeze({
     get method() { return __req(0); },
@@ -178,6 +179,19 @@ fn res_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, m
     match args.get(0).int32_value(scope).unwrap_or(-1) {
         0 => rv.set(v8::Integer::new(scope, response.status as i32).into()),
         1 => set_text(scope, &mut rv, &String::from_utf8_lossy(&response.body)),
+        3 => {
+            let selector_text = arg(scope, &args, 1);
+            let selector = match scraper::Selector::parse(&selector_text) {
+                Ok(selector) => selector,
+                Err(error) => return throw(scope, &format!("invalid CSS selector: {error}")),
+            };
+            let html = if args.get(2).is_undefined() { String::from_utf8_lossy(&response.body).into_owned() } else { arg(scope, &args, 2) };
+            let document = scraper::Html::parse_fragment(&html);
+            let matches: Vec<_> = document.select(&selector).map(|element| serde_json::json!({
+                "text": element.text().collect::<String>(), "html": element.inner_html(),
+            })).collect();
+            set_text(scope, &mut rv, &serde_json::to_string(&matches).unwrap());
+        }
         _ => {
             let name = arg(scope, &args, 1);
             if let Some(value) = response.headers.get(name.as_str()).and_then(|v| v.to_str().ok()) {
@@ -365,6 +379,34 @@ mod tests {
         assert_eq!(engine.run(3, &call(0)).unwrap_err(), "order 2 was refused");
         let error = engine.run(4, &call(0)).unwrap_err();
         assert!(error.contains("s4") && error.contains("line 2"), "{error}");
+    }
+
+    #[test]
+    fn purchased_ticket_translation_uses_nested_html_and_preserves_leading_zeroes() {
+        let code = format!("{}\nvars.set('tickets', JSON.stringify(ticketNumbers));", include_str!("../../../tools/jmx-translations/purchased-tickets.js"));
+        let mut engine = engine(&[(&code, Kind::Body), ("response.select('[')", Kind::Body)]);
+        let vars = RefCell::new(vec![]);
+        let extra = RefCell::new(HashMap::new());
+        let slots = HashMap::new();
+        let mut response = Response {
+            status: 200, headers: http::HeaderMap::new(),
+            body: Bytes::from_static(br#"<ul>
+              <li class="purchased-ticket-number-list__item"><span>Lotnummer:</span><div class="ticket-letters"><span>A</span> <span>B</span></div><div class="ticket-numbers"><span>0</span><strong>1234</strong></div></li>
+              <li class="purchased-ticket-number-list__item"><div class="ticket-letters"> C&amp;D </div><div class="ticket-numbers"> 00999 </div></li>
+              <li class="purchased-ticket-number-list__item"><div class="ticket-letters">XX</div></li>
+            </ul>"#),
+            latency: std::time::Duration::ZERO, connect: None, sent: 0, received: 0, http2: false, wire: None,
+        };
+        {
+            let call = Call { vars: &vars, extra: &extra, slots: &slots, request: None, response: Some(&response), user: 1, iteration: 0, verbose: true };
+            engine.run(0, &call).unwrap();
+            assert_eq!(extra.borrow().get("tickets").unwrap(), r#"["AB01234","C&D00999"]"#);
+            assert!(engine.run(1, &call).unwrap_err().contains("invalid CSS selector"));
+        }
+        response.body = Bytes::from_static(b"<html>No tickets</html>");
+        let call = Call { vars: &vars, extra: &extra, slots: &slots, request: None, response: Some(&response), user: 1, iteration: 0, verbose: true };
+        engine.run(0, &call).unwrap();
+        assert_eq!(extra.borrow().get("tickets").unwrap(), "[]");
     }
 
     #[test]

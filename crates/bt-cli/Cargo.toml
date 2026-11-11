@@ -12,5 +12,6 @@ path = "src/main.rs"
 bt-plan = { path = "../bt-plan" }
 bt-engine = { path = "../bt-engine" }
 bt-writer-db = { path = "../bt-writer-db" }
+bt-recorder = { path = "../bt-recorder" }
 clap = { version = "4", features = ["derive", "env"] }
 serde_json = "1"

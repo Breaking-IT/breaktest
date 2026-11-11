@@ -5,6 +5,8 @@ members = [
     "crates/bt-cli",
     "crates/bt-engine",
     "crates/bt-writer-db",
+    "crates/bt-writer-csv",
+    "crates/bt-recorder",
     "apps/studio/src-tauri",
     "benches/script-engines/common",
     "benches/script-engines/native",

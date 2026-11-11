@@ -83,7 +83,7 @@ fn run(name: &str, yaml: String) -> Summary {
     let loaded = bt_plan::check(&path);
     assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics.iter().map(|d| d.to_string()).collect::<Vec<_>>());
     let program = bt_engine::compile(&loaded).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
-    bt_engine::run(Arc::new(program), &Options { scenario: None, profile: None, workers: Some(2), insecure: true, validate: false, quiet: true, writer: None, events: false }).unwrap()
+    bt_engine::run(Arc::new(program), &Options { scenario: None, profile: None, workers: Some(2), insecure: true, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None }).unwrap()
 }
 
 fn count(summary: &Summary, name: &str) -> (u64, u64) {
@@ -134,4 +134,71 @@ scenarios:
     assert_eq!(summary.errors(), 0, "{summary}");
     assert_eq!(count(&summary, "Over tcp").0, 1, "only the first user had to start on TCP\n{summary}");
     assert_eq!(count(&summary, "Over h3").0, 5, "{summary}");
+}
+
+/// A proxy that only opens tunnels (HTTP CONNECT), and counts them.
+fn tunnel_proxy() -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let tunnels = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = tunnels.clone();
+    std::thread::spawn(move || {
+        for client in listener.incoming().flatten() {
+            let counter = counter.clone();
+            std::thread::spawn(move || {
+                let mut client = client;
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if client.read(&mut byte).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                let text = String::from_utf8_lossy(&head).into_owned();
+                let Some(target) = text.strip_prefix("CONNECT ").and_then(|rest| rest.split(' ').next()) else { return };
+                // The proxy resolves the name itself, as a real one does.
+                let Ok(mut server) = std::net::TcpStream::connect(target.replace("localhost", "127.0.0.1")) else { return };
+                counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let _ = client.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n");
+                let (mut client_read, mut server_write) = (client.try_clone().unwrap(), server.try_clone().unwrap());
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut client_read, &mut server_write);
+                });
+                let _ = std::io::copy(&mut server, &mut client);
+            });
+        }
+    });
+    (port, tunnels)
+}
+
+#[test]
+fn https_goes_through_a_proxy_tunnel_and_a_request_can_pick_its_version() {
+    let (tcp, udp) = servers();
+    let (proxy_port, tunnels) = tunnel_proxy();
+    let yaml = format!(
+        r#"
+version: 2
+name: Tunnel
+defaults:
+  http:
+    version: "1.1"
+    proxy: {{url: 'http://127.0.0.1:{proxy_port}', exclude: [127.0.0.1]}}
+flows:
+  main:
+    steps:
+      - request: {{name: Tunnelled, url: 'https://localhost:{tcp}/', assert: [{{jsonpath: $.proto, equals: tcp}}]}}
+      - request: {{name: Tunnelled again, url: 'https://localhost:{tcp}/', assert: [{{jsonpath: $.proto, equals: tcp}}]}}
+      # HTTP/3 does not go through a proxy: this request to an excluded address picks it for itself.
+      - request: {{name: Own version, url: 'https://127.0.0.1:{udp}/', version: "3", assert: [{{jsonpath: $.proto, equals: h3}}]}}
+scenarios:
+  one: {{workloads: [{{flow: main, users: 2, iterations: 2}}]}}
+"#
+    );
+    let summary = run("tunnel", yaml);
+    assert_eq!(summary.errors(), 0, "{summary}");
+    assert_eq!(count(&summary, "Own version"), (4, 0), "{summary}");
+    // One tunnel per user: the second request reuses the kept-alive connection inside it.
+    assert_eq!(tunnels.load(std::sync::atomic::Ordering::Relaxed), 2, "{summary}");
 }

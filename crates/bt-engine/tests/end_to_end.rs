@@ -36,7 +36,7 @@ fn run(name: &str, yaml: &str, options: Options) -> Summary {
 }
 
 fn options() -> Options {
-    Options { scenario: None, profile: None, workers: Some(2), insecure: false, validate: false, quiet: true, writer: None, events: false }
+    Options { scenario: None, profile: None, workers: Some(2), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None }
 }
 
 fn count(summary: &Summary, kind: Kind, name: &str) -> (u64, u64) {
@@ -329,4 +329,257 @@ scenarios:
     let summary = run("uploads", &yaml, options());
     assert_eq!(summary.errors(), 0, "{summary}");
     assert_eq!(summary.requests(), 5);
+}
+
+/// A minimal forward proxy: passes requests on unchanged and counts them. With `CONNECT` it
+/// opens a tunnel. It insists on the credentials `proxyuser:proxypass`.
+fn proxy() -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = seen.clone();
+    std::thread::spawn(move || {
+        for client in listener.incoming().flatten() {
+            let counter = counter.clone();
+            std::thread::spawn(move || {
+                let mut client = client;
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if client.read(&mut byte).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                let text = String::from_utf8_lossy(&head).into_owned();
+                // proxyuser:proxypass
+                if !text.to_ascii_lowercase().contains("proxy-authorization: basic chjvehl1c2vyonbyb3h5cgfzcw==") {
+                    let _ = client.write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\ncontent-length: 0\r\n\r\n");
+                    return;
+                }
+                counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let first = text.lines().next().unwrap_or("");
+                let target = first.split(' ').nth(1).unwrap_or("");
+                let tunnel = first.starts_with("CONNECT ");
+                let authority = if tunnel { target.to_owned() } else { target.trim_start_matches("http://").split('/').next().unwrap_or("").to_owned() };
+                let Ok(mut server) = std::net::TcpStream::connect(&authority) else { return };
+                if tunnel {
+                    let _ = client.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n");
+                } else {
+                    let _ = server.write_all(&head);
+                }
+                let (mut client_read, mut server_write) = (client.try_clone().unwrap(), server.try_clone().unwrap());
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut client_read, &mut server_write);
+                });
+                let _ = std::io::copy(&mut server, &mut client);
+            });
+        }
+    });
+    (port, seen)
+}
+
+#[test]
+fn proxy_fixed_hosts_keep_alive_and_connect_timeout() {
+    let base = server();
+    let port: u16 = base.rsplit(':').next().unwrap().parse().unwrap();
+    let (proxy_port, through_proxy) = proxy();
+    // `direct.test` does not exist in DNS: the plan gives it an address, and it bypasses the proxy.
+    let yaml = format!(
+        r#"
+version: 2
+name: Connections
+defaults:
+  http:
+    baseUrl: http://127.0.0.1:{port}
+    hosts: {{direct.test: 127.0.0.1}}
+    proxy: {{url: 'http://127.0.0.1:{proxy_port}', username: proxyuser, password: proxypass, exclude: [direct.test]}}
+flows:
+  main:
+    steps:
+      - request: {{name: Via proxy, path: /headers, assert: [{{jsonpath: $.host, equals: '127.0.0.1:{port}'}}]}}
+      - request: {{name: Direct, url: 'http://direct.test:{port}/headers', assert: [{{jsonpath: $.host, equals: 'direct.test:{port}'}}]}}
+      - request: {{name: Closing, path: /headers, keepAlive: false, assert: [{{jsonpath: $.connection, equals: close}}]}}
+      - request: {{name: Kept, path: /headers, assert: [{{status: 200}}]}}
+      - request: {{name: Unreachable, url: 'http://10.255.255.1:81/', connectTimeout: 300ms}}
+scenarios:
+  one: {{workloads: [{{flow: main, users: 1, iterations: 2}}]}}
+"#
+    );
+    let summary = run("connections", &yaml, options());
+    for name in ["Via proxy", "Direct", "Closing", "Kept"] {
+        assert_eq!(count(&summary, Kind::Request, name), (2, 0), "{name}\n{summary}");
+    }
+    // Three proxied requests per iteration; the direct one never reached the proxy.
+    assert_eq!(through_proxy.load(std::sync::atomic::Ordering::Relaxed) >= 2, true);
+    assert_eq!(count(&summary, Kind::Request, "Unreachable"), (2, 2));
+    assert!(summary.elapsed.as_secs_f64() < 5.0, "the connect timeout of 300 ms was not applied: {summary}");
+}
+
+#[test]
+fn authorization_and_cache_work_per_user() {
+    let yaml = r#"
+version: 2
+name: Managers
+defaults:
+  http:
+    baseUrl: BASE
+    cache: true
+    auth:
+      - {url: BASE/auth/basic, username: '${user}', password: secret}
+      - {url: BASE/auth/digest, username: anna, password: secret, mechanism: digest}
+flows:
+  main:
+    steps:
+      - set: {user: anna}
+      - request: {name: Basic, path: /auth/basic, assert: [{jsonpath: $.user, equals: anna}]}
+      - request: {name: Digest, path: /auth/digest, assert: [{jsonpath: $.user, equals: anna}]}
+      - request: {name: Digest again, path: /auth/digest, assert: [{status: 200}]}
+      - request: {name: Tag first, path: /cached/tag, assert: [{status: 200}]}
+      - request: {name: Tag again, path: /cached/tag, assert: [{status: 304}]}
+      - request: {name: Fresh first, path: /cached/fresh, assert: [{status: 200}]}
+      - request: {name: Fresh again, path: /cached/fresh, assert: [{status: 304}]}
+      - request: {name: No credentials here, path: /api/home, assert: [{status: 200}]}
+scenarios:
+  one: {workloads: [{flow: main, users: 1, iterations: 1}]}
+"#
+    .replace("BASE", &server());
+    let summary = run("managers", &yaml, options());
+    assert_eq!(summary.errors(), 0, "{summary}");
+    assert_eq!(summary.requests(), 8);
+}
+
+#[test]
+fn csv_contains_every_request_and_transaction() {
+    let path = std::env::temp_dir().join(format!("bt-csv-e2e-{}-{}.csv", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    let mut opts = options();
+    opts.csv = Some(path.clone());
+    let summary = run("csv-results", &SHOP.replace("BASE", &server()), opts);
+    let count: u64 = summary.entries.values().map(|entry| entry.count).sum();
+    assert_eq!(summary.csv_written.as_ref().unwrap().as_ref().unwrap(), &count);
+    let contents = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(contents.lines().count() as u64, count + 1);
+    assert!(contents.contains(",request,Home,Open homepage,true,200,"));
+    assert!(contents.contains(",transaction,Open homepage,,true,,"));
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn header_groups_merge_in_order_case_insensitively_before_request_headers() {
+    let yaml=r#"version: 2
+name: Header precedence
+defaults:
+  http: {baseUrl: BASE}
+  headers: {X-Shared: default, X-Default: retained}
+headerProfiles:
+  first: {x-shared: first, X-First: retained}
+  last: {X-SHARED: last}
+flows:
+  main:
+    steps:
+      - request:
+          name: Group order
+          path: /headers
+          useHeaders: [first, last]
+          assert: [{jsonpath: '$["x-shared"]', equals: last}, {jsonpath: '$["x-default"]', equals: retained}, {jsonpath: '$["x-first"]', equals: retained}]
+      - request:
+          name: Request override
+          path: /headers
+          useHeaders: [last, first]
+          headers: {x-SHARED: request}
+          assert: [{jsonpath: '$["x-shared"]', equals: request}]
+scenarios:
+  smoke:
+    workloads: [{flow: main, users: 1, iterations: 1}]
+"#;
+    let summary=run("header-order",&yaml.replace("BASE",&server()),options());
+    assert_eq!(summary.requests(),2);
+    assert_eq!(summary.errors(),0);
+}
+
+#[test]
+fn runtime_think_time_waits_in_runs_but_not_validation() {
+    let yaml = format!(r#"
+version: 2
+name: Dynamic delay
+flows:
+  main:
+    steps:
+      - set: {{pause: '120'}}
+      - think: '${{pause}}ms'
+      - request: {{name: After pause, url: '{}/api/home'}}
+scenarios:
+  test:
+    workloads: [{{flow: main, users: 1, iterations: 1}}]
+"#, server());
+    let summary = run("dynamic-delay", &yaml, options());
+    assert_eq!(count(&summary, Kind::Request, "After pause"), (1, 0));
+    assert!(summary.elapsed.as_millis() >= 120);
+    // A very long duration makes accidental sleeping during validation apparent.
+    let validation = yaml.replace("pause: '120'", "pause: '3600000'");
+    let summary = run("dynamic-delay-validation", &validation, Options { validate: true, ..options() });
+    assert_eq!(count(&summary, Kind::Request, "After pause"), (1, 0));
+    assert!(summary.elapsed.as_secs() < 10);
+    let invalid = yaml.replace("pause: '120'", "pause: invalid");
+    let summary = run("dynamic-delay-invalid", &invalid, options());
+    assert_eq!(count(&summary, Kind::Request, "Think time"), (1, 1));
+    assert!(!summary.entries.contains_key(&(Kind::Request, "After pause".into())));
+}
+
+#[test]
+fn native_extractors_and_brotli_need_no_javascript() {
+    let yaml=r#"version: 2
+name: Native extraction
+flows:
+  main:
+    steps:
+      - request:
+          url: BASE/native-extract
+          extract:
+            state: {regex: '[?&]state=([^&\s]+)', source: responseHeaders}
+            hidden: {css: 'input[name="state"]', group: value}
+            tickets: {css: '.ticket', match: all}
+      - request:
+          url: BASE/brotli
+          extract: {token: {jsonpath: $.token}}
+          assert: [{contains: brotli-decoded}]
+      - request:
+          name: Extracted values
+          url: BASE/headers
+          headers: {X-State: '${state}', X-Hidden: '${hidden}', X-Token: '${token}'}
+          assert:
+            - {jsonpath: '$["x-state"]', equals: abc123}
+            - {jsonpath: '$["x-hidden"]', equals: 'html&value'}
+            - {jsonpath: '$["x-token"]', equals: brotli-decoded}
+scenarios:
+  test: {workloads: [{flow: main, users: 1, iterations: 1}]}
+"#;
+    let summary=run("native-extraction",&yaml.replace("BASE",&server()),options());
+    assert_eq!(summary.requests(),3);assert_eq!(summary.errors(),0);
+}
+
+#[test]
+fn native_transaction_delay_and_pacing_exclude_waits_from_transaction_sample() {
+    let yaml=r#"version: 2
+name: Native timing
+flows:
+  main:
+    steps:
+      - set: {minimum: '100', maximum: '100'}
+      - think: {random: {min: '${minimum}ms', max: '${maximum}ms'}}
+      - transaction:
+          name: Timed
+          delay: 100ms
+          pacing: 300ms
+          steps: [{request: {url: BASE/api/home}}]
+scenarios:
+  test: {workloads: [{flow: main, users: 1, iterations: 1}]}
+"#;
+    let summary=run("native-transaction-timing",&yaml.replace("BASE",&server()),options());
+    assert_eq!(summary.errors(),0);assert!(summary.elapsed.as_millis()>=400);
+    let tx=&summary.entries[&(Kind::Transaction,"Timed".into())];
+    assert!(tx.times.max()<summary.elapsed.as_micros() as u64-150_000);
+    let summary=run("native-transaction-timing-validation",&yaml.replace("BASE",&server()).replace("100ms","1h").replace("300ms","2h"),Options{validate:true,..options()});
+    assert_eq!(summary.errors(),0);assert!(summary.elapsed.as_secs()<10);
 }

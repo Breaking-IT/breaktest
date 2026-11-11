@@ -7,6 +7,7 @@ pub mod metrics;
 pub mod program;
 pub mod runner;
 pub mod script;
+pub mod settings;
 pub mod startup;
 
 pub use metrics::Summary;

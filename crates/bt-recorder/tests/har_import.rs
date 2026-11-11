@@ -1,0 +1,179 @@
+use bt_recorder::har::{self, Delay, Options, Uploads};
+use serde_json::json;
+
+fn entry(start: &str, time: f64, method: &str, url: &str, status: u16, extra: serde_json::Value) -> serde_json::Value {
+    let mut entry = json!({
+        "startedDateTime": start,
+        "time": time,
+        "serverIPAddress": "10.0.0.1",
+        "request": {"method": method, "url": url, "headers": [
+            {"name": "Host", "value": "shop.example.com"},
+            {"name": "User-Agent", "value": "Recorder/1.0"},
+            {"name": "Accept", "value": "*/*"},
+            {"name": "Cookie", "value": "session=abc"},
+            {"name": ":authority", "value": "shop.example.com"}
+        ]},
+        "response": {"status": status, "headers": []},
+        "timings": {"send": 1, "wait": time, "receive": 1}
+    });
+    if let (Some(target), Some(more)) = (entry.as_object_mut(), extra.as_object()) {
+        for (key, value) in more {
+            if key == "request" || key == "response" {
+                for (k, v) in value.as_object().unwrap() {
+                    target[key][k] = v.clone();
+                }
+            } else {
+                target.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    entry
+}
+
+fn recording() -> String {
+    json!({"log": {"entries": [
+        // First page: a redirect, then two resources fetched together.
+        entry("2026-11-10T10:00:00.000Z", 100.0, "GET", "https://shop.example.com/", 302, json!({"response": {"redirectURL": "/home"}})),
+        entry("2026-11-10T10:00:00.090Z", 200.0, "GET", "https://shop.example.com/home", 200, json!({})),
+        entry("2026-11-10T10:00:00.300Z", 300.0, "GET", "https://shop.example.com/api/products?category=shoes&page=1", 200, json!({})),
+        entry("2026-11-10T10:00:00.350Z", 100.0, "GET", "https://cdn.example.net/app.js", 200, json!({})),
+        entry("2026-11-10T10:00:00.360Z", 50.0, "GET", "https://shop.example.com/logo.png", 200, json!({"_fromCache": "memory"})),
+        entry("2026-11-10T10:00:00.400Z", 30.0, "GET", "wss://shop.example.com/live", 101, json!({"_resourceType": "websocket"})),
+        // Ten seconds later: a form post, a failing request, an upload and a JSON post.
+        entry("2026-11-10T10:00:10.600Z", 120.0, "POST", "https://shop.example.com/login?next=%2Fhome", 200, json!({"request": {"postData": {
+            "mimeType": "application/x-www-form-urlencoded", "text": "user=anna&note=costs+%245+%24%7Bnot_a_var%7D"}}})),
+        entry("2026-11-10T10:00:10.800Z", 80.0, "GET", "https://shop.example.com/api/missing", 404, json!({})),
+        entry("2026-11-10T10:00:11.000Z", 150.0, "POST", "https://shop.example.com/upload", 200, json!({"request": {"postData": {
+            "mimeType": "multipart/form-data; boundary=xyz", "params": [
+                {"name": "title", "value": "My photo"},
+                {"name": "photo", "value": "PNGDATA", "fileName": "my photo.png", "contentType": "image/png"}]}}})),
+        entry("2026-11-10T10:00:11.300Z", 90.0, "POST", "https://shop.example.com/api/orders", 201, json!({"request": {"postData": {
+            "mimeType": "application/json", "text": "{\"item\": 7, \"note\": \"a: b\"}"}}})),
+    ]}})
+    .to_string()
+}
+
+fn check(yaml: &str, files: &[(String, Vec<u8>)]) -> Vec<String> {
+    let dir = std::env::temp_dir().join(format!("bt-har-{}-{}", std::process::id(), yaml.len()));
+    std::fs::create_dir_all(dir.join("files")).unwrap();
+    for (path, bytes) in files {
+        std::fs::write(dir.join(path), bytes).unwrap();
+    }
+    let loaded = bt_plan::check_text(&dir.join("plan.yaml"), yaml);
+    loaded.diagnostics.iter().filter(|d| d.severity == bt_plan::Severity::Error).map(|d| format!("{d}")).collect()
+}
+
+#[test]
+fn the_recording_is_analysed_by_host() {
+    let har = har::parse(&recording()).unwrap();
+    let analysis = har::analyze(&har);
+    assert_eq!(analysis.requests, 10);
+    assert_eq!(analysis.hosts, vec![("shop.example.com".to_owned(), 9), ("cdn.example.net".to_owned(), 1)]);
+    assert_eq!(analysis.uploads, vec!["my photo.png".to_owned()]);
+    assert!(!analysis.explicit_transactions);
+}
+
+#[test]
+fn a_recording_becomes_a_valid_plan() {
+    let har = har::parse(&recording()).unwrap();
+    let converted = har::convert(&har, &Options { name: "Shop recording".into(), ..Options::default() });
+    let yaml = &converted.yaml;
+    assert_eq!(check(yaml, &converted.files), Vec::<String>::new(), "{yaml}");
+
+    // Cached and WebSocket entries are left out and said so; the rest is kept.
+    assert_eq!((converted.requests, converted.transactions), (8, 2), "{yaml}");
+    assert_eq!(converted.notes.len(), 2, "{:?}", converted.notes);
+    // Two transactions, split by the ten-second gap, with the recorded pause spread by 50%.
+    assert!(yaml.contains("name: 01_Transaction") && yaml.contains("name: 02_Transaction"));
+    assert!(yaml.contains("delay: {random: {min: 5000ms, max: 15000ms}}"), "{yaml}");
+    assert!(!yaml.contains("think:"), "delays belong to transactions: {yaml}");
+    for default in ["connectTimeout:", "responseTimeout:", "maxConcurrency:", "method: GET"] {
+        assert!(!yaml.contains(default), "optional default {default} should be omitted: {yaml}");
+    }
+    let loaded = bt_plan::check_text(std::path::Path::new("/tmp/har-timing.yaml"), yaml);
+    let plan = loaded.plan.unwrap();
+    let transactions = &plan.flows["recorded"].steps;
+    assert!(matches!(&transactions[0], bt_plan::model::Step::Transaction(t) if t.delay.is_none()));
+    assert!(matches!(&transactions[1], bt_plan::model::Step::Transaction(t) if t.delay.is_some()));
+    // The redirect target starts on its own; the two overlapping requests are parallel.
+    assert_eq!(yaml.matches("- parallel:").count(), 1, "{yaml}");
+    // Shared headers become explicitly applied groups; Host, Cookie and pseudo-headers are dropped.
+    assert!(yaml.contains("headerProfiles:\n  recorded-common:\n    User-Agent: Recorder/1.0\n    Accept: \"*/*\""), "{yaml}");
+    assert!(!yaml.contains("Cookie") && !yaml.contains("authority") && !yaml.contains("Host:"), "{yaml}");
+    // The main origin is the base URL; the other host keeps its full URL.
+    assert!(yaml.contains("baseUrl: https://shop.example.com") && yaml.contains("url: https://cdn.example.net/app.js"), "{yaml}");
+    // Query parameters of a GET become a table; a POST keeps them in the path.
+    assert!(yaml.contains("query:\n") && yaml.contains("category: shoes") && yaml.contains("path: \"/login?next=%2Fhome\""), "{yaml}");
+    // Form, upload and raw bodies; recorded `${` is not a variable.
+    assert!(yaml.contains("form:\n") && yaml.contains("note: \"costs $5 $${not_a_var}\""), "{yaml}");
+    assert!(yaml.contains("multipart:") && yaml.contains("file: files/my_photo.png") && yaml.contains("contentType: image/png"), "{yaml}");
+    assert_eq!(converted.files, vec![("files/my_photo.png".to_owned(), b"PNGDATA".to_vec())]);
+    assert!(yaml.contains(r#"body: "{\"item\": 7, \"note\": \"a: b\"}""#), "{yaml}");
+    // The recorded 404 is accepted rather than failing every run.
+    assert!(yaml.contains("assert:\n") && yaml.contains("- status: 404"), "{yaml}");
+}
+
+#[test]
+fn options_change_hosts_names_pauses_and_uploads() {
+    let har = har::parse(&recording()).unwrap();
+    let options = Options { hosts: Some(vec!["shop.example.com".into()]), add_index: true, ignore_errors: false, idle_seconds: 60, delay: Delay::Gaussian { min_ms: 1000, max_ms: 3000 }, uploads: Uploads::ReferenceOnly, ..Options::default() };
+    let converted = har::convert(&har, &options);
+    let yaml = &converted.yaml;
+    assert!(!yaml.contains("cdn.example.net") && !yaml.contains("- status: 404"), "{yaml}");
+    assert!(yaml.contains("name: /home-002") && yaml.contains("name: /-001"), "{yaml}");
+    // One transaction with a 60 s idle limit, so no pause is written at all.
+    assert_eq!(converted.transactions, 1);
+    assert!(!yaml.contains("think:"));
+    assert!(converted.files.is_empty());
+    assert!(converted.notes.iter().any(|n| n.contains("files/my_photo.png")), "{:?}", converted.notes);
+
+    let fixed = har::convert(&har, &Options { delay: Delay::Fixed { ms: 2000 }, ..Options::default() });
+    assert!(fixed.yaml.contains("delay: 2000ms"));
+    let gaussian = har::convert(&har, &Options { delay: Delay::Gaussian { min_ms: 1000, max_ms: 3000 }, ..Options::default() });
+    assert!(gaussian.yaml.contains("delay: {gaussian: {min: 1000ms, max: 3000ms}}"));
+    assert_eq!(check(&gaussian.yaml, &gaussian.files), Vec::<String>::new());
+}
+
+#[test]
+fn recorder_markers_decide_the_transactions() {
+    let json = json!({"log": {"entries": [
+        entry("2026-11-10T10:00:00.000Z", 50.0, "GET", "https://shop.example.com/a", 200, json!({"_breaktest": {"transactionId": "t1", "transactionName": "Open shop"}})),
+        entry("2026-11-10T10:00:00.500Z", 50.0, "GET", "https://shop.example.com/b", 200, json!({"_breaktest": {"transactionId": "t1", "transactionName": "Open shop"}})),
+        entry("2026-11-10T10:00:01.000Z", 50.0, "GET", "https://shop.example.com/c", 200, json!({"_breaktest": {"transactionId": "t2", "transactionName": "Search"}})),
+    ]}})
+    .to_string();
+    let converted = har::convert(&har::parse(&json).unwrap(), &Options::default());
+    assert_eq!(converted.transactions, 2);
+    assert!(converted.yaml.contains("name: Open shop") && converted.yaml.contains("name: Search"), "{}", converted.yaml);
+}
+
+#[test]
+fn header_groups_preserve_each_recorded_request_including_preflights() {
+    use bt_plan::model::Step;
+    let mut entries=Vec::new();
+    for (i,method) in ["GET","GET","POST","POST","OPTIONS"].iter().enumerate() {
+        let mut headers=vec![json!({"name":"User-Agent","value":"Browser"})];
+        if *method != "OPTIONS" { headers.push(json!({"name":"Accept","value":"application/json"})); }
+        if *method == "POST" { headers.push(json!({"name":"X-Client","value":"web"})); }
+        entries.push(entry(&format!("2026-11-10T10:00:0{i}.000Z"),10.0,method,&format!("https://shop.example.com/{i}"),200,json!({"request":{"headers":headers}})));
+    }
+    let recording=json!({"log":{"entries":entries}}).to_string();
+    let converted=har::convert(&har::parse(&recording).unwrap(),&Options::default());
+    let loaded=bt_plan::check_text(std::path::Path::new("/tmp/header-groups.yaml"),&converted.yaml);
+    assert!(!loaded.has_errors(),"{:?}",loaded.diagnostics);
+    let plan=loaded.plan.unwrap();
+    assert!(plan.defaults.headers.is_empty());
+    assert!(plan.header_profiles.len()>=2);
+    fn requests<'a>(steps: &'a [Step], out:&mut Vec<&'a bt_plan::model::Request>) {
+        for step in steps {match step {Step::Request(r)=>out.push(r),Step::Transaction(t)=>requests(&t.steps,out),Step::Parallel(p)=>requests(&p.steps,out),_=>{}}}
+    }
+    let mut actual=Vec::new();requests(&plan.flows["recorded"].steps,&mut actual);
+    assert_eq!(actual.len(),5);
+    for (i,r) in actual.iter().enumerate() {
+        let mut merged=std::collections::BTreeMap::new();
+        for group in &r.use_headers { for (k,v) in &plan.header_profiles[group] {merged.insert(k.to_ascii_lowercase(),v.clone());} }
+        for (k,v) in &r.headers {merged.insert(k.to_ascii_lowercase(),v.clone());}
+        let expected=entries[i]["request"]["headers"].as_array().unwrap().iter().map(|h|(h["name"].as_str().unwrap().to_ascii_lowercase(),h["value"].as_str().unwrap().to_owned())).collect();
+        assert_eq!(merged,expected,"request {i}");
+    }
+}

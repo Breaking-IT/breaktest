@@ -29,10 +29,23 @@ pub struct Program {
     pub http_version: m::HttpVersion,
     /// Number of CSV sources, for per-user cursors.
     pub csv_sources: usize,
+    /// Proxy, fixed host addresses, source address, keep-alive and cache.
+    pub http: Arc<crate::settings::HttpSettings>,
+    /// Credentials by URL prefix, first match wins.
+    pub auth: Vec<AuthRule>,
+    /// Certificate chain and key files for mutual TLS.
+    pub client_certificate: Option<(std::path::PathBuf, std::path::PathBuf)>,
     /// Every script of the plan; steps refer to them by index.
     pub scripts: Vec<crate::script::Source>,
     /// Slot per variable name, for scripts.
     pub slots: std::collections::HashMap<String, usize>,
+}
+
+pub struct AuthRule {
+    pub prefix: String,
+    pub username: Tpl,
+    pub password: Tpl,
+    pub digest: bool,
 }
 
 pub struct Flow {
@@ -63,6 +76,7 @@ pub enum Shape {
 pub enum Delay {
     Fixed(Duration),
     Random(Duration, Duration),
+    Gaussian(Duration, Duration),
 }
 
 impl Delay {
@@ -70,6 +84,11 @@ impl Delay {
         match *self {
             Delay::Fixed(d) => d,
             Delay::Random(min, max) => min + (max - min).mul_f64(rng.f64()),
+            Delay::Gaussian(min, max) => {
+                // The middle of the range, three standard deviations to either end, cut off there.
+                let normal = (-2.0 * (1.0 - rng.f64()).ln()).sqrt() * (std::f64::consts::TAU * rng.f64()).cos();
+                min + (max - min).mul_f64((0.5 + normal / 6.0).clamp(0.0, 1.0))
+            }
         }
     }
 }
@@ -118,13 +137,19 @@ impl Tpl {
     }
 }
 
+pub enum RuntimeDelay {
+    Static(Delay),
+    Template(Tpl),
+    Range { min: Tpl, max: Tpl, gaussian: bool },
+}
+
 pub enum Node {
     Request(Box<Request>),
-    Transaction { name: Tpl, steps: Vec<Node> },
+    Transaction { name: Tpl, steps: Vec<Node>, source_path: Vec<String>, delay: Option<RuntimeDelay>, pacing: Option<RuntimeDelay> },
     Parallel { max: usize, steps: Vec<Node> },
     Repeat { count: Count, steps: Vec<Node> },
     ForEach { items: Items, slot: usize, steps: Vec<Node> },
-    Think(Delay),
+    Think(RuntimeDelay),
     Csv(Arc<CsvSource>),
     Set(Vec<(usize, Tpl)>),
     Script(usize),
@@ -153,6 +178,7 @@ pub struct CsvSource {
 }
 
 pub struct Request {
+    pub source_path: Vec<String>,
     pub name: Tpl,
     pub method: Method,
     pub url: Tpl,
@@ -170,6 +196,9 @@ pub struct Request {
     pub encoding: Option<&'static encoding_rs::Encoding>,
     /// The character set as the plan names it, for the Content-Type header.
     pub charset: Option<String>,
+    pub keep_alive: bool,
+    pub connect_timeout: Option<Duration>,
+    pub version: Option<m::HttpVersion>,
     /// Scripts run before sending and after the response, by index.
     pub before: Vec<usize>,
     pub after: Vec<usize>,
@@ -200,6 +229,7 @@ pub enum Json {
 }
 
 pub struct Extractor {
+    pub input: m::ExtractInput,
     pub slot: usize,
     pub source: Source,
     pub which: Which,
@@ -210,6 +240,7 @@ pub enum Source {
     Regex(Regex, usize),
     JsonPath(JsonPath),
     Header(HeaderName),
+    Css(scraper::Selector, Option<String>),
     Boundary(String, String),
 }
 
@@ -257,7 +288,7 @@ pub fn compile(loaded: &Loaded) -> Result<Program, Vec<String>> {
 
     let mut flows = IndexMap::new();
     for (id, flow) in &plan.flows {
-        let steps = c.steps(0, &flow.steps, &format!("flow `{id}`"));
+        let steps = c.steps(0, &flow.steps, &format!("flow `{id}`"), &["flows".into(), id.clone(), "steps".into()]);
         flows.insert(id.clone(), Flow { name: flow.name.clone().unwrap_or_else(|| id.clone()), steps });
     }
 
@@ -267,11 +298,34 @@ pub fn compile(loaded: &Loaded) -> Result<Program, Vec<String>> {
         scenarios.insert(id.clone(), Scenario { enabled: scenario.enabled, workloads });
     }
 
+    let http = &plan.defaults.http;
+    let proxy = match &http.proxy {
+        Some(proxy) => match crate::settings::ProxySetting::parse(&proxy.url, proxy.username.as_deref(), proxy.password.as_deref(), &proxy.exclude) {
+            Ok(proxy) => Some(proxy),
+            Err(message) => {
+                c.errors.push(message);
+                None
+            }
+        },
+        None => None,
+    };
+    let settings = crate::settings::HttpSettings {
+        keep_alive: http.keep_alive.unwrap_or(true),
+        source: http.source_address.as_deref().and_then(|a| a.parse().ok()),
+        proxy,
+        hosts: http.hosts.iter().filter_map(|(name, address)| address.parse().ok().map(|ip| (name.clone(), ip))).collect(),
+        cache: http.cache.unwrap_or(false),
+    };
+    let auth: Vec<AuthRule> = http.auth.iter().map(|a| AuthRule { prefix: a.url.clone(), username: c.tpl(&a.username), password: c.tpl(&a.password), digest: a.mechanism == Some(m::AuthMechanism::Digest) }).collect();
+    let client_certificate = http.client_certificate.as_ref().map(|cert| (loaded.dir_of(0).join(&cert.cert), loaded.dir_of(0).join(&cert.key)));
     if !c.errors.is_empty() {
         return Err(c.errors);
     }
     Ok(Program {
         name: plan.name.clone(),
+        http: Arc::new(settings),
+        auth,
+        client_certificate,
         vars: c.slots.keys().cloned().collect(),
         slots: c.slots.iter().map(|(name, slot)| (name.clone(), *slot)).collect(),
         scripts: c.scripts,
@@ -291,6 +345,7 @@ fn delay(delay: &m::ShapedDelay) -> Delay {
     match delay {
         m::ShapedDelay::Fixed(d) => Delay::Fixed(d.0),
         m::ShapedDelay::Random(range) => Delay::Random(range.min.0, range.max.0),
+        m::ShapedDelay::Gaussian(range) => Delay::Gaussian(range.min.0, range.max.0),
     }
 }
 
@@ -345,22 +400,26 @@ impl Compiler<'_> {
         }
     }
 
-    fn steps(&mut self, file: usize, steps: &[m::Step], place: &str) -> Vec<Node> {
+    fn steps(&mut self, file: usize, steps: &[m::Step], place: &str, path: &[String]) -> Vec<Node> {
         let mut out = Vec::with_capacity(steps.len());
-        for step in steps {
+        for (index, step) in steps.iter().enumerate() {
+            let mut node_path = path.to_vec(); node_path.extend([index.to_string(), step.kind().to_owned()]);
+            let mut children_path = node_path.clone(); children_path.push("steps".into());
             match step {
+                m::Step::Disabled(_) => {},
                 m::Step::Request(r) => {
-                    if let Some(request) = self.request(file, r) {
+                    if let Some(mut request) = self.request(file, r) {
+                        request.source_path = node_path.clone();
                         out.push(Node::Request(Box::new(request)));
                     }
                 }
                 m::Step::Transaction(t) => {
                     let name = self.tpl(&t.name);
-                    let steps = self.steps(file, &t.steps, place);
-                    out.push(Node::Transaction { name, steps });
+                    let steps = self.steps(file, &t.steps, place, &children_path);
+                    out.push(Node::Transaction { name, steps, source_path: node_path.clone(), delay: t.delay.as_ref().map(|d| self.think(d)), pacing: t.pacing.as_ref().map(|d| self.think(d)) });
                 }
                 m::Step::Parallel(p) => {
-                    let steps = self.steps(file, &p.steps, place);
+                    let steps = self.steps(file, &p.steps, place, &children_path);
                     out.push(Node::Parallel { max: p.max_concurrency.unwrap_or(6).max(1) as usize, steps });
                 }
                 m::Step::Repeat(r) => {
@@ -372,7 +431,7 @@ impl Compiler<'_> {
                         },
                         m::Scalar::Bool(_) => Count::Fixed(0),
                     };
-                    let steps = self.steps(file, &r.steps, place);
+                    let steps = self.steps(file, &r.steps, place, &children_path);
                     out.push(Node::Repeat { count, steps });
                 }
                 m::Step::ForEach(each) => {
@@ -384,23 +443,20 @@ impl Compiler<'_> {
                         m::ForEachItems::List(values) => Items::List(values.iter().map(|v| self.tpl(&v.as_text())).collect()),
                     };
                     let slot = self.slot(&each.variable);
-                    let steps = self.steps(file, &each.steps, place);
+                    let steps = self.steps(file, &each.steps, place, &children_path);
                     out.push(Node::ForEach { items, slot, steps });
                 }
                 m::Step::Include(relative) => {
                     let target = bt_plan::load::normalise(&self.loaded.dir_of(file).join(relative));
                     match self.loaded.fragments.get(&target) {
                         Some((index, fragment)) => {
-                            let steps = self.steps(*index, &fragment.steps.clone(), place);
+                            let steps = self.steps(*index, &fragment.steps.clone(), place, &children_path);
                             out.extend(steps);
                         }
                         None => self.errors.push(format!("{place}: included file `{relative}` was not loaded")),
                     }
                 }
-                m::Step::Think(think) => out.push(Node::Think(match think {
-                    m::Think::Fixed(d) => Delay::Fixed(d.0),
-                    m::Think::Shaped(shaped) => delay(shaped),
-                })),
+                m::Step::Think(think) => out.push(Node::Think(self.think(think))),
                 m::Step::Csv(csv) => {
                     if let Some(source) = self.csv(file, csv) {
                         out.push(Node::Csv(Arc::new(source)));
@@ -417,13 +473,15 @@ impl Compiler<'_> {
                 }
                 m::Step::If(branch) => {
                     let condition = self.condition(&branch.condition);
-                    let then = self.steps(file, &branch.then, place);
-                    let otherwise = self.steps(file, &branch.otherwise, place);
+                    children_path.pop(); children_path.push("then".into());
+                    let then = self.steps(file, &branch.then, place, &children_path);
+                    children_path.pop(); children_path.push("else".into());
+                    let otherwise = self.steps(file, &branch.otherwise, place, &children_path);
                     out.push(Node::If { condition, then, otherwise });
                 }
                 m::Step::While(w) => {
                     let condition = self.condition(&w.condition);
-                    let steps = self.steps(file, &w.steps, place);
+                    let steps = self.steps(file, &w.steps, place, &children_path);
                     out.push(Node::While { condition, max: w.max_iterations.unwrap_or(1000), steps });
                 }
             }
@@ -582,6 +640,7 @@ impl Compiler<'_> {
         let needs_body = extract.iter().any(|e| !matches!(e.source, Source::Header(_)))
             || checks.iter().any(|c| c.contains.is_some() || c.not_contains.is_some() || c.regex.is_some() || c.jsonpath.is_some());
         Some(Request {
+            source_path: Vec::new(),
             name,
             method,
             url: self.tpl(&target),
@@ -594,6 +653,9 @@ impl Compiler<'_> {
             follow_redirects: r.follow_redirects.or(plan.defaults.http.follow_redirects).unwrap_or(true),
             needs_body: needs_body || !after.is_empty(),
             charset: r.encoding.clone(),
+            keep_alive: r.keep_alive.or(plan.defaults.http.keep_alive).unwrap_or(true),
+            connect_timeout: r.connect_timeout.map(|d| d.0),
+            version: r.version,
             encoding: r.encoding.as_deref().and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes())).filter(|e| *e != encoding_rs::UTF_8),
             before,
             after,
@@ -615,6 +677,18 @@ impl Compiler<'_> {
             Err(e) => {
                 self.errors.push(format!("`{text}` is not a valid JSONPath: {e}"));
                 None
+            }
+        }
+    }
+
+    fn think(&mut self, value: &m::Think) -> RuntimeDelay {
+        match value {
+            m::Think::Fixed(d) => RuntimeDelay::Static(Delay::Fixed(d.0)),
+            m::Think::Shaped(d) => RuntimeDelay::Static(delay(d)),
+            m::Think::Template(value) => RuntimeDelay::Template(self.tpl(value)),
+            m::Think::Dynamic(d) => {
+                let (range, gaussian) = match d { m::DynamicDelay::Random(r) => (r, false), m::DynamicDelay::Gaussian(r) => (r, true) };
+                RuntimeDelay::Range { min: self.tpl(&range.min), max: self.tpl(&range.max), gaussian }
             }
         }
     }
@@ -645,10 +719,15 @@ impl Compiler<'_> {
                     return None;
                 }
             }
+        } else if let Some(css) = &e.css {
+            match scraper::Selector::parse(css) {
+                Ok(selector) => Source::Css(selector, e.group.as_ref().map(|v| v.as_text())),
+                Err(error) => { self.errors.push(format!("extractor `{name}`: invalid CSS selector: {error}")); return None; }
+            }
         } else if let Some(boundary) = &e.boundary {
             Source::Boundary(boundary.left.clone(), boundary.right.clone())
         } else {
-            self.errors.push(format!("extractor `{name}`: `css` and `xpath` are not available yet; use `regex`, `jsonpath`, `header` or `boundary`"));
+            self.errors.push(format!("extractor `{name}`: `xpath` is not available yet; use `css`, `regex`, `jsonpath`, `header` or `boundary`"));
             return None;
         };
         let which = match &e.which {
@@ -657,7 +736,7 @@ impl Compiler<'_> {
             Some(m::Scalar::Number(n)) => Which::Nth(n.as_u64().unwrap_or(1).max(1) as usize),
             _ => Which::First,
         };
-        Some(Extractor { slot: self.slot(name), source, which, default: e.default.as_ref().map(|d| self.tpl(d)) })
+        Some(Extractor { input: e.source.unwrap_or(m::ExtractInput::Body), slot: self.slot(name), source, which, default: e.default.as_ref().map(|d| self.tpl(d)) })
     }
 
     fn check(&mut self, a: &m::Assert) -> Check {
