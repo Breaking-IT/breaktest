@@ -79,3 +79,20 @@ docker run --rm --cpuset-cpus=0-7 -v /tmp:/results bt-rig-wp1 \
 
 [Measurements](../benches/rig/results/wp1-linux-quick.md) and
 [raw numbers](../benches/rig/results/wp1-linux-quick.json).
+
+## Combined WP1/WP2 integration
+
+The isolated `codex/integrate-wp1-wp2` branch combines both packages. All 115 core
+regression tests pass, including new coverage for implicit connection limits inside
+once/choice controllers, flow setup/teardown and named fragments. Sequential-only plans
+still omit the connection gate. Included files use the same recursive child traversal.
+
+The combined corpus has 440 converted files and 135,772 emitted requests, with 274 plans
+passing checks. This differs from the standalone WP1 table because WP2 now converts
+previously skipped module/fragment bodies; see [WP2 results](WP2-RESULTS.md).
+The main checkout has concurrent uncommitted changes and was not modified by integration.
+
+The combined Linux quick rig also passes all **20 measured budgets**, with zero request
+errors and 16 larger-scale budget entries unmeasured. See the
+[combined report](WP2-RESULTS.md#combined-integration-verification-and-performance) and
+[measurements](../benches/rig/results/wp1-wp2-linux-quick.md).
