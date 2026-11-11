@@ -30,7 +30,7 @@ pub struct Imported {
 }
 
 /// HTTP Request Defaults, as far as they are set.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct HttpDefaults {
     pub protocol: String,
     pub domain: String,
@@ -42,7 +42,7 @@ pub(crate) struct HttpDefaults {
 }
 
 /// What applies to the samplers below a point in the tree.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Scope {
     pub headers: Vec<(String, String)>,
     pub data_steps: Vec<Value>,
@@ -63,6 +63,11 @@ pub(crate) struct Converter<'a> {
     /// Names from the test plan to the element being converted, for the report.
     pub path: Vec<String>,
     pub variables: Map<String, Value>,
+    pub fragment_ids: Vec<(Vec<String>, String)>,
+    pub module_targets: Vec<(Vec<String>, &'a Element)>,
+    pub module_ids: HashMap<String, String>,
+    pub module_active: Vec<(Vec<String>, String)>,
+    pub module_fragments: Map<String, Value>,
     pub cookies: bool,
     /// Data sources found in the flow being converted; they go to its start.
     pub data: Vec<Value>,
@@ -83,6 +88,11 @@ pub(crate) fn slug(text: &str) -> String {
     }
     let out = out.trim_end_matches('_').to_owned();
     if out.is_empty() { "item".into() } else { out }
+}
+
+/// Encode names injectively so spaces, punctuation and case cannot alias loop variables.
+pub(crate) fn loop_index(name: &str) -> String {
+    format!("__jm__{}__idx", name.as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>())
 }
 
 pub(crate) fn unique(wanted: String, taken: &Map<String, Value>) -> String {
@@ -185,6 +195,7 @@ impl<'a> Converter<'a> {
     fn sampler(&mut self, element: &Element, scope: &Scope) -> Vec<Value> {
         match element.class.as_str() {
             "JSR223Sampler" => self.script_step(element),
+            "DummySampler" => self.dummy(element),
             "TestAction" => self.action(element, scope),
             _ => self.request(element, scope),
         }
@@ -242,13 +253,38 @@ impl<'a> Converter<'a> {
             self.arguments(variables);
         }
 
+        fn targets<'a>(e: &'a Element, path: &mut Vec<String>, out: &mut Vec<(Vec<String>, &'a Element)>) {
+            if !e.enabled { return; }
+            path.push(e.name.clone());
+            if kind(&e.class) == Kind::Controller || e.class == "TestFragmentController" { out.push((path.clone(),e)); }
+            for child in &e.children { targets(child,path,out); } path.pop();
+        }
+        targets(root,&mut Vec::new(),&mut self.module_targets);
+        // Index test fragments before converting module calls, including forward references.
+        fn fragments<'a>(e: &'a Element, path: &mut Vec<String>, out: &mut Vec<(&'a Element, Vec<String>)>) {
+            path.push(e.name.clone());
+            if e.enabled && e.class == "TestFragmentController" { out.push((e,path.clone())); }
+            if e.enabled { for child in &e.children { fragments(child,path,out); } }
+            path.pop();
+        }
+        let mut blocks = Vec::new(); fragments(root,&mut Vec::new(),&mut blocks);
+        let mut fragment_values = Map::new();
+        for (e,path) in &blocks { let id = unique(slug(&e.name), &fragment_values); fragment_values.insert(id.clone(),Value::Null); self.fragment_ids.push((path.clone(),id)); }
         // Everything outside the thread groups applies to all of them.
         let mut global = Scope::default();
         let (mut groups, mut scenarios) = (Vec::new(), Vec::new());
         self.gather(&root.children, &mut global, &mut groups, &mut scenarios);
         self.base = request::origin(&global.http.protocol, &global.http.domain, &global.http.port).or_else(|| Self::common_origin(root));
 
+        for ((element, path), (_, id)) in blocks.iter().zip(self.fragment_ids.clone()) {
+            let old = std::mem::replace(&mut self.path,path.clone());
+            let steps = self.walk(&element.children,&global);
+            self.record(element,Outcome::Converted);
+            self.path = old;
+            fragment_values.insert(id,json!({"steps":steps}));
+        }
         let mut flows = Map::new();
+        let mut setup_flows = Vec::new(); let mut teardown_flows = Vec::new();
         let mut flow_of: Vec<(&Element, String)> = Vec::new();
         for group in groups {
             if !group.enabled {
@@ -259,11 +295,20 @@ impl<'a> Converter<'a> {
             self.data.clear();
             let steps = self.walk(&group.children, &global);
             let mut all = std::mem::take(&mut self.data);
+            fn mentions(e: &Element, needle: &str) -> bool {
+                fn prop(p: &crate::jmx::Prop, needle: &str) -> bool { match p { crate::jmx::Prop::Text(s) => s.contains(needle), crate::jmx::Prop::Element(e) => mentions(e,needle), crate::jmx::Prop::List(v) => v.iter().any(|(_,p)|prop(p,needle)) } }
+                e.props.iter().any(|(_,p)|prop(p,needle)) || e.children.iter().any(|e|mentions(e,needle))
+            }
+            if mentions(root,&format!("__jm__{}__idx",group.name)) { all.push(json!({"set":{loop_index(&group.name): "${iteration()}"}})); }
             all.extend(steps);
             self.path.pop();
             let id = unique(slug(&group.name), &flows);
             flows.insert(id.clone(), json!({ "name": text(&group.name), "steps": all }));
-            flow_of.push((group, id));
+            match group.class.as_str() {
+                "SetupThreadGroup" => { setup_flows.push(id); self.record(group,Outcome::Review("setup flow runs once with one user; verify original thread count, loop count and scheduling".into())); }
+                "PostThreadGroup" => { teardown_flows.push(id); self.record(group,Outcome::Review("teardown flow runs once with one user after graceful stop; verify original scheduling".into())); }
+                _ => flow_of.push((group, id)),
+            }
         }
         self.report.flows = flows.len();
 
@@ -303,7 +348,13 @@ impl<'a> Converter<'a> {
             plan.insert("profiles".into(), json!({ "default": { "default": true, "variables": Value::Object(std::mem::take(&mut self.variables)) } }));
         }
         plan.insert("flows".into(), flows);
-        let scenarios = self.scenarios(&scenarios, &flow_of);
+        fragment_values.extend(std::mem::take(&mut self.module_fragments));
+        if !fragment_values.is_empty() { plan.insert("fragments".into(),Value::Object(fragment_values)); }
+        let mut scenarios = self.scenarios(&scenarios, &flow_of);
+        if let Some(map) = scenarios.as_object_mut() { for scenario in map.values_mut().filter_map(Value::as_object_mut) {
+            if !setup_flows.is_empty() { scenario.insert("setup".into(),json!(setup_flows)); }
+            if !teardown_flows.is_empty() { scenario.insert("teardown".into(),json!(teardown_flows)); }
+        } }
         if scenarios.as_object().is_some_and(|map| !map.is_empty()) {
             plan.insert("scenarios".into(), scenarios);
         }
@@ -314,7 +365,7 @@ impl<'a> Converter<'a> {
     fn gather(&mut self, children: &'a [Element], global: &mut Scope, groups: &mut Vec<&'a Element>, scenarios: &mut Vec<&'a Element>) {
         for child in children {
             match child.class.as_str() {
-                "ThreadGroupsSection" | "ProfilesSection" | "ScenariosSection" => self.gather(&child.children, global, groups, scenarios),
+                "ThreadGroupsSection" | "ProfilesSection" | "ScenariosSection" | "TestFragmentsSection" => self.gather(&child.children, global, groups, scenarios),
                 // An empty section says nothing.
                 _ if child.class.ends_with("Section") && child.children.is_empty() => {}
                 "SharedProfile" => self.collect(&child.children, global),
@@ -325,7 +376,8 @@ impl<'a> Converter<'a> {
                 }
                 "Profile" => self.record(child, Outcome::Review("only the default profile is converted; a plan profile holds variables, not settings (WP7)".into())),
                 "Scenario" => scenarios.push(child),
-                "ThreadGroup" => groups.push(child),
+                "ThreadGroup" | "SetupThreadGroup" | "PostThreadGroup" => groups.push(child),
+                "TestFragmentController" if child.enabled => {},
                 _ => match kind(&child.class) {
                     Kind::Config | Kind::Timer | Kind::PreProcessor | Kind::PostProcessor | Kind::Assertion => self.collect(std::slice::from_ref(child), global),
                     _ if !child.enabled => self.report.disabled(&child.class),
@@ -346,6 +398,8 @@ pub fn convert(source: &Source, source_dir: Option<&Path>, name: &str) -> Import
         archive: &source.archive,
         path: Vec::new(),
         variables: Map::new(),
+        fragment_ids: Vec::new(),
+        module_targets: Vec::new(), module_ids: HashMap::new(), module_active: Vec::new(), module_fragments: Map::new(),
         cookies: false,
         data: Vec::new(),
         scripts: HashMap::new(),

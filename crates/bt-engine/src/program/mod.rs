@@ -36,6 +36,8 @@ pub struct Program {
     /// Variable name per slot.
     pub vars: Vec<String>,
     pub flows: IndexMap<String, Flow>,
+    pub fragments: IndexMap<String, Vec<Node>>,
+    pub seed: Option<u64>,
     /// Variables each profile sets, as (slot, value).
     pub profiles: IndexMap<String, Vec<(usize, Tpl)>>,
     pub default_profile: Option<String>,
@@ -66,6 +68,8 @@ pub struct AuthRule {
 }
 
 pub struct Flow {
+    pub setup: Vec<Node>,
+    pub teardown: Vec<Node>,
     pub name: String,
     pub steps: Vec<Node>,
 }
@@ -164,13 +168,16 @@ pub fn compile(loaded: &Loaded) -> Result<Program, Vec<String>> {
     let mut flows = IndexMap::new();
     for (id, flow) in &plan.flows {
         let steps = c.steps(0, &flow.steps, &format!("flow `{id}`"), &["flows".into(), id.clone(), "steps".into()]);
-        flows.insert(id.clone(), Flow { name: flow.name.clone().unwrap_or_else(|| id.clone()), steps });
+        let setup = c.steps(0, &flow.setup, id, &["flows".into(), id.clone(), "setup".into()]);
+        let teardown = c.steps(0, &flow.teardown, id, &["flows".into(), id.clone(), "teardown".into()]);
+        flows.insert(id.clone(), Flow { name: flow.name.clone().unwrap_or_else(|| id.clone()), setup, teardown, steps });
     }
 
+    let fragments = plan.fragments.iter().map(|(id, f)| (id.clone(), c.steps(0, &f.steps, id, &["fragments".into(),id.clone(),"steps".into()]))).collect();
     let mut scenarios = IndexMap::new();
     for (id, scenario) in &plan.scenarios {
         let workloads = scenario.workloads.iter().map(|w| c.workload(w)).collect();
-        scenarios.insert(id.clone(), Scenario { enabled: scenario.enabled, workloads });
+        scenarios.insert(id.clone(), Scenario { enabled: scenario.enabled, workloads, setup: scenario.setup.clone(), teardown: scenario.teardown.clone() });
     }
 
     let http = &plan.defaults.http;
@@ -205,6 +212,8 @@ pub fn compile(loaded: &Loaded) -> Result<Program, Vec<String>> {
         slots: c.slots.iter().map(|(name, slot)| (name.clone(), *slot)).collect(),
         scripts: c.scripts,
         flows,
+        fragments,
+        seed: plan.seed,
         profiles,
         default_profile,
         scenarios,
