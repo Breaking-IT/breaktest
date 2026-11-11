@@ -254,7 +254,11 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
                 }
             };
             while !done.load(Ordering::Relaxed) {
-                std::thread::sleep(Duration::from_millis(200));
+                // Woken early when the run ends, so a short run does not wait for this tick.
+                std::thread::park_timeout(Duration::from_millis(200));
+                if done.load(Ordering::Relaxed) {
+                    break;
+                }
                 ticks += 1;
                 if ticks.is_multiple_of(5) {
                     report_users(&progress);
@@ -325,6 +329,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
     let elapsed = started.elapsed();
     if let Some((handle, done)) = reporter {
         done.store(true, Ordering::Relaxed);
+        handle.thread().unpark();
         let _ = handle.join();
     }
     let written = writer.map(|(writer, _)| writer.finish());

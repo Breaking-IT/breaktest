@@ -113,6 +113,33 @@ Raw rows stay the default. No sampling of errors.
 Order: A first. B and C can run side by side (B is mostly writer, CLI and platform code; C
 is engine and plan format). D after A, alongside C. E needs a decision first. F, G, H after.
 
+## Progress
+
+**Phase A, 2026-11-11.** Tree committed in four commits. The rig is `benches/rig`
+([README](../benches/rig/README.md)); first Linux baseline in
+`benches/rig/results/2026-11-11-linux-arm64`, budgets in `benches/rig/budgets.json`.
+
+| Linux arm64 in Docker, 8 cores | HTTP | HTTPS | HTTP/2 | HTTP/3 |
+|---|---:|---:|---:|---:|
+| First byte after launch, no script | 0.9 ms | 0.5 ms | 0.4 ms | 0.6 ms |
+| First byte after launch, with script | 4.7 ms | 4.0 ms | 4.3 ms | 4.0 ms |
+| CPU per request at 10,000 req/s | 24 µs | 28 µs | 36 µs | 38 µs |
+| CPU per request at 50,000 req/s | 12 µs | 14 µs | 22 µs | 23 µs |
+| Memory per user, 1,000 to 10,000 users | 1.1 KB | 9.9 KB | 40.5 KB | 45.5 KB |
+| Peak memory at 50,000 users | 299 MB | 566 MB | 2,229 MB | 2,326 MB |
+
+Found by the rig:
+- Fixed: a run waited up to 200 ms for its progress thread before exiting; a one-request
+  run took 215 ms in total and now takes 2 to 6 ms.
+- Open (Phase D): plain HTTP grows to 5.8 KB per user between 10,000 and 50,000 users,
+  five times the rate below 10,000.
+- Open (Phase D): HTTP/3 failed 1,766 of 159,758 requests at 50,000 users.
+- Open (Phase D): a script adds about 3.5 ms to start-up.
+
+Still to do in Phase A: the same plan through the JMeter fork, k6 inside the Linux image,
+runs with the BreakTest DB writer on, an x86-64 host, and wiring `--check` into CI (there is
+no remote or CI runner for this repository yet).
+
 ## Decisions needed
 
 1. **Store protocol v2** (Phase E): extend `breaktest-db` with the richer request columns, or
