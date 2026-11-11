@@ -82,6 +82,8 @@ fn mapped(name: &str, args: Vec<String>) -> Option<String> {
             };
             (native, vec![get(0)], args.get(1).cloned())
         }
+        "__strReplace" if (3..=4).contains(&args.len()) =>
+            ("replace", vec![get(0), get(1), get(2)], args.get(3).cloned()),
         "__substring" if (2..=4).contains(&args.len()) => {
             let mut values = vec![get(0), get(1)];
             if !get(2).is_empty() {
@@ -158,6 +160,8 @@ mod tests {
     fn nested_functions_and_output_variables() {
         for (source, native) in [
             ("${__UUID}", "uuid"),
+            ("${__strReplace(${__UUID},-,,)}", "replace"),
+            ("${__strReplace(a.b,.,-,saved)}", "store"),
             ("${__V(item_${i})}", "var"),
             ("${__P(users)}", "param"),
             ("${__char(13,10)}", "char"),

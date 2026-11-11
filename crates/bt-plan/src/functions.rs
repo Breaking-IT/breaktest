@@ -109,6 +109,11 @@ pub const SIGNATURES: &[Signature] = &[
         summary: "Replace all literal occurrences: ${replace(hello, l, L)}.",
     },
     Signature {
+        name: "__strReplace",
+        arguments: (3, 4),
+        summary: "JMeter-compatible literal replacement; optional fourth argument stores the result. Prefer replace in new plans.",
+    },
+    Signature {
         name: "length",
         arguments: (1, 1),
         summary: "Count Unicode characters: ${length(hello)}.",

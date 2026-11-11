@@ -109,14 +109,18 @@ impl Compiler<'_> {
             ));
             return None;
         }
-        if rows.iter().any(|r| r.len() != names.len()) {
+        let explicit_names = !c.variables.is_empty();
+        if rows.iter().any(|r| if explicit_names { r.len() < names.len() } else { r.len() != names.len() }) {
             self.errors.push(format!(
-                "CSV {}: each record must have {} fields",
+                "CSV {}: each record must have {}{} fields",
                 path.display(),
+                if explicit_names { "at least " } else { "" },
                 names.len()
             ));
             return None;
         }
+        // Explicit variables select the leading columns; discard unused trailing data.
+        if explicit_names { for row in &mut rows { row.truncate(names.len()); } }
         if c.order == Some(m::CsvOrder::Random) {
             let mut rng = c.seed.map(fastrand::Rng::with_seed).unwrap_or_default();
             rng.shuffle(&mut rows);
