@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { backend, isPreview, type Backend, type Checked, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
+  import { backend, isPreview, type Backend, type Checked, type ImportNote, type JmxImported, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
+  import { groupNotes, noteTarget } from "./lib/jmx-report";
   import { moveNode, insertNode, toggleEnabled, type Placement } from "./lib/plan-edit";
   import PlanSearch from "./lib/PlanSearch.svelte";
   import Workspace from "./lib/Workspace.svelte";
@@ -81,6 +82,9 @@
   // A recording to start the import with: one given on the command line.
   let importFrom = $state<string | null>(null);
   let notes = $state<string[]>([]);
+  // The report of the JMX opened last, and whether its sheet is showing.
+  let jmx = $state<(JmxImported & { source: string }) | null>(null);
+  let jmxOpen = $state(false);
   let ready = $state(false);
   let help = $state(false);
 
@@ -127,6 +131,7 @@
   }
 
   async function openPath(target: string) {
+    if (/\.jmx$/i.test(target)) return openJmx(target);
     if (!api || opening) return;
     opening = true;
     try {
@@ -153,6 +158,40 @@
   async function open() {
     const picked = await api?.pickPlan();
     if (picked) await openPath(picked);
+  }
+
+  /** Opens a JMeter test plan by converting it into a new plan folder beside it; the JMX is
+   * not written. The report of what needs review shows once the plan is open. */
+  async function openJmx(source: string) {
+    if (!api || opening) return;
+    opening = true;
+    let converted: JmxImported;
+    try {
+      converted = await api.jmxImport(source);
+    } catch (error) {
+      message = String(error);
+      return;
+    } finally {
+      opening = false;
+    }
+    await openPath(converted.path);
+    if (path === converted.path) {
+      jmx = { ...converted, source };
+      jmxOpen = true;
+    }
+  }
+
+  async function importJmx() {
+    const picked = await api?.pickJmx();
+    if (picked) await openJmx(picked);
+  }
+
+  /** Goes to the step a report note is about and closes the report. */
+  function goToNote(note: ImportNote) {
+    const node = noteTarget(checked.outline, note.path);
+    if (!node) return;
+    jmxOpen = false;
+    select(node);
   }
 
   async function save() {
@@ -293,6 +332,8 @@
     { id: "save", title: "Save", keys: `${mod}S`, run: async () => { await save(); } },
     { id: "open", title: "Open plan…", keys: `${mod}O`, run: open },
     { id: "import-har", title: "Import HAR…", hint: "create a plan from a recording", keys: `${mod}I`, run: () => (importing = true) },
+    { id: "import-jmx", title: "Open JMeter plan (JMX)…", hint: "convert it to a plan beside the JMX", keys: `${mod}⇧I`, run: importJmx },
+    ...(jmx ? [{ id: "jmx-report", title: "Show JMX import report", hint: jmx.summary, run: () => (jmxOpen = true) }] : []),
     { id: "toggle", title: view === "yaml" ? "Switch to UI-mode" : "Switch to YAML-mode", keys: `${mod}E`, run: () => (view = view === "yaml" ? "ui" : "yaml") },
     { id: "help", title: "Keyboard shortcuts", keys: "?", run: () => (help = true) },
     { id: "theme-light", title: "Appearance: light", run: () => (theme = "light") },
@@ -307,6 +348,7 @@
     const typing = (event.target as HTMLElement)?.closest("input, select, textarea, .cm-editor") !== null;
     if (command) {
       if(event.shiftKey && event.key.toLowerCase() === "f") { event.preventDefault(); searchOpen=true; return; }
+      if(event.shiftKey && event.key.toLowerCase() === "i") { event.preventDefault(); importJmx(); return; }
       const actions: Record<string, () => void> = {
         s: save,
         o: open,
@@ -415,6 +457,7 @@
         <button onclick={newPlan}>New test plan…</button>
         <button class="primary" onclick={open}>Open plan… <kbd>{mod}O</kbd></button>
         <button onclick={() => (importing = true)}>Import HAR… <kbd>{mod}I</kbd></button>
+        <button onclick={importJmx} disabled={opening}>{opening ? "Converting…" : "Open JMX…"} <kbd>{mod}⇧I</kbd></button>
       </div>
       <section class="recent" aria-labelledby="recent-heading">
         <div class="recent-heading">
@@ -486,6 +529,41 @@
   />
 {/if}
 
+{#if jmx && jmxOpen}
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+  <div class="backdrop" onclick={() => (jmxOpen = false)}>
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+    <div class="sheet jmx-report" role="dialog" tabindex="-1" aria-labelledby="jmx-report-title" onclick={(event) => event.stopPropagation()}>
+      <h3 id="jmx-report-title">Opened {jmx.source.split(/[\\/]/).pop()}</h3>
+      <p class="dim">Converted to <code>{jmx.path}</code>. The JMX is not changed; Save writes this plan.</p>
+      <p>{jmx.summary}</p>
+      {#each [["Needs review", jmx.report.review], ["Not converted", jmx.report.unsupported]] as [title, list] (title)}
+        {#if (list as ImportNote[]).length}
+          <h4>{title} ({(list as ImportNote[]).length})</h4>
+          {#each groupNotes(list as ImportNote[]) as group (group.element + group.reason)}
+            <details open={groupNotes(list as ImportNote[]).length <= 3}>
+              <summary><strong>{group.element}</strong> · {group.reason} <span class="dim">({group.notes.length})</span></summary>
+              <ul class="jmx-notes">
+                {#each group.notes as note, i (i)}
+                  {@const target = noteTarget(checked.outline, note.path)}
+                  <li>
+                    {#if target}<button class="link" onclick={() => goToNote(note)} title="Go to this step">{note.path}</button>
+                    {:else}<span class="dim">{note.path}</span>{/if}
+                  </li>
+                {/each}
+              </ul>
+            </details>
+          {/each}
+        {/if}
+      {/each}
+      {#if jmx.report.scripts.length}
+        <p class="dim">Scripts are saved beside the plan under <code>scripts/</code>; each has a placeholder that fails until it is translated.</p>
+      {/if}
+      <div class="sheet-actions"><button class="primary" onclick={() => (jmxOpen = false)}>OK</button></div>
+    </div>
+  </div>
+{/if}
+
 {#if notes.length}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="backdrop" onclick={() => (notes = [])}>
@@ -505,7 +583,7 @@
     <div class="sheet">
       <h3>Keyboard shortcuts</h3>
       <dl>
-        {#each [["Command palette, go to any step", `${mod}K`], ["Validate", `${mod}↵`], ["Run", `${mod}R`], ["Stop", `${mod}.`], ["Switch UI / YAML", `${mod}E`], ["Save", `${mod}S`], ["Open plan", `${mod}O`], ["Import HAR", `${mod}I`], ["Find in YAML", `${mod}F`], ["This list", "?"]] as [what, keys]}
+        {#each [["Command palette, go to any step", `${mod}K`], ["Validate", `${mod}↵`], ["Run", `${mod}R`], ["Stop", `${mod}.`], ["Switch UI / YAML", `${mod}E`], ["Save", `${mod}S`], ["Open plan", `${mod}O`], ["Import HAR", `${mod}I`], ["Open JMX", `${mod}⇧I`], ["Find in YAML", `${mod}F`], ["This list", "?"]] as [what, keys]}
           <dt>{what}</dt>
           <dd><kbd>{keys}</kbd></dd>
         {/each}
@@ -701,6 +779,18 @@
   .sheet h3 {
     margin: 0 0 10px;
   }
+
+  .jmx-report { width: min(760px, calc(100vw - 48px)); max-height: calc(100vh - 80px); overflow-y: auto; user-select: text; }
+  .jmx-report h4 { margin: 16px 0 6px; font-size: 13px; }
+  .jmx-report p { margin: 0 0 8px; }
+  .jmx-report code { overflow-wrap: anywhere; }
+  .jmx-report details { margin: 0 0 6px; }
+  .jmx-report summary { cursor: pointer; font-size: 13px; }
+  .jmx-notes { list-style: none; margin: 4px 0 8px; padding-left: 16px; font-size: 12px; }
+  .jmx-notes li { padding: 1px 0; }
+  .jmx-report .link { background: none; border: none; padding: 0; color: var(--accent); cursor: pointer; text-align: left; font: inherit; }
+  .jmx-report .link:hover { text-decoration: underline; }
+  .sheet-actions { display: flex; justify-content: flex-end; margin-top: 12px; }
 
   dl {
     display: grid;

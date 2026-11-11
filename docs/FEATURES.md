@@ -548,6 +548,12 @@ bt import-jmx plan.jmx --out plan-folder     # plan.yaml, data/, files/, scripts
 bt import-jmx plan.jmx --dry-run --report    # only the report, as JSON
 ```
 
+In the Studio, **Open plan…** also accepts a `.jmx`, and **Open JMX…** (⌘⇧I, also in the
+command palette) picks one directly. Opening a JMX converts it into a new folder beside it,
+`<name>-plan/` (`<name>-plan-2/` when that exists), and opens its `plan.yaml`; the JMX is never
+written. A report sheet lists what needs review and what was not converted, grouped by reason;
+each line goes to its step. "Show JMX import report" in the palette opens it again.
+
 Reads plain JMX files and BreakTest archives. Every element ends up in exactly one column of
 the report: converted, review (converted, with a note), pending (waits for an engine
 feature; the report names the work package), unsupported, ignored, disabled.

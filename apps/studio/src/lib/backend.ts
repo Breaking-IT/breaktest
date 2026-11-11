@@ -48,6 +48,11 @@ export type HarAnalysis = { requests: number; hosts: [string, number][]; uploads
 export type HarDelay = { mode: "asRecorded"; percent: number } | { mode: "fixed"; ms: number } | { mode: "random" | "gaussian"; minMs: number; maxMs: number } | { mode: "none" };
 export type HarOptions = { name: string; hosts: string[] | null; ignoreErrors: boolean; addIndex: boolean; idleSeconds: number; delay: HarDelay; uploads: "saveFiles" | "referenceOnly" | "recordedBody" };
 export type HarImported = { path: string; requests: number; transactions: number; notes: string[] };
+/** One element of a JMX import that needs a look: names from the test plan down to it. */
+export type ImportNote = { path: string; element: string; reason: string };
+export type ImportReport = { requests: number; flows: number; review: ImportNote[]; unsupported: ImportNote[]; scripts: { file: string; uses: number }[] };
+/** A JMX opened by converting it: `path` is the new plan.yaml beside the JMX. */
+export type JmxImported = { path: string; summary: string; report: ImportReport };
 
 export interface Backend {
   readScript(plan:string,reference:string):Promise<string>;
@@ -55,6 +60,8 @@ export interface Backend {
   pickSaveScript():Promise<string|null>;
   pickCsv(): Promise<string | null>;
   pickHar(): Promise<string | null>;
+  pickJmx(): Promise<string | null>;
+  jmxImport(path: string): Promise<JmxImported>;
   pickSavePlan(suggested: string): Promise<string | null>;
   harAnalyze(path: string): Promise<HarAnalysis>;
   harImport(path: string, out: string, options: HarOptions): Promise<HarImported>;
@@ -83,13 +90,18 @@ async function tauriBackend(): Promise<Backend> {
     pickCsv: () => dialog.save({ defaultPath: `results-${Date.now()}.csv`, filters: [{ name: "CSV results", extensions: ["csv"] }] }),
     initialPath: () => invoke("initial_path"),
     pickPlan: async () => {
-      const picked = await dialog.open({ multiple: false, filters: [{ name: "Plans", extensions: ["yaml", "yml"] }] });
+      const picked = await dialog.open({ multiple: false, filters: [{ name: "Plans", extensions: ["yaml", "yml", "jmx"] }] });
       return typeof picked === "string" ? picked : null;
     },
     pickHar: async () => {
       const picked = await dialog.open({ multiple: false, filters: [{ name: "HAR files", extensions: ["har"] }] });
       return typeof picked === "string" ? picked : null;
     },
+    pickJmx: async () => {
+      const picked = await dialog.open({ multiple: false, filters: [{ name: "JMeter test plans", extensions: ["jmx"] }] });
+      return typeof picked === "string" ? picked : null;
+    },
+    jmxImport: (path) => invoke("jmx_import", { path }),
     pickSavePlan: (suggested) => dialog.save({ defaultPath: suggested, filters: [{ name: "Plans", extensions: ["yaml", "yml"] }] }),
     harAnalyze: (path) => invoke("har_analyze", { path }),
     harImport: (path, out, options) => invoke("har_import", { path, out, options }),
@@ -254,6 +266,11 @@ function previewBackend(): Backend {
     initialPath: async () => "preview.yaml",
     pickPlan: async () => "preview.yaml",
     pickHar: async () => "recording.har",
+    pickJmx: async () => "shop.jmx",
+    jmxImport: async () => ({ path: "shop-plan/plan.yaml", summary: "3 requests in 2 flows; 1 to review, 1 script to translate", report: { requests: 3, flows: 2, review: [
+      { path: "Test Plan / Browse / Products", element: "ResponseAssertion", reason: "checks on `response_message` are not converted" },
+      { path: "Test Plan / Purchase / Pay / Sign", element: "JSR223PreProcessor", reason: "the script is not translated yet; its placeholder fails" },
+    ], unsupported: [{ path: "Test Plan / Browse / Socket", element: "OpenWebSocketSampler", reason: "outside what the engine does (HTTP only)" }], scripts: [{ file: "scripts/sign-1a2b3c4d.groovy", uses: 1 }] } }),
     pickSavePlan: async (suggested) => suggested,
     harAnalyze: async () => ({ requests: 42, hosts: [["shop.example.com", 31], ["api.example.com", 8], ["cdn.example.net", 3]], uploads: ["photo.png"], explicitTransactions: false }),
     harImport: async (_path, out) => ({ path: out, requests: 39, transactions: 4, notes: ["3 request(s) were answered from the browser cache or never sent, and are left out"] }),
