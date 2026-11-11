@@ -179,6 +179,9 @@ What differs from the text above, and what the first run showed:
 
 ## WP1 Requests
 
+Implemented on `parity/wp1-requests`; combined with WP2 on
+`codex/integrate-wp1-wp2`. [Results and limitations](WP1-RESULTS.md).
+
 Owns: `crates/bt-engine/src/http.rs`, `lean.rs`, `settings.rs`, `exec/request.rs`, `model/request.rs`.
 
 - **Connection limit per host** for parallel requests: `defaults.http.maxConnectionsPerHost`
@@ -195,6 +198,10 @@ Owns: `crates/bt-engine/src/http.rs`, `lean.rs`, `settings.rs`, `exec/request.rs
   proxy, source address, `DNSCacheManager`, `AuthManager`, `CacheManager`.
 
 ## WP2 Flow control
+
+Implemented on `parity/wp2-flow-control`; combined with WP1 on
+`codex/integrate-wp1-wp2`. Background/fork execution is deferred; remaining importer
+mappings and compatibility boundaries are listed in [WP2 results](WP2-RESULTS.md).
 
 Owns: `model/flow.rs`, `program/flow.rs`, `exec/flow.rs`.
 

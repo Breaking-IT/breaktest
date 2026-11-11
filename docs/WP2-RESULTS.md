@@ -71,9 +71,10 @@ while total result elapsed time includes all phases. Preserve the coordinator Lo
 HTTP/2 and HTTP/3 connection tasks. New Abort variants are consumed by loop executors or
 normalized by User.iteration before reaching the scheduler.
 
-WP1's parallel detection must traverse `load::child_blocks`, flow setup/steps/teardown,
+The WP1 integration now makes parallel detection traverse `load::child_blocks`, flow setup/steps/teardown,
 named fragments and included files. WP4 can keep its request/extraction work isolated.
-Generated schemas are integrated on main after the package merge, not committed here.
+Generated schemas are refreshed on the combined integration branch; neither package
+branch commits them. Main has concurrent uncommitted engine edits and remains untouched.
 
 ## Compatibility boundaries
 
@@ -90,3 +91,34 @@ need WP7 handling. Scenario setup variables are not implicitly exported to workl
 
 Semantics checked against Apache's [Flow Control Action source](https://github.com/apache/jmeter/blob/master/src/components/src/main/java/org/apache/jmeter/sampler/TestAction.java)
 and [Switch Controller source](https://github.com/apache/jmeter/blob/master/src/components/src/main/java/org/apache/jmeter/control/SwitchController.java).
+
+## Combined integration verification and performance
+
+WP1 and WP2 together pass **115 tests** across bt-plan, bt-engine, bt-cli, bt-import,
+bt-recorder and both writers. Generated schemas match the combined model. The combined
+corpus preserves WP2's 440 files / 135,772 requests / 274 check-clean plans.
+
+The isolated Linux arm64 quick rig passes **all 20 measured budget entries**, with zero
+request errors. Sixteen larger-scale budget entries are unmeasured in this quick run;
+this is a regression check, not a maximum-throughput claim. Budgets were not changed.
+CPU runs last six seconds at nominal 1k/5k RPS; memory runs use 1k/3k users.
+Docker assigns target cores 0–3 and client cores 4–7; compilation and corpus work finish
+before measurements.
+
+| Protocol | CPU at nominal 1k RPS (µs/request) | CPU at nominal 5k RPS | Incremental KiB/user |
+|---|---:|---:|---:|
+| HTTP/1.1 | 49.28 | 31.39 | 0.00* |
+| HTTPS/1.1 | 61.63 | 43.79 | 10.05 |
+| HTTP/2 | 87.73 | 56.21 | 39.17 |
+| HTTP/3 | 115.26 | 61.70 | 47.21 |
+
+*Plain HTTP populations fit below the allocator/RSS floor; zero measured slope is not
+zero per-user state. Achieved CPU-run rates including startup are 877–904 and
+4,459–4,543 RPS. Use the raw results when comparing rates.
+
+[Measurements](../benches/rig/results/wp1-wp2-linux-quick.md) ·
+[Raw results](../benches/rig/results/wp1-wp2-linux-quick.json).
+
+The integration branch includes refreshed schemas and README status so it is independently
+testable while main's concurrent engine/Studio edits remain untouched. Neither isolated
+package branch contains generated schema changes.

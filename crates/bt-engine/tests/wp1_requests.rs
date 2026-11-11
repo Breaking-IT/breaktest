@@ -150,7 +150,8 @@ fn implicit_connection_gate_covers_flow_containers_fragments_and_lifecycle() {
     ];
     for field in ["steps", "setup", "teardown"] {
         for steps in &wrappers {
-            let yaml = format!("version: 2\nname: nested\ndefaults: {{http: {{baseUrl: 'http://localhost'}}}}\nflows:\n  main:\n    {field}:\n      {steps}\n");
+            let empty_steps = if field == "steps" { "" } else { "    steps: []\n" };
+            let yaml = format!("version: 2\nname: nested\ndefaults: {{http: {{baseUrl: 'http://localhost'}}}}\nflows:\n  main:\n{empty_steps}    {field}:\n      {steps}\n");
             let loaded = bt_plan::check_text(std::path::Path::new("/tmp/gate.yaml"), &yaml);
             assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
             assert_eq!(bt_engine::compile(&loaded).unwrap().http.max_connections_per_host, Some(6), "{field}: {steps}");
