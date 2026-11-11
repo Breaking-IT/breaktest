@@ -1,5 +1,8 @@
 <script lang="ts">
   // The results dock: every request of a validation run, or the live picture of a load run.
+  import TimingBar from "./TimingBar.svelte";
+  import MessageBody from "./MessageBody.svelte";
+  import { phases, waterfalls } from "./result-timing";
   import type { Sample, Summary, Tick } from "./backend";
 
   let {
@@ -16,12 +19,16 @@
   }: { onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } = $props();
 
   let picked = $state<Sample | null>(null);
-  let pretty = $state(false);
-  const formattedBody = $derived.by(() => {
-    if (!picked?.responseBody) return null;
-    try { return JSON.stringify(JSON.parse(picked.responseBody), null, 2); }
-    catch { return null; }
-  });
+  let tab = $state<'request' | 'response' | 'metadata'>('response');
+  const groups = $derived(waterfalls(samples));
+  const tabs = ['request', 'response', 'metadata'] as const;
+  function tabKey(event: KeyboardEvent) {
+    const index = tabs.indexOf(tab);
+    const next = event.key === 'ArrowRight' ? (index + 1) % 3 : event.key === 'ArrowLeft' ? (index + 2) % 3 : event.key === 'Home' ? 0 : event.key === 'End' ? 2 : -1;
+    if (next < 0) return;
+    event.preventDefault(); tab = tabs[next];
+    (event.currentTarget as HTMLElement).parentElement?.querySelectorAll<HTMLButtonElement>('[role=tab]')[next]?.focus();
+  }
   const timing = (value: number | null | undefined) => value == null ? "—" : ms(value);
   const bytes = (value: number | null) => value == null ? "Unavailable" : `${value.toLocaleString()} B`;
   const tlsLabel = (value: string | null) => value?.replace("TLSv1_", "TLS 1.") ?? "None";
@@ -76,17 +83,23 @@
   {:else if mode === "validate"}
     <div class="split">
       <div class="list">
-        {#each samples as item}
-          {#if "flow" in item}
-            <div class="flow">{item.flow}</div>
-          {:else}
-            <button class="sample ghost" class:picked={picked === item} class:nested={item.transaction !== null} onclick={() => (picked = item)} ondblclick={() => onNavigate(item)} title="Double-click to open this element in the editor">
-              <span class="mark" class:bad={!item.ok}>{item.ok ? "✓" : "✕"}</span>
-              <span class="status mono">{item.kind === "transaction" ? "tx" : item.status || "—"}</span>
-              <span class="name">{item.name}</span>
-              <span class="num dim">{ms(item.ms)}</span>
+        {#each groups as group (group.id)}
+          <section class="waterfall-group" aria-label={`${group.name} waterfall`}>
+            <div class="flow">{group.flow}</div>
+            <button class="group-heading ghost" class:picked={picked === group.transaction} disabled={!group.transaction} onclick={() => { if (group.transaction) { picked = group.transaction; tab = 'metadata'; } }}>
+              <strong>{group.name}</strong><span class="dim">{group.requests.length} {group.requests.length === 1 ? 'request' : 'requests'}{group.transaction ? ` · ${ms(group.transaction.ms)}` : ''}</span>
             </button>
-          {/if}
+            <div class="waterfall-axis"><span>{group.timed ? '0 ms' : 'Duration only'}</span><span>{ms(group.span)}</span></div>
+            {#each group.requests as item}
+              <button class="sample ghost" class:picked={picked === item} onclick={() => (picked = item)} ondblclick={() => onNavigate(item)} title={`${item.name} · ${ms(item.ms)}${group.timed ? ` · Starts +${ms((item.startMs ?? group.start) - group.start)}` : ''} · Double-click to open in the editor`}>
+                <span class="mark" class:bad={!item.ok}>{item.ok ? '✓' : '✕'}</span>
+                <span class="status mono">{item.status || '—'}</span>
+                <span class="name">{item.name}</span>
+                <span class="num dim">{ms(item.ms)}</span>
+                <span class="waterfall-cell"><TimingBar segments={phases(item)} total={item.ms} offset={group.timed ? (item.startMs ?? group.start) - group.start : 0} scale={group.span} compact /></span>
+              </button>
+            {/each}
+          </section>
         {/each}
         {#if running}<div class="dim pad" role="status">{pending.length ? `Waiting for ${pending.length} request(s): ${pending.slice(0, 4).join(", ")}` : samples.length ? "Executing flow…" : phase} · {(last?.seconds ?? 0).toFixed(0)} s · {samples.filter(s => "kind" in s && s.kind === "request").length} completed</div>{/if}
         {#if logs.length}<details class="pad"><summary>Engine log ({logs.length})</summary><pre>{logs.slice(-30).join("\n")}</pre></details>{/if}
@@ -97,32 +110,41 @@
         {#if picked}
           <h4>{picked.name} <span class="dim">{picked.url ?? ""}</span></h4>
           {#if picked.error}<pre class="error">{picked.error}</pre>{/if}
-          <!-- Each exchange as it went over the wire: the head, then the body on a tinted ground. -->
-          {#if picked.requestHeaders}
-            <h5>Request{picked.protocol ? ` · ${picked.protocol}` : ""} · {picked.sent} bytes</h5>
-            <pre class="wire">{picked.requestHeaders.trimEnd()}{#if picked.requestBody}<span class="payload">{picked.requestBody}</span>{/if}</pre>
-          {/if}
-          {#if picked.responseHeaders}
-            <div class="response-heading">
-              <h5>Response · {picked.received} bytes · {ms(picked.ms)}</h5>
-              {#if picked.responseBody}<button class="ghost" disabled={formattedBody === null} aria-pressed={pretty} onclick={() => pretty = !pretty} title={formattedBody === null ? "Pretty print requires a complete JSON body" : "Format the JSON response body"}>{pretty ? "Raw body" : "Pretty print"}</button>{/if}
-            </div>
-            {#if picked.responseStats}
-              {@const stats = picked.responseStats}
-              <dl class="response-stats" title="Stats for the displayed response. The request duration above also includes redirects and authentication retries.">
+          <div class="inspector-tabs" role="tablist" aria-label="Request inspector">
+            {#each tabs as name}<button class="ghost" role="tab" id={`inspector-${name}`} aria-controls="inspector-panel" aria-selected={tab === name} tabindex={tab === name ? 0 : -1} onclick={() => tab = name} onkeydown={tabKey}>{name === 'metadata' ? 'Metadata' : name === 'request' ? 'Request' : 'Response'}</button>{/each}
+          </div>
+          <div id="inspector-panel" role="tabpanel" aria-labelledby={`inspector-${tab}`} tabindex="0">
+            {#key picked}
+              {#if tab === 'metadata'}
+                <div class="response-heading"><h5>Response timing</h5><strong>{ms(picked.ms)}</strong></div>
+                <TimingBar segments={phases(picked)} total={picked.ms} />
+                <div class="timing-legend">{#each phases(picked) as part}<span title={`${part.label}: ${part.ms.toFixed(3)} ms`}><i style:background={part.color}></i>{part.label} <b>{ms(part.ms)}</b></span>{/each}</div>
+                <p class="timing-note dim">{picked.kind === 'transaction' ? 'Transaction wall time; requests below share their own time axis.' : 'Network phases are shown sequentially. Client overhead is excluded. Setup gaps and earlier exchanges are aggregated when present.'}</p>
+                {#if picked.responseStats}
+                  {@const stats = picked.responseStats}
+              <dl class="response-stats" title="Network timing phases add up to total response time (subject to rounding). Client overhead and connection-pool queue time are excluded.">
                 <div><dt>DNS</dt><dd>{timing(stats.dnsMs)}</dd></div>
                 <div><dt>Connection</dt><dd>{stats.reused ? "Reused" : timing(stats.connectionMs)}</dd></div>
                 <div><dt>SSL / TLS</dt><dd>{stats.reused ? "Reused" : picked.protocol === "HTTP/3" ? "Included in QUIC" : timing(stats.sslMs)}</dd></div>
-                <div title="From request start to the first response byte (complete response headers for HTTP/2 and HTTP/3), including connection setup"><dt>TTFB</dt><dd>{ms(stats.ttfbMs)}</dd></div>
+                <div title={`Sending the request and waiting for the first response byte (complete headers for HTTP/2 and HTTP/3), excluding connection setup and setup gaps. Cumulative TTFB: ${ms(stats.ttfbMs)}`}><dt>Send / wait</dt><dd>{ms(stats.waitMs ?? Math.max(0, stats.ttfbMs - (stats.dnsMs ?? 0) - (stats.connectionMs ?? 0) - (stats.sslMs ?? 0) - (stats.gapMs ?? 0)))}</dd></div>
                 <div><dt>Receive</dt><dd>{ms(stats.receiveMs)}</dd></div>
-                <div><dt>Total response</dt><dd>{ms(stats.totalMs)}</dd></div>
+                <div title="Time between the measured setup phases and starting request transmission; included in response time"><dt>Setup gaps</dt><dd>{ms(stats.gapMs ?? 0)}</dd></div>
+                {#if stats.priorMs}<div title="Network time spent on earlier redirect, authentication or retry exchanges"><dt>Earlier exchanges</dt><dd>{ms(stats.priorMs)}</dd></div>{/if}
+                <div title="First required network operation (DNS, connection, or request send) through the last response byte; excludes client overhead"><dt>Total response</dt><dd>{ms(picked.ms)}</dd></div>
+                <div title="Request preparation, before scripts, pool lookup and decoding after receiving the body. Excluded from total response time."><dt>Client overhead (excluded)</dt><dd>{timing(stats.overheadMs)}</dd></div>
                 <div class="wide"><dt>Source → destination</dt><dd>{stats.source ?? "Unavailable"} → {stats.destination ?? "Unavailable"}</dd></div>
                 <div class="wide"><dt>Size · {stats.compression ? "compressed / decompressed" : "received / decoded"}</dt><dd>{bytes(stats.encodedBytes)} / {bytes(stats.decodedBytes)}{#if stats.compression} · {stats.compression}{#if stats.decodedBytes !== null && stats.decodedBytes > 0} ({((stats.encodedBytes / stats.decodedBytes - 1) * 100).toFixed(1)}%){/if}{/if}</dd></div>
                 <div><dt>TLS version</dt><dd>{tlsLabel(stats.tlsVersion)}</dd></div>
               </dl>
-            {/if}
-            <pre class="wire">{picked.responseHeaders.trimEnd()}{#if picked.responseBody}<span class="payload">{pretty && formattedBody !== null ? formattedBody : picked.responseBody}</span>{/if}</pre>
-          {/if}
+                {:else}<p class="dim">Detailed network timings are not available for this sample.</p>{/if}
+              {:else}
+                {#key tab}
+                  <h5>{picked.protocol ?? 'HTTP'} · {tab === 'request' ? picked.sent : picked.received} bytes</h5>
+                  <MessageBody label={tab === 'request' ? 'Request data' : 'Response data'} headers={tab === 'request' ? picked.requestHeaders : picked.responseHeaders} body={tab === 'request' ? picked.requestBody : picked.responseBody} />
+                {/key}
+              {/if}
+            {/key}
+          </div>
         {:else}
           <p class="dim pad">Select a request to see what was sent and received.</p>
         {/if}
@@ -173,14 +195,32 @@
 </div>
 
 <style>
+  .waterfall-group { padding-bottom:12px; border-bottom:1px solid var(--line); }
+  .group-heading { display:flex; justify-content:space-between; width:100%; gap:12px; padding:8px 12px; text-align:left; border-radius:0; }
+  .group-heading:disabled { opacity:1; color:var(--text); }
+  .group-heading span { font-size:11px; }
+  .waterfall-axis { display:flex; justify-content:space-between; margin:2px 12px 4px auto; width:calc(40% - 12px); font:10px var(--mono); color:var(--dim); }
+  .waterfall-cell { min-width:0; }
+  .inspector-tabs { display:flex; gap:4px; border-bottom:1px solid var(--line); position:sticky; top:-10px; z-index:1; background:var(--panel); margin-bottom:12px; padding-top:6px; }
+  .inspector-tabs button { border-radius:4px 4px 0 0; padding:9px 14px; }
+  .inspector-tabs [aria-selected=true] { color:var(--accent); border-bottom:2px solid var(--accent); background:var(--raised); }
+  .timing-legend { display:flex; flex-wrap:wrap; gap:10px 16px; margin-top:12px; font-size:11px; }
+  .timing-legend span { display:flex; align-items:center; gap:5px; }
+  .timing-legend i { width:8px; height:8px; border-radius:2px; }
+  .timing-legend b { font:11px var(--mono); }
+  .timing-note { font-size:11px; line-height:1.5; }
+  h4 { overflow-wrap:anywhere; }
+  @media(max-width:900px) { .split { grid-template-columns:minmax(320px, 1fr) minmax(280px, 1fr); } .sample { grid-template-columns:12px 28px minmax(50px,1fr) 55px; } .waterfall-cell { grid-column:3 / -1; } .waterfall-axis { width:calc(100% - 76px); } }
+
   .response-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .response-heading button { font-size: 11px; }
+
   .response-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px 16px; margin: 8px 0; padding: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
   .response-stats dt { color: var(--dim); font-size: 11px; }
   .response-stats dd { margin: 2px 0 0; font: 12px/1.5 var(--mono); overflow-wrap: anywhere; }
   .response-stats .wide { grid-column: 1 / -1; }
 
   .results {
+    container-type: inline-size;
     height: 100%;
     overflow: hidden;
     background: var(--panel);
@@ -193,7 +233,7 @@
 
   .split {
     display: grid;
-    grid-template-columns: minmax(280px, 38%) 1fr;
+    grid-template-columns: minmax(450px, 52%) minmax(300px, 1fr);
     height: 100%;
   }
 
@@ -220,13 +260,14 @@
   .sample {
     width: 100%;
     border-radius: 0;
-    justify-content: flex-start;
-    padding: 3px 12px;
+    display: grid;
+    grid-template-columns: 12px 30px minmax(80px, 1fr) 64px minmax(130px, 40%);
+    gap: 6px;
+    align-items: center;
+    padding: 7px 12px;
   }
 
-  .sample.nested {
-    padding-left: 26px;
-  }
+
 
   .sample:hover {
     background: var(--raised);
@@ -291,29 +332,6 @@
     border: 1px solid var(--line);
     border-radius: 6px;
     padding: 8px 10px;
-  }
-
-  pre.wire {
-    padding: 0;
-    overflow: hidden;
-    line-height: 1.5;
-  }
-
-  /* The head sits on the plain ground; the body below it is tinted, so the two never blur. */
-  pre.wire {
-    padding: 8px 10px 0;
-  }
-
-  pre.wire:not(:has(.payload)) {
-    padding-bottom: 8px;
-  }
-
-  .payload {
-    display: block;
-    margin: 8px -10px 0;
-    padding: 8px 10px;
-    background: color-mix(in srgb, var(--accent) 11%, var(--bg));
-    border-top: 1px solid var(--line);
   }
 
   pre.error {
@@ -411,5 +429,10 @@
     border-radius: 4px;
     padding: 0 4px;
     margin-right: 4px;
+  }
+  @container (max-width:700px) {
+    .split { display:flex; flex-direction:column; }
+    .list { height:42%; min-height:140px; border-right:none; border-bottom:1px solid var(--line); }
+    .detail { flex:1; min-height:0; height:auto; }
   }
 </style>

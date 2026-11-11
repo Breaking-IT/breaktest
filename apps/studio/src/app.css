@@ -9,6 +9,7 @@
   --accent: #6aa9ff;
   --accent-text: #0b1220;
   --ok: #4fd08a;
+  --variable: #d6a0ff;
   --warn: #f0b547;
   --bad: #ff6b6b;
   --select: #22324d;
@@ -29,6 +30,7 @@
     --accent: #2563eb;
     --accent-text: #ffffff;
     --ok: #15803d;
+    --variable: #7e22ce;
     --warn: #b45309;
     --bad: #c62828;
     --select: #dbe7ff;
@@ -46,6 +48,7 @@
   --accent: #2563eb;
   --accent-text: #ffffff;
   --ok: #15803d;
+  --variable: #7e22ce;
   --warn: #b45309;
   --bad: #c62828;
   --select: #dbe7ff;

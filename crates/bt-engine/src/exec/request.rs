@@ -128,6 +128,7 @@ impl<'p> User<'p> {
         let started = Instant::now();
         // A validation run for the Studio keeps every response, to show it.
         let capture = self.verbose && self.recorder.borrow().json;
+        let mut failed_elapsed = Duration::ZERO;
         let outcome = match self.prepare(request) {
             Ok(prepared) => {
                 // `before` scripts can change the request that is about to be sent.
@@ -139,10 +140,13 @@ impl<'p> User<'p> {
                 if wire {
                     self.client.capture.set(true);
                 }
+                let sent_request = refused.is_none();
+                let sending = Instant::now();
                 let result = match refused {
                     Some(error) => Err(error),
                     None => self.client.send(&mut prepared, if request.needs_body || capture || request.response == Some(bt_plan::model::ResponsePolicy::Keep) { crate::http::BodyMode::Keep } else if request.response == Some(bt_plan::model::ResponsePolicy::KeepOnError) { crate::http::BodyMode::OnError } else { crate::http::BodyMode::Discard }, request.follow_redirects).await,
                 };
+                if sent_request { failed_elapsed = sending.elapsed().saturating_sub(prepared.queued.get()); }
                 if wire {
                     self.client.capture.set(false);
                 }
@@ -151,9 +155,11 @@ impl<'p> User<'p> {
             Err(message) => (Err(message), None),
         };
         let (outcome, prepared) = outcome;
-        let elapsed = started.elapsed().saturating_sub(prepared.as_ref().map_or(Duration::ZERO, |p| p.queued.get()));
+        let wall_elapsed = started.elapsed().saturating_sub(prepared.as_ref().map_or(Duration::ZERO, |p| p.queued.get()));
+        let elapsed = outcome.as_ref().map_or(failed_elapsed, |r| r.elapsed);
         let (ok, error, mut response) = match outcome {
-            Ok(response) => {
+            Ok(mut response) => {
+                if let Some(stats) = response.stats.as_mut() { stats.finish_sample(wall_elapsed); }
                 let mut problems = self.evaluate(request, &response, elapsed, prepared.as_ref());
                 problems.extend(request.after.iter().filter_map(|id| self.script(*id, None, Some(&response)).err()));
                 (problems.is_empty(), if problems.is_empty() { None } else { Some(problems.join("\n       ")) }, Some(response))
@@ -206,7 +212,7 @@ impl<'p> User<'p> {
         });
         let report = request.report == bt_plan::model::ReportPolicy::Always || (!ok && request.report == bt_plan::model::ReportPolicy::OnError);
         if report {
-        self.recorder.borrow_mut().record(&Sample {
+        self.recorder.borrow_mut().record(&Sample { transaction_id: tx.map(|t| t.id.as_str()), transaction_started: tx.map(|t| t.started),
             response_stats: response.as_ref().and_then(|r| r.stats.as_ref()),
             source_path: Some(&request.source_path),
             kind: Kind::Request,

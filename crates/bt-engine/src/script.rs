@@ -401,7 +401,7 @@ mod tests {
         let vars = RefCell::new(vec![]);
         let extra = RefCell::new(HashMap::new());
         let slots = HashMap::new();
-        let mut response = Response { stats: None,
+        let mut response = Response { elapsed: std::time::Duration::ZERO, stats: None,
             status: 200, headers: http::HeaderMap::new(),
             body: Bytes::from_static(br#"<ul>
               <li class="purchased-ticket-number-list__item"><span>Lotnummer:</span><div class="ticket-letters"><span>A</span> <span>B</span></div><div class="ticket-numbers"><span>0</span><strong>1234</strong></div></li>

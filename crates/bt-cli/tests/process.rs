@@ -72,6 +72,14 @@ fn standalone_validate_streams_events_and_csv_and_refuses_overwrite() {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     assert_eq!(events.last().unwrap()["csv"]["rows"], 2);
+    let request = events.iter().find(|e| e["type"] == "sample" && e["kind"] == "request").unwrap();
+    let transaction = events.iter().find(|e| e["type"] == "sample" && e["kind"] == "transaction").unwrap();
+    assert!(request["transactionId"].as_str().is_some());
+    assert_eq!(request["transactionId"], transaction["transactionId"]);
+    assert!(request["startMs"].as_f64().unwrap() >= 0.0);
+    assert_eq!(request["transactionStartMs"], transaction["startMs"]);
+    assert!(transaction["startMs"].as_f64().unwrap() <= request["startMs"].as_f64().unwrap());
+
     let contents = std::fs::read(&csv).unwrap();
     assert_eq!(String::from_utf8_lossy(&contents).lines().count(), 3);
     assert!(!run().status.success());
@@ -257,16 +265,22 @@ fn validation_reports_compressed_body_timings_and_reused_socket() {
     let dir = std::env::temp_dir().join(format!("bt-stats-{}-{}", std::process::id(), address.port()));
     std::fs::create_dir_all(&dir).unwrap();
     let plan = dir.join("plan.yaml");
-    std::fs::write(&plan, format!("version: 2\nname: Stats\ndefaults: {{http: {{baseUrl: 'http://{address}'}}}}\nflows:\n  main:\n    steps:\n      - request: {{name: First, path: /}}\n      - request: {{name: Second, path: /}}\nscenarios:\n  one: {{workloads: [{{flow: main, users: 1, iterations: 1}}]}}\n")).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).arg("--events").output().unwrap();
+    std::fs::write(&plan, format!("version: 2\nname: Stats\ndefaults: {{http: {{baseUrl: 'http://{address}'}}}}\nflows:\n  main:\n    steps:\n      - request: {{name: First, path: /, before: [{{script: {{inline: '{{ const until = Date.now() + 80; while (Date.now() < until) {{}} }}'}}}}]}}\n      - request: {{name: Second, path: /}}\nscenarios:\n  one: {{workloads: [{{flow: main, users: 1, iterations: 1}}]}}\n")).unwrap();
+    let csv = dir.join("samples.csv");
+    let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).arg("--events").arg("--csv").arg(&csv).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     server.join().unwrap();
-    let events: Vec<serde_json::Value> = String::from_utf8(output.stdout).unwrap().lines().map(|s| serde_json::from_str(s).unwrap()).filter(|s: &serde_json::Value| s["type"] == "sample").collect();
+    let all: Vec<serde_json::Value> = String::from_utf8(output.stdout).unwrap().lines().map(|s| serde_json::from_str(s).unwrap()).collect();
+    let summary = all.iter().find(|e| e["type"] == "summary").unwrap();
+    let events: Vec<_> = all.iter().filter(|e| e["type"] == "sample").collect();
+    let csv_text = std::fs::read_to_string(&csv).unwrap();
+    let csv_rows: Vec<Vec<_>> = csv_text.lines().skip(1).map(|line| line.split(',').collect()).collect();
     assert_eq!(events.len(), 2);
     let first = &events[0]["responseStats"];
     let second = &events[1]["responseStats"];
+    assert!(first["overheadMs"].as_f64().unwrap() >= 70.0, "before script should be overhead");
     assert_eq!(first["reused"], false);
-    assert!(first["dnsMs"].is_number());
+    assert!(first["dnsMs"].is_null());
     assert!(first["connectionMs"].is_number());
     assert!(first["sslMs"].is_null());
     assert!(first["tlsVersion"].is_null());
@@ -276,14 +290,26 @@ fn validation_reports_compressed_body_timings_and_reused_socket() {
     assert!(second["dnsMs"].is_null());
     assert!(second["connectionMs"].is_null());
     assert_eq!(first["source"], second["source"]);
-    for event in &events {
+    for (event, row) in events.iter().zip(&csv_rows) {
+        let csv_us: u64 = row[6].parse().unwrap();
+        assert!((csv_us as f64 / 1000.0 - event["ms"].as_f64().unwrap()).abs() < 0.001);
+        let aggregate = summary["rows"].as_array().unwrap().iter().find(|r| r["name"] == event["name"]).unwrap();
+        assert_eq!(aggregate["avgMs"].as_f64().unwrap(), csv_us as f64 / 1000.0);
+        for field in ["p50Ms", "p95Ms", "p99Ms"] {
+            // HDR percentiles have three significant digits; they must still use network-only samples.
+            let value = aggregate[field].as_f64().unwrap();
+            assert!((value - event["ms"].as_f64().unwrap()).abs() < event["ms"].as_f64().unwrap() * 0.002 + 0.001);
+        }
         let stats = &event["responseStats"];
         assert_eq!(stats["encodedBytes"], 43);
         assert_eq!(stats["decodedBytes"], 314);
         assert_eq!(stats["compression"], "gzip");
         assert!(stats["ttfbMs"].as_f64().unwrap() >= 15.0);
         assert!(stats["receiveMs"].as_f64().unwrap() >= 25.0);
-        let total = stats["ttfbMs"].as_f64().unwrap() + stats["receiveMs"].as_f64().unwrap();
+        let total: f64 = ["dnsMs", "connectionMs", "sslMs", "gapMs", "waitMs", "receiveMs", "priorMs"]
+            .iter().map(|field| stats[field].as_f64().unwrap_or(0.0)).sum();
+        assert!((stats["totalMs"].as_f64().unwrap() - event["ms"].as_f64().unwrap()).abs() < 0.001);
+        assert!(stats["overheadMs"].as_f64().unwrap() > 0.0);
         assert!((stats["totalMs"].as_f64().unwrap() - total).abs() < 0.001);
         assert_eq!(event["responseBody"].as_str().unwrap().len(), 314);
     }
@@ -311,4 +337,82 @@ fn wp1_response_retention_is_visible_in_validation_and_report_filters_csv() {
     assert_eq!(sample("Bad")["responseBody"],"ok");
     let rows=std::fs::read_to_string(csv).unwrap();assert!(!rows.contains("Hidden"));assert_eq!(rows.lines().count(),6);
     std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn validation_csv_stdout_contains_only_csv() {
+    let (plan, _) = fixture();
+    let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan)
+        .args(["--csv", "-"]).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<_> = stdout.lines().collect();
+    assert!(lines[0].starts_with("end_time_unix_us,kind,name,"));
+    assert_eq!(lines.len(), 3);
+    assert!(lines[1].contains(",request,Home,"));
+    assert!(lines[2].contains(",transaction,Visit,"));
+    let conflict = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan)
+        .args(["--csv", "-", "--events"]).output().unwrap();
+    assert!(!conflict.status.success());
+    assert!(conflict.stdout.is_empty());
+    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn validation_stop_interrupts_parallel_requests_and_skips_teardown() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (sent, accepted) = std::sync::mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") { let mut byte = [0]; socket.read_exact(&mut byte).unwrap(); head.push(byte[0]); }
+        sent.send(()).unwrap();
+        // Never respond: stopping must cancel the read rather than wait for a response timeout.
+        let mut byte = [0];
+        let _ = socket.read(&mut byte);
+    });
+    let dir = std::env::temp_dir().join(format!("bt-cancel-{}-{}", std::process::id(), address.port()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let plan = dir.join("plan.yaml");
+    let csv = dir.join("results.csv");
+    std::fs::write(&plan, format!(r#"version: 2
+name: Cancel validation
+defaults: {{http: {{baseUrl: 'http://{address}', responseTimeout: 30s}}}}
+flows:
+  main:
+    steps:
+      - parallel:
+          steps:
+            - request: {{name: hanging, path: /}}
+            - request: {{name: also-hanging, path: /}}
+      - request: {{name: must-not-run, path: /}}
+    teardown:
+      - request: {{name: must-not-cleanup, path: /}}
+scenarios:
+  one: {{workloads: [{{flow: main, users: 1, iterations: 1}}]}}
+"#)).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan)
+        .args(["--control", "--events"]).arg("--csv").arg(&csv)
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    if accepted.recv_timeout(Duration::from_secs(10)).is_err() {
+        let _ = child.kill();
+        panic!("validation never reached the test server: {}", String::from_utf8_lossy(&child.wait_with_output().unwrap().stderr));
+    }
+    let start = Instant::now();
+    child.stdin.as_mut().unwrap().write_all(b"stop\n").unwrap();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > Duration::from_secs(2) { let _ = child.kill(); panic!("validation ignored Stop"); }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(!stdout.contains("must-not-run"));
+    assert!(!stdout.contains("must-not-cleanup"));
+    assert!(stdout.contains("\"type\":\"summary\""));
+    assert_eq!(std::fs::read_to_string(csv).unwrap().lines().count(), 1);
+    server.join().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
 }

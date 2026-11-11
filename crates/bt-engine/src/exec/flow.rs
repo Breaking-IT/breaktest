@@ -35,7 +35,7 @@ impl<'p> User<'p> {
             request_body: None,
             protocol: "synthetic",
         };
-        self.recorder.borrow_mut().record(&Sample {
+        self.recorder.borrow_mut().record(&Sample { transaction_id: tx.map(|t| t.id.as_str()), transaction_started: tx.map(|t| t.started),
             response_stats: None,
             source_path: Some(source),
             kind: Kind::Request,
@@ -99,7 +99,7 @@ impl<'p> User<'p> {
                 Ok(())
             }
             Err(error) => {
-                self.recorder.borrow_mut().record(&Sample { response_stats: None, source_path: None, kind: Kind::Request, name: "Think time", parent: tx.map(|t| t.name.as_str()), detail: None, ok: false, elapsed: Duration::ZERO, latency: Duration::ZERO, connect: None, sent: 0, received: 0, status: 0, error: Some(&error) });
+                self.recorder.borrow_mut().record(&Sample { transaction_id: tx.map(|t| t.id.as_str()), transaction_started: tx.map(|t| t.started), response_stats: None, source_path: None, kind: Kind::Request, name: "Think time", parent: tx.map(|t| t.name.as_str()), detail: None, ok: false, elapsed: Duration::ZERO, latency: Duration::ZERO, connect: None, sent: 0, received: 0, status: 0, error: Some(&error) });
                 if let Some(tx) = tx { tx.failed.set(true); }
                 Err(Abort::StopTest)
             }
@@ -288,14 +288,15 @@ impl<'p> User<'p> {
                             self.pause(delay, Duration::ZERO, tx).await?;
                         }
                         let inner = Tx {
+                            started: Instant::now(),
+                            id: format!("{:016x}", fastrand::u64(..)),
                             name: self.render(name),
                             failed: Cell::new(false),
                             sent: Cell::new(0),
                             received: Cell::new(0),
                         };
-                        let started = Instant::now();
                         let result = self.run(steps, Some(&inner)).await;
-                        self.recorder.borrow_mut().record(&Sample {
+                        self.recorder.borrow_mut().record(&Sample { transaction_id: Some(&inner.id), transaction_started: Some(inner.started),
                             response_stats: None,
                             source_path: Some(source_path),
                             kind: Kind::Transaction,
@@ -303,7 +304,7 @@ impl<'p> User<'p> {
                             parent: None,
                             detail: None,
                             ok: !inner.failed.get(),
-                            elapsed: started.elapsed(),
+                            elapsed: inner.started.elapsed(),
                             latency: Duration::ZERO,
                             connect: None,
                             sent: inner.sent.get(),
