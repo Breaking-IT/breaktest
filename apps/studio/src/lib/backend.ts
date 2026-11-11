@@ -50,7 +50,11 @@ export type HarOptions = { name: string; hosts: string[] | null; ignoreErrors: b
 export type HarImported = { path: string; requests: number; transactions: number; notes: string[] };
 /** One element of a JMX import that needs a look: names from the test plan down to it. */
 export type ImportNote = { path: string; element: string; reason: string };
-export type ImportReport = { requests: number; flows: number; review: ImportNote[]; unsupported: ImportNote[]; scripts: { file: string; uses: number }[] };
+export type ImportReport = { requests: number; flows: number; review: ImportNote[]; unsupported: ImportNote[]; scripts: ImportScript[] };
+/** A script the import saved beside the plan; `file` is the original source. */
+export type ImportScript = { file: string; language: string; lines: number; uses: number; status: string };
+/** A script translated by a coding agent: its JavaScript file and text. */
+export type TranslatedScript = { file: string; text: string };
 /** A JMX opened by converting it: `path` is the new plan.yaml beside the JMX. */
 export type JmxImported = { path: string; summary: string; report: ImportReport };
 
@@ -62,6 +66,10 @@ export interface Backend {
   pickHar(): Promise<string | null>;
   pickJmx(): Promise<string | null>;
   jmxImport(path: string): Promise<JmxImported>;
+  /** Coding-agent CLIs found on PATH (`codex`, `claude`). */
+  agents(): Promise<string[]>;
+  /** Translates an imported script with an agent and writes its JavaScript file. */
+  translateScript(plan: string, file: string, language: string, agent: string): Promise<TranslatedScript>;
   pickSavePlan(suggested: string): Promise<string | null>;
   harAnalyze(path: string): Promise<HarAnalysis>;
   harImport(path: string, out: string, options: HarOptions): Promise<HarImported>;
@@ -102,6 +110,8 @@ async function tauriBackend(): Promise<Backend> {
       return typeof picked === "string" ? picked : null;
     },
     jmxImport: (path) => invoke("jmx_import", { path }),
+    agents: () => invoke("agent_list"),
+    translateScript: (plan, file, language, agent) => invoke("translate_script", { plan, file, language, agent }),
     pickSavePlan: (suggested) => dialog.save({ defaultPath: suggested, filters: [{ name: "Plans", extensions: ["yaml", "yml"] }] }),
     harAnalyze: (path) => invoke("har_analyze", { path }),
     harImport: (path, out, options) => invoke("har_import", { path, out, options }),
@@ -270,7 +280,15 @@ function previewBackend(): Backend {
     jmxImport: async () => ({ path: "shop-plan/plan.yaml", summary: "3 requests in 2 flows; 1 to review, 1 script to translate", report: { requests: 3, flows: 2, review: [
       { path: "Test Plan / Browse / Products", element: "ResponseAssertion", reason: "checks on `response_message` are not converted" },
       { path: "Test Plan / Purchase / Pay / Sign", element: "JSR223PreProcessor", reason: "the script is not translated yet; its placeholder fails" },
-    ], unsupported: [{ path: "Test Plan / Browse / Socket", element: "OpenWebSocketSampler", reason: "outside what the engine does (HTTP only)" }], scripts: [{ file: "scripts/sign-1a2b3c4d.groovy", uses: 1 }] } }),
+    ], unsupported: [{ path: "Test Plan / Browse / Socket", element: "OpenWebSocketSampler", reason: "outside what the engine does (HTTP only)" }], scripts: [{ file: "scripts/sign-1a2b3c4d.groovy", language: "groovy", lines: 12, uses: 1, status: "untranslated" }] } }),
+    agents: async () => ["claude", "codex"],
+    translateScript: async (_plan, file) => {
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      const js = file.replace(/\.[^.]+$/, ".js");
+      const text = `// Translated from ${file.slice(8)} by Claude Code. Review it, then validate the plan.\nlog.info("signed");\n`;
+      scripts.set(js, text);
+      return { file: js, text };
+    },
     pickSavePlan: async (suggested) => suggested,
     harAnalyze: async () => ({ requests: 42, hosts: [["shop.example.com", 31], ["api.example.com", 8], ["cdn.example.net", 3]], uploads: ["photo.png"], explicitTransactions: false }),
     harImport: async (_path, out) => ({ path: out, requests: 39, transactions: 4, notes: ["3 request(s) were answered from the browser cache or never sent, and are left out"] }),

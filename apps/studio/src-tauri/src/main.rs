@@ -8,6 +8,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod engine;
+mod translate;
 mod bridge;
 
 use serde::Serialize;
@@ -231,7 +232,7 @@ fn main() {
         .manage(bridge::Bridge::default())
         .setup(|app| { app.state::<bridge::Bridge>().start(app.handle().clone()).map_err(std::io::Error::other)?; Ok(()) })
         .on_page_load(|webview, payload| eprintln!("[page] {:?} {}", payload.event(), webview.url().map(|u| u.to_string()).unwrap_or_default()))
-        .invoke_handler(tauri::generate_handler![bridge::bridge_publish, bridge::bridge_proposals, bridge::bridge_resolve, bridge::chat::agent_list, bridge::chat::agent_send, bridge::chat::agent_chat_state, bridge::chat::agent_new_chat, bridge::chat::agent_stop, open_plan, check_text, save_plan, read_script, write_script, initial_path, start, stop, note, har_analyze, har_import, jmx_import])
+        .invoke_handler(tauri::generate_handler![bridge::bridge_publish, bridge::bridge_proposals, bridge::bridge_resolve, bridge::chat::agent_list, bridge::chat::agent_send, bridge::chat::agent_chat_state, bridge::chat::agent_new_chat, bridge::chat::agent_stop, open_plan, check_text, save_plan, read_script, write_script, initial_path, start, stop, note, har_analyze, har_import, jmx_import, translate::translate_script])
         .build(tauri::generate_context!())
         .expect("the Studio could not start")
         .run(|app, event| {

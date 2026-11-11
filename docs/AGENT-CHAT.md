@@ -44,6 +44,18 @@ Both receive an explicit MCP configuration. Codex explicitly approves tools from
 configured BreakTest server for this noninteractive workflow and uses a read-only shell sandbox;
 Claude's built-in tool list is Read, with BreakTest MCP tools allowed.
 
+## Translating imported scripts
+
+When a JMX import leaves Groovy, BeanShell or JMeter JavaScript scripts behind (placeholders
+that fail), the import report lists them under **Scripts**. With Claude Code or Codex on PATH,
+**Translate N scripts to JavaScript** sends one request per script, three at a time, to the
+chosen CLI: no tools, no MCP server, no saved session (`claude -p --tools "" --strict-mcp-config`,
+`codex exec --ephemeral --sandbox read-only`). The request holds the source, the script API
+(`bt.d.ts`) and the script's role in the plan (`before`/`after` hook, `sample` or `script`
+step). Studio writes the returned JavaScript over the placeholder itself, only while the file
+still is the placeholder, and an open script editor reloads it. Review the result, then
+validate. The original source stays beside it.
+
 ## Verification
 
 Automated coverage exercises streamed text without duplication, exact session resume,

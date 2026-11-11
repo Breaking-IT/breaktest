@@ -14,6 +14,13 @@
     else api.readScript(plan,file).then(value=>{if(!cancelled){code=value;original=value;loaded=true;}}).catch(e=>{if(!cancelled)error=String(e);});
     return ()=>{cancelled=true;};
   });
+  // Studio wrote this script file (an agent translation): show the new text unless edited here.
+  $effect(()=>{
+    const file=reference,plan=planPath;
+    const reload=(e:Event)=>{if(file&&(e as CustomEvent<string>).detail===file&&code===original)api.readScript(plan,file).then(value=>{code=value;original=value;}).catch(()=>{});};
+    window.addEventListener('bt-script-written',reload);
+    return ()=>window.removeEventListener('bt-script-written',reload);
+  });
   function setSpec(next:{inline:string}|{file:string}) {const doc=parseDocument(text);doc.setIn(path,doc.createNode(next));onEdit(doc.toString({lineWidth:0}));}
   async function save(){if(saving)return;saving=true;try{if(reference){await api.writeScript(planPath,reference,code,original);original=code;status='Script file saved';}else setSpec({inline:code});error='';}catch(e){error=String(e);}finally{saving=false;}}
   async function asFile(){try{const file=await api.pickSaveScript();if(file){const ref=await api.writeScript(planPath,file,code,null);setSpec({file:ref});}error='';}catch(e){error=String(e);}}

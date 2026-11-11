@@ -133,6 +133,11 @@
   // The report of the JMX opened last, and whether its sheet is showing.
   let jmx = $state<(JmxImported & { source: string }) | null>(null);
   let jmxOpen = $state(false);
+  // Coding-agent CLIs on PATH, and the one-shot script translations of the open JMX report.
+  let agents = $state<string[]>([]);
+  let translator = $state("");
+  let translations = $state<Record<string, { status: "running" | "done" | "failed"; message?: string }>>({});
+  let translating = $derived(Object.values(translations).some((t) => t.status === "running"));
   let ready = $state(false);
   let help = $state(false);
 
@@ -226,8 +231,39 @@
     await openPath(converted.path);
     if (path === converted.path) {
       jmx = { ...converted, source };
+      translations = {};
       jmxOpen = true;
     }
+  }
+
+  /** Scripts of the open JMX report an agent can translate: not yet done in this session. */
+  function translatable(report: JmxImported["report"]) {
+    return report.scripts.filter((s) => ["groovy", "beanshell", "javascript", "js"].includes(s.language) && translations[s.file]?.status !== "done");
+  }
+
+  /** Translates the report's scripts with the chosen agent, three at a time. Studio writes
+   * each JavaScript file over its placeholder; the open script editor reloads it. */
+  async function translateScripts() {
+    if (!api || !jmx || !translator || translating) return;
+    const plan = jmx.path;
+    const queue = translatable(jmx.report);
+    for (const script of queue) translations[script.file] = { status: "running" };
+    const worker = async () => {
+      for (let script = queue.shift(); script; script = queue.shift()) {
+        try {
+          const translated = await api!.translateScript(plan, script.file, script.language, translator);
+          translations[script.file] = { status: "done", message: translated.file };
+          window.dispatchEvent(new CustomEvent("bt-script-written", { detail: translated.file }));
+        } catch (error) {
+          translations[script.file] = { status: "failed", message: String(error) };
+        }
+      }
+    };
+    await Promise.all([worker(), worker(), worker()]);
+    const results = Object.values(translations);
+    const done = results.filter((t) => t.status === "done").length;
+    const failed = results.filter((t) => t.status === "failed").length;
+    message = failed ? `${done} script${done === 1 ? "" : "s"} translated, ${failed} failed` : `${done} script${done === 1 ? "" : "s"} translated; validate to check them`;
   }
 
   async function importJmx() {
@@ -432,6 +468,7 @@
   onMount(async () => {
     api = await backend;
     ready = true;
+    api.agents().then((found) => { agents = found; translator = found.includes("claude") ? "claude" : (found[0] ?? ""); }).catch(() => {});
     api.onEvent((event) => {
       if (event.type === "engine") engineInfo = `${event.path} · PID ${event.pid}`;
       else if (event.type === "phase") phase = event.message;
@@ -615,7 +652,34 @@
         {/if}
       {/each}
       {#if jmx.report.scripts.length}
+        <h4>Scripts ({jmx.report.scripts.length})</h4>
         <p class="dim">Scripts are saved beside the plan under <code>scripts/</code>; each has a placeholder that fails until it is translated.</p>
+        <ul class="jmx-notes jmx-scripts">
+          {#each jmx.report.scripts as script (script.file)}
+            {@const t = translations[script.file]}
+            <li>
+              <span class="script-state" class:bad={t?.status === "failed"} class:ok={t?.status === "done"}>{t?.status === "running" ? "◌" : t?.status === "done" ? "✓" : t?.status === "failed" ? "!" : "·"}</span>
+              <code>{script.file.replace(/^scripts\//, "")}</code>
+              <span class="dim">{script.language}, {script.lines} line{script.lines === 1 ? "" : "s"}{script.uses > 1 ? `, used ${script.uses}×` : ""}</span>
+              {#if t?.status === "done"}<span class="dim">→ {t.message}</span>{:else if t?.status === "failed"}<span class="bad">{t.message}</span>{/if}
+            </li>
+          {/each}
+        </ul>
+        {#if agents.length && translatable(jmx.report).length}
+          <div class="translate-row">
+            {#if agents.length > 1}
+              <select aria-label="Agent to translate with" bind:value={translator} disabled={translating}>
+                {#each agents as agent (agent)}<option value={agent}>{agent === "codex" ? "Codex" : "Claude Code"}</option>{/each}
+              </select>
+            {/if}
+            <button onclick={translateScripts} disabled={translating || !translator}>
+              {translating ? "Translating…" : `Translate ${translatable(jmx.report).length} script${translatable(jmx.report).length === 1 ? "" : "s"} to JavaScript${agents.length === 1 ? ` with ${translator === "codex" ? "Codex" : "Claude Code"}` : ""}`}
+            </button>
+            <span class="dim">One request per script, without tools. Each JavaScript file replaces its placeholder; review the result, then validate.</span>
+          </div>
+        {:else if !agents.length}
+          <p class="dim">Install Claude Code or Codex to translate these scripts here.</p>
+        {/if}
       {/if}
       <div class="sheet-actions"><button class="primary" onclick={() => (jmxOpen = false)}>OK</button></div>
     </div>
@@ -845,6 +909,12 @@
   .jmx-report details { margin: 0 0 6px; }
   .jmx-report summary { cursor: pointer; font-size: 13px; }
   .jmx-notes { list-style: none; margin: 4px 0 8px; padding-left: 16px; font-size: 12px; }
+  .jmx-scripts li { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; padding: 2px 0; }
+  .script-state { width: 12px; text-align: center; }
+  .script-state.ok { color: var(--good, var(--accent)); }
+  .jmx-scripts .bad, .script-state.bad { color: var(--bad); }
+  .translate-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+  .translate-row .dim { font-size: 11px; flex-basis: 100%; }
   .jmx-notes li { padding: 1px 0; }
   .jmx-report .link { background: none; border: none; padding: 0; color: var(--accent); cursor: pointer; text-align: left; font: inherit; }
   .jmx-report .link:hover { text-decoration: underline; }
