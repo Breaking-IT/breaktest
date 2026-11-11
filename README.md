@@ -19,8 +19,16 @@ The plan and the decisions behind it are in [docs/PLAN.md](docs/PLAN.md); what c
 | 3. Scripting | JavaScript on V8 runs: `script` steps, `before`/`after` hooks, `if`, `while`. Not yet: browser-style globals (`atob`, `crypto`, `URL`), script time limits |
 | 4. BreakTest DB writer | `bt run --db-url ...` writes requests, transactions, failed-request details and virtual users, verified by reading a run back from the real store. CSV samples can be written alongside the DB sink using `--csv`. Live aggregates stream to Studio. Not yet: generator CPU/memory metrics |
 | 5. HTTP/3 | Works: `version: "3"` forces it, `auto` upgrades after a server advertises it (Alt-Svc). Uses quinn and h3 untuned: about 69 KB per user |
-| 6. Studio | First version runs: outline, YAML-mode with live checks, UI-mode forms that write back to the YAML, Validate with a request inspector, Run with live results, shortcuts and a command palette. A Settings form for connections, proxy, fixed host addresses, authorization, cache and client certificate; a light/dark/system theme switch; a HAR import wizard, collapsible outline branches, resizable panels and docked/floating results. Drag/drop reorders steps and moves them between groups; request forms use tabs and YAML folds keep step names visible. Right-click inserts supported steps and creates new test plans. Not yet: multi-file editing, installers |
+| 6. Studio | [WP9](docs/WP9-RESULTS.md) adds forms for WP1–WP5 settings, workload stages, nested assertions, extractors, native step menus and function hints. First version runs: outline, YAML-mode with live checks, UI-mode forms that write back to the YAML, Validate with a request inspector, Run with live results, shortcuts and a command palette. A Settings form for connections, proxy, fixed host addresses, authorization, cache and client certificate; a light/dark/system theme switch; a HAR import wizard, collapsible outline branches, resizable panels and docked/floating results. Drag/drop reorders steps and moves them between groups; request forms use tabs and YAML folds keep step names visible. Right-click inserts supported steps and creates new test plans. Not yet: multi-file editing, installers |
 | 7. Recorder | HAR import works (`bt import-har`, and the wizard in the Studio). Not yet: recording proxy, correlation suggestions |
+
+## Coding agents
+
+`bt mcp --root /path/to/plan-folder` provides plan tools over stdio MCP. `bt guide` describes
+the workflow; `bt init-agent /path/to/plan-folder` creates instructions and a Claude-compatible
+MCP entry without overwriting existing configuration. Validation is bounded; trusted scripts
+require `--allow-scripts` and load runs require `--allow-load`.
+[Agent tools, Studio integration and current limits](docs/WP10-RESULTS.md).
 
 ## Try it
 

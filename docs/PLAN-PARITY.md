@@ -479,12 +479,18 @@ Owns: `crates/bt-recorder/`. After WP4 (extract sources) and WP7 (shared emitter
 
 ## WP9 Studio forms
 
+Forms, menus, completion and browser-preview parity are integrated.
+[Results and verification](WP9-RESULTS.md). The import report UI remains with WP7.
+
 Owns: `apps/studio/src/lib/Inspector.svelte` and its helpers. After WP1-WP5 merge, one agent,
 so the inspector is not edited by six branches at once. Forms and add-menu entries for every
 new step and setting, schema completion and variable hints for functions (`${` then a
 function name), and the import report view from WP7.
 
 ## WP10 AI support
+
+The bounded MCP server, agent CLI and Studio bridge are integrated. [Implementation, verification and remaining acceptance](WP10-RESULTS.md).
+The full imported-Demo repair acceptance remains pending WP6/WP7 integration.
 
 Owns: new crate `crates/bt-agent` (the MCP server), `bt mcp` and `bt guide` in the CLI,
 `apps/studio/src-tauri/src/bridge.rs` and `apps/studio/src/lib/Assistant.svelte`.

@@ -2,13 +2,13 @@ import { isMap, isSeq, parseDocument, type Node } from "yaml";
 
 export type Placement = "before" | "inside" | "after";
 export type TreeNode = { kind: string; path: string[] };
-const containers = new Set(["flow", "transaction", "parallel", "repeat", "while", "forEach"]);
+const containers = new Set(["flow", "fragment", "transaction", "parallel", "repeat", "while", "forEach", "group", "once", "percent", "timeBox"]);
 export function movable(node: TreeNode): boolean {
-  return ["flow", "profile", "scenario", "workload"].includes(node.kind) || /^\d+$/.test(node.path.at(-2) ?? "");
+  return ["flow", "fragment", "profile", "scenario", "workload"].includes(node.kind) || /^\d+$/.test(node.path.at(-2) ?? "");
 }
 export function accepts(source: TreeNode, target: TreeNode, placement: Placement): boolean {
   if (!movable(source) || source.path.every((s, i) => target.path[i] === s)) return false;
-  if (["flow", "profile", "scenario"].includes(source.kind)) return placement !== "inside" && source.kind === target.kind;
+  if (["flow", "fragment", "profile", "scenario"].includes(source.kind)) return placement !== "inside" && source.kind === target.kind;
   if (source.kind === "workload") return placement === "inside" ? target.kind === "scenario" : target.kind === "workload";
   if (placement === "inside") return containers.has(target.kind) || target.kind === "if";
   return /^\d+$/.test(target.path.at(-2) ?? "") && target.kind !== "workload";
@@ -24,7 +24,7 @@ export function moveNode(text: string, source: TreeNode, target: TreeNode, place
     try { parseDocument(next).toJS(); } catch { throw new Error("This move would put a YAML alias before its anchor."); }
     return next;
   }
-  const mapped = ["flow", "profile", "scenario"].includes(source.kind);
+  const mapped = ["flow", "fragment", "profile", "scenario"].includes(source.kind);
   const sourcePath = mapped || source.kind === "workload" ? source.path : source.path.slice(0, -1);
   const parent = doc.getIn(sourcePath.slice(0, -1), true);
   let moved: unknown;
@@ -48,7 +48,7 @@ export function moveNode(text: string, source: TreeNode, target: TreeNode, place
   selected = source.kind === "workload" ? moved : isMap(moved) ? moved.get(source.kind, true) : undefined;
   if (!selected) throw new Error("The outline changed. Select the item again.");
   const targetPath = placement === "inside"
-    ? [...target.path, target.kind === "scenario" ? "workloads" : target.kind === "if" ? "then" : "steps"]
+    ? target.kind === "once" ? target.path : [...target.path, target.kind === "scenario" ? "workloads" : target.kind === "if" ? "then" : "steps"]
     : (target.kind === "workload" ? target.path.slice(0, -1) : target.path.slice(0, -2));
   let destination = doc.getIn(targetPath, true);
   if (destination === undefined && placement === "inside") {
@@ -81,6 +81,18 @@ export const elements = [
   { kind: "while", label: "While controller", value: { condition: "false", steps: [] } },
   { kind: "if", label: "If controller", value: { condition: "true", then: [] } },
   { kind: "forEach", label: "For each controller", value: { in: ["value"], as: "item", steps: [] } },
+  { kind: "group", label: "Untimed group", value: { name: "New group", steps: [] } },
+  { kind: "once", label: "Once per user", value: [] },
+  { kind: "percent", label: "Percentage chance", value: { of: 50, steps: [] } },
+  { kind: "choose", label: "Choose a branch", value: { by: "random", options: [{ steps: [] }, { steps: [] }] } },
+  { kind: "timeBox", label: "Time box", value: { for: "10s", steps: [] } },
+  { kind: "stop", label: "Stop / loop action", value: "iteration" },
+  { kind: "call", label: "Call fragment", value: "fragment" },
+  { kind: "dummy", label: "Synthetic sample", value: { name: "New sample", status: 200 } },
+  { kind: "sample", label: "Timed script sample", value: { name: "New script sample", script: { inline: "// Add your JavaScript here\n" } } },
+  { kind: "counter", label: "Counter variable", value: { variable: "counter", start: 1 } },
+  { kind: "random", label: "Random variable", value: { variable: "random", min: 1, max: 100 } },
+  { kind: "throttle", label: "Rate limit", value: { rate: "120/min", scope: "workload" } },
   { kind: "think", label: "Think time", value: "1s" },
   { kind: "set", label: "Set variables", value: { variable: "value" } },
   { kind: "script", label: "JavaScript", value: { inline: "// Add your JavaScript here\n" } },
@@ -93,19 +105,20 @@ export function canInsert(target: TreeNode | null): boolean {
 export function insertNode(text: string, target: TreeNode | null, kind: string, placement: Placement = "inside"): { text: string; path: string[] } {
   const doc = parseDocument(text);
   if (doc.errors.length) throw new Error("Fix the YAML syntax before adding elements.");
-  if (kind === "flow") {
-    if (!doc.has("flows")) doc.set("flows", doc.createNode({}));
-    const flows = doc.get("flows", true);
-    if (!isMap(flows)) throw new Error("Flows must be a mapping.");
-    let id = "flow", number = 1;
-    while (flows.has(id)) id = `flow${++number}`;
-    flows.set(id, doc.createNode({ name: "New flow", steps: [] }));
-    return { text: doc.toString({ lineWidth: 0 }), path: ["flows", id] };
+  if (kind === "flow" || kind === "fragment") {
+    const collection = kind === "flow" ? "flows" : "fragments";
+    if (!doc.has(collection)) doc.set(collection, doc.createNode({}));
+    const flows = doc.get(collection, true);
+    if (!isMap(flows)) throw new Error(`${collection} must be a mapping.`);
+    let id = kind, number = 1;
+    while (flows.has(id)) id = `${kind}${++number}`;
+    flows.set(id, doc.createNode(kind === "flow" ? { name: "New flow", steps: [] } : { steps: [] }));
+    return { text: doc.toString({ lineWidth: 0 }), path: [collection, id] };
   }
   const element = elements.find(e => e.kind === kind);
   if (!element || !canInsert(target) || !target) throw new Error("Select a flow, controller or step first.");
   const nested = placement === "inside" && (containers.has(target.kind) || target.kind === "if");
-  const path = nested ? [...target.path, target.kind === "if" ? "then" : "steps"] : target.path.slice(0, -2);
+  const path = nested ? target.kind === "once" ? target.path : [...target.path, target.kind === "if" ? "then" : "steps"] : target.path.slice(0, -2);
   let list = doc.getIn(path, true);
   if (list === undefined && nested) { doc.setIn(path, doc.createNode([])); list = doc.getIn(path, true); }
   if (!isSeq(list)) throw new Error("The destination is not an editable step list.");
@@ -116,10 +129,10 @@ export function insertNode(text: string, target: TreeNode | null, kind: string, 
 }
 
 export const elementGroups = [
-  {label: 'Samplers', kinds: ['request', 'script']},
-  {label: 'Controllers', kinds: ['transaction', 'parallel', 'repeat', 'while', 'if', 'forEach']},
-  {label: 'Timers', kinds: ['think']},
-  {label: 'Data and configuration', kinds: ['csv', 'set', 'include']},
+  {label: 'Samplers', kinds: ['request', 'script', 'sample', 'dummy']},
+  {label: 'Controllers', kinds: ['transaction', 'parallel', 'repeat', 'while', 'if', 'forEach', 'group', 'once', 'percent', 'choose', 'timeBox', 'stop']},
+  {label: 'Timers', kinds: ['think', 'throttle']},
+  {label: 'Data and configuration', kinds: ['csv', 'set', 'counter', 'random', 'include', 'call']},
 ];
 export function canDisable(node: TreeNode | null): boolean {
   return !!node && (node.kind === 'scenario' || /^\d+$/.test(node.path.at(-2) ?? '')) && node.kind !== 'workload';

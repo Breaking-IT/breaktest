@@ -8,6 +8,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod engine;
+mod bridge;
 
 use serde::Serialize;
 use std::io::{BufRead, BufReader, Write};
@@ -208,10 +209,15 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Running::default())
+        .manage(bridge::Bridge::default())
+        .setup(|app| { app.state::<bridge::Bridge>().start(app.handle().clone()).map_err(std::io::Error::other)?; Ok(()) })
         .on_page_load(|webview, payload| eprintln!("[page] {:?} {}", payload.event(), webview.url().map(|u| u.to_string()).unwrap_or_default()))
-        .invoke_handler(tauri::generate_handler![open_plan, check_text, save_plan, read_script, write_script, initial_path, start, stop, note, har_analyze, har_import])
-        .run(tauri::generate_context!())
-        .expect("the Studio could not start");
+        .invoke_handler(tauri::generate_handler![bridge::bridge_publish, bridge::bridge_proposals, bridge::bridge_resolve, bridge::agent_list, bridge::agent_launch, bridge::agent_status, open_plan, check_text, save_plan, read_script, write_script, initial_path, start, stop, note, har_analyze, har_import])
+        .build(tauri::generate_context!())
+        .expect("the Studio could not start")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) { app.state::<bridge::Bridge>().cleanup(); }
+        });
 }
 
 #[cfg(test)]

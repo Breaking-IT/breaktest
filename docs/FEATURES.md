@@ -605,3 +605,32 @@ CSV files continue to fail checks; they are never replaced with synthetic data. 
 native conditions preserve template references; complex Groovy/JEXL conditions still
 require WP7 review. Import tests include native calls, nested calls, output-variable side
 effects, literal JSONPath dollar signs and scoped data settings.
+
+
+## Studio forms (WP9)
+
+UI mode edits the same YAML used by the CLI. Request tabs include typed extractor and
+assertion controls, including `which: all`, alternate sources and nested `not` checks.
+Advanced settings expose response retention/reporting and scoped transport options.
+Workload forms edit `startAfter`, `maxRate`, `rateScope` and ramp/hold `stages`; scenarios
+expose sequential order and lifecycle flows. The add menu includes the native flow and
+data steps, and both editors suggest native template functions and scoped variables.
+
+Edits preserve unrelated YAML nodes and comments. Recursive sections are expanded on
+demand so a large flow does not instantiate a form for every child.
+[Verification and supported forms](WP9-RESULTS.md). JMX import/report UI is tracked by WP7.
+
+## Agent interface (WP10)
+
+`bt mcp --root /path/to/plan-folder` exposes plan inspection/editing, checks, validation,
+response search, correlation review, HAR/JMX import and reference tools over stdio MCP.
+Use `bt guide` for tool recipes or `bt init-agent /path/to/plan-folder` for a new project's
+agent instructions and Claude-compatible MCP entry. Existing configuration is not replaced.
+`--format json` selects structured CLI output (newline-delimited events for execution).
+
+Validation runs in a bounded child process. Trusted JavaScript requires `--allow-scripts`;
+load execution additionally requires `--allow-load`. File tools stay inside the configured
+folder and require the current text when editing. Scripts are executable code, not an OS
+sandbox. Studio plan edits become reviewable proposals; accepted edits remain in its buffer
+until saved. See [WP10 results](WP10-RESULTS.md) for exact tools, limits, and remaining
+WP6/WP7 integration and client acceptance work.
