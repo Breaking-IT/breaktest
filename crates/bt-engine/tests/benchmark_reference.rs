@@ -78,6 +78,7 @@ fn card_preprocessor_updates_the_wire_body_with_valid_luhn_numbers() {
     let mut numbers = std::collections::HashSet::new();
     for user in 1..=100 {
         let request = RefCell::new(Prepared {
+            header_names: Default::default(), route: None, response_timeout: std::time::Duration::from_secs(60), queued: std::cell::Cell::new(std::time::Duration::ZERO),
             method: http::Method::POST,
             url: "https://example.test/api/payments".parse().unwrap(),
             headers: Vec::new(),

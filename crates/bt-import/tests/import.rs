@@ -195,3 +195,20 @@ fn module_targets_inherit_call_site_headers_and_cycles_fail_checks() {
     let source=bt_import::jmx::read_bytes(cyclic.as_bytes()).unwrap();let imported=bt_import::convert(&source,None,"cycle");
     let p=bt_plan::check_text(Path::new("/tmp/wp2-cycle.yaml"),&imported.yaml);assert!(p.diagnostics.iter().any(|d|d.code=="call-cycle"),"{:?}",p.diagnostics);
 }
+
+#[test]
+fn wp1_transport_managers_and_reporting_keep_their_scope() {
+    let xml=r#"<jmeterTestPlan><hashTree><TestPlan testclass="TestPlan" testname="WP1"/><hashTree><ThreadGroup testclass="ThreadGroup" testname="Users"><stringProp name="ThreadGroup.num_threads">1</stringProp></ThreadGroup><hashTree>
+<DNSCacheManager testclass="DNSCacheManager" testname="DNS"><collectionProp name="DNSCacheManager.hosts"><elementProp name="host" elementType="StaticHost"><stringProp name="StaticHost.Name">app.test</stringProp><stringProp name="StaticHost.Address">127.0.0.1</stringProp></elementProp></collectionProp></DNSCacheManager><hashTree/>
+<AuthManager testclass="AuthManager" testname="Auth"><collectionProp name="AuthManager.auth_list"><elementProp name="entry" elementType="Authorization"><stringProp name="Authorization.url">http://app.test</stringProp><stringProp name="Authorization.username">demo</stringProp><stringProp name="Authorization.password">example-only</stringProp><stringProp name="Authorization.mechanism">DIGEST</stringProp></elementProp></collectionProp></AuthManager><hashTree/>
+<CacheManager testclass="CacheManager" testname="Cache"><boolProp name="useExpires">true</boolProp></CacheManager><hashTree/>
+<HTTPSamplerProxy testclass="HTTPSamplerProxy" testname="A"><stringProp name="HTTPSampler.domain">app.test</stringProp><stringProp name="HTTPSampler.path">/</stringProp><stringProp name="HTTPSampler.proxyHost">127.0.0.1</stringProp><stringProp name="HTTPSampler.proxyPort">8080</stringProp><stringProp name="HTTPSampler.ipSource">127.0.0.1</stringProp><stringProp name="HTTPSampler.responseProcessingMode">response_processing_store_on_error</stringProp><stringProp name="Sampler.ignore_policy">on_success</stringProp></HTTPSamplerProxy><hashTree/>
+</hashTree><ThreadGroup testclass="ThreadGroup" testname="Other"><stringProp name="ThreadGroup.num_threads">1</stringProp></ThreadGroup><hashTree><HTTPSamplerProxy testclass="HTTPSamplerProxy" testname="B"><stringProp name="HTTPSampler.domain">app.test</stringProp><stringProp name="HTTPSampler.path">/</stringProp></HTTPSamplerProxy><hashTree/></hashTree></hashTree></hashTree></jmeterTestPlan>"#;
+    let source=bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();let imported=bt_import::convert(&source,None,"wp1");
+    let plan=bt_plan::source::Source::parse(&imported.yaml).unwrap_or_else(|e|panic!("{}",e.message)).value;
+    let a=&plan["flows"]["users"]["steps"][0]["request"];let b=&plan["flows"]["other"]["steps"][0]["request"];
+    assert_eq!(a["hosts"]["app.test"],"127.0.0.1");assert_eq!(a["auth"][0]["mechanism"],"digest");assert_eq!(a["cache"],true);assert_eq!(a["proxy"]["url"],"http://127.0.0.1:8080");assert_eq!(a["sourceAddress"],"127.0.0.1");assert_eq!(a["response"],"keepOnError");assert_eq!(a["report"],"onError");
+    assert!(b["hosts"].is_null()&&b["auth"].is_null()&&b["cache"].is_null());
+    let checked=bt_plan::check_text(std::path::Path::new("/tmp/wp1-import.yaml"),&imported.yaml);assert!(!checked.has_errors(),"{:?}",checked.diagnostics);
+    for class in ["DNSCacheManager","AuthManager","CacheManager"] {assert_eq!(imported.report.elements[class].converted,1);}
+}
