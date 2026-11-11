@@ -27,6 +27,9 @@ pub struct Parallel {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Repeat {
+    /// Variable holding the zero-based loop index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<String>,
     /// A number, or a `${variable}` holding one.
     pub count: Scalar,
     pub steps: Vec<Step>,
@@ -85,11 +88,17 @@ pub enum Think {
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub enum DynamicDelay { Random(TemplateRange), Gaussian(TemplateRange) }
+pub enum DynamicDelay {
+    Random(TemplateRange),
+    Gaussian(TemplateRange),
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct TemplateRange { pub min: String, pub max: String }
+pub struct TemplateRange {
+    pub min: String,
+    pub max: String,
+}
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -106,4 +115,93 @@ pub enum ShapedDelay {
 pub struct Range {
     pub min: Dur,
     pub max: Dur,
+}
+
+/// An untimed named group of steps.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Group {
+    pub name: String,
+    pub steps: Vec<Step>,
+}
+
+/// Execute the children with this percentage probability on each visit.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Percent {
+    /// Percentage in the inclusive range 0..100.
+    pub of: f64,
+    pub steps: Vec<Step>,
+}
+
+/// Select exactly one option each time this controller is visited.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Choose {
+    pub by: ChoiceMode,
+    /// Template compared literally with option `when` values in value mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    pub options: Vec<ChoiceOption>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ChoiceMode {
+    Weight,
+    Random,
+    RoundRobin,
+    Value,
+    /// JMeter switch: decimal child index (out of range selects first), otherwise name/default.
+    Switch,
+}
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChoiceOption {
+    /// Nonnegative relative weight (default 1) in weight mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub default: bool,
+    pub steps: Vec<Step>,
+}
+/// Repeat children until the time budget expires, cancelling the current iteration.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TimeBox {
+    #[serde(rename = "for")]
+    pub duration: Dur,
+    pub steps: Vec<Step>,
+}
+/// Stop the nearest loop, current iteration, user or whole test.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum Stop {
+    Iteration,
+    User,
+    Test,
+    Loop,
+    Next,
+}
+/// A timed script that records one request-like sample, including script failures.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScriptSample {
+    pub name: String,
+    pub script: ScriptRef,
+}
+/// A synthetic sample; does not send an HTTP request.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Dummy {
+    pub name: String,
+    /// Response status (default 200); statuses 400 and above fail the sample.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    /// Simulated response delay, included in elapsed time (default zero).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latency: Option<Dur>,
 }

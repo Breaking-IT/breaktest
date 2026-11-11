@@ -54,8 +54,8 @@ impl Converter<'_> {
         self.script_file(element).map(|script| json!({ "script": script }))
     }
 
-    /// A JSR223 Sampler as a `script` step. It does not report a sample of its own yet (WP2).
+    /// A JSR223 sampler reports its own timed sample, including placeholder failures.
     pub(super) fn script_step(&mut self, element: &Element) -> Vec<Value> {
-        self.script_file(element).map(|script| json!({ "script": script })).into_iter().collect()
+        self.script_file(element).map(|script| json!({ "sample": {"name": text(&element.name), "script": script} })).into_iter().collect()
     }
 }

@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 mod http;
 mod request;
 mod flow;
+mod flow_graph;
 mod extract;
 mod assert;
 mod data;
@@ -50,10 +51,14 @@ pub fn validate(loaded: &mut Loaded) {
             c.warning(0, &base, "empty-steps", format!("flow `{id}` has no steps"));
         }
         c.steps(0, &base, &flow.steps);
+        c.steps(0, &at(&[], &["flows", id, "setup"]), &flow.setup);
+        c.steps(0, &at(&[], &["flows", id, "teardown"]), &flow.teardown);
     }
     for (file, fragment) in &fragments {
         c.steps(*file, &at(&[], &["steps"]), &fragment.steps);
     }
+    for (id, fragment) in &plan.fragments { c.steps(0, &at(&[], &["fragments",id,"steps"]), &fragment.steps); }
+    c.flow_graph();
     c.scenarios();
     c.unknown_variables();
 }

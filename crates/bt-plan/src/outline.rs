@@ -1,6 +1,6 @@
 //! The structure of a plan as a tree, for editors: what is in it and on which line.
 
-use crate::load::{Loaded, children};
+use crate::load::{Loaded};
 use crate::model::{Plan, Step, Think};
 use serde::Serialize;
 
@@ -32,8 +32,12 @@ pub fn outline(loaded: &Loaded) -> Vec<Node> {
     out.push(Node { disabled: false, kind: "defaults".into(), label: "Settings".into(), detail: String::new(), line: line(&settings), children: Vec::new(), path: settings });
     for (id, flow) in &plan.flows {
         let path = at(&[], &["flows", id]);
-        let steps = at(&path, &["steps"]);
-        out.push(Node { disabled: false, kind: "flow".into(), label: flow.name.clone().unwrap_or_else(|| id.clone()), detail: id.clone(), line: line(&path), children: steps_of(plan, &flow.steps, &steps, &line), path });
+
+        out.push(Node { disabled: false, kind: "flow".into(), label: flow.name.clone().unwrap_or_else(|| id.clone()), detail: id.clone(), line: line(&path), children: [("setup", &flow.setup), ("steps", &flow.steps), ("teardown", &flow.teardown)].into_iter().flat_map(|(key,s)| steps_of(plan,s,&at(&path,&[key]),&line)).collect(), path });
+    }
+    for (id, f) in &plan.fragments {
+        let path = at(&[], &["fragments",id]);
+        out.push(Node { disabled: false, kind: "fragment".into(), label: id.clone(), detail: String::new(), line: line(&path), children: steps_of(plan,&f.steps,&at(&path,&["steps"]),&line),path });
     }
     for (id, scenario) in &plan.scenarios {
         let path = at(&[], &["scenarios", id]);
@@ -79,6 +83,15 @@ fn steps_of(plan: &Plan, steps: &[Step], base: &[String], line: &dyn Fn(&[String
                     let target = r.path.clone().or_else(|| r.url.clone()).unwrap_or_default();
                     (r.name.clone().unwrap_or_else(|| target.clone()), format!("{method} {target}"))
                 }
+                Step::Call(id) => (id.clone(), "call".into()),
+                Step::Group(g) => (g.name.clone(), "group".into()),
+                Step::Once(_) => ("Once".into(), String::new()),
+                Step::Percent(p) => ("Percent".into(), format!("{}%",p.of)),
+                Step::Choose(c) => ("Choose".into(), format!("{:?}",c.by)),
+                Step::TimeBox(t) => ("Time box".into(), crate::duration::format(t.duration.0)),
+                Step::Stop(s) => ("Stop".into(), format!("{s:?}")),
+                Step::Sample(s) => (s.name.clone(), "sample".into()),
+                Step::Dummy(d) => (d.name.clone(), "dummy".into()),
                 Step::Transaction(t) => (t.name.clone(), String::new()),
                 Step::Parallel(p) => ("Parallel".into(), format!("{} at once", p.max_concurrency.unwrap_or(6))),
                 Step::Repeat(r) => ("Repeat".into(), format!("{} times", r.count.as_text())),
@@ -95,14 +108,9 @@ fn steps_of(plan: &Plan, steps: &[Step], base: &[String], line: &dyn Fn(&[String
                 Step::Set(values) => ("Set".into(), values.keys().cloned().collect::<Vec<_>>().join(", ")),
                 Step::Script(script) => (script.file.clone().unwrap_or_else(|| "Script".into()), "script".into()),
             };
-            let nested = match step {
-                Step::If(branch) => {
-                    let mut nested = steps_of(plan, &branch.then, &at(&path, &["then"]), line);
-                    nested.extend(steps_of(plan, &branch.otherwise, &at(&path, &["else"]), line));
-                    nested
-                }
-                other => children(other).map(|steps| steps_of(plan, steps, &at(&path, &["steps"]), line)).unwrap_or_default(),
-            };
+            let nested = crate::load::child_blocks(step).into_iter().flat_map(|(keys, children)| {
+                let mut child = path.clone(); child.extend(keys); steps_of(plan, children, &child, line)
+            }).collect();
             Node { disabled, kind: step.kind().to_owned(), label, detail, line: line(&path), children: nested, path }
         })
         .collect()
