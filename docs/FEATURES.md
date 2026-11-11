@@ -643,3 +643,18 @@ forms and outline immediately, with conflict detection and undo; saving remains 
 Validation uses the current buffer even when unsaved, and shares captured output with
 the agent and Studio's results panel. See [agent chat](AGENT-CHAT.md) for setup and
 verification, and [WP10 results](WP10-RESULTS.md) for the core MCP tool inventory.
+
+
+### Imported string replacement and CSV column selection
+
+Previously imported `__strReplace(text, search, replacement[, variable])` calls
+are accepted at runtime, including nested functions and optional result storage.
+New JMX imports translate this literal replacement to native `replace` and
+`store` calls (not regular expressions).
+See the [JMeter Plugins function reference](https://jmeter-plugins.org/wiki/Functions/).
+
+With explicit CSV `variables`, each row must have at least that many columns.
+Only those leading columns are assigned; extra trailing columns are ignored,
+even when rows have different numbers of extras. This also applies when
+`header: true` skips the header. Rows missing selected columns remain errors.
+When variables are inferred from the header, the existing exact-width check remains.

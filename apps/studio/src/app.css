@@ -75,7 +75,8 @@ body {
   font: 13px/1.45 var(--sans);
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
-  user-select: none;
+  -webkit-user-select: text;
+  user-select: text;
   cursor: default;
 }
 
@@ -170,3 +171,6 @@ kbd {
 .variable-suggestions[hidden] { display:none; }
 .variable-suggestions button { display:block; width:100%; text-align:left; border:0; border-radius:3px; background:transparent; padding:6px 9px; font-family:var(--mono); }
 .variable-suggestions button[aria-selected="true"] { background:var(--select); color:var(--accent); }
+
+/* Text is selectable throughout content; controls remain drag/click targets. */
+button, select, [role="tab"], .divider { -webkit-user-select: none; user-select: none; }

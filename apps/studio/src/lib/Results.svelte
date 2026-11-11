@@ -195,6 +195,7 @@
 </div>
 
 <style>
+  .sample, .group-heading { -webkit-user-select: text; user-select: text; }
   .waterfall-group { padding-bottom:12px; border-bottom:1px solid var(--line); }
   .group-heading { display:flex; justify-content:space-between; width:100%; gap:12px; padding:8px 12px; text-align:left; border-radius:0; }
   .group-heading:disabled { opacity:1; color:var(--text); }

@@ -59,6 +59,7 @@ functions!(
     char,
     substring,
     replace,
+    __strReplace,
     length,
     sum,
     pick,
@@ -201,6 +202,11 @@ fn execute(name: Name, c: &mut Context<'_>, a: &[String], out: &mut String) -> R
                 .collect()
         }
         Name::replace => a[0].replace(&a[1], &a[2]),
+        Name::__strReplace => {
+            let result = a[0].replace(&a[1], &a[2]);
+            if let Some(name) = a.get(3).filter(|s| !s.is_empty()) { c.set(name, result.clone()); }
+            result
+        },
         Name::length => a[0].chars().count().to_string(),
         Name::sum => {
             let mut total = 0.;
@@ -302,6 +308,9 @@ mod tests {
             ("char", vec!["65", "66"], "AB"),
             ("substring", vec!["abc", "1", "3"], "bc"),
             ("replace", vec!["aba", "a", "c"], "cbc"),
+            ("__strReplace", vec!["a.b.a", ".", "-"], "a-b-a"),
+            ("__strReplace", vec!["a-b-a", "-", "", ""], "aba"),
+            ("__strReplace", vec!["ab", "", "-"], "-a-b-"),
             ("length", vec!["éx"], "2"),
             ("sum", vec!["1", "2.5"], "3.5"),
             ("pick", vec!["a"], "a"),

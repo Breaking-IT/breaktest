@@ -233,3 +233,30 @@ fn counters_reset_each_iteration_per_user() {
     let loaded = bt_plan::check_text(std::path::Path::new("/tmp/wp7-counter.yaml"), yaml);
     assert!(loaded.diagnostics.iter().any(|d| d.code == "counter-reset"), "{:?}", loaded.diagnostics);
 }
+
+#[test]
+fn csv_explicit_names_ignore_surplus_columns_but_reject_missing_fields() {
+    for (header,csv) in [(false,"alice,one,ignored\nbob,two,extra,ignored\n"),(true,"a,b,c\nalice,one,ignored\nbob,two,extra,ignored\n")] {
+        let (dir,loaded)=fixture(
+            &format!("      - csv: {{file: data.csv, variables: [name, value], header: {header}, onEnd: stopUser}}\n      - request: {{name: '${{name}}/${{value}}', path: /headers}}"),
+            "      - {flow: main, users: 1, iterations: 3}",csv);
+        assert_eq!(names(&run(&loaded)),[("alice/one".into(),1),("bob/two".into(),1)].into());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    let (dir,loaded)=fixture("      - csv: {file: data.csv, variables: [a,b], header: false}","      - {flow: main, users: 1, iterations: 1}","only-one\n");
+    let error=bt_engine::compile(&loaded).err().expect("missing selected field must fail");
+    assert!(error.iter().any(|e|e.contains("at least 2 fields")),"{error:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn imported_str_replace_evaluates_nested_uuid_and_optional_store() {
+    let (dir,loaded)=fixture(
+        r#"      - set:
+          trace: "${__strReplace('${uuid()}', '-', '', '')}"
+          replaced: "${__strReplace('a.b.a', '.', '-', 'stored')}"
+      - request: {name: '${length(${trace})}/${replaced}/${stored}', path: /headers}"#,
+        "      - {flow: main, users: 1, iterations: 1}","");
+    assert_eq!(names(&run(&loaded)),[("32/a-b-a/a-b-a".into(),1)].into());
+    std::fs::remove_dir_all(dir).unwrap();
+}
