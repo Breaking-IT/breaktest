@@ -3,7 +3,9 @@
 Studio's **Chat** panel replaces the Ask AI popup. Choose Codex or Claude Code,
 send a message and continue the conversation beside the editor. The installed CLI
 handles authentication and model access; Studio supplies the BreakTest MCP server.
-Replies and tool activity appear as the CLI produces them. **Stop** terminates the
+Replies and tool activity appear as the CLI produces them. Replies render Markdown,
+including headings, emphasis, lists, links, tables and fenced code blocks. Raw HTML
+is displayed as text and remote images are not loaded. **Stop** terminates the
 active CLI process group; **New chat** starts a separate conversation.
 
 ## Setup and behavior
@@ -24,8 +26,13 @@ active CLI process group; **New chat** starts a separate conversation.
   in the chat's MCP configuration.
 - Conversations are scoped by plan and provider and resume the exact CLI session.
   Closing the panel keeps the conversation; switching plans stops active work.
-  Transcript/session selection is in memory for the lifetime of Studio, not restored
-  after app restart. CLI-side history follows the provider's own behavior.
+  The last 100 messages and exact CLI session ID are checkpointed under
+  `.bt/chats/<plan filename>/<provider>.json` with private file permissions and
+  atomic replacement. Reopen the same plan and select the same provider to continue
+  after restarting Studio. Interrupted replies appear as stopped; they are not
+  automatically rerun. The CLI's own session history must still be available.
+  **New chat** resets that provider's active transcript and session for this plan.
+  Chat persistence does not save unsaved YAML edits.
 - Browser preview shows the panel but cannot launch local CLIs. The authenticated
   Studio bridge currently requires Unix file permissions.
 - CLI authentication, quota and execution errors appear in the conversation.
