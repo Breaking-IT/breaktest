@@ -1,0 +1,1481 @@
+steps:
+  - transaction:
+      name: 01_OpenHomepage
+      steps:
+        - think:
+            random:
+              min: 2500ms
+              max: 7500ms
+        - request:
+            name: /
+            method: GET
+            path: /
+            followRedirects: false
+            headers:
+              accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7
+              priority: u=0, i
+              sec-fetch-dest: document
+              sec-fetch-mode: navigate
+              sec-fetch-site: cross-site
+              sec-fetch-user: ?1
+              upgrade-insecure-requests: "1"
+        - parallel:
+            maxConcurrency: 6
+            steps:
+              - request:
+                  name: /styles.css
+                  method: GET
+                  path: /styles.css
+                  followRedirects: false
+                  headers:
+                    accept: text/css,*/*;q=0.1
+                    priority: u=0
+                    referer: ${baseUrl}/
+                    sec-fetch-dest: style
+                    sec-fetch-mode: no-cors
+                    sec-fetch-site: same-origin
+                  query:
+                    v: "4"
+              - request:
+                  name: /app.js
+                  method: GET
+                  path: /app.js
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    origin: ${baseUrl}
+                    priority: u=1
+                    referer: ${baseUrl}/
+                    sec-fetch-dest: script
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+                  query:
+                    v: "4"
+        - parallel:
+            maxConcurrency: 6
+            steps:
+              - request:
+                  name: /api/config
+                  method: GET
+                  path: /api/config
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/navigation
+                  method: GET
+                  path: /api/navigation
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/session
+                  method: GET
+                  path: /api/session
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/csrf
+                  method: GET
+                  path: /api/csrf
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+        - parallel:
+            maxConcurrency: 6
+            steps:
+              - request:
+                  name: /api/home
+                  method: GET
+                  path: /api/home
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+                  assert:
+                    - contains: Refresh your workspace
+              - request:
+                  name: /api/categories
+                  method: GET
+                  path: /api/categories
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+        - request:
+            name: /assets/photos/aeropods-pro-anc.jpg
+            method: GET
+            path: /assets/photos/aeropods-pro-anc.jpg
+            followRedirects: false
+            headers:
+              accept: image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8
+              priority: i
+              referer: ${baseUrl}/
+              sec-fetch-dest: image
+              sec-fetch-mode: no-cors
+              sec-fetch-site: same-origin
+        - parallel:
+            maxConcurrency: 6
+            steps:
+              - request:
+                  name: /assets/photos/pulse-smartwatch-s4.jpg
+                  method: GET
+                  path: /assets/photos/pulse-smartwatch-s4.jpg
+                  followRedirects: false
+                  headers:
+                    accept: image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8
+                    priority: i
+                    referer: ${baseUrl}/
+                    sec-fetch-dest: image
+                    sec-fetch-mode: no-cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /assets/photos/frame-14-laptop.jpg
+                  method: GET
+                  path: /assets/photos/frame-14-laptop.jpg
+                  followRedirects: false
+                  headers:
+                    accept: image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8
+                    priority: i
+                    referer: ${baseUrl}/
+                    sec-fetch-dest: image
+                    sec-fetch-mode: no-cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /assets/photos/luna-arc-floor-lamp.jpg
+                  method: GET
+                  path: /assets/photos/luna-arc-floor-lamp.jpg
+                  followRedirects: false
+                  headers:
+                    accept: image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8
+                    priority: i
+                    referer: ${baseUrl}/
+                    sec-fetch-dest: image
+                    sec-fetch-mode: no-cors
+                    sec-fetch-site: same-origin
+  - transaction:
+      name: 02_OpenCategory
+      steps:
+        - think:
+            random:
+              min: 2500ms
+              max: 7500ms
+        - request:
+            name: /category/electronics
+            method: GET
+            path: /category/electronics
+            followRedirects: false
+            headers:
+              accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7
+              priority: u=0, i
+              referer: ${baseUrl}/
+              sec-fetch-dest: document
+              sec-fetch-mode: navigate
+              sec-fetch-site: same-origin
+              sec-fetch-user: ?1
+              upgrade-insecure-requests: "1"
+        - parallel:
+            maxConcurrency: 6
+            steps:
+              - request:
+                  name: /api/config
+                  method: GET
+                  path: /api/config
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/category/electronics
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/navigation
+                  method: GET
+                  path: /api/navigation
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/category/electronics
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/session
+                  method: GET
+                  path: /api/session
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/category/electronics
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/csrf
+                  method: GET
+                  path: /api/csrf
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/category/electronics
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+        - parallel:
+            maxConcurrency: 6
+            steps:
+              - request:
+                  name: /api/products
+                  method: GET
+                  path: /api/products
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/category/electronics
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+                  query:
+                    category: electronics
+                    limit: "32"
+                  assert:
+                    - contains: '"category":"electronics"'
+              - request:
+                  name: /api/categories
+                  method: GET
+                  path: /api/categories
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/category/electronics
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+        - request:
+            name: /assets/products/beam-mini-projector-1.svg
+            method: GET
+            path: /assets/products/beam-mini-projector-1.svg
+            followRedirects: false
+            headers:
+              accept: image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8
+              priority: i
+              referer: ${baseUrl}/category/electronics
+              sec-fetch-dest: image
+              sec-fetch-mode: no-cors
+              sec-fetch-site: same-origin
+  - transaction:
+      name: 03_OpenProduct
+      steps:
+        - think:
+            random:
+              min: 2500ms
+              max: 7500ms
+        - request:
+            name: /product/1
+            method: GET
+            path: /product/1
+            followRedirects: false
+            headers:
+              accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7
+              priority: u=0, i
+              referer: ${baseUrl}/category/electronics
+              sec-fetch-dest: document
+              sec-fetch-mode: navigate
+              sec-fetch-site: same-origin
+              sec-fetch-user: ?1
+              upgrade-insecure-requests: "1"
+        - parallel:
+            maxConcurrency: 100
+            steps:
+              - request:
+                  name: /api/config
+                  method: GET
+                  path: /api/config
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/product/1
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/navigation
+                  method: GET
+                  path: /api/navigation
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/product/1
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/session
+                  method: GET
+                  path: /api/session
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/product/1
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/csrf
+                  method: GET
+                  path: /api/csrf
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/product/1
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+        - request:
+            name: /api/products/1
+            method: GET
+            path: /api/products/1
+            followRedirects: false
+            headers:
+              accept: "*/*"
+              content-type: application/json
+              priority: u=1, i
+              referer: ${baseUrl}/product/1
+              sec-fetch-dest: empty
+              sec-fetch-mode: cors
+              sec-fetch-site: same-origin
+            assert:
+              - contains: Wireless over-ear headphones with adaptive noise cancellation.
+        - parallel:
+            maxConcurrency: 100
+            steps:
+              - request:
+                  name: /api/products/1/reviews
+                  method: GET
+                  path: /api/products/1/reviews
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/product/1
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/recommendations
+                  method: GET
+                  path: /api/recommendations
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/product/1
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+                  query:
+                    productId: "1"
+        - parallel:
+            maxConcurrency: 100
+            steps:
+              - request:
+                  name: /assets/products/aeropods-pro-anc-2.svg
+                  method: GET
+                  path: /assets/products/aeropods-pro-anc-2.svg
+                  followRedirects: false
+                  headers:
+                    accept: image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8
+                    priority: i
+                    referer: ${baseUrl}/product/1
+                    sec-fetch-dest: image
+                    sec-fetch-mode: no-cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /assets/products/aeropods-pro-anc-3.svg
+                  method: GET
+                  path: /assets/products/aeropods-pro-anc-3.svg
+                  followRedirects: false
+                  headers:
+                    accept: image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8
+                    priority: i
+                    referer: ${baseUrl}/product/1
+                    sec-fetch-dest: image
+                    sec-fetch-mode: no-cors
+                    sec-fetch-site: same-origin
+  - transaction:
+      name: 04_OpenCart
+      steps:
+        - think:
+            random:
+              min: 2500ms
+              max: 7500ms
+        - request:
+            name: /cart
+            method: GET
+            path: /cart
+            followRedirects: false
+            headers:
+              accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7
+              priority: u=0, i
+              referer: ${baseUrl}/product/1
+              sec-fetch-dest: document
+              sec-fetch-mode: navigate
+              sec-fetch-site: same-origin
+              sec-fetch-user: ?1
+              upgrade-insecure-requests: "1"
+        - parallel:
+            maxConcurrency: 100
+            steps:
+              - request:
+                  name: /api/config
+                  method: GET
+                  path: /api/config
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/cart
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/navigation
+                  method: GET
+                  path: /api/navigation
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/cart
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/session
+                  method: GET
+                  path: /api/session
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/cart
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/csrf
+                  method: GET
+                  path: /api/csrf
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/cart
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+        - request:
+            name: /api/cart/quote
+            method: POST
+            path: /api/cart/quote
+            followRedirects: false
+            headers:
+              accept: "*/*"
+              content-type: application/json
+              origin: ${baseUrl}
+              priority: u=1, i
+              referer: ${baseUrl}/cart
+              sec-fetch-dest: empty
+              sec-fetch-mode: cors
+              sec-fetch-site: same-origin
+            body: '{"shippingMethod":"standard","items":[{"productId":1,"quantity":1}]}'
+            assert:
+              - contains: '"name":"AeroPods Pro ANC"'
+  - transaction:
+      name: 05_ContinueToCheckout
+      steps:
+        - think:
+            random:
+              min: 2500ms
+              max: 7500ms
+        - request:
+            name: /checkout/details
+            method: GET
+            path: /checkout/details
+            followRedirects: false
+            headers:
+              accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7
+              priority: u=0, i
+              referer: ${baseUrl}/cart
+              sec-fetch-dest: document
+              sec-fetch-mode: navigate
+              sec-fetch-site: same-origin
+              sec-fetch-user: ?1
+              upgrade-insecure-requests: "1"
+        - parallel:
+            maxConcurrency: 100
+            steps:
+              - request:
+                  name: /api/config
+                  method: GET
+                  path: /api/config
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/checkout/details
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/navigation
+                  method: GET
+                  path: /api/navigation
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/checkout/details
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/session
+                  method: GET
+                  path: /api/session
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/checkout/details
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/csrf
+                  method: GET
+                  path: /api/csrf
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/checkout/details
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+                  extract:
+                    sap_csrf_token:
+                      header: x-csrf-token
+        - request:
+            name: /api/cart/quote
+            method: POST
+            path: /api/cart/quote
+            followRedirects: false
+            headers:
+              accept: "*/*"
+              content-type: application/json
+              origin: ${baseUrl}
+              priority: u=1, i
+              referer: ${baseUrl}/checkout/details
+              sec-fetch-dest: empty
+              sec-fetch-mode: cors
+              sec-fetch-site: same-origin
+            body: '{"shippingMethod":"standard","items":[{"productId":1,"quantity":1}]}'
+            assert:
+              - contains: '"name":"AeroPods Pro ANC"'
+            after:
+              - script:
+                  inline: vars.put('previousResponse', response.body);
+  - transaction:
+      name: 06_ContinueToDelivery
+      steps:
+        - think:
+            random:
+              min: 2500ms
+              max: 7500ms
+        - request:
+            name: /api/checkout/validate
+            method: POST
+            path: /api/checkout/validate
+            followRedirects: false
+            headers:
+              accept: "*/*"
+              content-type: application/json
+              origin: ${baseUrl}
+              priority: u=1, i
+              referer: ${baseUrl}/checkout/details
+              sec-fetch-dest: empty
+              sec-fetch-mode: cors
+              sec-fetch-site: same-origin
+              x-csrf-token: ${sap_csrf_token}
+            body: '{"customer":{"firstName":"Perf","lastName":"Tester","email":"${credential}","phone":"","address":"perfstreet","houseNumber":"1","postalCode":"1000AA","city":"Amsterdam","country":"Netherlands"}}'
+            assert:
+              - contains: '"valid":true'
+            before:
+              - script:
+                  inline: "log.info('Previous response body: ' + vars.get('previousResponse'));"
+        - request:
+            name: /checkout/delivery
+            method: GET
+            path: /checkout/delivery
+            followRedirects: false
+            headers:
+              accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7
+              priority: u=0, i
+              referer: ${baseUrl}/checkout/details
+              sec-fetch-dest: document
+              sec-fetch-mode: navigate
+              sec-fetch-site: same-origin
+              sec-fetch-user: ?1
+              upgrade-insecure-requests: "1"
+        - parallel:
+            maxConcurrency: 100
+            steps:
+              - request:
+                  name: /api/config
+                  method: GET
+                  path: /api/config
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/checkout/delivery
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/navigation
+                  method: GET
+                  path: /api/navigation
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/checkout/delivery
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/session
+                  method: GET
+                  path: /api/session
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/checkout/delivery
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/csrf
+                  method: GET
+                  path: /api/csrf
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/checkout/delivery
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+        - request:
+            name: /api/cart/quote
+            method: POST
+            path: /api/cart/quote
+            followRedirects: false
+            headers:
+              accept: "*/*"
+              content-type: application/json
+              origin: ${baseUrl}
+              priority: u=1, i
+              referer: ${baseUrl}/checkout/delivery
+              sec-fetch-dest: empty
+              sec-fetch-mode: cors
+              sec-fetch-site: same-origin
+            body: '{"shippingMethod":"standard","items":[{"productId":1,"quantity":1}]}'
+        - request:
+            name: /api/shipping/options
+            method: GET
+            path: /api/shipping/options
+            followRedirects: false
+            headers:
+              accept: "*/*"
+              content-type: application/json
+              priority: u=1, i
+              referer: ${baseUrl}/checkout/delivery
+              sec-fetch-dest: empty
+              sec-fetch-mode: cors
+              sec-fetch-site: same-origin
+            query:
+              subtotal: "129.95"
+        - request:
+            name: /api/cart/quote
+            method: POST
+            path: /api/cart/quote
+            followRedirects: false
+            headers:
+              accept: "*/*"
+              content-type: application/json
+              origin: ${baseUrl}
+              priority: u=1, i
+              referer: ${baseUrl}/checkout/delivery
+              sec-fetch-dest: empty
+              sec-fetch-mode: cors
+              sec-fetch-site: same-origin
+            body: '{"shippingMethod":"standard","items":[{"productId":1,"quantity":1}]}'
+  - transaction:
+      name: 07_ContinueToPayment
+      steps:
+        - think:
+            random:
+              min: 2500ms
+              max: 7500ms
+        - request:
+            name: /checkout/payment
+            method: GET
+            path: /checkout/payment
+            followRedirects: false
+            headers:
+              accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7
+              priority: u=0, i
+              referer: ${baseUrl}/checkout/delivery
+              sec-fetch-dest: document
+              sec-fetch-mode: navigate
+              sec-fetch-site: same-origin
+              sec-fetch-user: ?1
+              upgrade-insecure-requests: "1"
+        - parallel:
+            maxConcurrency: 100
+            steps:
+              - request:
+                  name: /api/config
+                  method: GET
+                  path: /api/config
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/checkout/payment
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/navigation
+                  method: GET
+                  path: /api/navigation
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/checkout/payment
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/session
+                  method: GET
+                  path: /api/session
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/checkout/payment
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/csrf
+                  method: GET
+                  path: /api/csrf
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/checkout/payment
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+                  extract:
+                    sap_csrf_token_2:
+                      header: x-csrf-token
+        - request:
+            name: /api/cart/quote
+            method: POST
+            path: /api/cart/quote
+            followRedirects: false
+            headers:
+              accept: "*/*"
+              content-type: application/json
+              origin: ${baseUrl}
+              priority: u=1, i
+              referer: ${baseUrl}/checkout/payment
+              sec-fetch-dest: empty
+              sec-fetch-mode: cors
+              sec-fetch-site: same-origin
+            body: '{"shippingMethod":"standard","items":[{"productId":1,"quantity":1}]}'
+            assert:
+              - contains: '"name":"AeroPods Pro ANC"'
+  - transaction:
+      name: 08_PayAndPlaceOrder
+      steps:
+        - think:
+            random:
+              min: 2500ms
+              max: 7500ms
+        - request:
+            name: /api/payments
+            method: POST
+            path: /api/payments
+            followRedirects: false
+            headers:
+              accept: "*/*"
+              content-type: application/json
+              origin: ${baseUrl}
+              priority: u=1, i
+              referer: ${baseUrl}/checkout/payment
+              sec-fetch-dest: empty
+              sec-fetch-mode: cors
+              sec-fetch-site: same-origin
+              x-csrf-token: ${sap_csrf_token_2}
+            body: '{"cardName":"Perf Tester","cardNumber":"${creditCardNumber}","expiry":"12/30","cvc":"123"}'
+            extract:
+              sap_csrf_token_3:
+                header: x-csrf-token
+              json_token:
+                jsonpath: $.token
+            before:
+              - script:
+                  file: scripts/card.js
+        - request:
+            name: /api/orders
+            method: POST
+            path: /api/orders
+            followRedirects: false
+            headers:
+              accept: "*/*"
+              content-type: application/json
+              origin: ${baseUrl}
+              priority: u=1, i
+              referer: ${baseUrl}/checkout/payment
+              sec-fetch-dest: empty
+              sec-fetch-mode: cors
+              sec-fetch-site: same-origin
+              x-csrf-token: ${sap_csrf_token_3}
+            body: '{"customer":{"firstName":"Perf","lastName":"Tester","email":"${credential}","phone":"","address":"perfstreet","houseNumber":"1","postalCode":"1000AA","city":"Amsterdam","country":"Netherlands"},"shippingMethod":"standard","paymentToken":"${json_token}","items":[{"productId":1,"quantity":1}]}'
+            extract:
+              orderNumber:
+                regex: '"orderNumber"\s*:\s*"([^"]+)"'
+            assert:
+              - contains: '"statusLabel":"Order is being processed"'
+        - request:
+            name: /checkout/complete
+            method: GET
+            path: /checkout/complete
+            followRedirects: false
+            headers:
+              accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7
+              priority: u=0, i
+              referer: ${baseUrl}/checkout/payment
+              sec-fetch-dest: document
+              sec-fetch-mode: navigate
+              sec-fetch-site: same-origin
+              sec-fetch-user: ?1
+              upgrade-insecure-requests: "1"
+        - parallel:
+            maxConcurrency: 100
+            steps:
+              - request:
+                  name: /api/config
+                  method: GET
+                  path: /api/config
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/checkout/complete
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/navigation
+                  method: GET
+                  path: /api/navigation
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/checkout/complete
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/session
+                  method: GET
+                  path: /api/session
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/checkout/complete
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/csrf
+                  method: GET
+                  path: /api/csrf
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/checkout/complete
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+  - transaction:
+      name: 09_ViewOrders
+      steps:
+        - think:
+            random:
+              min: 2500ms
+              max: 7500ms
+        - request:
+            name: /account/orders
+            method: GET
+            path: /account/orders
+            followRedirects: false
+            headers:
+              accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7
+              priority: u=0, i
+              referer: ${baseUrl}/checkout/complete
+              sec-fetch-dest: document
+              sec-fetch-mode: navigate
+              sec-fetch-site: same-origin
+              sec-fetch-user: ?1
+              upgrade-insecure-requests: "1"
+        - parallel:
+            maxConcurrency: 100
+            steps:
+              - request:
+                  name: /api/config
+                  method: GET
+                  path: /api/config
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/account/orders
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/navigation
+                  method: GET
+                  path: /api/navigation
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/account/orders
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/session
+                  method: GET
+                  path: /api/session
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/account/orders
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+                  assert:
+                    - contains: '"authenticated":false,"user":null'
+              - request:
+                  name: /api/csrf
+                  method: GET
+                  path: /api/csrf
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/account/orders
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+        - request:
+            name: /login
+            method: GET
+            path: /login
+            followRedirects: false
+            headers:
+              accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7
+              priority: u=0, i
+              referer: ${baseUrl}/account/orders
+              sec-fetch-dest: document
+              sec-fetch-mode: navigate
+              sec-fetch-site: same-origin
+              upgrade-insecure-requests: "1"
+            query:
+              returnTo: /account/orders
+        - parallel:
+            maxConcurrency: 100
+            steps:
+              - request:
+                  name: /api/config
+                  method: GET
+                  path: /api/config
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/login?returnTo=%2Faccount%2Forders
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/navigation
+                  method: GET
+                  path: /api/navigation
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/login?returnTo=%2Faccount%2Forders
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/session
+                  method: GET
+                  path: /api/session
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/login?returnTo=%2Faccount%2Forders
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/csrf
+                  method: GET
+                  path: /api/csrf
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/login?returnTo=%2Faccount%2Forders
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+                  extract:
+                    sap_csrf_token_4:
+                      header: x-csrf-token
+  - transaction:
+      name: 10_SignIn
+      steps:
+        - think:
+            random:
+              min: 2500ms
+              max: 7500ms
+        - request:
+            name: /api/login
+            method: POST
+            path: /api/login
+            followRedirects: false
+            headers:
+              accept: "*/*"
+              content-type: application/json
+              origin: ${baseUrl}
+              priority: u=1, i
+              referer: ${baseUrl}/login?returnTo=%2Faccount%2Forders
+              sec-fetch-dest: empty
+              sec-fetch-mode: cors
+              sec-fetch-site: same-origin
+              x-csrf-token: ${sap_csrf_token_4}
+            body: '{"email":"${credential_2}","password":"${loginPassword}"}'
+            assert:
+              - contains: Welcome back to BenchMart.
+        - request:
+            name: /account/orders
+            method: GET
+            path: /account/orders
+            followRedirects: false
+            headers:
+              accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7
+              priority: u=0, i
+              referer: ${baseUrl}/login?returnTo=%2Faccount%2Forders
+              sec-fetch-dest: document
+              sec-fetch-mode: navigate
+              sec-fetch-site: same-origin
+              sec-fetch-user: ?1
+              upgrade-insecure-requests: "1"
+        - parallel:
+            maxConcurrency: 100
+            steps:
+              - request:
+                  name: /api/config
+                  method: GET
+                  path: /api/config
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/account/orders
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/navigation
+                  method: GET
+                  path: /api/navigation
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/account/orders
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/session
+                  method: GET
+                  path: /api/session
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/account/orders
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/csrf
+                  method: GET
+                  path: /api/csrf
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/account/orders
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+        - parallel:
+            maxConcurrency: 100
+            steps:
+              - request:
+                  name: /api/account/summary
+                  method: GET
+                  path: /api/account/summary
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/account/orders
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/account/orders
+                  method: GET
+                  path: /api/account/orders
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/account/orders
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+                  query:
+                    status: active
+              - request:
+                  name: /api/account/orders
+                  method: GET
+                  path: /api/account/orders
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/account/orders
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+                  query:
+                    status: history
+        - parallel:
+            maxConcurrency: 100
+            steps:
+              - request:
+                  name: /assets/products/summit-trekkingrugzak-38l-1.svg
+                  method: GET
+                  path: /assets/products/summit-trekkingrugzak-38l-1.svg
+                  followRedirects: false
+                  headers:
+                    accept: image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8
+                    priority: i
+                    referer: ${baseUrl}/account/orders
+                    sec-fetch-dest: image
+                    sec-fetch-mode: no-cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /assets/products/nova-polarized-sunglasses-1.svg
+                  method: GET
+                  path: /assets/products/nova-polarized-sunglasses-1.svg
+                  followRedirects: false
+                  headers:
+                    accept: image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8
+                    priority: i
+                    referer: ${baseUrl}/account/orders
+                    sec-fetch-dest: image
+                    sec-fetch-mode: no-cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /assets/products/paper-trail-planner-2026-1.svg
+                  method: GET
+                  path: /assets/products/paper-trail-planner-2026-1.svg
+                  followRedirects: false
+                  headers:
+                    accept: image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8
+                    priority: i
+                    referer: ${baseUrl}/account/orders
+                    sec-fetch-dest: image
+                    sec-fetch-mode: no-cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /assets/products/balance-houten-loopfiets-1.svg
+                  method: GET
+                  path: /assets/products/balance-houten-loopfiets-1.svg
+                  followRedirects: false
+                  headers:
+                    accept: image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8
+                    priority: i
+                    referer: ${baseUrl}/account/orders
+                    sec-fetch-dest: image
+                    sec-fetch-mode: no-cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /assets/products/calm-skincare-set-1.svg
+                  method: GET
+                  path: /assets/products/calm-skincare-set-1.svg
+                  followRedirects: false
+                  headers:
+                    accept: image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8
+                    priority: i
+                    referer: ${baseUrl}/account/orders
+                    sec-fetch-dest: image
+                    sec-fetch-mode: no-cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /assets/products/sonic-elektrische-tandenborstel-1.svg
+                  method: GET
+                  path: /assets/products/sonic-elektrische-tandenborstel-1.svg
+                  followRedirects: false
+                  headers:
+                    accept: image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8
+                    priority: i
+                    referer: ${baseUrl}/account/orders
+                    sec-fetch-dest: image
+                    sec-fetch-mode: no-cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /assets/products/noma-pannenset-4-delig-1.svg
+                  method: GET
+                  path: /assets/products/noma-pannenset-4-delig-1.svg
+                  followRedirects: false
+                  headers:
+                    accept: image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8
+                    priority: i
+                    referer: ${baseUrl}/account/orders
+                    sec-fetch-dest: image
+                    sec-fetch-mode: no-cors
+                    sec-fetch-site: same-origin
+  - transaction:
+      name: 11_ViewOrder
+      steps:
+        - think:
+            random:
+              min: 2500ms
+              max: 7500ms
+        - request:
+            name: /account/orders/{orderNumber}
+            method: GET
+            path: /account/orders/${orderNumber}
+            followRedirects: false
+            headers:
+              accept: text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7
+              priority: u=0, i
+              referer: ${baseUrl}/account/orders
+              sec-fetch-dest: document
+              sec-fetch-mode: navigate
+              sec-fetch-site: same-origin
+              sec-fetch-user: ?1
+              upgrade-insecure-requests: "1"
+        - parallel:
+            maxConcurrency: 100
+            steps:
+              - request:
+                  name: /api/config
+                  method: GET
+                  path: /api/config
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/account/orders/${orderNumber}
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/navigation
+                  method: GET
+                  path: /api/navigation
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/account/orders/${orderNumber}
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/session
+                  method: GET
+                  path: /api/session
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/account/orders/${orderNumber}
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+              - request:
+                  name: /api/csrf
+                  method: GET
+                  path: /api/csrf
+                  followRedirects: false
+                  headers:
+                    accept: "*/*"
+                    content-type: application/json
+                    priority: u=1, i
+                    referer: ${baseUrl}/account/orders/${orderNumber}
+                    sec-fetch-dest: empty
+                    sec-fetch-mode: cors
+                    sec-fetch-site: same-origin
+        - request:
+            name: /api/account/orders/{orderNumber}
+            method: GET
+            path: /api/account/orders/${orderNumber}
+            followRedirects: false
+            headers:
+              accept: "*/*"
+              content-type: application/json
+              priority: u=1, i
+              referer: ${baseUrl}/account/orders/${orderNumber}
+              sec-fetch-dest: empty
+              sec-fetch-mode: cors
+              sec-fetch-site: same-origin
+            assert:
+              - contains: '"statusLabel":"Order is being processed"'

@@ -1,0 +1,41 @@
+version: 2
+name: BenchMark Rust — UC1 Purchase
+defaults:
+  http:
+    baseUrl: ${baseUrl}
+    connectTimeout: 10s
+    responseTimeout: 60s
+    version: "3"
+  headers:
+    accept-encoding: gzip, deflate, br, zstd
+    accept-language: nl-NL,nl;q=0.9,en-US;q=0.8,en;q=0.7
+    sec-ch-ua: '"Chromium";v="154", "Google Chrome";v="154", "Not A(Brand";v="99"'
+    sec-ch-ua-mobile: ?0
+    sec-ch-ua-platform: '"macOS"'
+    user-agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36
+profiles:
+  default:
+    default: true
+    variables:
+      credential: perf@test.com
+      credential_2: demo@benchmart.test
+      loginPassword: demo123
+      thinkTimeMin: "2500"
+      thinkTimeMax: "7500"
+      baseUrl: https://benchmark-rust.breaktest.io
+      creditCardNumber: ""
+      creditCardExpiry: ""
+      creditCardCvv: ""
+      previousResponse: ""
+flows:
+  purchase:
+    steps:
+      - include: purchase.yaml
+scenarios:
+  purchase:
+    workloads:
+      - flow: purchase
+        users: 1
+        iterations: 1
+        rampUp: 1s
+        onError: nextIteration
