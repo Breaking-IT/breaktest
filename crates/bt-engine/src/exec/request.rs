@@ -1,0 +1,234 @@
+//! Sending a request: preparing it, sending, recording the result.
+
+use super::*;
+
+/// Form encoding of already-encoded bytes: letters, digits and `*-._` stay, a space becomes
+/// `+`, everything else `%XX`.
+pub(super) fn form_encode(bytes: &[u8], out: &mut Vec<u8>) {
+    for &byte in bytes {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'*' | b'-' | b'.' | b'_' => out.push(byte),
+            b' ' => out.push(b'+'),
+            _ => out.extend_from_slice(format!("%{byte:02X}").as_bytes()),
+        }
+    }
+}
+
+/// A name or file name inside a quoted multipart parameter, escaped as browsers do.
+pub(super) fn quote(text: &str) -> String {
+    text.replace('"', "%22").replace('\r', "%0D").replace('\n', "%0A")
+}
+
+pub(super) fn render_json(json: &Json, vars: &[Option<String>], names: &[String]) -> serde_json::Value {
+    match json {
+        Json::Literal(value) => value.clone(),
+        Json::Text(tpl) => serde_json::Value::String(tpl.render(vars, names)),
+        Json::Array(items) => serde_json::Value::Array(items.iter().map(|j| render_json(j, vars, names)).collect()),
+        Json::Object(fields) => serde_json::Value::Object(fields.iter().map(|(k, j)| (k.clone(), render_json(j, vars, names))).collect()),
+    }
+}
+
+impl<'p> User<'p> {
+    pub(super) fn prepare(&self, request: &Request) -> Result<Prepared, String> {
+        let vars = self.vars.borrow();
+        let names = &self.program.vars;
+        let target = request.url.render(&vars, names);
+        let mut url = url::Url::parse(&target).map_err(|e| format!("`{target}` is not a valid URL: {e}"))?;
+        if !request.query.is_empty() {
+            let mut pairs = url.query_pairs_mut();
+            for (key, value) in &request.query {
+                pairs.append_pair(key, &value.render(&vars, names));
+            }
+        }
+        let mut headers = Vec::with_capacity(request.headers.len());
+        for (name, value) in &request.headers {
+            let text = value.render(&vars, names);
+            headers.push((name.clone(), HeaderValue::from_str(&text).map_err(|_| format!("header `{name}` has a value that cannot be sent: {text:?}"))?));
+        }
+        // Text is sent in the request's character set: UTF-8 unless the plan names another.
+        let encode = |text: String| -> Vec<u8> {
+            match request.encoding {
+                Some(encoding) => encoding.encode(&text).0.into_owned(),
+                None => text.into_bytes(),
+            }
+        };
+        let body = match &request.body {
+            Body::None => Bytes::new(),
+            Body::Text(tpl) => Bytes::from(encode(tpl.render(&vars, names))),
+            Body::Json(json) => Bytes::from(encode(render_json(json, &vars, names).to_string())),
+            Body::Form(fields) => {
+                let mut form = Vec::new();
+                for (key, value) in fields {
+                    if !form.is_empty() {
+                        form.push(b'&');
+                    }
+                    form_encode(&encode(key.clone()), &mut form);
+                    form.push(b'=');
+                    form_encode(&encode(value.render(&vars, names)), &mut form);
+                }
+                Bytes::from(form)
+            }
+            Body::File(bytes) => bytes.clone(),
+            Body::Multipart { fields, files, browser_compatible } => {
+                let boundary = format!("----BreakTestBoundary{:016x}", self.rng.borrow_mut().u64(..));
+                let charset = request.charset.as_deref().unwrap_or("UTF-8");
+                let mut out = Vec::with_capacity(files.iter().map(|f| f.bytes.len() + 256).sum::<usize>() + fields.len() * 128);
+                for (name, value) in fields {
+                    out.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"\r\n", quote(name)).as_bytes());
+                    if !browser_compatible {
+                        out.extend_from_slice(format!("Content-Type: text/plain; charset={charset}\r\nContent-Transfer-Encoding: 8bit\r\n").as_bytes());
+                    }
+                    out.extend_from_slice(b"\r\n");
+                    out.extend_from_slice(&encode(value.render(&vars, names)));
+                    out.extend_from_slice(b"\r\n");
+                }
+                for upload in files {
+                    let filename = upload.filename.render(&vars, names);
+                    out.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"; filename=\"{}\"\r\nContent-Type: {}\r\n", quote(&upload.name), quote(&filename), upload.content_type).as_bytes());
+                    if !browser_compatible {
+                        out.extend_from_slice(b"Content-Transfer-Encoding: binary\r\n");
+                    }
+                    out.extend_from_slice(b"\r\n");
+                    out.extend_from_slice(&upload.bytes);
+                    out.extend_from_slice(b"\r\n");
+                }
+                out.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+                headers.push((http::header::CONTENT_TYPE, HeaderValue::from_str(&format!("multipart/form-data; boundary={boundary}")).map_err(|_| "invalid multipart boundary".to_owned())?));
+                Bytes::from(out)
+            }
+        };
+        // Tell the server which character set the body is in, as a browser form does.
+        if let (Some(charset), Body::Form(_) | Body::Text(_)) = (&request.charset, &request.body) {
+            for (name, value) in headers.iter_mut() {
+                if *name == http::header::CONTENT_TYPE && !value.as_bytes().windows(8).any(|w| w.eq_ignore_ascii_case(b"charset=")) {
+                    if let Ok(with_charset) = HeaderValue::from_str(&format!("{}; charset={charset}", value.to_str().unwrap_or(""))) {
+                        *value = with_charset;
+                    }
+                }
+            }
+        }
+        // The first credentials whose URL prefix matches, filled in for this user.
+        let credentials = self.program.auth.iter().find(|rule| url.as_str().starts_with(&rule.prefix)).map(|rule| crate::settings::Credentials {
+            username: rule.username.render(&vars, names),
+            password: rule.password.render(&vars, names),
+            digest: rule.digest,
+        });
+        let version = request.version.map(|v| match v {
+            bt_plan::model::HttpVersion::Http11 => crate::http::Versions::Http11,
+            bt_plan::model::HttpVersion::Http2 => crate::http::Versions::Http2,
+            bt_plan::model::HttpVersion::Http3 => crate::http::Versions::Http3,
+            bt_plan::model::HttpVersion::Auto => crate::http::Versions::Auto,
+        });
+        Ok(Prepared { method: request.method.clone(), url, headers, body, keep_alive: request.keep_alive, connect_timeout: request.connect_timeout, version, credentials })
+    }
+
+    pub(super) async fn request(&self, request: &Request, tx: Option<&Tx>) -> Result<(), Abort> {
+        let name = self.render(&request.name);
+        if self.verbose && self.recorder.borrow().json {
+            println!("{}", serde_json::json!({"type": "requestStart", "name": name}));
+        }
+        let started = Instant::now();
+        let limit = request.timeout.unwrap_or(self.program.response_timeout);
+        // A validation run for the Studio keeps every response, to show it.
+        let capture = self.verbose && self.recorder.borrow().json;
+        let outcome = match self.prepare(request) {
+            Ok(prepared) => {
+                // `before` scripts can change the request that is about to be sent.
+                let prepared = RefCell::new(prepared);
+                let refused = request.before.iter().find_map(|id| self.script(*id, Some(&prepared), None).err());
+                let mut prepared = prepared.into_inner();
+                let result = match refused {
+                    Some(error) => Err(error),
+                    None => match tokio::time::timeout(limit, self.client.send(&mut prepared, request.needs_body || capture, request.follow_redirects)).await {
+                        Ok(result) => result,
+                        Err(_) => Err(format!("no complete response within {}", crate::metrics::human(limit))),
+                    },
+                };
+                (result, Some(prepared))
+            }
+            Err(message) => (Err(message), None),
+        };
+        let (outcome, prepared) = outcome;
+        let elapsed = started.elapsed();
+        let (ok, error, response) = match outcome {
+            Ok(response) => {
+                let mut problems = self.evaluate(request, &response, elapsed);
+                problems.extend(request.after.iter().filter_map(|id| self.script(*id, None, Some(&response)).err()));
+                (problems.is_empty(), if problems.is_empty() { None } else { Some(problems.join("\n       ")) }, Some(response))
+            }
+            Err(message) => (false, Some(message), None),
+        };
+        let (sent, received) = response.as_ref().map(|r| (r.sent, r.received)).unwrap_or((0, 0));
+        // The results store keeps what was sent and received for every failed request.
+        let inspect = self.verbose && self.recorder.borrow().json;
+        let texts = if (!ok && self.recorder.borrow().rows.is_some()) || inspect {
+            let url = prepared.as_ref().map(|p| p.url.to_string()).unwrap_or_default();
+            // What really went over the wire when the client kept it; otherwise put together
+            // from what was prepared.
+            let wire = response.as_ref().and_then(|r| r.wire.as_ref());
+            let mut sent_headers = match wire {
+                Some(wire) => wire.request.clone(),
+                None => prepared.as_ref().map(|p| format!("{} {}\n", p.method, p.url)).unwrap_or_default(),
+            };
+            if wire.is_none() {
+                for (header, value) in prepared.iter().flat_map(|p| p.headers.iter()) {
+                    sent_headers.push_str(&format!("{header}: {}\n", value.to_str().unwrap_or("")));
+                }
+            }
+            let mut received_headers = wire.map(|w| w.response.clone()).unwrap_or_default();
+            if wire.is_none() {
+                for (header, value) in response.iter().flat_map(|r| r.headers.iter()) {
+                    received_headers.push_str(&format!("{header}: {}\n", value.to_str().unwrap_or("")));
+                }
+            }
+            let body = response.as_ref().filter(|r| !r.body.is_empty()).map(|r| String::from_utf8_lossy(&r.body[..r.body.len().min(64 * 1024)]).into_owned());
+            let sent_body = prepared.as_ref().filter(|p| !p.body.is_empty()).map(|p| String::from_utf8_lossy(&p.body[..p.body.len().min(64 * 1024)]).into_owned());
+            let protocol = wire.map(|w| w.protocol).unwrap_or("");
+            Some((url, sent_headers, received_headers, body, sent_body, protocol))
+        } else {
+            None
+        };
+        let message = error.as_deref().unwrap_or("");
+        let detail = texts.as_ref().map(|(url, sent_headers, received_headers, body, sent_body, protocol)| bt_writer_db::ErrorDetail {
+            url,
+            assertions: if response.is_some() { message } else { "" },
+            message: if response.is_some() { "" } else { message },
+            request_headers: sent_headers,
+            response_headers: received_headers,
+            response_body: body.as_deref(),
+            request_body: sent_body.as_deref(),
+            protocol,
+        });
+        self.recorder.borrow_mut().record(&Sample {
+            source_path: Some(&request.source_path),
+            kind: Kind::Request,
+            name: &name,
+            parent: tx.map(|t| t.name.as_str()),
+            detail: detail.as_ref(),
+            ok,
+            elapsed,
+            latency: response.as_ref().map(|r| r.latency).unwrap_or(elapsed),
+            connect: response.as_ref().and_then(|r| r.connect),
+            sent,
+            received,
+            status: response.as_ref().map(|r| r.status).unwrap_or(0),
+            error: error.as_deref(),
+        });
+        if let Some(tx) = tx {
+            tx.sent.set(tx.sent.get() + sent);
+            tx.received.set(tx.received.get() + received);
+            if !ok {
+                tx.failed.set(true);
+            }
+        }
+        if ok {
+            return Ok(());
+        }
+        match self.on_error {
+            OnError::Continue => Ok(()),
+            OnError::NextIteration => Err(Abort::NextIteration),
+            OnError::StopUser => Err(Abort::StopUser),
+            OnError::StopTest => Err(Abort::StopTest),
+        }
+    }
+}

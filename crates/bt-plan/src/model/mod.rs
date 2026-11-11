@@ -1,0 +1,274 @@
+//! The plan as it is written in YAML, version 2.
+//!
+//! These types mirror the file one to one: field names are the YAML keys (camelCase), unknown
+//! keys are rejected, and the JSON Schema for editors is generated from them.
+
+use crate::duration::Dur;
+use indexmap::IndexMap;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+mod http;
+mod request;
+mod extract;
+mod assert;
+mod flow;
+mod data;
+mod workload;
+
+pub use http::*;
+pub use request::*;
+pub use extract::*;
+pub use assert::*;
+pub use flow::*;
+pub use data::*;
+pub use workload::*;
+
+pub type Map<V> = IndexMap<String, V>;
+
+/// A test plan: what users do (flows), how many do it (scenarios) and against what (profiles).
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Plan {
+    /// Format version. This is version 2.
+    pub version: u32,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Settings every request starts from.
+    #[serde(default)]
+    pub defaults: Defaults,
+    /// Named sets of headers a request can pull in with `useHeaders`.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub header_profiles: Map<Map<String>>,
+    /// Environments. A workload picks one; validation uses the default one.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub profiles: Map<Profile>,
+    /// What a user does, keyed by id.
+    pub flows: Map<Flow>,
+    /// Workloads: how many users run which flow, and how.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub scenarios: Map<Scenario>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Defaults {
+    #[serde(default)]
+    pub http: HttpDefaults,
+    /// Headers sent with every request.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub headers: Map<String>,
+    #[serde(default)]
+    pub cookies: CookieDefaults,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Profile {
+    /// The profile used when a workload names none, and for validation runs.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub default: bool,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub variables: Map<Scalar>,
+}
+
+/// A plain value: text, number or true/false.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Scalar {
+    Bool(bool),
+    Number(serde_json::Number),
+    Text(String),
+}
+
+impl Scalar {
+    pub fn as_text(&self) -> String {
+        match self {
+            Scalar::Bool(b) => b.to_string(),
+            Scalar::Number(n) => n.to_string(),
+            Scalar::Text(s) => s.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Flow {
+    /// Display name; the id is used when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub steps: Vec<Step>,
+}
+
+/// A file pulled in with `include`: a list of steps.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Fragment {
+    pub steps: Vec<Step>,
+}
+
+/// One thing a user does. Written as a single-key mapping, for example `- request: {...}`.
+#[derive(Debug, Clone)]
+pub enum Step {
+    /// Retained in the plan and editor, but omitted from execution.
+    Disabled(Box<Step>),
+    /// Send an HTTP request.
+    Request(Request),
+    /// Group steps and report their total time under one name.
+    Transaction(Transaction),
+    /// Run steps at the same time, as a browser fetches page resources.
+    Parallel(Parallel),
+    /// Run steps a number of times.
+    Repeat(Repeat),
+    /// Run steps while a condition holds.
+    While(While),
+    /// Run steps when a condition holds.
+    If(If),
+    /// Run steps once per value.
+    ForEach(ForEach),
+    /// Insert the steps of another file, relative to this one.
+    Include(String),
+    /// Wait.
+    Think(Think),
+    /// Read the next row of a CSV file into variables.
+    Csv(Csv),
+    /// Set variables.
+    Set(Map<String>),
+    /// Run a script.
+    Script(ScriptRef),
+}
+
+/// One thing a user does. Written as a single-key mapping, for example `- request: {...}`.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+enum StepBody {
+    /// Send an HTTP request.
+    Request(Request),
+    /// Group steps and report their total time under one name.
+    Transaction(Transaction),
+    /// Run steps at the same time, as a browser fetches page resources.
+    Parallel(Parallel),
+    /// Run steps a number of times.
+    Repeat(Repeat),
+    /// Run steps while a condition holds.
+    While(While),
+    /// Run steps when a condition holds.
+    If(If),
+    /// Run steps once per value.
+    ForEach(ForEach),
+    /// Insert the steps of another file, relative to this one.
+    Include(String),
+    /// Wait.
+    Think(Think),
+    /// Read the next row of a CSV file into variables.
+    Csv(Csv),
+    /// Set variables.
+    Set(Map<String>),
+    /// Run a script.
+    Script(ScriptRef),
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct EnabledStep {
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    enabled: bool,
+    #[serde(flatten)]
+    body: StepBody,
+}
+fn is_true(value: &bool) -> bool { *value }
+
+impl<'de> Deserialize<'de> for Step {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Step;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result { formatter.write_str("one step with optional enabled flag") }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Step, A::Error> {
+                let mut enabled = None;
+                let mut step = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    if key == "enabled" {
+                        if enabled.is_some() { return Err(serde::de::Error::duplicate_field("enabled")); }
+                        enabled = Some(map.next_value::<bool>()?);
+                        continue;
+                    }
+                    if step.is_some() { return Err(serde::de::Error::custom("a step must contain exactly one element")); }
+                    step = Some(match key.as_str() {
+                        "request" => Step::Request(map.next_value()?),
+                        "transaction" => Step::Transaction(map.next_value()?),
+                        "parallel" => Step::Parallel(map.next_value()?),
+                        "repeat" => Step::Repeat(map.next_value()?),
+                        "while" => Step::While(map.next_value()?),
+                        "if" => Step::If(map.next_value()?),
+                        "forEach" => Step::ForEach(map.next_value()?),
+                        "include" => Step::Include(map.next_value()?),
+                        "think" => Step::Think(map.next_value()?),
+                        "csv" => Step::Csv(map.next_value()?),
+                        "set" => Step::Set(map.next_value()?),
+                        "script" => Step::Script(map.next_value()?),
+                        other => return Err(serde::de::Error::unknown_variant(other, &["request", "transaction", "parallel", "repeat", "while", "if", "forEach", "include", "think", "csv", "set", "script"])),
+                    });
+                }
+                let step = step.ok_or_else(|| serde::de::Error::custom("a step must contain an element"))?;
+                Ok(if enabled.unwrap_or(true) { step } else { Step::Disabled(Box::new(step)) })
+            }
+        }
+        deserializer.deserialize_map(Visitor)
+    }
+}
+impl Serialize for Step {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let (enabled, step) = match self { Step::Disabled(inner) => (false, inner.as_ref()), other => (true, other) };
+        let body = match step {
+            Step::Request(value) => StepBody::Request(value.clone()),
+            Step::Transaction(value) => StepBody::Transaction(value.clone()),
+            Step::Parallel(value) => StepBody::Parallel(value.clone()),
+            Step::Repeat(value) => StepBody::Repeat(value.clone()),
+            Step::While(value) => StepBody::While(value.clone()),
+            Step::If(value) => StepBody::If(value.clone()),
+            Step::ForEach(value) => StepBody::ForEach(value.clone()),
+            Step::Include(value) => StepBody::Include(value.clone()),
+            Step::Think(value) => StepBody::Think(value.clone()),
+            Step::Csv(value) => StepBody::Csv(value.clone()),
+            Step::Set(value) => StepBody::Set(value.clone()),
+            Step::Script(value) => StepBody::Script(value.clone()),
+            Step::Disabled(_) => return Err(serde::ser::Error::custom("nested disabled wrappers")),
+        };
+        EnabledStep { enabled, body }.serialize(serializer)
+    }
+}
+impl JsonSchema for Step {
+    fn schema_name() -> std::borrow::Cow<'static, str> { "Step".into() }
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        EnabledStep::json_schema(generator)
+    }
+}
+
+impl Step {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Step::Disabled(inner) => inner.kind(),
+            Step::Request(_) => "request",
+            Step::Transaction(_) => "transaction",
+            Step::Parallel(_) => "parallel",
+            Step::Repeat(_) => "repeat",
+            Step::While(_) => "while",
+            Step::If(_) => "if",
+            Step::ForEach(_) => "forEach",
+            Step::Include(_) => "include",
+            Step::Think(_) => "think",
+            Step::Csv(_) => "csv",
+            Step::Set(_) => "set",
+            Step::Script(_) => "script",
+        }
+    }
+}
