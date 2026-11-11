@@ -88,7 +88,7 @@ group = el(
     + el(
         "GenericController",
         "Group",
-        children=http("Login", "POST", "/login", [("user", "${email}", True), ("pass", "${password}", True)], children=boundary + response_assertion("Created", ["200", "201"], "Assertion.response_code", 8) + script)
+        children=http("Login", "POST", "/login", [("user", "${email}", True), ("pass", "${password}", True)], children=boundary + response_assertion("Created", ["200", "201"], "Assertion.response_code", 40) + script)
         + http("Order", "POST", "/api/orders", [("", '{"item": 7, "price": "$$5"}', False)], raw=True, children=headers("Json", [("Content-Type", "application/json")]) + el("DurationAssertion", "Fast", sp("DurationAssertion.duration", "2000")))
         + http("Cdn", "GET", "/app.js", domain="cdn.example.net", children=el("UniformRandomTimer", "Extra", sp("ConstantTimer.delay", "100") + sp("RandomTimer.range", "400"))),
     )

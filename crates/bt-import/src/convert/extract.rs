@@ -46,7 +46,7 @@ impl Converter<'_> {
                 if selected == json!("all") {
                     body.insert("compat".into(), json!("jmeterNames"));
                 }
-                body.insert("match".into(), selected);
+                body.insert("which".into(), selected);
             }
             match fallback {
                 Fallback::Required => {}
@@ -65,7 +65,7 @@ impl Converter<'_> {
                 match element.text("RegexExtractor.useHeaders").trim() {
                     "" | "false" => {}
                     "true" => {
-                        body.insert("source".into(), json!("responseHeaders"));
+                        body.insert("from".into(), json!("headers"));
                     }
                     "request_headers" => {
                         body.insert("from".into(), json!("requestHeaders"));
@@ -76,7 +76,10 @@ impl Converter<'_> {
                     "code" => {
                         body.insert("from".into(), json!("status"));
                     }
-                    other => notes.push(format!("extracting from `{other}` is not converted yet (WP7); the body is used")),
+                    "unescaped" => notes.push("JMeter unescapes HTML in the body first; the body is used as it is".into()),
+                    "as_document" => notes.push("JMeter reads the body as a document (Tika); the plain body is used".into()),
+                    "message" => notes.push("the response message is not available; the body is used".into()),
+                    other => notes.push(format!("extracting from `{other}` is not converted; the body is used")),
                 }
                 body.insert("regex".into(), json!(text(element.text("RegexExtractor.regex"))));
                 match element.text("RegexExtractor.template").trim() {
@@ -88,7 +91,10 @@ impl Converter<'_> {
                         Some(group) => {
                             body.insert("group".into(), json!(group));
                         }
-                        None => notes.push(format!("the template `{template}` joins several groups; group 1 is used")),
+                        None if bt_plan::pattern::parse_template(template).iter().any(|p| matches!(p, bt_plan::pattern::TemplatePart::Group(_))) => {
+                            body.insert("template".into(), json!(text(template)));
+                        }
+                        None => notes.push(format!("the template `{template}` names no group; group 1 is used")),
                     },
                 }
                 let selected = which(element.text("RegexExtractor.match_number"));
@@ -127,8 +133,12 @@ impl Converter<'_> {
                 let mut body = Map::new();
                 body.insert("xpath".into(), json!(text(element.text(&format!("{prefix}.xpathQuery")))));
                 let selected = which(element.text(&format!("{prefix}.matchNumber")));
-                if element.given(&format!("{prefix}.namespaces")).is_some() {
-                    notes.push("namespaces are not converted yet (WP7)".into());
+                let namespaces = super::assert::namespaces(element.text(&format!("{prefix}.namespaces")));
+                if !namespaces.is_empty() {
+                    body.insert("namespaces".into(), Value::Object(namespaces));
+                }
+                if element.flag(&format!("{prefix}.fragment"), false) {
+                    body.insert("fragment".into(), json!(true));
                 }
                 out.extend(entry(element.text(&format!("{prefix}.refname")), body, selected, fallback(prefix, &format!("{prefix}.default"), element)));
             }
@@ -137,8 +147,31 @@ impl Converter<'_> {
                 return out;
             }
         }
+        // "Apply to: JMeter Variable": every extractor of the element reads that variable.
         if element.text("Sample.scope").trim() == "variable" {
-            notes.push("extracting from a variable is not converted yet (WP7); the response is used".into());
+            let name = element.text("Scope.variable").trim();
+            if name.is_empty() {
+                notes.push("the extractor applies to a variable but names none; the response is used".into());
+            } else {
+                for (_, body) in out.iter_mut() {
+                    if let Some(map) = body.as_object_mut() {
+                        map.shift_remove("source");
+                        map.insert("from".into(), json!({ "variable": text(name) }));
+                    }
+                }
+            }
+        }
+        // Match number -1: JMeter writes `name_1` … `name_n` and leaves `name` itself at the
+        // default. The plan writes all matches to `name` (a list for forEach), so a `set`
+        // after the request puts the default back, unless a ForEach reads `name` as its list.
+        for (name, body) in out.iter_mut() {
+            if body["which"] == "all" && !self.foreach_inputs.contains(name.as_str())
+                && let Some(map) = body.as_object_mut()
+                && let Some(default) = map.shift_remove("default")
+            {
+                map.insert("required".into(), json!(false));
+                self.restore.push((name.clone(), default));
+            }
         }
         if out.is_empty() {
             notes.push("the extractor has no variable name".into());

@@ -219,3 +219,17 @@ fn invalid_native_configuration_has_clear_checks() {
         );
     }
 }
+#[test]
+fn counters_reset_each_iteration_per_user() {
+    // JMeter: a per-user counter in a loop with "Reset counter on each Thread Group Iteration".
+    let (dir, loaded) = fixture(
+        "      - repeat:\n          count: 2\n          steps:\n            - counter: {variable: n, start: 5, resetEachIteration: true}\n            - request: {name: 'n${n}', path: /headers}",
+        "      - {flow: main, users: 1, iterations: 3}",
+        "",
+    );
+    assert_eq!(names(&run(&loaded)), [("n5".into(), 3), ("n6".into(), 3)].into());
+    std::fs::remove_dir_all(dir).unwrap();
+    let yaml = "version: 2\nname: invalid\nflows:\n  main:\n    steps:\n      - counter: {variable: n, perUser: false, resetEachIteration: true}\nscenarios: {}\n";
+    let loaded = bt_plan::check_text(std::path::Path::new("/tmp/wp7-counter.yaml"), yaml);
+    assert!(loaded.diagnostics.iter().any(|d| d.code == "counter-reset"), "{:?}", loaded.diagnostics);
+}

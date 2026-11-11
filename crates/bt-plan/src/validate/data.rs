@@ -29,6 +29,14 @@ impl Checker<'_> {
             );
         }
         self.format(file, &at(here, &["format"]), c.format.as_deref());
+        if c.reset_each_iteration == Some(true) && c.per_user == Some(false) {
+            self.error(
+                file,
+                &at(here, &["resetEachIteration"]),
+                "counter-reset",
+                "a shared counter cannot begin again each iteration; drop `resetEachIteration` or `perUser: false`",
+            );
+        }
     }
     pub(super) fn random(&mut self, file: usize, here: &[String], r: &RandomVariable) {
         self.define(file, &at(here, &["variable"]), &r.variable);

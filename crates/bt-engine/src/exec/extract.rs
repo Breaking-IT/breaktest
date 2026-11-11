@@ -53,6 +53,13 @@ impl<'p> User<'p> {
                         continue;
                     }
                 },
+                Source::RegexTemplate(rx, parts) => match self.pattern(rx) {
+                    Ok(pattern) => pattern.template_of_each(&text, parts, &mut found),
+                    Err(message) => {
+                        problems.push(format!("extractor `{}`: {message}", self.program.vars[extractor.slot]));
+                        continue;
+                    }
+                },
                 Source::JsonPath(path) => {
                     let parsed;
                     let value = if extractor.from == In::Body {

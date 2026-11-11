@@ -54,6 +54,11 @@ pub(crate) struct Scope {
     pub after: Vec<Value>,
     pub extract: Vec<(String, Value)>,
     pub asserts: Vec<Value>,
+    /// Rate limits (Constant / Precise Throughput Timer) found at this level, as
+    /// `{rate, scope}`; `walk` turns them into a `throttle` or the workload's `maxRate`.
+    pub throttles: Vec<Value>,
+    /// Variables to set back to their default after each request here (see `extractor`).
+    pub restore: Vec<(String, Value)>,
 }
 
 pub(crate) struct Converter<'a> {
@@ -76,6 +81,18 @@ pub(crate) struct Converter<'a> {
     pub scripts: HashMap<String, usize>,
     /// `scheme://host[:port]` that becomes `defaults.http.baseUrl`.
     pub base: Option<String>,
+    /// Set while `walk` is at the top of a thread group: a rate limit there is the workload's.
+    pub at_group_top: bool,
+    /// The rate limit found at the top of the thread group being converted.
+    pub group_rate: Option<Value>,
+    /// Flow id to its workload's rate limit.
+    pub flow_rates: HashMap<String, Value>,
+    /// Names of loops whose `__jm__<name>__idx` the plan reads.
+    pub indexed: std::collections::HashSet<String>,
+    /// Variables ForEach controllers read their values from.
+    pub foreach_inputs: std::collections::HashSet<String>,
+    /// Defaults the extractor just converted puts back after the request.
+    pub restore: Vec<(String, Value)>,
 }
 
 pub(crate) fn slug(text: &str) -> String {
@@ -91,9 +108,43 @@ pub(crate) fn slug(text: &str) -> String {
     if out.is_empty() { "item".into() } else { out }
 }
 
+/// The variable a plan uses for JMeter's `__jm__<name>__idx` of the loop `name`.
+pub fn loop_index_name(name: &str) -> String {
+    loop_index(name)
+}
+
 /// Encode names injectively so spaces, punctuation and case cannot alias loop variables.
 pub(crate) fn loop_index(name: &str) -> String {
     format!("__jm__{}__idx", name.as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>())
+}
+
+/// A rate limit as a `throttle` step.
+pub(crate) fn throttle_step(limit: Value) -> Value {
+    if limit["scope"] == "user" { json!({ "throttle": limit }) } else { json!({ "throttle": limit["rate"] }) }
+}
+
+/// `${__P(name,default)}` (or `__property`) as the whole value: the name and the default.
+pub(crate) fn property(raw: &str) -> Option<(String, String)> {
+    static PROPERTY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^\$\{__(?:P|property)\(\s*([^,)]+?)\s*,\s*(?:[^,)]*,\s*)?([^,)]*?)\s*\)\}$").expect("pattern"));
+    let found = PROPERTY.captures(raw.trim())?;
+    Some((found[1].to_owned(), found[2].to_owned()))
+}
+
+/// Text with every `${__P(name,default)}` replaced by its default, and the names replaced.
+pub(crate) fn property_defaults(raw: &str) -> (String, Vec<String>) {
+    static PROPERTY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\$\{__P\(\s*([^,)]+?)\s*,\s*([^,)]*?)\s*\)\}").expect("pattern"));
+    let mut names = Vec::new();
+    let text = PROPERTY.replace_all(raw, |found: &regex::Captures| {
+        names.push(found[1].to_owned());
+        found[2].to_owned()
+    });
+    (text.into_owned(), names)
+}
+
+/// A number as short text: `60`, `0.5`.
+pub(crate) fn number_text(n: f64) -> String {
+    let text = format!("{:.4}", n);
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
 pub(crate) fn unique(wanted: String, taken: &Map<String, Value>) -> String {
@@ -155,11 +206,20 @@ impl<'a> Converter<'a> {
             }
             match kind {
                 Kind::Config => self.config(child, scope),
+                Kind::Timer if matches!(child.class.as_str(), "ConstantThroughputTimer" | "PreciseThroughputTimer") => scope.throttles.extend(self.throughput(child, children)),
                 Kind::Timer => scope.timers.extend(self.timer(child)),
                 Kind::PreProcessor => scope.before.extend(self.hook(child)),
                 Kind::PostProcessor if child.class.starts_with("JSR223") || child.class.starts_with("BeanShell") => scope.after.extend(self.hook(child)),
-                Kind::PostProcessor => scope.extract.extend(self.extractor(child)),
-                Kind::Assertion => scope.asserts.extend(self.assertion(child)),
+                Kind::PostProcessor => {
+                    let extract = self.extractor(child);
+                    scope.extract.extend(extract);
+                    scope.restore.append(&mut self.restore);
+                }
+                Kind::Assertion => {
+                    let (asserts, extract) = self.assertion(child);
+                    scope.asserts.extend(asserts);
+                    scope.extract.extend(extract);
+                }
                 _ => {}
             }
         }
@@ -168,8 +228,17 @@ impl<'a> Converter<'a> {
     /// Converts the samplers and controllers among `children` to steps.
     pub fn walk(&mut self, children: &[Element], outer: &Scope) -> Vec<Value> {
         let mut scope = outer.clone();
+        scope.throttles.clear();
         self.collect(children, &mut scope);
+        let top = std::mem::take(&mut self.at_group_top);
+        let throttles = std::mem::take(&mut scope.throttles);
         let mut steps = std::mem::take(&mut scope.data_steps);
+        if top {
+            // At the top of a thread group the limit covers all its requests: `maxRate`.
+            self.group_rate = throttles.into_iter().last();
+        } else {
+            steps.extend(throttles.into_iter().map(throttle_step));
+        }
         for child in children {
             let kind = kind(&child.class);
             if matches!(kind, Kind::Config | Kind::Timer | Kind::PreProcessor | Kind::PostProcessor | Kind::Assertion) {
@@ -223,7 +292,8 @@ impl<'a> Converter<'a> {
                 let previous = self.data.len(); self.csv(element);
                 scope.data_steps.extend(self.data.drain(previous..));
             },
-            "CounterConfig" | "RandomVariableConfig" => { if let Some(step)=self.generator(element) { scope.data_steps.push(step); } },
+            "CounterConfig" | "RandomVariableConfig" => scope.data_steps.extend(self.generator(element)),
+            "UserParameters" => scope.data_steps.extend(self.user_parameters(element)),
             _ => self.other(element),
         }
     }
@@ -262,6 +332,26 @@ impl<'a> Converter<'a> {
             for child in &e.children { targets(child,path,out); } path.pop();
         }
         targets(root,&mut Vec::new(),&mut self.module_targets);
+        fn indexed(e: &Element, out: &mut std::collections::HashSet<String>) {
+            static INDEX: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"__jm__(.*?)__idx").expect("pattern"));
+            fn prop(p: &crate::jmx::Prop, out: &mut std::collections::HashSet<String>) {
+                match p {
+                    crate::jmx::Prop::Text(s) => out.extend(INDEX.captures_iter(s).map(|c| c[1].to_owned())),
+                    crate::jmx::Prop::Element(e) => indexed(e, out),
+                    crate::jmx::Prop::List(items) => items.iter().for_each(|(_, p)| prop(p, out)),
+                }
+            }
+            e.props.iter().for_each(|(_, p)| prop(p, out));
+            e.children.iter().for_each(|c| indexed(c, out));
+        }
+        indexed(root, &mut self.indexed);
+        fn foreach_inputs(e: &Element, out: &mut std::collections::HashSet<String>) {
+            if e.class == "ForeachController" {
+                out.insert(e.text("ForeachController.inputVal").trim().to_owned());
+            }
+            e.children.iter().for_each(|c| foreach_inputs(c, out));
+        }
+        foreach_inputs(root, &mut self.foreach_inputs);
         // Index test fragments before converting module calls, including forward references.
         fn fragments<'a>(e: &'a Element, path: &mut Vec<String>, out: &mut Vec<(&'a Element, Vec<String>)>) {
             path.push(e.name.clone());
@@ -275,7 +365,10 @@ impl<'a> Converter<'a> {
         // Everything outside the thread groups applies to all of them.
         let mut global = Scope::default();
         let (mut groups, mut scenarios) = (Vec::new(), Vec::new());
+        // A rate limit outside the thread groups applies to each workload whole.
+        self.at_group_top = true;
         self.gather(&root.children, &mut global, &mut groups, &mut scenarios);
+        self.at_group_top = false;
         self.base = request::origin(&global.http.protocol, &global.http.domain, &global.http.port).or_else(|| Self::common_origin(root));
 
         for ((element, path), (_, id)) in blocks.iter().zip(self.fragment_ids.clone()) {
@@ -295,7 +388,10 @@ impl<'a> Converter<'a> {
             }
             self.path.push(group.name.clone());
             self.data.clear();
+            self.at_group_top = true;
+            self.group_rate = None;
             let steps = self.walk(&group.children, &global);
+            let rate = self.group_rate.take().or_else(|| global.throttles.last().cloned());
             let mut all = std::mem::take(&mut self.data);
             fn mentions(e: &Element, needle: &str) -> bool {
                 fn prop(p: &crate::jmx::Prop, needle: &str) -> bool { match p { crate::jmx::Prop::Text(s) => s.contains(needle), crate::jmx::Prop::Element(e) => mentions(e,needle), crate::jmx::Prop::List(v) => v.iter().any(|(_,p)|prop(p,needle)) } }
@@ -305,6 +401,9 @@ impl<'a> Converter<'a> {
             all.extend(steps);
             self.path.pop();
             let id = unique(slug(&group.name), &flows);
+            if let Some(rate) = rate {
+                self.flow_rates.insert(id.clone(), rate);
+            }
             flows.insert(id.clone(), json!({ "name": text(&group.name), "steps": all }));
             match group.class.as_str() {
                 "SetupThreadGroup" => { setup_flows.push(id); self.record(group,Outcome::Review("setup flow runs once with one user; verify original thread count, loop count and scheduling".into())); }
@@ -352,7 +451,16 @@ impl<'a> Converter<'a> {
         plan.insert("flows".into(), flows);
         fragment_values.extend(std::mem::take(&mut self.module_fragments));
         if !fragment_values.is_empty() { plan.insert("fragments".into(),Value::Object(fragment_values)); }
+        let classic = scenarios.is_empty();
         let mut scenarios = self.scenarios(&scenarios, &flow_of);
+        // "Run Thread Groups consecutively".
+        if classic && root.flag("TestPlan.serialize_threadgroups", false)
+            && let Some(map) = scenarios.as_object_mut()
+        {
+            for scenario in map.values_mut().filter_map(Value::as_object_mut) {
+                scenario.insert("order".into(), json!("sequence"));
+            }
+        }
         if let Some(map) = scenarios.as_object_mut() { for scenario in map.values_mut().filter_map(Value::as_object_mut) {
             if !setup_flows.is_empty() { scenario.insert("setup".into(),json!(setup_flows)); }
             if !teardown_flows.is_empty() { scenario.insert("teardown".into(),json!(teardown_flows)); }
@@ -378,11 +486,14 @@ impl<'a> Converter<'a> {
                 }
                 "Profile" => self.record(child, Outcome::Review("only the default profile is converted; a plan profile holds variables, not settings (WP7)".into())),
                 "Scenario" => scenarios.push(child),
-                "ThreadGroup" | "SetupThreadGroup" | "PostThreadGroup" => groups.push(child),
+                "ThreadGroup" | "SetupThreadGroup" | "PostThreadGroup" | "CustomThreadGroup" | "OpenModelThreadGroup" => groups.push(child),
                 "TestFragmentController" if child.enabled => {},
                 _ => match kind(&child.class) {
                     Kind::Config | Kind::Timer | Kind::PreProcessor | Kind::PostProcessor | Kind::Assertion => self.collect(std::slice::from_ref(child), global),
                     _ if !child.enabled => self.report.disabled(&child.class),
+                    // Outside a thread group a controller only runs where a Module Controller
+                    // calls it; that call converts it.
+                    Kind::Controller => self.record(child, Outcome::Converted),
                     _ => self.other(child),
                 },
             }
@@ -406,11 +517,18 @@ pub fn convert(source: &Source, source_dir: Option<&Path>, name: &str) -> Import
         data: Vec::new(),
         scripts: HashMap::new(),
         base: None,
+        at_group_top: false,
+        group_rate: None,
+        flow_rates: HashMap::new(),
+        indexed: Default::default(),
+        foreach_inputs: Default::default(),
+        restore: Vec::new(),
     };
     let plan = converter.plan(&source.root, name);
     let yaml = format!("# Imported from a JMeter test plan. See import-report.json for what needs review.\n{}", bt_plan::write::yaml(&plan));
     let function = regex::Regex::new(r"\$\{__([A-Za-z0-9_]+)").expect("pattern");
-    for found in function.captures_iter(&yaml) {
+    // `__jm__<loop>__idx` is a variable the plan sets, not a function left over.
+    for found in function.captures_iter(&yaml).filter(|found| !found[1].starts_with("jm__")) {
         *converter.report.functions.entry(format!("__{}", &found[1])).or_default() += 1;
     }
     Imported { yaml, files: converter.files, report: converter.report }

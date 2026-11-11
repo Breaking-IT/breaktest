@@ -101,6 +101,11 @@ pub struct Extract {
     /// Capture group for `regex` (default 1), attribute name for `css`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<Scalar>,
+    /// With `regex`: the value built from the groups of a match, JMeter style: `$1$,$2$` is
+    /// group 1, a comma and group 2. Instead of `group`. JMeter: Regular Expression Extractor
+    /// template.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
     /// Which match to take: `first` (default), `random`, `all` (one per line, for `forEach`),
     /// or a number starting at 1. `match` is the older spelling.
     #[serde(default, rename = "which", alias = "match", skip_serializing_if = "Option::is_none")]

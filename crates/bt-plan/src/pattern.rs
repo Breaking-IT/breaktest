@@ -70,6 +70,21 @@ impl Pattern {
         }
     }
 
+    /// Every match written through a JMeter template (see [`parse_template`]). A group that
+    /// took no part in the match adds nothing.
+    pub fn template_of_each(&self, text: &str, parts: &[TemplatePart], out: &mut Vec<String>) {
+        let fill = |get: &dyn Fn(usize) -> Option<String>| -> String {
+            parts.iter().map(|part| match part {
+                TemplatePart::Text(text) => text.clone(),
+                TemplatePart::Group(n) => get(*n).unwrap_or_default(),
+            }).collect()
+        };
+        match self {
+            Pattern::Plain(regex) => out.extend(regex.captures_iter(text).map(|c| fill(&|n| c.get(n).map(|m| m.as_str().to_owned())))),
+            Pattern::Fancy(regex) => out.extend(regex.captures_iter(text).map_while(Result::ok).map(|c| fill(&|n| c.get(n).map(|m| m.as_str().to_owned())))),
+        }
+    }
+
     /// Replaces every match; `$1` and `${name}` in the replacement refer to groups.
     pub fn replace_all(&self, text: &str, replacement: &str) -> String {
         match self {
@@ -77,6 +92,41 @@ impl Pattern {
             Pattern::Fancy(regex) => regex.replace_all(text, replacement).into_owned(),
         }
     }
+}
+
+/// A piece of a JMeter extractor template.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TemplatePart {
+    Text(String),
+    Group(usize),
+}
+
+/// Reads a JMeter regular expression extractor template: `$1$` is group 1, everything else
+/// is literal text, so `$1$,$2$` is group 1, a comma and group 2.
+pub fn parse_template(template: &str) -> Vec<TemplatePart> {
+    let mut parts = Vec::new();
+    let mut text = String::new();
+    let mut rest = template;
+    while let Some(start) = rest.find('$') {
+        let after = &rest[start + 1..];
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        if digits > 0 && after[digits..].starts_with('$') && let Ok(group) = after[..digits].parse() {
+            text.push_str(&rest[..start]);
+            if !text.is_empty() {
+                parts.push(TemplatePart::Text(std::mem::take(&mut text)));
+            }
+            parts.push(TemplatePart::Group(group));
+            rest = &after[digits + 1..];
+        } else {
+            text.push_str(&rest[..=start]);
+            rest = after;
+        }
+    }
+    text.push_str(rest);
+    if !text.is_empty() {
+        parts.push(TemplatePart::Text(text));
+    }
+    parts
 }
 
 /// Escapes what Perl and Java read as literal characters but Rust's `regex` rejects or reads
@@ -259,6 +309,16 @@ mod tests {
 
     fn plain(p: &str) -> bool {
         matches!(Pattern::new(p), Ok(Pattern::Plain(_)))
+    }
+
+    #[test]
+    fn jmeter_templates_join_groups() {
+        assert_eq!(parse_template("$1$,$2$"), vec![TemplatePart::Group(1), TemplatePart::Text(",".into()), TemplatePart::Group(2)]);
+        assert_eq!(parse_template("$1$1"), vec![TemplatePart::Group(1), TemplatePart::Text("1".into())]);
+        assert_eq!(parse_template("a$b$"), vec![TemplatePart::Text("a$b$".into())]);
+        let mut out = Vec::new();
+        Pattern::new(r"(\w)=(\d)(x)?").unwrap().template_of_each("a=1 b=2x", &parse_template("$2$_$1$$3$"), &mut out);
+        assert_eq!(out, ["1_a", "2_bx"]);
     }
 
     #[test]

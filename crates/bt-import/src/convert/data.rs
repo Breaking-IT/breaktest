@@ -74,7 +74,9 @@ impl Converter<'_> {
                 csv.insert("sharing".into(), json!("perUser"));
             }
             "shareMode.group" => { csv.insert("sharing".into(), json!("workload")); }
-            other => notes.push(format!("sharing `{other}` is not converted yet (WP5); the file is shared by all users")),
+            // A sharing key of its own: every user of every thread group reading this element
+            // shares one position, as the plan's default does.
+            _ => {}
         }
         if !element.flag("recycle", true) {
             if element.flag("stopThread", false) {
@@ -91,24 +93,84 @@ impl Converter<'_> {
 impl Converter<'_> {
     /// JMeter data generators advance on their enclosing controller's iteration.
     pub(super) fn generator(&mut self, element: &Element) -> Option<Value> {
-        let counter=element.class=="CounterConfig";
-        let (name,min,max,step,format,per_user,seed)=if counter {
-            (element.text("CounterConfig.name"),element.text("CounterConfig.start"),element.text("CounterConfig.end"),element.text("CounterConfig.incr"),element.text("CounterConfig.format"),element.flag("CounterConfig.per_user",false),"")
-        } else {(element.text("variableName"),element.text("minimumValue"),element.text("maximumValue"),"1",element.text("outputFormat"),element.flag("perThread",false),element.text("randomSeed"))};
-        let parsed=(min.parse::<i64>(),max.parse::<i64>(),step.parse::<i64>());
-        if name.is_empty()||(!counter&&parsed.1.is_err())||parsed.0.is_err()||(!max.is_empty()&&parsed.1.is_err())||parsed.2.is_err()||(!format.is_empty()&&!format.chars().all(|c|c=='0'))||(!seed.is_empty()&&seed.parse::<u64>().is_err())||element.flag("CounterConfig.reset_on_tg_iteration",false) {
-            self.record(element,Outcome::Review("data generator needs review: computed bounds, reset-on-iteration, or non-zero-padding format are not converted".into()));return None;
-        }
-        let mut value=Map::new();value.insert("variable".into(),json!(name));value.insert("perUser".into(),json!(per_user));
-        if !format.is_empty(){value.insert("format".into(),json!(format));}
-        if counter {
-            value.insert("start".into(),json!(parsed.0.unwrap()));value.insert("step".into(),json!(parsed.2.unwrap()));
-            if !max.is_empty(){value.insert("max".into(),json!(parsed.1.unwrap()));}
+        let counter = element.class == "CounterConfig";
+        let get = |name: &str| element.text(name).trim().to_owned();
+        let (name, min, max, step, format, per_user, seed) = if counter {
+            (get("CounterConfig.name"), get("CounterConfig.start"), get("CounterConfig.end"), get("CounterConfig.incr"), get("CounterConfig.format"), element.flag("CounterConfig.per_user", false), String::new())
         } else {
-            value.insert("min".into(),json!(parsed.0.unwrap()));value.insert("max".into(),json!(parsed.1.ok()?));
-            if !seed.is_empty(){value.insert("seed".into(),json!(seed.parse::<u64>().unwrap()));}
+            (get("variableName"), get("minimumValue"), get("maximumValue"), "1".to_owned(), get("outputFormat"), element.flag("perThread", false), get("randomSeed"))
+        };
+        let mut problems: Vec<String> = Vec::new();
+        let integer = |raw: &str, what: &str, problems: &mut Vec<String>| match raw.parse::<i64>() {
+            Ok(n) => Some(n),
+            Err(_) => {
+                problems.push(format!("the {what} `{raw}` is not a whole number"));
+                None
+            }
+        };
+        if name.is_empty() {
+            problems.push("the generator has no variable name".into());
         }
-        self.record(element,Outcome::Converted);
-        Some(json!({if counter {"counter"}else{"random"}:value}))
+        let start = if counter && min.is_empty() { Some(0) } else { integer(&min, if counter { "start" } else { "minimum" }, &mut problems) };
+        let end = if max.is_empty() && counter { None } else { integer(&max, if counter { "end" } else { "maximum" }, &mut problems) };
+        let step = if step.is_empty() { Some(1) } else { integer(&step, "increment", &mut problems) };
+        // `#` digits pad nothing; `0` digits pad to their number.
+        let format = match format.as_str() {
+            f if f.chars().all(|c| c == '#') => None,
+            f if f.chars().all(|c| c == '0') => Some(f.to_owned()),
+            f => {
+                problems.push(format!("the format `{f}` is not converted"));
+                None
+            }
+        };
+        let seed = if seed.is_empty() { None } else { integer(&seed, "seed", &mut problems) };
+        if !problems.is_empty() {
+            self.record(element, Outcome::Review(format!("{}; the generator is not converted", problems.join("; "))));
+            return None;
+        }
+        let mut value = Map::new();
+        value.insert("variable".into(), json!(name));
+        value.insert("perUser".into(), json!(per_user));
+        if let Some(format) = format {
+            value.insert("format".into(), json!(format));
+        }
+        if counter {
+            value.insert("start".into(), json!(start));
+            value.insert("step".into(), json!(step));
+            if let Some(end) = end {
+                value.insert("max".into(), json!(end));
+            }
+            // JMeter only resets a counter kept per user.
+            if per_user && element.flag("CounterConfig.reset_on_tg_iteration", false) {
+                value.insert("resetEachIteration".into(), json!(true));
+            }
+        } else {
+            value.insert("min".into(), json!(start));
+            value.insert("max".into(), json!(end));
+            if let Some(seed) = seed {
+                value.insert("seed".into(), json!(seed as u64));
+            }
+        }
+        self.record(element, Outcome::Converted);
+        Some(json!({ if counter { "counter" } else { "random" }: value }))
+    }
+
+    /// User Parameters: the same values for every user become a `set` step.
+    pub(super) fn user_parameters(&mut self, element: &Element) -> Option<Value> {
+        let texts = |items: &[(String, crate::jmx::Prop)]| items.iter().filter_map(|(_, p)| if let crate::jmx::Prop::Text(t) = p { Some(t.clone()) } else { None }).collect::<Vec<_>>();
+        let names = texts(element.list("UserParameters.names"));
+        let rows: Vec<Vec<String>> = element.list("UserParameters.thread_values").iter().filter_map(|(_, p)| if let crate::jmx::Prop::List(items) = p { Some(texts(items)) } else { None }).collect();
+        let distinct = rows.iter().skip(1).any(|row| *row != rows[0]);
+        match rows.first() {
+            Some(row) if !distinct && row.len() == names.len() && !names.is_empty() => {
+                let values: Map<String, Value> = names.iter().zip(row).map(|(n, v)| (n.trim().to_owned(), json!(text(v)))).collect();
+                self.record(element, Outcome::Converted);
+                Some(json!({ "set": values }))
+            }
+            _ => {
+                self.record(element, Outcome::Review("different values per user are not converted".into()));
+                None
+            }
+        }
     }
 }

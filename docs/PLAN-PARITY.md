@@ -432,6 +432,31 @@ Done when: the five Demo plans meet the acceptance rule above, and the scoreboar
 `~/jmeter`, every in-scope element type converted and at least 90% of files importing with
 `bt check` clean apart from untranslated scripts.
 
+**Status: converters for WP1–WP5 done, 2026-11-11** (branch `claude/competent-blackwell-92562e`).
+Scripts stay placeholders until WP6/WP10. Scoreboards: [before](corpus-scoreboard-wp7-before.md),
+[after](corpus-scoreboard-wp7-after.md).
+
+- Mapped now: Constant/Precise Throughput Timer to `maxRate` or `throttle`; start delay,
+  BreakTest `threadsPhase` schedules, open model schedules (JMeter and the fork's
+  `*ThreadsPerMinDuring`), Open Model and plugin thread groups, consecutive thread groups;
+  Response Assertion on every field with NOT, OR and Ignore Status; Size, XPath, XPath2 and
+  inverted JSONPath assertions; extractors from a variable, response headers, XPath2 namespaces
+  and fragments; match number -1 leaving the variable at its default as JMeter does; ForEach,
+  Weighted Switch, Include, Random Order and Critical Section controllers; `__jm__<name>__idx`
+  of While and ForEach; simple `__groovy`/`__jexl3` conditions as native ones; timers with
+  variables, Poisson timer; counters reset per iteration, `#` formats, User Parameters, CSV
+  sharing keys.
+- Two additive format fields (rule 6): `extract.template` (`$1$,$2$`, 115 corpus plans) and
+  `counter.resetEachIteration` (109 plans). Each has a check, an engine test and a FEATURES.md
+  entry. `schemas/*.json` are not regenerated on this branch (rule 2).
+- Corpus: elements in review 11,456 to 6,747 (about 4,750 of those are untranslated scripts),
+  pending 180 to 98 (ForkController, ParallelSampler, JSR223Assertion), plans passing
+  `bt check` 376 to 378 of 440, plans with nothing left to review 93 to 114.
+- Demo plans: all five import without edits and pass `bt check`; `bt validate` against the demo
+  sites fails only on untranslated script placeholders, plus in BenchMart_NewSessions a
+  first-iteration 404 that comes from the plan (`categorySlug_${__jm__…__idx}` reads index 0;
+  JMeter's index is 0-based, the matches 1-based). Not compared with the fork's request order.
+
 ## WP8 Correlation rules, curl import, recording proxy
 
 Owns: `crates/bt-recorder/`. After WP4 (extract sources) and WP7 (shared emitter).

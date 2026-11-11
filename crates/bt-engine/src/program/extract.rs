@@ -30,6 +30,8 @@ pub enum In {
 
 pub enum Source {
     Regex(Rx, usize),
+    /// A regex whose value is built from its groups (JMeter template).
+    RegexTemplate(Rx, Vec<bt_plan::pattern::TemplatePart>),
     JsonPath(JsonPath),
     Header(HeaderName),
     Css(scraper::Selector, Option<String>),
@@ -115,7 +117,10 @@ impl Compiler<'_> {
                 Rx::Static(p) if p.captures_len() <= group => 0,
                 _ => group,
             };
-            (Source::Regex(rx, group), format!("regex `{pattern}`"))
+            match &e.template {
+                Some(template) => (Source::RegexTemplate(rx, bt_plan::pattern::parse_template(template)), format!("regex `{pattern}`")),
+                None => (Source::Regex(rx, group), format!("regex `{pattern}`")),
+            }
         } else if let Some(path) = &e.jsonpath {
             (Source::JsonPath(self.jsonpath(path)?), format!("JSONPath `{path}`"))
         } else if let Some(header) = &e.header {

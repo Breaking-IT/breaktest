@@ -386,6 +386,15 @@ extract:
 ```
 `match` is the older spelling of `which`.
 
+### Template: several groups in one value
+JMeter: Regular Expression Extractor "Template" (`$1$,$2$`)
+```yaml
+extract:
+  pair: {regex: 'id=(\d+)&name=(\w+)', template: '$2$,$1$'}   # "shoe,42"
+```
+`$n$` is group n, anything else is literal text. Instead of `group`; works with every `which`.
+Added by WP7 for the importer: 115 corpus plans join groups this way.
+
 ### JMeter variable names for all matches
 JMeter: `name_1` … `name_N`, `name_matchNr` of an extractor with Match No. -1
 ```yaml
@@ -492,6 +501,10 @@ JMeter: CounterConfig, RandomVariableConfig.
 - counter: {variable: n, start: 1, step: 1, max: 100, perUser: true, format: "000"}
 - random: {variable: choice, min: 1, max: 10, perUser: true, seed: 42}
 ```
+Per user, `resetEachIteration: true` begins again at `start` in every iteration of the user
+(JMeter: "Reset counter on each Thread Group Iteration"; added by WP7 for the importer). It
+uses one more 8-byte cursor per user, only in plans that use it.
+
 Both write a variable whenever the step executes. Counters wrap at the inclusive maximum;
 without a maximum overflow fails the test. Counter increments must be positive. `perUser`
 defaults true; false shares a cursor across users/workloads executing that source. Formats
@@ -547,12 +560,16 @@ What is converted today:
 | HTTP Request Defaults (server, timeouts, protocol version) | `defaults.http`; the most used server becomes `baseUrl` |
 | HTTP Header Manager at any level, headers on a sampler | request `headers`; headers every request shares move to `defaults.headers` |
 | HTTP Cookie Manager | cookies on; without one, `defaults.cookies.enabled: false` |
-| Thread group; BreakTest scenarios and workloads | `flows`, `scenarios` with users, ramp-up, duration, iterations, pacing, error action, new user each iteration |
+| Thread group, Open Model Thread Group, plugin thread groups with the standard settings; BreakTest scenarios and workloads | `flows`, `scenarios` with users, ramp-up, duration, iterations, pacing, error action, new user each iteration; start delay as `startAfter`; BreakTest `threadsPhase(users, seconds)` and open model schedules (`rate`, `random_arrivals`, `even_arrivals`, `pause`) as `stages`; "Run Thread Groups consecutively" as `order: sequence`; `${__P(name,default)}` as its default |
 | HTTP request | `request`: method, `path` or `url`, `query`, `form`, raw `body`, `multipart`, file body, redirects, keep-alive, timeouts, encoding, version |
-| Transaction (with BreakTest delay and pacing), Parallel, Loop, If, While, Simple controller | `transaction`, `parallel`, `repeat`, `if`, `while`; a Simple controller's steps stand in its place |
-| Constant, Uniform Random, Gaussian Random timer; Flow Control Action pause | `think` before every sampler in the timer's scope |
-| Regex, JSON, Boundary, CSS and XPath extractors | `extract` |
-| Response assertion (substring, regex, status), JSON assertion, Duration assertion | `assert` |
+| Transaction (with BreakTest delay and pacing), Parallel, Loop, If, While, ForEach, Simple controller | `transaction`, `parallel`, `repeat`, `if`, `while`, `forEach`, `group`; simple Groovy and JEXL conditions (`${__groovy("${x}" != "0")}`, `vars.get`, `Math.random() < p`) become native conditions |
+| Module, Include, Test Fragment, Switch, Random, Interleave, Weighted Switch, Throughput, Runtime, Once Only controller | `call` with `fragments`, `choose`, `percent`, `timeBox`, `once`; Random Order and Critical Section become a `group` with a review note |
+| `__jm__<loop>__idx` | the loop's `index` (Loop controller, thread group) or a counter set in the loop (While, ForEach) |
+| Constant, Uniform Random, Gaussian Random, Poisson timer, also with `${variables}`; Flow Control Action pause | `think` before every sampler in the timer's scope |
+| Constant Throughput Timer, Precise Throughput Timer | at the top of a thread group or the plan: the workload's `maxRate` (`rateScope: user` for "this thread only"); in a controller or sampler: a `throttle` step there |
+| Regex (also templates and "Apply to: variable"), JSON, Boundary, CSS, XPath and XPath2 extractors (namespaces, fragments) | `extract` with `from`, `template`, `which`, `required`, `compat: jmeterNames` |
+| Response assertion on body, code, headers, URL, request headers or a variable, with NOT, OR and Ignore Status; Size, XPath, XPath2, JSONPath (also inverted) and Duration assertions | `assert` with `in`, `not`, `status`, `size`, `duration`; an XPath assertion is an XPath extractor with `required: true` |
+| Counter (also reset each iteration), Random Variable, User Parameters (one value set) | `counter`, `random`, `set` |
 | CSV Data Set | `csv` at its controller entry; the file is copied to `data/` |
 | JSR223 and BeanShell pre- and post-processors, JSR223 sampler | hook or `script` step pointing at a placeholder that fails; the original source is saved beside it |
 
@@ -560,11 +577,18 @@ How scope is handled: JMeter applies configuration, timers, extractors and asser
 every sampler in the subtree where they stand. The importer resolves that and writes each
 request with everything that applies to it.
 
-Known differences, until the named package lands:
-- An extractor without "fail on no match" gets `default: ""`; JMeter would leave the variable
-  as it was (WP4).
-- Disabled elements are left out and counted, not written as disabled steps (WP7).
-- Scripts are not translated (WP7). Supported JMeter functions now map to WP5 native calls; unknown calls remain visible and fail `bt check`. Loop-index variables remain a WP2/WP7 task.
+Known differences:
+- Disabled elements are left out and counted, not written as disabled steps.
+- Scripts are not translated yet (WP6 script API, then WP7/WP10 translation). Supported JMeter
+  functions map to WP5 native calls; unknown calls remain visible and fail `bt check`.
+- A Constant Throughput Timer inside a controller with several samplers becomes one `throttle`
+  at the controller's start with the rate divided by the number of samplers (review note).
+  "All active threads" (calcMode 1 and 3) is shared per workload, not across thread groups.
+- Groovy conditions comparing quoted text with `<` or `>` are left for review: Groovy compares
+  text, a plan compares numbers. Response Assertion "not" together with "or", the response
+  message field, and boolean or negated XPath assertions are left for review.
+- A Gaussian timer with variables is centred on offset + deviation (a pause cannot go below
+  zero); a Poisson timer is an even spread with the same mean.
 - Arguments are written as a `query` or `form` table only when that sends the same bytes;
   otherwise they are written raw in the path or body.
 

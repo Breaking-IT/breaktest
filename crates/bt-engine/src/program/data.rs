@@ -19,6 +19,8 @@ pub struct CounterSource {
     pub step: i64,
     pub max: Option<i64>,
     pub width: usize,
+    /// Per-user slot holding the iteration the counter last began again in.
+    pub reset: Option<usize>,
 }
 pub struct RandomSource {
     pub slot: usize,
@@ -49,6 +51,7 @@ impl Compiler<'_> {
             step: c.step.unwrap_or(1),
             max: c.max,
             width: c.format.as_ref().map_or(0, String::len),
+            reset: (c.reset_each_iteration == Some(true) && c.per_user != Some(false)).then(|| self.data_slot()),
         }
     }
     pub(super) fn random(&mut self, r: &m::RandomVariable) -> RandomSource {
