@@ -232,3 +232,26 @@ fn native_parameters_are_listed_and_cli_overrides_the_file() {
     for arg in ["missing-equals","=no-name"] { let failed=Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).args(["--param",arg]).output().unwrap();assert!(!failed.status.success()); }
     std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn wp1_response_retention_is_visible_in_validation_and_report_filters_csv() {
+    let (plan,csv)=fixture();
+    let original=std::fs::read_to_string(&plan).unwrap();
+    let yaml=original.replace("- request: {name: Home, path: /}",r#"- request: {name: Keep, path: /, response: keep}
+            - request: {name: Discard, path: /, response: discard}
+            - request: {name: Good, path: /, response: keepOnError}
+            - request: {name: Bad, path: /, response: keepOnError, assert: [{contains: missing}]}
+            - request: {name: Hidden, path: /, report: never}
+            - request: {name: HiddenSuccess, path: /, report: onError}"#);
+    std::fs::write(&plan,yaml).unwrap();
+    let output=Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).args(["--events","--csv"]).arg(&csv).output().unwrap();
+    let events=String::from_utf8(output.stdout).unwrap().lines().map(|l|serde_json::from_str::<serde_json::Value>(l).unwrap()).collect::<Vec<_>>();
+    let samples=events.iter().filter(|e|e["type"]=="sample").collect::<Vec<_>>();
+    let sample=|name:&str|samples.iter().find(|e|e["name"]==name).unwrap();
+    assert_eq!(sample("Keep")["responseBody"],"ok");
+    assert!(sample("Discard")["responseBody"].is_null());
+    assert!(sample("Good")["responseBody"].is_null());
+    assert_eq!(sample("Bad")["responseBody"],"ok");
+    let rows=std::fs::read_to_string(csv).unwrap();assert!(!rows.contains("Hidden"));assert_eq!(rows.lines().count(),6);
+    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
+}

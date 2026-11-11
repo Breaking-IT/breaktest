@@ -111,7 +111,173 @@ Other expressions keep the JavaScript path. A native-only plan starts no V8 engi
 
 ## Requests (WP1)
 
+### Connection limits and wire headers
+```yaml
+defaults:
+  http:
+    maxConnectionsPerHost: 6
+```
+Parallel HTTP/1.1 requests share a per-user, per-origin connection limit (default six).
+Waiting for a slot is excluded from response time and response timeout. HTTP/2 and
+HTTP/3 multiplex streams on one connection. Sequential plans allocate no semaphore unless
+an explicit limit is configured. Different proxy/source/host-resolution settings use
+separate pools; equivalent scoped settings reuse their pool.
+
+HTTP/1.1 sends user header names with their original spelling, including the first request
+on a negotiated HTTPS connection and headers changed by JavaScript. Case-insensitive
+header merging still applies: request headers override profiles and defaults. HTTP/2 and
+HTTP/3 send lowercase names as required by those protocols.
+
+### Response retention and reporting
+JMeter: HTTPSampler response processing mode and `Sampler.ignore_policy`.
+```yaml
+defaults:
+  http: {response: keepOnError}
+flows:
+  main:
+    steps:
+      - request: {path: /health, response: discard, report: onError}
+      - request: {path: /download, response: keep, report: never}
+```
+`response` accepts `discard`, `keep`, or `keepOnError`, on a request or in HTTP defaults.
+When omitted, the engine buffers bodies only for extractors, assertions, scripts, or
+validation inspection. Analysis always receives the body it needs; explicit `discard`
+then removes it before result storage/inspection. `keepOnError` keeps HTTP failures and
+assertion/script failures; successful bodies are discarded. Without body analysis it
+streams successful responses without buffering. Retention is bounded to 16 MiB, with
+result details capped at 64 KiB. Successful bodies are not added to the results database.
+
+`report` defaults to `always`; `onError` omits successful requests and `never` omits all
+requests from metrics, CSV/database rows and sample events. The request, its extractors,
+assertions and hooks still execute. Ignored failures do not mark a parent transaction as
+failed or contribute bytes, matching the fork, but still obey workload `onError` actions.
+
+### Scoped connection and manager settings
+```yaml
+- request:
+    url: https://service.test/api
+    proxy: {url: 'http://127.0.0.1:8080'}
+    sourceAddress: 127.0.0.1
+    hosts: {service.test: 127.0.0.1}
+    auth: [{url: 'https://${host}/', username: '${user}', password: '${password}'}]
+    cache: true
+    cacheExpires: false
+```
+Requests can override proxy, source address, fixed host addresses, authentication and
+cache settings. Auth URL prefixes and credentials accept variables; an empty prefix matches every URL. An empty auth list
+clears inherited authentication. Fixed hosts merge with defaults. Proxy and source-address
+settings must be literal; HTTP proxies support Basic proxy authentication and HTTPS
+CONNECT. `cacheExpires: false` keeps conditional revalidation but disables fresh-cache
+shortcuts. Cache defaults to disabled, and expires handling defaults to enabled.
+
+JMX import maps scoped HTTP defaults, sampler proxy/source settings, static DNS mappings,
+Basic/Digest authorization, cache enablement/expires behavior, response processing and
+ignore policies. Custom DNS resolvers, DNS/auth/cache reset-on-iteration options, cache
+size limits, constrained auth realms/domains, dynamic proxy/source values and response-MD5
+modes receive explicit review notes. Legacy BASIC_DIGEST authorization maps to Basic with
+a review note; unsupported auth mechanisms remain review items. Manager settings stay in
+their original scope and do not leak into sibling thread groups. Embedded-resource
+fetching remains a review item.
+
 ## Flow control (WP2)
+
+`sample` uses the existing JavaScript engine; the other new controllers run natively.
+
+```yaml
+seed: 42                         # optional reproducible per-user random stream
+fragments:
+  login:
+    steps:
+      - request: {path: /login}
+flows:
+  prepare: {steps: [{request: {path: /prepare}}]}
+  cleanup: {steps: [{request: {path: /cleanup}}]}
+  shop:
+    setup: [{request: {path: /session}}]
+    teardown: [{request: {path: /logout}}]
+    steps:
+      - call: login
+      - group:
+          name: Browse           # no transaction timing/sample
+          steps:
+            - once: [{request: {path: /welcome}}]
+            - repeat:
+                count: 3
+                index: i         # zero-based; remains available after the loop
+                steps:
+                  - if: {condition: '${i} == "1"', then: [{stop: next}]}
+                  - request: {path: '/item/${i}'}
+      - percent: {of: 30, steps: [{request: {path: /optional}}]}
+      - choose:
+          by: weight
+          options:
+            - {weight: 70, steps: [{request: {path: /browse}}]}
+            - {weight: 30, steps: [{request: {path: /buy}}]}
+      - timeBox:
+          for: 2s
+          steps: [{think: 100ms}, {request: {path: /poll}}]
+      - sample: {name: Compute, script: {inline: 'vars.set("ready", "yes");'}}
+      - dummy: {name: Stub, status: 200, body: ok, latency: 5ms}
+scenarios:
+  load:
+    setup: [prepare]              # named flows, one user each, sequentially
+    teardown: [cleanup]
+    workloads: [{flow: shop, users: 10, iterations: 5}]
+```
+
+| Step/setting | Behavior | JMeter counterpart |
+|---|---|---|
+| `fragments` / `call` | Shared compiled steps with caller variables; checks reject missing targets and recursive call/include chains | Test Fragment / Module Controller |
+| `group` | Named untimed container; emits no sample | Simple Controller |
+| `once` | At most once per user, only during its first iteration, even if nested in a loop | Once Only Controller (nested-loop reset differences are reviewed on import) |
+| `percent` | Independent probability on each visit, 0–100 | Percentage Throughput Controller; exact-count distribution differs |
+| `choose.by: weight` | Select one option proportionally to finite nonnegative weights; sum must be positive | Weighted Switch |
+| `choose.by: random` | Select one option uniformly | Random Controller |
+| `choose.by: roundRobin` | Visit options in order, advancing per user across iterations | Interleave Controller |
+| `choose.by: value` | Exact rendered `value`/`when` match; otherwise optional `default: true`, otherwise no-op | Named switch |
+| `choose.by: switch` | JMeter-compatible mixed index/name selection: empty or out-of-range decimal index selects the first child; unknown name selects the default, otherwise no-op | Switch Controller |
+| `timeBox` | Repeat until the deadline; cancel the current async step on expiry | Runtime Controller (cancellation difference is reviewed) |
+| `repeat.index` | Set a zero-based index variable before each pass | Loop Controller index |
+| `stop` | `iteration`, `user`, `test`, `loop` (break), `next` (continue nearest loop) | Flow Control Action |
+| `sample` | Time a script and record exactly one request-like success/failure; `fail()` propagates workload error policy | JSR223 Sampler; script translation remains WP7 |
+| `dummy` | Synthetic status/body/delay sample, no HTTP; status >=400 fails and applies workload error policy | Dummy Sampler (plugin-specific success/time settings need review) |
+| Flow `setup` / `teardown` | Same user/session/variables, once before iterations and after completion or graceful stop/duration expiry | User lifecycle |
+| Scenario `setup` / `teardown` | Separate users, before workloads and after they drain; scenario setup failure stops load but still runs teardown | setUp / tearDown Thread Groups |
+
+Lifecycle requests use the ordinary engine, CSV/DB writers and validation events. Scenario
+setup does not consume workload duration. Teardown runs after graceful stops, not process
+kill/crash. Per-user setup uses the workload error policy; scenario lifecycle uses stop-test
+on error. Setup variables are local to their user; scenario setup does not implicitly
+export variables to workload users. `newUserEachIteration` retains its existing connection-
+reset behavior; lifecycle steps still run once per scheduled user.
+
+`stop loop/next` is validated through calls/includes against the nearest enclosing repeat,
+while, forEach or timeBox. In parallel branches, running branches drain and the strongest
+abort wins (test > user > iteration > break > continue). Test stop prevents new iterations;
+already running iterations drain. Native busy loops yield periodically so timeBox deadlines
+can fire. Synchronous JavaScript cannot be preempted here; script limits belong to WP6.
+
+Synthetic samples participate in transaction errors/byte totals. Dummy bodies appear in
+validation details, and failed dummy samples can be stored with those details. A deadline
+can cancel an unfinished request/transaction before it produces a completed sample.
+
+State: no new per-user fields. `once` and round-robin each allocate one 8-byte cursor in the
+existing scoped-data vector, with its shared reserved workload slot. Other native flow
+controllers add no persistent per-user storage. Fragments and compiled regexes are shared.
+A seeded stream is reproducible for the same user IDs and control path; concurrent user
+assignment/timing is not guaranteed to be identical across runs.
+
+JMX module targets may be ordinary controllers as well as test fragments. Conversion
+specializes a fragment for the caller's scope and shares identical specializations, rather
+than inheriting unrelated headers from the target's original ancestors. Source element
+counts remain once per element; emitted request/script counts include copied specializations.
+Missing/ambiguous module paths emit unresolved calls that fail `bt check`. Loop variable
+names are encoded injectively (UTF-8 hex) to preserve spaces, punctuation and case without
+creating invalid YAML variable names. References inside untranslated scripts still need WP7.
+
+Background/fork execution remains the follow-up explicitly allowed by the WP2 plan.
+Plugin-specific weighted-switch/ForEach mappings, random-order-all-children, critical
+sections and wait-for-value remain reported as pending; no substitutes are silently emitted.
 
 ## Workload (WP3)
 

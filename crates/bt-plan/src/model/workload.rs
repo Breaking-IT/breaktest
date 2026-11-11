@@ -5,6 +5,12 @@ use super::*;
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Scenario {
+    /// Flows run sequentially with one user before any workloads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setup: Vec<String>,
+    /// Flows run sequentially after workloads, also after a graceful stop.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub teardown: Vec<String>,
     /// The enabled scenario runs by default; `--scenario` picks another.
     #[serde(default = "yes")]
     pub enabled: bool,

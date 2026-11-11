@@ -341,7 +341,7 @@ fn assertions_pass() {
               in: headers
             - {contains: '200', in: status}
             - {contains: /page, in: url}
-            - {contains: 'x-sent: hello', in: requestHeaders}
+            - {contains: 'X-Sent: hello', in: requestHeaders}
             - not: {contains: Error}
             - notContains: Error
             - regex: 'order-\d+'

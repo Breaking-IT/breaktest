@@ -26,6 +26,8 @@ mod workload;
 /// Why an iteration ends early.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Abort {
+    BreakLoop,
+    ContinueLoop,
     NextIteration,
     StopUser,
     StopTest,
@@ -85,7 +87,7 @@ impl<'p> User<'p> {
             program,
             vars: RefCell::new(vec![None; program.vars.len()]),
             client,
-            rng: RefCell::new(fastrand::Rng::new()),
+            rng: RefCell::new(program.seed.map(|seed| fastrand::Rng::with_seed(seed ^ id.wrapping_mul(0x9e3779b97f4a7c15))).unwrap_or_default()),
             recorder,
             csv_cursors: RefCell::new(vec![0; program.csv_sources]),
             on_error,

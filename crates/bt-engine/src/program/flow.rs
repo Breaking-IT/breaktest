@@ -17,20 +17,85 @@ pub enum RuntimeDelay {
 
 pub enum Node {
     Request(Box<Request>),
-    Transaction { name: Tpl, steps: Vec<Node>, source_path: Vec<String>, delay: Option<RuntimeDelay>, pacing: Option<RuntimeDelay> },
-    Parallel { max: usize, steps: Vec<Node> },
-    Repeat { count: Count, steps: Vec<Node> },
-    ForEach { items: Items, slot: usize, steps: Vec<Node> },
+    Call(String),
+    Group(Vec<Node>),
+    Once {
+        cursor: usize,
+        steps: Vec<Node>,
+    },
+    Percent {
+        of: f64,
+        steps: Vec<Node>,
+    },
+    Choose {
+        by: m::ChoiceMode,
+        value: Option<Tpl>,
+        options: Vec<Choice>,
+        cursor: Option<usize>,
+    },
+    TimeBox {
+        duration: Duration,
+        steps: Vec<Node>,
+    },
+    Stop(m::Stop),
+    Sample {
+        name: Tpl,
+        script: usize,
+        source_path: Vec<String>,
+    },
+    Dummy {
+        name: Tpl,
+        status: u16,
+        body: Tpl,
+        latency: Duration,
+        source_path: Vec<String>,
+    },
+    Transaction {
+        name: Tpl,
+        steps: Vec<Node>,
+        source_path: Vec<String>,
+        delay: Option<RuntimeDelay>,
+        pacing: Option<RuntimeDelay>,
+    },
+    Parallel {
+        max: usize,
+        steps: Vec<Node>,
+    },
+    Repeat {
+        count: Count,
+        index: Option<usize>,
+        steps: Vec<Node>,
+    },
+    ForEach {
+        items: Items,
+        slot: usize,
+        steps: Vec<Node>,
+    },
     Think(RuntimeDelay),
     Csv(Arc<CsvSource>),
     Counter(CounterSource),
     Random(RandomSource),
     Set(Vec<(usize, Tpl)>),
     Script(usize),
-    If { condition: Condition, then: Vec<Node>, otherwise: Vec<Node> },
-    While { condition: Condition, max: u32, steps: Vec<Node> },
+    If {
+        condition: Condition,
+        then: Vec<Node>,
+        otherwise: Vec<Node>,
+    },
+    While {
+        condition: Condition,
+        max: u32,
+        steps: Vec<Node>,
+    },
     /// Wait for a turn at a rate.
     Throttle(Throttle),
+}
+
+pub struct Choice {
+    pub weight: f64,
+    pub when: Option<Tpl>,
+    pub default: bool,
+    pub steps: Vec<Node>,
 }
 
 pub enum Count {
@@ -53,13 +118,87 @@ pub(super) fn delay(delay: &m::ShapedDelay) -> Delay {
 }
 
 impl Compiler<'_> {
-    pub(super) fn steps(&mut self, file: usize, steps: &[m::Step], place: &str, path: &[String]) -> Vec<Node> {
+    fn flow_cursor(&mut self) -> usize {
+        self.csv_sources += 1;
+        self.csv_sources
+    }
+    pub(super) fn steps(
+        &mut self,
+        file: usize,
+        steps: &[m::Step],
+        place: &str,
+        path: &[String],
+    ) -> Vec<Node> {
         let mut out = Vec::with_capacity(steps.len());
         for (index, step) in steps.iter().enumerate() {
-            let mut node_path = path.to_vec(); node_path.extend([index.to_string(), step.kind().to_owned()]);
-            let mut children_path = node_path.clone(); children_path.push("steps".into());
+            let mut node_path = path.to_vec();
+            node_path.extend([index.to_string(), step.kind().to_owned()]);
+            let mut children_path = node_path.clone();
+            children_path.push("steps".into());
             match step {
-                m::Step::Disabled(_) => {},
+                m::Step::Disabled(_) => {}
+                m::Step::Call(id) => out.push(Node::Call(id.clone())),
+                m::Step::Group(g) => out.push(Node::Group(self.steps(
+                    file,
+                    &g.steps,
+                    place,
+                    &children_path,
+                ))),
+                m::Step::Once(s) => {
+                    let cursor = self.flow_cursor();
+                    out.push(Node::Once {
+                        cursor,
+                        steps: self.steps(file, s, place, &node_path),
+                    });
+                }
+                m::Step::Percent(p) => out.push(Node::Percent {
+                    of: p.of,
+                    steps: self.steps(file, &p.steps, place, &children_path),
+                }),
+                m::Step::TimeBox(t) => out.push(Node::TimeBox {
+                    duration: t.duration.0,
+                    steps: self.steps(file, &t.steps, place, &children_path),
+                }),
+                m::Step::Stop(s) => out.push(Node::Stop(*s)),
+                m::Step::Choose(c) => {
+                    let options = c
+                        .options
+                        .iter()
+                        .enumerate()
+                        .map(|(i, o)| {
+                            let mut path = node_path.clone();
+                            path.extend(["options".into(), i.to_string(), "steps".into()]);
+                            Choice {
+                                weight: o.weight.unwrap_or(1.0),
+                                when: o.when.as_ref().map(|s| self.tpl(s)),
+                                default: o.default,
+                                steps: self.steps(file, &o.steps, place, &path),
+                            }
+                        })
+                        .collect();
+                    out.push(Node::Choose {
+                        by: c.by,
+                        value: c.value.as_ref().map(|s| self.tpl(s)),
+                        options,
+                        cursor: (c.by == m::ChoiceMode::RoundRobin).then(|| self.flow_cursor()),
+                    });
+                }
+                m::Step::Sample(s) => {
+                    if let Some(script) = self.script(file, &s.script) {
+                        out.push(Node::Sample {
+                            name: self.tpl(&s.name),
+                            script,
+                            source_path: node_path.clone(),
+                        });
+                    }
+                }
+                m::Step::Dummy(d) => out.push(Node::Dummy {
+                    name: self.tpl(&d.name),
+                    status: d.status.unwrap_or(200),
+                    body: self.tpl(d.body.as_deref().unwrap_or("")),
+                    latency: d.latency.map(|d| d.0).unwrap_or_default(),
+                    source_path: node_path.clone(),
+                }),
                 m::Step::Request(r) => {
                     if let Some(mut request) = self.request(file, r) {
                         request.source_path = node_path.clone();
@@ -69,11 +208,20 @@ impl Compiler<'_> {
                 m::Step::Transaction(t) => {
                     let name = self.tpl(&t.name);
                     let steps = self.steps(file, &t.steps, place, &children_path);
-                    out.push(Node::Transaction { name, steps, source_path: node_path.clone(), delay: t.delay.as_ref().map(|d| self.think(d)), pacing: t.pacing.as_ref().map(|d| self.think(d)) });
+                    out.push(Node::Transaction {
+                        name,
+                        steps,
+                        source_path: node_path.clone(),
+                        delay: t.delay.as_ref().map(|d| self.think(d)),
+                        pacing: t.pacing.as_ref().map(|d| self.think(d)),
+                    });
                 }
                 m::Step::Parallel(p) => {
                     let steps = self.steps(file, &p.steps, place, &children_path);
-                    out.push(Node::Parallel { max: p.max_concurrency.unwrap_or(6).max(1) as usize, steps });
+                    out.push(Node::Parallel {
+                        max: p.max_concurrency.unwrap_or(6).max(1) as usize,
+                        steps,
+                    });
                 }
                 m::Step::Repeat(r) => {
                     let count = match &r.count {
@@ -85,7 +233,11 @@ impl Compiler<'_> {
                         m::Scalar::Bool(_) => Count::Fixed(0),
                     };
                     let steps = self.steps(file, &r.steps, place, &children_path);
-                    out.push(Node::Repeat { count, steps });
+                    out.push(Node::Repeat {
+                        count,
+                        index: r.index.as_ref().map(|n| self.slot(n)),
+                        steps,
+                    });
                 }
                 m::Step::ForEach(each) => {
                     let items = match &each.items {
@@ -93,7 +245,9 @@ impl Compiler<'_> {
                             Ok([Segment::Variable(name)]) => Items::Variable(self.slot(name)),
                             _ => Items::List(Vec::new()),
                         },
-                        m::ForEachItems::List(values) => Items::List(values.iter().map(|v| self.tpl(&v.as_text())).collect()),
+                        m::ForEachItems::List(values) => {
+                            Items::List(values.iter().map(|v| self.tpl(&v.as_text())).collect())
+                        }
                     };
                     let slot = self.slot(&each.variable);
                     let steps = self.steps(file, &each.steps, place, &children_path);
@@ -103,10 +257,13 @@ impl Compiler<'_> {
                     let target = bt_plan::load::normalise(&self.loaded.dir_of(file).join(relative));
                     match self.loaded.fragments.get(&target) {
                         Some((index, fragment)) => {
-                            let steps = self.steps(*index, &fragment.steps.clone(), place, &children_path);
+                            let steps =
+                                self.steps(*index, &fragment.steps.clone(), place, &children_path);
                             out.extend(steps);
                         }
-                        None => self.errors.push(format!("{place}: included file `{relative}` was not loaded")),
+                        None => self.errors.push(format!(
+                            "{place}: included file `{relative}` was not loaded"
+                        )),
                     }
                 }
                 m::Step::Think(think) => out.push(Node::Think(self.think(think))),
@@ -118,7 +275,10 @@ impl Compiler<'_> {
                     }
                 }
                 m::Step::Set(values) => {
-                    let pairs = values.iter().map(|(name, value)| (self.slot(name), self.tpl(value))).collect();
+                    let pairs = values
+                        .iter()
+                        .map(|(name, value)| (self.slot(name), self.tpl(value)))
+                        .collect();
                     out.push(Node::Set(pairs));
                 }
                 m::Step::Script(script) => {
@@ -133,16 +293,26 @@ impl Compiler<'_> {
                 }
                 m::Step::If(branch) => {
                     let condition = self.condition(&branch.condition);
-                    children_path.pop(); children_path.push("then".into());
+                    children_path.pop();
+                    children_path.push("then".into());
                     let then = self.steps(file, &branch.then, place, &children_path);
-                    children_path.pop(); children_path.push("else".into());
+                    children_path.pop();
+                    children_path.push("else".into());
                     let otherwise = self.steps(file, &branch.otherwise, place, &children_path);
-                    out.push(Node::If { condition, then, otherwise });
+                    out.push(Node::If {
+                        condition,
+                        then,
+                        otherwise,
+                    });
                 }
                 m::Step::While(w) => {
                     let condition = self.condition(&w.condition);
                     let steps = self.steps(file, &w.steps, place, &children_path);
-                    out.push(Node::While { condition, max: w.max_iterations.unwrap_or(1000), steps });
+                    out.push(Node::While {
+                        condition,
+                        max: w.max_iterations.unwrap_or(1000),
+                        steps,
+                    });
                 }
             }
         }
@@ -155,8 +325,15 @@ impl Compiler<'_> {
             m::Think::Shaped(d) => RuntimeDelay::Static(delay(d)),
             m::Think::Template(value) => RuntimeDelay::Template(self.tpl(value)),
             m::Think::Dynamic(d) => {
-                let (range, gaussian) = match d { m::DynamicDelay::Random(r) => (r, false), m::DynamicDelay::Gaussian(r) => (r, true) };
-                RuntimeDelay::Range { min: self.tpl(&range.min), max: self.tpl(&range.max), gaussian }
+                let (range, gaussian) = match d {
+                    m::DynamicDelay::Random(r) => (r, false),
+                    m::DynamicDelay::Gaussian(r) => (r, true),
+                };
+                RuntimeDelay::Range {
+                    min: self.tpl(&range.min),
+                    max: self.tpl(&range.max),
+                    gaussian,
+                }
             }
         }
     }
