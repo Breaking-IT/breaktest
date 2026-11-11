@@ -81,6 +81,10 @@ pub struct Counter {
     /// Zero-padding pattern, for example `000`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub format: Option<String>,
+    /// Per user only: begin again at `start` in every iteration. JMeter: Counter "Reset
+    /// counter on each Thread Group Iteration".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_each_iteration: Option<bool>,
 }
 
 /// Uniform random integer in the inclusive range, written to a variable.

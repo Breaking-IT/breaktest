@@ -52,20 +52,21 @@ fn a_classic_plan_becomes_a_plan_that_checks_clean() {
     has("- think:\n          random:\n            min: 100ms\n            max: 500ms");
 
     // Extractors and assertions.
-    has("token:\n                    source: responseHeaders\n                    regex: \"x-token: (\\\\w+)\"\n                    default: none");
+    has("token:\n                    from: headers\n                    regex: \"x-token: (\\\\w+)\"\n                    default: none");
     has("first:\n                    jsonpath: $.items[0].id\n");
-    has("any:\n                    jsonpath: $.items[*].id\n                    match: random");
+    has("any:\n                    jsonpath: $.items[*].id\n                    which: random");
     // All matches with JMeter's numbered names; no default, so a miss keeps the variable.
-    has("csrf:\n              boundary:\n                left: name=\"csrf\" value=\"\n                right: \"\\\"\"\n              compat: jmeterNames\n              match: all\n              required: false");
+    has("csrf:\n              boundary:\n                left: name=\"csrf\" value=\"\n                right: \"\\\"\"\n              compat: jmeterNames\n              which: all\n              required: false");
     has("- contains: Welcome");
-    has("- notContains: Error");
+    has("- not:\n                    contains: Error");
     has("- status:\n                - 200\n                - 201");
-    has("- maxDuration: 2s");
+    has("- duration:\n                max: 2s");
 
     // Controllers. Simple Controller retains its untimed group.
     has("      - repeat:\n          count: 2");
     assert!(yaml.contains("${plan}"), "simple conditions stay native");
-    has("      - while:\n          condition: vars.get(\"state\") != \"done\"");
+    // A simple JEXL condition becomes a native one.
+    has("      - while:\n          condition: \"\\\"${state}\\\" != \\\"done\\\"\"");
     has("      - think: 1500ms");
     has("name: Group");
 
@@ -89,12 +90,14 @@ fn the_report_accounts_for_every_element() {
     assert_eq!((tally("HTTPSamplerProxy").converted, tally("HTTPSamplerProxy").disabled), (9, 1));
     assert_eq!(tally("GenericController").converted, 1);
     assert_eq!(tally("ResultCollector").ignored, 1);
-    assert_eq!((tally("ConstantThroughputTimer").pending, tally("ConstantThroughputTimer").package), (1, Some("WP3")));
+    // At the top of the thread group the Constant Throughput Timer limits the whole workload.
+    assert_eq!(tally("ConstantThroughputTimer").converted, 1);
+    assert!(imported.yaml.contains("maxRate: 60/min"), "{}", imported.yaml);
     assert_eq!(tally("ModuleController").review, 1);
     assert_eq!(tally("UDPSampler").unsupported, 1);
     assert_eq!(tally("SomethingNew").unsupported, 1);
-    // All-matches naming converts cleanly now; the jexl condition and the script keep a note.
-    assert_eq!((tally("BoundaryExtractor").converted, tally("WhileController").review, tally("JSR223PostProcessor").review), (1, 1, 1));
+    // All-matches naming and the simple jexl condition convert cleanly; the script keeps a note.
+    assert_eq!((tally("BoundaryExtractor").converted, tally("WhileController").converted, tally("JSR223PostProcessor").review), (1, 1, 1));
     assert!(report.review.iter().any(|n| n.element == "ModuleController" && n.reason.contains("target")));
     // Every element of the file is in exactly one column.
     let counted: usize = report.elements.values().map(|t| t.converted + t.review + t.pending + t.ignored + t.unsupported + t.disabled).sum();

@@ -37,6 +37,18 @@ impl Checker<'_> {
                 Some(_) => self.error(file, &at(here, &["group"]), "out-of-range", "with `regex`, `group` is the number of a capture group"),
             }
         }
+        if let Some(template) = &e.template {
+            if e.regex.is_none() {
+                self.error(file, &at(here, &["template"]), "extract-template", "`template` builds a value from the groups of `regex`; add `regex` or drop `template`");
+            }
+            if e.group.is_some() {
+                self.error(file, &at(here, &["template"]), "extract-template", "give `template` or `group`, not both");
+            }
+            if !crate::pattern::parse_template(template).iter().any(|p| matches!(p, crate::pattern::TemplatePart::Group(_))) {
+                self.error(file, &at(here, &["template"]), "extract-template", format!("the template `{template}` names no group; write groups as `$1$`"));
+            }
+            self.text(file, &at(here, &["template"]), template);
+        }
         for (key, value) in [("jsonpath", &e.jsonpath), ("header", &e.header), ("css", &e.css), ("xpath", &e.xpath), ("default", &e.default)] {
             if let Some(text) = value {
                 self.text(file, &at(here, &[key]), text);

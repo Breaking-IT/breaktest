@@ -166,6 +166,14 @@ fn props(node: roxmltree::Node) -> Vec<(String, Prop)> {
     node.children()
         .filter(|n| n.is_element())
         .map(|child| {
+            // `<doubleProp><name>throughput</name><value>60.0</value>…</doubleProp>`: the name
+            // and value are elements, not an attribute and text.
+            if child.attribute("name").is_none() && child.tag_name().name().ends_with("Prop") {
+                let part = |tag: &str| child.children().find(|n| n.has_tag_name(tag)).map(|n| n.text().unwrap_or("").to_owned());
+                if let (Some(name), Some(value)) = (part("name"), part("value")) {
+                    return (name, Prop::Text(value));
+                }
+            }
             let name = child.attribute("name").unwrap_or(child.tag_name().name()).to_owned();
             let prop = match child.tag_name().name() {
                 "elementProp" => Prop::Element(element(child)),

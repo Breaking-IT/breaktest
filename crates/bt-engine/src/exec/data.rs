@@ -33,6 +33,14 @@ impl User<'_> {
         Ok(())
     }
     pub(super) fn counter(&self, s: &CounterSource) -> Result<(), Abort> {
+        if let (Some(stamp), Cursor::User(slot)) = (s.reset, &s.cursor) {
+            let iteration = self.iteration.get() as usize + 1;
+            let mut cursors = self.csv_cursors.borrow_mut();
+            if cursors[stamp] != iteration {
+                cursors[stamp] = iteration;
+                cursors[*slot] = 0;
+            }
+        }
         let mut n = self.next(&s.cursor) as i128;
         if let Some(max) = s.max {
             n %= ((max as i128 - s.start as i128) / s.step as i128) + 1;

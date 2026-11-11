@@ -28,14 +28,15 @@ pub fn kind(class: &str) -> Kind {
     use Kind::*;
     match class {
         "TestPlan" | "ThreadGroupsSection" | "ScenariosSection" | "ProfilesSection" | "SharedProfile" | "Profile" | "Scenario" | "ScenarioWorkload" => Structure,
-        "ThreadGroup" | "SetupThreadGroup" | "PostThreadGroup" => ThreadGroup,
+        "ThreadGroup" | "SetupThreadGroup" | "PostThreadGroup" | "CustomThreadGroup" | "OpenModelThreadGroup" => ThreadGroup,
         "HTTPSamplerProxy" | "HTTPSampler" | "HTTPSampler2" | "JSR223Sampler" | "TestAction" | "DummySampler" => Sampler,
-        "TransactionController" | "ParallelController" | "LoopController" | "IfController" | "WhileController" | "GenericController" | "ModuleController" | "SwitchController" | "RandomController" | "InterleaveControl" | "OnceOnlyController" | "ThroughputController" | "RunTime" => Controller,
-        "DNSCacheManager" | "AuthManager" | "CacheManager" | "ConfigTestElement" | "HeaderManager" | "CookieManager" | "Arguments" | "CSVDataSet" | "CounterConfig" | "RandomVariableConfig" | "RandomCSVDataSetConfig" => Config,
-        "ConstantTimer" | "UniformRandomTimer" | "GaussianRandomTimer" => Timer,
+        "TransactionController" | "ParallelController" | "LoopController" | "IfController" | "WhileController" | "GenericController" | "ModuleController" | "SwitchController" | "RandomController" | "InterleaveControl" | "OnceOnlyController" | "ThroughputController" | "RunTime"
+        | "ForeachController" | "WeightedSwitchController" | "RandomOrderController" | "IncludeController" | "CriticalSectionController" => Controller,
+        "DNSCacheManager" | "AuthManager" | "CacheManager" | "ConfigTestElement" | "HeaderManager" | "CookieManager" | "Arguments" | "CSVDataSet" | "CounterConfig" | "RandomVariableConfig" | "RandomCSVDataSetConfig" | "UserParameters" => Config,
+        "ConstantTimer" | "UniformRandomTimer" | "GaussianRandomTimer" | "PoissonRandomTimer" | "ConstantThroughputTimer" | "PreciseThroughputTimer" => Timer,
         "JSR223PreProcessor" | "BeanShellPreProcessor" => PreProcessor,
         "RegexExtractor" | "JSONPostProcessor" | "BoundaryExtractor" | "HtmlExtractor" | "XPathExtractor" | "XPath2Extractor" | "JSR223PostProcessor" | "BeanShellPostProcessor" => PostProcessor,
-        "ResponseAssertion" | "JSONPathAssertion" | "DurationAssertion" => Assertion,
+        "ResponseAssertion" | "JSONPathAssertion" | "DurationAssertion" | "SizeAssertion" | "XPathAssertion" | "XPath2Assertion" => Assertion,
 
         "ResultCollector" | "BackendListener" | "Summariser" | "ProxyControl" | "RecordingController" | "ListenersSection" | "NonTestElementsSection" | "BreakTestAiKnowledge" | "DebugSampler" | "DebugPostProcessor"
         | "ResultSaver" | "StatVisualizer" | "MissingTestElement" => Ignored,
@@ -43,15 +44,13 @@ pub fn kind(class: &str) -> Kind {
         // WP1 requests and connection settings
         "KeystoreConfig" | "ClientCertificateConfig" => Pending("WP1"),
         // WP2 flow control
-        "TestFragmentController" | "TestFragmentsSection" | "RandomOrderController"
-        | "WeightedSwitchController" | "ForeachController" | "ForkController" | "WaitForValue" | "IncludeController" | "CriticalSectionController"
-        | "ParallelSampler" => Pending("WP2"),
+        "TestFragmentController" | "TestFragmentsSection" | "ForkController" | "WaitForValue" | "ParallelSampler" => Pending("WP2"),
         // WP3 workload
-        "ConstantThroughputTimer" | "PreciseThroughputTimer" | "OpenModelThreadGroup" | "CustomThreadGroup" | "SyncTimer" => Pending("WP3"),
+        "SyncTimer" => Pending("WP3"),
         // WP4 extract and assert
-        "SizeAssertion" | "XPathAssertion" | "XPath2Assertion" | "JSR223Assertion" | "BeanShellAssertion" | "MD5HexAssertion" | "XMLAssertion" | "HTMLAssertion" | "ResultAction" => Pending("WP4"),
+        "JSR223Assertion" | "BeanShellAssertion" | "MD5HexAssertion" | "XMLAssertion" | "HTMLAssertion" | "ResultAction" => Pending("WP4"),
         // WP5 data and functions
-        "UserParameters" | "JSONDataSet" | "XMLDataSet" | "YAMLDataSet" | "PoissonRandomTimer" | "JSR223Timer" | "BeanShellTimer" => Pending("WP5"),
+        "JSONDataSet" | "XMLDataSet" | "YAMLDataSet" | "JSR223Timer" | "BeanShellTimer" => Pending("WP5"),
         "JSR223Listener" | "BeanShellListener" => Pending("WP6"),
 
         "UDPSampler" | "UDPReceiverSampler" | "JDBCSampler" | "JDBCDataSource" | "SmtpSampler" | "MailReaderSampler" | "JMSSampler" | "SubscriberSampler" | "PublisherSampler" | "HTTP2Sampler" | "SseSampler" | "SseCloseSampler"

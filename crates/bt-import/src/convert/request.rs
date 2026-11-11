@@ -170,6 +170,7 @@ impl Converter<'_> {
             return Vec::new();
         }
         let mut scope = outer.clone();
+        scope.throttles.clear();
         scope.headers.extend(headers_of(element, "HTTPSampler.headers"));
         self.path.push(element.name.clone());
         self.collect(&element.children, &mut scope);
@@ -341,8 +342,15 @@ impl Converter<'_> {
 
         self.report.requests += 1;
         self.record(element, if notes.is_empty() { Outcome::Converted } else { Outcome::Review(notes.join("; ")) });
-        let mut steps: Vec<Value> = scope.timers.iter().map(|pause| json!({ "think": pause })).collect();
+        // A rate limit inside the sampler applies to it alone.
+        let mut steps: Vec<Value> = std::mem::take(&mut scope.throttles).into_iter().map(throttle_step).collect();
+        steps.extend(scope.timers.iter().map(|pause| json!({ "think": pause })));
         steps.push(json!({ "request": request }));
+        if !scope.restore.is_empty() {
+            steps.push(json!({ "set": scope.restore.iter().cloned().collect::<Map<String, Value>>() }));
+            // One step, so that inside a parallel block the `set` still follows the request.
+            return vec![json!({ "group": { "name": text(&element.name), "steps": steps } })];
+        }
         steps
     }
 }

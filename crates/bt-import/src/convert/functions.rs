@@ -133,6 +133,28 @@ mod tests {
         assert!(bt_plan::condition::parse(&condition).is_some());
     }
     #[test]
+    fn simple_groovy_conditions_become_native() {
+        let condition = |raw: &str| super::super::flow::condition(raw);
+        for (raw, native) in [
+            (r#"${__groovy("${count}" != "0")}"#, r#""${count}" != "0""#),
+            (r#"${__jexl3("${state}" == "done",)}"#, r#""${state}" == "done""#),
+            (r#"${__groovy(vars.get('auth').equals('false'))}"#, "${auth} == 'false'"),
+            (r#"${__groovy(Integer.parseInt("${n}") < 60)}"#, "${n} < 60"),
+            (r#"${__groovy(vars.get("balance")?.toInteger() < 30000)}"#, "${balance} < 30000"),
+            (r#"${__groovy(vars.get('docId')?.toLowerCase() != 'false')}"#, "${lower('${docId}')} != 'false'"),
+            ("${__groovy((Math.random() < 0.2) ? true : false,)}", "${random('1', '1000000')} <= 200000"),
+            ("${__groovy(java.util.concurrent.ThreadLocalRandom.current().nextDouble() < (60 / 100))}", "${random('1', '1000000')} <= 600000"),
+            ("${__groovy((Math.abs(new Random().nextInt() % 100) + 1) <= 40)}", "${random('1', '100')} <= 40"),
+        ] {
+            let (converted, review) = condition(raw);
+            assert_eq!((converted.as_str(), review), (native, false), "{raw}");
+        }
+        // Groovy compares quoted text as text; a plan compares numbers. Left for review.
+        assert!(condition(r#"${__groovy("${t}" < "60")}"#).1);
+        assert!(condition("${__groovy(def x = 1; x > 0)}").1);
+    }
+
+    #[test]
     fn nested_functions_and_output_variables() {
         for (source, native) in [
             ("${__UUID}", "uuid"),

@@ -176,6 +176,28 @@ fn extractors_run_in_order_and_read_variables() {
     passed(&summary, "Check order");
 }
 
+/// JMeter's regular expression extractor template joins groups of one match.
+#[test]
+fn regex_templates_join_groups() {
+    let summary = run("template", &plan(r#"
+      - request:
+          name: Template
+          path: /page
+          extract:
+            pair: {regex: 'id=(\d)(\d)&', template: '$2$-$1$'}
+            each: {regex: 'id=(\d)(\d)&', template: '$1$$2$', which: 2}
+      - request:
+          name: Use template
+          path: /echo
+          headers: {P: '${pair}', E: '${each}'}
+          assert:
+            - {jsonpath: $.p, equals: 1-1}
+            - {jsonpath: $.e, equals: '22'}
+"#));
+    passed(&summary, "Template");
+    passed(&summary, "Use template");
+}
+
 #[test]
 fn which_match_and_jmeter_names() {
     let summary = run("which", &plan(r#"
@@ -418,6 +440,8 @@ fn check_reports_wrong_use() {
     reports(&base("          extract: {a: {regex: 'x', compat: jmeterNames}}"), "add `which: all`");
     reports(&base("          extract: {a: {regex: 'x', fragment: true}}"), "`fragment` applies to `xpath` only");
     reports(&base("          extract: {a: {xpath: '//a', namespaces: {'a:b': 'urn:x'}}}"), "is not a namespace prefix");
+    reports(&base("          extract: {a: {jsonpath: $.a, template: '$1$'}}"), "add `regex` or drop `template`");
+    reports(&base("          extract: {a: {regex: '(x)', template: 'x'}}"), "names no group");
     reports(&base("          extract: {a: {regex: 'x', which: last}}"), "`which` is `first`, `random`, `all`");
     reports(&base("          extract: {a: {from: {variable: '1bad'}}}"), "is not a variable name");
     reports(&base("          extract: {a: {}}"), "or `from` alone");
