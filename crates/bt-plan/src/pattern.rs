@@ -1,0 +1,299 @@
+//! Regular expressions as plans write them.
+//!
+//! Plans come from JMeter, whose extractors and assertions use Perl 5 syntax (Jakarta ORO)
+//! and Java's `java.util.regex`. Rust's `regex` crate rejects a few things those accept:
+//! a `{` that is not a repetition (`"data":{"id":(\d+)`), a `-` next to a class such as `\w`
+//! inside brackets (`[\w-_.]`), a `[` inside brackets, look-around and back-references.
+//!
+//! [`Pattern::new`] tries, in order: the text as written with `regex`; the text with those
+//! literal characters escaped, with `regex`; the escaped text with `fancy-regex`, which adds
+//! look-around, back-references, atomic groups and possessive quantifiers. Most patterns end
+//! up on the fast `regex` engine; only the ones that need it pay for backtracking.
+
+/// A compiled regular expression.
+#[derive(Debug, Clone)]
+pub enum Pattern {
+    /// The `regex` crate: linear time.
+    Plain(regex::Regex),
+    /// `fancy-regex`, for look-around and back-references.
+    Fancy(Box<fancy_regex::Regex>),
+}
+
+impl Pattern {
+    /// Compiles a pattern; the error is a one-line reason.
+    pub fn new(pattern: &str) -> Result<Pattern, String> {
+        let first = match regex::Regex::new(pattern) {
+            Ok(regex) => return Ok(Pattern::Plain(regex)),
+            Err(error) => error,
+        };
+        let escaped = escape_literals(pattern);
+        if escaped != pattern
+            && let Ok(regex) = regex::Regex::new(&escaped) {
+                return Ok(Pattern::Plain(regex));
+            }
+        match fancy_regex::Regex::new(&escaped) {
+            Ok(regex) => Ok(Pattern::Fancy(Box::new(regex))),
+            Err(_) => {
+                let reason = first.to_string();
+                Err(reason.lines().last().unwrap_or("invalid").trim().trim_start_matches("error: ").to_owned())
+            }
+        }
+    }
+
+    pub fn as_str(&self) -> &str {
+        match self {
+            Pattern::Plain(regex) => regex.as_str(),
+            Pattern::Fancy(regex) => regex.as_str(),
+        }
+    }
+
+    /// Number of groups, the whole match included.
+    pub fn captures_len(&self) -> usize {
+        match self {
+            Pattern::Plain(regex) => regex.captures_len(),
+            Pattern::Fancy(regex) => regex.captures_len(),
+        }
+    }
+
+    /// Whether the text holds a match. A backtracking pattern that gives up counts as no match.
+    pub fn is_match(&self, text: &str) -> bool {
+        match self {
+            Pattern::Plain(regex) => regex.is_match(text),
+            Pattern::Fancy(regex) => regex.is_match(text).unwrap_or(false),
+        }
+    }
+
+    /// Group `group` of every match, in order. Matches without that group are skipped.
+    pub fn group_of_each(&self, text: &str, group: usize, out: &mut Vec<String>) {
+        match self {
+            Pattern::Plain(regex) => out.extend(regex.captures_iter(text).filter_map(|c| c.get(group).map(|m| m.as_str().to_owned()))),
+            Pattern::Fancy(regex) => out.extend(regex.captures_iter(text).map_while(Result::ok).filter_map(|c| c.get(group).map(|m| m.as_str().to_owned()))),
+        }
+    }
+
+    /// Replaces every match; `$1` and `${name}` in the replacement refer to groups.
+    pub fn replace_all(&self, text: &str, replacement: &str) -> String {
+        match self {
+            Pattern::Plain(regex) => regex.replace_all(text, replacement).into_owned(),
+            Pattern::Fancy(regex) => regex.replace_all(text, replacement).into_owned(),
+        }
+    }
+}
+
+/// Escapes what Perl and Java read as literal characters but Rust's `regex` rejects or reads
+/// differently. Everything else is left exactly as written.
+pub fn escape_literals(pattern: &str) -> String {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut out = String::with_capacity(pattern.len() + 8);
+    let mut i = 0;
+    // Inside brackets: the index just after the `[` (and `^`), and whether the previous item
+    // was a class escape such as `\w`.
+    let mut class: Option<usize> = None;
+    let mut after_class_escape = false;
+    let is_class_escape = |c: char| matches!(c, 'w' | 'W' | 'd' | 'D' | 's' | 'S' | 'p' | 'P' | 'h' | 'H' | 'v' | 'V');
+    while i < chars.len() {
+        let c = chars[i];
+        match class {
+            None => match c {
+                '\\' if chars.get(i + 1) == Some(&'Q') => {
+                    // \Q...\E quotes everything in between.
+                    let start = i + 2;
+                    let mut end = start;
+                    while end < chars.len() && !(chars[end] == '\\' && chars.get(end + 1) == Some(&'E')) {
+                        end += 1;
+                    }
+                    out.push_str(&regex::escape(&chars[start..end].iter().collect::<String>()));
+                    i = end + 2;
+                    continue;
+                }
+                '\\' => {
+                    match chars.get(i + 1) {
+                        // `\<` and `\>` are plain characters in Java; word boundaries in Rust.
+                        Some('<') | Some('>') => out.push(chars[i + 1]),
+                        // \p{Name}, \x{41}: the braces belong to the escape.
+                        Some(&next) if matches!(next, 'p' | 'P' | 'x') && chars.get(i + 2) == Some(&'{') => {
+                            let mut j = i;
+                            while j < chars.len() && chars[j] != '}' {
+                                out.push(chars[j]);
+                                j += 1;
+                            }
+                            if j < chars.len() {
+                                out.push('}');
+                            }
+                            i = j + 1;
+                            continue;
+                        }
+                        Some(&next) => {
+                            out.push('\\');
+                            out.push(next);
+                        }
+                        None => out.push('\\'),
+                    }
+                    i += 2;
+                    continue;
+                }
+                '[' => {
+                    out.push('[');
+                    i += 1;
+                    if chars.get(i) == Some(&'^') {
+                        out.push('^');
+                        i += 1;
+                    }
+                    // A `]` straight after the opening bracket is a literal.
+                    if chars.get(i) == Some(&']') {
+                        out.push_str("\\]");
+                        i += 1;
+                    }
+                    class = Some(i);
+                    after_class_escape = false;
+                    continue;
+                }
+                '{' if !is_repetition(&chars[i..]) || out.is_empty() => out.push_str("\\{"),
+                '}' if !closes_repetition(&out) => out.push_str("\\}"),
+                _ => out.push(c),
+            },
+            Some(_) => match c {
+                '\\' => {
+                    let next = chars.get(i + 1).copied();
+                    match next {
+                        Some(n) => {
+                            out.push('\\');
+                            out.push(n);
+                            after_class_escape = is_class_escape(n);
+                            if matches!(n, 'p' | 'P') && chars.get(i + 2) == Some(&'{') {
+                                // \p{Name}
+                                let mut j = i + 2;
+                                while j < chars.len() && chars[j] != '}' {
+                                    out.push(chars[j]);
+                                    j += 1;
+                                }
+                                if j < chars.len() {
+                                    out.push('}');
+                                }
+                                i = j + 1;
+                                continue;
+                            }
+                        }
+                        None => out.push('\\'),
+                    }
+                    i += 2;
+                    continue;
+                }
+                ']' => {
+                    out.push(']');
+                    class = None;
+                }
+                '[' if chars.get(i + 1) == Some(&':') => {
+                    // [:alpha:] stays a POSIX class.
+                    let mut j = i;
+                    while j < chars.len() && chars[j] != ']' {
+                        out.push(chars[j]);
+                        j += 1;
+                    }
+                    if j < chars.len() {
+                        out.push(']');
+                    }
+                    i = j + 1;
+                    after_class_escape = false;
+                    continue;
+                }
+                '[' | '&' | '~' => {
+                    out.push('\\');
+                    out.push(c);
+                    after_class_escape = false;
+                }
+                '-' => {
+                    let next_is_class = chars.get(i + 1) == Some(&'\\') && chars.get(i + 2).is_some_and(|&n| is_class_escape(n));
+                    let next_ends = chars.get(i + 1) == Some(&']');
+                    let at_start = class == Some(i);
+                    if after_class_escape || next_is_class || chars.get(i + 1) == Some(&'-') || (out.ends_with('-') && !next_ends && !at_start) {
+                        out.push_str("\\-");
+                    } else {
+                        out.push('-');
+                    }
+                    after_class_escape = false;
+                }
+                _ => {
+                    out.push(c);
+                    after_class_escape = false;
+                }
+            },
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Whether the text starts with `{n}`, `{n,}` or `{n,m}`.
+fn is_repetition(text: &[char]) -> bool {
+    let mut i = 1;
+    let digits = |i: &mut usize| {
+        let start = *i;
+        while text.get(*i).is_some_and(char::is_ascii_digit) {
+            *i += 1;
+        }
+        *i > start
+    };
+    if !digits(&mut i) {
+        return false;
+    }
+    if text.get(i) == Some(&',') {
+        i += 1;
+        digits(&mut i);
+    }
+    text.get(i) == Some(&'}')
+}
+
+/// Whether the `}` about to be written closes a `{n,m}` already written.
+fn closes_repetition(out: &str) -> bool {
+    let Some(open) = out.rfind('{') else { return false };
+    if out[..open].ends_with('\\') {
+        return false;
+    }
+    let inside = &out[open + 1..];
+    !inside.is_empty() && inside.chars().all(|c| c.is_ascii_digit() || c == ',') && inside.starts_with(|c: char| c.is_ascii_digit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plain(p: &str) -> bool {
+        matches!(Pattern::new(p), Ok(Pattern::Plain(_)))
+    }
+
+    #[test]
+    fn java_literals_are_accepted() {
+        for p in [r#""data":{"id":(\d+)"#, r"([\w-_]+\.css)", r"[/\w-~_]+", r"([\w-=:]+)", r#"{"id":"(.*?)"}"#, r"\Q1+1\E=(\d)", r"a{2,3}b", r"x{3}", r"[a-z]{2}", r"\p{L}+", r"[\p{L}-]+"] {
+            assert!(plain(p), "{p} -> {}", escape_literals(p));
+        }
+        let p = Pattern::new(r#""data":{"id":(\d+)"#).unwrap();
+        let mut out = Vec::new();
+        p.group_of_each(r#"{"data":{"id":42}}"#, 1, &mut out);
+        assert_eq!(out, ["42"]);
+        let mut out = Vec::new();
+        Pattern::new(r"([\w-_]+)\.css").unwrap().group_of_each("x/my-file_1.css", 1, &mut out);
+        assert_eq!(out, ["my-file_1"]);
+        assert!(Pattern::new(r"a{2,3}b").unwrap().is_match("aab"));
+        assert!(Pattern::new(r"\Q1+1\E").unwrap().is_match("1+1"));
+        assert!(!Pattern::new(r"\Q1+1\E").unwrap().is_match("11"));
+        // Ranges keep working.
+        assert!(Pattern::new(r"^[a-c-]+$").unwrap().is_match("ab-c"));
+    }
+
+    #[test]
+    fn look_around_and_back_references_use_the_backtracking_engine() {
+        let p = Pattern::new(r"(?<=id=)\d+(?=&)").unwrap();
+        assert!(matches!(p, Pattern::Fancy(_)));
+        let mut out = Vec::new();
+        p.group_of_each("a?id=12&id=7&", 0, &mut out);
+        assert_eq!(out, ["12", "7"]);
+        assert!(Pattern::new(r"(\w)\1").unwrap().is_match("look"));
+    }
+
+    #[test]
+    fn real_errors_are_reported() {
+        assert!(Pattern::new("(unclosed").is_err());
+        assert!(Pattern::new("[unclosed").is_err());
+    }
+}

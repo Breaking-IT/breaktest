@@ -35,6 +35,8 @@ url = "2"
 v8 = "152"
 webpki-roots = "1"
 scraper = "0.24"
+sxd-document = "0.3"
+sxd-xpath = "0.4"
 brotli = "8"
 zstd = "0.13"
 

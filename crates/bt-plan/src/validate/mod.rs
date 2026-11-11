@@ -25,6 +25,8 @@ struct Checker<'a> {
     used: Vec<(usize, Vec<String>, String)>,
     /// Scripts can set any variable, so unknown names are not reported once one exists.
     has_script: bool,
+    /// Prefixes of variables written at run time (`ids_` for `ids_1`, `ids_2`, …).
+    dynamic_prefixes: Vec<String>,
 }
 
 fn at(base: &[String], more: &[&str]) -> Vec<String> {
@@ -34,7 +36,7 @@ fn at(base: &[String], more: &[&str]) -> Vec<String> {
 pub fn validate(loaded: &mut Loaded) {
     let Some(plan) = loaded.plan.clone() else { return };
     let fragments: Vec<(usize, Fragment)> = loaded.fragments.values().cloned().collect();
-    let mut c = Checker { loaded, plan: &plan, defined: BTreeSet::new(), used: Vec::new(), has_script: false };
+    let mut c = Checker { loaded, plan: &plan, defined: BTreeSet::new(), used: Vec::new(), has_script: false, dynamic_prefixes: Vec::new() };
 
     if plan.version != 2 {
         c.error(0, &at(&[], &["version"]), "unsupported-version", format!("this is plan format version 2; found version {}", plan.version));
@@ -149,9 +151,7 @@ impl Checker<'_> {
     fn regex(&mut self, file: usize, path: &[String], pattern: &str) {
         self.text(file, path, pattern);
         if !pattern.contains("${")
-            && let Err(e) = regex::Regex::new(pattern) {
-                let reason = e.to_string();
-                let reason = reason.lines().last().unwrap_or("invalid").trim().trim_start_matches("error: ").to_owned();
+            && let Err(reason) = crate::pattern::Pattern::new(pattern) {
                 self.error(file, path, "regex", format!("not a valid regular expression: {reason}"));
             }
     }
@@ -162,7 +162,7 @@ impl Checker<'_> {
         }
         let used = std::mem::take(&mut self.used);
         for (file, path, name) in used {
-            if !self.defined.contains(&name) {
+            if !self.defined.contains(&name) && !self.dynamic_prefixes.iter().any(|p| name.starts_with(p.as_str())) {
                 self.warning(file, &path, "unknown-variable", format!("variable `{name}` is never set: no profile, extractor, CSV file or `set` step defines it"));
             }
         }

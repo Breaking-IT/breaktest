@@ -296,6 +296,26 @@ assert:
 - XPath: namespaces and XPath 2 functions used by the corpus (25 files) verified with fixtures.
 - "Ignore status" (assert makes a 4xx/5xx request pass) stays as today's `status` behaviour.
 
+**Status: done, 2026-11-11** (branch `claude/wizardly-archimedes-34d123`). Every feature is in
+[FEATURES.md](FEATURES.md) under "Extract and assert".
+
+- Regular expressions go through `bt_plan::pattern::Pattern`: as written with `regex`; else
+  with Perl/Java literals escaped (`{`, `[\w-_]`, `[` in brackets, `\Q…\E`); else `fancy-regex`
+  for look-around and back-references. All 794 extractor patterns of the corpus now compile on
+  the fast engine; `regex` check errors went from 93 files to 0, and plans passing `bt check`
+  from 262 to 282 of 440.
+- XPath is XPath 1.0 (`sxd-xpath`) plus `*:name` and nine XPath 2 functions; the corpus's 21
+  XPath2 files only use `*:name`, `@attr` predicates, match all and `fragment`.
+- The older keys stay: `match` (now `which`), `source: responseHeaders` (now `from: headers`),
+  `notContains`, `maxDuration`, `maxSize`.
+- Per user: nothing new unless a plan uses it. `compat: jmeterNames` keeps `name_<n>` values not
+  named in the plan only when the plan has scripts (one string per match). `requestHeaders`
+  keeps the request head of that one request while it is evaluated.
+- For WP7: the importer can now map fail-on-no-match off to `required: false`, match -1 to
+  `compat: jmeterNames`, "Apply to: variable" to `from`/`in: {variable}`, assertion fields and
+  NOT, size assertions, XPath namespaces and fragments. Response assertion "Or" and HTML tidy
+  for XPath are not covered.
+
 ## WP5 Templates, functions and data
 
 Owns: `crates/bt-plan/src/template.rs`, `crates/bt-engine/src/functions.rs`, `model/data.rs`,
