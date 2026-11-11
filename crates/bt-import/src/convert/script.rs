@@ -1,0 +1,61 @@
+//! Scripts. Translation is WP7; for now every script is written out with a placeholder that
+//! fails, so nothing runs with a script silently missing.
+
+use super::*;
+use crate::report::Script;
+use sha2::{Digest, Sha256};
+
+impl Converter<'_> {
+    /// Writes the script's source and placeholder, and returns the plan's reference to it.
+    fn script_file(&mut self, element: &Element) -> Option<Value> {
+        let source = element.text("script").replace("\r\n", "\n");
+        let source = source.trim();
+        if source.is_empty() {
+            let reason = match element.given("filename") {
+                Some(file) => format!("the script is in the file `{file}`, which is not read"),
+                None => "the script is empty".to_owned(),
+            };
+            self.record(element, Outcome::Review(reason));
+            return None;
+        }
+        let language = if element.class.starts_with("BeanShell") { "beanshell".to_owned() } else { element.given("scriptLanguage").unwrap_or("groovy").trim().to_lowercase() };
+        let hash: String = Sha256::digest(source.as_bytes()).iter().take(8).map(|b| format!("{b:02x}")).collect();
+        let stem = format!("scripts/{}-{}", slug(&element.name), &hash[..8]);
+        let index = match self.scripts.get(&hash) {
+            Some(index) => *index,
+            None => {
+                let extension = match language.as_str() {
+                    "groovy" => "groovy",
+                    "javascript" | "js" => "jmeter.js",
+                    "beanshell" => "bsh",
+                    _ => "txt",
+                };
+                let original = format!("{stem}.{extension}");
+                let placeholder = format!(
+                    "// Not translated yet. The original {language} script is in {}.\n// Translate it to the plan's JavaScript (see the script API), then remove this line:\nfail(\"script not translated yet: {}\");\n",
+                    original.trim_start_matches("scripts/"),
+                    original.trim_start_matches("scripts/")
+                );
+                self.files.push((original.clone(), format!("{source}\n").into_bytes()));
+                self.files.push((format!("{stem}.js"), placeholder.into_bytes()));
+                self.report.scripts.push(Script { hash: hash.clone(), language, lines: source.lines().count(), file: original, status: "untranslated", uses: 0 });
+                self.scripts.insert(hash.clone(), self.report.scripts.len() - 1);
+                self.report.scripts.len() - 1
+            }
+        };
+        self.report.scripts[index].uses += 1;
+        let file = self.report.scripts[index].file.rsplit_once('.').map(|(stem, _)| stem.trim_end_matches(".jmeter").to_owned()).unwrap_or_default();
+        self.record(element, Outcome::Review("the script is not translated yet (WP7); its placeholder fails".into()));
+        Some(json!({ "file": format!("{file}.js") }))
+    }
+
+    /// A pre- or post-processor script as a `before` / `after` hook.
+    pub(super) fn hook(&mut self, element: &Element) -> Option<Value> {
+        self.script_file(element).map(|script| json!({ "script": script }))
+    }
+
+    /// A JSR223 Sampler as a `script` step. It does not report a sample of its own yet (WP2).
+    pub(super) fn script_step(&mut self, element: &Element) -> Vec<Value> {
+        self.script_file(element).map(|script| json!({ "script": script })).into_iter().collect()
+    }
+}

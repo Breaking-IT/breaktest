@@ -9,6 +9,7 @@ pub mod outline;
 pub mod source;
 pub mod template;
 pub mod validate;
+pub mod write;
 
 pub use diag::{Diagnostic, Severity};
 pub use load::{Loaded, load, load_text};

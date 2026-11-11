@@ -88,7 +88,7 @@ impl Checker<'_> {
         if template::is_name(name) {
             self.defined.insert(name.to_owned());
         } else {
-            self.error(file, path, "variable-name", format!("`{name}` is not a variable name; names use letters, digits and `_` and do not start with a digit"));
+            self.error(file, path, "variable-name", format!("`{name}` is not a variable name; names use letters, digits and `_`, inside the name also `-` and `.`, and start with a letter or `_`"));
         }
     }
 

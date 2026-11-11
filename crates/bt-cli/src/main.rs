@@ -44,6 +44,20 @@ enum Command {
         #[command(flatten)]
         store: Store,
     },
+    /// Create a plan from a JMeter or BreakTest test plan (.jmx, or a BreakTest archive).
+    ImportJmx {
+        /// The .jmx file.
+        jmx: PathBuf,
+        /// Folder to write the plan into; it must not exist. Default: next to the JMX, named after it.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Print the whole import report as JSON instead of a summary.
+        #[arg(long)]
+        report: bool,
+        /// Convert and report only; write nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Create a plan from a HAR recording (browser network tab or a HAR recorder).
     ImportHar {
         /// The .har file.
@@ -174,6 +188,35 @@ fn main() -> ExitCode {
         Command::Check { plan, format, strict } => check(&plan, format, strict),
         Command::Validate { plan, target } => execute(&plan, target, None, true, true, None),
         Command::Run { plan, target, workers, quiet, store } => execute(&plan, target, workers, false, quiet, Some(store)),
+        Command::ImportJmx { jmx, out, report, dry_run } => {
+            let out = out.unwrap_or_else(|| jmx.with_extension(""));
+            let imported = if dry_run {
+                bt_import::jmx::read(&jmx).map(|source| bt_import::convert(&source, jmx.parent(), &jmx.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()))
+            } else {
+                bt_import::import(&jmx, &out)
+            };
+            match imported {
+                Ok(imported) => {
+                    if report {
+                        println!("{}", serde_json::to_string_pretty(&imported.report).expect("json"));
+                    } else {
+                        if !dry_run {
+                            println!("{}", out.join("plan.yaml").display());
+                        }
+                        println!("{}", imported.report.summary());
+                        let (review, unsupported) = (imported.report.review.len(), imported.report.unsupported.len());
+                        if review + unsupported > 0 && !dry_run {
+                            println!("{review} to review and {unsupported} not converted: see {}", out.join("import-report.json").display());
+                        }
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(message) => {
+                    eprintln!("{message}");
+                    ExitCode::from(2)
+                }
+            }
+        }
         Command::ImportHar { har, out, info, name, hosts, keep_errors, add_index, idle, delay, spread, fixed_ms, min_ms, max_ms, uploads } => {
             use bt_recorder::har as recorder;
             if info {

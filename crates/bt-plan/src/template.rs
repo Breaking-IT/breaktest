@@ -17,9 +17,16 @@ pub enum Segment {
     Expression(String),
 }
 
+/// A variable name: letters, digits, `_`, and inside the name also `-` and `.` (JMeter plans
+/// use names such as `token-1` and `user.id`). It starts with a letter or `_`.
 pub fn is_name(text: &str) -> bool {
     let mut chars = text.chars();
-    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_') && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+/// A function name: letters, digits and `_`.
+fn is_function_name(text: &str) -> bool {
+    is_name(text) && !text.contains(['-', '.'])
 }
 
 /// Where the `}` is that closes a `${` whose content starts at the beginning of `text`.
@@ -106,7 +113,7 @@ fn reference(inner: &str, whole: &str) -> Result<Segment, String> {
     }
     if let Some(open) = trimmed.find('(')
         && trimmed.ends_with(')')
-        && is_name(trimmed[..open].trim())
+        && is_function_name(trimmed[..open].trim())
     {
         return Ok(Segment::Call { name: trimmed[..open].trim().to_owned(), arguments: arguments(&trimmed[open + 1..trimmed.len() - 1])? });
     }
@@ -191,6 +198,8 @@ mod tests {
         assert_eq!(parse("costs $5").unwrap(), vec![text("costs $5")]);
         assert!(parse("${open").unwrap_err().contains("not closed"));
         assert!(parse("${a b}").unwrap_err().contains("not a variable"));
+        assert_eq!(parse("${token-1}/${user.id}").unwrap(), vec![var("token-1"), text("/"), var("user.id")]);
+        assert!(parse("${-a}").is_err() && parse("${1a}").is_err());
     }
 
     #[test]
