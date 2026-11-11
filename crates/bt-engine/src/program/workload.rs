@@ -3,6 +3,8 @@
 use super::*;
 
 pub struct Scenario {
+    pub setup: Vec<String>,
+    pub teardown: Vec<String>,
     pub enabled: bool,
     pub workloads: Vec<Workload>,
 }

@@ -5,6 +5,30 @@ use super::*;
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Request {
+    /// Scoped credentials, overriding plan credentials when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<Vec<Auth>>,
+    /// Scoped fixed host addresses, merged over defaults.http.hosts.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub hosts: Map<String>,
+    /// Override the plan's browser-cache setting for this request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<bool>,
+    /// Honor cache freshness headers (default true); false always revalidates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_expires: Option<bool>,
+    /// Response body retention: discard, keep, or keepOnError. Omitted: keep only for analysis/validation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response: Option<ResponsePolicy>,
+    /// Record always (default), only failures, or never. Execution and error actions are unaffected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<ReportPolicy>,
+    /// Proxy for this request, overriding defaults.http.proxy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<Proxy>,
+    /// Local IP address for this request, overriding defaults.http.sourceAddress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_address: Option<String>,
     /// Name in the results. Defaults to method and path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
@@ -121,3 +145,11 @@ pub struct ScriptRef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inline: Option<String>,
 }
+
+/// Retain response bodies after assertions, extractors and hooks have read them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ResponsePolicy { Discard, Keep, KeepOnError }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ReportPolicy { Always, OnError, Never }

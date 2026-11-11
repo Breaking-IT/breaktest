@@ -117,6 +117,8 @@ fn segments(parts: Vec<Segment>) -> String {
         .collect()
 }
 pub(super) fn translate(raw: &str) -> String {
+    static INDEX: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\$\{__jm__(.*?)__idx\}").unwrap());
+    let raw = INDEX.replace_all(raw, |c: &regex::Captures| format!("${{{}}}",super::loop_index(&c[1])));
     let escaped = raw.replace("$$", "$$$$");
     template::parse(&escaped).map(segments).unwrap_or(escaped)
 }

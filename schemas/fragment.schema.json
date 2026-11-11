@@ -193,12 +193,185 @@
           "required": [
             "script"
           ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "dummy": {
+              "$ref": "#/$defs/Dummy"
+            }
+          },
+          "required": [
+            "dummy"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "sample": {
+              "$ref": "#/$defs/ScriptSample"
+            }
+          },
+          "required": [
+            "sample"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "stop": {
+              "$ref": "#/$defs/Stop"
+            }
+          },
+          "required": [
+            "stop"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "timeBox": {
+              "$ref": "#/$defs/TimeBox"
+            }
+          },
+          "required": [
+            "timeBox"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "choose": {
+              "$ref": "#/$defs/Choose"
+            }
+          },
+          "required": [
+            "choose"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "percent": {
+              "$ref": "#/$defs/Percent"
+            }
+          },
+          "required": [
+            "percent"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "once": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Step"
+              }
+            }
+          },
+          "required": [
+            "once"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "group": {
+              "$ref": "#/$defs/Group"
+            }
+          },
+          "required": [
+            "group"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "call": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "call"
+          ]
         }
       ]
     },
     "Request": {
       "type": "object",
       "properties": {
+        "auth": {
+          "description": "Scoped credentials, overriding plan credentials when present.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/Auth"
+          }
+        },
+        "hosts": {
+          "description": "Scoped fixed host addresses, merged over defaults.http.hosts.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "cache": {
+          "description": "Override the plan's browser-cache setting for this request.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "cacheExpires": {
+          "description": "Honor cache freshness headers (default true); false always revalidates.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "response": {
+          "description": "Response body retention: discard, keep, or keepOnError. Omitted: keep only for analysis/validation.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResponsePolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "report": {
+          "description": "Record always (default), only failures, or never. Execution and error actions are unaffected.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReportPolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "proxy": {
+          "description": "Proxy for this request, overriding defaults.http.proxy.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Proxy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sourceAddress": {
+          "description": "Local IP address for this request, overriding defaults.http.sourceAddress.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "name": {
           "description": "Name in the results. Defaults to method and path.",
           "type": [
@@ -337,6 +510,94 @@
         }
       },
       "additionalProperties": false
+    },
+    "Auth": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "description": "Requests whose URL starts with this get the credentials.",
+          "type": "string"
+        },
+        "username": {
+          "type": "string"
+        },
+        "password": {
+          "type": "string"
+        },
+        "mechanism": {
+          "description": "`basic` (default) sends the credentials with every request; `digest` answers the server's challenge.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AuthMechanism"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "url",
+        "username",
+        "password"
+      ]
+    },
+    "AuthMechanism": {
+      "type": "string",
+      "enum": [
+        "basic",
+        "digest"
+      ]
+    },
+    "ResponsePolicy": {
+      "description": "Retain response bodies after assertions, extractors and hooks have read them.",
+      "type": "string",
+      "enum": [
+        "discard",
+        "keep",
+        "keepOnError"
+      ]
+    },
+    "ReportPolicy": {
+      "type": "string",
+      "enum": [
+        "always",
+        "onError",
+        "never"
+      ]
+    },
+    "Proxy": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "description": "For example `http://proxy.example.com:3128`.",
+          "type": "string"
+        },
+        "username": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "password": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exclude": {
+          "description": "Hosts reached directly: a name, or a suffix starting with a dot such as `.internal`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "url"
+      ]
     },
     "Scalar": {
       "description": "A plain value: text, number or true/false.",
@@ -915,6 +1176,13 @@
     "Repeat": {
       "type": "object",
       "properties": {
+        "index": {
+          "description": "Variable holding the zero-based loop index.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "count": {
           "description": "A number, or a `${variable}` holding one.",
           "$ref": "#/$defs/Scalar"
@@ -1231,6 +1499,213 @@
         "variable",
         "min",
         "max"
+      ]
+    },
+    "Dummy": {
+      "description": "A synthetic sample; does not send an HTTP request.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "status": {
+          "description": "Response status (default 200); statuses 400 and above fail the sample.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "body": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "latency": {
+          "description": "Simulated response delay, included in elapsed time (default zero).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    },
+    "ScriptSample": {
+      "description": "A timed script that records one request-like sample, including script failures.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "script": {
+          "$ref": "#/$defs/ScriptRef"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "script"
+      ]
+    },
+    "Stop": {
+      "description": "Stop the nearest loop, current iteration, user or whole test.",
+      "type": "string",
+      "enum": [
+        "iteration",
+        "user",
+        "test",
+        "loop",
+        "next"
+      ]
+    },
+    "TimeBox": {
+      "description": "Repeat children until the time budget expires, cancelling the current iteration.",
+      "type": "object",
+      "properties": {
+        "for": {
+          "$ref": "#/$defs/Duration"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Step"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "for",
+        "steps"
+      ]
+    },
+    "Choose": {
+      "description": "Select exactly one option each time this controller is visited.",
+      "type": "object",
+      "properties": {
+        "by": {
+          "$ref": "#/$defs/ChoiceMode"
+        },
+        "value": {
+          "description": "Template compared literally with option `when` values in value mode.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ChoiceOption"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "by",
+        "options"
+      ]
+    },
+    "ChoiceMode": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "weight",
+            "random",
+            "roundRobin",
+            "value"
+          ]
+        },
+        {
+          "description": "JMeter switch: decimal child index (out of range selects first), otherwise name/default.",
+          "type": "string",
+          "const": "switch"
+        }
+      ]
+    },
+    "ChoiceOption": {
+      "type": "object",
+      "properties": {
+        "weight": {
+          "description": "Nonnegative relative weight (default 1) in weight mode.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "when": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "default": {
+          "type": "boolean"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Step"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "steps"
+      ]
+    },
+    "Percent": {
+      "description": "Execute the children with this percentage probability on each visit.",
+      "type": "object",
+      "properties": {
+        "of": {
+          "description": "Percentage in the inclusive range 0..100.",
+          "type": "number",
+          "format": "double"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Step"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "of",
+        "steps"
+      ]
+    },
+    "Group": {
+      "description": "An untimed named group of steps.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Step"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "steps"
       ]
     }
   }

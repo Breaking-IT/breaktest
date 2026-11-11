@@ -28,10 +28,10 @@ pub fn kind(class: &str) -> Kind {
     use Kind::*;
     match class {
         "TestPlan" | "ThreadGroupsSection" | "ScenariosSection" | "ProfilesSection" | "SharedProfile" | "Profile" | "Scenario" | "ScenarioWorkload" => Structure,
-        "ThreadGroup" => ThreadGroup,
-        "HTTPSamplerProxy" | "HTTPSampler" | "HTTPSampler2" | "JSR223Sampler" | "TestAction" => Sampler,
-        "TransactionController" | "ParallelController" | "LoopController" | "IfController" | "WhileController" | "GenericController" => Controller,
-        "ConfigTestElement" | "HeaderManager" | "CookieManager" | "Arguments" | "CSVDataSet" | "CounterConfig" | "RandomVariableConfig" | "RandomCSVDataSetConfig" => Config,
+        "ThreadGroup" | "SetupThreadGroup" | "PostThreadGroup" => ThreadGroup,
+        "HTTPSamplerProxy" | "HTTPSampler" | "HTTPSampler2" | "JSR223Sampler" | "TestAction" | "DummySampler" => Sampler,
+        "TransactionController" | "ParallelController" | "LoopController" | "IfController" | "WhileController" | "GenericController" | "ModuleController" | "SwitchController" | "RandomController" | "InterleaveControl" | "OnceOnlyController" | "ThroughputController" | "RunTime" => Controller,
+        "DNSCacheManager" | "AuthManager" | "CacheManager" | "ConfigTestElement" | "HeaderManager" | "CookieManager" | "Arguments" | "CSVDataSet" | "CounterConfig" | "RandomVariableConfig" | "RandomCSVDataSetConfig" => Config,
         "ConstantTimer" | "UniformRandomTimer" | "GaussianRandomTimer" => Timer,
         "JSR223PreProcessor" | "BeanShellPreProcessor" => PreProcessor,
         "RegexExtractor" | "JSONPostProcessor" | "BoundaryExtractor" | "HtmlExtractor" | "XPathExtractor" | "XPath2Extractor" | "JSR223PostProcessor" | "BeanShellPostProcessor" => PostProcessor,
@@ -41,10 +41,10 @@ pub fn kind(class: &str) -> Kind {
         | "ResultSaver" | "StatVisualizer" | "MissingTestElement" => Ignored,
 
         // WP1 requests and connection settings
-        "DNSCacheManager" | "AuthManager" | "CacheManager" | "KeystoreConfig" | "ClientCertificateConfig" => Pending("WP1"),
+        "KeystoreConfig" | "ClientCertificateConfig" => Pending("WP1"),
         // WP2 flow control
-        "ModuleController" | "TestFragmentController" | "TestFragmentsSection" | "SwitchController" | "RandomController" | "RandomOrderController" | "InterleaveControl" | "OnceOnlyController" | "ThroughputController" | "RunTime"
-        | "WeightedSwitchController" | "ForeachController" | "ForkController" | "SetupThreadGroup" | "PostThreadGroup" | "DummySampler" | "WaitForValue" | "IncludeController" | "CriticalSectionController"
+        "TestFragmentController" | "TestFragmentsSection" | "RandomOrderController"
+        | "WeightedSwitchController" | "ForeachController" | "ForkController" | "WaitForValue" | "IncludeController" | "CriticalSectionController"
         | "ParallelSampler" => Pending("WP2"),
         // WP3 workload
         "ConstantThroughputTimer" | "PreciseThroughputTimer" | "OpenModelThreadGroup" | "CustomThreadGroup" | "SyncTimer" => Pending("WP3"),

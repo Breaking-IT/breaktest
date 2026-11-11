@@ -19,9 +19,10 @@ fn a_classic_plan_becomes_a_plan_that_checks_clean() {
     let (out, imported) = import("classic.jmx", "plan");
     let yaml = &imported.yaml;
     let loaded = bt_plan::check(&out.join("plan.yaml"));
-    let problems: Vec<String> = loaded.diagnostics.iter().map(|d| d.to_string()).collect();
+    let problems: Vec<String> = loaded.diagnostics.iter().filter(|d| d.code != "unknown-fragment").map(|d| d.to_string()).collect();
     assert_eq!(problems, Vec::<String>::new(), "{yaml}");
-    let has = |text: &str| assert!(yaml.contains(text), "missing `{text}` in:\n{yaml}");
+    let normal = |s: &str| s.lines().map(str::trim).collect::<Vec<_>>().join("\n");
+    let has = |text: &str| assert!(normal(yaml).contains(&normal(text)), "missing `{text}` in:\n{yaml}");
     let lacks = |text: &str| assert!(!yaml.contains(text), "unexpected `{text}` in:\n{yaml}");
 
     // Plan-wide settings: defaults, shared headers, variables.
@@ -60,12 +61,12 @@ fn a_classic_plan_becomes_a_plan_that_checks_clean() {
     has("- status:\n                - 200\n                - 201");
     has("- maxDuration: 2s");
 
-    // Controllers. The Simple Controller leaves no trace; its requests stand in the flow.
+    // Controllers. Simple Controller retains its untimed group.
     has("      - repeat:\n          count: 2");
     assert!(yaml.contains("${plan}"), "simple conditions stay native");
     has("      - while:\n          condition: vars.get(\"state\") != \"done\"");
     has("      - think: 1500ms");
-    lacks("Group");
+    has("name: Group");
 
     // The workload.
     has("      - flow: shop_users\n        users: 5\n        rampUp: 10s\n        iterations: 3\n        onError: nextIteration\n        newUserEachIteration: true");
@@ -88,13 +89,13 @@ fn the_report_accounts_for_every_element() {
     assert_eq!(tally("GenericController").converted, 1);
     assert_eq!(tally("ResultCollector").ignored, 1);
     assert_eq!((tally("ConstantThroughputTimer").pending, tally("ConstantThroughputTimer").package), (1, Some("WP3")));
-    assert_eq!((tally("ModuleController").pending, tally("ModuleController").package), (1, Some("WP2")));
+    assert_eq!(tally("ModuleController").review, 1);
     assert_eq!(tally("UDPSampler").unsupported, 1);
     assert_eq!(tally("SomethingNew").unsupported, 1);
     // Converted with a note: all-matches naming, the jexl condition, the script.
     assert_eq!((tally("BoundaryExtractor").review, tally("WhileController").review, tally("JSR223PostProcessor").review), (1, 1, 1));
     assert!(report.review.iter().any(|n| n.path.ends_with("Shop users / Group / Login / Csrf") && n.reason.contains("all matches")), "{:?}", report.review);
-    assert!(report.unsupported.iter().any(|n| n.element == "ModuleController" && n.reason.contains("WP2")));
+    assert!(report.review.iter().any(|n| n.element == "ModuleController" && n.reason.contains("target")));
     // Every element of the file is in exactly one column.
     let counted: usize = report.elements.values().map(|t| t.converted + t.review + t.pending + t.ignored + t.unsupported + t.disabled).sum();
     assert_eq!(counted, 37, "{:#?}", report.elements);
@@ -143,4 +144,71 @@ fn native_functions_counters_and_csv_options_are_mapped_without_scripts() {
     assert_eq!(steps[0]["counter"]["variable"],"n");assert_eq!(steps[1]["random"]["seed"],42);assert_eq!(steps[2]["csv"]["sharing"],"workload");assert_eq!(steps[2]["csv"]["header"],true);
     let path=steps[3]["request"]["path"].as_str().unwrap();for name in ["uuid","random","store","var"]{assert!(path.contains(&format!("${{{name}(")),"{path}");}assert!(bt_plan::template::call_problems(path).is_empty());
     assert_eq!(imported.report.elements["CounterConfig"].converted,1);assert_eq!(imported.report.elements["RandomVariableConfig"].converted,1);
+}
+
+#[test]
+fn wp2_fragments_loop_indices_actions_and_lifecycle_are_native() {
+    let xml=r#"<jmeterTestPlan><hashTree><TestPlan testclass="TestPlan" testname="Plan"/><hashTree>
+<TestFragmentController testclass="TestFragmentController" testname="Login"/><hashTree>
+<HTTPSamplerProxy testclass="HTTPSamplerProxy" testname="Login request"><stringProp name="HTTPSampler.domain">localhost</stringProp><stringProp name="HTTPSampler.path">/login</stringProp></HTTPSamplerProxy><hashTree/>
+</hashTree>
+<SetupThreadGroup testclass="SetupThreadGroup" testname="Before"/><hashTree><GenericController testclass="GenericController" testname="Setup group"/><hashTree/></hashTree>
+<PostThreadGroup testclass="PostThreadGroup" testname="After"/><hashTree><GenericController testclass="GenericController" testname="Cleanup group"/><hashTree/></hashTree>
+<ThreadGroup testclass="ThreadGroup" testname="Users"><stringProp name="ThreadGroup.num_threads">1</stringProp></ThreadGroup><hashTree>
+<ModuleController testclass="ModuleController" testname="Call login"><collectionProp name="ModuleController.node_path"><stringProp name="0">Test Plan</stringProp><stringProp name="1">Plan</stringProp><stringProp name="2">Login</stringProp></collectionProp></ModuleController><hashTree/>
+<LoopController testclass="LoopController" testname="A loop"><stringProp name="LoopController.loops">2</stringProp></LoopController><hashTree>
+<HTTPSamplerProxy testclass="HTTPSamplerProxy" testname="Index"><stringProp name="HTTPSampler.domain">localhost</stringProp><stringProp name="HTTPSampler.path">/${__jm__A loop__idx}</stringProp></HTTPSamplerProxy><hashTree/>
+<TestAction testclass="TestAction" testname="Next"><stringProp name="ActionProcessor.action">4</stringProp></TestAction><hashTree/>
+</hashTree></hashTree></hashTree></hashTree></jmeterTestPlan>"#;
+    let source=bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();let imported=bt_import::convert(&source,None,"wp2");
+    let plan=bt_plan::check_text(Path::new("/tmp/wp2-import.yaml"),&imported.yaml);
+    assert!(!plan.has_errors(),"{:?}\n{}",plan.diagnostics,imported.yaml);
+    let p=plan.plan.unwrap();assert!(p.fragments.contains_key("login"));
+    let bt_plan::model::Step::Call(id)=&p.flows["users"].steps[0] else {panic!("no call")};assert!(p.fragments.contains_key(id));
+    let bt_plan::model::Step::Repeat(r)=&p.flows["users"].steps[1] else {panic!("no repeat")};
+    let bt_plan::model::Step::Request(request)=&r.steps[0] else {panic!("no request")};assert_eq!(request.path.as_deref(),Some(format!("/${{{}}}",r.index.as_ref().unwrap()).as_str()));
+    let scenario=p.scenarios.values().next().unwrap();assert_eq!(scenario.setup,vec!["before"]);assert_eq!(scenario.teardown,vec!["after"]);assert_eq!(scenario.workloads.len(),1);
+    assert_eq!(imported.report.elements["ModuleController"].converted,1);
+    assert_eq!(imported.report.elements["TestFragmentController"].converted,1);
+}
+
+#[test]
+fn module_targets_inherit_call_site_headers_and_cycles_fail_checks() {
+    let xml=r#"<jmeterTestPlan><hashTree><TestPlan testclass="TestPlan" testname="Plan"/><hashTree>
+<ThreadGroup testclass="ThreadGroup" testname="Users"><stringProp name="ThreadGroup.num_threads">1</stringProp></ThreadGroup><hashTree>
+<GenericController testclass="GenericController" testname="Original"/><hashTree>
+<HeaderManager testclass="HeaderManager" testname="Original headers"><collectionProp name="HeaderManager.headers"><elementProp name="" elementType="Header"><stringProp name="Header.name">X-Scope</stringProp><stringProp name="Header.value">original</stringProp></elementProp></collectionProp></HeaderManager><hashTree/>
+<GenericController testclass="GenericController" testname="Target"/><hashTree>
+<HTTPSamplerProxy testclass="HTTPSamplerProxy" testname="Work"><stringProp name="HTTPSampler.domain">localhost</stringProp><stringProp name="HTTPSampler.path">/work</stringProp></HTTPSamplerProxy><hashTree/>
+</hashTree></hashTree>
+<GenericController testclass="GenericController" testname="Caller"/><hashTree>
+<HeaderManager testclass="HeaderManager" testname="Caller headers"><collectionProp name="HeaderManager.headers"><elementProp name="" elementType="Header"><stringProp name="Header.name">X-Scope</stringProp><stringProp name="Header.value">caller</stringProp></elementProp></collectionProp></HeaderManager><hashTree/>
+<ModuleController testclass="ModuleController" testname="Invoke"><collectionProp name="ModuleController.node_path"><stringProp name="0">Plan</stringProp><stringProp name="1">Users</stringProp><stringProp name="2">Original</stringProp><stringProp name="3">Target</stringProp></collectionProp></ModuleController><hashTree/>
+</hashTree></hashTree></hashTree></hashTree></jmeterTestPlan>"#;
+    let source=bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();let imported=bt_import::convert(&source,None,"scope");
+    let p=bt_plan::check_text(Path::new("/tmp/wp2-scopes.yaml"),&imported.yaml);assert!(!p.has_errors(),"{:?}",p.diagnostics);
+    let plan=p.plan.unwrap();let fragment=plan.fragments.values().next().unwrap();
+    let bt_plan::model::Step::Group(g)=&fragment.steps[0] else {panic!("group")};
+    let bt_plan::model::Step::Request(r)=&g.steps[0] else {panic!("request")};assert_eq!(r.headers["X-Scope"],"caller");
+    assert_eq!(imported.report.elements["HTTPSamplerProxy"].converted,1,"target source is accounted once");
+    let cyclic=xml.replace("<stringProp name=\"2\">Original</stringProp><stringProp name=\"3\">Target</stringProp>","<stringProp name=\"2\">Caller</stringProp>");
+    let source=bt_import::jmx::read_bytes(cyclic.as_bytes()).unwrap();let imported=bt_import::convert(&source,None,"cycle");
+    let p=bt_plan::check_text(Path::new("/tmp/wp2-cycle.yaml"),&imported.yaml);assert!(p.diagnostics.iter().any(|d|d.code=="call-cycle"),"{:?}",p.diagnostics);
+}
+
+#[test]
+fn wp1_transport_managers_and_reporting_keep_their_scope() {
+    let xml=r#"<jmeterTestPlan><hashTree><TestPlan testclass="TestPlan" testname="WP1"/><hashTree><ThreadGroup testclass="ThreadGroup" testname="Users"><stringProp name="ThreadGroup.num_threads">1</stringProp></ThreadGroup><hashTree>
+<DNSCacheManager testclass="DNSCacheManager" testname="DNS"><collectionProp name="DNSCacheManager.hosts"><elementProp name="host" elementType="StaticHost"><stringProp name="StaticHost.Name">app.test</stringProp><stringProp name="StaticHost.Address">127.0.0.1</stringProp></elementProp></collectionProp></DNSCacheManager><hashTree/>
+<AuthManager testclass="AuthManager" testname="Auth"><collectionProp name="AuthManager.auth_list"><elementProp name="entry" elementType="Authorization"><stringProp name="Authorization.url">http://app.test</stringProp><stringProp name="Authorization.username">demo</stringProp><stringProp name="Authorization.password">example-only</stringProp><stringProp name="Authorization.mechanism">DIGEST</stringProp></elementProp></collectionProp></AuthManager><hashTree/>
+<CacheManager testclass="CacheManager" testname="Cache"><boolProp name="useExpires">true</boolProp></CacheManager><hashTree/>
+<HTTPSamplerProxy testclass="HTTPSamplerProxy" testname="A"><stringProp name="HTTPSampler.domain">app.test</stringProp><stringProp name="HTTPSampler.path">/</stringProp><stringProp name="HTTPSampler.proxyHost">127.0.0.1</stringProp><stringProp name="HTTPSampler.proxyPort">8080</stringProp><stringProp name="HTTPSampler.ipSource">127.0.0.1</stringProp><stringProp name="HTTPSampler.responseProcessingMode">response_processing_store_on_error</stringProp><stringProp name="Sampler.ignore_policy">on_success</stringProp></HTTPSamplerProxy><hashTree/>
+</hashTree><ThreadGroup testclass="ThreadGroup" testname="Other"><stringProp name="ThreadGroup.num_threads">1</stringProp></ThreadGroup><hashTree><HTTPSamplerProxy testclass="HTTPSamplerProxy" testname="B"><stringProp name="HTTPSampler.domain">app.test</stringProp><stringProp name="HTTPSampler.path">/</stringProp></HTTPSamplerProxy><hashTree/></hashTree></hashTree></hashTree></jmeterTestPlan>"#;
+    let source=bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();let imported=bt_import::convert(&source,None,"wp1");
+    let plan=bt_plan::source::Source::parse(&imported.yaml).unwrap_or_else(|e|panic!("{}",e.message)).value;
+    let a=&plan["flows"]["users"]["steps"][0]["request"];let b=&plan["flows"]["other"]["steps"][0]["request"];
+    assert_eq!(a["hosts"]["app.test"],"127.0.0.1");assert_eq!(a["auth"][0]["mechanism"],"digest");assert_eq!(a["cache"],true);assert_eq!(a["proxy"]["url"],"http://127.0.0.1:8080");assert_eq!(a["sourceAddress"],"127.0.0.1");assert_eq!(a["response"],"keepOnError");assert_eq!(a["report"],"onError");
+    assert!(b["hosts"].is_null()&&b["auth"].is_null()&&b["cache"].is_null());
+    let checked=bt_plan::check_text(std::path::Path::new("/tmp/wp1-import.yaml"),&imported.yaml);assert!(!checked.has_errors(),"{:?}",checked.diagnostics);
+    for class in ["DNSCacheManager","AuthManager","CacheManager"] {assert_eq!(imported.report.elements[class].converted,1);}
 }

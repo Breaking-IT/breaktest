@@ -141,22 +141,10 @@ pub fn includes(steps: &[Step], path: &mut Vec<String>, out: &mut Vec<(String, V
     for (index, step) in steps.iter().enumerate() {
         path.push(index.to_string());
         path.push(step.kind().to_owned());
-        match step {
-            Step::Include(file) => out.push((file.clone(), path.clone())),
-            Step::If(branch) => {
-                for (key, steps) in [("then", &branch.then), ("else", &branch.otherwise)] {
-                    path.push(key.to_owned());
-                    includes(steps, path, out);
-                    path.pop();
-                }
-            }
-            other => {
-                if let Some(children) = children(other) {
-                    path.push("steps".to_owned());
-                    includes(children, path, out);
-                    path.pop();
-                }
-            }
+        if let Step::Include(file) = step { out.push((file.clone(), path.clone())); }
+        for (keys, steps) in child_blocks(step) {
+            let len = path.len(); path.extend(keys);
+            includes(steps, path, out); path.truncate(len);
         }
         path.pop();
         path.pop();
@@ -166,12 +154,25 @@ pub fn includes(steps: &[Step], path: &mut Vec<String>, out: &mut Vec<(String, V
 /// The nested steps of a container step that keeps them under `steps`.
 pub fn children(step: &Step) -> Option<&[Step]> {
     match step {
+        Step::Group(s) => Some(&s.steps),
+        Step::Percent(s) => Some(&s.steps),
+        Step::TimeBox(s) => Some(&s.steps),
         Step::Transaction(s) => Some(&s.steps),
         Step::Parallel(s) => Some(&s.steps),
         Step::Repeat(s) => Some(&s.steps),
         Step::While(s) => Some(&s.steps),
         Step::ForEach(s) => Some(&s.steps),
         _ => None,
+    }
+}
+
+/// Child arrays and their relative YAML paths, including unwrapped `once` and choices.
+pub fn child_blocks(step: &Step) -> Vec<(Vec<String>, &[Step])> {
+    match step {
+        Step::Once(steps) => vec![(vec![], steps)],
+        Step::Choose(c) => c.options.iter().enumerate().map(|(i,o)| (vec!["options".into(),i.to_string(),"steps".into()],o.steps.as_slice())).collect(),
+        Step::If(c) => vec![(vec!["then".into()], &c.then), (vec!["else".into()], &c.otherwise)],
+        _ => children(step).map(|s| vec![(vec!["steps".into()], s)]).unwrap_or_default(),
     }
 }
 
@@ -187,8 +188,12 @@ pub fn load_text(path: &Path, text: Option<&str>) -> Loaded {
     let mut pending = Vec::new();
     if let Some(plan) = &loaded.plan {
         for (id, flow) in &plan.flows {
-            let mut at = vec!["flows".to_owned(), id.clone(), "steps".to_owned()];
-            includes(&flow.steps, &mut at, &mut pending);
+            for (key, steps) in [("setup", &flow.setup),("steps", &flow.steps),("teardown", &flow.teardown)] {
+                includes(steps, &mut vec!["flows".into(), id.clone(), key.into()], &mut pending);
+            }
+        }
+        for (id, fragment) in &plan.fragments {
+            includes(&fragment.steps, &mut vec!["fragments".into(), id.clone(), "steps".into()], &mut pending);
         }
     }
     let mut stack = vec![normalise(path)];

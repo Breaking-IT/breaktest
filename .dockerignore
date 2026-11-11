@@ -3,3 +3,5 @@ target
 apps/studio/dist
 apps/studio/src-tauri/gen
 .git
+
+.claude
