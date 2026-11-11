@@ -73,6 +73,9 @@ impl Checker<'_> {
             Ok(names) => self.used.extend(names.into_iter().map(|name| (file, path.to_vec(), name))),
             Err(message) => self.error(file, path, "template", message),
         }
+        for message in template::call_problems(text) {
+            self.error(file, path, "function", message);
+        }
     }
 
     fn scalar(&mut self, file: usize, path: &[String], value: &Scalar) {

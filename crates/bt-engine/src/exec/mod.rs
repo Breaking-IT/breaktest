@@ -115,8 +115,39 @@ impl<'p> User<'p> {
         self.vars.borrow_mut()[slot] = Some(value);
     }
 
+    /// Fills in a template for this user: variables, function calls and expressions.
     fn render(&self, tpl: &Tpl) -> String {
-        tpl.render(&self.vars.borrow(), &self.program.vars)
+        let mut out = String::new();
+        self.render_into(tpl, &mut out);
+        out
+    }
+
+    fn render_into(&self, tpl: &Tpl, out: &mut String) {
+        if !tpl.is_dynamic() {
+            return tpl.render_into(&self.vars.borrow(), &self.program.vars, out);
+        }
+        // Piece by piece, holding the variables only briefly: an expression may set one.
+        for seg in &tpl.0 {
+            match seg {
+                Seg::Call(function, arguments) => {
+                    let arguments: Vec<String> = arguments.iter().map(|a| self.render(a)).collect();
+                    let mut context = crate::functions::Context { rng: &mut self.rng.borrow_mut(), user: self.id, iteration: self.iteration.get() };
+                    function(&mut context, &arguments, out);
+                }
+                Seg::Expr(id) => {
+                    let value = self.scripts.as_ref().ok_or_else(|| "the plan has expressions but no script engine was started".to_owned()).and_then(|engine| {
+                        let call = crate::script::Call { vars: &self.vars, extra: &self.extra, slots: &self.program.slots, request: None, response: None, user: self.id, iteration: self.iteration.get(), verbose: self.verbose };
+                        engine.borrow_mut().value(*id, &call)
+                    });
+                    match value {
+                        Ok(text) => out.push_str(&text),
+                        // Counted as a failed step; the text gets nothing for it.
+                        Err(error) => drop(self.script_failed(*id, &error, None)),
+                    }
+                }
+                plain => Tpl(vec![plain.clone()]).render_into(&self.vars.borrow(), &self.program.vars, out),
+            }
+        }
     }
 
     /// Runs checks and extractors. Returns what failed, in the author's terms.

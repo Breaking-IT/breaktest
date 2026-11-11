@@ -583,3 +583,41 @@ scenarios:
     let summary=run("native-transaction-timing-validation",&yaml.replace("BASE",&server()).replace("100ms","1h").replace("300ms","2h"),Options{validate:true,..options()});
     assert_eq!(summary.errors(),0);assert!(summary.elapsed.as_secs()<10);
 }
+
+#[test]
+fn templates_call_functions_and_evaluate_expressions() {
+    let yaml = r#"version: 2
+name: Template functions
+defaults:
+  http: {baseUrl: BASE}
+flows:
+  main:
+    steps:
+      - set: {name: Anna, count: "2"}
+      - request:
+          name: Functions
+          path: /headers
+          headers:
+            X-Upper: "${upper(${name})}"
+            X-Nested: "${lower(${upper(a${name})})}-${upper('x, y')}"
+            X-Sum: "n=${= Number(vars.get('count')) + 1 }"
+          assert:
+            - {jsonpath: '$["x-upper"]', equals: ANNA}
+            - {jsonpath: '$["x-nested"]', equals: "aanna-X, Y"}
+            - {jsonpath: '$["x-sum"]', equals: "n=3"}
+scenarios:
+  smoke:
+    workloads: [{flow: main, users: 2, iterations: 2}]
+"#;
+    let summary = run("template-functions", &yaml.replace("BASE", &server()), options());
+    assert_eq!((summary.requests(), summary.errors()), (4, 0));
+
+    // An unknown function and a wrong argument count are reported by the checker.
+    let bad = yaml.replace("${upper(${name})}", "${nope(1)}").replace("${upper('x, y')}", "${upper()}");
+    let dir = std::env::temp_dir().join(format!("bt-template-check-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let loaded = bt_plan::check_text(&dir.join("plan.yaml"), &bad);
+    let messages: Vec<String> = loaded.diagnostics.iter().map(|d| d.to_string()).collect();
+    assert!(messages.iter().any(|m| m.contains("`nope` is not a function")), "{messages:?}");
+    assert!(messages.iter().any(|m| m.contains("`upper` takes 1 argument")), "{messages:?}");
+}
