@@ -108,6 +108,25 @@ fn har_import(path: String, out: String, options: bt_recorder::har::Options) -> 
     Ok(Imported { path: out, requests: converted.requests, transactions: converted.transactions, notes: converted.notes })
 }
 
+#[derive(Serialize)]
+struct JmxImported {
+    /// The converted plan, `plan.yaml` in a new folder beside the JMX.
+    path: String,
+    /// One line: requests, flows, and what needs review.
+    summary: String,
+    report: bt_import::Report,
+}
+
+/// Opens a JMeter or BreakTest test plan by converting it: the plan, its data files and script
+/// placeholders go to a new folder beside the JMX (`<name>-plan`), which is never written to.
+#[tauri::command]
+fn jmx_import(path: String) -> Result<JmxImported, String> {
+    let source = Path::new(&path);
+    let out = bt_import::folder_beside(source);
+    let imported = bt_import::import(source, &out)?;
+    Ok(JmxImported { path: out.join("plan.yaml").to_string_lossy().into_owned(), summary: imported.report.summary(), report: imported.report })
+}
+
 /// The plan given on the command line, if any.
 #[tauri::command]
 fn initial_path() -> Option<String> {
@@ -212,7 +231,7 @@ fn main() {
         .manage(bridge::Bridge::default())
         .setup(|app| { app.state::<bridge::Bridge>().start(app.handle().clone()).map_err(std::io::Error::other)?; Ok(()) })
         .on_page_load(|webview, payload| eprintln!("[page] {:?} {}", payload.event(), webview.url().map(|u| u.to_string()).unwrap_or_default()))
-        .invoke_handler(tauri::generate_handler![bridge::bridge_publish, bridge::bridge_proposals, bridge::bridge_resolve, bridge::agent_list, bridge::agent_launch, bridge::agent_status, open_plan, check_text, save_plan, read_script, write_script, initial_path, start, stop, note, har_analyze, har_import])
+        .invoke_handler(tauri::generate_handler![bridge::bridge_publish, bridge::bridge_proposals, bridge::bridge_resolve, bridge::agent_list, bridge::agent_launch, bridge::agent_status, open_plan, check_text, save_plan, read_script, write_script, initial_path, start, stop, note, har_analyze, har_import, jmx_import])
         .build(tauri::generate_context!())
         .expect("the Studio could not start")
         .run(|app, event| {
@@ -236,6 +255,30 @@ mod script_file_tests {
         write_script(plan.clone(),file.clone(),"log.info('b');".into(),Some("log.info('a');".into())).unwrap();
         assert!(write_script(plan.clone(),file.clone(),"stale".into(),Some("log.info('a');".into())).is_err());
         assert_eq!(read_script(plan,file).unwrap(),"log.info('b');");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod jmx_tests {
+    use super::*;
+    #[test]
+    fn opening_a_jmx_converts_it_beside_itself_and_opens_the_plan() {
+        let dir = std::env::temp_dir().join(format!("bt-studio-jmx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../crates/bt-import/tests/fixtures");
+        let source = dir.join("shop.jmx");
+        std::fs::copy(fixtures.join("classic.jmx"), &source).unwrap();
+        std::fs::copy(fixtures.join("customers.csv"), dir.join("customers.csv")).unwrap();
+        let imported = jmx_import(source.to_string_lossy().into_owned()).unwrap();
+        assert_eq!(Path::new(&imported.path), dir.join("shop-plan/plan.yaml"));
+        assert!(imported.summary.contains("requests"), "{}", imported.summary);
+        assert!(!imported.report.review.is_empty());
+        let opened = open_plan(imported.path.clone()).unwrap();
+        assert!(!opened.checked.outline.is_empty());
+        // A second open makes a second folder; the first, maybe edited, is left alone.
+        assert!(jmx_import(source.to_string_lossy().into_owned()).unwrap().path.ends_with("shop-plan-2/plan.yaml"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

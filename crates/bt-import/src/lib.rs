@@ -12,7 +12,19 @@ pub mod report;
 pub use convert::{Imported, convert};
 pub use report::Report;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// A new folder beside `source` for its converted plan: `<name>-plan`, or `<name>-plan-2`, …
+/// when that exists. The JMX itself is never written.
+pub fn folder_beside(source: &Path) -> PathBuf {
+    let stem = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "imported".into());
+    let dir = source.parent().unwrap_or(Path::new("."));
+    std::iter::once(format!("{stem}-plan"))
+        .chain((2..).map(|n| format!("{stem}-plan-{n}")))
+        .map(|name| dir.join(name))
+        .find(|path| !path.exists())
+        .expect("a free folder name")
+}
 
 /// Reads `source`, converts it and writes the plan folder `out` (which must not exist):
 /// `plan.yaml`, the files it refers to, and `import-report.json`.

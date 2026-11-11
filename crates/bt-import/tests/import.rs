@@ -215,3 +215,21 @@ fn wp1_transport_managers_and_reporting_keep_their_scope() {
     let checked=bt_plan::check_text(std::path::Path::new("/tmp/wp1-import.yaml"),&imported.yaml);assert!(!checked.has_errors(),"{:?}",checked.diagnostics);
     for class in ["DNSCacheManager","AuthManager","CacheManager"] {assert_eq!(imported.report.elements[class].converted,1);}
 }
+
+#[test]
+fn a_jmx_opened_in_the_studio_converts_into_a_new_folder_beside_it() {
+    let dir = std::env::temp_dir().join(format!("bt-import-beside-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("Shop test.jmx");
+    std::fs::copy(fixture("classic.jmx"), &source).unwrap();
+    let original = std::fs::read(&source).unwrap();
+    let first = bt_import::folder_beside(&source);
+    assert_eq!(first, dir.join("Shop test-plan"));
+    bt_import::import(&source, &first).unwrap();
+    // Opening it again never overwrites the earlier conversion, which may have been edited.
+    assert_eq!(bt_import::folder_beside(&source), dir.join("Shop test-plan-2"));
+    assert!(first.join("plan.yaml").is_file());
+    assert_eq!(std::fs::read(&source).unwrap(), original, "the JMX is left as it was");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
