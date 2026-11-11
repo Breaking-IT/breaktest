@@ -32,7 +32,7 @@ pub struct Options {
     pub events: bool,
     /// Stream request and transaction samples to a new CSV file.
     pub csv: Option<std::path::PathBuf>,
-    /// Optional external request to stop new iterations and drain results.
+    /// External stop: cancel validation immediately; drain active load-test iterations.
     pub stop: Option<Arc<AtomicBool>>,
 }
 
@@ -145,6 +145,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
         Some(config) if !options.validate => Some((bt_writer_db::Writer::start(config.clone(), plans.len() + usize::from(!scenario.setup.is_empty() || !scenario.teardown.is_empty()), stop.clone())?, config.clone())),
         _ => None,
     };
+    let csv_stdout = options.csv.as_deref() == Some(std::path::Path::new("-"));
     let csv = options.csv.as_ref().map(|path| bt_writer_csv::Writer::start(path, stop.clone())).transpose()?;
     crate::startup::phase("results store ready");
 
@@ -155,7 +156,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
     // allocated for this path when the scenario has no setup or teardown.
     let lifecycle = if scenario.setup.is_empty() && scenario.teardown.is_empty() { None } else {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
-        let recorder = Rc::new(RefCell::new(Recorder::new(progress.clone(), options.validate)));
+        let recorder = Rc::new(RefCell::new(Recorder::new(progress.clone(), options.validate && !csv_stdout)));
         recorder.borrow_mut().json = options.events;
         recorder.borrow_mut().csv = csv.as_ref().map(|w| w.sender());
         if let Some((_, config)) = &writer { recorder.borrow_mut().rows = Some(bt_writer_db::Rows::new(config)); }
@@ -180,7 +181,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
             std::thread::spawn(move || {
                 let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
                 let local = tokio::task::LocalSet::new();
-                let recorder = Rc::new(RefCell::new(Recorder::new(progress.clone(), validate)));
+                let recorder = Rc::new(RefCell::new(Recorder::new(progress.clone(), validate && !csv_stdout)));
                 recorder.borrow_mut().csv = csv_sink;
                 let sender = sink.map(|(sender, rows)| {
                     recorder.borrow_mut().rows = Some(rows);
@@ -223,6 +224,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
                     });
                     let mut running = Vec::new();
                     for task in tasks {
+                        if validate && worker.stop.load(Ordering::Relaxed) { break; }
                         let worker = worker.clone();
                         let handle = tokio::task::spawn_local(async move {
                             let index = match task {
@@ -267,7 +269,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
         })
         .collect();
 
-    let print = !(options.quiet || options.validate || options.events);
+    let print = !(options.quiet || options.validate || options.events || csv_stdout);
     let events = options.events;
     let users_to = writer.as_ref().map(|(writer, _)| writer.sender());
     let reporter = if !print && users_to.is_none() && !events {
@@ -443,7 +445,7 @@ impl Worker {
 
     async fn lifecycle(&self, flows: &[String], teardown: bool) {
         for (i, name) in flows.iter().enumerate() {
-            if !teardown && self.stop.load(Ordering::Relaxed) { break; }
+            if (self.validate || !teardown) && self.stop.load(Ordering::Relaxed) { break; }
             let scenario = &self.program.scenarios[&self.scenario];
             let index = scenario.workloads.len() + i + if teardown { scenario.setup.len() } else { 0 };
             let user = self.create_user(bt_plan::model::OnError::StopTest, None, index);
@@ -451,12 +453,27 @@ impl Worker {
             let progress = self.recorder.borrow().progress.clone();
             progress.users.fetch_add(1, Ordering::Relaxed);
             progress.users_started.fetch_add(1, Ordering::Relaxed);
-            let setup = user.iteration(&flow.setup).await;
-            let result = if setup.is_ok() { user.iteration(&flow.steps).await } else { setup };
-            let cleanup = user.iteration(&flow.teardown).await;
+            let setup = self.iteration(&user, &flow.setup).await;
+            let result = if setup.is_ok() { self.iteration(&user, &flow.steps).await } else { setup };
+            let cleanup = self.iteration(&user, &flow.teardown).await;
             if matches!(result, Err(Abort::StopTest)) || matches!(cleanup, Err(Abort::StopTest)) { self.stop.store(true, Ordering::Relaxed); }
             progress.users.fetch_sub(1, Ordering::Relaxed);
             progress.users_finished.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Validation cancellation drops the active flow future, including all parallel requests.
+    /// Load runs retain their graceful iteration-draining behavior.
+    async fn iteration<'p>(&self, user: &User<'p>, steps: &'p [crate::program::Node]) -> Result<(), Abort> {
+        if !self.validate { return user.iteration(steps).await; }
+        tokio::select! {
+            biased;
+            _ = async {
+                while !self.stop.load(Ordering::Relaxed) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            } => Err(Abort::StopTest),
+            result = user.iteration(steps) => result,
         }
     }
 
@@ -520,7 +537,7 @@ impl Worker {
         if self.validate {
             if self.recorder.borrow().json {
                 println!("{}", serde_json::json!({ "type": "flow", "name": self.program.flows[&workload.flow].name }));
-            } else {
+            } else if self.recorder.borrow().trace {
                 println!("\nFlow `{}`", self.program.flows[&workload.flow].name);
             }
         }
@@ -530,7 +547,7 @@ impl Worker {
         progress.users.fetch_add(1, Ordering::Relaxed);
         progress.users_started.fetch_add(1, Ordering::Relaxed);
         let flow = &self.program.flows[&workload.flow];
-        let setup = if flow.setup.is_empty() { Ok(()) } else { user.iteration(&flow.setup).await };
+        let setup = if flow.setup.is_empty() { Ok(()) } else { self.iteration(&user, &flow.setup).await };
         if matches!(setup, Err(Abort::StopTest)) { self.stop.store(true, Ordering::Relaxed); }
         let mut done = 0u64;
         loop {
@@ -545,8 +562,8 @@ impl Worker {
             user.iteration.set(done);
             let result = match deadline {
                 // At the end of the run, a user stops where it is.
-                Some(deadline) => tokio::time::timeout_at(deadline, user.iteration(steps)).await.unwrap_or(Ok(())),
-                None => user.iteration(steps).await,
+                Some(deadline) => tokio::time::timeout_at(deadline, self.iteration(&user, steps)).await.unwrap_or(Ok(())),
+                None => self.iteration(&user, steps).await,
             };
             done += 1;
             match result {
@@ -564,7 +581,7 @@ impl Worker {
                 if !self.wait_until(next).await { break; }
             }
         }
-        if !flow.teardown.is_empty() && matches!(user.iteration(&flow.teardown).await, Err(Abort::StopTest)) { self.stop.store(true, Ordering::Relaxed); }
+        if !flow.teardown.is_empty() && matches!(self.iteration(&user, &flow.teardown).await, Err(Abort::StopTest)) { self.stop.store(true, Ordering::Relaxed); }
         progress.users.fetch_sub(1, Ordering::Relaxed);
         progress.users_finished.fetch_add(1, Ordering::Relaxed);
     }

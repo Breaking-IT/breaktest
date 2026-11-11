@@ -11,11 +11,14 @@ export type Opened = { path: string; text: string; checked: Checked };
 export type ResponseStats = {
   dnsMs: number | null; connectionMs: number | null; sslMs: number | null;
   source: string | null; destination: string | null; tlsVersion: string | null;
-  reused: boolean; ttfbMs: number; receiveMs: number; totalMs: number;
+  reused: boolean; ttfbMs: number; waitMs?: number; overheadMs?: number; priorMs?: number; gapMs?: number; receiveMs: number; totalMs: number;
   encodedBytes: number; decodedBytes: number | null; compression: string | null;
 };
 
 export type Sample = {
+  startMs?: number;
+  transactionStartMs?: number | null;
+  transactionId?: string | null;
   responseStats?: ResponseStats | null;
   type: "sample";
   sourcePath?: string[] | null;
@@ -255,7 +258,8 @@ function previewBackend(): Backend {
       if (validate) {
         onEvent({ type: "flow", name: "Browse" });
         names.forEach((name, i) =>
-          onEvent({ type: "sample", kind: "request", name, ok: i !== 2, status: i === 2 ? 500 : 200, ms: 3 + i * 4.2, sent: 120, received: 300 + i * 80, transaction: i < 2 ? "Open homepage" : null, error: i === 2 ? "status 500" : null, url: `http://localhost:8080/api/${name.toLowerCase().split(" ")[0]}`, requestHeaders: "GET /api/home HTTP/1.1\r\nhost: localhost:8080\r\naccept: application/json\r\n\r\n", requestBody: i === 2 ? '{"email":"anna@example.com"}' : null, protocol: "HTTP/1.1", responseHeaders: (i === 2 ? "HTTP/1.1 500 Internal Server Error" : "HTTP/1.1 200 OK") + "\r\ncontent-type: application/json\r\ncontent-length: 11\r\n\r\n", responseBody: '{"ok":true}' }),
+          onEvent({ type: "sample", kind: "request", startMs: [0, 1, 12][i], transactionId: i < 2 ? 'preview-home' : null,
+            responseStats: { dnsMs: i === 0 ? 0.3 : null, connectionMs: i === 0 ? 0.5 : null, sslMs: null, source: '127.0.0.1:53000', destination: '127.0.0.1:8080', tlsVersion: null, reused: i > 0, ttfbMs: 2 + i * 3, waitMs: i === 0 ? 1.1 : 2 + i * 3, gapMs: i === 0 ? 0.1 : 0, receiveMs: 1 + i * 1.2, totalMs: 3 + i * 4.2, overheadMs: 0.2, encodedBytes: 11, decodedBytes: 11, compression: null }, name, ok: i !== 2, status: i === 2 ? 500 : 200, ms: 3 + i * 4.2, sent: 120, received: 300 + i * 80, transaction: i < 2 ? "Open homepage" : null, error: i === 2 ? "status 500" : null, url: `http://localhost:8080/api/${name.toLowerCase().split(" ")[0]}`, requestHeaders: "GET /api/home HTTP/1.1\r\nhost: localhost:8080\r\naccept: application/json\r\n\r\n", requestBody: i === 2 ? '{"email":"anna@example.com"}' : null, protocol: "HTTP/1.1", responseHeaders: (i === 2 ? "HTTP/1.1 500 Internal Server Error" : "HTTP/1.1 200 OK") + "\r\ncontent-type: application/json\r\ncontent-length: 11\r\n\r\n", responseBody: '{"ok":true}' }),
         );
         onEvent({ type: "summary", seconds: 0.1, requests: 3, errors: 1, startupMs: 2.1, rows: [] });
         onExit(1);

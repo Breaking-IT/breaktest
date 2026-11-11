@@ -60,19 +60,45 @@ A stand-alone app: `pnpm tauri build --bundles app` (a plain `cargo build` of th
 loads the interface from the dev server and shows a blank window without it).
 
 It starts the `bt` engine as a separate process for Validate and Run, so build that first
-(`cargo build --release -p bt-cli`). `pnpm dev` alone serves the interface in a browser with
+(`cargo build --release -p bt-cli`). In development, Studio prefers this release engine
+over a CLI in `target/debug`; `BT_BIN` overrides both. `pnpm dev` alone serves the interface in a browser with
 stand-in data, for interface work.
 
 Studio shows the standalone engine path and PID during a run. Its **CSV results…** button
-chooses a new results file for Validate or Run. **Stop** asks the engine to finish active
-iterations and flush both writers; a long active flow can take time to finish. Editing
+chooses a new results file for Validate or Run. **Stop** cancels active validation
+requests and skips remaining steps and teardown, flushing completed results. A blocked
+synchronous validation script is force-stopped by Studio after 200 ms. Load runs still
+finish active iterations and flush both writers. Editing
 checks use only the plan parser in Studio; execution uses the same `bt` as CLI/CI.
 Set `BT_BIN=/absolute/path/to/bt` when launching Studio to choose a specific engine.
+
+The engine coalesces direct HTTPS HTTP/2 connections across hostnames within a virtual
+user when their resolved destination IP and port match and the server certificate is
+valid for the additional hostname. Connection routes and requested protocol versions
+must match; proxy and client-certificate connections stay separate. Hostname coverage
+is checked even with `--insecure`. A `421 Misdirected Request` on a coalesced connection
+retries the request once on a fresh connection for that hostname and keeps it dedicated
+for the rest of that user session. The inspector shows the shared source port and marks
+coalesced requests as reused.
+
+Response time runs from the first required network operation (DNS lookup, connection
+attempt, or request send on a reused connection) through the last received response
+byte, as observed at the client I/O layer. Gaps between network setup phases remain
+inside this interval. Request preparation, before scripts, and response decoding are
+reported separately as client overhead and excluded from response-time samples and
+assertions. For redirects/authentication/retries, samples sum the network exchanges;
+the inspector separates earlier exchanges from the final response's phases.
+The engine supplies one canonical sample duration to Studio events, CLI output, CSV,
+and BreakTest DB. Live and final averages use the sample sum; percentile histograms
+contain only those durations. CSV preserves microseconds; the existing DB protocol
+stores whole milliseconds, and histogram percentiles have finite bucket precision.
+Client overhead is separate inspector metadata and is never added by a writer.
 
 CSV output also works without Studio:
 
 ```bash
 bt validate plan.yaml --csv validation.csv
+bt validate plan.yaml --csv -  # CSV-only stdout; summary and diagnostics go to stderr
 bt run plan.yaml --csv results.csv
 # --csv can be combined with the existing --db-url / --db-run-id / --db-token options.
 ```
@@ -84,7 +110,9 @@ Absent values are empty; commas, quotes and newlines are escaped. Existing files
 never overwritten. A dedicated writer thread flushes every second and at completion;
 its bounded queue holds at most 1024 rows of 64 KiB each. Queue saturation or disk errors
 stop new iterations, mark the CSV incomplete in the summary and cause a nonzero exit.
-`--events` emits JSON lines on stdout; `--control` accepts a `stop` line on stdin.
+`--events` emits JSON lines on stdout and cannot be combined with `--csv -`.
+`--control` accepts a `stop` line on stdin: cancel validation immediately, or drain
+active load-test iterations. CSV stdout is flushed after each row.
 
 Importing a JMeter or BreakTest test plan (see [docs/FEATURES.md](docs/FEATURES.md) for what is
 converted; the report lists what needs review):

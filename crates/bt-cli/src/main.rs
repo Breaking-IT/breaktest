@@ -178,10 +178,10 @@ struct Target {
     /// Print what happens as JSON lines instead of text (for the Studio and other tools).
     #[arg(long)]
     events: bool,
-    /// Stream samples to a new CSV file (also works with --db-url).
+    /// Stream samples to a new CSV file, or `-` for CSV-only stdout.
     #[arg(long, value_name = "FILE")]
     csv: Option<PathBuf>,
-    /// Accept a `stop` line on stdin to finish active iterations and flush results.
+    /// Accept `stop` on stdin: cancel validation, or drain load-test iterations, then flush results.
     #[arg(long)]
     control: bool,
     /// Override the workload error policy for this execution.
@@ -372,6 +372,11 @@ fn writer(store: Store) -> Result<Option<bt_writer_db::Config>, String> {
 }
 
 fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, validate: bool, quiet: bool, store: Option<Store>, overrides: bt_engine::program::Overrides) -> ExitCode {
+    let csv_stdout = target.csv.as_deref() == Some(std::path::Path::new("-"));
+    if csv_stdout && target.events {
+        eprintln!("--csv - cannot be combined with --events: stdout must contain only CSV");
+        return ExitCode::FAILURE;
+    }
     if target.events { println!("{}", serde_json::json!({"type": "phase", "message": "Checking and compiling plan…"})); }
     let loaded = bt_plan::check(plan);
     for diagnostic in &loaded.diagnostics {
@@ -430,6 +435,8 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
         Ok(summary) => {
             if events {
                 println!("{}", summary.to_json());
+            } else if csv_stdout {
+                eprint!("{summary}");
             } else {
                 print!("{summary}");
             }

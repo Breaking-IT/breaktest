@@ -55,6 +55,7 @@ pub struct Reply {
     pub body: Vec<u8>,
     pub body_bytes: u64,
     pub first_byte: Instant,
+    pub last_byte: Instant,
     /// Bytes on the wire, TLS framing included.
     pub sent: u64,
     pub received: u64,
@@ -205,6 +206,7 @@ impl LeanConn {
                     return Err(if reused && received == 0 { Failure::Stale } else { Failure::Error(e.to_string()) });
                 }
             };
+            let received_at = Instant::now();
             received += n as u64;
             let mut eof = n == 0;
             let fed = match self.tls.as_mut() {
@@ -258,7 +260,8 @@ impl LeanConn {
                     head: parser.raw_head.take(),
                     body: std::mem::take(&mut parser.body),
                     body_bytes: parser.body_bytes,
-                    first_byte: parser.first_byte.unwrap_or_else(Instant::now),
+                    first_byte: parser.first_byte.unwrap_or(received_at).min(received_at),
+                    last_byte: received_at,
                     sent,
                     received,
                 });

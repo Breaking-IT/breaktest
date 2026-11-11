@@ -71,12 +71,14 @@ pub struct Writer {
 impl Writer {
     /// Refuse to overwrite an existing result file. Open before any load is started.
     pub fn start(path: &Path, stop: Arc<AtomicBool>) -> Result<Self, String> {
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-            .map_err(|e| format!("cannot create CSV {}: {e}", path.display()))?;
-        let mut output = BufWriter::with_capacity(64 * 1024, file);
+        let stdout = path == Path::new("-");
+        let output: Box<dyn Write + Send> = if stdout {
+            Box::new(std::io::stdout())
+        } else {
+            Box::new(OpenOptions::new().write(true).create_new(true).open(path)
+                .map_err(|e| format!("cannot create CSV {}: {e}", path.display()))?)
+        };
+        let mut output = BufWriter::with_capacity(64 * 1024, output);
         output
             .write_all(HEADER.as_bytes())
             .and_then(|_| output.flush())
@@ -100,6 +102,7 @@ impl Writer {
                         {
                             Ok(bytes) => {
                                 output.write_all(&bytes)?;
+                                if stdout { output.flush()?; }
                                 rows += 1;
                             }
                             Err(mpsc::RecvTimeoutError::Disconnected) => break,

@@ -615,6 +615,28 @@ mod tests {
     }
 
     #[test]
+    fn request_response_time_is_only_the_engine_duration_in_milliseconds() {
+        let mut rows = Rows::new(&config());
+        rows.request(&RequestRow {
+            end: SystemTime::now(), transaction: None, name: "network", ok: true,
+            sent: 10, received: 20, code: "200", connect: Some(Duration::from_millis(31)),
+            latency: Duration::from_millis(42), elapsed: Duration::from_micros(1_234_567),
+        }, None);
+        let mut at = 2;
+        let mut fields = Vec::new();
+        for _ in 0..12 {
+            let size = i32::from_be_bytes(rows.requests[at..at + 4].try_into().unwrap());
+            at += 4;
+            let end = at + size.max(0) as usize;
+            fields.push(&rows.requests[at..end]);
+            at = end;
+        }
+        assert_eq!(i32::from_be_bytes(fields[9].try_into().unwrap()), 31);
+        assert_eq!(i32::from_be_bytes(fields[10].try_into().unwrap()), 42);
+        assert_eq!(i32::from_be_bytes(fields[11].try_into().unwrap()), 1234);
+    }
+
+    #[test]
     fn hand_over_promises_a_time_no_later_row_precedes() {
         let mut rows = Rows::new(&config());
         sample(&mut rows, "A");

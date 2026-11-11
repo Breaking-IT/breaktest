@@ -15,11 +15,15 @@ pub enum Kind {
 }
 
 pub struct Sample<'a> {
+    pub transaction_id: Option<&'a str>,
+    pub transaction_started: Option<std::time::Instant>,
     pub response_stats: Option<&'a crate::http::ResponseStats>,
     pub source_path: Option<&'a [String]>,
     pub kind: Kind,
     pub name: &'a str,
     pub ok: bool,
+    /// Canonical duration consumed unchanged by every sink and aggregate. For HTTP
+    /// requests this is network time only; client overhead lives in response_stats.
     pub elapsed: Duration,
     pub latency: Duration,
     pub connect: Option<Duration>,
@@ -36,6 +40,8 @@ pub struct Sample<'a> {
 
 pub struct Stats {
     pub times: Histogram<u64>,
+    /// Exact sum of sample microseconds, independent of histogram bucket rounding.
+    pub total_us: u128,
     pub count: u64,
     pub errors: u64,
     pub sent: u64,
@@ -44,8 +50,10 @@ pub struct Stats {
 }
 
 impl Stats {
+    pub fn mean_us(&self) -> f64 { self.total_us as f64 / self.count.max(1) as f64 }
+
     fn new() -> Stats {
-        Stats { times: Histogram::new(3).expect("histogram"), count: 0, errors: 0, sent: 0, received: 0, reasons: BTreeMap::new() }
+        Stats { times: Histogram::new(3).expect("histogram"), total_us: 0, count: 0, errors: 0, sent: 0, received: 0, reasons: BTreeMap::new() }
     }
 }
 
@@ -62,6 +70,7 @@ pub struct Progress {
 
 /// One worker thread's results.
 pub struct Recorder {
+    origin: std::time::Instant,
     pub entries: IndexMap<(Kind, String), Stats>,
     pub progress: std::sync::Arc<Progress>,
     /// Print every request as it finishes (validation runs).
@@ -86,7 +95,7 @@ pub struct Window {
 
 impl Recorder {
     pub fn new(progress: std::sync::Arc<Progress>, trace: bool) -> Recorder {
-        Recorder { entries: IndexMap::new(), progress, trace, rows: None, csv: None, json: false, window: None }
+        Recorder { origin: std::time::Instant::now(), entries: IndexMap::new(), progress, trace, rows: None, csv: None, json: false, window: None }
     }
 
     pub fn record(&mut self, sample: &Sample) {
@@ -128,6 +137,12 @@ impl Recorder {
                     "sent": sample.sent,
                     "received": sample.received,
                     "transaction": sample.parent,
+                    "transactionId": sample.transaction_id,
+                    "transactionStartMs": sample.transaction_started.map(|start| start.saturating_duration_since(self.origin).as_secs_f64() * 1000.0),
+                    "startMs": sample.response_stats.and_then(|stats| stats.started)
+                        .or_else(|| (sample.kind == Kind::Transaction).then_some(sample.transaction_started).flatten())
+                        .unwrap_or_else(|| std::time::Instant::now().checked_sub(sample.elapsed).unwrap_or(self.origin))
+                        .saturating_duration_since(self.origin).as_secs_f64() * 1000.0,
                     "error": sample.error,
                     "url": sample.detail.map(|d| d.url),
                     "requestHeaders": sample.detail.map(|d| d.request_headers),
@@ -166,7 +181,8 @@ impl Recorder {
         stats.count += 1;
         stats.sent += sample.sent;
         stats.received += sample.received;
-        let _ = stats.times.record((sample.elapsed.as_micros() as u64).max(1));
+        stats.total_us += sample.elapsed.as_micros();
+        let _ = stats.times.record(sample.elapsed.as_micros() as u64);
         if !sample.ok {
             stats.errors += 1;
             let reason = sample.error.unwrap_or("failed");
@@ -179,6 +195,7 @@ impl Recorder {
         for (key, stats) in other.entries {
             match self.entries.get_mut(&key) {
                 Some(mine) => {
+                    mine.total_us += stats.total_us;
                     mine.count += stats.count;
                     mine.errors += stats.errors;
                     mine.sent += stats.sent;
@@ -223,7 +240,7 @@ impl Summary {
                     "name": name,
                     "count": stats.count,
                     "errors": stats.errors,
-                    "avgMs": stats.times.mean() / 1000.0,
+                    "avgMs": stats.mean_us() / 1000.0,
                     "p50Ms": ms(0.50),
                     "p95Ms": ms(0.95),
                     "p99Ms": ms(0.99),
@@ -306,7 +323,7 @@ impl fmt::Display for Summary {
                     "{shown:<width$} {:>9} {:>7} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9.1}",
                     stats.count,
                     stats.errors,
-                    human(Duration::from_micros(stats.times.mean() as u64)),
+                    human(Duration::from_micros(stats.mean_us() as u64)),
                     at(0.50),
                     at(0.95),
                     at(0.99),
@@ -361,5 +378,46 @@ impl fmt::Display for Summary {
             writeln!(f, "{} arrivals were dropped because `maxUsers` was reached", self.dropped_arrivals)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod timing_tests {
+    use super::*;
+
+    #[test]
+    fn live_and_final_aggregates_use_network_samples_across_worker_merges() {
+        let mut first = Recorder::new(Default::default(), false);
+        let mut second = Recorder::new(Default::default(), false);
+        first.window = Some(Default::default());
+        second.window = Some(Default::default());
+        let durations = [0, 1001, 2007, 65537];
+        for (index, us) in durations.into_iter().enumerate() {
+            let stats = crate::http::ResponseStats {
+                total_ms: us as f64 / 1000.0,
+                overhead_ms: 1000.0,
+                ..Default::default()
+            };
+            let recorder = if index < 2 { &mut first } else { &mut second };
+            recorder.record(&Sample { transaction_id: None, transaction_started: None,
+                response_stats: Some(&stats), source_path: None, kind: Kind::Request,
+                name: "network", ok: true, elapsed: Duration::from_micros(us),
+                latency: Duration::ZERO, connect: None, sent: 0, received: 0,
+                status: 200, error: None, parent: None, detail: None,
+            });
+        }
+        let key = (Kind::Request, "network".to_owned());
+        let live_sum = first.window.as_ref().unwrap()[&key].total_us + second.window.as_ref().unwrap()[&key].total_us;
+        assert_eq!(live_sum, durations.iter().sum::<u64>());
+        first.merge(second);
+        let stats = &first.entries[&key];
+        assert_eq!(stats.mean_us(), live_sum as f64 / 4.0);
+        assert_eq!(stats.times.min(), 0); // no network operation must remain zero
+        assert!(stats.times.value_at_quantile(0.99) < 66_000); // never includes the 1s overhead
+        let summary = Summary { entries: first.entries, elapsed: Duration::from_secs(5), dropped_arrivals: 0,
+            time_to_first_byte: None, startup_phases: vec![], written: None, csv_written: None };
+        let row = &summary.to_json()["rows"][0];
+        assert_eq!(row["avgMs"].as_f64().unwrap(), live_sum as f64 / 4.0 / 1000.0);
+        assert!(row["p95Ms"].as_f64().unwrap() < 66.0);
     }
 }

@@ -7,6 +7,8 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod engine;
+
 use serde::Serialize;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -119,7 +121,9 @@ fn note(message: String) {
 }
 
 #[derive(Default)]
-struct Running(Mutex<Option<Child>>);
+struct Running(Mutex<Option<ActiveEngine>>);
+
+struct ActiveEngine { child: Child, validate: bool }
 
 /// Finds the engine: `BT_BIN`, next to this program, in a Cargo target directory above it,
 /// or on the PATH.
@@ -129,13 +133,7 @@ fn engine() -> PathBuf {
     }
     let name = if cfg!(windows) { "bt.exe" } else { "bt" };
     if let Ok(exe) = std::env::current_exe() {
-        for dir in exe.ancestors().skip(1).take(6) {
-            for candidate in [dir.join(name), dir.join("target/release").join(name), dir.join("target/debug").join(name)] {
-                if candidate.is_file() {
-                    return candidate;
-                }
-            }
-        }
+        if let Some(path) = engine::find(&exe, name, Path::is_file) { return path; }
     }
     PathBuf::from(name)
 }
@@ -161,7 +159,7 @@ fn start(app: AppHandle, running: State<Running>, path: String, scenario: Option
     let stdout = child.stdout.take().expect("stdout");
     let stderr = child.stderr.take().expect("stderr");
     let _ = app.emit("bt-event", serde_json::json!({"type": "engine", "path": engine, "pid": child.id()}));
-    *slot = Some(child);
+    *slot = Some(ActiveEngine { child, validate });
 
     let events = app.clone();
     std::thread::spawn(move || {
@@ -172,7 +170,7 @@ fn start(app: AppHandle, running: State<Running>, path: String, scenario: Option
         }
         // Standard output closing means the engine is done.
         let state = events.state::<Running>();
-        let code = state.0.lock().unwrap().take().and_then(|mut child| child.wait().ok()).and_then(|status| status.code());
+        let code = state.0.lock().unwrap().take().and_then(|mut active| active.child.wait().ok()).and_then(|status| status.code());
         let _ = events.emit("bt-exit", code);
     });
     let logs = app;
@@ -185,10 +183,23 @@ fn start(app: AppHandle, running: State<Running>, path: String, scenario: Option
 }
 
 #[tauri::command]
-fn stop(running: State<Running>) -> Result<(), String> {
-    if let Some(child) = running.0.lock().unwrap().as_mut() {
+fn stop(app: AppHandle, running: State<Running>) -> Result<(), String> {
+    if let Some(active) = running.0.lock().unwrap().as_mut() {
+        let child = &mut active.child;
         let stdin = child.stdin.as_mut().ok_or("engine control pipe is unavailable")?;
         stdin.write_all(b"stop\n").and_then(|_| stdin.flush()).map_err(|e| format!("cannot stop engine: {e}"))?;
+        if active.validate {
+            let pid = child.id();
+            // Normally the engine cancels within one poll and flushes results. A synchronous
+            // script can block its runtime; never let that make Studio's Stop ineffective.
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                let state = app.state::<Running>();
+                if let Some(active) = state.0.lock().unwrap().as_mut() {
+                    if active.validate && active.child.id() == pid { let _ = active.child.kill(); }
+                }
+            });
+        }
     }
     Ok(())
 }

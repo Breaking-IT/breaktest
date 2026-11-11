@@ -13,7 +13,7 @@ use hyper::client::conn::{http1, http2};
 use hyper_util::rt::TokioIo;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::net::SocketAddr;
 use std::rc::Rc;
@@ -51,6 +51,8 @@ pub struct Tls {
     /// The same settings for QUIC, offering HTTP/3.
     quic: quinn::ClientConfig,
     versions: Versions,
+    verifier: Arc<dyn rustls::client::danger::ServerCertVerifier>,
+    client_auth: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -66,13 +68,16 @@ impl Tls {
     pub fn new(versions: Versions, insecure: bool, client: Option<(Vec<CertificateDer<'static>>, rustls::pki_types::PrivateKeyDer<'static>)>) -> Result<Tls, String> {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let builder = rustls::ClientConfig::builder_with_provider(provider.clone()).with_safe_default_protocol_versions().expect("tls versions");
-        let verified = if insecure {
-            builder.dangerous().with_custom_certificate_verifier(Arc::new(NoVerify(provider)))
+        let verifier: Arc<dyn rustls::client::danger::ServerCertVerifier> = if insecure {
+            Arc::new(NoVerify(provider.clone()))
         } else {
             let mut roots = rustls::RootCertStore::empty();
             roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            builder.with_root_certificates(roots)
+            rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider).build()
+                .map_err(|e| format!("cannot build TLS verifier: {e}"))?
         };
+        let verified = builder.dangerous().with_custom_certificate_verifier(verifier.clone());
+        let client_auth = client.is_some();
         let mut config = match client {
             Some((chain, key)) => verified.with_client_auth_cert(chain, key).map_err(|e| format!("the client certificate cannot be used: {e}"))?,
             None => verified.with_no_client_auth(),
@@ -86,7 +91,7 @@ impl Tls {
         let mut http3 = config.clone();
         http3.alpn_protocols = vec![b"h3".to_vec()];
         let quic = quinn::ClientConfig::new(Arc::new(quinn::crypto::rustls::QuicClientConfig::try_from(http3).expect("TLS 1.3 is enabled")));
-        Ok(Tls { config: Arc::new(config), http11: Arc::new(http11), http2: Arc::new(http2), quic, versions })
+        Ok(Tls { config: Arc::new(config), http11: Arc::new(http11), http2: Arc::new(http2), quic, versions, verifier, client_auth })
     }
 }
 
@@ -126,6 +131,25 @@ type H3Sender = h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>;
 struct Conn {
     transport: Transport,
     info: ConnectionInfo,
+    h2_authority: Option<Arc<H2Authority>>,
+    started: Instant,
+}
+
+/// The TLS identity belongs to the physical connection, not a pooled hostname alias.
+struct H2Authority {
+    host: Box<str>,
+    certificates: Vec<CertificateDer<'static>>,
+}
+
+impl H2Authority {
+    fn covers(&self, tls: &Tls, host: &str) -> bool {
+        let Ok(name) = ServerName::try_from(host) else { return false };
+        let Some((leaf, chain)) = self.certificates.split_first() else { return false };
+        // Even --insecure must not authorize unrelated names on a shared connection.
+        let Ok(parsed) = rustls::server::ParsedCertificate::try_from(leaf) else { return false };
+        rustls::client::verify_server_name(&parsed, &name).is_ok()
+            && tls.verifier.verify_server_cert(leaf, chain, &name, &[], UnixTime::now()).is_ok()
+    }
 }
 
 #[derive(Clone, Default, serde::Serialize)]
@@ -142,10 +166,21 @@ pub struct ConnectionInfo {
 #[derive(Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResponseStats {
+    #[serde(skip)]
+    pub started: Option<Instant>,
     #[serde(flatten)]
     pub connection: ConnectionInfo,
     pub reused: bool,
+    /// Cumulative latency, including connection setup.
     pub ttfb_ms: f64,
+    /// Send/wait phase after DNS, TCP/QUIC and TLS setup.
+    pub wait_ms: f64,
+    /// Preparation, before scripts and decoding, excluded from response time.
+    pub overhead_ms: f64,
+    /// Network time for earlier redirect/authentication/retry exchanges.
+    pub prior_ms: f64,
+    /// Gaps within the network interval before request sending.
+    pub gap_ms: f64,
     pub receive_ms: f64,
     pub total_ms: f64,
     pub encoded_bytes: u64,
@@ -154,9 +189,26 @@ pub struct ResponseStats {
 }
 
 impl ResponseStats {
+    fn finish_wait(&mut self) {
+        let setup = self.connection.dns_ms.unwrap_or(0.0)
+            + self.connection.connection_ms.unwrap_or(0.0) + self.connection.ssl_ms.unwrap_or(0.0);
+        self.wait_ms = (self.ttfb_ms - setup - self.gap_ms).max(0.0);
+    }
+
+    fn sending(&mut self, elapsed: Duration) {
+        let setup = self.connection.dns_ms.unwrap_or(0.0)
+            + self.connection.connection_ms.unwrap_or(0.0) + self.connection.ssl_ms.unwrap_or(0.0);
+        self.gap_ms = (elapsed.as_secs_f64() * 1000.0 - setup).max(0.0);
+    }
+
+    pub(crate) fn finish_sample(&mut self, wall: Duration) {
+        self.overhead_ms = (wall.as_secs_f64() * 1000.0 - self.total_ms).max(0.0);
+    }
+
     fn finish(&mut self, elapsed: Duration, latency: Duration, headers: &HeaderMap, encoded: u64, body: &Bytes, complete: bool) {
         self.total_ms = elapsed.as_secs_f64() * 1000.0;
         self.ttfb_ms = latency.as_secs_f64() * 1000.0;
+        self.finish_wait();
         self.receive_ms = (self.total_ms - self.ttfb_ms).max(0.0);
         self.encoded_bytes = encoded;
         self.decoded_bytes = complete.then_some(body.len() as u64);
@@ -210,6 +262,8 @@ pub struct Client {
     tls: Arc<Tls>,
     net: Dns,
     idle: RefCell<HashMap<Origin, Pool>>,
+    /// Origins that rejected coalescing stay on dedicated connections for this user.
+    dedicated: RefCell<HashSet<Origin>>,
     cookies: RefCell<Vec<Cookie>>,
     use_cookies: bool,
     connect_timeout: Duration,
@@ -247,6 +301,8 @@ pub enum BodyMode { Discard, Keep, OnError }
 impl BodyMode { pub fn keeps(self, status: u16) -> bool { matches!(self, Self::Keep) || matches!(self, Self::OnError) && status >= 400 } }
 
 pub struct Response {
+    /// Network exchanges only: first required network operation through the last received byte.
+    pub elapsed: Duration,
     pub stats: Option<ResponseStats>,
     pub status: u16,
     pub headers: HeaderMap,
@@ -285,12 +341,13 @@ fn fields(pseudo: &[(&str, &str)], headers: &HeaderMap) -> String {
 
 impl Client {
     pub fn new(tls: Arc<Tls>, dns: Dns, settings: Arc<HttpSettings>, use_cookies: bool, connect_timeout: Duration) -> Client {
-        Client { tls, net: dns, idle: RefCell::new(HashMap::new()), cookies: RefCell::new(Vec::new()), use_cookies, connect_timeout, settings, challenges: RefCell::new(HashMap::new()), cache: RefCell::new(HashMap::new()), capture: std::cell::Cell::new(false) }
+        Client { tls, net: dns, idle: RefCell::new(HashMap::new()), dedicated: RefCell::new(HashSet::new()), cookies: RefCell::new(Vec::new()), use_cookies, connect_timeout, settings, challenges: RefCell::new(HashMap::new()), cache: RefCell::new(HashMap::new()), capture: std::cell::Cell::new(false) }
     }
 
     /// Become a new user: no connections, no cookies.
     pub fn reset(&self) {
         self.idle.borrow_mut().clear();
+        self.dedicated.borrow_mut().clear();
         self.cookies.borrow_mut().clear();
         self.challenges.borrow_mut().clear();
         self.cache.borrow_mut().clear();
@@ -303,15 +360,19 @@ impl Client {
         let mut connect = None;
         let mut sent = 0;
         let mut received = 0;
+        let mut elapsed = Duration::ZERO;
+        let mut first_started = None;
         // A cached copy that is still fresh is used without asking the server.
         let cacheable = request.route.as_deref().unwrap_or(&self.settings).cache && request.method == Method::GET;
         if cacheable && request.route.as_deref().unwrap_or(&self.settings).cache_expires && self.cache.borrow().get(request.url.as_str()).is_some_and(|c| c.fresh_until.is_some_and(|until| until > Instant::now())) {
             let wire = self.capture.get().then(|| Wire { protocol: "cache", request: format!("GET {} (not sent: the cached copy is still fresh)\n", request.url), response: "304 from the user's cache\n".into() });
-            return Ok(Response { stats: None, status: 304, headers: HeaderMap::new(), body: Bytes::new(), latency: Duration::ZERO, connect: None, sent: 0, received: 0, http2: false, wire });
+            return Ok(Response { elapsed: Duration::ZERO, stats: None, status: 304, headers: HeaderMap::new(), body: Bytes::new(), latency: Duration::ZERO, connect: None, sent: 0, received: 0, http2: false, wire });
         }
         let mut challenged = false;
         for _ in 0..10 {
             let mut response = self.once(request, mode, started).await?;
+            elapsed += response.elapsed;
+            first_started = first_started.or(response.stats.as_ref().and_then(|stats| stats.started));
             // A server that asks for Digest credentials gets them on a second try.
             if response.status == 401 && !challenged && request.credentials.as_ref().is_some_and(|c| c.digest) {
                 let challenge = response.headers.get_all("www-authenticate").iter().filter_map(|v| v.to_str().ok()).find_map(Challenge::parse);
@@ -357,6 +418,12 @@ impl Client {
                     request.url = next;
                 }
                 _ => {
+                    response.elapsed = elapsed;
+                    if let Some(stats) = response.stats.as_mut() {
+                        stats.started = first_started;
+                        stats.prior_ms = (elapsed.as_secs_f64() * 1000.0 - stats.total_ms).max(0.0);
+                        stats.total_ms = elapsed.as_secs_f64() * 1000.0;
+                    }
                     response.connect = connect;
                     response.sent = sent;
                     response.received = received;
@@ -391,15 +458,27 @@ impl Client {
         };
         let remaining = request.response_timeout.saturating_sub(started.elapsed().saturating_sub(request.queued.get()));
         tokio::time::timeout(remaining, async {
-        let begin = Instant::now();
+        let mut prior = Duration::ZERO;
         // A kept-alive connection can have been closed by the server; retry once on a new one.
         let mut attempt = 0;
+        let mut force_dedicated = false;
         loop {
             attempt += 1;
-            let (mut conn, connect) = match self.checkout(&origin) {
+            let pooled = if force_dedicated {
+                force_dedicated = false;
+                None
+            } else {
+                match self.checkout(&origin) {
+                    Some(conn) => Some(conn),
+                    None => self.coalesce(&origin, settings, request.connect_timeout.unwrap_or(self.connect_timeout)).await,
+                }
+            };
+            let mut begin = Instant::now();
+            let (mut conn, connect) = match pooled {
                 Some(conn) => (conn, None),
                 None => {
                     let conn = tokio::time::timeout(request.connect_timeout.unwrap_or(self.connect_timeout), self.connect(&origin, settings)).await.map_err(|_| format!("connect to {}:{} timed out", origin.host, origin.port))??;
+                    begin = conn.started;
                     (conn, Some(begin.elapsed()))
                 }
             };
@@ -416,24 +495,25 @@ impl Client {
                     if !multiplexed { if let Some(gate) = &pool.gate { gate.add_permits(settings.max_connections_per_host.unwrap_or(6).saturating_sub(1)); } }
                 }
                 match &conn.transport {
-                    Transport::H2(sender) => { pool.connections.push(Conn { transport: Transport::H2(sender.clone()), info: conn.info.clone() }); reused = true; },
-                    Transport::H3(sender) => { pool.connections.push(Conn { transport: Transport::H3(sender.clone()), info: conn.info.clone() }); reused = true; },
+                    Transport::H2(sender) => { pool.connections.push(Conn { transport: Transport::H2(sender.clone()), info: conn.info.clone(), started: conn.started, h2_authority: conn.h2_authority.clone() }); reused = true; },
+                    Transport::H3(sender) => { pool.connections.push(Conn { transport: Transport::H3(sender.clone()), info: conn.info.clone(), started: conn.started, h2_authority: conn.h2_authority.clone() }); reused = true; },
                     _ => {}
                 }
             }
             if matches!(&conn.transport, Transport::H2(_) | Transport::H3(_)) { drop(permit.take()); }
             if let Transport::H3(sender) = &mut conn.transport {
-                match self.exchange_h3(sender, request, mode, begin).await {
+                match self.exchange_h3(sender, request, mode, connect.map(|_| begin), stats).await {
                     Ok(mut response) => {
                         if self.use_cookies {
                             self.store_cookies(&origin, request.url.path(), &response.headers);
                         }
                         response.connect = connect;
-                        if let Some(s) = response.stats.as_mut() { s.connection = stats.connection; s.reused = stats.reused; }
+                        response.elapsed += prior;
                         self.checkin(origin, conn, reused);
                         return Ok(response);
                     }
                     Err(_) if reused && attempt == 1 => {
+                        prior += begin.elapsed();
                         // The connection died while idle: forget it and open a new one.
                         if let Some(conns) = self.idle.borrow_mut().get_mut(&origin) {
                             conns.connections.retain(|c| !matches!(&c.transport, Transport::H3(_)));
@@ -473,15 +553,18 @@ impl Client {
                 }
                 head.extend_from_slice(b"\r\n");
                 let capture = self.capture.get();
+                if connect.is_none() { begin = Instant::now(); }
+                stats.started = Some(begin);
+                stats.sending(begin.elapsed());
                 match lean.exchange(&self.net.buffers, &head, &request.body, request.method == Method::HEAD, mode, capture).await {
                     Ok(reply) => {
+                        let received_in = reply.last_byte.saturating_duration_since(begin);
                         if self.use_cookies {
                             self.store_cookies(&origin, request.url.path(), &reply.headers);
                         }
                         let latency = reply.first_byte.saturating_duration_since(begin);
                         let want_body = mode.keeps(reply.status);
                         let encoded = reply.body_bytes;
-                        let received_in = begin.elapsed();
                         let complete = want_body && encoded == reply.body.len() as u64;
                         let body = if want_body { decode(&reply.headers, Bytes::from(reply.body))? } else { Bytes::new() };
                         if self.capture.get() { stats.finish(received_in, latency, &reply.headers, encoded, &body, complete); }
@@ -492,15 +575,18 @@ impl Client {
                         let (status, headers, sent, received) = (reply.status, reply.headers, reply.sent, reply.received);
                         self.checkin(origin, conn, reused);
                         let wire = reply.head.map(|response| Wire { protocol: "HTTP/1.1", request: String::from_utf8_lossy(&head).into_owned(), response });
-                        return Ok(Response { stats: self.capture.get().then_some(stats), status, headers, body, latency, connect, sent, received, http2: false, wire });
+                        return Ok(Response { elapsed: prior + received_in, stats: self.capture.get().then_some(stats), status, headers, body, latency, connect, sent, received, http2: false, wire });
                     }
-                    Err(Failure::Stale) if attempt == 1 => continue,
+                    Err(Failure::Stale) if attempt == 1 => { prior += begin.elapsed(); continue; },
                     Err(Failure::Stale) => return Err("the server closed the connection".into()),
                     Err(Failure::Error(message)) => return Err(message),
                 }
             }
             let (built, sent) = self.build(request, &origin, matches!(&conn.transport, Transport::H2(_)))?;
             let sent_headers = if self.capture.get() { built.headers().clone() } else { HeaderMap::new() };
+            if connect.is_none() { begin = Instant::now(); }
+            stats.started = Some(begin);
+                stats.sending(begin.elapsed());
             let result = match &mut conn.transport {
                 Transport::Lean(_) | Transport::H3(_) => unreachable!("handled above"),
                 Transport::H1(sender) => match sender.ready().await {
@@ -511,10 +597,25 @@ impl Client {
             };
             let response = match result {
                 Ok(response) => response,
-                Err(_) if reused && attempt == 1 => continue,
+                Err(_) if reused && attempt == 1 => { prior += begin.elapsed(); continue; },
                 Err(e) => return Err(describe(&e)),
             };
+            if response.status() == http::StatusCode::MISDIRECTED_REQUEST
+                && conn.h2_authority.as_ref().is_some_and(|authority| authority.host != origin.host)
+            {
+                // Dropping the body cancels this stream without closing the shared connection.
+                // 421 explicitly permits retrying even a non-idempotent request (RFC 9110).
+                self.dedicated.borrow_mut().insert(origin.clone());
+                if let Some(pool) = self.idle.borrow_mut().get_mut(&origin) {
+                    pool.connections.retain(|c| !c.h2_authority.as_ref().is_some_and(|a| a.host != origin.host));
+                }
+                prior += begin.elapsed();
+                drop(response);
+                force_dedicated = true;
+                continue;
+            }
             let latency = begin.elapsed();
+            let mut last_received = Instant::now();
             let (parts, mut body) = response.into_parts();
             let mut received: u64 = 20 + parts.headers.iter().map(|(k, v)| k.as_str().len() + v.len() + 4).sum::<usize>() as u64;
             let want_body = mode.keeps(parts.status.as_u16());
@@ -522,6 +623,7 @@ impl Client {
             let mut encoded = 0u64;
             while let Some(frame) = body.frame().await {
                 let frame = frame.map_err(|e| describe(&e))?;
+                last_received = Instant::now();
                 if let Some(data) = frame.data_ref() {
                     received += data.len() as u64;
                     encoded += data.len() as u64;
@@ -536,7 +638,7 @@ impl Client {
             self.note_alt_svc(&origin, &parts.headers);
             let http2 = matches!(&conn.transport, Transport::H2(_));
             self.checkin(origin, conn, reused);
-            let received_in = begin.elapsed();
+            let received_in = last_received.saturating_duration_since(begin);
             let complete = want_body && encoded == kept.len() as u64;
             let body = if want_body { decode(&parts.headers, kept.freeze())? } else { Bytes::new() };
             if self.capture.get() { stats.finish(received_in, latency, &parts.headers, encoded, &body, complete); }
@@ -548,7 +650,7 @@ impl Client {
                     Wire { protocol: "HTTP/1.1", request: format!("{} {} HTTP/1.1\n{}", request.method, &request.url[url::Position::BeforePath..], fields(&[], &sent_headers)), response: format!("HTTP/1.1 {}\n{}", parts.status, fields(&[], &parts.headers)) }
                 }
             });
-            return Ok(Response { stats: self.capture.get().then_some(stats), status: parts.status.as_u16(), headers: parts.headers, body, latency, connect, sent, received, http2, wire });
+            return Ok(Response { elapsed: prior + received_in, stats: self.capture.get().then_some(stats), status: parts.status.as_u16(), headers: parts.headers, body, latency, connect, sent, received, http2, wire });
         }
         }).await.unwrap_or_else(|_| Err(format!("no complete response within {}", crate::metrics::human(request.response_timeout))))
     }
@@ -565,9 +667,55 @@ impl Client {
                 Transport::Lean(lean) if !lean.closed => return conns.pop(),
                 _ => None,
             };
-            if let Some(transport) = transport { return Some(Conn { transport, info: conn.info.clone() }); }
+            if let Some(transport) = transport { return Some(Conn { transport, info: conn.info.clone(), started: conn.started, h2_authority: conn.h2_authority.clone() }); }
             conns.pop();
         }
+    }
+
+    /// Reuse a direct TLS HTTP/2 connection only when DNS and the TLS identity agree.
+    async fn coalesce(&self, origin: &Origin, settings: &HttpSettings, connect_timeout: Duration) -> Option<Conn> {
+        if !origin.https || !matches!(origin.version, Versions::Auto | Versions::Http2)
+            || self.tls.client_auth || self.dedicated.borrow().contains(origin)
+            || settings.proxy.as_ref().is_some_and(|p| p.applies(&origin.host))
+            || (origin.version == Versions::Auto && self.net.http3.borrow().contains_key(origin))
+        { return None; }
+        // Snapshot senders before resolving DNS; never hold a pool borrow across an await.
+        let candidates: Vec<_> = self.idle.borrow().iter()
+            .filter(|(other, _)| other.https && other.host != origin.host && other.port == origin.port
+                && other.version == origin.version && other.route == origin.route
+                && !settings.proxy.as_ref().is_some_and(|p| p.applies(&other.host)))
+            .flat_map(|(_, pool)| &pool.connections)
+            .filter_map(|conn| match &conn.transport {
+                Transport::H2(sender) if !sender.is_closed() => Some(Conn {
+                    transport: Transport::H2(sender.clone()), info: conn.info.clone(), started: conn.started, h2_authority: conn.h2_authority.clone(),
+                }),
+                _ => None,
+            }).collect();
+        if candidates.is_empty() { return None; }
+        let cached = self.net.names.borrow().get(&(origin.host.clone(), origin.port)).copied();
+        let addresses: Vec<_> = match settings.hosts.get(&*origin.host) {
+            Some(ip) => vec![SocketAddr::new(*ip, origin.port)],
+            None => match cached {
+                Some(address) => vec![address],
+                None => tokio::time::timeout(connect_timeout, tokio::net::lookup_host((&*origin.host, origin.port)))
+                    .await.ok()?.ok()?.collect(),
+            },
+        };
+        // Another request may have established or rejected an alias while DNS was pending.
+        if let Some(conn) = self.checkout(origin) { return Some(conn); }
+        if self.dedicated.borrow().contains(origin) { return None; }
+        let conn = candidates.into_iter().find(|conn| conn.info.destination.is_some_and(|peer| addresses.contains(&peer))
+            && conn.h2_authority.as_ref().is_some_and(|authority| authority.covers(&self.tls, &origin.host)))?;
+        let Transport::H2(sender) = &conn.transport else { return None };
+        // Cache the authorized alias so subsequent requests do not repeat DNS/certificate work.
+        let mut pools = self.idle.borrow_mut();
+        let pool = pools.entry(origin.clone()).or_default();
+        pool.negotiated = true;
+        pool.multiplexed = true;
+        pool.connections.push(Conn {
+            transport: Transport::H2(sender.clone()), info: conn.info.clone(), started: conn.started, h2_authority: conn.h2_authority.clone(),
+        });
+        Some(conn)
     }
 
     fn checkin(&self, origin: Origin, conn: Conn, reused: bool) {
@@ -596,7 +744,7 @@ impl Client {
             }
         }
         let mut info = ConnectionInfo::default();
-        let tcp = self.open(origin, settings, &mut info).await?;
+        let (tcp, started) = self.open(origin, settings, &mut info).await?;
         // Plain HTTP, and HTTPS servers known to speak HTTP/1.1, get the lean connection.
         let lean = !origin.https || version == Versions::Http11 || (version == Versions::Auto && self.net.http2.borrow().get(origin) == Some(&false));
         if lean {
@@ -609,10 +757,11 @@ impl Client {
             let start = Instant::now();
             let conn = LeanConn::connect(tcp, tls, &self.net.buffers).await?;
             if origin.https { info.ssl_ms = Some(start.elapsed().as_secs_f64() * 1000.0); info.tls_version = conn.tls_version(); }
-            return Ok(Conn { transport: Transport::Lean(Box::new(conn)), info });
+            return Ok(Conn { transport: Transport::Lean(Box::new(conn)), info, started, h2_authority: None });
         }
         // hyper writes from here on: the TLS hello goes out next.
         crate::startup::byte_sent();
+        let mut h2_authority = None;
         let (stream, http2): (Box<dyn Stream>, bool) = if origin.https {
             let name = ServerName::try_from(origin.host.to_string()).map_err(|_| format!("`{}` is not a valid server name", origin.host))?;
             let config = if matches!(version, Versions::Http2 | Versions::Http3) { self.tls.http2.clone() } else { self.tls.config.clone() };
@@ -624,8 +773,12 @@ impl Client {
             self.net.http2.borrow_mut().insert(origin.clone(), http2);
             if !http2 {
                 let (tcp, session) = tls.into_inner();
-                return Ok(Conn { transport: Transport::Lean(Box::new(LeanConn::from_tls(tcp, session))), info });
+                return Ok(Conn { transport: Transport::Lean(Box::new(LeanConn::from_tls(tcp, session))), info, started, h2_authority: None });
             }
+            h2_authority = Some(Arc::new(H2Authority {
+                host: origin.host.clone(),
+                certificates: tls.get_ref().1.peer_certificates().unwrap_or_default().to_vec(),
+            }));
             (Box::new(tls), http2)
         } else {
             (Box::new(tcp), false)
@@ -636,13 +789,13 @@ impl Client {
             tokio::task::spawn_local(async move {
                 let _ = connection.await;
             });
-            Ok(Conn { transport: Transport::H2(sender), info })
+            Ok(Conn { transport: Transport::H2(sender), info, started, h2_authority })
         } else {
             let (sender, connection) = http1::handshake(io).await.map_err(|e| describe(&e))?;
             tokio::task::spawn_local(async move {
                 let _ = connection.await;
             });
-            Ok(Conn { transport: Transport::H1(sender), info })
+            Ok(Conn { transport: Transport::H1(sender), info, started, h2_authority: None })
         }
     }
 
@@ -679,8 +832,10 @@ impl Client {
             Some(address) => vec![address],
             None => tokio::net::lookup_host((&*origin.host, port)).await.map_err(|e| format!("cannot resolve {}: {e}", origin.host))?.collect(),
         };
-        info.dns_ms = Some(dns_start.elapsed().as_secs_f64() * 1000.0);
+        let resolving = cached.is_none() && origin.host.parse::<std::net::IpAddr>().is_err() && !settings.hosts.contains_key(&*origin.host);
+        info.dns_ms = resolving.then(|| dns_start.elapsed().as_secs_f64() * 1000.0);
         let start = Instant::now();
+        let started = if resolving { dns_start } else { start };
         let mut connection = Err(format!("{} has no address", origin.host));
         for (index, address) in candidates.iter().enumerate() {
             let local: SocketAddr = match settings.source {
@@ -732,12 +887,11 @@ impl Client {
         tokio::task::spawn_local(async move {
             let _ = std::future::poll_fn(|cx| driver.poll_close(cx)).await;
         });
-        Ok(Conn { transport: Transport::H3(sender), info })
+        Ok(Conn { transport: Transport::H3(sender), info, started, h2_authority: None })
     }
 
-    async fn exchange_h3(&self, sender: &mut H3Sender, request: &Prepared, mode: BodyMode, begin: Instant) -> Result<Response, String> {
+    async fn exchange_h3(&self, sender: &mut H3Sender, request: &Prepared, mode: BodyMode, begin: Option<Instant>, mut stats: ResponseStats) -> Result<Response, String> {
         use bytes::Buf;
-        let mut stats = ResponseStats::default();
         let origin = Origin { https: true, host: request.url.host_str().unwrap_or("").into(), port: request.url.port_or_known_default().unwrap_or(443), version: request.version.unwrap_or(self.tls.versions), route: request.route.as_ref().map_or(0, |r| Arc::as_ptr(r) as usize) };
         let headers = self.headers(request, &origin, false)?;
         let mut sent = (request.method.as_str().len() + request.url.path().len() + 12 + request.body.len()) as u64 + headers.iter().map(|(k, v)| k.as_str().len() + v.len() + 4).sum::<usize>() as u64;
@@ -745,6 +899,9 @@ impl Client {
         let sent_headers = if self.capture.get() { headers.clone() } else { HeaderMap::new() };
         *built.headers_mut().ok_or("invalid request")? = headers;
         let built = built.body(()).map_err(|e| format!("invalid request: {e}"))?;
+        let begin = begin.unwrap_or_else(Instant::now);
+        stats.started = Some(begin);
+                stats.sending(begin.elapsed());
         let mut stream = sender.send_request(built).await.map_err(|e| format!("HTTP/3 request failed: {e}"))?;
         if !request.body.is_empty() {
             stream.send_data(request.body.clone()).await.map_err(|e| format!("HTTP/3 request failed: {e}"))?;
@@ -778,12 +935,12 @@ impl Client {
             let status = parts.status.as_u16().to_string();
             Wire { protocol: "HTTP/3", request: fields(&[(":method", request.method.as_str()), (":scheme", "https"), (":authority", request.url.authority()), (":path", &request.url[url::Position::BeforePath..])], &sent_headers), response: fields(&[(":status", &status)], &parts.headers) }
         });
-        Ok(Response { stats: self.capture.get().then_some(stats), status: parts.status.as_u16(), headers: parts.headers, body, latency, connect: None, sent, received, http2: false, wire })
+        Ok(Response { elapsed: received_in, stats: self.capture.get().then_some(stats), status: parts.status.as_u16(), headers: parts.headers, body, latency, connect: None, sent, received, http2: false, wire })
     }
 
     /// Opens a TCP connection. A name can have several addresses (`localhost` is often both
     /// IPv6 and IPv4); they are tried in order and the one that answers is remembered.
-    async fn open(&self, origin: &Origin, settings: &HttpSettings, info: &mut ConnectionInfo) -> Result<TcpStream, String> {
+    async fn open(&self, origin: &Origin, settings: &HttpSettings, info: &mut ConnectionInfo) -> Result<(TcpStream, Instant), String> {
         // Through a proxy the connection goes to the proxy; for HTTPS it is then asked to
         // open a tunnel to the server.
         let proxy = settings.proxy.as_ref().filter(|p| p.applies(&origin.host));
@@ -799,8 +956,10 @@ impl Client {
             (Some(address), _) => vec![address],
             (None, None) => tokio::net::lookup_host((host, port)).await.map_err(|e| format!("cannot resolve {host}: {e}"))?.collect(),
         };
-        info.dns_ms = Some(dns_start.elapsed().as_secs_f64() * 1000.0);
+        let resolving = cached.is_none() && host.parse::<std::net::IpAddr>().is_err() && !settings.hosts.contains_key(host);
+        info.dns_ms = resolving.then(|| dns_start.elapsed().as_secs_f64() * 1000.0);
         let start = Instant::now();
+        let started = if resolving { dns_start } else { start };
         let mut last = format!("{host} has no address");
         for address in candidates {
             let attempt = match settings.source {
@@ -824,7 +983,7 @@ impl Client {
                     if let Some(proxy) = proxy.filter(|_| origin.https) {
                         tunnel(&tcp, &origin.host, origin.port, proxy.authorization.as_deref()).await?;
                     }
-                    return Ok(tcp);
+                    return Ok((tcp, started));
                 }
                 Err(e) => last = format!("cannot connect to {host}:{port} ({address}): {e}"),
             }
@@ -1037,3 +1196,7 @@ mod decoding_tests {
         assert!(unpack("gzip",vec![1,2,3]).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "http/coalescing_tests.rs"]
+mod coalescing_tests;

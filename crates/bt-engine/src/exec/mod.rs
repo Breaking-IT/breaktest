@@ -35,6 +35,8 @@ pub enum Abort {
 
 /// A running transaction: what its steps add up to.
 struct Tx {
+    started: Instant,
+    id: String,
     name: String,
     failed: Cell<bool>,
     sent: Cell<u64>,
@@ -120,7 +122,7 @@ impl<'p> User<'p> {
     }
 
     fn execution_failed(&self, name: &str, error: &str, tx: Option<&Tx>) -> Result<(), Abort> {
-        self.recorder.borrow_mut().record(&Sample { response_stats: None, source_path: None, kind: Kind::Request, name, ok: false, elapsed: Duration::ZERO, latency: Duration::ZERO, connect: None, sent: 0, received: 0, status: 0, error: Some(error), parent: tx.map(|t| t.name.as_str()), detail: None });
+        self.recorder.borrow_mut().record(&Sample { transaction_id: tx.map(|t| t.id.as_str()), transaction_started: tx.map(|t| t.started), response_stats: None, source_path: None, kind: Kind::Request, name, ok: false, elapsed: Duration::ZERO, latency: Duration::ZERO, connect: None, sent: 0, received: 0, status: 0, error: Some(error), parent: tx.map(|t| t.name.as_str()), detail: None });
         if let Some(tx) = tx {
             tx.failed.set(true);
         }
@@ -154,7 +156,7 @@ impl<'p> User<'p> {
                     let arguments: Vec<String> = arguments.iter().map(|a| self.render(a)).collect();
                     let mut context = crate::functions::Context { rng: &mut self.rng.borrow_mut(), user: self.id, iteration: self.iteration.get(), slots: &self.program.slots, vars: &self.vars, extra: &self.extra, params: &self.program.params };
                     if let Err(error) = function(&mut context, &arguments, out) {
-                        self.recorder.borrow_mut().record(&Sample { response_stats: None, source_path: None, kind: Kind::Request, name: "Template function", ok: false, elapsed: Duration::ZERO, latency: Duration::ZERO, connect: None, sent: 0, received: 0, status: 0, error: Some(&error), parent: None, detail: None });
+                        self.recorder.borrow_mut().record(&Sample { transaction_id: None, transaction_started: None, response_stats: None, source_path: None, kind: Kind::Request, name: "Template function", ok: false, elapsed: Duration::ZERO, latency: Duration::ZERO, connect: None, sent: 0, received: 0, status: 0, error: Some(&error), parent: None, detail: None });
                     }
                 }
                 Seg::Expr(id) => {
