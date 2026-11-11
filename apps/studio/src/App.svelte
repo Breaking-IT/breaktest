@@ -4,6 +4,9 @@
   import { moveNode, insertNode, toggleEnabled, type Placement } from "./lib/plan-edit";
   import PlanSearch from "./lib/PlanSearch.svelte";
   import Workspace from "./lib/Workspace.svelte";
+  import Assistant from "./lib/Assistant.svelte";
+  import { invoke } from "@tauri-apps/api/core";
+  let assistantOpen = $state(false);
   import Editor from "./lib/Editor.svelte";
   import Outline from "./lib/Outline.svelte";
   import Inspector from "./lib/Inspector.svelte";
@@ -52,6 +55,14 @@
   let logs = $state<string[]>([]);
   let exitCode = $state<number | null | undefined>(undefined);
   let scenario = $state<string | null>(null);
+
+  // Publish the editor buffer, including unsaved changes, for local coding agents.
+  $effect(() => {
+    if (isPreview || !path) return;
+    const snapshot = { path, text, selected, checked, validation: { samples: samples.slice(-100), logs: logs.slice(-100), summary, running, mode: runMode } };
+    const timer = setTimeout(() => { void invoke("bridge_publish", { snapshot }).catch(() => {}); }, 150);
+    return () => clearTimeout(timer);
+  });
 
   // Appearance: follow the system, or a choice kept between sessions.
   type Theme = "system" | "light" | "dark";
@@ -273,6 +284,7 @@
   }
 
   const commands = $derived<Command[]>([
+    { id: "ask-ai", title: "Ask AI about selected node", run: () => (assistantOpen = true) },
     { id: "inline-scripts", title: "Store all JavaScript inline in YAML", run: inlineAllScripts },
     { id: "search-plan", title: "Search, flags and replace", keys: `${mod}⇧F`, run: () => (searchOpen = true) },
     { id: "validate", title: "Validate", hint: "run every flow once and show each request", keys: `${mod}↵`, run: () => start(true) },
@@ -347,6 +359,7 @@
 </script>
 
 <svelte:window onkeydown={keydown} />
+{#if !isPreview}<Assistant bind:open={assistantOpen} {path} {text} onEdit={changed} />{/if}
 
 <div class="app" class:has-plan={path !== null}>
   <header class="bar">
@@ -357,6 +370,7 @@
     {/if}
     <span class="spacer"></span>
     {#if path}
+      {#if !isPreview}<button onclick={() => assistantOpen = true}>Ask AI</button>{/if}
       <div class="modes" role="tablist">
         <button class:on={view === "ui"} onclick={() => (view = "ui")} role="tab" aria-selected={view === "ui"}>UI</button>
         <button class:on={view === "yaml"} onclick={() => (view = "yaml")} role="tab" aria-selected={view === "yaml"}>YAML</button>

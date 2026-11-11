@@ -2,3 +2,6 @@
 .DS_Store
 *.class
 __pycache__/
+
+# Local agent bridge discovery, credentials and captured context
+/.bt/
