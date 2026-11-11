@@ -20,6 +20,7 @@ mod condition;
 mod flow;
 mod extract;
 mod assert;
+mod workload;
 
 
 /// Why an iteration ends early.
@@ -54,6 +55,10 @@ pub struct User<'p> {
     pub id: u64,
     pub iteration: Cell<u64>,
     pub verbose: bool,
+    /// The workload's `maxRate`, waited for before every request.
+    pub max_rate: Option<Throttle>,
+    /// Next turn per per-user rate limit; empty when the plan has none.
+    pub turns: Box<[Cell<u64>]>,
 }
 
 /// A response as assertions and extractors see it. The body is parsed as JSON at most once.
@@ -89,6 +94,8 @@ impl<'p> User<'p> {
             id,
             iteration: Cell::new(0),
             verbose,
+            max_rate: None,
+            turns: (0..program.user_turns).map(|_| Cell::new(0)).collect(),
         }
     }
 
