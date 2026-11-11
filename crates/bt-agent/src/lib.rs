@@ -26,7 +26,8 @@ Validate runs one user/iteration, asynchronously; poll run_status and call run_s
 Validation is bounded by timeoutSeconds (default 30, maximum 120); it can contact test endpoints.
 Scripts require server startup --allow-scripts: they are trusted executable code, not sandboxed.
 Load runs require --allow-load. Read validation events (may contain credentials) to find failed
-assertions, wire request/response, extracted variables and script errors. Use response_search
+assertions, wire request/response and script errors. Per-step extracted-variable snapshots
+are not available in current engine events; script_run returns resulting variables. Use response_search
 to find a token in captured responses, then add a native extractor and replace later uses.
 Use schema, functions, feature_doc and script_api for the installed engine's actual API.
 For a broken extractor: validate, inspect the failed response, fix one field, check, validate.
