@@ -25,6 +25,8 @@ export function variantIndex(s: FormSchema, value: unknown): number {
   const matches = (v: FormSchema) => {
     const types = [v.type].flat();
     if (value === undefined || value === null) return false;
+    if (v.const !== undefined) return value === v.const;
+    if (v.enum) return v.enum.includes(value);
     if (Array.isArray(value)) return types.includes('array');
     if (typeof value === 'object') return (types.includes('object') || v.properties) && (v.required ?? []).every((k: string) => k in value);
     return types.includes(typeof value === 'number' && Number.isInteger(value) ? 'integer' : typeof value) || (typeof value === 'number' && types.includes('number'));
@@ -37,11 +39,13 @@ export function fieldLabel(key: string): string {
   return labels[key] ?? key.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase());
 }
 export function variantLabel(s: FormSchema): string {
+  if(s.const !== undefined)return String(s.const);
   return (s.required?.length ? s.required.map(fieldLabel).join(' + ') : s.enum?.join(' / ') ?? [s.type].flat().filter(t=>t !== 'null').join(' / ')) || 'Value';
 }
 export function initialValue(s: FormSchema, depth = 0): unknown {
   s = schemaVariants(s)[0] ?? {};
   if (s.default !== undefined && s.default !== null) return structuredClone(s.default);
+  if (s.const !== undefined) return s.const;
   if (s.enum?.length) return s.enum[0];
   const types = [s.type].flat();
   if (types.includes('array')) return [];
