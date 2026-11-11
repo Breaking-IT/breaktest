@@ -365,19 +365,20 @@ impl Worker {
         &self.program.scenarios[&self.scenario].workloads[index]
     }
 
-    fn user(&self, workload: &Workload) -> User<'_> {
+    fn user(&self, workload: &Workload, index: usize) -> User<'_> {
         let client = Client::new(self.tls.clone(), self.dns.clone(), self.program.http.clone(), self.program.cookies, self.program.connect_timeout);
         // A validation run for the Studio shows each exchange as it went over the wire.
         client.capture.set(self.validate && self.recorder.borrow().json);
         let id = self.users.fetch_add(1, Ordering::Relaxed) + 1;
         let user = User::new(&self.program, client, self.recorder.clone(), workload.on_error, self.scripts.clone(), id, self.validate);
+        if !user.csv_cursors.borrow().is_empty() { user.csv_cursors.borrow_mut()[0] = index; }
         // A validation run is a try-out: it uses the default profile, not the one the workload
         // would put load on, unless one is asked for.
         let from_workload = if self.validate { None } else { workload.profile.as_ref() };
         let profile = self.profile.as_ref().or(from_workload).or(self.program.default_profile.as_ref());
         if let Some(values) = profile.and_then(|name| self.program.profiles.get(name)) {
             for (slot, value) in values {
-                user.set(*slot, value.clone());
+                user.set(*slot, user.render(value));
             }
         }
         user
@@ -409,7 +410,7 @@ impl Worker {
             }
         }
         if !self.wait_until(tokio::time::Instant::now() + after).await { return; }
-        let user = self.user(workload);
+        let user = self.user(workload, index);
         let progress = self.recorder.borrow().progress.clone();
         progress.users.fetch_add(1, Ordering::Relaxed);
         progress.users_started.fetch_add(1, Ordering::Relaxed);
@@ -470,7 +471,7 @@ impl Worker {
             running.push(tokio::task::spawn_local(async move {
                 let workload = worker.workload(index);
                 let steps = &worker.program.flows[&workload.flow].steps;
-                let user = worker.user(workload);
+                let user = worker.user(workload, index);
                 progress.users.fetch_add(1, Ordering::Relaxed);
                 progress.users_started.fetch_add(1, Ordering::Relaxed);
                 if let Err(Abort::StopTest) = user.iteration(steps).await {

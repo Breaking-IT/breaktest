@@ -92,22 +92,9 @@ impl<'p> User<'p> {
                         }
                     }
                     Node::Think(delay) => self.pause(delay, Duration::ZERO, tx).await?,
-                    Node::Csv(source) => {
-                        let index = if source.shared {
-                            source.cursor.fetch_add(1, Ordering::Relaxed)
-                        } else {
-                            let mut cursors = self.csv_cursors.borrow_mut();
-                            cursors[source.id] += 1;
-                            cursors[source.id] - 1
-                        };
-                        if index >= source.rows.len() && !source.recycle {
-                            return Err(Abort::StopUser);
-                        }
-                        let row = &source.rows[index % source.rows.len()];
-                        for (slot, value) in source.slots.iter().zip(row) {
-                            self.set(*slot, value.clone());
-                        }
-                    }
+                    Node::Csv(source) => self.csv(source)?,
+                    Node::Counter(source) => self.counter(source)?,
+                    Node::Random(source) => self.random(source),
                     Node::Set(pairs) => {
                         for (slot, tpl) in pairs {
                             let value = self.render(tpl);
@@ -119,18 +106,18 @@ impl<'p> User<'p> {
                             self.script_failed(*id, &error, tx)?;
                         }
                     }
-                    Node::If { condition, then, otherwise } => match self.script(*condition, None, None) {
+                    Node::If { condition, then, otherwise } => match self.condition(condition) {
                         Ok(true) => self.run(then, tx).await?,
                         Ok(false) => self.run(otherwise, tx).await?,
-                        Err(error) => self.script_failed(*condition, &error, tx)?,
+                        Err(error) => self.condition_failed(condition, &error, tx)?,
                     },
                     Node::While { condition, max, steps } => {
                         for _ in 0..*max {
-                            match self.script(*condition, None, None) {
+                            match self.condition(condition) {
                                 Ok(true) => self.run(steps, tx).await?,
                                 Ok(false) => break,
                                 Err(error) => {
-                                    self.script_failed(*condition, &error, tx)?;
+                                    self.condition_failed(condition, &error, tx)?;
                                     break;
                                 }
                             }

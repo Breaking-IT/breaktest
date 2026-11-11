@@ -141,6 +141,8 @@ pub enum Step {
     Think(Think),
     /// Read the next row of a CSV file into variables.
     Csv(Csv),
+    Counter(Counter),
+    Random(RandomVariable),
     /// Set variables.
     Set(Map<String>),
     /// Run a script.
@@ -171,6 +173,8 @@ enum StepBody {
     Think(Think),
     /// Read the next row of a CSV file into variables.
     Csv(Csv),
+    Counter(Counter),
+    Random(RandomVariable),
     /// Set variables.
     Set(Map<String>),
     /// Run a script.
@@ -212,10 +216,12 @@ impl<'de> Deserialize<'de> for Step {
                         "forEach" => Step::ForEach(map.next_value()?),
                         "include" => Step::Include(map.next_value()?),
                         "think" => Step::Think(map.next_value()?),
+                        "counter" => Step::Counter(map.next_value()?),
+                        "random" => Step::Random(map.next_value()?),
                         "csv" => Step::Csv(map.next_value()?),
                         "set" => Step::Set(map.next_value()?),
                         "script" => Step::Script(map.next_value()?),
-                        other => return Err(serde::de::Error::unknown_variant(other, &["request", "transaction", "parallel", "repeat", "while", "if", "forEach", "include", "think", "csv", "set", "script"])),
+                        other => return Err(serde::de::Error::unknown_variant(other, &["request", "transaction", "parallel", "repeat", "while", "if", "forEach", "include", "think", "csv", "counter", "random", "set", "script"])),
                     });
                 }
                 let step = step.ok_or_else(|| serde::de::Error::custom("a step must contain an element"))?;
@@ -238,6 +244,8 @@ impl Serialize for Step {
             Step::ForEach(value) => StepBody::ForEach(value.clone()),
             Step::Include(value) => StepBody::Include(value.clone()),
             Step::Think(value) => StepBody::Think(value.clone()),
+            Step::Counter(value) => StepBody::Counter(value.clone()),
+            Step::Random(value) => StepBody::Random(value.clone()),
             Step::Csv(value) => StepBody::Csv(value.clone()),
             Step::Set(value) => StepBody::Set(value.clone()),
             Step::Script(value) => StepBody::Script(value.clone()),
@@ -266,6 +274,8 @@ impl Step {
             Step::ForEach(_) => "forEach",
             Step::Include(_) => "include",
             Step::Think(_) => "think",
+            Step::Counter(_) => "counter",
+            Step::Random(_) => "random",
             Step::Csv(_) => "csv",
             Step::Set(_) => "set",
             Step::Script(_) => "script",

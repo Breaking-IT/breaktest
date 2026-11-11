@@ -219,3 +219,16 @@ fn disabled_steps_are_skipped_by_check_validate_and_run() {
     }
     std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn native_parameters_are_listed_and_cli_overrides_the_file() {
+    let (plan, _) = fixture();
+    let yaml=std::fs::read_to_string(&plan).unwrap().replace("name: Home", "name: '${param(label,missing)}-${param(other,fallback)}'");
+    std::fs::write(&plan,yaml).unwrap();let file=plan.parent().unwrap().join("parameters.yaml");std::fs::write(&file,"label: from-file\nother: 42\n").unwrap();
+    let checked=Command::new(env!("CARGO_BIN_EXE_bt")).arg("check").arg(&plan).args(["--format","json"]).output().unwrap();assert!(checked.status.success());
+    let check:serde_json::Value=serde_json::from_slice(&checked.stdout).unwrap();assert_eq!(check["parameters"],serde_json::json!(["label","other"]));
+    let output=Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).arg("--params").arg(&file).args(["--param","label=override=a","--events"]).output().unwrap();assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
+    let events:Vec<serde_json::Value>=String::from_utf8(output.stdout).unwrap().lines().map(|s|serde_json::from_str(s).unwrap()).collect();assert!(events.iter().any(|e|e["type"]=="sample"&&e["name"]=="override=a-42"));
+    for arg in ["missing-equals","=no-name"] { let failed=Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).args(["--param",arg]).output().unwrap();assert!(!failed.status.success()); }
+    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
+}

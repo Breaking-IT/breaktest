@@ -23,10 +23,12 @@ pub enum Node {
     ForEach { items: Items, slot: usize, steps: Vec<Node> },
     Think(RuntimeDelay),
     Csv(Arc<CsvSource>),
+    Counter(CounterSource),
+    Random(RandomSource),
     Set(Vec<(usize, Tpl)>),
     Script(usize),
-    If { condition: usize, then: Vec<Node>, otherwise: Vec<Node> },
-    While { condition: usize, max: u32, steps: Vec<Node> },
+    If { condition: Condition, then: Vec<Node>, otherwise: Vec<Node> },
+    While { condition: Condition, max: u32, steps: Vec<Node> },
 }
 
 pub enum Count {
@@ -106,6 +108,8 @@ impl Compiler<'_> {
                     }
                 }
                 m::Step::Think(think) => out.push(Node::Think(self.think(think))),
+                m::Step::Counter(c) => out.push(Node::Counter(self.counter(c))),
+                m::Step::Random(r) => out.push(Node::Random(self.random(r))),
                 m::Step::Csv(csv) => {
                     if let Some(source) = self.csv(file, csv) {
                         out.push(Node::Csv(Arc::new(source)));

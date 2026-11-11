@@ -31,7 +31,7 @@ pub fn kind(class: &str) -> Kind {
         "ThreadGroup" => ThreadGroup,
         "HTTPSamplerProxy" | "HTTPSampler" | "HTTPSampler2" | "JSR223Sampler" | "TestAction" => Sampler,
         "TransactionController" | "ParallelController" | "LoopController" | "IfController" | "WhileController" | "GenericController" => Controller,
-        "ConfigTestElement" | "HeaderManager" | "CookieManager" | "Arguments" | "CSVDataSet" => Config,
+        "ConfigTestElement" | "HeaderManager" | "CookieManager" | "Arguments" | "CSVDataSet" | "CounterConfig" | "RandomVariableConfig" | "RandomCSVDataSetConfig" => Config,
         "ConstantTimer" | "UniformRandomTimer" | "GaussianRandomTimer" => Timer,
         "JSR223PreProcessor" | "BeanShellPreProcessor" => PreProcessor,
         "RegexExtractor" | "JSONPostProcessor" | "BoundaryExtractor" | "HtmlExtractor" | "XPathExtractor" | "XPath2Extractor" | "JSR223PostProcessor" | "BeanShellPostProcessor" => PostProcessor,
@@ -51,7 +51,7 @@ pub fn kind(class: &str) -> Kind {
         // WP4 extract and assert
         "SizeAssertion" | "XPathAssertion" | "XPath2Assertion" | "JSR223Assertion" | "BeanShellAssertion" | "MD5HexAssertion" | "XMLAssertion" | "HTMLAssertion" | "ResultAction" => Pending("WP4"),
         // WP5 data and functions
-        "CounterConfig" | "RandomVariableConfig" | "RandomCSVDataSetConfig" | "UserParameters" | "JSONDataSet" | "XMLDataSet" | "YAMLDataSet" | "PoissonRandomTimer" | "JSR223Timer" | "BeanShellTimer" => Pending("WP5"),
+        "UserParameters" | "JSONDataSet" | "XMLDataSet" | "YAMLDataSet" | "PoissonRandomTimer" | "JSR223Timer" | "BeanShellTimer" => Pending("WP5"),
         "JSR223Listener" | "BeanShellListener" => Pending("WP6"),
 
         "UDPSampler" | "UDPReceiverSampler" | "JDBCSampler" | "JDBCDataSource" | "SmtpSampler" | "MailReaderSampler" | "JMSSampler" | "SubscriberSampler" | "PublisherSampler" | "HTTP2Sampler" | "SseSampler" | "SseCloseSampler"

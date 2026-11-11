@@ -1,81 +1,136 @@
-//! Compiled data sources.
-
+//! Data is loaded once. Only user-scoped sources allocate a per-user cursor.
 use super::*;
-
+use std::sync::Mutex;
+pub enum Cursor {
+    All(AtomicUsize),
+    Workload(Mutex<std::collections::HashMap<usize, usize>>),
+    User(usize),
+}
 pub struct CsvSource {
-    pub id: usize,
     pub rows: Vec<Vec<String>>,
     pub slots: Vec<usize>,
-    pub shared: bool,
-    pub recycle: bool,
-    pub cursor: AtomicUsize,
+    pub cursor: Cursor,
+    pub end: m::CsvEnd,
 }
-
-/// Splits one CSV line; fields may be quoted, with `""` for a quote inside.
-pub(super) fn split_csv(line: &str, delimiter: char) -> Vec<String> {
-    let mut fields = Vec::new();
-    let mut field = String::new();
-    let mut quoted = false;
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' if quoted && chars.peek() == Some(&'"') => {
-                field.push('"');
-                chars.next();
-            }
-            '"' => quoted = !quoted,
-            c if c == delimiter && !quoted => fields.push(std::mem::take(&mut field)),
-            c => field.push(c),
+pub struct CounterSource {
+    pub slot: usize,
+    pub cursor: Cursor,
+    pub start: i64,
+    pub step: i64,
+    pub max: Option<i64>,
+    pub width: usize,
+}
+pub struct RandomSource {
+    pub slot: usize,
+    pub cursor: Cursor,
+    pub min: i64,
+    pub max: i64,
+    pub seed: u64,
+    pub width: usize,
+    pub per_user: bool,
+}
+impl Compiler<'_> {
+    fn data_slot(&mut self) -> usize {
+        self.csv_sources += 1;
+        self.csv_sources
+    }
+    fn cursor(&mut self, per_user: bool) -> Cursor {
+        if per_user {
+            Cursor::User(self.data_slot())
+        } else {
+            Cursor::All(AtomicUsize::new(0))
         }
     }
-    fields.push(field);
-    fields
-}
-
-impl Compiler<'_> {
-    pub(super) fn csv(&mut self, file: usize, csv: &m::Csv) -> Option<CsvSource> {
-        let path = self.loaded.dir_of(file).join(&csv.file);
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
+    pub(super) fn counter(&mut self, c: &m::Counter) -> CounterSource {
+        CounterSource {
+            slot: self.slot(&c.variable),
+            cursor: self.cursor(c.per_user != Some(false)),
+            start: c.start.unwrap_or(1),
+            step: c.step.unwrap_or(1),
+            max: c.max,
+            width: c.format.as_ref().map_or(0, String::len),
+        }
+    }
+    pub(super) fn random(&mut self, r: &m::RandomVariable) -> RandomSource {
+        RandomSource {
+            slot: self.slot(&r.variable),
+            cursor: self.cursor(r.per_user != Some(false)),
+            min: r.min,
+            max: r.max,
+            seed: r.seed.unwrap_or_else(|| fastrand::u64(..)),
+            width: r.format.as_ref().map_or(0, String::len),
+            per_user: r.per_user != Some(false),
+        }
+    }
+    pub(super) fn csv(&mut self, file: usize, c: &m::Csv) -> Option<CsvSource> {
+        let path = self.loaded.dir_of(file).join(&c.file);
+        let delimiter = c.delimiter.as_deref().unwrap_or(",").as_bytes()[0];
+        let mut reader = match csv::ReaderBuilder::new()
+            .delimiter(delimiter)
+            .has_headers(false)
+            .quoting(c.quoted != Some(false))
+            .flexible(true)
+            .from_path(&path)
+        {
+            Ok(r) => r,
             Err(e) => {
-                self.errors.push(format!("cannot read CSV file {}: {e}", path.display()));
+                self.errors.push(format!("CSV {}: {e}", path.display()));
                 return None;
             }
         };
-        let delimiter = csv.delimiter.as_deref().and_then(|d| d.chars().next()).unwrap_or(',');
-        let mut rows: Vec<Vec<String>> = text.lines().filter(|l| !l.trim().is_empty()).map(|l| split_csv(l, delimiter)).collect();
-        let names: Vec<String> = if csv.variables.is_empty() {
-            if rows.is_empty() {
-                Vec::new()
+        let mut rows = Vec::new();
+        for row in reader.records() {
+            match row {
+                Ok(r) => rows.push(r.iter().map(str::to_owned).collect::<Vec<_>>()),
+                Err(e) => {
+                    self.errors.push(format!("CSV {}: {e}", path.display()));
+                    return None;
+                }
+            }
+        }
+        let header = c.header.unwrap_or(c.variables.is_empty());
+        let names = if header && !rows.is_empty() {
+            let first = rows.remove(0);
+            if c.variables.is_empty() {
+                first.into_iter().map(|s| s.trim().to_string()).collect()
             } else {
-                rows.remove(0).into_iter().map(|n| n.trim().to_owned()).collect()
+                c.variables.clone()
             }
         } else {
-            csv.variables.clone()
+            c.variables.clone()
         };
-        if rows.is_empty() {
-            self.errors.push(format!("CSV file {} has no data rows", path.display()));
+        if names.is_empty() || rows.is_empty() {
+            self.errors.push(format!(
+                "CSV {} needs column names and data rows",
+                path.display()
+            ));
             return None;
         }
-        let id = self.csv_sources;
-        self.csv_sources += 1;
+        if rows.iter().any(|r| r.len() != names.len()) {
+            self.errors.push(format!(
+                "CSV {}: each record must have {} fields",
+                path.display(),
+                names.len()
+            ));
+            return None;
+        }
+        if c.order == Some(m::CsvOrder::Random) {
+            let mut rng = c.seed.map(fastrand::Rng::with_seed).unwrap_or_default();
+            rng.shuffle(&mut rows);
+        }
+        let cursor = match c.sharing.unwrap_or(m::CsvSharing::Shared) {
+            m::CsvSharing::Shared => self.cursor(false),
+            m::CsvSharing::PerUser => self.cursor(true),
+            m::CsvSharing::Workload => {
+                self.csv_sources = self.csv_sources.max(1);
+                Cursor::Workload(Mutex::new(Default::default()))
+            }
+        };
         Some(CsvSource {
-            id,
             rows,
             slots: names.iter().map(|n| self.slot(n)).collect(),
-            shared: csv.sharing != Some(m::CsvSharing::PerUser),
-            recycle: csv.on_end != Some(m::CsvEnd::StopUser),
-            cursor: AtomicUsize::new(0),
+            cursor,
+            end: c.on_end.unwrap_or(m::CsvEnd::Recycle),
         })
-    }
-}
-
-#[cfg(test)]
-pub(super) mod tests {
-    use super::*;
-
-    #[test]
-    fn csv_fields_can_be_quoted() {
-        assert_eq!(split_csv(r#"a,"b,c","say ""hi""""#, ','), vec!["a", "b,c", r#"say "hi""#]);
     }
 }

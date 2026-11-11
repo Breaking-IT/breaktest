@@ -323,6 +323,20 @@ Owns: `crates/bt-plan/src/template.rs`, `crates/bt-engine/src/functions.rs`, `mo
   `quoted: true`, on end `recycle | stopUser | stopTest`.
 - Each function has a unit test with the JMeter function it replaces and one corpus example.
 
+**Status: implemented, 2026-11-11** (branch `parity/wp5-templates-data`).
+
+- 29 native functions, native conditions, CLI parameters, counters, random variables and
+  CSV controls are implemented and documented in [FEATURES.md](FEATURES.md).
+- Supported JMeter functions and generators map to native YAML; unsupported variants
+  retain explicit review notes. Corpus checks improved from 262 to 318 of 440 plans;
+  files with function errors fell from 139 to 2. Script translation remains WP7.
+- 88 core/importer/recorder/writer/CLI tests pass, including local HTTP acceptance tests.
+- Normal-duration startup/CPU checks pass all 16 measured budgets. The quick absolute
+  CPU gate still fails on two protocols; unmodified WP0 also fails the short-run gate.
+  Matched short CPU runs stay within the existing regression tolerance and measured
+  memory checks pass. See [WP5-RESULTS.md](WP5-RESULTS.md) for evidence and limitations.
+- No new per-user fields; cursor allocation is limited to plans using scoped data sources.
+
 ## WP6 Script API
 
 Owns: `crates/bt-engine/src/script.rs` and new `script/` modules, `apps/studio/src/lib/bt.d.ts`

@@ -39,3 +39,5 @@ pub fn schema() -> serde_json::Value {
 pub fn fragment_schema() -> serde_json::Value {
     serde_json::to_value(schemars::schema_for!(model::Fragment)).expect("schema")
 }
+
+pub mod condition;

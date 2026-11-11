@@ -19,6 +19,8 @@ mod flow;
 mod extract;
 mod assert;
 mod data;
+mod condition;
+pub use condition::*;
 mod workload;
 
 pub use request::*;
@@ -30,11 +32,12 @@ pub use workload::*;
 
 pub struct Program {
     pub name: String,
+    pub params: std::collections::HashMap<String, String>,
     /// Variable name per slot.
     pub vars: Vec<String>,
     pub flows: IndexMap<String, Flow>,
     /// Variables each profile sets, as (slot, value).
-    pub profiles: IndexMap<String, Vec<(usize, String)>>,
+    pub profiles: IndexMap<String, Vec<(usize, Tpl)>>,
     pub default_profile: Option<String>,
     pub scenarios: IndexMap<String, Scenario>,
     pub cookies: bool,
@@ -153,7 +156,7 @@ pub fn compile(loaded: &Loaded) -> Result<Program, Vec<String>> {
 
     let mut profiles = IndexMap::new();
     for (name, profile) in &plan.profiles {
-        let values = profile.variables.iter().map(|(key, value)| (c.slot(key), value.as_text())).collect();
+        let values = profile.variables.iter().map(|(key, value)| (c.slot(key), c.tpl(&value.as_text()))).collect();
         profiles.insert(name.clone(), values);
     }
     let default_profile = plan.profiles.iter().find(|(_, p)| p.default).map(|(n, _)| n.clone()).or_else(|| if plan.profiles.len() == 1 { plan.profiles.keys().next().cloned() } else { None });
@@ -209,7 +212,8 @@ pub fn compile(loaded: &Loaded) -> Result<Program, Vec<String>> {
         connect_timeout: plan.defaults.http.connect_timeout.map(|d| d.0).unwrap_or(Duration::from_secs(10)),
         response_timeout: plan.defaults.http.response_timeout.map(|d| d.0).unwrap_or(Duration::from_secs(60)),
         http_version: plan.defaults.http.version.unwrap_or(m::HttpVersion::Auto),
-        csv_sources: c.csv_sources,
+        params: Default::default(),
+        csv_sources: if c.csv_sources == 0 { 0 } else { c.csv_sources + 1 },
     })
 }
 
@@ -272,11 +276,6 @@ impl Compiler<'_> {
         }
         self.scripts.push(crate::script::Source { name, code, kind: crate::script::Kind::Body });
         Some(self.scripts.len() - 1)
-    }
-
-    fn condition(&mut self, expression: &str) -> usize {
-        self.scripts.push(crate::script::Source { name: format!("condition `{}`", expression.trim()), code: expression.to_owned(), kind: crate::script::Kind::Condition });
-        self.scripts.len() - 1
     }
 
     fn jsonpath(&mut self, text: &str) -> Option<JsonPath> {

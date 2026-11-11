@@ -34,7 +34,7 @@ fn a_classic_plan_becomes_a_plan_that_checks_clean() {
     lacks("cookies:");
 
     // The flow: data first, then steps with the pause that applies to every request.
-    has("  shop_users:\n    name: Shop users\n    steps:\n      - csv:\n          file: data/customers.csv\n          variables:\n            - email\n            - plan\n          sharing: perUser");
+    has("  shop_users:\n    name: Shop users\n    steps:\n      - csv:\n          file: data/customers.csv\n          variables:\n            - email\n            - plan\n          quoted: false\n          sharing: perUser");
     assert_eq!(std::fs::read_to_string(out.join("data/customers.csv")).unwrap().lines().count(), 3);
     // JMeter applies a timer to every sampler in its scope, the Flow Control Action included.
     assert_eq!(yaml.matches("- think: 250ms").count(), 10, "one pause before each of the 9 requests and the pause action\n{yaml}");
@@ -62,7 +62,7 @@ fn a_classic_plan_becomes_a_plan_that_checks_clean() {
 
     // Controllers. The Simple Controller leaves no trace; its requests stand in the flow.
     has("      - repeat:\n          count: 2");
-    has("      - if:\n          condition: vars.get(\"plan\") == \"gold\"");
+    assert!(yaml.contains("${plan}"), "simple conditions stay native");
     has("      - while:\n          condition: vars.get(\"state\") != \"done\"");
     has("      - think: 1500ms");
     lacks("Group");
@@ -128,4 +128,19 @@ fn files_that_are_not_test_plans_are_refused_with_a_reason() {
     assert!(bt_import::jmx::read_bytes(b"<html></html>").unwrap_err().contains("not a JMeter test plan"));
     assert!(bt_import::jmx::read_bytes(b"not xml at all").unwrap_err().contains("not valid XML"));
     assert!(bt_import::jmx::read_bytes(b"PK\x03\x04broken").unwrap_err().contains("archive"));
+}
+
+#[test]
+fn native_functions_counters_and_csv_options_are_mapped_without_scripts() {
+    let xml=r#"<jmeterTestPlan><hashTree><TestPlan testclass="TestPlan" testname="Native"/><hashTree><ThreadGroup testclass="ThreadGroup" testname="Users"><stringProp name="ThreadGroup.num_threads">1</stringProp></ThreadGroup><hashTree>
+<CounterConfig testclass="CounterConfig" testname="Counter"><stringProp name="CounterConfig.name">n</stringProp><stringProp name="CounterConfig.start">1</stringProp><stringProp name="CounterConfig.end">10</stringProp><stringProp name="CounterConfig.incr">1</stringProp><boolProp name="CounterConfig.per_user">true</boolProp></CounterConfig><hashTree/>
+<RandomVariableConfig testclass="RandomVariableConfig" testname="Random"><stringProp name="variableName">r</stringProp><stringProp name="minimumValue">1</stringProp><stringProp name="maximumValue">9</stringProp><stringProp name="randomSeed">42</stringProp></RandomVariableConfig><hashTree/>
+<CSVDataSet testclass="CSVDataSet" testname="CSV"><stringProp name="filename">data.csv</stringProp><stringProp name="variableNames">name</stringProp><stringProp name="shareMode">shareMode.group</stringProp><boolProp name="ignoreFirstLine">true</boolProp><boolProp name="quotedData">true</boolProp></CSVDataSet><hashTree/>
+<HTTPSamplerProxy testclass="HTTPSamplerProxy" testname="${__P(label,sample)}"><stringProp name="HTTPSampler.domain">localhost</stringProp><stringProp name="HTTPSampler.protocol">http</stringProp><stringProp name="HTTPSampler.path">/${__UUID}/${__Random(1,9,saved)}/${__V(saved)}/${n}</stringProp></HTTPSamplerProxy><hashTree/>
+</hashTree></hashTree></hashTree></jmeterTestPlan>"#;
+    let source=bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();let imported=bt_import::convert(&source,None,"native");let plan:serde_json::Value=bt_plan::source::Source::parse(&imported.yaml).unwrap_or_else(|e|panic!("{}",e.message)).value;
+    let steps=&plan["flows"]["users"]["steps"];
+    assert_eq!(steps[0]["counter"]["variable"],"n");assert_eq!(steps[1]["random"]["seed"],42);assert_eq!(steps[2]["csv"]["sharing"],"workload");assert_eq!(steps[2]["csv"]["header"],true);
+    let path=steps[3]["request"]["path"].as_str().unwrap();for name in ["uuid","random","store","var"]{assert!(path.contains(&format!("${{{name}(")),"{path}");}assert!(bt_plan::template::call_problems(path).is_empty());
+    assert_eq!(imported.report.elements["CounterConfig"].converted,1);assert_eq!(imported.report.elements["RandomVariableConfig"].converted,1);
 }

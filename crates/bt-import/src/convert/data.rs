@@ -53,23 +53,18 @@ impl Converter<'_> {
             "" => ",".to_owned(),
             other => other.to_owned(),
         };
-        let mut names: Vec<String> = element.text("variableNames").split(',').map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()).collect();
-        if names.is_empty() {
-            // JMeter takes the names from the first line of the file.
-            let header = self.files.iter().find(|(path, _)| *path == file).and_then(|(_, bytes)| String::from_utf8_lossy(bytes).lines().next().map(str::to_owned));
-            match header {
-                Some(line) => {
-                    names = line.split(delimiter.as_str()).map(|n| n.trim().trim_matches('"').to_owned()).collect();
-                    notes.push("the names come from the file's first line, which a plan reads as data until a header option exists (WP5)".into());
-                }
-                None => notes.push("the variable names come from the file's first line, which could not be read".into()),
-            }
-        } else if element.flag("ignoreFirstLine", false) {
-            notes.push("\"ignore first line\" is not converted yet (WP5)".into());
-        }
+        let names: Vec<String> = element.text("variableNames").split(',').map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()).collect();
         let mut csv = Map::new();
         csv.insert("file".into(), json!(file));
-        csv.insert("variables".into(), json!(names));
+        if !names.is_empty() { csv.insert("variables".into(), json!(names)); }
+        if element.flag("ignoreFirstLine", false) { csv.insert("header".into(), json!(true)); }
+        if !element.flag("quotedData", false) { csv.insert("quoted".into(), json!(false)); }
+        if element.class == "RandomCSVDataSetConfig" {
+            if element.flag("randomOrder", false) { csv.insert("order".into(), json!("random")); }
+            if element.flag("independentListPerThread", false) { csv.insert("sharing".into(), json!("user")); }
+            if !element.flag("rewindOnTheEndOfList", true) { csv.insert("onEnd".into(), json!("stopUser")); }
+            notes.push("random CSV uses a shuffle per source, reused on recycle; verify plugin-specific ordering".into());
+        }
         if delimiter != "," {
             csv.insert("delimiter".into(), json!(delimiter));
         }
@@ -78,6 +73,7 @@ impl Converter<'_> {
             "shareMode.thread" => {
                 csv.insert("sharing".into(), json!("perUser"));
             }
+            "shareMode.group" => { csv.insert("sharing".into(), json!("workload")); }
             other => notes.push(format!("sharing `{other}` is not converted yet (WP5); the file is shared by all users")),
         }
         if !element.flag("recycle", true) {
@@ -89,5 +85,30 @@ impl Converter<'_> {
         }
         self.data.push(json!({ "csv": csv }));
         self.record(element, if notes.is_empty() { Outcome::Converted } else { Outcome::Review(notes.join("; ")) });
+    }
+}
+
+impl Converter<'_> {
+    /// JMeter data generators advance on their enclosing controller's iteration.
+    pub(super) fn generator(&mut self, element: &Element) -> Option<Value> {
+        let counter=element.class=="CounterConfig";
+        let (name,min,max,step,format,per_user,seed)=if counter {
+            (element.text("CounterConfig.name"),element.text("CounterConfig.start"),element.text("CounterConfig.end"),element.text("CounterConfig.incr"),element.text("CounterConfig.format"),element.flag("CounterConfig.per_user",false),"")
+        } else {(element.text("variableName"),element.text("minimumValue"),element.text("maximumValue"),"1",element.text("outputFormat"),element.flag("perThread",false),element.text("randomSeed"))};
+        let parsed=(min.parse::<i64>(),max.parse::<i64>(),step.parse::<i64>());
+        if name.is_empty()||(!counter&&parsed.1.is_err())||parsed.0.is_err()||(!max.is_empty()&&parsed.1.is_err())||parsed.2.is_err()||(!format.is_empty()&&!format.chars().all(|c|c=='0'))||(!seed.is_empty()&&seed.parse::<u64>().is_err())||element.flag("CounterConfig.reset_on_tg_iteration",false) {
+            self.record(element,Outcome::Review("data generator needs review: computed bounds, reset-on-iteration, or non-zero-padding format are not converted".into()));return None;
+        }
+        let mut value=Map::new();value.insert("variable".into(),json!(name));value.insert("perUser".into(),json!(per_user));
+        if !format.is_empty(){value.insert("format".into(),json!(format));}
+        if counter {
+            value.insert("start".into(),json!(parsed.0.unwrap()));value.insert("step".into(),json!(parsed.2.unwrap()));
+            if !max.is_empty(){value.insert("max".into(),json!(parsed.1.unwrap()));}
+        } else {
+            value.insert("min".into(),json!(parsed.0.unwrap()));value.insert("max".into(),json!(parsed.1.ok()?));
+            if !seed.is_empty(){value.insert("seed".into(),json!(seed.parse::<u64>().unwrap()));}
+        }
+        self.record(element,Outcome::Converted);
+        Some(json!({if counter {"counter"}else{"random"}:value}))
     }
 }

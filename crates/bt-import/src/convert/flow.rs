@@ -5,6 +5,8 @@ use super::*;
 /// A JMeter condition as the JavaScript a plan condition is: `"${x}" == "y"` becomes
 /// `vars.get("x") == "y"`. The second value says whether someone should check it.
 pub(super) fn condition(raw: &str) -> (String, bool) {
+    let native = text(raw.trim());
+    if bt_plan::template::call_problems(&native).is_empty() && bt_plan::condition::parse(&native).is_some() { return (native, false); }
     let mut expression = raw.trim().to_owned();
     let mut review = false;
     // `${__jexl3(...)}` and `${__groovy(...)}` wrap an expression the engine can often run as it is.

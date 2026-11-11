@@ -3,6 +3,14 @@
 use super::*;
 
 impl Checker<'_> {
+    fn condition(&mut self, file:usize, here:&[String], text:&str) {
+        if let Some(expr)=crate::condition::parse(text) {
+            for value in crate::condition::texts(&expr) { self.text(file,here,value); }
+            fn patterns(e:&crate::condition::Expr)->Vec<&str> { use crate::condition::Expr; match e { Expr::Or(a,b)|Expr::And(a,b)=>patterns(a).into_iter().chain(patterns(b)).collect(),Expr::Compare(_,op,b) if op=="matches"=>vec![b],_=>vec![] } }
+            for p in patterns(&expr) { if p.contains("${") { self.error(file,here,"condition-regex","native matches requires a literal pattern"); } else if let Err(e)=regex::Regex::new(p) { self.error(file,here,"condition-regex",format!("invalid condition pattern: {e}")); } }
+        }
+    }
+
     pub(super) fn steps(&mut self, file: usize, base: &[String], steps: &[Step]) {
         for (index, step) in steps.iter().enumerate() {
             let here = at(base, &[&index.to_string(), step.kind()]);
@@ -47,12 +55,14 @@ impl Checker<'_> {
                     if w.condition.trim().is_empty() {
                         self.error(file, &at(&here, &["condition"]), "empty-condition", "`condition` is empty");
                     }
+                    self.condition(file, &at(&here, &["condition"]), &w.condition);
                     self.steps(file, &at(&here, &["steps"]), &w.steps);
                 }
                 Step::If(branch) => {
                     if branch.condition.trim().is_empty() {
                         self.error(file, &at(&here, &["condition"]), "empty-condition", "`condition` is empty");
                     }
+                    self.condition(file, &at(&here, &["condition"]), &branch.condition);
                     self.steps(file, &at(&here, &["then"]), &branch.then);
                     self.steps(file, &at(&here, &["else"]), &branch.otherwise);
                 }
@@ -77,6 +87,8 @@ impl Checker<'_> {
                 }
                 Step::Include(_) => {}
                 Step::Think(think) => self.think(file, &here, think),
+                Step::Counter(c) => self.counter(file, &here, c),
+                Step::Random(r) => self.random(file, &here, r),
                 Step::Csv(csv) => self.csv(file, &here, csv),
                 Step::Set(values) => {
                     for (name, value) in values {

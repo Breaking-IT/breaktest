@@ -15,6 +15,7 @@ use std::path::Path;
 
 mod assert;
 mod data;
+mod functions;
 mod extract;
 mod flow;
 mod request;
@@ -44,6 +45,7 @@ pub(crate) struct HttpDefaults {
 #[derive(Clone, Default)]
 pub(crate) struct Scope {
     pub headers: Vec<(String, String)>,
+    pub data_steps: Vec<Value>,
     pub http: HttpDefaults,
     /// Pauses before each sampler, as `think` values.
     pub timers: Vec<Value>,
@@ -92,7 +94,7 @@ pub(crate) fn unique(wanted: String, taken: &Map<String, Value>) -> String {
 
 /// Text from the JMX as plan text: `$$` is literal in JMeter and an escape in a plan.
 pub(crate) fn text(raw: &str) -> String {
-    raw.replace("$$", "$$$$")
+    functions::translate(raw)
 }
 
 /// A JMeter millisecond value as a plan duration: `250` or `${pause}` become `250ms` and
@@ -156,7 +158,7 @@ impl<'a> Converter<'a> {
     pub fn walk(&mut self, children: &[Element], outer: &Scope) -> Vec<Value> {
         let mut scope = outer.clone();
         self.collect(children, &mut scope);
-        let mut steps = Vec::new();
+        let mut steps = std::mem::take(&mut scope.data_steps);
         for child in children {
             let kind = kind(&child.class);
             if matches!(kind, Kind::Config | Kind::Timer | Kind::PreProcessor | Kind::PostProcessor | Kind::Assertion) {
@@ -204,7 +206,11 @@ impl<'a> Converter<'a> {
                 self.arguments(element);
                 self.record(element, Outcome::Converted);
             }
-            "CSVDataSet" => self.csv(element),
+            "CSVDataSet" | "RandomCSVDataSetConfig" => {
+                let previous = self.data.len(); self.csv(element);
+                scope.data_steps.extend(self.data.drain(previous..));
+            },
+            "CounterConfig" | "RandomVariableConfig" => { if let Some(step)=self.generator(element) { scope.data_steps.push(step); } },
             _ => self.other(element),
         }
     }
