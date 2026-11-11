@@ -11,6 +11,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 OUT=${1:-$ROOT/benches/rig/results/$(date +%Y-%m-%d)-linux-$(uname -m)}
 shift || true
+# Docker needs an absolute path to mount.
+case "$OUT" in /*) ;; *) OUT="$PWD/$OUT" ;; esac
 CORES=${CORES:-8}
 HALF=$((CORES / 2))
 [ -e "$OUT" ] && { echo "$OUT exists; give another directory" >&2; exit 1; }

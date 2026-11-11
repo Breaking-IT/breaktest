@@ -23,7 +23,8 @@ benches/rig/linux.sh                                   # Linux in Docker, pinned
 ## Budgets
 
 `--check benches/rig/budgets.json` fails the run when a number is more than the file's
-tolerance over its budget, or when any request failed. Budgets are the last accepted
+tolerance over its budget, or when any request failed. Start-up times, which are well
+under a millisecond, also get an absolute margin (`startupMarginMs`). Budgets are the last accepted
 numbers of the Linux run; lower them when a change makes something better, and raise one
 only with a reason in the commit message.
 

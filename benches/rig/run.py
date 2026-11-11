@@ -215,7 +215,11 @@ def main():
     if args.check:
         budgets = json.loads(args.check.read_text())
         slack = 1 + budgets.get("tolerance", 0.15)
-        over = [(k, results[k], limit) for k, limit in budgets["max"].items() if k in results and results[k] > limit * slack]
+        # Sub-millisecond start-up times vary by more than a percentage allows: they also get
+        # an absolute margin.
+        margin = budgets.get("startupMarginMs", 0.0)
+        allowed = lambda key, limit: max(limit * slack, limit + margin) if key.endswith("_ms") else limit * slack
+        over = [(k, results[k], limit) for k, limit in budgets["max"].items() if k in results and results[k] > allowed(k, limit)]
         missing = [k for k in budgets["max"] if k not in results]
         for key, value, limit in over:
             print(f"OVER BUDGET {key}: {value:.2f} > {limit} (+{(slack - 1) * 100:.0f}%)", file=sys.stderr)

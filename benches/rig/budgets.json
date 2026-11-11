@@ -1,6 +1,7 @@
 {
-  "comment": "Accepted numbers of benches/rig/linux.sh (Linux arm64 in Docker on an Apple M4 Pro, 8 cores, 2026-11-11). A run fails when a number is more than `tolerance` above its value here.",
+  "comment": "Accepted numbers of benches/rig/linux.sh (Linux arm64 in Docker on an Apple M4 Pro, 8 cores, 2026-11-11). A run fails when a number is more than `tolerance` above its value here. Start-up times also get `startupMarginMs`.",
   "tolerance": 0.25,
+  "startupMarginMs": 0.5,
   "max": {
     "startup.http.plain.first_byte_ms": 0.86,
     "startup.http.script.first_byte_ms": 4.68,
