@@ -460,7 +460,7 @@ impl Server {
                 ))
             }
             "script_api" => Ok(json!({
-            "typescript":include_str!("script-api.txt")}
+            "typescript":include_str!("../../../apps/studio/src/lib/bt.d.ts")}
             )),
             "import_har" | "import_jmx" => self.import(name, args),
             "script_run" => self.script_run(args),
@@ -868,7 +868,8 @@ impl Server {
         }
         let path = self.resolve(string(args, "path")?, false)?;
         let code = read(&path)?;
-        let input=json!({"code":code,"variables":args.get("variables").cloned().unwrap_or(json!({})),"response":args.get("response").cloned().unwrap_or(json!({}))}).to_string();
+        let timeout = args["timeoutSeconds"].as_u64().unwrap_or(5).clamp(1, 120);
+        let input=json!({"code":code,"variables":args.get("variables").cloned().unwrap_or(json!({})),"response":args.get("response").cloned().unwrap_or(json!({})),"dir":path.parent(),"timeoutSeconds":timeout}).to_string();
         if input.len() as u64 > MAX_FILE {
             return Err("Script fixture exceeds 8 MiB".into());
         }
@@ -878,11 +879,7 @@ impl Server {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        self.spawn(
-            cmd,
-            args["timeoutSeconds"].as_u64().unwrap_or(5).clamp(1, 120),
-            Some(input),
-        )
+        self.spawn(cmd, timeout, Some(input))
     }
     fn spawn(&mut self, mut cmd: Command, timeout: u64, input: Option<String>) -> Result<Value> {
         let mut child = cmd.spawn().map_err(err)?;
@@ -1451,11 +1448,22 @@ pub fn script_probe() -> Result<Value> {
         http2: false,
         wire: None,
     };
-    let mut engine = bt_engine::script::Engine::new(&[bt_engine::script::Source {
-        name: "agent script probe".into(),
-        code: string(&data, "code")?.into(),
-        kind: bt_engine::script::Kind::Body,
-    }])?;
+    // `files.*` paths start at the script's folder; the engine's time limit is the caller's,
+    // less a margin, so a runaway script reports a time-limit error before the caller kills
+    // the process.
+    let runtime = bt_engine::script::Runtime::new(
+        data["dir"].as_str().unwrap_or("."),
+        Duration::from_secs(data["timeoutSeconds"].as_u64().unwrap_or(5).clamp(1, 120))
+            - Duration::from_millis(250),
+    );
+    let mut engine = bt_engine::script::Engine::new(
+        &[bt_engine::script::Source {
+            name: "agent script probe".into(),
+            code: string(&data, "code")?.into(),
+            kind: bt_engine::script::Kind::Body,
+        }],
+        &runtime,
+    )?;
     let call = bt_engine::script::Call {
         vars: &vars,
         extra: &extra,
@@ -1465,6 +1473,9 @@ pub fn script_probe() -> Result<Value> {
         user: 1,
         iteration: 0,
         verbose: true,
+        client: None,
+        result: None,
+        state: None,
     };
     let result = engine.run(0, &call);
     Ok(
