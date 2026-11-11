@@ -86,6 +86,13 @@ its bounded queue holds at most 1024 rows of 64 KiB each. Queue saturation or di
 stop new iterations, mark the CSV incomplete in the summary and cause a nonzero exit.
 `--events` emits JSON lines on stdout; `--control` accepts a `stop` line on stdin.
 
+Importing a JMeter or BreakTest test plan (see [docs/FEATURES.md](docs/FEATURES.md) for what is
+converted; the report lists what needs review):
+
+```bash
+bt import-jmx plan.jmx --out plan-folder
+```
+
 Importing a HAR recording as a plan (`--info` only lists its hosts):
 
 ```bash
@@ -126,6 +133,7 @@ crates/bt-plan           plan format: YAML model, loading with includes, static 
 crates/bt-engine         the load engine: plan compiler, HTTP client, step executor, runner, results
 crates/bt-writer-db      BreakTest DB writer (`breaktest-db-v1`)
 crates/bt-writer-csv     streaming CSV request and transaction results
+crates/bt-import         JMX to plan conversion (bt import-jmx)
 crates/bt-cli            the `bt` command
 apps/studio              the Studio: Tauri 2 shell (Rust) and Svelte 5 interface
 schemas/                 generated JSON Schema for editors (`bt schema`)

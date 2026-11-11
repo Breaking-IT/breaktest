@@ -1,0 +1,113 @@
+//! What an import did: per element type, what needs review, what is not converted.
+
+use serde::Serialize;
+use std::collections::BTreeMap;
+
+/// How one element fared.
+pub enum Outcome {
+    Converted,
+    /// Converted, but someone must look at it.
+    Review(String),
+    /// Not converted yet: the engine feature is planned in this work package.
+    Pending(&'static str),
+    /// Has no meaning in a plan (listeners, recorder settings).
+    Ignored,
+    /// Outside what the engine does.
+    Unsupported(String),
+}
+
+#[derive(Debug, Default, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Tally {
+    pub converted: usize,
+    pub review: usize,
+    pub pending: usize,
+    pub ignored: usize,
+    pub unsupported: usize,
+    pub disabled: usize,
+    /// The work package that will convert this element, when it is pending.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub package: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Note {
+    /// Names from the test plan down to the element.
+    pub path: String,
+    pub element: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Script {
+    /// Hash of the source without surrounding space and with Unix line ends.
+    pub hash: String,
+    pub language: String,
+    pub lines: usize,
+    /// The file the original source was written to.
+    pub file: String,
+    pub status: &'static str,
+    /// How many elements carry this same script.
+    pub uses: usize,
+}
+
+#[derive(Debug, Default, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Report {
+    /// Requests written to the plan.
+    pub requests: usize,
+    pub flows: usize,
+    /// Per JMeter element type.
+    pub elements: BTreeMap<String, Tally>,
+    pub review: Vec<Note>,
+    pub unsupported: Vec<Note>,
+    /// JMeter functions (`${__name(...)}`) left in the plan's text, with their number of uses.
+    pub functions: BTreeMap<String, usize>,
+    pub scripts: Vec<Script>,
+}
+
+impl Report {
+    pub fn record(&mut self, class: &str, path: &str, outcome: Outcome) {
+        let tally = self.elements.entry(class.to_owned()).or_default();
+        let note = |reason: String| Note { path: path.to_owned(), element: class.to_owned(), reason };
+        match outcome {
+            Outcome::Converted => tally.converted += 1,
+            Outcome::Review(reason) => {
+                tally.review += 1;
+                self.review.push(note(reason));
+            }
+            Outcome::Pending(package) => {
+                tally.pending += 1;
+                tally.package = Some(package);
+                self.unsupported.push(note(format!("not converted yet ({package})")));
+            }
+            Outcome::Ignored => tally.ignored += 1,
+            Outcome::Unsupported(reason) => {
+                tally.unsupported += 1;
+                self.unsupported.push(note(reason));
+            }
+        }
+    }
+
+    pub fn disabled(&mut self, class: &str) {
+        self.elements.entry(class.to_owned()).or_default().disabled += 1;
+    }
+
+    /// One line for a person.
+    pub fn summary(&self) -> String {
+        let total = |pick: fn(&Tally) -> usize| self.elements.values().map(pick).sum::<usize>();
+        format!(
+            "{} requests in {} flows; elements: {} converted, {} to review, {} not converted yet, {} unsupported, {} ignored, {} disabled; {} scripts to translate; {} JMeter function uses",
+            self.requests,
+            self.flows,
+            total(|t| t.converted),
+            total(|t| t.review),
+            total(|t| t.pending),
+            total(|t| t.unsupported),
+            total(|t| t.ignored),
+            total(|t| t.disabled),
+            self.scripts.len(),
+            self.functions.values().sum::<usize>(),
+        )
+    }
+}

@@ -150,6 +150,33 @@ not collide.
 Done when: tests pass, the rig is within budget, and the scoreboard prints a baseline for
 `~/jmeter`.
 
+**Status: done, 2026-11-11** (branch `parity/wp0-foundation`).
+
+- The model, checks, compiler and executor are split per area: `crates/bt-plan/src/model/`,
+  `crates/bt-plan/src/validate/`, `crates/bt-engine/src/program/`, `crates/bt-engine/src/exec/`.
+- Templates take `${function(...)}` and `${= expression}`. Names and argument counts are in
+  `crates/bt-plan/src/functions.rs`, implementations in `crates/bt-engine/src/functions.rs`.
+- `crates/bt-import` and `bt import-jmx`; conversions are in `convert/`, one file per area,
+  and `registry.rs` names the package each pending element waits for.
+- `tools/corpus.py` writes [corpus-scoreboard.md](corpus-scoreboard.md); [FEATURES.md](FEATURES.md)
+  has the reference and the "how to add" recipes.
+
+Baseline on `~/jmeter` (440 files): all 440 are read and converted, 262 (60%) give a plan that
+passes `bt check`, 92,756 requests are written, 464 different scripts wait for translation.
+
+What differs from the text above, and what the first run showed:
+- The importer builds the plan as data and one writer turns it into YAML
+  (`bt_plan::write::yaml`), so a package adds keys without touching an emitter. The HAR
+  import still has its own text emitter; moving it over is open.
+- Variable names may hold `-` and `.` inside (`${token-1}`): 66 corpus files use such names.
+- `tools/convert_breaktest_jmx.py` is kept for the reviewed `stl_sample` fixture until WP7
+  covers script translation.
+- For WP4: 93 files have regular expressions that Rust's `regex` rejects (Java syntax such as
+  `[\w-.]`, look-around). The engine needs a second regex engine or a translation step.
+- For WP5: JMeter functions are the largest cause of failing checks (139 files).
+- For WP7: disabled elements are skipped and counted; profiles other than the default are
+  not converted; the order of post-processor scripts and extractors on one request is not kept.
+
 ## WP1 Requests
 
 Owns: `crates/bt-engine/src/http.rs`, `lean.rs`, `settings.rs`, `exec/request.rs`, `model/request.rs`.
