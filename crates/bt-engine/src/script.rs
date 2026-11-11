@@ -36,6 +36,14 @@ pub struct Source {
     pub kind: Kind,
 }
 
+/// Whether a script mentions `request` as a name. A `before` script that does not runs
+/// before its request is filled in, so variables it sets reach that request. A mention in a
+/// comment or string only costs that: the request is filled in before the script.
+pub fn uses_request(code: &str) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$';
+    code.match_indices("request").any(|(at, _)| !code[..at].ends_with(word) && !code[at + 7..].starts_with(word))
+}
+
 /// What a script may touch during one call.
 pub struct Call<'a> {
     pub vars: &'a RefCell<Vec<Option<String>>>,
@@ -302,6 +310,14 @@ mod tests {
     fn engine(scripts: &[(&str, Kind)]) -> Engine {
         let sources: Vec<Source> = scripts.iter().enumerate().map(|(i, (code, kind))| Source { name: format!("s{i}"), code: (*code).into(), kind: *kind }).collect();
         Engine::new(&sources, &Runtime::new(".", std::time::Duration::from_secs(5))).unwrap()
+    }
+
+    #[test]
+    fn uses_request_finds_the_name_only() {
+        assert!(uses_request("request.setHeader('a', 'b')"));
+        assert!(uses_request("const u = request.url"));
+        assert!(!uses_request("vars.put('card', '4111')"));
+        assert!(!uses_request("const requests = 1; myrequest(); $request_id"));
     }
 
     #[test]

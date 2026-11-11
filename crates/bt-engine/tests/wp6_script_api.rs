@@ -481,6 +481,30 @@ scenarios: {test: {workloads: [{flow: main, users: 1, iterations: 3}]}}
     assert_eq!(paths(&f).len(), 2);
 }
 
+/// JMeter's PreProcessors run before their sampler is filled in: a variable a `before` hook
+/// sets reaches the same request. Hooks from the first that uses `request` on see the
+/// request filled in, and can change it.
+#[test]
+fn before_hooks_set_variables_for_their_own_request() {
+    let f = fixture(
+        r##"
+flows:
+  main:
+    steps:
+      - request:
+          path: '/card/${card}'
+          before:
+            - script: {inline: 'vars.put("card", "4111-" + vu.iteration);'}
+            - script: {inline: 'vars.put("late", "x"); request.url = request.url + "?seen=" + (request.url.includes("4111") ? "yes" : "no");'}
+            - script: {inline: 'vars.put("card", "changed-too-late");'}
+      - request: {path: '/next/${late}/${card}'}
+scenarios: {test: {workloads: [{flow: main, users: 1, iterations: 2}]}}
+"##,
+    );
+    assert_clean(&run(&f));
+    assert_eq!(paths(&f), ["/card/4111-0?seen=yes", "/next/x/changed-too-late", "/card/4111-1?seen=yes", "/next/x/changed-too-late"]);
+}
+
 #[test]
 fn a_script_over_its_time_limit_fails_the_step_not_the_user() {
     let f = fixture_with(
