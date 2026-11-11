@@ -32,7 +32,11 @@ pub type Function = fn(&mut Context<'_>, &[String], &mut String) -> Result<(), S
 macro_rules! functions {
     ($($name:ident),* $(,)?) => {
         const FUNCTIONS: &[(&str, Function)] = &[$((stringify!($name), $name)),*];
-        $(#[allow(non_snake_case)] fn $name(c: &mut Context<'_>, a: &[String], out: &mut String) -> Result<(), String> { execute(stringify!($name), c, a, out) })*
+        /// Which function to run; matched as an enum, not by comparing names on every call.
+        #[allow(non_camel_case_types)]
+        #[derive(Clone, Copy)]
+        enum Name { $($name),* }
+        $(#[allow(non_snake_case)] fn $name(c: &mut Context<'_>, a: &[String], out: &mut String) -> Result<(), String> { execute(Name::$name, c, a, out) })*
     }
 }
 functions!(
@@ -81,18 +85,18 @@ fn number(s: &str) -> Result<f64, String> {
         .filter(|n| n.is_finite())
         .ok_or_else(|| format!("expected a finite number, got `{s}`"))
 }
-fn execute(name: &str, c: &mut Context<'_>, a: &[String], out: &mut String) -> Result<(), String> {
+fn execute(name: Name, c: &mut Context<'_>, a: &[String], out: &mut String) -> Result<(), String> {
     let value = match name {
-        "lower" => a[0].to_lowercase(),
-        "upper" => a[0].to_uppercase(),
-        "random" => {
+        Name::lower => a[0].to_lowercase(),
+        Name::upper => a[0].to_uppercase(),
+        Name::random => {
             let (min, max) = (integer(&a[0])?, integer(&a[1])?);
             if min > max {
                 return Err("random min exceeds max".into());
             }
             c.rng.i64(min..=max).to_string()
         }
-        "randomString" => {
+        Name::randomString => {
             let n = integer(&a[0])?;
             if !(0..=1_048_576).contains(&n) {
                 return Err("randomString length must be 0..1048576".into());
@@ -106,7 +110,7 @@ fn execute(name: &str, c: &mut Context<'_>, a: &[String], out: &mut String) -> R
                 .collect();
             (0..n).map(|_| chars[c.rng.usize(..chars.len())]).collect()
         }
-        "uuid" => {
+        Name::uuid => {
             let mut b = [0u8; 16];
             c.rng.fill(&mut b);
             b[6] = (b[6] & 15) | 64;
@@ -121,12 +125,12 @@ fn execute(name: &str, c: &mut Context<'_>, a: &[String], out: &mut String) -> R
                 &hex[20..]
             )
         }
-        "time" => dates::time(a.first().map(String::as_str).unwrap_or(""))?,
-        "timeShift" => dates::shift(&a[0], &a[1], a.get(2).map(String::as_str))?,
-        "epochMs" => chrono::Local::now().timestamp_millis().to_string(),
-        "epochSeconds" => chrono::Local::now().timestamp().to_string(),
-        "urlEncode" => url::form_urlencoded::byte_serialize(a[0].as_bytes()).collect(),
-        "urlDecode" => {
+        Name::time => dates::time(a.first().map(String::as_str).unwrap_or(""))?,
+        Name::timeShift => dates::shift(&a[0], &a[1], a.get(2).map(String::as_str))?,
+        Name::epochMs => chrono::Local::now().timestamp_millis().to_string(),
+        Name::epochSeconds => chrono::Local::now().timestamp().to_string(),
+        Name::urlEncode => url::form_urlencoded::byte_serialize(a[0].as_bytes()).collect(),
+        Name::urlDecode => {
             // Form URL decoding: '+' is a space, percent escapes are UTF-8.
             let bytes = a[0].as_bytes();
             let mut result = Vec::new();
@@ -151,14 +155,14 @@ fn execute(name: &str, c: &mut Context<'_>, a: &[String], out: &mut String) -> R
             }
             String::from_utf8(result).map_err(|_| "decoded URL is not UTF-8")?
         }
-        "base64" => base64::engine::general_purpose::STANDARD.encode(a[0].as_bytes()),
-        "base64Decode" => String::from_utf8(
+        Name::base64 => base64::engine::general_purpose::STANDARD.encode(a[0].as_bytes()),
+        Name::base64Decode => String::from_utf8(
             base64::engine::general_purpose::STANDARD
                 .decode(&a[0])
                 .map_err(|_| "invalid base64")?,
         )
         .map_err(|_| "decoded base64 is not UTF-8")?,
-        "digest" => match a[0].to_ascii_lowercase().replace('-', "").as_str() {
+        Name::digest => match a[0].to_ascii_lowercase().replace('-', "").as_str() {
             "md5" => hex(&md5::Md5::digest(&a[1])),
             "sha1" => hex(&sha1::Sha1::digest(&a[1])),
             "sha256" => hex(&sha2::Sha256::digest(&a[1])),
@@ -166,9 +170,9 @@ fn execute(name: &str, c: &mut Context<'_>, a: &[String], out: &mut String) -> R
             "sha512" => hex(&sha2::Sha512::digest(&a[1])),
             _ => return Err("digest supports MD5, SHA-1, SHA-256, SHA-384, SHA-512".into()),
         },
-        "unescapeHtml" => html_escape::decode_html_entities(&a[0]).into_owned(),
-        "escapeHtml" => html_escape::encode_safe(&a[0]).into_owned(),
-        "char" => {
+        Name::unescapeHtml => html_escape::decode_html_entities(&a[0]).into_owned(),
+        Name::escapeHtml => html_escape::encode_safe(&a[0]).into_owned(),
+        Name::char => {
             let mut s = String::new();
             for arg in a {
                 let n = integer(arg)?;
@@ -181,7 +185,7 @@ fn execute(name: &str, c: &mut Context<'_>, a: &[String], out: &mut String) -> R
             }
             s
         }
-        "substring" => {
+        Name::substring => {
             let start = integer(&a[1])?;
             let end = if let Some(e) = a.get(2) {
                 integer(e)?
@@ -196,9 +200,9 @@ fn execute(name: &str, c: &mut Context<'_>, a: &[String], out: &mut String) -> R
                 .take((end - start) as usize)
                 .collect()
         }
-        "replace" => a[0].replace(&a[1], &a[2]),
-        "length" => a[0].chars().count().to_string(),
-        "sum" => {
+        Name::replace => a[0].replace(&a[1], &a[2]),
+        Name::length => a[0].chars().count().to_string(),
+        Name::sum => {
             let mut total = 0.;
             for arg in a {
                 total += number(arg)?;
@@ -208,32 +212,31 @@ fn execute(name: &str, c: &mut Context<'_>, a: &[String], out: &mut String) -> R
             }
             total.to_string()
         }
-        "pick" => a[c.rng.usize(..a.len())].clone(),
-        "env" => std::env::var(&a[0])
+        Name::pick => a[c.rng.usize(..a.len())].clone(),
+        Name::env => std::env::var(&a[0])
             .ok()
             .or_else(|| a.get(1).cloned())
             .unwrap_or_default(),
-        "param" => c
+        Name::param => c
             .params
             .get(&a[0])
             .cloned()
             .or_else(|| a.get(1).cloned())
             .unwrap_or_default(),
-        "var" => c
+        Name::var => c
             .get(&a[0])
             .or_else(|| a.get(1).cloned())
             .unwrap_or_else(|| format!("${{{}}}", a[0])),
-        "defined" => c.get(&a[0]).is_some().to_string(),
-        "iteration" => c.iteration.to_string(),
-        "user" => c.user.to_string(),
-        "store" => {
+        Name::defined => c.get(&a[0]).is_some().to_string(),
+        Name::iteration => c.iteration.to_string(),
+        Name::user => c.user.to_string(),
+        Name::store => {
             if !bt_plan::template::is_name(&a[0]) {
                 return Err("store needs a valid variable name".into());
             }
             c.set(&a[0], a[1].clone());
             a[1].clone()
         }
-        _ => return Err(format!("unknown function {name}")),
     };
     out.push_str(&value);
     Ok(())

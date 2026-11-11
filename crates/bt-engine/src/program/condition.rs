@@ -1,5 +1,4 @@
 use super::*;
-use regex::Regex;
 pub enum Condition {
     Native(NativeCondition),
     Script(usize),
@@ -7,8 +6,10 @@ pub enum Condition {
 pub enum NativeCondition {
     Or(Box<Self>, Box<Self>),
     And(Box<Self>, Box<Self>),
-    Compare(Tpl, String, Tpl),
-    Matches(Tpl, Regex),
+    /// Left, operator, right, and whether `==`/`!=` compare as numbers.
+    Compare(Tpl, String, Tpl, bool),
+    /// The same regular expressions as extractors: Java syntax, `${...}` filled in per use.
+    Matches(Tpl, Rx),
     Bool(Tpl),
 }
 impl Compiler<'_> {
@@ -35,21 +36,11 @@ impl Compiler<'_> {
                 Box::new(self.native_condition(*b)),
             ),
             Expr::Bool(a) => NativeCondition::Bool(self.tpl(&a)),
-            Expr::Compare(a, op, b) if op == "matches" => {
-                let re = if b.contains("${") {
-                    Err("native matches requires a literal regular expression".into())
-                } else {
-                    Regex::new(&b).map_err(|e| format!("invalid condition regex: {e}"))
-                };
-                match re {
-                    Ok(re) => NativeCondition::Matches(self.tpl(&a), re),
-                    Err(e) => {
-                        self.errors.push(e);
-                        NativeCondition::Bool(Tpl::literal("false"))
-                    }
-                }
-            }
-            Expr::Compare(a, op, b) => NativeCondition::Compare(self.tpl(&a), op, self.tpl(&b)),
+            Expr::Compare(a, op, b, _) if op == "matches" => match self.rx("condition", &b) {
+                Some(rx) => NativeCondition::Matches(self.tpl(&a), rx),
+                None => NativeCondition::Bool(Tpl::literal("false")),
+            },
+            Expr::Compare(a, op, b, numeric) => NativeCondition::Compare(self.tpl(&a), op, self.tpl(&b), numeric),
         }
     }
 }

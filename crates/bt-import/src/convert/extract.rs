@@ -3,16 +3,24 @@
 use super::*;
 
 /// JMeter's match number: 1 or blank is the first match, 0 a random one, negative all.
-fn which(raw: &str, notes: &mut Vec<String>) -> Option<Value> {
+fn which(raw: &str) -> Option<Value> {
     match raw.trim().parse::<i64>() {
         Ok(0) => Some(json!("random")),
-        Ok(n) if n < 0 => {
-            notes.push("all matches: the variables name_1, name_2, … and name_matchNr are not created yet (WP4)".into());
-            Some(json!("all"))
-        }
+        // All matches; `entry` adds `compat: jmeterNames` for name_1 … name_matchNr.
+        Ok(n) if n < 0 => Some(json!("all")),
         Ok(n) if n > 1 => Some(json!(n)),
         _ => None,
     }
+}
+
+/// What an extractor does when nothing matches.
+enum Fallback {
+    /// The request fails.
+    Required,
+    /// The variable gets this value.
+    Default(Value),
+    /// The variable keeps its value.
+    Keep,
 }
 
 impl Converter<'_> {
@@ -20,19 +28,34 @@ impl Converter<'_> {
     pub(super) fn extractor(&mut self, element: &Element) -> Vec<(String, Value)> {
         let mut notes: Vec<String> = Vec::new();
         let mut out = Vec::new();
-        // JMeter leaves the variable alone when nothing matches; a plan extractor without a
-        // default fails the request. Until `required` exists (WP4), a default keeps the
-        // request passing unless the JMX asks for a failure.
-        let fallback = |prefix: &str, default_key: &str, element: &Element| -> Option<Value> {
+        // What JMeter does when nothing matches: with "fail on no match" the sample fails;
+        // with a default (or "use empty default value") the variable gets it; otherwise the
+        // variable keeps its value, which is `required: false`.
+        let fallback = |prefix: &str, default_key: &str, element: &Element| -> Fallback {
             let given = element.text(default_key);
-            if element.flag(&format!("{prefix}.fail_on_no_match"), false) && given.is_empty() { None } else { Some(json!(text(given))) }
+            if element.flag(&format!("{prefix}.fail_on_no_match"), false) && given.is_empty() {
+                Fallback::Required
+            } else if !given.is_empty() || element.flag(&format!("{prefix}.default_empty_value"), false) {
+                Fallback::Default(json!(text(given)))
+            } else {
+                Fallback::Keep
+            }
         };
-        let entry = |name: &str, mut body: Map<String, Value>, selected: Option<Value>, default: Option<Value>| {
+        let entry = |name: &str, mut body: Map<String, Value>, selected: Option<Value>, fallback: Fallback| {
             if let Some(selected) = selected {
+                if selected == json!("all") {
+                    body.insert("compat".into(), json!("jmeterNames"));
+                }
                 body.insert("match".into(), selected);
             }
-            if let Some(default) = default {
-                body.insert("default".into(), default);
+            match fallback {
+                Fallback::Required => {}
+                Fallback::Default(default) => {
+                    body.insert("default".into(), default);
+                }
+                Fallback::Keep => {
+                    body.insert("required".into(), json!(false));
+                }
             }
             if name.trim().is_empty() { None } else { Some((name.trim().to_owned(), Value::Object(body))) }
         };
@@ -44,7 +67,16 @@ impl Converter<'_> {
                     "true" => {
                         body.insert("source".into(), json!("responseHeaders"));
                     }
-                    other => notes.push(format!("extracting from `{other}` is not converted yet (WP4); the body is used")),
+                    "request_headers" => {
+                        body.insert("from".into(), json!("requestHeaders"));
+                    }
+                    "URL" => {
+                        body.insert("from".into(), json!("url"));
+                    }
+                    "code" => {
+                        body.insert("from".into(), json!("status"));
+                    }
+                    other => notes.push(format!("extracting from `{other}` is not converted yet (WP7); the body is used")),
                 }
                 body.insert("regex".into(), json!(text(element.text("RegexExtractor.regex"))));
                 match element.text("RegexExtractor.template").trim() {
@@ -59,7 +91,7 @@ impl Converter<'_> {
                         None => notes.push(format!("the template `{template}` joins several groups; group 1 is used")),
                     },
                 }
-                let selected = which(element.text("RegexExtractor.match_number"), &mut notes);
+                let selected = which(element.text("RegexExtractor.match_number"));
                 out.extend(entry(element.text("RegexExtractor.refname"), body, selected, fallback("RegexExtractor", "RegexExtractor.default", element)));
             }
             "JSONPostProcessor" => {
@@ -68,16 +100,17 @@ impl Converter<'_> {
                 for (index, name) in names.iter().enumerate() {
                     let mut body = Map::new();
                     body.insert("jsonpath".into(), json!(text(paths.get(index).map(String::as_str).unwrap_or("").trim())));
-                    let selected = which(numbers.get(index).map(String::as_str).unwrap_or(""), &mut notes);
+                    let selected = which(numbers.get(index).map(String::as_str).unwrap_or(""));
                     let given = defaults.get(index).cloned().unwrap_or_default();
-                    let default = if element.flag("JSONPostProcessor.fail_on_no_match", false) && given.is_empty() { None } else { Some(json!(text(&given))) };
+                    // The JSON extractor always writes its default, also an empty one.
+                    let default = if element.flag("JSONPostProcessor.fail_on_no_match", false) && given.is_empty() { Fallback::Required } else { Fallback::Default(json!(text(&given))) };
                     out.extend(entry(name, body, selected, default));
                 }
             }
             "BoundaryExtractor" => {
                 let mut body = Map::new();
                 body.insert("boundary".into(), json!({ "left": text(element.text("BoundaryExtractor.lboundary")), "right": text(element.text("BoundaryExtractor.rboundary")) }));
-                let selected = which(element.text("BoundaryExtractor.match_number"), &mut notes);
+                let selected = which(element.text("BoundaryExtractor.match_number"));
                 out.extend(entry(element.text("BoundaryExtractor.refname"), body, selected, fallback("BoundaryExtractor", "BoundaryExtractor.default", element)));
             }
             "HtmlExtractor" => {
@@ -86,16 +119,16 @@ impl Converter<'_> {
                 if let Some(attribute) = element.given("HtmlExtractor.attribute") {
                     body.insert("group".into(), json!(text(attribute)));
                 }
-                let selected = which(element.text("HtmlExtractor.match_number"), &mut notes);
+                let selected = which(element.text("HtmlExtractor.match_number"));
                 out.extend(entry(element.text("HtmlExtractor.refname"), body, selected, fallback("HtmlExtractor", "HtmlExtractor.default", element)));
             }
             "XPathExtractor" | "XPath2Extractor" => {
                 let prefix = if element.class == "XPath2Extractor" { "XPathExtractor2" } else { "XPathExtractor" };
                 let mut body = Map::new();
                 body.insert("xpath".into(), json!(text(element.text(&format!("{prefix}.xpathQuery")))));
-                let selected = which(element.text(&format!("{prefix}.matchNumber")), &mut notes);
+                let selected = which(element.text(&format!("{prefix}.matchNumber")));
                 if element.given(&format!("{prefix}.namespaces")).is_some() {
-                    notes.push("namespaces are not converted (WP4)".into());
+                    notes.push("namespaces are not converted yet (WP7)".into());
                 }
                 out.extend(entry(element.text(&format!("{prefix}.refname")), body, selected, fallback(prefix, &format!("{prefix}.default"), element)));
             }
@@ -105,7 +138,7 @@ impl Converter<'_> {
             }
         }
         if element.text("Sample.scope").trim() == "variable" {
-            notes.push("extracting from a variable is not converted yet (WP4); the response is used".into());
+            notes.push("extracting from a variable is not converted yet (WP7); the response is used".into());
         }
         if out.is_empty() {
             notes.push("the extractor has no variable name".into());

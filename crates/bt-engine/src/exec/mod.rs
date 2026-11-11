@@ -168,7 +168,7 @@ impl<'p> User<'p> {
                         Err(error) => drop(self.script_failed(*id, &error, None)),
                     }
                 }
-                plain => Tpl(vec![plain.clone()]).render_into(&self.vars.borrow(), &self.program.vars, out),
+                plain => Tpl::segment_into(plain, &self.vars.borrow(), &self.program.vars, out),
             }
         }
     }

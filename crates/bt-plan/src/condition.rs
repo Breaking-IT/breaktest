@@ -3,7 +3,9 @@
 pub enum Expr {
     Or(Box<Expr>, Box<Expr>),
     And(Box<Expr>, Box<Expr>),
-    Compare(String, String, String),
+    /// Left, operator, right, and whether `==`/`!=` compare as numbers (one side is a bare
+    /// number literal, as `${n} == 0`; JavaScript and JEXL compare those numerically).
+    Compare(String, String, String, bool),
     Bool(String),
 }
 fn split<'a>(s: &'a str, op: &str) -> Option<(&'a str, &'a str)> {
@@ -104,7 +106,8 @@ fn parse_inner(s: &str, depth: usize) -> Option<Expr> {
     }
     for op in ["==", "!=", "<=", ">=", "<", ">", " contains ", " matches "] {
         if let Some((a, b)) = split(s, op) {
-            return Some(Expr::Compare(operand(a)?, op.trim().into(), operand(b)?));
+            let numeric = [a, b].iter().any(|s| s.trim().parse::<f64>().is_ok());
+            return Some(Expr::Compare(operand(a)?, op.trim().into(), operand(b)?, numeric));
         }
     }
     if let Some(name) = s.strip_prefix("defined(").and_then(|s| s.strip_suffix(')')) {
@@ -118,7 +121,7 @@ fn parse_inner(s: &str, depth: usize) -> Option<Expr> {
 pub fn texts(expr: &Expr) -> Vec<&str> {
     match expr {
         Expr::And(a, b) | Expr::Or(a, b) => texts(a).into_iter().chain(texts(b)).collect(),
-        Expr::Compare(a, _, b) => vec![a, b],
+        Expr::Compare(a, _, b, _) => vec![a, b],
         Expr::Bool(a) => vec![a],
     }
 }
