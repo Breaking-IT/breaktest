@@ -166,41 +166,48 @@ scenarios:
         iterations: 1
 `;
 
-function previewOutline(doc: Document): OutlineNode[] {
+export function previewOutline(doc: Document): OutlineNode[] {
   const lines = new LineIndex(doc.toString());
+  const at = (node: any) => lines.lineOf(node?.range?.[0] ?? 0);
   const steps = (node: unknown, base: string[]): OutlineNode[] => {
     if (!isSeq(node)) return [];
     return node.items.flatMap((item, index) => {
-      if (!isMap(item) || item.items.length === 0) return [];
-      const pair = item.items.find(pair=>String(pair.key) !== "enabled");
+      if (!isMap(item)) return [];
+      const pair = item.items.find(pair => String(pair.key) !== "enabled");
       if (!pair) return [];
-      const kind = String((pair.key as { value?: unknown }).value);
-      const value = pair.value as any;
+      const kind = String(pair.key), value = pair.value;
       const path = [...base, String(index), kind];
-      const get = (key: string) => (isMap(value) ? value.get(key) : undefined);
-      const label = String(get("name") ?? get("path") ?? (typeof value?.value === "string" ? value.value : kind));
-      const detail = kind === "request" ? `${get("method") ?? "GET"} ${get("path") ?? get("url") ?? ""}` : "";
-      return [{ disabled: item.get("enabled") === false, kind, label, detail, path, line: lines.lineOf((item.range ?? [0])[0]), children: steps(isMap(value) ? value.get("steps", true) : null, [...path, "steps"]) }];
+      const get = (key: string) => isMap(value) ? value.get(key) : undefined;
+      const children = kind === 'once' ? steps(value, path) : isMap(value) ?
+        ['steps', 'then', 'else'].flatMap(key => steps(value.get(key, true), [...path,key])) : [];
+      const options = isMap(value) ? value.get('options', true) : undefined;
+      if (isSeq(options)) options.items.forEach((option,i) => {if(isMap(option))children.push(...steps(option.get('steps',true),[...path,'options',String(i),'steps']));});
+      const label = String(get('name') ?? get('path') ?? get('variable') ?? (typeof (value as any)?.value === 'string' ? (value as any).value : kind));
+      return [{disabled:item.get('enabled') === false,kind,label,detail:kind === 'request' ? `${get('method') ?? 'GET'} ${get('path') ?? get('url') ?? ''}` : '',path,line:at(item),children}];
     });
   };
-  const out: OutlineNode[] = [];
-  const flows = doc.get("flows", true);
-  if (isMap(flows)) {
-    for (const pair of flows.items) {
-      const id = String((pair.key as any).value);
-      const flow = pair.value as any;
-      out.push({ kind: "flow", label: String(flow?.get?.("name") ?? id), detail: id, path: ["flows", id], line: lines.lineOf(((pair.key as any).range ?? [0])[0]), children: steps(flow?.get?.("steps", true), ["flows", id, "steps"]) });
+  const out: OutlineNode[] = [{kind:'defaults',label:'Settings',detail:'',path:['defaults'],line:at(doc.get('defaults',true)),children:[]}];
+  for(const collection of ['flows','fragments']) {
+    const entries = doc.get(collection,true);
+    if(!isMap(entries))continue;
+    for(const pair of entries.items) {
+      const id=String(pair.key), flow=pair.value;
+      if(!isMap(flow))continue;
+      const path=[collection,id];
+      out.push({kind:collection==='flows'?'flow':'fragment',label:String(flow.get('name') ?? id),detail:id,path,line:at(pair.key),children:['setup','steps','teardown'].flatMap(key=>steps(flow.get(key,true),[...path,key]))});
     }
   }
-  const groups = doc.get("headerProfiles", true);
-  if (isMap(groups)) for (const pair of groups.items) { const id=String(pair.key); out.push({kind:"headerProfile",label:id,detail:"headers",path:["headerProfiles",id],line:lines.lineOf((pair.key as any).range?.[0]??0),children:[]}); }
-  const scenarios = doc.get("scenarios", true);
-  if (isMap(scenarios)) {
-    for (const pair of scenarios.items) {
-      const id = String((pair.key as any).value);
-      out.push({ kind: "scenario", label: id, detail: "", path: ["scenarios", id], line: lines.lineOf(((pair.key as any).range ?? [0])[0]), children: [] });
-    }
+  const groups=doc.get('headerProfiles',true);
+  if(isMap(groups))for(const pair of groups.items){const id=String(pair.key);out.push({kind:'headerProfile',label:id,detail:'headers',path:['headerProfiles',id],line:at(pair.key),children:[]});}
+  const scenarios=doc.get('scenarios',true);
+  if(isMap(scenarios))for(const pair of scenarios.items){
+    const id=String(pair.key), scenario=pair.value;
+    const workloads=isMap(scenario)?scenario.get('workloads',true):undefined;
+    const children:OutlineNode[]=isSeq(workloads)?workloads.items.flatMap((workload,i)=>isMap(workload)?[{kind:'workload',label:String(workload.get('name')??workload.get('flow')??'Workload'),detail:'',path:['scenarios',id,'workloads',String(i)],line:at(workload),children:[]}]:[]):[];
+    out.push({kind:'scenario',label:id,detail:'',disabled:isMap(scenario)&&scenario.get('enabled')===false,path:['scenarios',id],line:at(pair.key),children});
   }
+  const profiles=doc.get('profiles',true);
+  if(isMap(profiles))for(const pair of profiles.items){const id=String(pair.key);out.push({kind:'profile',label:id,detail:'',path:['profiles',id],line:at(pair.key),children:[]});}
   return out;
 }
 

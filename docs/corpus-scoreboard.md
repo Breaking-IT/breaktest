@@ -5,8 +5,8 @@
 | Files | Count | Share |
 |---|---:|---:|
 | Read and converted | 440 | 100% |
-| Result passes `bt check` | 274 | 62% |
-| Nothing left to review, convert or translate | 91 | 21% |
+| Result passes `bt check` | 376 | 85% |
+| Nothing left to review, convert or translate | 93 | 21% |
 | Could not be read | 0 | 0% |
 
 Scripts to translate: 6211 uses of 626 different scripts.
@@ -25,7 +25,7 @@ Converted: written to the plan. Review: written, with a note. Pending: waits for
 | HeaderManager | 339 | 80796 | 0 | 0 | 0 | 0 | 2 |  |
 | ConfigTestElement | 327 | 331 | 0 | 0 | 0 | 0 | 5 |  |
 | ResponseAssertion | 264 | 2875 | 1335 | 0 | 0 | 0 | 125 |  |
-| RegexExtractor | 263 | 9871 | 2795 | 0 | 0 | 0 | 2369 |  |
+| RegexExtractor | 263 | 10572 | 2094 | 0 | 0 | 0 | 2369 |  |
 | JSR223Sampler | 211 | 0 | 2684 | 0 | 0 | 0 | 1332 |  |
 | TestAction | 196 | 2680 | 0 | 0 | 0 | 0 | 638 |  |
 | IfController | 177 | 1992 | 694 | 0 | 0 | 0 | 450 |  |
@@ -36,8 +36,8 @@ Converted: written to the plan. Review: written, with a note. Pending: waits for
 | JSR223PostProcessor | 166 | 0 | 1428 | 0 | 0 | 0 | 998 |  |
 | TestFragmentController | 163 | 170 | 0 | 0 | 0 | 0 | 7 |  |
 | JSR223PreProcessor | 162 | 0 | 640 | 0 | 0 | 0 | 192 |  |
-| ModuleController | 158 | 964 | 739 | 0 | 0 | 0 | 237 |  |
-| JSONPostProcessor | 154 | 725 | 317 | 0 | 0 | 0 | 196 |  |
+| ModuleController | 158 | 1004 | 699 | 0 | 0 | 0 | 237 |  |
+| JSONPostProcessor | 154 | 1002 | 40 | 0 | 0 | 0 | 196 |  |
 | CounterConfig | 119 | 23 | 426 | 0 | 0 | 0 | 1 |  |
 | WhileController | 114 | 311 | 53 | 0 | 0 | 0 | 36 |  |
 | DNSCacheManager | 99 | 7 | 28 | 0 | 0 | 0 | 65 |  |
@@ -53,7 +53,7 @@ Converted: written to the plan. Review: written, with a note. Pending: waits for
 | AuthManager | 38 | 8 | 99 | 0 | 0 | 0 | 2 |  |
 | BreakTestAiKnowledge | 34 | 0 | 0 | 0 | 0 | 29 | 5 |  |
 | GaussianRandomTimer | 25 | 184 | 129 | 0 | 0 | 0 | 0 |  |
-| XPath2Extractor | 21 | 0 | 57 | 0 | 0 | 0 | 92 |  |
+| XPath2Extractor | 21 | 57 | 0 | 0 | 0 | 0 | 92 |  |
 | ForkController | 20 | 0 | 0 | 71 | 0 | 0 | 0 | WP2 |
 | RandomCSVDataSetConfig | 19 | 0 | 15 | 0 | 0 | 0 | 10 |  |
 | ConstantTimer | 18 | 324 | 0 | 0 | 0 | 0 | 0 |  |
@@ -108,7 +108,6 @@ Converted: written to the plan. Review: written, with a note. Pending: waits for
 
 | Code | Files | Errors |
 |---|---:|---:|
-| `regex` | 135 | 2221 |
 | `missing-file` | 19 | 90 |
 | `template` | 12 | 32 |
 | `variable-name` | 13 | 26 |

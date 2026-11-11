@@ -159,10 +159,11 @@
     <strong>{menu.node?.label ?? "Plan"}</strong>
     <button onclick={() => { menu = null; onNew(); }}>New test plan…</button>
     <button disabled={!current} onclick={() => add("flow")}>Add flow</button>
+    <button disabled={!current} onclick={() => add("fragment")}>Add reusable fragment</button>
     {#if menu.node}<button onclick={()=>{if(menu?.node)onToggleFlag(menu.node);menu=null;}}>Toggle flag</button>{/if}
     {#if canDisable(menu.node)}<button disabled={!current} onclick={()=>{if(menu?.node)onToggleEnabled(menu.node);menu=null;}}>{menu.node?.disabled || menu.node?.detail === 'off' ? 'Enable' : 'Disable'}</button>{/if}
     {#if canInsert(menu.node)}
-      <label>Insert <select bind:value={insertion}><option value="inside">Inside controller / after step</option>{#if menu.node?.kind !== "flow"}<option value="before">Before selected</option><option value="after">After selected</option>{/if}</select></label>
+      <label>Insert <select bind:value={insertion}><option value="inside">Inside controller / after step</option>{#if !["flow", "fragment"].includes(menu.node?.kind ?? "")}<option value="before">Before selected</option><option value="after">After selected</option>{/if}</select></label>
       <div class="element-groups">
         {#each elementGroups as group}
           <details><summary>{group.label}</summary><div class="submenu">{#each elements.filter(element=>group.kinds.includes(element.kind)) as element}<button disabled={!current} onclick={() => add(element.kind)}>{element.label}</button>{/each}</div></details>

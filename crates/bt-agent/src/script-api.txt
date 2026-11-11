@@ -1,0 +1,8 @@
+// API verified against the installed engine before WP6 integration.
+declare const vars: { get(name: string): string | undefined; put(name: string, value: unknown): void; set(name: string, value: unknown): void; has(name: string): boolean; remove(name: string): void };
+declare const log: { debug(message: unknown): void; info(message: unknown): void; warn(message: unknown): void; error(message: unknown): void };
+declare const console: typeof log & { log(message: unknown): void };
+declare function fail(message: unknown): void;
+declare const vu: { readonly id: number; readonly iteration: number };
+declare const response: { readonly status: number; readonly body: string; header(name: string): string | undefined; json(): unknown; select(selector: string, html?: string): unknown };
+declare const request: { method: string; url: string; body: string; header(name: string): string | undefined; setHeader(name: string, value: string): void; removeHeader(name: string): void };
