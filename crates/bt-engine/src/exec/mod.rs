@@ -52,6 +52,9 @@ pub struct User<'p> {
     pub on_error: OnError,
     /// Variables scripts created under names the plan does not use.
     pub extra: RefCell<std::collections::HashMap<String, String>>,
+    /// The matches of the last `which: all` extraction per variable, so `forEach` gets them
+    /// whole even when one holds a newline. Empty (no allocation) unless the plan uses `all`.
+    pub lists: RefCell<std::collections::HashMap<usize, Vec<String>>>,
     /// The worker thread's script engine, shared by its users.
     pub scripts: Option<Rc<RefCell<crate::script::Engine>>>,
     pub id: u64,
@@ -92,6 +95,7 @@ impl<'p> User<'p> {
             csv_cursors: RefCell::new(vec![0; program.csv_sources]),
             on_error,
             extra: RefCell::new(std::collections::HashMap::new()),
+            lists: RefCell::new(std::collections::HashMap::new()),
             scripts,
             id,
             iteration: Cell::new(0),
@@ -174,8 +178,9 @@ impl<'p> User<'p> {
     fn evaluate(&self, request: &Request, response: &Response, elapsed: Duration, prepared: Option<&Prepared>) -> Vec<String> {
         let seen = Seen { response, text: String::from_utf8_lossy(&response.body), json: std::cell::OnceCell::new(), elapsed, prepared };
         let mut problems = Vec::new();
-        self.check(request, &seen, &mut problems);
+        // As in JMeter: extractors first, so assertions see what this response set.
         self.extract(request, &seen, &mut problems);
+        self.check(request, &seen, &mut problems);
         problems
     }
 }

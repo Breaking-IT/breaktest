@@ -358,10 +358,17 @@ impl<'p> User<'p> {
                     }
                     Node::ForEach { items, slot, steps } => {
                         let values: Vec<String> = match items {
-                            Items::Variable(source) => self.vars.borrow()[*source]
-                                .as_deref()
-                                .map(|v| v.lines().map(str::to_owned).collect())
-                                .unwrap_or_default(),
+                            Items::Variable(source) => {
+                                let vars = self.vars.borrow();
+                                let lists = self.lists.borrow();
+                                match (vars[*source].as_deref(), lists.get(source)) {
+                                    // Still the value a `which: all` extractor wrote: its
+                                    // matches, whole, even those holding a newline.
+                                    (Some(value), Some(list)) if list.join("\n") == value => list.clone(),
+                                    (Some(value), _) => value.lines().map(str::to_owned).collect(),
+                                    (None, _) => Vec::new(),
+                                }
+                            }
                             Items::List(list) => list.iter().map(|tpl| self.render(tpl)).collect(),
                         };
                         for value in values {

@@ -108,8 +108,15 @@ impl<'p> User<'p> {
                     found.into_iter().nth(index)
                 }
                 Which::Nth(n) => found.into_iter().nth(n - 1),
-                Which::All => Some(found.join("\n")),
+                Which::All => {
+                    let joined = found.join("\n");
+                    self.lists.borrow_mut().insert(extractor.slot, found);
+                    Some(joined)
+                }
             };
+            if chosen.is_none() && matches!(extractor.which, Which::All) {
+                self.lists.borrow_mut().remove(&extractor.slot);
+            }
             match chosen.or_else(|| extractor.default.as_ref().map(|d| self.render(d))) {
                 Some(value) => self.set(extractor.slot, value),
                 None if extractor.required => problems.push(format!("extractor `{}` found nothing: {}", self.program.vars[extractor.slot], extractor.what)),
