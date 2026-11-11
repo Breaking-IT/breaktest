@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
+  import ChatMarkdown from './ChatMarkdown.svelte';
   import {emptyChat, type ChatState} from './agent-chat';
   let {path, preview=false, sync, onClose, onUndo}: {path:string; preview?:boolean; sync:()=>Promise<void>; onClose:()=>void; onUndo?:()=>void}=$props();
   let agent=$state(localStorage.getItem('bt-agent') ?? 'codex');
@@ -10,10 +11,11 @@
   let transcript:HTMLDivElement;
   let follow=$state(true);
   let generation=0;
+  let loading=$state(false);
   $effect(()=>{
     const currentPath=path,currentAgent=agent,round=++generation;
-    chat=emptyChat(currentPath,currentAgent);fresh=false;error='';draft='';
-    if(!preview)void invoke<ChatState>('agent_chat_state',{path:currentPath,agent:currentAgent}).then(value=>{if(round===generation)chat=value;}).catch(e=>{if(round===generation)error=String(e);});
+    chat=emptyChat(currentPath,currentAgent);fresh=false;error='';draft='';loading=!preview;
+    if(!preview)void invoke<ChatState>('agent_chat_state',{path:currentPath,agent:currentAgent}).then(value=>{if(round===generation)chat=value;}).catch(e=>{if(round===generation)error=String(e);}).finally(()=>{if(round===generation)loading=false;});
   });
   onMount(()=>{
     if(preview){agents=['codex','claude'];return;}
@@ -24,7 +26,7 @@
   });
   $effect(()=>{chat.turns;chat.running;if(follow)void tick().then(()=>{if(transcript)transcript.scrollTop=transcript.scrollHeight;});});
   async function send(message=draft){
-    if(!message.trim()||sending||chat.running||preview)return;
+    if(!message.trim()||loading||sending||chat.running||preview)return;
     const currentPath=path,currentAgent=agent,round=generation;
     sending=true;error='';follow=true;
     try{
@@ -36,11 +38,18 @@
     }catch(e){if(round===generation)error=String(e);}finally{sending=false;}
   }
   async function stop(){try{await invoke('agent_stop',{path,agent});}catch(e){error=String(e);}}
-  function reset(){if(chat.running||sending)return;fresh=true;chat=emptyChat(path,agent);error='';draft='';}
+  async function reset(){
+    if(chat.running||sending)return;
+    const round=++generation; sending=true; loading=false; error='';
+    try {
+      const value=preview?emptyChat(path,agent):await invoke<ChatState>('agent_new_chat',{path,agent});
+      if(round===generation){chat=value;fresh=false;draft='';}
+    }catch(e){if(round===generation)error=String(e);}finally{sending=false;}
+  }
 </script>
 <section class="agent-chat" aria-label="Agent chat">
   <header><strong>Chat</strong><span class="grow"></span>{#if onUndo}<button class="ghost" onclick={onUndo}>Undo edit</button>{/if}<button class="ghost" onclick={reset} disabled={chat.running||sending} title="Start a new conversation">New chat</button><button class="ghost" onclick={onClose} aria-label="Hide chat">×</button></header>
-  <div class="connection"><label>Agent <select aria-label="Chat agent" bind:value={agent} disabled={chat.running||sending}>{#each agents as value}<option value={value}>{value==='codex'?'Codex':'Claude Code'}</option>{/each}</select></label><span class="connection-state">{chat.running?'Working…':chat.session&&!fresh?'Conversation connected':'Ready'}</span></div>
+  <div class="connection"><label>Agent <select aria-label="Chat agent" bind:value={agent} disabled={chat.running||sending}>{#each agents as value}<option value={value}>{value==='codex'?'Codex':'Claude Code'}</option>{/each}</select></label><span class="connection-state">{loading?'Restoring conversation…':chat.running?'Working…':chat.session&&!fresh?'Conversation connected':'Ready'}</span></div>
   <div class="transcript" role="log" aria-label="Conversation" aria-live="polite" bind:this={transcript} onscroll={()=>follow=transcript.scrollHeight-transcript.scrollTop-transcript.clientHeight<70}>
     {#if !chat.turns.length}
       <div class="welcome"><div class="mark">✦</div><h3>Work on this plan together</h3><p>Ask a question, change a request, or fix a failing check. Changes appear directly in the editor.</p>
@@ -52,20 +61,21 @@
       <article class="user"><span class="who">You</span><div>{turn.prompt}</div></article>
       <article class="assistant"><span class="who">{agent==='codex'?'Codex':'Claude Code'}</span>
         {#if turn.activity.length}<details class="activity"><summary>{turn.activity.length} tool {turn.activity.length===1?'call':'calls'}</summary>{#each turn.activity as item}<div><span>{item.status==='running'&&turn.status==='running'?'◌':item.status==='failed'?'!':'✓'}</span> {item.label}</div>{/each}</details>{/if}
-        {#if turn.text}<div class="reply">{turn.text}</div>{:else if turn.status==='running'}<div class="thinking">Working on your plan…</div>{/if}
+        {#if turn.text}<div class="reply"><ChatMarkdown text={turn.text} /></div>{:else if turn.status==='running'}<div class="thinking">Working on your plan…</div>{/if}
         {#if turn.error}<p class="error">{turn.error}</p>{/if}
         {#if turn.status==='stopped'}<p class="hint">Stopped</p>{/if}
       </article>
     {/each}
   </div>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
+  {#if chat.storageError}<p class="error" role="alert">Chat history could not be saved: {chat.storageError}</p>{/if}
   {#if preview}<p class="hint notice">Open the desktop app to connect your installed CLI.</p>{:else if !agents.length}<p class="hint notice">Install Codex or Claude Code and sign in, then restart Studio.</p>{/if}
   <form onsubmit={e=>{e.preventDefault();void send();}}>
     <textarea aria-label="Message" placeholder="Message about this plan…" rows="3" bind:value={draft} disabled={preview||!agents.length} onkeydown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();void send();}e.stopPropagation();}}></textarea>
-    <div class="composer-actions"><span class="hint">Enter to send · Shift+Enter for a new line</span><span class="grow"></span>{#if chat.running}<button type="button" onclick={stop}>Stop</button>{:else}<button class="primary" type="submit" disabled={sending||!draft.trim()||preview||!agents.length}>{sending?'Connecting…':'Send'}</button>{/if}</div>
+    <div class="composer-actions"><span class="hint">Enter to send · Shift+Enter for a new line</span><span class="grow"></span>{#if chat.running}<button type="button" onclick={stop}>Stop</button>{:else}<button class="primary" type="submit" disabled={loading||sending||!draft.trim()||preview||!agents.length}>{sending?'Connecting…':'Send'}</button>{/if}</div>
     <details class="options"><summary>Execution settings</summary><label><input type="checkbox" bind:checked={allowScripts} disabled={chat.running||sending}/> Allow this plan’s scripts during validation</label></details>
   </form>
 </section>
 <style>
-.agent-chat{height:100%;display:flex;flex-direction:column;min-height:0;background:var(--panel);font-size:13px}header{height:37px;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid var(--line);background:var(--raised);flex:none}header strong{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim)}header button{font-size:11px;padding:2px 5px}.grow{flex:1}.connection{padding:10px 12px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--line);flex-wrap:wrap}.connection label{display:flex;gap:7px;align-items:center;font-size:11px;color:var(--dim)}.connection select{font-size:12px}.connection-state{font-size:10px;color:var(--dim);margin-left:auto}.transcript{flex:1;min-height:0;overflow:auto;padding:16px;scrollbar-gutter:stable}.welcome{padding:24px 4px;color:var(--dim)}.mark{color:var(--accent);font-size:24px}h3{font-size:15px;color:var(--text);font-weight:600}.welcome p{line-height:1.6}.suggestion{display:block;text-align:left;width:100%;margin:8px 0;background:var(--bg);font-size:12px}.who{font-size:11px;font-weight:600;color:var(--dim);display:block;margin-bottom:7px}article{margin-bottom:20px;overflow-wrap:anywhere;white-space:pre-wrap;line-height:1.6}.user{padding:11px 13px;border:1px solid var(--line);border-radius:9px;background:var(--bg)}.assistant{padding:0 3px}.reply{white-space:pre-wrap}.activity{font-size:11px;color:var(--dim);margin:8px 0;white-space:normal}.activity summary{cursor:pointer}.activity div{padding:3px 0}.thinking,.hint{font-size:11px;color:var(--dim)}.error{color:var(--bad);font-size:12px;padding:0 12px;white-space:pre-wrap;overflow-wrap:anywhere}.notice{padding:0 12px}form{padding:12px;border-top:1px solid var(--line);flex:none}textarea{display:block;box-sizing:border-box;width:100%;resize:vertical;min-height:70px;max-height:200px;font:inherit;padding:10px;line-height:1.5}.composer-actions{display:flex;gap:8px;align-items:center;margin-top:8px}.composer-actions .hint{font-size:10px}.options{font-size:11px;color:var(--dim);margin-top:10px}.options summary{cursor:pointer}.options label{display:flex;gap:6px;align-items:center;margin-top:8px}
+.agent-chat{height:100%;display:flex;flex-direction:column;min-height:0;background:var(--panel);font-size:13px}header{height:37px;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid var(--line);background:var(--raised);flex:none}header strong{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--dim)}header button{font-size:11px;padding:2px 5px}.grow{flex:1}.connection{padding:10px 12px;display:flex;align-items:center;gap:10px;border-bottom:1px solid var(--line);flex-wrap:wrap}.connection label{display:flex;gap:7px;align-items:center;font-size:11px;color:var(--dim)}.connection select{font-size:12px}.connection-state{font-size:10px;color:var(--dim);margin-left:auto}.transcript{flex:1;min-height:0;overflow:auto;padding:16px;scrollbar-gutter:stable}.welcome{padding:24px 4px;color:var(--dim)}.mark{color:var(--accent);font-size:24px}h3{font-size:15px;color:var(--text);font-weight:600}.welcome p{line-height:1.6}.suggestion{display:block;text-align:left;width:100%;margin:8px 0;background:var(--bg);font-size:12px}.who{font-size:11px;font-weight:600;color:var(--dim);display:block;margin-bottom:7px}article{margin-bottom:20px;overflow-wrap:anywhere;white-space:pre-wrap;line-height:1.6}.user{padding:11px 13px;border:1px solid var(--line);border-radius:9px;background:var(--bg)}.assistant{padding:0 3px}.reply{white-space:normal}.reply :global(p){margin:0 0 .8em}.reply :global(p:last-child){margin-bottom:0}.reply :global(h1),.reply :global(h2),.reply :global(h3){font-size:1.1em;margin:1em 0 .5em;color:var(--text)}.reply :global(ul),.reply :global(ol){padding-left:1.5em;margin:.6em 0}.reply :global(pre){overflow:auto;white-space:pre;padding:12px;background:var(--bg);border:1px solid var(--line);border-radius:6px}.reply :global(code){font-family:monospace;font-size:.9em;background:var(--bg);padding:.1em .25em;border-radius:3px}.reply :global(pre code){padding:0}.reply :global(blockquote){margin:.8em 0;padding-left:12px;border-left:3px solid var(--line);color:var(--dim)}.reply :global(table){display:block;overflow:auto;border-collapse:collapse;margin:.8em 0}.reply :global(th),.reply :global(td){border:1px solid var(--line);padding:5px 8px;text-align:left}.reply :global(a){color:var(--accent)}.reply :global(hr){border:0;border-top:1px solid var(--line);margin:1em 0}.activity{font-size:11px;color:var(--dim);margin:8px 0;white-space:normal}.activity summary{cursor:pointer}.activity div{padding:3px 0}.thinking,.hint{font-size:11px;color:var(--dim)}.error{color:var(--bad);font-size:12px;padding:0 12px;white-space:pre-wrap;overflow-wrap:anywhere}.notice{padding:0 12px}form{padding:12px;border-top:1px solid var(--line);flex:none}textarea{display:block;box-sizing:border-box;width:100%;resize:vertical;min-height:70px;max-height:200px;font:inherit;padding:10px;line-height:1.5}.composer-actions{display:flex;gap:8px;align-items:center;margin-top:8px}.composer-actions .hint{font-size:10px}.options{font-size:11px;color:var(--dim);margin-top:10px}.options summary{cursor:pointer}.options label{display:flex;gap:6px;align-items:center;margin-top:8px}
 </style>

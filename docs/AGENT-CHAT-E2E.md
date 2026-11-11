@@ -47,4 +47,28 @@ node, completed validation, actual response body, and the resumed chat answer.
 
 This verifies authenticated CLI launch/resume, MCP editing and validation, and the
 desktop event/UI path. It does not test external HTTP targets, script execution,
-load runs, other operating systems, or restoring conversations after app restart.
+load runs or other operating systems. Restart persistence was subsequently verified below.
+
+
+## Persistent history and Markdown follow-up
+
+After adding durable history, both real providers were tested across a complete
+Studio quit/relaunch using the same disposable plan. The restored transcript was
+visible before sending another message. Each provider then recalled its unique
+pre-restart token without the follow-up prompt repeating it:
+
+| Provider | Token recalled after restart | Session preserved |
+| --- | --- | --- |
+| Codex | violet-839 | `01a1cc52-0f5a-77e3-ab06-0a4f91ac9796` |
+| Claude Code | pine-526 | `dc0eb318-5157-4e6b-80c3-f47c9087b606` |
+
+The saved JSON retained the same session ID and two completed turns for each
+provider; file permissions were 0600. Desktop inspection confirmed Markdown
+headings, bold text, lists and fenced YAML blocks, including restored replies.
+Screenshot: `/tmp/bt-chat-e2e-20261111/persisted-markdown.png`.
+
+All 17 Studio tests and 51 frontend tests passed. Persistence coverage includes
+provider/plan isolation, interrupted replies, corrupt files, resetting chats and
+private storage. Markdown tests cover tables/code/lists, partial streamed text,
+escaped HTML, rejected executable links and suppressed remote images. Svelte
+reported no errors or warnings; the production frontend and macOS bundle built.
