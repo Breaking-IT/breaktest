@@ -15,6 +15,8 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 mod request;
+mod data;
+mod condition;
 mod flow;
 mod extract;
 mod assert;
@@ -99,7 +101,11 @@ impl<'p> User<'p> {
     /// in the results.
     fn script_failed(&self, id: usize, error: &str, tx: Option<&Tx>) -> Result<(), Abort> {
         let name = format!("script: {}", self.program.scripts[id].name);
-        self.recorder.borrow_mut().record(&Sample { source_path: None, kind: Kind::Request, name: &name, ok: false, elapsed: Duration::ZERO, latency: Duration::ZERO, connect: None, sent: 0, received: 0, status: 0, error: Some(error), parent: tx.map(|t| t.name.as_str()), detail: None });
+        self.execution_failed(&name, error, tx)
+    }
+
+    fn execution_failed(&self, name: &str, error: &str, tx: Option<&Tx>) -> Result<(), Abort> {
+        self.recorder.borrow_mut().record(&Sample { source_path: None, kind: Kind::Request, name, ok: false, elapsed: Duration::ZERO, latency: Duration::ZERO, connect: None, sent: 0, received: 0, status: 0, error: Some(error), parent: tx.map(|t| t.name.as_str()), detail: None });
         if let Some(tx) = tx {
             tx.failed.set(true);
         }
@@ -116,7 +122,7 @@ impl<'p> User<'p> {
     }
 
     /// Fills in a template for this user: variables, function calls and expressions.
-    fn render(&self, tpl: &Tpl) -> String {
+    pub(crate) fn render(&self, tpl: &Tpl) -> String {
         let mut out = String::new();
         self.render_into(tpl, &mut out);
         out
@@ -131,8 +137,10 @@ impl<'p> User<'p> {
             match seg {
                 Seg::Call(function, arguments) => {
                     let arguments: Vec<String> = arguments.iter().map(|a| self.render(a)).collect();
-                    let mut context = crate::functions::Context { rng: &mut self.rng.borrow_mut(), user: self.id, iteration: self.iteration.get() };
-                    function(&mut context, &arguments, out);
+                    let mut context = crate::functions::Context { rng: &mut self.rng.borrow_mut(), user: self.id, iteration: self.iteration.get(), slots: &self.program.slots, vars: &self.vars, extra: &self.extra, params: &self.program.params };
+                    if let Err(error) = function(&mut context, &arguments, out) {
+                        self.recorder.borrow_mut().record(&Sample { source_path: None, kind: Kind::Request, name: "Template function", ok: false, elapsed: Duration::ZERO, latency: Duration::ZERO, connect: None, sent: 0, received: 0, status: 0, error: Some(&error), parent: None, detail: None });
+                    }
                 }
                 Seg::Expr(id) => {
                     let value = self.scripts.as_ref().ok_or_else(|| "the plan has expressions but no script engine was started".to_owned()).and_then(|engine| {

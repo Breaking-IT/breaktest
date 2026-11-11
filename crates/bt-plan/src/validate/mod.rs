@@ -73,6 +73,7 @@ impl Checker<'_> {
             Ok(names) => self.used.extend(names.into_iter().map(|name| (file, path.to_vec(), name))),
             Err(message) => self.error(file, path, "template", message),
         }
+        for name in template::assigned(text) { self.define(file, path, &name); }
         for message in template::call_problems(text) {
             self.error(file, path, "function", message);
         }

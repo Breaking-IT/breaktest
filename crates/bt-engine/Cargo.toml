@@ -38,6 +38,12 @@ scraper = "0.24"
 brotli = "8"
 zstd = "0.13"
 
+base64 = "0.22"
+chrono = "0.4"
+html-escape = "0.2"
+sha1 = "0.10"
+csv = "1"
+
 [dev-dependencies]
 rcgen = "0.14"
 ureq = "3"

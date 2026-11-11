@@ -89,6 +89,8 @@ fn steps_of(plan: &Plan, steps: &[Step], base: &[String], line: &dyn Fn(&[String
                 Step::Think(Think::Fixed(d)) => ("Think".into(), crate::duration::format(d.0)),
                 Step::Think(Think::Template(value)) => ("Think".into(), value.clone()),
                 Step::Think(_) => ("Think".into(), "random".into()),
+                Step::Counter(c) => (c.variable.clone(), "counter".into()),
+                Step::Random(r) => (r.variable.clone(), "random".into()),
                 Step::Csv(csv) => (csv.file.clone(), "csv".into()),
                 Step::Set(values) => ("Set".into(), values.keys().cloned().collect::<Vec<_>>().join(", ")),
                 Step::Script(script) => (script.file.clone().unwrap_or_else(|| "Script".into()), "script".into()),

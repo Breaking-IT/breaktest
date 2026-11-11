@@ -1,4 +1,5 @@
 //! `bt`: the command line of the engine.
+mod parameters;
 
 use bt_plan::Severity;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -137,6 +138,12 @@ struct Store {
 
 #[derive(clap::Args)]
 struct Target {
+    /// Parameters as NAME=VALUE; repeated values override --params and earlier flags.
+    #[arg(long = "param", value_name = "NAME=VALUE")]
+    parameters: Vec<String>,
+    /// Parameter mapping in a JSON or YAML file.
+    #[arg(long, value_name = "FILE")]
+    params: Option<PathBuf>,
     /// Scenario to use. Default: the enabled one.
     #[arg(long)]
     scenario: Option<String>,
@@ -277,10 +284,12 @@ fn main() -> ExitCode {
 
 fn check(plan: &std::path::Path, format: Format, strict: bool) -> ExitCode {
     let loaded = bt_plan::check(plan);
+    let parameters = parameters::used(&loaded);
     let errors = loaded.diagnostics.iter().filter(|d| d.severity == Severity::Error).count();
     let warnings = loaded.diagnostics.len() - errors;
     match format {
         Format::Text => {
+            if !parameters.is_empty() { eprintln!("Parameters: {}", parameters.join(", ")); }
             for diagnostic in &loaded.diagnostics {
                 eprintln!("{diagnostic}");
             }
@@ -312,7 +321,7 @@ fn check(plan: &std::path::Path, format: Format, strict: bool) -> ExitCode {
                     })
                 })
                 .collect();
-            println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "errors": errors, "warnings": warnings, "diagnostics": items })).expect("json"));
+            println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "errors": errors, "warnings": warnings, "diagnostics": items, "parameters": parameters })).expect("json"));
         }
     }
     if errors > 0 || (strict && warnings > 0) { ExitCode::FAILURE } else { ExitCode::SUCCESS }
@@ -350,6 +359,9 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
     }
     let program = match bt_engine::compile(&loaded) {
         Ok(mut program) => {
+            program.params = match parameters::load(target.params.as_deref(), &target.parameters) {
+                Ok(values) => values, Err(error) => { eprintln!("error: {error}"); return ExitCode::FAILURE; }
+            };
             if let Some(policy) = &target.on_error {
                 let policy = match policy.as_str() { "continue" => bt_plan::model::OnError::Continue, "nextIteration" => bt_plan::model::OnError::NextIteration, "stopUser" => bt_plan::model::OnError::StopUser, _ => bt_plan::model::OnError::StopTest };
                 for scenario in program.scenarios.values_mut() { for workload in &mut scenario.workloads { workload.on_error = policy; } }

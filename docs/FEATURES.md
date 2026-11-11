@@ -30,7 +30,7 @@ headers: { X-Name: "${upper(${name})}" }
 ```
 An argument is text and may hold further `${...}`. Quote it (`'a, b'`) to keep commas,
 brackets or outer spaces. `bt check` reports unknown functions and wrong argument counts.
-Functions so far: `lower(text)`, `upper(text)`. Adding one: a line in
+Native functions are listed below. Adding one: a line in
 `crates/bt-plan/src/functions.rs` (name, argument count, summary), the implementation in
 `crates/bt-engine/src/functions.rs`, and an entry here.
 
@@ -42,6 +42,73 @@ headers: { X-Next: "${= Number(vars.get('count')) + 1 }" }
 A JavaScript expression; its value is used as text. A plan without expressions and scripts
 never starts the script engine.
 
+### Native functions (WP5)
+JMeter: function calls such as `__Random`, `__UUID`, `__time`, `__V`, and `__P`.
+All calls are resolved at plan compilation. None starts V8. Invalid runtime arguments
+produce a failed `Template function` sample; malformed calls/argument counts fail `bt check`.
+
+| Function | Meaning / example | JMeter counterpart |
+|---|---|---|
+| `random(min,max)` | Inclusive signed integer range: `${random(1,100)}` | `__Random` |
+| `randomString(length,chars)` | Characters sampled with replacement; omitted chars use ASCII letters/digits | `__RandomString` with explicit alphabet |
+| `uuid()` | Random UUID v4 | `__UUID` |
+| `time()`, `time(format)` | Epoch milliseconds, or local date using a Java-style pattern | `__time` |
+| `timeShift(format,shift[,base])` | Add ISO duration, e.g. `${timeShift(yyyy-MM-dd,P2D)}`; optional base in that format | `__timeShift` |
+| `epochMs()`, `epochSeconds()` | Unix clock in milliseconds/seconds | `__epochMilliSeconds`, `__time(/1000)` |
+| `urlEncode(x)`, `urlDecode(x)` | UTF-8 form URL encoding (`+` means space) | `__urlencode`, `__urldecode` |
+| `base64(x)`, `base64Decode(x)` | Standard Base64 of UTF-8 text | Base64 functions/scripts |
+| `digest(algorithm,x)` | Lowercase hex; MD5, SHA-1, SHA-256, SHA-384, SHA-512 | Digest functions/scripts |
+| `escapeHtml(x)`, `unescapeHtml(x)` | Escape/decode HTML entities | `__escapeHtml`, `__unescapeHtml` |
+| `char(code,...)` | Unicode scalar code points; surrogate code units rejected | `__char` for ordinary characters |
+| `lower(x)`, `upper(x)` | Unicode case conversion | `__lowercase`, `__uppercase` |
+| `substring(x,from[,to])` | Zero-based character indices, exclusive end | `__substring` (non-BMP indexing differs from Java UTF-16) |
+| `replace(x,from,to)` | Literal replacement | string replacement scripts |
+| `length(x)` | Unicode character count | string length scripts |
+| `sum(a,b,...)` | Finite floating-point sum | arithmetic scripts |
+| `pick(a,b,...)` | Uniform selection from arguments | random choice scripts |
+| `env(name[,default])` | Environment value or default/empty | environment scripts |
+| `param(name[,default])` | CLI parameter or default/empty | `__P`; import supplies JMeter's default `1` |
+| `var(name[,default])` | Computed variable lookup; missing becomes `${name}` unless a default is supplied | `__V`; import supplies JMeter's fallback |
+| `defined(name)` | `true` if the variable exists, including an empty value | `__isVarDefined` |
+| `iteration()`, `user()` | Zero-based iteration and one-based VU number | context variables/scripts |
+| `store(name,value)` | Set a variable and return the same value | optional result-variable argument on JMeter functions |
+
+Arguments can contain nested calls and variables. Use quotes around commas and literal
+outer whitespace. Escape a quote/backslash inside a quoted argument with a backslash.
+Profile values also evaluate templates once when each user starts, in declaration order.
+No global replacement pass re-evaluates the resulting text.
+
+Date patterns cover numeric years/months/days/hours/minutes/seconds, `SSS`, English month
+and weekday names, AM/PM and explicit numeric offsets (`XX`, `XXX`). Quoted literals and
+`YMD`, `HMS`, `YMDHMS`, `/divisor` time formats work. Unsupported pattern tokens fail
+explicitly; single `X` and arbitrary locales are not claimed as compatible. ISO shifts
+support days, hours, minutes and fractional seconds, including negative durations.
+UUIDs/random values are for test data, not cryptographic secrets.
+
+### Parameters from the command line
+JMeter: `-Jname=value`, `__P`.
+```bash
+bt run plan.yaml --params parameters.yaml --param environment=staging
+bt validate plan.yaml --param environment=staging
+bt check plan.yaml --format json
+```
+Parameter files are JSON or YAML scalar mappings. Repeated `--param` overrides the file
+and earlier flags; values can contain `=`. Check output lists parameter names, not values.
+Access them with `${param(environment,local)}`. Computed names are listed as such.
+
+### Native conditions
+JMeter: simple If/While conditions.
+```yaml
+- if:
+    condition: '${state} == "ready" && defined(token)'
+    then:
+      - request: {path: /next}
+```
+`==`, `!=`, numeric `< <= > >=`, `contains`, and literal-regex `matches` support `&&`,
+`||` and parentheses. Equality compares rendered text exactly; ordering requires finite
+numbers. `defined(name)` and boolean templates are supported. Regexes compile once.
+Other expressions keep the JavaScript path. A native-only plan starts no V8 engine.
+
 ## Requests (WP1)
 
 ## Flow control (WP2)
@@ -51,6 +118,46 @@ never starts the script engine.
 ## Extract and assert (WP4)
 
 ## Data (WP5)
+
+### Counter and random variable
+JMeter: CounterConfig, RandomVariableConfig.
+```yaml
+- counter: {variable: n, start: 1, step: 1, max: 100, perUser: true, format: "000"}
+- random: {variable: choice, min: 1, max: 10, perUser: true, seed: 42}
+```
+Both write a variable whenever the step executes. Counters wrap at the inclusive maximum;
+without a maximum overflow fails the test. Counter increments must be positive. `perUser`
+defaults true; false shares a cursor across users/workloads executing that source. Formats
+are 1–64 zeroes. Seeded random streams repeat for the same user/draw indices, not the Java
+RNG's exact sequence. Shared-stream assignment to users depends on scheduling.
+
+### CSV controls
+JMeter: CSVDataSet; random-order CSV plugin (review ordering on import).
+```yaml
+- csv:
+    file: accounts.csv
+    header: true
+    quoted: true
+    sharing: workload
+    order: random
+    seed: 42
+    onEnd: stopUser
+```
+Sharing is `all` (alias `shared`, default), `workload`, or `user` (alias `perUser`).
+`header` defaults true when variable names are omitted; with explicit `variables`, true
+skips the first record. `header: false` requires explicit names. Quoting defaults true,
+including doubled quotes and multiline fields; false treats quotes literally. Delimiters
+are one ASCII byte. UTF-8 records must have the expected number of fields.
+`order: random` shuffles the source once, optionally seeded; recycling repeats that
+permutation. Users share the immutable rows. End behavior is `recycle` (default),
+`stopUser`, or `stopTest`. The latter is a normal stop, not a failed request.
+
+Memory: no new per-user struct fields. Plans with no user/workload data sources allocate
+no cursor storage. User data sources use one 8-byte cursor plus a reserved 8-byte workload
+index per user; workload-only CSV reserves 16 bytes. A workload source compiled first can also reserve
+one extra 8-byte slot before subsequent user-scoped sources. Shared sources keep state on the
+compiled program. Random streams derive each draw from seed/index rather than storing a
+per-user RNG. Parameter mappings and CSV records are shared by all users.
 
 ## Scripts (WP6)
 
@@ -79,7 +186,7 @@ What is converted today:
 | Constant, Uniform Random, Gaussian Random timer; Flow Control Action pause | `think` before every sampler in the timer's scope |
 | Regex, JSON, Boundary, CSS and XPath extractors | `extract` |
 | Response assertion (substring, regex, status), JSON assertion, Duration assertion | `assert` |
-| CSV Data Set | `csv` at the start of the flow; the file is copied to `data/` |
+| CSV Data Set | `csv` at its controller entry; the file is copied to `data/` |
 | JSR223 and BeanShell pre- and post-processors, JSR223 sampler | hook or `script` step pointing at a placeholder that fails; the original source is saved beside it |
 
 How scope is handled: JMeter applies configuration, timers, extractors and assertions to
@@ -90,7 +197,7 @@ Known differences, until the named package lands:
 - An extractor without "fail on no match" gets `default: ""`; JMeter would leave the variable
   as it was (WP4).
 - Disabled elements are left out and counted, not written as disabled steps (WP7).
-- Scripts are not translated (WP7). JMeter functions stay in the text and fail `bt check` (WP5).
+- Scripts are not translated (WP7). Supported JMeter functions now map to WP5 native calls; unknown calls remain visible and fail `bt check`. Loop-index variables remain a WP2/WP7 task.
 - Java regular expressions that Rust's `regex` does not accept fail `bt check` (WP4).
 - Arguments are written as a `query` or `form` table only when that sends the same bytes;
   otherwise they are written raw in the path or body.
@@ -99,3 +206,12 @@ Adding a converter: move the element out of `Pending` in `crates/bt-import/src/r
 convert it in the matching file of `crates/bt-import/src/convert/`, add it to
 `crates/bt-import/tests/fixtures/make_classic.py` with an assertion in `tests/import.rs`,
 and add a row above.
+
+WP5 import notes: CSV headers, quoting and workload sharing are mapped; counters and random
+variables use native steps at their enclosing controller entry. Nonliteral generator bounds,
+reset-on-thread-group-iteration and non-zero-padding formats are explicitly reported for
+review rather than guessed. Random CSV plugins are marked for ordering review. Missing
+CSV files continue to fail checks; they are never replaced with synthetic data. Simple
+native conditions preserve template references; complex Groovy/JEXL conditions still
+require WP7 review. Import tests include native calls, nested calls, output-variable side
+effects, literal JSONPath dollar signs and scoped data settings.

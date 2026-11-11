@@ -5,8 +5,8 @@
 | Files | Count | Share |
 |---|---:|---:|
 | Read and converted | 440 | 100% |
-| Result passes `bt check` | 262 | 60% |
-| Nothing left to review, convert or translate | 85 | 19% |
+| Result passes `bt check` | 318 | 72% |
+| Nothing left to review, convert or translate | 91 | 21% |
 | Could not be read | 0 | 0% |
 
 Scripts to translate: 2642 uses of 464 different scripts.
@@ -29,7 +29,7 @@ Converted: written to the plan. Review: written, with a note. Pending: waits for
 | JSR223Sampler | 207 | 0 | 1834 | 0 | 0 | 0 | 870 |  |
 | TestAction | 181 | 2543 | 0 | 0 | 0 | 0 | 636 |  |
 | LoopController | 167 | 1205 | 28 | 0 | 0 | 0 | 222 |  |
-| CSVDataSet | 166 | 147 | 216 | 0 | 0 | 0 | 82 |  |
+| CSVDataSet | 166 | 218 | 145 | 0 | 0 | 0 | 82 |  |
 | ParallelController | 159 | 4927 | 0 | 0 | 0 | 0 | 167 |  |
 | ModuleController | 158 | 0 | 0 | 1264 | 0 | 0 | 237 | WP2 |
 | UniformRandomTimer | 156 | 2014 | 71 | 0 | 0 | 0 | 68 |  |
@@ -38,7 +38,7 @@ Converted: written to the plan. Review: written, with a note. Pending: waits for
 | JSR223PostProcessor | 132 | 0 | 447 | 0 | 0 | 0 | 147 |  |
 | JSR223PreProcessor | 113 | 0 | 361 | 0 | 0 | 0 | 9 |  |
 | JSONPostProcessor | 105 | 546 | 223 | 0 | 0 | 0 | 89 |  |
-| CounterConfig | 101 | 0 | 0 | 312 | 0 | 0 | 1 | WP5 |
+| CounterConfig | 101 | 21 | 291 | 0 | 0 | 0 | 1 |  |
 | DNSCacheManager | 97 | 0 | 0 | 35 | 0 | 0 | 63 | WP1 |
 | Arguments | 88 | 97 | 0 | 0 | 0 | 0 | 78 |  |
 | ProxyControl | 86 | 0 | 0 | 0 | 0 | 21 | 66 |  |
@@ -52,7 +52,7 @@ Converted: written to the plan. Review: written, with a note. Pending: waits for
 | GaussianRandomTimer | 25 | 184 | 113 | 0 | 0 | 0 | 0 |  |
 | XPath2Extractor | 21 | 0 | 57 | 0 | 0 | 0 | 92 |  |
 | AuthManager | 20 | 0 | 0 | 21 | 0 | 0 | 1 | WP1 |
-| RandomCSVDataSetConfig | 19 | 0 | 0 | 15 | 0 | 0 | 10 | WP5 |
+| RandomCSVDataSetConfig | 19 | 0 | 15 | 0 | 0 | 0 | 10 |  |
 | RandomController | 18 | 0 | 0 | 15 | 0 | 0 | 6 | WP2 |
 | DebugSampler | 17 | 0 | 0 | 0 | 0 | 15 | 4 |  |
 | ConstantTimer | 17 | 62 | 0 | 0 | 0 | 0 | 0 |  |
@@ -97,30 +97,21 @@ Converted: written to the plan. Review: written, with a note. Pending: waits for
 
 | Function | Files | Uses |
 |---|---:|---:|
-| `__char` | 2 | 10328 |
-| `__V` | 89 | 1829 |
-| `__jm__<loop>__idx` | 60 | 1415 |
-| `__urlencode` | 5 | 387 |
-| `__time` | 15 | 363 |
-| `__timeShift` | 31 | 161 |
-| `__Random` | 17 | 94 |
-| `__UUID` | 31 | 58 |
-| `__P` | 22 | 22 |
-| `__epochMilliSeconds` | 6 | 14 |
-| `__substring` | 3 | 13 |
-| `__RandomString` | 3 | 3 |
+| `__jm__<loop>__idx` | 60 | 2723 |
+| `__V` | 1 | 3 |
+| `__timeShift` | 1 | 3 |
 | `__isVarDefined` | 1 | 2 |
-| `__lowercase` | 1 | 1 |
+| `__Random` | 1 | 1 |
 
 ## `bt check` errors in converted plans
 
 | Code | Files | Errors |
 |---|---:|---:|
-| `function` | 139 | 13190 |
 | `regex` | 93 | 367 |
+| `missing-file` | 19 | 76 |
 | `template` | 12 | 33 |
 | `variable-name` | 13 | 26 |
-| `missing-file` | 7 | 15 |
 | `no-flows` | 8 | 8 |
+| `function` | 2 | 4 |
 | `no-base-url` | 2 | 4 |
 | `duplicate-workload-name` | 1 | 1 |
