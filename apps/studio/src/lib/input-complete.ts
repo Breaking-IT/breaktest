@@ -1,15 +1,18 @@
+import {templateFunctions, templatePrefix} from './template-functions.ts';
 import {variableNames} from './yaml-complete.ts';
 type Options={text:string;path?:string[]};
 type Suggestion={label:string;value:string;cursor:number};
 export function variableInputSuggestions(options:Options,value:string,position:number):Suggestion[] {
-  const prefix=value.slice(0,position),match=prefix.match(/(?<!\$)\$\{([\w.-]*)$/);
+  const prefix=value.slice(0,position),match=templatePrefix(prefix);
   if(!match)return [];
   const start=position-match[1].length;
   const end=position+(value.slice(position).match(/^[\w.-]*/)?.[0].length??0);
   const suffix=value.slice(end),brace=suffix.startsWith('}')?'':'}';
-  return variableNames(options.text,options.text.length,options.path).filter(name=>name.startsWith(match[1])).map(label=>({
+  const variables = variableNames(options.text,options.text.length,options.path).filter(name=>name.startsWith(match[1])).map(label=>({
     label,value:value.slice(0,start)+label+brace+suffix,cursor:start+label.length+1,
   }));
+  const functions = templateFunctions.filter(fn=>fn.name.startsWith(match[1])).map(fn=>({label:fn.signature,value:value.slice(0,start)+fn.name+'()'+brace+suffix,cursor:start+fn.name.length+1}));
+  return [...variables,...functions];
 }
 /** A webview-independent popup shared by Inspector input and textarea fields. */
 export function inputCompletions(host:HTMLElement,options:Options) {
@@ -17,7 +20,7 @@ export function inputCompletions(host:HTMLElement,options:Options) {
   let input:HTMLInputElement|HTMLTextAreaElement|null=null;
   const popup=document.createElement('div');
   popup.id=`bt-variables-${crypto.randomUUID()}`;
-  popup.className='variable-suggestions';popup.setAttribute('role','listbox');popup.setAttribute('aria-label','Variable suggestions');
+  popup.className='variable-suggestions';popup.setAttribute('role','listbox');popup.setAttribute('aria-label','Variable and function suggestions');
   popup.hidden=true;document.body.append(popup);
   function close(){popup.hidden=true;items=[];if(input){input.removeAttribute('aria-controls');input.removeAttribute('aria-expanded');input.removeAttribute('aria-activedescendant');}input=null;}
   function choose(index:number){

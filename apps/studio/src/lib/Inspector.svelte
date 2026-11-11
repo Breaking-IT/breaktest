@@ -1,8 +1,10 @@
 <script lang="ts">
   // UI-mode: edit the selected item with a form. Every change is written into the YAML text
   // through the document model, so comments and layout elsewhere stay as they are.
-  import { parseDocument, isMap, isScalar, isSeq, type Document } from "yaml";
+  import { parseDocument, isMap, isSeq, type Document } from "yaml";
   import { inputCompletions } from "./input-complete";
+  import WorkloadStages from "./WorkloadStages.svelte";
+  import SchemaForm from "./SchemaForm.svelte";
   import ScriptEditor from "./ScriptEditor.svelte";
   import type { Backend } from "./backend";
   import DelayEditor from "./DelayEditor.svelte";
@@ -12,56 +14,13 @@
 
   let { node, text, onEdit, api, planPath }: {api:Backend;planPath:string; node: OutlineNode | null; text: string; onEdit: (text: string) => void } = $props();
 
-  type Field = { key: string; label: string; placeholder?: string; options?: string[]; hint?: string };
   type Key = string | number;
-
-  const forms: Record<string, Field[]> = {
-    transaction: [{ key: "name", label: "Name" }],
-    parallel: [{ key: "maxConcurrency", label: "At once", placeholder: "6" }],
-    repeat: [{ key: "count", label: "Times" }],
-    while: [
-      { key: "condition", label: "Condition", hint: "JavaScript" },
-      { key: "maxIterations", label: "At most", placeholder: "1000" },
-    ],
-    if: [{ key: "condition", label: "Condition", hint: "JavaScript" }],
-    forEach: [{ key: "as", label: "Variable" }],
-    csv: [
-      { key: "file", label: "File" },
-      { key: "delimiter", label: "Delimiter", placeholder: "," },
-      { key: "sharing", label: "Sharing", options: ["shared", "perUser"] },
-      { key: "onEnd", label: "At the end", options: ["recycle", "stopUser"] },
-    ],
-    flow: [{ key: "name", label: "Name" }],
-    workload: [
-      { key: "name", label: "Name" },
-      { key: "flow", label: "Flow" },
-      { key: "users", label: "Users" },
-      { key: "rampUp", label: "Ramp-up", placeholder: "1m" },
-      { key: "duration", label: "Duration", placeholder: "10m" },
-      { key: "iterations", label: "Iterations" },
-      { key: "rate", label: "Arrival rate", placeholder: "6/min", hint: "open model" },
-      { key: "arrivals", label: "Arrivals", options: ["even", "random"] },
-      { key: "maxUsers", label: "Most users", hint: "open model" },
-      { key: "profile", label: "Profile" },
-      { key: "onError", label: "On error", options: ["continue", "nextIteration", "stopUser", "stopTest"] },
-      { key: "newUserEachIteration", label: "New user each iteration", options: ["true", "false"] },
-    ],
-    scenario: [{ key: "enabled", label: "Enabled", options: ["true", "false"] }],
-  };
-
   const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
-  const CHECKS = ["status", "contains", "notContains", "regex", "jsonpath", "equals", "maxDuration", "maxSize"];
-  const SOURCES = ["regex", "jsonpath", "header", "css"];
 
   const segments = (path: string[]): Key[] => path.map((s) => (/^\d+$/.test(s) ? Number(s) : s));
 
   const doc = $derived(parseDocument(text));
   const base = $derived(node ? segments(node.path) : []);
-  const fields = $derived(node ? (forms[node.kind] ?? []) : []);
-  const target = $derived(node ? doc.getIn(base, true) : undefined);
-  // A step written as plain text (`- think: 2s`, `- include: file`) has a single value.
-  const scalar = $derived(isScalar(target));
-
   let jsonError = $state("");
   const requestTabs = ["Parameters", "Body", "Headers", "Assertions", "Extractors", "Scripts", "Advanced"];
   let requestTab = $state("Parameters");
@@ -312,47 +271,12 @@
 
       </div>
       <div class="tab-panel" role="tabpanel" id="request-panel-Assertions" aria-labelledby="request-tab-Assertions" hidden={requestTab !== "Assertions"}>
-      <section>
-        <h4>Checks <button class="ghost add" onclick={() => addItem({ status: 200 }, "assert")}>+ Add</button></h4>
-        {#each { length: count("assert") } as _, i (i)}
-          {#each entries("assert", i) as [key, value] (key)}
-            <div class="pair check">
-              <select value={key} onchange={(e) => rename(key, e.currentTarget.value, "assert", i)}>
-                {#each CHECKS as check}<option value={check}>{check}</option>{/each}
-              </select>
-              <input class="mono" value={Array.isArray(value) ? value.join(", ") : show(value)} onchange={(e) => edit((next) => next.setIn([...base, "assert", i, key], typed(e.currentTarget.value)))} />
-              <button class="ghost" title="Remove" onclick={() => remove("assert", i)}>✕</button>
-            </div>
-          {/each}
-        {/each}
-        {#if count("assert") === 0}<small class="dim">Without checks, a status of 400 or higher fails the request.</small>{/if}
-      </section>
-
+      <SchemaForm {text} path={[...base,"assert"]} {onEdit} label="Assertion"/>
+      <small class="dim">Each assertion can combine checks. Status checks replace the default failure rule for HTTP 4xx/5xx.</small>
       </div>
       <div class="tab-panel" role="tabpanel" id="request-panel-Extractors" aria-labelledby="request-tab-Extractors" hidden={requestTab !== "Extractors"}>
-      <section>
-        <h4>Extract into variables <button class="ghost add" onclick={() => addEntry("variable", { regex: "" }, "extract")}>+ Add</button></h4>
-        {#each entries("extract") as [name, spec] (name)}
-          {@const source = SOURCES.find((s) => spec && typeof spec === "object" && s in spec) ?? "regex"}
-          <div class="pair extract">
-            <input value={name} placeholder="variable" onchange={(e) => rename(name, e.currentTarget.value, "extract")} />
-            <select value={source} onchange={(e) => rename(source, e.currentTarget.value, "extract", name)}>
-              {#each SOURCES as s}<option value={s}>{s}</option>{/each}
-            </select>
-            <input class="mono" value={show((spec as Record<string, unknown>)?.[source])} placeholder="expression" onchange={(e) => edit((next) => next.setIn([...base, "extract", name, source], e.currentTarget.value))} />
-            <select value={show((spec as Record<string, unknown>)?.match) || "first"} title="Which match" onchange={(e) => set(e.currentTarget.value === "first" ? "" : e.currentTarget.value, "extract", name, "match")}>
-              <option value="first">first</option><option value="random">random</option><option value="all">all</option>
-            </select>
-            <button class="ghost" title="Remove" onclick={() => remove("extract", name)}>✕</button>
-          </div>
-          <div class="extract-options">
-            {#if source === "regex"}<label>Input<select aria-label={`${name} extraction input`} value={show((spec as any)?.source)||"body"} onchange={e=>set(e.currentTarget.value,"extract",name,"source")}><option value="body">Response body</option><option value="responseHeaders">Response headers</option></select></label>{/if}
-            {#if source === "regex" || source === "css"}<label>{source==="css"?"Attribute (empty = text)":"Capture group"}<input aria-label={`${name} extraction group`} value={show((spec as any)?.group)} onchange={e=>set(e.currentTarget.value,"extract",name,"group")}/></label>{/if}
-            <label>Default (empty = fail if missing)<input aria-label={`${name} extraction default`} value={show((spec as any)?.default)} onchange={e=>edit(next=>{if(e.currentTarget.value)next.setIn([...base,"extract",name,"default"],e.currentTarget.value);else next.deleteIn([...base,"extract",name,"default"]);})}/></label>
-          </div>
-        {/each}
-      </section>
-
+      <SchemaForm {text} path={[...base,"extract"]} {onEdit} label="Extractor"/>
+      <small class="dim">Extractors run in order. Use Source to read headers, URL, status or a previously extracted variable.</small>
       </div>
       <div class="tab-panel" role="tabpanel" id="request-panel-Scripts" aria-labelledby="request-tab-Scripts" hidden={requestTab !== "Scripts"}>
         {#each ["before", "after"] as phase}
@@ -366,96 +290,16 @@
         {/each}
       </div>
       <div class="tab-panel" role="tabpanel" id="request-panel-Advanced" aria-labelledby="request-tab-Advanced" hidden={requestTab !== "Advanced"}>
-      <section>
-        <h4>Connection and response settings</h4>
-        <label><span>Character set</span><input value={show(get("encoding"))} placeholder="UTF-8" onchange={(e) => set(e.currentTarget.value, "encoding")} /><small class="dim">for the body and form fields, for example ISO-8859-1</small></label>
-        <label><span>Timeout</span><input value={show(get("timeout"))} placeholder="plan default" onchange={(e) => set(e.currentTarget.value, "timeout")} /></label>
-        <label><span>Connect timeout</span><input value={show(get("connectTimeout"))} placeholder="plan default" onchange={(e) => set(e.currentTarget.value, "connectTimeout")} /></label>
-        <label>
-          <span>Keep-alive</span>
-          <select value={show(get("keepAlive"))} onchange={(e) => set(e.currentTarget.value, "keepAlive")}>
-            <option value="">plan default</option><option value="true">keep the connection</option><option value="false">close after this request</option>
-          </select>
-        </label>
-        <label>
-          <span>HTTP version</span>
-          <select value={show(get("version"))} onchange={(e) => edit((next) => (e.currentTarget.value ? next.setIn([...base, "version"], e.currentTarget.value) : next.deleteIn([...base, "version"])))}>
-            <option value="">plan default</option><option value="auto">auto</option><option value="1.1">HTTP/1.1</option><option value="2">HTTP/2</option><option value="3">HTTP/3</option>
-          </select>
-        </label>
-        <label>
-          <span>Redirects</span>
-          <select value={show(get("followRedirects"))} onchange={(e) => set(e.currentTarget.value, "followRedirects")}>
-            <option value="">plan default (follow)</option><option value="true">follow</option><option value="false">do not follow</option>
-          </select>
-        </label>
-      </section>
+      <SchemaForm {text} path={base} {onEdit} only={["response", "report", "encoding", "timeout", "connectTimeout", "keepAlive", "version", "followRedirects", "cache", "cacheExpires", "sourceAddress", "proxy", "hosts", "auth"]}/>
+
       </div>
     {:else if node.kind === "headerProfile"}
       <HeaderTable {text} path={base} title={node.label} onEdit={onEdit}/>
     {:else if node.kind === "defaults"}
-      <section class="first">
-        <h4>Connections</h4>
-        <label><span>Base URL</span><input class="mono" value={show(get("http", "baseUrl"))} placeholder={"${baseUrl} from the profile, or https://…"} onchange={(e) => set(e.currentTarget.value, "http", "baseUrl")} /></label>
-        <label>
-          <span>HTTP version</span>
-          <select value={show(get("http", "version"))} onchange={(e) => edit((next) => (e.currentTarget.value ? next.setIn([...base, "http", "version"], e.currentTarget.value) : next.deleteIn([...base, "http", "version"])))}>
-            <option value="">auto</option><option value="1.1">HTTP/1.1</option><option value="2">HTTP/2</option><option value="3">HTTP/3</option>
-          </select>
-        </label>
-        <label><span>Connect timeout</span><input value={show(get("http", "connectTimeout"))} placeholder="10s" onchange={(e) => set(e.currentTarget.value, "http", "connectTimeout")} /></label>
-        <label><span>Response timeout</span><input value={show(get("http", "responseTimeout"))} placeholder="60s" onchange={(e) => set(e.currentTarget.value, "http", "responseTimeout")} /></label>
-        {#each [["keepAlive", "Keep-alive", "on"], ["followRedirects", "Follow redirects", "on"], ["cache", "Cache per user", "off"]] as [key, label, usual] (key)}
-          <label>
-            <span>{label}</span>
-            <select value={show(get("http", key))} onchange={(e) => set(e.currentTarget.value, "http", key)}>
-              <option value="">default ({usual})</option><option value="true">on</option><option value="false">off</option>
-            </select>
-          </label>
-        {/each}
-        <label><span>Source address</span><input class="mono" value={show(get("http", "sourceAddress"))} placeholder="local IP to send from" onchange={(e) => set(e.currentTarget.value, "http", "sourceAddress")} /></label>
-      </section>
-      <section>
-        <h4>Proxy</h4>
-        <label><span>Address</span><input class="mono" value={show(get("http", "proxy", "url"))} placeholder="http://proxy.example.com:3128" onchange={(e) => set(e.currentTarget.value, "http", "proxy", "url")} /></label>
-        <label><span>User name</span><input value={show(get("http", "proxy", "username"))} onchange={(e) => set(e.currentTarget.value, "http", "proxy", "username")} /></label>
-        <label><span>Password</span><input type="password" value={show(get("http", "proxy", "password"))} onchange={(e) => set(e.currentTarget.value, "http", "proxy", "password")} /></label>
-        <label>
-          <span>Not for hosts</span>
-          <input class="mono" value={((get("http", "proxy", "exclude") as string[] | undefined) ?? []).join(", ")} placeholder="localhost, .internal" onchange={(e) => edit((next) => { const list = e.currentTarget.value.split(",").map((h) => h.trim()).filter(Boolean); if (list.length) next.setIn([...base, "http", "proxy", "exclude"], next.createNode(list)); else next.deleteIn([...base, "http", "proxy", "exclude"]); })} />
-        </label>
-      </section>
-      {@render pairs("Fixed host addresses", ["http", "hosts"], "host.example.com", "host name")}
-      <section>
-        <h4>Authorization <button class="ghost add" onclick={() => addItem({ url: "https://", username: "", password: "" }, "http", "auth")}>+ Add</button></h4>
-        {#each { length: count("http", "auth") } as _, i (i)}
-          <div class="pair auth">
-            <input class="mono" value={show(get("http", "auth", i, "url"))} placeholder="URL starts with" onchange={(e) => set(e.currentTarget.value, "http", "auth", i, "url")} />
-            <input value={show(get("http", "auth", i, "username"))} placeholder="user name" onchange={(e) => edit((next) => next.setIn([...base, "http", "auth", i, "username"], e.currentTarget.value))} />
-            <input type="password" value={show(get("http", "auth", i, "password"))} placeholder="password" onchange={(e) => edit((next) => next.setIn([...base, "http", "auth", i, "password"], e.currentTarget.value))} />
-            <select value={show(get("http", "auth", i, "mechanism")) || "basic"} onchange={(e) => set(e.currentTarget.value === "basic" ? "" : e.currentTarget.value, "http", "auth", i, "mechanism")}>
-              <option value="basic">Basic</option><option value="digest">Digest</option>
-            </select>
-            <button class="ghost" title="Remove" onclick={() => remove("http", "auth", i)}>✕</button>
-          </div>
-        {/each}
-      </section>
-      <section>
-        <h4>Client certificate</h4>
-        <label><span>Certificate (PEM)</span><input class="mono" value={show(get("http", "clientCertificate", "cert"))} placeholder="certs/client.pem" onchange={(e) => set(e.currentTarget.value, "http", "clientCertificate", "cert")} /></label>
-        <label><span>Private key (PEM)</span><input class="mono" value={show(get("http", "clientCertificate", "key"))} placeholder="certs/client.key" onchange={(e) => set(e.currentTarget.value, "http", "clientCertificate", "key")} /></label>
-      </section>
+      <SchemaForm {text} path={[...base,"http"]} {onEdit}/>
       <HeaderTable {text} path={[...base,"headers"]} title="Default headers" onEdit={onEdit}/>
       <HeaderGroups {text} onEdit={onEdit}/>
-      <section>
-        <h4>Cookies</h4>
-        <label>
-          <span>Cookies</span>
-          <select value={show(get("cookies", "enabled"))} onchange={(e) => set(e.currentTarget.value, "cookies", "enabled")}>
-            <option value="">kept per user (default)</option><option value="true">kept per user</option><option value="false">ignored</option>
-          </select>
-        </label>
-      </section>
+      <SchemaForm {text} path={[...base,"cookies"]} {onEdit} label="Cookies"/>
     {:else if node.kind === "script"}
       <ScriptEditor {text} path={base} {api} {planPath} {onEdit}/>
     {:else if node.kind === "transaction"}
@@ -465,31 +309,19 @@
       <small class="dim">Delay precedes timing. Pacing sets the minimum full cycle duration, including delay and execution.</small>
     {:else if node.kind === "think"}
       <DelayEditor {text} path={base} label="Think time" {onEdit}/>
-    {:else if scalar}
-      <label><span>Value</span><input value={show((target as { value: unknown }).value)} onchange={(e) => set(e.currentTarget.value)} /></label>
-    {:else if fields.length}
-      {#each fields as field (field.key)}
-        <label>
-          <span>{field.label}</span>
-          {#if field.options}
-            <select value={show(get(field.key))} onchange={(e) => set(e.currentTarget.value, field.key)}>
-              <option value="">–</option>
-              {#each field.options as option}<option value={option}>{option}</option>{/each}
-            </select>
-          {:else}
-            <input value={show(get(field.key))} placeholder={field.placeholder ?? ""} onchange={(e) => set(e.currentTarget.value, field.key)} />
-          {/if}
-          {#if field.hint}<small class="dim">{field.hint}</small>{/if}
-        </label>
-      {/each}
+    {:else if node.kind === "workload"}
+      <SchemaForm {text} path={base} {onEdit} exclude={get("stages") !== undefined ? ["stages","users","rampUp","duration","rate"] : ["stages"]}/>
+      <WorkloadStages {text} path={base} {onEdit}/>
+    {:else if node.kind === "sample"}
+      <SchemaForm {text} path={base} {onEdit} only={["name"]}/>
+      <ScriptEditor {text} path={[...base,"script"]} {api} {planPath} {onEdit}/>
     {:else}
-      <p class="dim">This item has no form yet; edit it in YAML.</p>
+      <SchemaForm {text} path={base} {onEdit} label={node.label}/>
     {/if}
   {/if}
 </div>
 
 <style>
-  .extract-options{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:18px}.extract-options label{display:flex;flex-direction:column;gap:4px;font-size:11px}
   .inspector {
     padding: 12px 16px 24px;
     overflow: auto;
@@ -556,10 +388,6 @@
     color: var(--dim);
   }
 
-  label small {
-    grid-column: 2;
-    font-size: 11px;
-  }
 
   section {
     margin-top: 14px;
@@ -588,13 +416,7 @@
     margin-bottom: 6px;
   }
 
-  .pair.check {
-    grid-template-columns: 150px 1fr 28px;
-  }
 
-  .pair.extract {
-    grid-template-columns: minmax(110px, 0.5fr) 100px 1fr 90px 28px;
-  }
 
   .pair.upload {
     grid-template-columns: minmax(100px, 0.5fr) 1fr minmax(120px, 0.7fr) minmax(120px, 0.7fr) 28px;
@@ -604,15 +426,7 @@
     margin-top: 8px;
   }
 
-  .pair.auth {
-    grid-template-columns: 1.3fr 0.7fr 0.7fr 90px 28px;
-  }
 
-  section.first {
-    margin-top: 0;
-    border-top: none;
-    padding-top: 0;
-  }
 
   .pair button {
     padding: 0;
@@ -652,7 +466,7 @@
   .empty-hint { color: var(--dim); font-size: 12px; padding: 16px; border: 1px dashed var(--line); border-radius: 6px; }
   .script-heading { display: flex; justify-content: space-between; margin: 8px 0; }
   @container (max-width: 650px) {
-    .pair.extract, .pair.upload, .pair.auth { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); padding: 8px; border: 1px solid var(--line); border-radius: 6px; }
+    .pair.upload { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); padding: 8px; border: 1px solid var(--line); border-radius: 6px; }
     label { grid-template-columns: 110px minmax(0, 1fr); }
     .pair { grid-template-columns: minmax(0, .7fr) minmax(0, 1fr) 28px; }
   }
