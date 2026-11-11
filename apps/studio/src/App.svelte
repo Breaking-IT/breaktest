@@ -11,6 +11,7 @@
   import Palette, { type Command } from "./lib/Palette.svelte";
   import {inlineScriptFiles} from "./lib/script-storage";
   import HarWizard from "./lib/HarWizard.svelte";
+  import Backdrop from "./lib/Backdrop.svelte";
 
   let api = $state.raw<Backend | undefined>();
   let yamlEditor = $state<Editor>();
@@ -377,6 +378,7 @@
   {/if}
   {#if path === null}
     <main class="welcome">
+      <Backdrop />
       <h1>BreakTest Studio</h1>
       <p class="dim">Open a plan to edit, validate and run it.</p>
       <div class="start">
@@ -525,6 +527,7 @@
   }
 
   .welcome {
+    position: relative;
     grid-column: 1 / -1;
     grid-row: 2 / -1;
     display: flex;
@@ -549,6 +552,12 @@
   .welcome h1 {
     margin: 0;
     font-size: 26px;
+  }
+
+  /* The start screen's text and buttons stand above its backdrop. */
+  .welcome > :global(:not(.backdrop)) {
+    position: relative;
+    z-index: 1;
   }
 
   .pane {
