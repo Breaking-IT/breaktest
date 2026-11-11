@@ -1,7 +1,8 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import { onMount } from "svelte";
-  let { outline, editor, results }: { outline: Snippet; editor: Snippet; results: Snippet } = $props();
+  let { outline, editor, results, chat, showChat = false }: { outline: Snippet; editor: Snippet; results: Snippet; chat?: Snippet; showChat?: boolean } = $props();
+  let chatWidth = $state(360);
   type Dock = "bottom" | "right" | "floating" | "hidden";
   let dock = $state<Dock>("bottom");
   let sidebar = $state(280);
@@ -53,6 +54,10 @@
     const initialX = x, initialY = y;
     drag(event, (dx, dy) => { x = Math.max(0, Math.min(window.innerWidth - 360, initialX + dx)); y = Math.max(44, Math.min(window.innerHeight - 100, initialY + dy)); });
   }
+  function resizeChat(event: PointerEvent) {
+    const initial = chatWidth;
+    drag(event, dx => chatWidth = Math.max(280, Math.min(host.clientWidth * .55, initial - dx)));
+  }
   export function showResults() { if (dock === "hidden") dock = "bottom"; }
   function reset() { sidebar = 280; resultSize = 320; dock = "bottom"; outlineRight = false; x = 360; y = 150; }
 </script>
@@ -79,9 +84,15 @@
       </section>
     {/if}
   </div>
+  {#if chat}
+    {#if showChat}<button class="divider vertical" aria-label="Resize chat" onpointerdown={resizeChat} onkeydown={e=>{if(e.key==='ArrowLeft')chatWidth+=20;else if(e.key==='ArrowRight')chatWidth=Math.max(280,chatWidth-20);}}></button>{/if}
+    <aside class="chat" class:chatHidden={!showChat} style:width="{chatWidth}px">{@render chat()}</aside>
+  {/if}
 </div>
 
 <style>
+  .chat { flex:none;min-width:280px;max-width:55%;min-height:0;border-left:1px solid var(--line); }
+  .chatHidden { display:none; }
   .workspace { display: flex; min-height: 0; overflow: hidden; }
   .workspace.outlineRight { flex-direction: row-reverse; }
   .outline { width: min(var(--sidebar), 45%); flex: none; display: flex; flex-direction: column; background: var(--panel); min-width: 0; }

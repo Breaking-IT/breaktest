@@ -523,3 +523,137 @@ fn boolean_jsonrpc_request_id_is_rejected() {
     assert_eq!(responses.len(), 1);
     assert_eq!(responses[0]["error"]["code"], -32600);
 }
+
+#[cfg(unix)]
+#[test]
+fn unsaved_studio_validation_uses_live_snapshot_and_preserves_disk() {
+    let f = Fixture::new();
+    f.write("plan.yaml", RUN_PLAN);
+    f.write("fragment.yaml", "steps:\n  - think: 2ms\n");
+    let live = RUN_PLAN.replace("- think: 1ms", "- include: fragment.yaml");
+    let exe = fake_engine(&f, "exec sleep 30");
+    let mut server = Server::new(&f.path, exe, false, false).unwrap();
+    server
+        .call("plan_open", &json!({"path":"plan.yaml"}))
+        .unwrap();
+    let path = server.plan.clone().unwrap();
+    let started = server
+        .start_plan(&json!({}), false, path.clone(), live.clone(), true)
+        .unwrap();
+    assert_eq!(started["started"], true, "{started}");
+    let temporary = server.run.as_ref().unwrap().temporary.clone().unwrap();
+    assert_eq!(temporary.parent(), path.parent());
+    assert_eq!(fs::read_to_string(&temporary).unwrap(), live);
+    assert_eq!(fs::read_to_string(&path).unwrap(), RUN_PLAN);
+    drop(server);
+    assert!(!temporary.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn studio_mcp_edits_acknowledge_live_buffer_and_relay_validation_output() {
+    use std::net::TcpListener;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::AtomicBool;
+    let f = Fixture::new();
+    f.write("plan.yaml", RUN_PLAN);
+    let path = f.path.join("plan.yaml").canonicalize().unwrap();
+    let live = Arc::new(Mutex::new(RUN_PLAN.to_owned()));
+    let forwarded = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let done = Arc::new(AtomicBool::new(false));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    fs::create_dir(f.path.join(".bt")).unwrap();
+    let discovery = f.path.join(".bt/studio.json");
+    fs::write(
+        &discovery,
+        json!({"port":listener.local_addr().unwrap().port(),"token":"test"}).to_string(),
+    )
+    .unwrap();
+    fs::set_permissions(&discovery, fs::Permissions::from_mode(0o600)).unwrap();
+    let worker = {
+        let live = live.clone();
+        let forwarded = forwarded.clone();
+        let done = done.clone();
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !done.load(Ordering::Relaxed) && Instant::now() < deadline {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(2));
+                    continue;
+                };
+                stream.set_nonblocking(false).unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(1)))
+                    .unwrap();
+                let mut line = String::new();
+                BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                let request: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(request["token"], "test");
+                let result = match request["method"].as_str().unwrap() {
+                    "snapshot" => json!({"path":path,"text":*live.lock().unwrap()}),
+                    "propose_edit" => {
+                        let mut text = live.lock().unwrap();
+                        assert_eq!(request["params"]["expected"], *text);
+                        *text = request["params"]["text"].as_str().unwrap().into();
+                        json!({"status":"applied","text":*text,"saved":false})
+                    }
+                    "validation" => {
+                        forwarded.lock().unwrap().push(request["params"].clone());
+                        json!({"status":"validation"})
+                    }
+                    other => panic!("Unexpected bridge request: {other}"),
+                };
+                writeln!(stream, "{}", json!({"result":result})).unwrap();
+            }
+        })
+    };
+    let exe = fake_engine(
+        &f,
+        r#"printf '%s\n' '{"type":"sample","name":"live validation","ok":true}'"#,
+    );
+    let mut server = Server::new(&f.path, exe, false, false).unwrap();
+    let opened = server
+        .call("plan_open", &json!({"path":"plan.yaml"}))
+        .unwrap();
+    assert_eq!(opened["studio"], true);
+    let edit = server
+        .call(
+            "plan_patch",
+            &json!({"find":"name: Test","replace":"name: Updated live","expectedText":RUN_PLAN}),
+        )
+        .unwrap();
+    assert_eq!(edit["status"], "applied");
+    assert_eq!(edit["saved"], false);
+    assert!(live.lock().unwrap().contains("Updated live"));
+    assert_eq!(
+        server.call("validate", &json!({})).unwrap()["started"],
+        true
+    );
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let status = server.call("run_status", &json!({})).unwrap();
+        if status["state"] == "finished" {
+            assert_eq!(status["events"][0]["name"], "live validation");
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        forwarded
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|v| v["result"]["events"][0]["name"] == "live validation")
+    );
+    assert_eq!(
+        fs::read_to_string(f.path.join("plan.yaml")).unwrap(),
+        RUN_PLAN
+    );
+    drop(server);
+    done.store(true, Ordering::Relaxed);
+    worker.join().unwrap();
+}
