@@ -1,10 +1,13 @@
-# breaktest-rs (working name)
+# BreakTest Engine
 
 A performance testing tool built for low memory and low CPU per request: a headless Rust
 engine (HTTP/1.1, HTTP/2, HTTP/3), git-friendly YAML plans with JavaScript for the logic YAML
-cannot express, results written to BreakTest DB, and a Tauri Studio on top.
+cannot express, results written to BreakTest DB and CSV, and a Tauri Studio on top.
 
-The plan and the decisions behind it are in [docs/PLAN.md](docs/PLAN.md).
+The command is `bt`. BreakTest is the platform; this is its engine and Studio.
+
+The plan and the decisions behind it are in [docs/PLAN.md](docs/PLAN.md); what comes next is in
+[docs/PLAN-NEXT.md](docs/PLAN-NEXT.md).
 
 ## Status
 
@@ -14,9 +17,10 @@ The plan and the decisions behind it are in [docs/PLAN.md](docs/PLAN.md).
 | 1. Plan format | `bt check` and `bt schema` work; `bt fmt` waits for the comment-preserving YAML editing needed by the Studio |
 | 2. Engine core | First slice runs: `bt run` and `bt validate` over HTTP/1.1 and HTTP/2, closed and open workloads. [Measurement](benches/http/README.md). HTTP/1.1 uses a lean connection: 1.5 KB per idle user over HTTP, 10 KB over HTTPS. Not yet: lean HTTP/2 |
 | 3. Scripting | JavaScript on V8 runs: `script` steps, `before`/`after` hooks, `if`, `while`. Not yet: browser-style globals (`atob`, `crypto`, `URL`), script time limits |
-| 4. BreakTest DB writer | `bt run --db-url ...` writes requests, transactions, failed-request details and virtual users, verified by reading a run back from the real store. Not yet: generator CPU/memory metrics, live results stream for the Studio |
+| 4. BreakTest DB writer | `bt run --db-url ...` writes requests, transactions, failed-request details and virtual users, verified by reading a run back from the real store. CSV samples can be written alongside the DB sink using `--csv`. Live aggregates stream to Studio. Not yet: generator CPU/memory metrics |
 | 5. HTTP/3 | Works: `version: "3"` forces it, `auto` upgrades after a server advertises it (Alt-Svc). Uses quinn and h3 untuned: about 69 KB per user |
-| 6. Studio | First version runs: outline, YAML-mode with live checks, UI-mode forms that write back to the YAML, Validate with a request inspector, Run with live results, shortcuts and a command palette. Not yet: adding/moving steps, forms for headers/body/checks, multi-file editing, installers |
+| 6. Studio | First version runs: outline, YAML-mode with live checks, UI-mode forms that write back to the YAML, Validate with a request inspector, Run with live results, shortcuts and a command palette. A Settings form for connections, proxy, fixed host addresses, authorization, cache and client certificate; a light/dark/system theme switch; a HAR import wizard, collapsible outline branches, resizable panels and docked/floating results. Drag/drop reorders steps and moves them between groups; request forms use tabs and YAML folds keep step names visible. Right-click inserts supported steps and creates new test plans. Not yet: multi-file editing, installers |
+| 7. Recorder | HAR import works (`bt import-har`, and the wizard in the Studio). Not yet: recording proxy, correlation suggestions |
 
 ## Try it
 
@@ -59,6 +63,58 @@ It starts the `bt` engine as a separate process for Validate and Run, so build t
 (`cargo build --release -p bt-cli`). `pnpm dev` alone serves the interface in a browser with
 stand-in data, for interface work.
 
+Studio shows the standalone engine path and PID during a run. Its **CSV results…** button
+chooses a new results file for Validate or Run. **Stop** asks the engine to finish active
+iterations and flush both writers; a long active flow can take time to finish. Editing
+checks use only the plan parser in Studio; execution uses the same `bt` as CLI/CI.
+Set `BT_BIN=/absolute/path/to/bt` when launching Studio to choose a specific engine.
+
+CSV output also works without Studio:
+
+```bash
+bt validate plan.yaml --csv validation.csv
+bt run plan.yaml --csv results.csv
+# --csv can be combined with the existing --db-url / --db-run-id / --db-token options.
+```
+
+CSV includes a header and one row per request or transaction: completion timestamp
+(`end_time_unix_us`), kind, name, parent transaction, success, response code, elapsed,
+latency and connect time (integer microseconds), sent/received bytes and error text.
+Absent values are empty; commas, quotes and newlines are escaped. Existing files are
+never overwritten. A dedicated writer thread flushes every second and at completion;
+its bounded queue holds at most 1024 rows of 64 KiB each. Queue saturation or disk errors
+stop new iterations, mark the CSV incomplete in the summary and cause a nonzero exit.
+`--events` emits JSON lines on stdout; `--control` accepts a `stop` line on stdin.
+
+Importing a HAR recording as a plan (`--info` only lists its hosts):
+
+```bash
+bt import-har recording.har --out plan.yaml --host shop.example.com --delay as-recorded
+```
+
+The Studio does the same with File, Hosts and Options steps (`Cmd/Ctrl+I`), and opens the
+wizard directly when started with a `.har` file. Transactions come from the BreakTest HAR
+recorder's markers, or else from idle gaps; requests that overlapped in the recording run in
+parallel.
+
+Connection settings live under `defaults.http`; a request can override `keepAlive`,
+`connectTimeout` and `version`:
+
+```yaml
+defaults:
+  http:
+    keepAlive: true
+    sourceAddress: 10.0.0.12
+    proxy: { url: http://proxy.example.com:3128, username: u, password: p, exclude: [localhost, .internal] }
+    hosts: { shop.example.com: 10.0.0.5 }          # fixed address instead of DNS
+    auth: [{ url: https://shop.example.com/admin, username: anna, password: secret, mechanism: digest }]
+    cache: true                                    # per user: conditional requests, max-age
+    clientCertificate: { cert: certs/client.pem, key: certs/client.key }
+```
+
+A response a user still holds fresh in its cache is not requested again and is reported with
+status 304. Embedded resources are not fetched.
+
 `bt check` reads a plan and the files it includes and reports everything it can find wrong
 without running it, each with file, line and column. `--format json` gives the same list to
 tools; `--strict` fails on warnings too.
@@ -69,6 +125,7 @@ tools; `--strict` fails on warnings too.
 crates/bt-plan           plan format: YAML model, loading with includes, static checks, JSON Schema
 crates/bt-engine         the load engine: plan compiler, HTTP client, step executor, runner, results
 crates/bt-writer-db      BreakTest DB writer (`breaktest-db-v1`)
+crates/bt-writer-csv     streaming CSV request and transaction results
 crates/bt-cli            the `bt` command
 apps/studio              the Studio: Tauri 2 shell (Rust) and Svelte 5 interface
 schemas/                 generated JSON Schema for editors (`bt schema`)
@@ -78,4 +135,92 @@ benches/http             CPU and memory next to a raw hyper + rustls client
 ```
 
 Planned crates: `bt-http` (split out of the engine with the lean buffers), `bt-script`, `bt-metrics`,
-`bt-control`, `bt-recorder`.
+`bt-control`.
+
+The [BenchMark Rust reference flow](examples/benchmark-rust/README.md) provides a native
+97-request purchase scenario matching the supplied JMX, with automatic, HTTP/1.1, HTTP/2
+and HTTP/3 entry points.
+
+Studio’s explorer **Add…** button and right-click menu create new test plans, flows,
+HTTP requests, transactions, controllers, inline JavaScript, variables, think times,
+CSV data sources and includes. Choose inside/before/after to place a step; file-based
+steps start with a placeholder path to edit before validation.
+
+Validation skips think times (load runs still honour them), opens the results panel,
+and streams request-start messages and one-second progress while responses are pending.
+The Engine log in validation results shows diagnostics even when earlier requests ran.
+
+### Converting the BreakTest parity fixture
+
+The reviewed JMX conversion and offline playback tools are documented in
+[tools/README.md](tools/README.md). They preserve the supplied `stl_sample.jmx`
+flow and translate its known Groovy ticket logger to JavaScript. Unknown scripts
+require a reviewed translation; this is not yet a general JMeter importer.
+
+After-response JavaScript can call `response.select(cssSelector)` to get matching
+HTML elements as `{text, html}` objects. Pass an element's `html` as the second
+argument to select within it. Ticket logging uses nested selection to join letters
+and digits while preserving leading zeroes. `log.info` is visible during Validate;
+`log.warn` and `log.error` are also shown during load runs.
+
+### Studio editing tools
+
+Headers are editable tables. Under a request's **Headers** tab, add predefined header
+profiles and move them up/down to set precedence: defaults → groups in order → request
+headers. The last matching header wins, ignoring name casing. HAR import creates reusable
+header profiles without adding unrecorded headers to OPTIONS requests.
+
+**Search / Replace** (`Cmd/Ctrl+Shift+F`) searches plan fields, offers regex and scope/field
+filters, previews replacements, and flags matching nodes. Review checked matches before
+replacing or removing rows/elements; Undo restores the latest search edit. Flags are
+session-only and clear on edits. The YAML editor also has its own raw **Find / Replace**.
+
+Type `${` in YAML or an Inspector text field for variable hints; use arrows and Enter to
+accept, Escape to dismiss. YAML completion also offers schema keys, method/enum values,
+and existing flow, profile and header-group names. Hints cover definitions in the open
+plan; external script/include files are not indexed.
+
+Transactions support `delay: 2s` and `pacing: 10s`, or a native range such as
+`delay: {random: {min: '${ThinkTimeMin}ms', max: '${ThinkTimeMax}ms'}}`.
+The same range works in a standalone `think` step. Delay precedes measured transaction
+work; pacing waits until the minimum complete cycle has elapsed. Validation skips waits.
+
+Use `extract: {state: {regex: '[?&]state=([^&]+)', source: responseHeaders}}` for header
+correlation, or `extract: {state: {css: 'input[name="state"]', group: value}}` for HTML.
+Responses are decoded before inspection/extraction (gzip, br, deflate, zstd, including
+stacked encodings). The toolbar's **On error** selector overrides workload settings for
+one execution; CLI equivalents use `--on-error continue|nextIteration|stopUser|stopTest`.
+Double-click a validation sample to select its source element in the current UI/YAML view.
+
+In **Scripts**, edit referenced JavaScript directly, **Store inline in YAML**, or
+**Save as file reference…**. **Inline all scripts** embeds all JavaScript references into
+one YAML document. Original script files are retained; CSV/upload files remain external.
+
+Studio's HAR host picker groups related hosts under expandable domain rows. Each
+row can select the whole group, with a partial checkbox when only some hosts are
+selected. Grouping uses the public suffix list (including private suffixes), so
+unrelated `co.uk` or hosted-site tenants are not combined.
+
+New HAR imports put inter-transaction think time in the following transaction's
+`delay` field. They omit optional runtime defaults such as HTTP timeouts and
+parallel concurrency. Required workload bounds and explicit behavior overrides
+(such as not following recorded redirects) remain in the YAML.
+
+Right-click a step to enable/disable it or add an element from the Samplers,
+Controllers, Timers, or Data and configuration groups. Disabled controllers skip
+their entire subtree; disabled includes and script steps do not load their files.
+The definition remains editable, and re-enabling removes the flag:
+
+```yaml
+- transaction:
+    name: Browse
+    delay: 2s
+    steps:
+      - request:
+          path: /catalog
+        enabled: false
+```
+
+`enabled` belongs beside the step kind, not inside its properties. It defaults to
+true and is omitted for active steps. Syntax and field types must still be valid
+for disabled nodes, but their execution-time references are not checked or run.
