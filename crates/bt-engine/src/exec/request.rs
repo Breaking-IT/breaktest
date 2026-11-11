@@ -146,11 +146,20 @@ impl<'p> User<'p> {
         // A validation run for the Studio keeps every response, to show it.
         let capture = self.verbose && self.recorder.borrow().json;
         let mut failed_elapsed = Duration::ZERO;
+        // `before` scripts that do not use `request` run first, as JMeter's PreProcessors run
+        // before their sampler is filled in: variables they set reach this request.
+        let (early, late) = request.before.split_at(request.fill_after);
+        let mut refused = early.iter().find_map(|id| self.script(*id, None, None).err());
+        if let Some(abort) = self.script_stop() {
+            return Err(abort);
+        }
         let outcome = match self.prepare(request) {
             Ok(prepared) => {
-                // `before` scripts can change the request that is about to be sent.
+                // The rest can change the request that is about to be sent.
                 let prepared = RefCell::new(prepared);
-                let refused = request.before.iter().find_map(|id| self.script(*id, Some(&prepared), None).err());
+                if refused.is_none() {
+                    refused = late.iter().find_map(|id| self.script(*id, Some(&prepared), None).err());
+                }
                 // `stop.*()` in a `before` script: the request is not sent.
                 if let Some(abort) = self.script_stop() {
                     return Err(abort);

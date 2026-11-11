@@ -72,7 +72,10 @@ declare const response: {
   message: string;
 };
 
-/** The request about to be sent, in a `before` hook. */
+/**
+ * The request about to be sent, in a `before` hook. Its `${…}` are filled in just before the
+ * first hook that uses `request`; variables set by earlier hooks reach it.
+ */
 declare const request: {
   method: string;
   url: string;

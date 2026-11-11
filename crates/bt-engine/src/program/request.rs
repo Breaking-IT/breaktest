@@ -33,6 +33,9 @@ pub struct Request {
     pub version: Option<m::HttpVersion>,
     /// Scripts run before sending and after the response, by index.
     pub before: Vec<usize>,
+    /// How many `before` scripts run before the request is filled in: those up to the first
+    /// that uses `request`. Variables they set reach this request (JMeter PreProcessors).
+    pub fill_after: usize,
     pub after: Vec<usize>,
 }
 
@@ -141,6 +144,7 @@ impl Compiler<'_> {
             }
         };
         let before: Vec<usize> = r.before.iter().filter_map(|hook| self.script(file, &hook.script)).collect();
+        let fill_after = before.iter().position(|id| crate::script::uses_request(&self.scripts[*id].code)).unwrap_or(before.len());
         let after: Vec<usize> = r.after.iter().filter_map(|hook| self.script(file, &hook.script)).collect();
 
         let extract: Vec<Extractor> = r.extract.iter().filter_map(|(name, e)| self.extractor(name, e)).collect();
@@ -187,6 +191,7 @@ impl Compiler<'_> {
             version: r.version,
             encoding: r.encoding.as_deref().and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes())).filter(|e| *e != encoding_rs::UTF_8),
             before,
+            fill_after,
             after,
         })
     }
