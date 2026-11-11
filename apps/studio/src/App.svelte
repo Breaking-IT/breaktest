@@ -7,7 +7,12 @@
   import Workspace from "./lib/Workspace.svelte";
   import Assistant from "./lib/Assistant.svelte";
   import { invoke } from "@tauri-apps/api/core";
-  let assistantOpen = $state(false);
+  let assistantOpen = $state(true);
+  let revision = $state(0);
+  let agentRun = $state(false);
+  let lastAgentEdit = $state<{before:string;after:string}|null>(null);
+  import { listen } from "@tauri-apps/api/event";
+  import {applyAgentEdit, type AgentEdit} from "./lib/agent-chat";
   import Editor from "./lib/Editor.svelte";
   import Outline from "./lib/Outline.svelte";
   import Inspector from "./lib/Inspector.svelte";
@@ -57,12 +62,55 @@
   let exitCode = $state<number | null | undefined>(undefined);
   let scenario = $state<string | null>(null);
 
-  // Publish the editor buffer, including unsaved changes, for local coding agents.
+  async function syncAgent() {
+    if (isPreview || !path) return;
+    await invoke("bridge_publish", { snapshot: { path, text, revision, selected, checked, validation: { samples: samples.slice(-100), logs: logs.slice(-100), summary, running, agent: agentRun, mode: runMode } } });
+  }
   $effect(() => {
     if (isPreview || !path) return;
-    const snapshot = { path, text, selected, checked, validation: { samples: samples.slice(-100), logs: logs.slice(-100), summary, running, mode: runMode } };
-    const timer = setTimeout(() => { void invoke("bridge_publish", { snapshot }).catch(() => {}); }, 150);
+    const snapshot = { path, text, revision, selected, checked, validation: { samples: samples.slice(-100), logs: logs.slice(-100), summary, running, agent: agentRun, mode: runMode } };
+    const timer = setTimeout(() => { void invoke("bridge_publish", { snapshot }).catch(error => { message = String(error); }); }, 100);
     return () => clearTimeout(timer);
+  });
+  onMount(() => {
+    if (isPreview) return;
+    let disposed = false;
+    const removers: (() => void)[] = [];
+    const keep = (off: () => void) => { if (disposed) off(); else removers.push(off); };
+    void listen<AgentEdit>("bt-agent-edit", async ({payload: edit}) => {
+      const before = text;
+      let applied = false;
+      try {
+        const next = applyAgentEdit(path, before, edit);
+        changed(next);
+        applied = true;
+        lastAgentEdit = {before, after: next};
+        await invoke("bridge_resolve", {id:edit.id,status:"accepted",current:before,revision});
+        message = "Updated by chat";
+      } catch (error) {
+        if (applied && path === edit.path && text === edit.text) { changed(before); lastAgentEdit = null; }
+        message = String(error);
+        void invoke("bridge_resolve", {id:edit.id,status:"rejected",current:before,revision}).catch(() => {});
+      }
+    }).then(keep);
+    void listen<{path:string;result:{state:string;events:any[];exit:string|null}}>("bt-agent-validation", ({payload}) => {
+      if (payload.path !== path) return;
+      const result = payload.result;
+      workspace?.showResults(); runMode = "validate"; agentRun = true;
+      samples = result.events.filter(e=>e.type==="sample"||e.type==="flow").map(e=>e.type==="flow"?{flow:e.name}:e);
+      summary = [...result.events].reverse().find(e=>e.type==="summary") ?? null;
+      logs = result.events.filter(e=>e.type==="stderr"||e.type==="stdout").map(e=>e.message);
+      running = result.state === "running" || result.state === "draining";
+      phase = running ? "Validating from chat…" : "Validation from chat finished";
+      if (!running) exitCode = result.exit?.includes("status: 0") ? 0 : 1;
+      pending = []; ticks = [];
+    }).then(keep);
+    void listen<{path:string;running:boolean}>("bt-agent-chat", ({payload}) => {
+      if (payload.path === path && !payload.running && agentRun && running) {
+        running = false; phase = "Agent finished; last validation output shown"; exitCode = undefined;
+      }
+    }).then(keep);
+    return () => {disposed = true;for(const off of removers)off();};
   });
 
   // Appearance: follow the system, or a choice kept between sessions.
@@ -110,7 +158,7 @@
   let checkTimer: ReturnType<typeof setTimeout> | undefined;
   let checkRound = 0;
   function changed(next: string) {
-    if (next !== text) flags = [];
+    if (next !== text) { flags = []; revision++; }
     text = next;
     checkRound++;
     clearTimeout(checkTimer);
@@ -137,6 +185,7 @@
     try {
       const opened = await api.open(target);
       path = opened.path;
+      revision++; lastAgentEdit = null;
       text = savedText = checkedText = opened.text;
       checked = opened.checked;
       if (!isPreview) {
@@ -214,6 +263,7 @@
     }
     if (dirty && !(await save())) return; // the engine reads the file
     workspace?.showResults();
+    agentRun = false;
     pending = [];
     phase = "Starting standalone engine…";
     runMode = validate ? "validate" : "run";
@@ -235,7 +285,13 @@
   }
 
   async function stop() {
-    try { await api?.stop(); stopping = true; }
+    try {
+      if (agentRun && path) {
+        await Promise.all(["codex", "claude"].map(agent => invoke("agent_stop", {path, agent})));
+        running = false; phase = "Validation stopped with chat";
+      } else await api?.stop();
+      stopping = true;
+    }
     catch (error) { logs.push(String(error)); }
   }
   async function chooseCsv() {
@@ -323,7 +379,7 @@
   }
 
   const commands = $derived<Command[]>([
-    { id: "ask-ai", title: "Ask AI about selected node", run: () => (assistantOpen = true) },
+    { id: "ask-ai", title: "Open agent chat", run: () => (assistantOpen = true) },
     { id: "inline-scripts", title: "Store all JavaScript inline in YAML", run: inlineAllScripts },
     { id: "search-plan", title: "Search, flags and replace", keys: `${mod}⇧F`, run: () => (searchOpen = true) },
     { id: "validate", title: "Validate", hint: "run every flow once and show each request", keys: `${mod}↵`, run: () => start(true) },
@@ -344,6 +400,7 @@
   ]);
 
   function keydown(event: KeyboardEvent) {
+    if ((event.target as HTMLElement)?.closest(".agent-chat")) return;
     const command = event.metaKey || event.ctrlKey;
     const typing = (event.target as HTMLElement)?.closest("input, select, textarea, .cm-editor") !== null;
     if (command) {
@@ -401,7 +458,7 @@
 </script>
 
 <svelte:window onkeydown={keydown} />
-{#if !isPreview}<Assistant bind:open={assistantOpen} {path} {text} onEdit={changed} />{/if}
+
 
 <div class="app" class:has-plan={path !== null}>
   <header class="bar">
@@ -412,7 +469,7 @@
     {/if}
     <span class="spacer"></span>
     {#if path}
-      {#if !isPreview}<button onclick={() => assistantOpen = true}>Ask AI</button>{/if}
+      <button class:on={assistantOpen} onclick={() => assistantOpen = !assistantOpen}>Chat</button>
       <div class="modes" role="tablist">
         <button class:on={view === "ui"} onclick={() => (view = "ui")} role="tab" aria-selected={view === "ui"}>UI</button>
         <button class:on={view === "yaml"} onclick={() => (view = "yaml")} role="tab" aria-selected={view === "yaml"}>YAML</button>
@@ -484,7 +541,7 @@
       {#if message}<p class="bad" role="alert">{message}</p>{/if}
     </main>
   {:else}
-    <Workspace bind:this={workspace}>
+    <Workspace bind:this={workspace} showChat={assistantOpen}>
       {#snippet outline()}
         {#key path}<Outline nodes={checked.outline} selected={selected?.path.join("/") ?? ""} onSelect={select} onMove={move} onAdd={add} onNew={newPlan} onToggleEnabled={toggleNode} {flags} onToggleFlag={(node)=>{const key=node.path.join("/");flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={text === checkedText} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
@@ -495,6 +552,7 @@
         </div>
         {#if view === "ui"}<div class="pane"><Inspector node={selected} {text} api={api!} planPath={path!} onEdit={changed} /></div>{/if}
       {/snippet}
+      {#snippet chat()}<Assistant path={path!} preview={isPreview} sync={syncAgent} onClose={()=>assistantOpen=false} onUndo={lastAgentEdit?.after===text ? ()=>{changed(lastAgentEdit!.before);lastAgentEdit=null;} : undefined} />{/snippet}
       {#snippet results()}<Results onNavigate={navigateSample} mode={runMode} {pending} {phase} {running} {samples} {ticks} {summary} {logs} {exitCode} />{/snippet}
     </Workspace>
     <footer class="status">

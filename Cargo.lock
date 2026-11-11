@@ -543,6 +543,7 @@ dependencies = [
  "bt-import",
  "bt-plan",
  "bt-recorder",
+ "libc",
  "serde",
  "serde_json",
  "tauri",

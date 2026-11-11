@@ -1,5 +1,8 @@
 # WP10 agent interface — 2026-11-11
 
+> The original Ask AI launcher and proposal review described below have been replaced
+> by [attached agent chat](AGENT-CHAT.md), with direct live-buffer edits and unsaved validation.
+
 Base: `5be1110`. Branch: `codex/wp10-agent`. WP6/WP7 were being implemented separately.
 
 ## Implemented

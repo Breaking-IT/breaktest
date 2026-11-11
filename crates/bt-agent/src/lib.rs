@@ -20,7 +20,7 @@ Start with plan_open, plan_outline and plan_check. Node paths are arrays such as
 Every edit requires expectedText equal to the latest document text returned by plan_open.
 Use node_set for scalar fields, node_add for mapping/list entries, node_remove or node_move
 for block nodes. plan_patch replaces one unique exact text passage and preserves all other bytes.
-With Studio open, edits become review proposals; wait for proposal_status accepted, then reopen.
+With Studio open, edits apply directly to the live YAML buffer and refresh its UI; then reopen.
 Without Studio, edits are saved atomically. Never rewrite unrelated comments or settings.
 Validate runs one user/iteration, asynchronously; poll run_status and call run_stop to cancel.
 Validation is bounded by timeoutSeconds (default 30, maximum 120); it can contact test endpoints.
@@ -269,10 +269,10 @@ impl Server {
             .ok_or("Invalid Studio port")?;
         let mut stream=std::net::TcpStream::connect_timeout(&format!("127.0.0.1:{port}").parse().map_err(err)?,Duration::from_secs(2)).map_err(|e|format!("Studio bridge unavailable ({e}); close Studio or remove stale .bt/studio.json before editing files"))?;
         stream
-            .set_read_timeout(Some(Duration::from_secs(3)))
+            .set_read_timeout(Some(Duration::from_secs(8)))
             .map_err(err)?;
         stream
-            .set_write_timeout(Some(Duration::from_secs(3)))
+            .set_write_timeout(Some(Duration::from_secs(8)))
             .map_err(err)?;
         writeln!(
             stream,
@@ -683,11 +683,21 @@ impl Server {
         atomic_write(&out.join("import-report.json"), &report.to_string())?;
         Ok(json!({"path":out.join("plan.yaml"),"report":report}))
     }
-    fn validate_from(&mut self, args: &Value) -> Result<Value> {
-        let (path, text, studio) = self.document()?;
-        if studio && read(&path)? != text {
-            return Err("Save the accepted Studio document before validation".into());
+    fn ensure_studio_idle(&self) -> Result<()> {
+        if let Some(snapshot) = self.bridge("snapshot", json!({}))? {
+            if snapshot["validation"]["running"] == true && snapshot["validation"]["agent"] != true
+            {
+                return Err(
+                    "Studio already has an execution running; stop it before validating from chat"
+                        .into(),
+                );
+            }
         }
+        Ok(())
+    }
+    fn validate_from(&mut self, args: &Value) -> Result<Value> {
+        self.ensure_studio_idle()?;
+        let (path, text, _studio) = self.document()?;
         self.preflight(&path, &text)?;
         let selected = path_arg(args, "path")?;
         if selected.len() < 4
@@ -742,8 +752,13 @@ impl Server {
         }
     }
     fn start(&mut self, args: &Value, load: bool) -> Result<Value> {
+        self.ensure_studio_idle()?;
         let (path, text, studio) = self.document()?;
-        self.start_plan(args, load, path, text, studio)
+        let result = self.start_plan(args, load, path, text, studio)?;
+        if result["started"] == true {
+            self.status()?;
+        }
+        Ok(result)
     }
     fn start_plan(
         &mut self,
@@ -766,31 +781,33 @@ impl Server {
             return Err("A run is already active".into());
         }
         self.preflight(&path, &text)?;
-        if studio && read(&path)? != text {
-            return Err("Save the accepted Studio document before validation".into());
-        }
-        let checked = bt_plan::check(&path);
+        let checked = bt_plan::check_text(&path, &text);
         if checked.has_errors() {
             return Ok(json!({"started":false,"diagnostics":checked.diagnostics}));
         }
-        if !load
+        let no_scenarios = !load
             && checked
                 .plan
                 .as_ref()
-                .is_some_and(|p| p.scenarios.is_empty())
-        {
-            let mut value = bt_plan::source::Source::parse(&text)
-                .map_err(|e| e.message)?
-                .value;
-            let workloads = checked
-                .plan
-                .as_ref()
-                .unwrap()
-                .flows
-                .keys()
-                .map(|flow| json!({"flow":flow,"users":1,"iterations":1}))
-                .collect::<Vec<_>>();
-            value["scenarios"] = json!({"agent":{"workloads":workloads}});
+                .is_some_and(|p| p.scenarios.is_empty());
+        if (studio && read(&path)? != text) || no_scenarios {
+            let yaml = if no_scenarios {
+                let mut value = bt_plan::source::Source::parse(&text)
+                    .map_err(|e| e.message)?
+                    .value;
+                let workloads = checked
+                    .plan
+                    .as_ref()
+                    .unwrap()
+                    .flows
+                    .keys()
+                    .map(|flow| json!({"flow":flow,"users":1,"iterations":1}))
+                    .collect::<Vec<_>>();
+                value["scenarios"] = json!({"agent":{"workloads":workloads}});
+                bt_plan::write::yaml(&value)
+            } else {
+                text
+            };
             let temporary = path.parent().unwrap().join(format!(
                 ".bt-validate-{}-{}.yaml",
                 std::process::id(),
@@ -799,9 +816,8 @@ impl Server {
                     .map_err(err)?
                     .as_nanos()
             ));
-            let yaml = bt_plan::write::yaml(&value);
             atomic_write(&temporary, &yaml)?;
-            let result = self.start_plan(args, false, temporary.clone(), yaml, false);
+            let result = self.start_plan(args, load, temporary.clone(), yaml, false);
             return match result {
                 Ok(v) if v["started"] == true => {
                     if let Some(run) = &mut self.run {
@@ -972,9 +988,14 @@ impl Server {
             }
         }
         let capture = run.events.lock().map_err(err)?;
-        Ok(
-            json!({"state":if run.exit.is_some()&&capture.readers==0{"finished"}else if run.exit.is_some(){"draining"}else{"running"},"exit":run.exit,"events":run.mapped_events(&capture.events),"truncated":capture.truncated}),
-        )
+        let mut result = json!({"state":if run.exit.is_some()&&capture.readers==0{"finished"}else if run.exit.is_some(){"draining"}else{"running"},"exit":run.exit,"events":run.mapped_events(&capture.events),"truncated":capture.truncated});
+        drop(capture);
+        if let Some(path) = &self.plan {
+            if let Err(error) = self.bridge("validation", json!({"path":path,"result":result})) {
+                result["studioError"] = json!(error);
+            }
+        }
+        Ok(result)
     }
 }
 fn atomic_write(path: &Path, text: &str) -> Result<()> {
@@ -1065,7 +1086,7 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         ),
         tool(
             "plan_patch",
-            "Replace one unique exact passage; preserves every byte outside it. Studio reviews edits before acceptance.",
+            "Replace one unique exact passage; preserves every byte outside it. Studio applies edits directly to the live buffer.",
             json!({"find":s,"replace":s,"expectedText":s}),
             &["find", "replace", "expectedText"],
         ),
@@ -1077,7 +1098,7 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         ),
         tool(
             "proposal_status",
-            "Read Studio edit proposal acceptance; accepted edits may still need saving.",
+            "Read whether the live editor acknowledged a document update. Edits remain unsaved.",
             json!({"id":s}),
             &["id"],
         ),
