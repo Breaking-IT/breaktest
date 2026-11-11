@@ -79,7 +79,7 @@ impl<'p> User<'p> {
     /// in the results.
     fn script_failed(&self, id: usize, error: &str, tx: Option<&Tx>) -> Result<(), Abort> {
         let name = format!("script: {}", self.program.scripts[id].name);
-        self.recorder.borrow_mut().record(&Sample { kind: Kind::Request, name: &name, ok: false, elapsed: Duration::ZERO, latency: Duration::ZERO, connect: None, sent: 0, received: 0, status: 0, error: Some(error), parent: tx.map(|t| t.name.as_str()), detail: None });
+        self.recorder.borrow_mut().record(&Sample { source_path: None, kind: Kind::Request, name: &name, ok: false, elapsed: Duration::ZERO, latency: Duration::ZERO, connect: None, sent: 0, received: 0, status: 0, error: Some(error), parent: tx.map(|t| t.name.as_str()), detail: None });
         if let Some(tx) = tx {
             tx.failed.set(true);
         }
@@ -103,16 +103,43 @@ impl<'p> User<'p> {
         self.run(steps, None).await
     }
 
+    fn pause_duration(&self, delay: &RuntimeDelay) -> Result<Duration, String> {
+        match delay {
+            RuntimeDelay::Static(d) => Ok(d.pick(&mut self.rng.borrow_mut())),
+            RuntimeDelay::Template(t) => bt_plan::duration::parse(&self.render(t)),
+            RuntimeDelay::Range { min, max, gaussian } => {
+                let min = bt_plan::duration::parse(&self.render(min))?;
+                let max = bt_plan::duration::parse(&self.render(max))?;
+                if max < min { return Err("delay max must be at least min".into()); }
+                let delay = if *gaussian { Delay::Gaussian(min, max) } else { Delay::Random(min, max) };
+                Ok(delay.pick(&mut self.rng.borrow_mut()))
+            }
+        }
+    }
+    async fn pause(&self, delay: &RuntimeDelay, elapsed: Duration, tx: Option<&Tx>) -> Result<(), Abort> {
+        match self.pause_duration(delay) {
+            Ok(duration) => { if !self.verbose { tokio::time::sleep(duration.saturating_sub(elapsed)).await; } Ok(()) },
+            Err(error) => {
+                self.recorder.borrow_mut().record(&Sample { source_path: None, kind: Kind::Request, name: "Think time", parent: tx.map(|t| t.name.as_str()), detail: None, ok: false, elapsed: Duration::ZERO, latency: Duration::ZERO, connect: None, sent: 0, received: 0, status: 0, error: Some(&error) });
+                if let Some(tx) = tx { tx.failed.set(true); }
+                Err(Abort::StopTest)
+            }
+        }
+    }
+
     fn run<'a>(&'a self, steps: &'a [Node], tx: Option<&'a Tx>) -> Step<'a> {
         Box::pin(async move {
             for node in steps {
                 match node {
                     Node::Request(request) => self.request(request, tx).await?,
-                    Node::Transaction { name, steps } => {
+                    Node::Transaction { name, steps, source_path, delay, pacing } => {
+                        let cycle_started = Instant::now();
+                        if let Some(delay) = delay { self.pause(delay, Duration::ZERO, tx).await?; }
                         let inner = Tx { name: self.render(name), failed: Cell::new(false), sent: Cell::new(0), received: Cell::new(0) };
                         let started = Instant::now();
                         let result = self.run(steps, Some(&inner)).await;
                         self.recorder.borrow_mut().record(&Sample {
+                            source_path: Some(source_path),
                             kind: Kind::Transaction,
                             name: &inner.name,
                             parent: None,
@@ -132,6 +159,7 @@ impl<'p> User<'p> {
                             outer.received.set(outer.received.get() + inner.received.get());
                         }
                         result?;
+                        if let Some(pacing) = pacing { self.pause(pacing, cycle_started.elapsed(), tx).await?; }
                     }
                     Node::Parallel { max, steps } => {
                         let branches = steps.iter().map(|step| self.run(std::slice::from_ref(step), tx));
@@ -159,10 +187,7 @@ impl<'p> User<'p> {
                             self.run(steps, tx).await?;
                         }
                     }
-                    Node::Think(delay) => {
-                        let pause = delay.pick(&mut self.rng.borrow_mut());
-                        tokio::time::sleep(pause).await;
-                    }
+                    Node::Think(delay) => self.pause(delay, Duration::ZERO, tx).await?,
                     Node::Csv(source) => {
                         let index = if source.shared {
                             source.cursor.fetch_add(1, Ordering::Relaxed)
@@ -291,11 +316,26 @@ impl<'p> User<'p> {
                 }
             }
         }
-        Ok(Prepared { method: request.method.clone(), url, headers, body })
+        // The first credentials whose URL prefix matches, filled in for this user.
+        let credentials = self.program.auth.iter().find(|rule| url.as_str().starts_with(&rule.prefix)).map(|rule| crate::settings::Credentials {
+            username: rule.username.render(&vars, names),
+            password: rule.password.render(&vars, names),
+            digest: rule.digest,
+        });
+        let version = request.version.map(|v| match v {
+            bt_plan::model::HttpVersion::Http11 => crate::http::Versions::Http11,
+            bt_plan::model::HttpVersion::Http2 => crate::http::Versions::Http2,
+            bt_plan::model::HttpVersion::Http3 => crate::http::Versions::Http3,
+            bt_plan::model::HttpVersion::Auto => crate::http::Versions::Auto,
+        });
+        Ok(Prepared { method: request.method.clone(), url, headers, body, keep_alive: request.keep_alive, connect_timeout: request.connect_timeout, version, credentials })
     }
 
     async fn request(&self, request: &Request, tx: Option<&Tx>) -> Result<(), Abort> {
         let name = self.render(&request.name);
+        if self.verbose && self.recorder.borrow().json {
+            println!("{}", serde_json::json!({"type": "requestStart", "name": name}));
+        }
         let started = Instant::now();
         let limit = request.timeout.unwrap_or(self.program.response_timeout);
         // A validation run for the Studio keeps every response, to show it.
@@ -369,6 +409,7 @@ impl<'p> User<'p> {
             protocol,
         });
         self.recorder.borrow_mut().record(&Sample {
+            source_path: Some(&request.source_path),
             kind: Kind::Request,
             name: &name,
             parent: tx.map(|t| t.name.as_str()),
@@ -461,11 +502,26 @@ impl<'p> User<'p> {
         }
 
         for extractor in &request.extract {
+            let header_text;
+            let text = match extractor.input {
+                bt_plan::model::ExtractInput::Body => text.as_ref(),
+                bt_plan::model::ExtractInput::ResponseHeaders => {
+                    header_text = response.headers.iter().filter_map(|(name,value)| value.to_str().ok().map(|v| format!("{name}: {v}\r\n"))).collect::<String>();
+                    &header_text
+                }
+            };
             let found: Vec<String> = match &extractor.source {
                 Source::Regex(regex, group) => regex.captures_iter(&text).filter_map(|c| c.get(*group).map(|m| m.as_str().to_owned())).collect(),
                 Source::JsonPath(path) => match parsed(&text) {
                     Some(value) => path.query(&value).all().into_iter().map(json_text).collect(),
                     None => Vec::new(),
+                },
+                Source::Css(selector, attribute) => {
+                    let document = scraper::Html::parse_document(&text);
+                    document.select(selector).filter_map(|node| match attribute {
+                        Some(name) => node.value().attr(name.as_str()).map(str::to_owned),
+                        None => Some(node.text().collect::<String>()),
+                    }).collect()
                 },
                 Source::Header(name) => response.headers.get_all(name).iter().filter_map(|v| v.to_str().ok().map(str::to_owned)).collect(),
                 Source::Boundary(left, right) => {

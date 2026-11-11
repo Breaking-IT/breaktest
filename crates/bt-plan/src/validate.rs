@@ -99,6 +99,37 @@ impl Checker<'_> {
         if let Some(url) = &plan.defaults.http.base_url {
             self.text(0, &at(&[], &["defaults", "http", "baseUrl"]), url);
         }
+        let http = &plan.defaults.http;
+        let base = at(&[], &["defaults", "http"]);
+        if let Some(address) = &http.source_address
+            && address.parse::<std::net::IpAddr>().is_err()
+        {
+            self.error(0, &at(&base, &["sourceAddress"]), "address", format!("`{address}` is not an IP address"));
+        }
+        for (host, address) in &http.hosts {
+            if address.parse::<std::net::IpAddr>().is_err() {
+                self.error(0, &at(&base, &["hosts", host]), "address", format!("`{address}` is not an IP address; `hosts` maps a name to an address"));
+            }
+        }
+        if let Some(proxy) = &http.proxy {
+            self.text(0, &at(&base, &["proxy", "url"]), &proxy.url);
+            if !proxy.url.contains("${") && !proxy.url.starts_with("http://") {
+                self.error(0, &at(&base, &["proxy", "url"]), "proxy", format!("`{}` is not a proxy address; write for example http://proxy.example.com:3128", proxy.url));
+            }
+        }
+        for (index, auth) in http.auth.iter().enumerate() {
+            let entry = at(&base, &["auth", &index.to_string()]);
+            for (key, value) in [("url", &auth.url), ("username", &auth.username), ("password", &auth.password)] {
+                self.text(0, &at(&entry, &[key]), value);
+            }
+            if !auth.url.contains("${") && !auth.url.starts_with("http://") && !auth.url.starts_with("https://") {
+                self.error(0, &at(&entry, &["url"]), "auth", "`url` is the start of the URLs these credentials are for; it must begin with http:// or https://");
+            }
+        }
+        if let Some(certificate) = &http.client_certificate {
+            self.file_exists(0, &at(&base, &["clientCertificate", "cert"]), &certificate.cert, "certificate file");
+            self.file_exists(0, &at(&base, &["clientCertificate", "key"]), &certificate.key, "key file");
+        }
         for (name, value) in &plan.defaults.headers {
             self.text(0, &at(&[], &["defaults", "headers", name]), value);
         }
@@ -135,12 +166,16 @@ impl Checker<'_> {
         for (index, step) in steps.iter().enumerate() {
             let here = at(base, &[&index.to_string(), step.kind()]);
             match step {
+                Step::Disabled(_) => {},
                 Step::Request(request) => self.request(file, &here, request),
                 Step::Transaction(t) => {
                     if t.name.trim().is_empty() {
                         self.error(file, &at(&here, &["name"]), "empty-name", "a transaction needs a name; it is what the results show");
                     }
                     self.text(file, &at(&here, &["name"]), &t.name);
+                    for (key, value) in [("delay", &t.delay), ("pacing", &t.pacing)] {
+                        if let Some(value) = value { self.think(file, &at(&here, &[key]), value); }
+                    }
                     if t.steps.is_empty() {
                         self.warning(file, &here, "empty-steps", format!("transaction `{}` has no steps", t.name));
                     }
@@ -200,11 +235,7 @@ impl Checker<'_> {
                     self.steps(file, &at(&here, &["steps"]), &each.steps);
                 }
                 Step::Include(_) => {}
-                Step::Think(think) => {
-                    if let Think::Shaped(delay) = think {
-                        self.delay(file, &here, delay);
-                    }
-                }
+                Step::Think(think) => self.think(file, &here, think),
                 Step::Csv(csv) => self.csv(file, &here, csv),
                 Step::Set(values) => {
                     for (name, value) in values {
@@ -218,11 +249,33 @@ impl Checker<'_> {
         }
     }
 
-    fn delay(&mut self, file: usize, base: &[String], delay: &ShapedDelay) {
-        if let ShapedDelay::Random(range) = delay
-            && range.min > range.max {
-                self.error(file, &at(base, &["random"]), "out-of-range", "`min` is larger than `max`");
+    fn think(&mut self, file: usize, here: &[String], think: &Think) {
+        match think {
+            Think::Fixed(_) => {},
+            Think::Template(value) => {
+                if !value.contains("${") { self.error(file, here, "think-duration", "think time must be a duration or a variable template"); }
+                self.text(file, here, value);
+            },
+            Think::Shaped(delay) => self.delay(file, here, delay),
+            Think::Dynamic(delay) => {
+                let range = match delay { DynamicDelay::Random(r) | DynamicDelay::Gaussian(r) => r };
+                for (key, value) in [("min", &range.min), ("max", &range.max)] {
+                    if !value.contains("${") && crate::duration::parse(value).is_err() { self.error(file, here, "think-duration", format!("invalid {key} duration: {value}")); }
+                    self.text(file, here, value);
+                }
             }
+        }
+    }
+
+    fn delay(&mut self, file: usize, base: &[String], delay: &ShapedDelay) {
+        let (key, range) = match delay {
+            ShapedDelay::Random(range) => ("random", range),
+            ShapedDelay::Gaussian(range) => ("gaussian", range),
+            ShapedDelay::Fixed(_) => return,
+        };
+        if range.min > range.max {
+            self.error(file, &at(base, &[key]), "out-of-range", "`min` is larger than `max`");
+        }
     }
 
     fn csv(&mut self, file: usize, here: &[String], csv: &Csv) {

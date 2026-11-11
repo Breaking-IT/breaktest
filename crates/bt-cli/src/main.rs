@@ -44,6 +44,49 @@ enum Command {
         #[command(flatten)]
         store: Store,
     },
+    /// Create a plan from a HAR recording (browser network tab or a HAR recorder).
+    ImportHar {
+        /// The .har file.
+        har: PathBuf,
+        /// Where to write the plan. Default: next to the HAR file, with the same name.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Only show what the recording contains (requests per host), as JSON.
+        #[arg(long)]
+        info: bool,
+        /// Name of the plan. Default: the file name.
+        #[arg(long)]
+        name: Option<String>,
+        /// Host to include; repeat for more. Default: all hosts.
+        #[arg(long = "host")]
+        hosts: Vec<String>,
+        /// Fail on requests that were recorded with a 4xx or 5xx status, instead of accepting it.
+        #[arg(long)]
+        keep_errors: bool,
+        /// Add -001, -002… to request names.
+        #[arg(long)]
+        add_index: bool,
+        /// Start a new transaction after this many seconds without requests.
+        #[arg(long, default_value_t = 4)]
+        idle: u32,
+        /// Pause between transactions.
+        #[arg(long, value_enum, default_value_t = DelayMode::AsRecorded)]
+        delay: DelayMode,
+        /// With `as-recorded`: random spread, plus and minus this percentage.
+        #[arg(long, default_value_t = 50)]
+        spread: u32,
+        /// With `fixed`: the pause in milliseconds.
+        #[arg(long, default_value_t = 1000)]
+        fixed_ms: u64,
+        /// With `random` and `gaussian`: shortest and longest pause in milliseconds.
+        #[arg(long, default_value_t = 5000)]
+        min_ms: u64,
+        #[arg(long, default_value_t = 25000)]
+        max_ms: u64,
+        /// Uploaded files: save them next to the plan, only refer to them, or keep the recorded body.
+        #[arg(long, value_enum, default_value_t = UploadMode::Save)]
+        uploads: UploadMode,
+    },
     /// Print the JSON Schema of the plan format, for editors.
     Schema {
         /// Schema of an included file (a list of steps) instead of a whole plan.
@@ -92,6 +135,31 @@ struct Target {
     /// Print what happens as JSON lines instead of text (for the Studio and other tools).
     #[arg(long)]
     events: bool,
+    /// Stream samples to a new CSV file (also works with --db-url).
+    #[arg(long, value_name = "FILE")]
+    csv: Option<PathBuf>,
+    /// Accept a `stop` line on stdin to finish active iterations and flush results.
+    #[arg(long)]
+    control: bool,
+    /// Override the workload error policy for this execution.
+    #[arg(long, value_parser = ["continue", "nextIteration", "stopUser", "stopTest"])]
+    on_error: Option<String>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum DelayMode {
+    AsRecorded,
+    Fixed,
+    Random,
+    Gaussian,
+    None,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum UploadMode {
+    Save,
+    Reference,
+    Body,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -106,6 +174,56 @@ fn main() -> ExitCode {
         Command::Check { plan, format, strict } => check(&plan, format, strict),
         Command::Validate { plan, target } => execute(&plan, target, None, true, true, None),
         Command::Run { plan, target, workers, quiet, store } => execute(&plan, target, workers, false, quiet, Some(store)),
+        Command::ImportHar { har, out, info, name, hosts, keep_errors, add_index, idle, delay, spread, fixed_ms, min_ms, max_ms, uploads } => {
+            use bt_recorder::har as recorder;
+            if info {
+                let analysis = std::fs::read_to_string(&har).map_err(|e| format!("cannot read {}: {e}", har.display())).and_then(|json| recorder::parse(&json)).map(|parsed| recorder::analyze(&parsed));
+                return match analysis {
+                    Ok(analysis) => {
+                        println!("{}", serde_json::to_string_pretty(&analysis).expect("json"));
+                        ExitCode::SUCCESS
+                    }
+                    Err(message) => {
+                        eprintln!("error: {message}");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
+            let stem = har.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "recorded".into());
+            let out = out.unwrap_or_else(|| har.with_extension("yaml"));
+            let options = recorder::Options {
+                name: name.unwrap_or(stem),
+                hosts: if hosts.is_empty() { None } else { Some(hosts) },
+                ignore_errors: !keep_errors,
+                add_index,
+                idle_seconds: idle,
+                delay: match delay {
+                    DelayMode::AsRecorded => recorder::Delay::AsRecorded { percent: spread },
+                    DelayMode::Fixed => recorder::Delay::Fixed { ms: fixed_ms },
+                    DelayMode::Random => recorder::Delay::Random { min_ms, max_ms },
+                    DelayMode::Gaussian => recorder::Delay::Gaussian { min_ms, max_ms },
+                    DelayMode::None => recorder::Delay::None,
+                },
+                uploads: match uploads {
+                    UploadMode::Save => recorder::Uploads::SaveFiles,
+                    UploadMode::Reference => recorder::Uploads::ReferenceOnly,
+                    UploadMode::Body => recorder::Uploads::RecordedBody,
+                },
+            };
+            match recorder::import(&har, &out, &options) {
+                Ok(converted) => {
+                    for note in &converted.notes {
+                        eprintln!("note: {note}");
+                    }
+                    eprintln!("{}: {} request(s) in {} transaction(s), {} file(s) saved", out.display(), converted.requests, converted.transactions, converted.files.len());
+                    ExitCode::SUCCESS
+                }
+                Err(message) => {
+                    eprintln!("error: {message}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Command::Schema { fragment } => {
             let schema = if fragment { bt_plan::fragment_schema() } else { bt_plan::schema() };
             println!("{}", serde_json::to_string_pretty(&schema).expect("schema"));
@@ -177,6 +295,7 @@ fn writer(store: Store) -> Result<Option<bt_writer_db::Config>, String> {
 }
 
 fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, validate: bool, quiet: bool, store: Option<Store>) -> ExitCode {
+    if target.events { println!("{}", serde_json::json!({"type": "phase", "message": "Checking and compiling plan…"})); }
     let loaded = bt_plan::check(plan);
     for diagnostic in &loaded.diagnostics {
         eprintln!("{diagnostic}");
@@ -187,7 +306,13 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
         return ExitCode::FAILURE;
     }
     let program = match bt_engine::compile(&loaded) {
-        Ok(program) => std::sync::Arc::new(program),
+        Ok(mut program) => {
+            if let Some(policy) = &target.on_error {
+                let policy = match policy.as_str() { "continue" => bt_plan::model::OnError::Continue, "nextIteration" => bt_plan::model::OnError::NextIteration, "stopUser" => bt_plan::model::OnError::StopUser, _ => bt_plan::model::OnError::StopTest };
+                for scenario in program.scenarios.values_mut() { for workload in &mut scenario.workloads { workload.on_error = policy; } }
+            }
+            std::sync::Arc::new(program)
+        },
         Err(errors) => {
             for error in errors {
                 eprintln!("error: {error}");
@@ -202,8 +327,21 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
             return ExitCode::FAILURE;
         }
     };
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if target.control {
+        let flag = stop.clone();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+                if line.trim() == "stop" {
+                    flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                    break;
+                }
+            }
+        });
+    }
     let events = target.events;
-    let options = bt_engine::Options { scenario: target.scenario, profile: target.profile, workers, insecure: target.insecure, validate, quiet, writer, events };
+    let options = bt_engine::Options { scenario: target.scenario, profile: target.profile, workers, insecure: target.insecure, validate, quiet, writer, events, csv: target.csv, stop: Some(stop) };
     match bt_engine::run(program, &options) {
         Ok(summary) => {
             if events {
@@ -211,7 +349,7 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
             } else {
                 print!("{summary}");
             }
-            let unwritten = matches!(summary.written, Some(Err(_)));
+            let unwritten = matches!(summary.written, Some(Err(_))) || matches!(summary.csv_written, Some(Err(_)));
             if (validate && summary.errors() > 0) || unwritten { ExitCode::FAILURE } else { ExitCode::SUCCESS }
         }
         Err(message) => {

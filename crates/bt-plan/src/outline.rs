@@ -8,6 +8,7 @@ use serde::Serialize;
 pub struct Node {
     /// `flow`, `scenario`, `workload`, `profile`, or a step kind such as `request`.
     pub kind: String,
+    pub disabled: bool,
     pub label: String,
     /// Extra text shown dimmed, for example a method or a duration.
     pub detail: String,
@@ -26,10 +27,13 @@ pub fn outline(loaded: &Loaded) -> Vec<Node> {
     let Some(plan) = &loaded.plan else { return Vec::new() };
     let line = |path: &[String]| loaded.files[0].source.as_ref().map(|s| s.position(path).0).unwrap_or(0);
     let mut out = Vec::new();
+    // Plan-wide settings: connections, proxy, authorization, default headers.
+    let settings = at(&[], &["defaults"]);
+    out.push(Node { disabled: false, kind: "defaults".into(), label: "Settings".into(), detail: String::new(), line: line(&settings), children: Vec::new(), path: settings });
     for (id, flow) in &plan.flows {
         let path = at(&[], &["flows", id]);
         let steps = at(&path, &["steps"]);
-        out.push(Node { kind: "flow".into(), label: flow.name.clone().unwrap_or_else(|| id.clone()), detail: id.clone(), line: line(&path), children: steps_of(plan, &flow.steps, &steps, &line), path });
+        out.push(Node { disabled: false, kind: "flow".into(), label: flow.name.clone().unwrap_or_else(|| id.clone()), detail: id.clone(), line: line(&path), children: steps_of(plan, &flow.steps, &steps, &line), path });
     }
     for (id, scenario) in &plan.scenarios {
         let path = at(&[], &["scenarios", id]);
@@ -44,14 +48,18 @@ pub fn outline(loaded: &Loaded) -> Vec<Node> {
                     (None, Some(rate)) => rate.clone(),
                     _ => String::new(),
                 };
-                Node { kind: "workload".into(), label: w.name.clone().unwrap_or_else(|| w.flow.clone()), detail: load, line: line(&path), children: Vec::new(), path }
+                Node { disabled: false, kind: "workload".into(), label: w.name.clone().unwrap_or_else(|| w.flow.clone()), detail: load, line: line(&path), children: Vec::new(), path }
             })
             .collect();
-        out.push(Node { kind: "scenario".into(), label: id.clone(), detail: if scenario.enabled { String::new() } else { "off".into() }, line: line(&path), children, path });
+        out.push(Node { disabled: !scenario.enabled, kind: "scenario".into(), label: id.clone(), detail: if scenario.enabled { String::new() } else { "off".into() }, line: line(&path), children, path });
+    }
+    for (id, headers) in &plan.header_profiles {
+        let path = at(&[], &["headerProfiles", id]);
+        out.push(Node {disabled: false, kind: "headerProfile".into(), label: id.clone(), detail: format!("{} headers", headers.len()), line: line(&path), children: Vec::new(), path});
     }
     for (id, profile) in &plan.profiles {
         let path = at(&[], &["profiles", id]);
-        out.push(Node { kind: "profile".into(), label: id.clone(), detail: if profile.default { "default".into() } else { String::new() }, line: line(&path), children: Vec::new(), path });
+        out.push(Node { disabled: false, kind: "profile".into(), label: id.clone(), detail: if profile.default { "default".into() } else { String::new() }, line: line(&path), children: Vec::new(), path });
     }
     out
 }
@@ -61,8 +69,11 @@ fn steps_of(plan: &Plan, steps: &[Step], base: &[String], line: &dyn Fn(&[String
         .iter()
         .enumerate()
         .map(|(index, step)| {
+            let disabled = matches!(step, Step::Disabled(_));
+            let step = match step { Step::Disabled(inner) => inner.as_ref(), other => other };
             let path = at(base, &[&index.to_string(), step.kind()]);
             let (label, detail) = match step {
+                Step::Disabled(_) => unreachable!("disabled wrapper is unwrapped above"),
                 Step::Request(r) => {
                     let method = r.method.clone().unwrap_or_else(|| "GET".into());
                     let target = r.path.clone().or_else(|| r.url.clone()).unwrap_or_default();
@@ -76,6 +87,7 @@ fn steps_of(plan: &Plan, steps: &[Step], base: &[String], line: &dyn Fn(&[String
                 Step::ForEach(each) => ("For each".into(), each.variable.clone()),
                 Step::Include(file) => (file.clone(), "include".into()),
                 Step::Think(Think::Fixed(d)) => ("Think".into(), crate::duration::format(d.0)),
+                Step::Think(Think::Template(value)) => ("Think".into(), value.clone()),
                 Step::Think(_) => ("Think".into(), "random".into()),
                 Step::Csv(csv) => (csv.file.clone(), "csv".into()),
                 Step::Set(values) => ("Set".into(), values.keys().cloned().collect::<Vec<_>>().join(", ")),
@@ -89,7 +101,7 @@ fn steps_of(plan: &Plan, steps: &[Step], base: &[String], line: &dyn Fn(&[String
                 }
                 other => children(other).map(|steps| steps_of(plan, steps, &at(&path, &["steps"]), line)).unwrap_or_default(),
             };
-            Node { kind: step.kind().to_owned(), label, detail, line: line(&path), children: nested, path }
+            Node { disabled, kind: step.kind().to_owned(), label, detail, line: line(&path), children: nested, path }
         })
         .collect()
 }

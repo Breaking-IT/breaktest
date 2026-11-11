@@ -1,0 +1,603 @@
+//! Turns a HAR recording into a plan.
+//!
+//! The rules follow BreakTest's HAR import: requests are filtered by host, grouped into
+//! transactions (the recorder's own markers when the HAR has them, otherwise a new transaction
+//! after an idle gap), requests that overlapped in time become a parallel step, headers every
+//! request shares move to the plan defaults, and the pause between transactions is kept in
+//! the chosen form. Predefined correlation rules are not part of this import.
+
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
+
+#[derive(Debug, Clone)]
+pub struct Param {
+    pub name: String,
+    pub value: String,
+    pub file_name: Option<String>,
+    pub content_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Post {
+    pub mime: String,
+    pub text: Option<String>,
+    pub params: Vec<Param>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Entry {
+    pub index: usize,
+    pub start_ms: f64,
+    pub end_ms: f64,
+    pub method: String,
+    pub url: String,
+    pub host: String,
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub post: Option<Post>,
+    pub redirect: String,
+    pub from_cache: bool,
+    pub has_server_ip: bool,
+    pub has_timing: bool,
+    pub transaction_id: String,
+    pub transaction_name: String,
+    /// WebSocket and server-sent-event exchanges, which a plan cannot replay yet.
+    pub streaming: bool,
+}
+
+pub struct Har {
+    pub entries: Vec<Entry>,
+}
+
+fn text(value: &Value) -> String {
+    value.as_str().unwrap_or("").to_owned()
+}
+
+/// Milliseconds since the epoch from an ISO 8601 time such as `2026-11-10T09:15:02.123+01:00`.
+fn timestamp_ms(iso: &str) -> Option<f64> {
+    let (date, rest) = iso.split_once('T')?;
+    let mut ymd = date.split('-').map(|p| p.parse::<i64>().ok());
+    let (y, m, d) = (ymd.next()??, ymd.next()??, ymd.next()??);
+    let zone_at = rest.find(['Z', '+']).or_else(|| rest.rfind('-').filter(|i| *i > 5)).unwrap_or(rest.len());
+    let (clock, zone) = rest.split_at(zone_at);
+    let mut hms = clock.split(':');
+    let hours: f64 = hms.next()?.parse().ok()?;
+    let minutes: f64 = hms.next()?.parse().ok()?;
+    let seconds: f64 = hms.next().unwrap_or("0").parse().ok()?;
+    let offset_minutes = match zone.chars().next() {
+        Some(sign @ ('+' | '-')) => {
+            let digits: String = zone[1..].chars().filter(char::is_ascii_digit).collect();
+            let value = digits.get(..2).and_then(|h| h.parse::<f64>().ok()).unwrap_or(0.0) * 60.0 + digits.get(2..4).and_then(|m| m.parse::<f64>().ok()).unwrap_or(0.0);
+            if sign == '-' { -value } else { value }
+        }
+        _ => 0.0,
+    };
+    // Days since 1970-01-01 (civil-from-days, Howard Hinnant).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    Some(days as f64 * 86_400_000.0 + (hours * 3600.0 + minutes * 60.0 + seconds) * 1000.0 - offset_minutes * 60_000.0)
+}
+
+pub fn host_of(url: &str) -> String {
+    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
+    if host.starts_with('[') { host.split(']').next().map(|h| format!("{h}]")).unwrap_or_default() } else { host.split(':').next().unwrap_or("").to_owned() }
+}
+
+pub fn parse(json: &str) -> Result<Har, String> {
+    let root: Value = serde_json::from_str(json).map_err(|e| format!("not a HAR file: {e}"))?;
+    let list = root["log"]["entries"].as_array().ok_or("not a HAR file: it has no log.entries")?;
+    let mut entries = Vec::with_capacity(list.len());
+    for (index, node) in list.iter().enumerate() {
+        let request = &node["request"];
+        let response = &node["response"];
+        let url = text(&request["url"]);
+        if url.is_empty() {
+            continue;
+        }
+        let start_ms = timestamp_ms(node["startedDateTime"].as_str().unwrap_or("")).unwrap_or(index as f64);
+        let duration = node["time"].as_f64().unwrap_or(0.0).max(0.0);
+        let timings = &node["timings"];
+        let has_timing = duration > 0.0 || ["send", "wait", "receive"].iter().any(|k| timings[*k].as_f64().unwrap_or(0.0) > 0.0);
+        let recorder = &node["_breaktest"];
+        let pick = |a: &Value, b: &Value| if a.is_string() { text(a) } else { text(b) };
+        let resource = node["_resourceType"].as_str().unwrap_or("").to_ascii_lowercase();
+        let post = request.get("postData").filter(|p| p.is_object()).map(|p| Post {
+            mime: text(&p["mimeType"]),
+            text: p["text"].as_str().map(str::to_owned),
+            params: p["params"]
+                .as_array()
+                .map(|params| {
+                    params
+                        .iter()
+                        .map(|param| Param { name: text(&param["name"]), value: text(&param["value"]), file_name: param["fileName"].as_str().map(str::to_owned), content_type: param["contentType"].as_str().map(str::to_owned) })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        });
+        entries.push(Entry {
+            index,
+            start_ms,
+            end_ms: start_ms + duration,
+            method: text(&request["method"]).to_ascii_uppercase(),
+            streaming: resource == "websocket" || resource == "eventsource" || node.get("_webSocketMessages").is_some() || node.get("_serverSentEvents").is_some() || url.starts_with("ws://") || url.starts_with("wss://"),
+            host: host_of(&url),
+            url,
+            status: response["status"].as_u64().unwrap_or(0) as u16,
+            headers: request["headers"].as_array().map(|h| h.iter().map(|x| (text(&x["name"]), text(&x["value"]))).collect()).unwrap_or_default(),
+            post,
+            redirect: {
+                let direct = text(&response["redirectURL"]);
+                if !direct.is_empty() {
+                    direct
+                } else {
+                    response["headers"].as_array().and_then(|h| h.iter().find(|x| x["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case("location")))).map(|x| text(&x["value"])).unwrap_or_default()
+                }
+            },
+            from_cache: node.get("_fromCache").is_some_and(|v| !v.is_null() && v.as_str() != Some("")),
+            has_server_ip: node["serverIPAddress"].as_str().is_some_and(|ip| !ip.is_empty()),
+            has_timing,
+            transaction_id: pick(&recorder["transactionId"], &node["_breaktestTransactionId"]),
+            transaction_name: pick(&recorder["transactionName"], &node["_breaktestTransactionName"]),
+        });
+    }
+    entries.sort_by(|a, b| a.start_ms.total_cmp(&b.start_ms).then(a.index.cmp(&b.index)));
+    Ok(Har { entries })
+}
+
+/// The last two labels of a host name: `api.example.com` is in `example.com`.
+fn base_domain(host: &str) -> String {
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.len() <= 2 { host.to_owned() } else { labels[labels.len() - 2..].join(".") }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Analysis {
+    pub requests: usize,
+    /// Host names with their number of requests, sorted by domain and then by name.
+    pub hosts: Vec<(String, usize)>,
+    /// File names of uploads found in the recording.
+    pub uploads: Vec<String>,
+    /// Whether the recording carries the recorder's own transaction markers.
+    pub explicit_transactions: bool,
+}
+
+pub fn analyze(har: &Har) -> Analysis {
+    let mut counts: BTreeMap<(String, String), usize> = BTreeMap::new();
+    for entry in &har.entries {
+        *counts.entry((base_domain(&entry.host), entry.host.clone())).or_default() += 1;
+    }
+    let uploads = har.entries.iter().flat_map(|e| e.post.iter()).flat_map(|p| p.params.iter()).filter_map(|p| p.file_name.clone()).filter(|n| !n.is_empty()).collect();
+    Analysis { requests: har.entries.len(), hosts: counts.into_iter().map(|((_, host), n)| (host, n)).collect(), uploads, explicit_transactions: har.entries.iter().any(|e| !e.transaction_id.trim().is_empty()) }
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(tag = "mode", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum Delay {
+    /// The recorded pause, spread by plus and minus this percentage.
+    AsRecorded { percent: u32 },
+    Fixed { ms: u64 },
+    Random { min_ms: u64, max_ms: u64 },
+    Gaussian { min_ms: u64, max_ms: u64 },
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Uploads {
+    /// Write the uploaded files next to the plan and refer to them.
+    SaveFiles,
+    /// Refer to the file names only; the files are supplied separately.
+    ReferenceOnly,
+    /// Keep the recorded request body as it was sent.
+    RecordedBody,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Options {
+    pub name: String,
+    /// Hosts to include; all when absent.
+    pub hosts: Option<Vec<String>>,
+    /// Accept the recorded 4xx/5xx status of a request instead of failing on it.
+    pub ignore_errors: bool,
+    /// Add `-001`, `-002`… to request names.
+    pub add_index: bool,
+    /// A new transaction starts after this many seconds without requests.
+    pub idle_seconds: u32,
+    pub delay: Delay,
+    pub uploads: Uploads,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options { name: "Recorded".into(), hosts: None, ignore_errors: true, add_index: false, idle_seconds: 4, delay: Delay::AsRecorded { percent: 50 }, uploads: Uploads::SaveFiles }
+    }
+}
+
+pub struct Converted {
+    pub yaml: String,
+    /// Files to write next to the plan: relative path and contents.
+    pub files: Vec<(String, Vec<u8>)>,
+    /// What was left out or needs attention.
+    pub notes: Vec<String>,
+    pub requests: usize,
+    pub transactions: usize,
+}
+
+struct Transaction<'a> {
+    name: String,
+    gap_ms: f64,
+    entries: Vec<&'a Entry>,
+}
+
+fn redirect_target(entry: &Entry) -> Option<String> {
+    if !matches!(entry.status, 301 | 302 | 303 | 307 | 308) || entry.redirect.is_empty() {
+        return None;
+    }
+    if entry.redirect.contains("://") {
+        return Some(entry.redirect.clone());
+    }
+    let origin_end = entry.url.find("://").map(|i| i + 3).and_then(|i| entry.url[i..].find('/').map(|j| i + j)).unwrap_or(entry.url.len());
+    if entry.redirect.starts_with('/') {
+        Some(format!("{}{}", &entry.url[..origin_end], entry.redirect))
+    } else {
+        let base = entry.url.split(['?', '#']).next().unwrap_or(&entry.url);
+        Some(format!("{}/{}", base.rsplit_once('/').map(|(b, _)| b).unwrap_or(base), entry.redirect))
+    }
+}
+
+/// Requests that were in flight together form a wave; a wave ends at the earliest completion
+/// in it, and the target of a redirect always starts a new one.
+fn waves<'a>(entries: &[&'a Entry]) -> Vec<Vec<&'a Entry>> {
+    let mut groups: Vec<Vec<&Entry>> = Vec::new();
+    let mut current: Vec<&Entry> = Vec::new();
+    let mut boundary = f64::INFINITY;
+    let mut pending: HashMap<String, usize> = HashMap::new();
+    for &entry in entries {
+        let follows_redirect = match pending.get_mut(&entry.url) {
+            Some(count) => {
+                *count -= 1;
+                if *count == 0 {
+                    pending.remove(&entry.url);
+                }
+                true
+            }
+            None => false,
+        };
+        if !current.is_empty() && (entry.start_ms > boundary || follows_redirect) {
+            groups.push(std::mem::take(&mut current));
+            boundary = f64::INFINITY;
+        }
+        current.push(entry);
+        boundary = boundary.min(entry.end_ms);
+        if let Some(target) = redirect_target(entry) {
+            *pending.entry(target).or_default() += 1;
+        }
+    }
+    if !current.is_empty() {
+        groups.push(current);
+    }
+    groups
+}
+
+const DROPPED_HEADERS: [&str; 3] = ["content-length", "cookie", "host"];
+
+fn exportable(name: &str) -> bool {
+    !name.starts_with(':') && !DROPPED_HEADERS.contains(&name.to_ascii_lowercase().as_str())
+}
+
+fn is_multipart(value: &str) -> bool {
+    value.to_ascii_lowercase().starts_with("multipart/")
+}
+
+/// A YAML scalar: plain when that is unambiguous, otherwise double-quoted. `${` in recorded
+/// text is escaped so it is not read as a variable.
+fn scalar(value: &str) -> String {
+    let escaped = value.replace("${", "$${");
+    let plain = !escaped.is_empty()
+        && escaped.chars().all(|c| c.is_ascii_alphanumeric() || "_./-+=@%~:,;()* ".contains(c))
+        && !escaped.starts_with([' ', '-', '@', '%', '*', ':', ',']) && !escaped.ends_with([' ', ':'])
+        && !escaped.contains(": ") && !escaped.contains(" #")
+        && escaped.parse::<f64>().is_err()
+        && !matches!(escaped.to_ascii_lowercase().as_str(), "true" | "false" | "null" | "yes" | "no" | "on" | "off" | "~");
+    if plain { escaped } else { serde_json::to_string(&escaped).unwrap_or_default() }
+}
+
+fn percent_decode(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Some(byte) = std::str::from_utf8(&bytes[i + 1..(i + 3).min(bytes.len())]).ok().filter(|h| h.len() == 2).and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(byte);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Scheme, host and port of a URL, and what follows.
+fn split_url(url: &str) -> (&str, &str) {
+    let after = url.find("://").map(|i| i + 3).unwrap_or(0);
+    let end = url[after..].find(['/', '?', '#']).map(|i| after + i).unwrap_or(url.len());
+    (&url[..end], if end == url.len() { "/" } else { &url[end..] })
+}
+
+/// Reads a HAR file, converts it and writes the plan and any upload files next to it.
+pub fn import(har_path: &std::path::Path, out: &std::path::Path, options: &Options) -> Result<Converted, String> {
+    let json = std::fs::read_to_string(har_path).map_err(|e| format!("cannot read {}: {e}", har_path.display()))?;
+    let converted = convert(&parse(&json)?, options);
+    let dir = out.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+    for (relative, bytes) in &converted.files {
+        let target = dir.join(relative);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+        }
+        std::fs::write(&target, bytes).map_err(|e| format!("cannot write {}: {e}", target.display()))?;
+    }
+    std::fs::write(out, &converted.yaml).map_err(|e| format!("cannot write {}: {e}", out.display()))?;
+    Ok(converted)
+}
+
+pub fn convert(har: &Har, options: &Options) -> Converted {
+    let mut notes = Vec::new();
+    let selected = |entry: &Entry| options.hosts.as_ref().is_none_or(|hosts| hosts.iter().any(|h| h == &entry.host));
+    let mut cached = 0;
+    let mut streaming = 0;
+    let kept: Vec<&Entry> = har
+        .entries
+        .iter()
+        .filter(|e| selected(e))
+        .filter(|e| {
+            if e.streaming {
+                streaming += 1;
+                return false;
+            }
+            // Served from the browser cache, or never actually sent.
+            let skip = e.from_cache || (!e.has_server_ip && !e.has_timing);
+            cached += usize::from(skip);
+            !skip
+        })
+        .collect();
+    if cached > 0 {
+        notes.push(format!("{cached} request(s) were answered from the browser cache or never sent, and are left out"));
+    }
+    if streaming > 0 {
+        notes.push(format!("{streaming} WebSocket or server-sent-event exchange(s) are left out; plans cannot replay them yet"));
+    }
+
+    // Transactions: the recorder's markers when present, otherwise a new one after an idle gap.
+    let explicit = kept.iter().any(|e| !e.transaction_id.trim().is_empty());
+    let idle_ms = options.idle_seconds as f64 * 1000.0;
+    let mut transactions: Vec<Transaction> = Vec::new();
+    let mut previous_end: Option<f64> = None;
+    let mut current_id: Option<String> = None;
+    for &entry in &kept {
+        let new_one = if explicit {
+            let id = if entry.transaction_id.trim().is_empty() { current_id.clone().unwrap_or_else(|| "unassigned-1".into()) } else { entry.transaction_id.clone() };
+            let changed = current_id.as_deref() != Some(&id);
+            current_id = Some(id);
+            changed
+        } else {
+            transactions.is_empty() || previous_end.is_some_and(|end| entry.start_ms - end > idle_ms)
+        };
+        if new_one {
+            let number = transactions.len() + 1;
+            let named = entry.transaction_name.trim();
+            let name = if explicit && !named.is_empty() { named.to_owned() } else { format!("{number:02}_Transaction") };
+            transactions.push(Transaction { name, gap_ms: previous_end.map(|end| (entry.start_ms - end).max(0.0)).unwrap_or(0.0), entries: Vec::new() });
+        }
+        transactions.last_mut().expect("a transaction").entries.push(entry);
+        previous_end = Some(previous_end.map_or(entry.end_ms, |end| end.max(entry.end_ms)));
+    }
+
+    // Headers shared by regular requests become an explicitly applied common group.
+    let regular: Vec<&&Entry> = kept.iter().filter(|e| e.method != "OPTIONS").collect();
+    let common_ok = |name: &str, value: &str| exportable(name) && !(name.eq_ignore_ascii_case("content-type") && is_multipart(value));
+    let mut common: Vec<(String, String)> = regular.first().map(|e| e.headers.iter().filter(|(n, v)| common_ok(n, v)).cloned().collect()).unwrap_or_default();
+    for entry in regular.iter().skip(1) {
+        common.retain(|(name, value)| entry.headers.iter().any(|(n, v)| n.eq_ignore_ascii_case(name) && v == value));
+    }
+    if regular.len() < 2 {
+        common.clear();
+    }
+
+    // Shared headers are opt-in profiles, never defaults: preflights and other origins
+    // must not acquire headers absent from their recording.
+    let mut groups: Vec<(String, Vec<(String, String)>)> = Vec::new();
+    if !common.is_empty() { groups.push(("recorded-common".into(), common.clone())); }
+    let mut sets: std::collections::BTreeMap<Vec<(String, String)>, usize> = Default::default();
+    for entry in &kept {
+        let mut headers: Vec<_> = entry.headers.iter()
+            .filter(|(n, _)| exportable(n) && !n.eq_ignore_ascii_case("content-type"))
+            .filter(|(n, v)| !common.iter().any(|(cn, cv)| cn.eq_ignore_ascii_case(n) && cv == v))
+            .map(|(n, v)| (n.to_ascii_lowercase(), v.clone())).collect();
+        headers.sort(); headers.dedup();
+        if !headers.is_empty() { *sets.entry(headers).or_default() += 1; }
+    }
+    for (headers, count) in sets {
+        if count > 1 { groups.push((format!("recorded-headers-{}", groups.len() + 1), headers)); }
+    }
+
+    // The origin most requests go to becomes the base URL; the others keep their full URL.
+    let mut origins: HashMap<&str, usize> = HashMap::new();
+    for entry in &kept {
+        *origins.entry(split_url(&entry.url).0).or_default() += 1;
+    }
+    let base = origins.iter().max_by_key(|(origin, count)| (**count, std::cmp::Reverse(**origin))).map(|(origin, _)| (*origin).to_owned()).unwrap_or_default();
+
+    let mut out = String::new();
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    let _ = writeln!(out, "# Imported from a HAR recording.\nversion: 2\nname: {}\n", scalar(&options.name));
+    let _ = writeln!(out, "defaults:\n  http:\n    baseUrl: ${{baseUrl}}\n    followRedirects: false");
+    if !groups.is_empty() {
+        let _ = writeln!(out, "\nheaderProfiles:");
+        for (name, headers) in &groups {
+            let _ = writeln!(out, "  {name}:");
+            for (key, value) in headers { let _ = writeln!(out, "    {}: {}", scalar(key), scalar(value)); }
+        }
+    }
+    let _ = writeln!(out, "\nprofiles:\n  recorded:\n    default: true\n    variables:\n      baseUrl: {}\n", scalar(&base));
+    let _ = writeln!(out, "flows:\n  recorded:\n    name: {}\n    steps:", scalar(&options.name));
+
+    let mut counter = 0;
+    for (number, transaction) in transactions.iter().enumerate() {
+        let mut transaction_delay = None;
+        if number > 0 {
+            let gap = transaction.gap_ms.round() as u64;
+            let pause = match &options.delay {
+                Delay::None => None,
+                Delay::Fixed { ms } => Some(format!("{ms}ms")),
+                Delay::Random { min_ms, max_ms } => Some(format!("{{random: {{min: {min_ms}ms, max: {max_ms}ms}}}}")),
+                Delay::Gaussian { min_ms, max_ms } => Some(format!("{{gaussian: {{min: {min_ms}ms, max: {max_ms}ms}}}}")),
+                Delay::AsRecorded { .. } if gap == 0 => None,
+                Delay::AsRecorded { percent: 0 } => Some(format!("{gap}ms")),
+                Delay::AsRecorded { percent } => {
+                    let spread = *percent as f64 / 100.0;
+                    Some(format!("{{random: {{min: {}ms, max: {}ms}}}}", (gap as f64 * (1.0 - spread)).max(0.0) as u64, (gap as f64 * (1.0 + spread)) as u64))
+                }
+            };
+            transaction_delay = pause;
+        }
+        let _ = writeln!(out, "      - transaction:\n          name: {}", scalar(&transaction.name));
+        if let Some(delay) = transaction_delay { let _ = writeln!(out, "          delay: {delay}"); }
+        let _ = writeln!(out, "          steps:");
+        for wave in waves(&transaction.entries) {
+            let (indent, parallel) = if wave.len() > 1 { ("                  ", true) } else { ("            ", false) };
+            if parallel {
+                let _ = writeln!(out, "            - parallel:\n                steps:");
+            }
+            for entry in wave {
+                counter += 1;
+                request(&mut out, indent, entry, counter, options, &base, &groups, &mut files, &mut notes);
+            }
+        }
+    }
+    let _ = writeln!(out, "\nscenarios:\n  recorded:\n    workloads:\n      - flow: recorded\n        users: 1\n        iterations: 1");
+    Converted { yaml: out, files, notes, requests: counter, transactions: transactions.len() }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn request(out: &mut String, indent: &str, entry: &Entry, counter: usize, options: &Options, base: &str, groups: &[(String, Vec<(String, String)>)], files: &mut Vec<(String, Vec<u8>)>, notes: &mut Vec<String>) {
+    let (origin, rest) = split_url(&entry.url);
+    let rest = rest.split('#').next().unwrap_or(rest);
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let has_body = matches!(entry.method.as_str(), "POST" | "PUT" | "PATCH" | "DELETE");
+    let mut name = if options.add_index { format!("{path}-{counter:03}") } else { path.to_owned() };
+    if entry.method == "OPTIONS" {
+        name.push_str("_preflight");
+    }
+    let inner = format!("{indent}    ");
+    let _ = writeln!(out, "{indent}- request:\n{inner}name: {}", scalar(&name));
+    if entry.method != "GET" {
+        let _ = writeln!(out, "{inner}method: {}", entry.method);
+    }
+    // Query parameters become a table, unless the request has a body (then they stay in the
+    // path, as recorded) or a name repeats (a table cannot hold that).
+    let pairs: Vec<(String, String)> = query.split('&').filter(|p| !p.is_empty()).map(|p| p.split_once('=').unwrap_or((p, ""))).map(|(k, v)| (percent_decode(k), percent_decode(v))).collect();
+    let unique = pairs.iter().map(|(k, _)| k).collect::<std::collections::HashSet<_>>().len() == pairs.len();
+    let as_table = !has_body && unique && !pairs.is_empty();
+    let target = if as_table || query.is_empty() { path.to_owned() } else { format!("{path}?{query}") };
+    if origin == base {
+        let _ = writeln!(out, "{inner}path: {}", scalar(&target));
+    } else {
+        let _ = writeln!(out, "{inner}url: {}", scalar(&format!("{origin}{target}")));
+    }
+    if as_table {
+        let _ = writeln!(out, "{inner}query:");
+        for (key, value) in &pairs {
+            let _ = writeln!(out, "{inner}  {}: {}", scalar(key), scalar(value));
+        }
+    }
+
+    let post = entry.post.as_ref();
+    let multipart = post.is_some_and(|p| is_multipart(&p.mime));
+    let form = post.is_some_and(|p| p.mime.to_ascii_lowercase().starts_with("application/x-www-form-urlencoded"));
+    let keep_recorded_body = multipart && options.uploads == Uploads::RecordedBody && post.is_some_and(|p| p.text.is_some());
+    let structured_multipart = multipart && !keep_recorded_body && post.is_some_and(|p| !p.params.is_empty());
+    let form_fields: Option<Vec<(String, String)>> = post.filter(|_| form).map(|p| {
+        if !p.params.is_empty() { p.params.iter().map(|x| (x.name.clone(), x.value.clone())).collect() } else { p.text.as_deref().unwrap_or("").split('&').filter(|x| !x.is_empty()).map(|x| x.split_once('=').unwrap_or((x, ""))).map(|(k, v)| (percent_decode(k), percent_decode(v))).collect() }
+    });
+    let form_table = form_fields.as_ref().filter(|f| !f.is_empty() && f.iter().map(|(k, _)| k).collect::<std::collections::HashSet<_>>().len() == f.len());
+
+    let used: Vec<_> = groups.iter().filter(|(_, headers)| headers.iter().all(|(name, value)| {
+        !(name.eq_ignore_ascii_case("content-type") && (structured_multipart || form_table.is_some()))
+            && entry.headers.iter().any(|(n, v)| n.eq_ignore_ascii_case(name) && v == value)
+    })).collect();
+    if !used.is_empty() {
+        let _ = writeln!(out, "{inner}useHeaders:");
+        for (name, _) in &used { let _ = writeln!(out, "{inner}  - {name}"); }
+    }
+    let headers: Vec<&(String, String)> = entry
+        .headers
+        .iter()
+        .filter(|(n, _)| exportable(n))
+        .filter(|(n, v)| !used.iter().any(|(_, hs)| hs.iter().any(|(cn, cv)| cn.eq_ignore_ascii_case(n) && cv == v)))
+        // The engine writes the Content-Type of structured bodies itself.
+        .filter(|(n, _)| !(n.eq_ignore_ascii_case("content-type") && (structured_multipart || form_table.is_some())))
+        .collect();
+    if !headers.is_empty() {
+        let _ = writeln!(out, "{inner}headers:");
+        for (name, value) in headers {
+            let _ = writeln!(out, "{inner}  {}: {}", scalar(name), scalar(value));
+        }
+    }
+
+    if let Some(post) = post {
+        if structured_multipart {
+            let _ = writeln!(out, "{inner}body:\n{inner}  multipart:");
+            let fields: Vec<&Param> = post.params.iter().filter(|p| p.file_name.is_none()).collect();
+            if !fields.is_empty() {
+                let _ = writeln!(out, "{inner}    fields:");
+                for field in fields {
+                    let _ = writeln!(out, "{inner}      {}: {}", scalar(&field.name), scalar(&field.value));
+                }
+            }
+            let uploads: Vec<&Param> = post.params.iter().filter(|p| p.file_name.is_some()).collect();
+            if !uploads.is_empty() {
+                let _ = writeln!(out, "{inner}    files:");
+                for upload in uploads {
+                    let file_name = upload.file_name.clone().unwrap_or_default();
+                    let safe: String = file_name.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
+                    let relative = format!("files/{}", if safe.is_empty() { format!("upload-{counter}") } else { safe });
+                    if options.uploads == Uploads::SaveFiles {
+                        if upload.value.is_empty() {
+                            notes.push(format!("the recording does not contain the content of `{file_name}`; put the file at `{relative}` before running"));
+                        } else if !files.iter().any(|(path, _)| *path == relative) {
+                            files.push((relative.clone(), upload.value.clone().into_bytes()));
+                        }
+                    } else {
+                        notes.push(format!("`{relative}` is referenced but not saved; supply the file before running"));
+                    }
+                    let _ = writeln!(out, "{inner}      - name: {}\n{inner}        file: {}\n{inner}        filename: {}", scalar(&upload.name), scalar(&relative), scalar(&file_name));
+                    if let Some(content_type) = upload.content_type.as_deref().filter(|c| !c.is_empty()) {
+                        let _ = writeln!(out, "{inner}        contentType: {}", scalar(content_type));
+                    }
+                }
+            }
+        } else if let Some(fields) = form_table {
+            let _ = writeln!(out, "{inner}body:\n{inner}  form:");
+            for (key, value) in fields {
+                let _ = writeln!(out, "{inner}    {}: {}", scalar(key), scalar(value));
+            }
+        } else if let Some(body) = post.text.as_deref().filter(|t| !t.is_empty()) {
+            // Always quoted: the body is sent exactly as it was recorded.
+            let _ = writeln!(out, "{inner}body: {}", serde_json::to_string(&body.replace("${", "$${")).unwrap_or_default());
+        }
+    }
+    if options.ignore_errors && entry.status >= 400 {
+        let _ = writeln!(out, "{inner}assert:\n{inner}  - status: {}", entry.status);
+    }
+}

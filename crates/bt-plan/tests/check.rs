@@ -105,3 +105,33 @@ fn committed_schemas_are_current() {
         assert_eq!(committed, schema, "schemas/{file} is out of date");
     }
 }
+
+#[test]
+fn disabled_steps_round_trip_and_keep_editor_paths() {
+    use bt_plan::model::Step;
+    let text = "version: 2\nname: Disabled\nflows:\n  main:\n    steps:\n      - enabled: false\n        transaction:\n          name: Paused\n          steps:\n            - include: missing.yaml\n      - think: 1s\n        enabled: true\nscenarios:\n  run:\n    workloads: [{flow: main, users: 1, iterations: 1}]\n";
+    let loaded = bt_plan::check_text(std::path::Path::new("/tmp/disabled-plan.yaml"), text);
+    assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
+    let outline = bt_plan::outline::outline(&loaded);
+    let flow = outline.iter().find(|n| n.kind == "flow").unwrap();
+    let node = &flow.children[0];
+    assert!(node.disabled);
+    assert_eq!(node.kind, "transaction");
+    assert_eq!(node.path, ["flows", "main", "steps", "0", "transaction"]);
+    assert_eq!(node.children[0].kind, "include");
+    assert!(!flow.children[1].disabled);
+    let plan = loaded.plan.unwrap();
+    assert!(matches!(plan.flows["main"].steps[0], Step::Disabled(_)));
+    let value = serde_json::to_value(&plan).unwrap();
+    assert_eq!(value["flows"]["main"]["steps"][0]["enabled"], false);
+    assert!(value["flows"]["main"]["steps"][1].get("enabled").is_none());
+    let decoded: bt_plan::model::Plan = serde_json::from_value(value).unwrap();
+    assert!(matches!(decoded.flows["main"].steps[0], Step::Disabled(_)));
+}
+
+#[test]
+fn step_metadata_rejects_multiple_elements_unknown_fields_and_invalid_flags() {
+    for text in [r#"{"request":{},"think":"1s"}"#, r#"{"request":{},"enabld":false}"#, r#"{"think":"1s","enabled":"false"}"#, r#"{"enabled":false}"#] {
+        assert!(serde_json::from_str::<bt_plan::model::Step>(text).is_err(), "accepted {text}");
+    }
+}

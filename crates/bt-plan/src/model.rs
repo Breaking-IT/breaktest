@@ -62,6 +62,68 @@ pub struct HttpDefaults {
     /// `auto` negotiates: HTTP/2 when the server offers it, HTTP/3 when it advertises it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<HttpVersion>,
+    /// Keep connections open between requests. Default true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_alive: Option<bool>,
+    /// Local IP address to send from, on a machine that has several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_address: Option<String>,
+    /// Send requests through a proxy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<Proxy>,
+    /// Host names resolved to a fixed address instead of through DNS.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub hosts: Map<String>,
+    /// Credentials sent to servers that ask for them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auth: Vec<Auth>,
+    /// Give every user a browser-like cache: unchanged resources are not fetched again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<bool>,
+    /// Certificate this client presents to servers that ask for one (mutual TLS).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_certificate: Option<ClientCertificate>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Proxy {
+    /// For example `http://proxy.example.com:3128`.
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<String>,
+    /// Hosts reached directly: a name, or a suffix starting with a dot such as `.internal`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Auth {
+    /// Requests whose URL starts with this get the credentials.
+    pub url: String,
+    pub username: String,
+    pub password: String,
+    /// `basic` (default) sends the credentials with every request; `digest` answers the server's challenge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mechanism: Option<AuthMechanism>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum AuthMechanism {
+    Basic,
+    Digest,
+}
+
+/// Certificate chain and private key in PEM form, relative to the plan file.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClientCertificate {
+    pub cert: String,
+    pub key: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -143,9 +205,10 @@ pub struct Fragment {
 }
 
 /// One thing a user does. Written as a single-key mapping, for example `- request: {...}`.
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone)]
 pub enum Step {
+    /// Retained in the plan and editor, but omitted from execution.
+    Disabled(Box<Step>),
     /// Send an HTTP request.
     Request(Request),
     /// Group steps and report their total time under one name.
@@ -172,9 +235,116 @@ pub enum Step {
     Script(ScriptRef),
 }
 
+/// One thing a user does. Written as a single-key mapping, for example `- request: {...}`.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+enum StepBody {
+    /// Send an HTTP request.
+    Request(Request),
+    /// Group steps and report their total time under one name.
+    Transaction(Transaction),
+    /// Run steps at the same time, as a browser fetches page resources.
+    Parallel(Parallel),
+    /// Run steps a number of times.
+    Repeat(Repeat),
+    /// Run steps while a condition holds.
+    While(While),
+    /// Run steps when a condition holds.
+    If(If),
+    /// Run steps once per value.
+    ForEach(ForEach),
+    /// Insert the steps of another file, relative to this one.
+    Include(String),
+    /// Wait.
+    Think(Think),
+    /// Read the next row of a CSV file into variables.
+    Csv(Csv),
+    /// Set variables.
+    Set(Map<String>),
+    /// Run a script.
+    Script(ScriptRef),
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct EnabledStep {
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    enabled: bool,
+    #[serde(flatten)]
+    body: StepBody,
+}
+fn is_true(value: &bool) -> bool { *value }
+
+impl<'de> Deserialize<'de> for Step {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Step;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result { formatter.write_str("one step with optional enabled flag") }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Step, A::Error> {
+                let mut enabled = None;
+                let mut step = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    if key == "enabled" {
+                        if enabled.is_some() { return Err(serde::de::Error::duplicate_field("enabled")); }
+                        enabled = Some(map.next_value::<bool>()?);
+                        continue;
+                    }
+                    if step.is_some() { return Err(serde::de::Error::custom("a step must contain exactly one element")); }
+                    step = Some(match key.as_str() {
+                        "request" => Step::Request(map.next_value()?),
+                        "transaction" => Step::Transaction(map.next_value()?),
+                        "parallel" => Step::Parallel(map.next_value()?),
+                        "repeat" => Step::Repeat(map.next_value()?),
+                        "while" => Step::While(map.next_value()?),
+                        "if" => Step::If(map.next_value()?),
+                        "forEach" => Step::ForEach(map.next_value()?),
+                        "include" => Step::Include(map.next_value()?),
+                        "think" => Step::Think(map.next_value()?),
+                        "csv" => Step::Csv(map.next_value()?),
+                        "set" => Step::Set(map.next_value()?),
+                        "script" => Step::Script(map.next_value()?),
+                        other => return Err(serde::de::Error::unknown_variant(other, &["request", "transaction", "parallel", "repeat", "while", "if", "forEach", "include", "think", "csv", "set", "script"])),
+                    });
+                }
+                let step = step.ok_or_else(|| serde::de::Error::custom("a step must contain an element"))?;
+                Ok(if enabled.unwrap_or(true) { step } else { Step::Disabled(Box::new(step)) })
+            }
+        }
+        deserializer.deserialize_map(Visitor)
+    }
+}
+impl Serialize for Step {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let (enabled, step) = match self { Step::Disabled(inner) => (false, inner.as_ref()), other => (true, other) };
+        let body = match step {
+            Step::Request(value) => StepBody::Request(value.clone()),
+            Step::Transaction(value) => StepBody::Transaction(value.clone()),
+            Step::Parallel(value) => StepBody::Parallel(value.clone()),
+            Step::Repeat(value) => StepBody::Repeat(value.clone()),
+            Step::While(value) => StepBody::While(value.clone()),
+            Step::If(value) => StepBody::If(value.clone()),
+            Step::ForEach(value) => StepBody::ForEach(value.clone()),
+            Step::Include(value) => StepBody::Include(value.clone()),
+            Step::Think(value) => StepBody::Think(value.clone()),
+            Step::Csv(value) => StepBody::Csv(value.clone()),
+            Step::Set(value) => StepBody::Set(value.clone()),
+            Step::Script(value) => StepBody::Script(value.clone()),
+            Step::Disabled(_) => return Err(serde::ser::Error::custom("nested disabled wrappers")),
+        };
+        EnabledStep { enabled, body }.serialize(serializer)
+    }
+}
+impl JsonSchema for Step {
+    fn schema_name() -> std::borrow::Cow<'static, str> { "Step".into() }
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        EnabledStep::json_schema(generator)
+    }
+}
+
 impl Step {
     pub fn kind(&self) -> &'static str {
         match self {
+            Step::Disabled(inner) => inner.kind(),
             Step::Request(_) => "request",
             Step::Transaction(_) => "transaction",
             Step::Parallel(_) => "parallel",
@@ -234,6 +404,15 @@ pub struct Request {
     /// Default UTF-8.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encoding: Option<String>,
+    /// Close the connection after this request (`false`), overriding the plan default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_alive: Option<bool>,
+    /// Time allowed to open a connection for this request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect_timeout: Option<Dur>,
+    /// HTTP version for this request, overriding the plan default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<HttpVersion>,
 }
 
 /// A request body: text as it is, or one of `json`, `form`, `file`, `multipart`.
@@ -302,11 +481,18 @@ pub struct ScriptRef {
     pub inline: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ExtractInput { Body, ResponseHeaders }
+
 /// Where a value comes from. Give exactly one of `regex`, `jsonpath`, `header`, `css`,
 /// `xpath`, `boundary`.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Extract {
+    /// Input for regex/boundary extraction: body (default) or responseHeaders.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<ExtractInput>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub regex: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -376,6 +562,12 @@ pub enum StatusCheck {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Transaction {
     pub name: String,
+    /// Pause before starting this transaction; excluded from its measured duration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay: Option<Think>,
+    /// Minimum cycle duration, including delay and execution; wait after recording results.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pacing: Option<Think>,
     pub steps: Vec<Step>,
 }
 
@@ -441,8 +633,19 @@ pub enum ForEachItems {
 #[serde(untagged)]
 pub enum Think {
     Fixed(Dur),
+    /// Runtime duration template, for example `${pause}ms`.
+    Template(String),
     Shaped(ShapedDelay),
+    Dynamic(DynamicDelay),
 }
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum DynamicDelay { Random(TemplateRange), Gaussian(TemplateRange) }
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TemplateRange { pub min: String, pub max: String }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -450,6 +653,8 @@ pub enum ShapedDelay {
     Fixed(Dur),
     /// Evenly spread between `min` and `max`.
     Random(Range),
+    /// Mostly around the middle of `min` and `max`, rarely near the ends, never outside.
+    Gaussian(Range),
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]

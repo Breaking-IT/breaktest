@@ -4,6 +4,7 @@
 //! server offers it through ALPN, HTTP/1.1 otherwise.
 
 use crate::lean::{Buffers, Failure, LeanConn};
+use crate::settings::{Cached, Challenge, Credentials, HttpSettings};
 use bytes::{Bytes, BytesMut};
 use http::header::{ACCEPT_ENCODING, CONTENT_ENCODING, COOKIE, HOST, LOCATION, SET_COOKIE};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request};
@@ -45,12 +46,14 @@ pub struct Tls {
     config: Arc<rustls::ClientConfig>,
     /// The same settings offering only HTTP/1.1, for the lean connection.
     http11: Arc<rustls::ClientConfig>,
+    /// Offering only HTTP/2.
+    http2: Arc<rustls::ClientConfig>,
     /// The same settings for QUIC, offering HTTP/3.
     quic: quinn::ClientConfig,
     versions: Versions,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Versions {
     Auto,
     Http11,
@@ -59,28 +62,31 @@ pub enum Versions {
 }
 
 impl Tls {
-    pub fn new(versions: Versions, insecure: bool) -> Tls {
+    /// `client` is the certificate chain and key this client presents when a server asks.
+    pub fn new(versions: Versions, insecure: bool, client: Option<(Vec<CertificateDer<'static>>, rustls::pki_types::PrivateKeyDer<'static>)>) -> Result<Tls, String> {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let builder = rustls::ClientConfig::builder_with_provider(provider.clone()).with_safe_default_protocol_versions().expect("tls versions");
-        let mut config = if insecure {
-            builder.dangerous().with_custom_certificate_verifier(Arc::new(NoVerify(provider))).with_no_client_auth()
+        let verified = if insecure {
+            builder.dangerous().with_custom_certificate_verifier(Arc::new(NoVerify(provider)))
         } else {
             let mut roots = rustls::RootCertStore::empty();
             roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            builder.with_root_certificates(roots).with_no_client_auth()
+            builder.with_root_certificates(roots)
         };
-        config.alpn_protocols = match versions {
-            Versions::Auto => vec![b"h2".to_vec(), b"http/1.1".to_vec()],
-            Versions::Http11 => vec![b"http/1.1".to_vec()],
-            Versions::Http2 | Versions::Http3 => vec![b"h2".to_vec()],
+        let mut config = match client {
+            Some((chain, key)) => verified.with_client_auth_cert(chain, key).map_err(|e| format!("the client certificate cannot be used: {e}"))?,
+            None => verified.with_no_client_auth(),
         };
+        config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
         config.resumption = rustls::client::Resumption::disabled();
         let mut http11 = config.clone();
         http11.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let mut http2 = config.clone();
+        http2.alpn_protocols = vec![b"h2".to_vec()];
         let mut http3 = config.clone();
         http3.alpn_protocols = vec![b"h3".to_vec()];
         let quic = quinn::ClientConfig::new(Arc::new(quinn::crypto::rustls::QuicClientConfig::try_from(http3).expect("TLS 1.3 is enabled")));
-        Tls { config: Arc::new(config), http11: Arc::new(http11), quic, versions }
+        Ok(Tls { config: Arc::new(config), http11: Arc::new(http11), http2: Arc::new(http2), quic, versions })
     }
 }
 
@@ -110,6 +116,8 @@ pub struct Origin {
     https: bool,
     host: Box<str>,
     port: u16,
+    /// The HTTP version asked for; connections for different versions are kept apart.
+    version: Versions,
 }
 
 type H3Sender = h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>;
@@ -153,6 +161,11 @@ pub struct Client {
     cookies: RefCell<Vec<Cookie>>,
     use_cookies: bool,
     connect_timeout: Duration,
+    settings: Arc<HttpSettings>,
+    /// Digest challenges this user has seen, by server.
+    challenges: RefCell<HashMap<String, Challenge>>,
+    /// This user's cache, by URL.
+    cache: RefCell<HashMap<String, Cached>>,
     /// Keep the request and response heads of every exchange (validation runs).
     pub capture: std::cell::Cell<bool>,
 }
@@ -162,6 +175,14 @@ pub struct Prepared {
     pub url: Url,
     pub headers: Vec<(HeaderName, HeaderValue)>,
     pub body: Bytes,
+    /// Keep the connection open afterwards.
+    pub keep_alive: bool,
+    /// Time allowed to open a connection; the plan default when absent.
+    pub connect_timeout: Option<Duration>,
+    /// HTTP version for this request; the plan default when absent.
+    pub version: Option<Versions>,
+    /// Credentials for the server, when the plan has some for this URL.
+    pub credentials: Option<Credentials>,
 }
 
 pub struct Response {
@@ -201,14 +222,16 @@ fn fields(pseudo: &[(&str, &str)], headers: &HeaderMap) -> String {
 }
 
 impl Client {
-    pub fn new(tls: Arc<Tls>, dns: Dns, use_cookies: bool, connect_timeout: Duration) -> Client {
-        Client { tls, net: dns, idle: RefCell::new(HashMap::new()), cookies: RefCell::new(Vec::new()), use_cookies, connect_timeout, capture: std::cell::Cell::new(false) }
+    pub fn new(tls: Arc<Tls>, dns: Dns, settings: Arc<HttpSettings>, use_cookies: bool, connect_timeout: Duration) -> Client {
+        Client { tls, net: dns, idle: RefCell::new(HashMap::new()), cookies: RefCell::new(Vec::new()), use_cookies, connect_timeout, settings, challenges: RefCell::new(HashMap::new()), cache: RefCell::new(HashMap::new()), capture: std::cell::Cell::new(false) }
     }
 
     /// Become a new user: no connections, no cookies.
     pub fn reset(&self) {
         self.idle.borrow_mut().clear();
         self.cookies.borrow_mut().clear();
+        self.challenges.borrow_mut().clear();
+        self.cache.borrow_mut().clear();
     }
 
     /// Sends a request and reads the whole response, following redirects when asked.
@@ -217,8 +240,45 @@ impl Client {
         let mut connect = None;
         let mut sent = 0;
         let mut received = 0;
+        // A cached copy that is still fresh is used without asking the server.
+        let cacheable = self.settings.cache && request.method == Method::GET;
+        if cacheable && self.cache.borrow().get(request.url.as_str()).is_some_and(|c| c.fresh_until.is_some_and(|until| until > Instant::now())) {
+            let wire = self.capture.get().then(|| Wire { protocol: "cache", request: format!("GET {} (not sent: the cached copy is still fresh)\n", request.url), response: "304 from the user's cache\n".into() });
+            return Ok(Response { status: 304, headers: HeaderMap::new(), body: Bytes::new(), latency: Duration::ZERO, connect: None, sent: 0, received: 0, http2: false, wire });
+        }
+        let mut challenged = false;
         for _ in 0..10 {
             let mut response = self.once(request, want_body).await?;
+            // A server that asks for Digest credentials gets them on a second try.
+            if response.status == 401 && !challenged && request.credentials.as_ref().is_some_and(|c| c.digest) {
+                let challenge = response.headers.get_all("www-authenticate").iter().filter_map(|v| v.to_str().ok()).find_map(Challenge::parse);
+                if let Some(challenge) = challenge {
+                    challenged = true;
+                    sent += response.sent;
+                    received += response.received;
+                    connect = connect.or(response.connect);
+                    self.challenges.borrow_mut().insert(request.url.authority().to_owned(), challenge);
+                    continue;
+                }
+            }
+            if cacheable && (response.status == 200 || response.status == 304) {
+                match Cached::from_response(&response.headers) {
+                    Some(entry) => {
+                        // A 304 only confirms what was stored; keep its validators when it repeats none.
+                        let mut cache = self.cache.borrow_mut();
+                        let previous = cache.remove(request.url.as_str());
+                        let entry = match (response.status, previous) {
+                            (304, Some(old)) => Cached { etag: entry.etag.or(old.etag), last_modified: entry.last_modified.or(old.last_modified), fresh_until: entry.fresh_until },
+                            _ => entry,
+                        };
+                        cache.insert(request.url.as_str().to_owned(), entry);
+                    }
+                    None if response.status == 200 => {
+                        self.cache.borrow_mut().remove(request.url.as_str());
+                    }
+                    None => {}
+                }
+            }
             connect = connect.or(response.connect);
             sent += response.sent;
             received += response.received;
@@ -253,6 +313,7 @@ impl Client {
             },
             host: request.url.host_str().ok_or("the URL has no host")?.into(),
             port: request.url.port_or_known_default().unwrap_or(80),
+            version: request.version.unwrap_or(self.tls.versions),
         };
         let begin = Instant::now();
         // A kept-alive connection can have been closed by the server; retry once on a new one.
@@ -262,7 +323,7 @@ impl Client {
             let (mut conn, connect) = match self.checkout(&origin) {
                 Some(conn) => (conn, None),
                 None => {
-                    let conn = tokio::time::timeout(self.connect_timeout, self.connect(&origin)).await.map_err(|_| format!("connect to {}:{} timed out", origin.host, origin.port))??;
+                    let conn = tokio::time::timeout(request.connect_timeout.unwrap_or(self.connect_timeout), self.connect(&origin)).await.map_err(|_| format!("connect to {}:{} timed out", origin.host, origin.port))??;
                     (conn, Some(begin.elapsed()))
                 }
             };
@@ -292,6 +353,11 @@ impl Client {
                 let mut head = Vec::with_capacity(512);
                 head.extend_from_slice(request.method.as_str().as_bytes());
                 head.push(b' ');
+                // Through a proxy, a plain HTTP request names the whole URL.
+                let proxied = !origin.https && self.settings.proxy.as_ref().is_some_and(|p| p.applies(&origin.host));
+                if proxied {
+                    head.extend_from_slice(request.url[..url::Position::BeforePath].as_bytes());
+                }
                 head.extend_from_slice(request.url.path().as_bytes());
                 if let Some(query) = request.url.query() {
                     head.push(b'?');
@@ -303,6 +369,9 @@ impl Client {
                     head.extend_from_slice(b": ");
                     head.extend_from_slice(value.as_bytes());
                     head.extend_from_slice(b"\r\n");
+                }
+                if let Some(authorization) = self.settings.proxy.as_ref().filter(|_| proxied).and_then(|p| p.authorization.as_deref()) {
+                    head.extend_from_slice(format!("proxy-authorization: {authorization}\r\n").as_bytes());
                 }
                 if !request.body.is_empty() || matches!(request.method, Method::POST | Method::PUT | Method::PATCH) {
                     head.extend_from_slice(format!("content-length: {}\r\n", request.body.len()).as_bytes());
@@ -317,6 +386,9 @@ impl Client {
                         let latency = reply.first_byte.saturating_duration_since(begin);
                         let body = if want_body { decode(&reply.headers, Bytes::from(reply.body))? } else { Bytes::new() };
                         self.note_alt_svc(&origin, &reply.headers);
+                        if !request.keep_alive {
+                            lean.closed = true;
+                        }
                         let (status, headers, sent, received) = (reply.status, reply.headers, reply.sent, reply.received);
                         self.checkin(origin, conn, reused);
                         let wire = reply.head.map(|response| Wire { protocol: "HTTP/1.1", request: String::from_utf8_lossy(&head).into_owned(), response });
@@ -411,12 +483,15 @@ impl Client {
     }
 
     async fn connect(&self, origin: &Origin) -> Result<Conn, String> {
-        // HTTP/3 when the plan asks for it, or when this server advertised it earlier.
+        // HTTP/3 when asked for, or when this server advertised it earlier. A proxy carries TCP
+        // only, so HTTP/3 is not used through one.
+        let version = origin.version;
+        let proxied = self.settings.proxy.as_ref().is_some_and(|p| p.applies(&origin.host));
         let advertised = self.net.http3.borrow().get(origin).copied();
-        if origin.https && (self.tls.versions == Versions::Http3 || (self.tls.versions == Versions::Auto && advertised.is_some())) {
+        if origin.https && !proxied && (version == Versions::Http3 || (version == Versions::Auto && advertised.is_some())) {
             match self.connect_h3(origin, advertised.unwrap_or(origin.port)).await {
                 Ok(sender) => return Ok(Conn::H3(sender)),
-                Err(message) if self.tls.versions == Versions::Http3 => return Err(message),
+                Err(message) if version == Versions::Http3 => return Err(message),
                 Err(_) => {
                     // The advertisement did not hold (UDP blocked, for instance): stay on TCP.
                     self.net.http3.borrow_mut().remove(origin);
@@ -425,7 +500,7 @@ impl Client {
         }
         let tcp = self.open(origin).await?;
         // Plain HTTP, and HTTPS servers known to speak HTTP/1.1, get the lean connection.
-        let lean = !origin.https || self.tls.versions == Versions::Http11 || self.net.http2.borrow().get(origin) == Some(&false);
+        let lean = !origin.https || version == Versions::Http11 || (version == Versions::Auto && self.net.http2.borrow().get(origin) == Some(&false));
         if lean {
             let tls = if origin.https {
                 let name = ServerName::try_from(origin.host.to_string()).map_err(|_| format!("`{}` is not a valid server name", origin.host))?;
@@ -439,7 +514,8 @@ impl Client {
         crate::startup::byte_sent();
         let (stream, http2): (Box<dyn Stream>, bool) = if origin.https {
             let name = ServerName::try_from(origin.host.to_string()).map_err(|_| format!("`{}` is not a valid server name", origin.host))?;
-            let tls = tokio_rustls::TlsConnector::from(self.tls.config.clone()).connect(name, tcp).await.map_err(|e| format!("TLS handshake with {} failed: {e}", origin.host))?;
+            let config = if matches!(version, Versions::Http2 | Versions::Http3) { self.tls.http2.clone() } else { self.tls.config.clone() };
+            let tls = tokio_rustls::TlsConnector::from(config).connect(name, tcp).await.map_err(|e| format!("TLS handshake with {} failed: {e}", origin.host))?;
             let http2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");
             self.net.http2.borrow_mut().insert(origin.clone(), http2);
             (Box::new(tls), http2)
@@ -529,7 +605,7 @@ impl Client {
 
     async fn exchange_h3(&self, sender: &mut H3Sender, request: &Prepared, want_body: bool, begin: Instant) -> Result<Response, String> {
         use bytes::Buf;
-        let origin = Origin { https: true, host: request.url.host_str().unwrap_or("").into(), port: request.url.port_or_known_default().unwrap_or(443) };
+        let origin = Origin { https: true, host: request.url.host_str().unwrap_or("").into(), port: request.url.port_or_known_default().unwrap_or(443), version: request.version.unwrap_or(self.tls.versions) };
         let headers = self.headers(request, &origin, false)?;
         let mut sent = (request.method.as_str().len() + request.url.path().len() + 12 + request.body.len()) as u64 + headers.iter().map(|(k, v)| k.as_str().len() + v.len() + 4).sum::<usize>() as u64;
         let mut built = Request::builder().method(request.method.clone()).uri(request.url.as_str());
@@ -569,21 +645,44 @@ impl Client {
     /// Opens a TCP connection. A name can have several addresses (`localhost` is often both
     /// IPv6 and IPv4); they are tried in order and the one that answers is remembered.
     async fn open(&self, origin: &Origin) -> Result<TcpStream, String> {
-        let key = (origin.host.clone(), origin.port);
-        let cached = self.net.names.borrow().get(&key).copied();
-        let candidates: Vec<SocketAddr> = match cached {
-            Some(address) => vec![address],
-            None => tokio::net::lookup_host((&*origin.host, origin.port)).await.map_err(|e| format!("cannot resolve {}: {e}", origin.host))?.collect(),
+        // Through a proxy the connection goes to the proxy; for HTTPS it is then asked to
+        // open a tunnel to the server.
+        let proxy = self.settings.proxy.as_ref().filter(|p| p.applies(&origin.host));
+        let (host, port): (&str, u16) = match proxy {
+            Some(proxy) => (&proxy.host, proxy.port),
+            None => (&origin.host, origin.port),
         };
-        let mut last = format!("{} has no address", origin.host);
+        let key: (Box<str>, u16) = (host.into(), port);
+        let cached = self.net.names.borrow().get(&key).copied();
+        let candidates: Vec<SocketAddr> = match (cached, self.settings.hosts.get(host)) {
+            (Some(address), _) => vec![address],
+            // The plan gives this host a fixed address.
+            (None, Some(ip)) => vec![SocketAddr::new(*ip, port)],
+            (None, None) => tokio::net::lookup_host((host, port)).await.map_err(|e| format!("cannot resolve {host}: {e}"))?.collect(),
+        };
+        let mut last = format!("{host} has no address");
         for address in candidates {
-            match TcpStream::connect(address).await {
+            let attempt = match self.settings.source {
+                // Send from the address the plan names.
+                Some(source) => {
+                    let socket = if address.is_ipv6() { tokio::net::TcpSocket::new_v6() } else { tokio::net::TcpSocket::new_v4() };
+                    match socket.and_then(|socket| socket.bind(SocketAddr::new(source, 0)).map(|()| socket)) {
+                        Ok(socket) => socket.connect(address).await,
+                        Err(e) => Err(e),
+                    }
+                }
+                None => TcpStream::connect(address).await,
+            };
+            match attempt {
                 Ok(tcp) => {
                     let _ = tcp.set_nodelay(true);
                     self.net.names.borrow_mut().insert(key, address);
+                    if let Some(proxy) = proxy.filter(|_| origin.https) {
+                        tunnel(&tcp, &origin.host, origin.port, proxy.authorization.as_deref()).await?;
+                    }
                     return Ok(tcp);
                 }
-                Err(e) => last = format!("cannot connect to {}:{} ({address}): {e}", origin.host, origin.port),
+                Err(e) => last = format!("cannot connect to {host}:{port} ({address}): {e}"),
             }
         }
         self.net.names.borrow_mut().remove(&key);
@@ -619,6 +718,32 @@ impl Client {
         }
         if !headers.contains_key(ACCEPT_ENCODING) {
             headers.insert(ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
+        }
+        if !request.keep_alive && host {
+            headers.insert(http::header::CONNECTION, HeaderValue::from_static("close"));
+        }
+        if let Some(credentials) = request.credentials.as_ref().filter(|_| !headers.contains_key(http::header::AUTHORIZATION)) {
+            let value = if credentials.digest {
+                // Answer the challenge this server gave earlier, if it gave one.
+                let target = &request.url[url::Position::BeforePath..];
+                self.challenges.borrow_mut().get_mut(request.url.authority()).map(|challenge| challenge.answer(credentials, request.method.as_str(), target, fastrand::u64(..)))
+            } else {
+                Some(crate::settings::basic(&credentials.username, &credentials.password))
+            };
+            if let Some(value) = value {
+                headers.insert(http::header::AUTHORIZATION, HeaderValue::from_str(&value).map_err(|_| "the credentials contain characters that cannot be sent")?);
+            }
+        }
+        if self.settings.cache && request.method == Method::GET {
+            // Ask whether the stored copy is still current.
+            if let Some(entry) = self.cache.borrow().get(request.url.as_str()) {
+                if let Some(value) = entry.etag.as_deref().and_then(|v| HeaderValue::from_str(v).ok()) {
+                    headers.insert(http::header::IF_NONE_MATCH, value);
+                }
+                if let Some(value) = entry.last_modified.as_deref().and_then(|v| HeaderValue::from_str(v).ok()) {
+                    headers.insert(http::header::IF_MODIFIED_SINCE, value);
+                }
+            }
         }
         if self.use_cookies && !headers.contains_key(COOKIE)
             && let Some(cookies) = self.cookie_header(origin, request.url.path()) {
@@ -680,14 +805,62 @@ impl Client {
     }
 }
 
-fn decode(headers: &HeaderMap, body: Bytes) -> Result<Bytes, String> {
-    let gzip = headers.get(CONTENT_ENCODING).is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"gzip"));
-    if !gzip {
-        return Ok(body);
+/// Asks a proxy to open a tunnel to `host:port` (HTTP CONNECT) and waits for its answer.
+async fn tunnel(tcp: &TcpStream, host: &str, port: u16, authorization: Option<&str>) -> Result<(), String> {
+    let mut request = format!("CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n");
+    if let Some(authorization) = authorization {
+        request.push_str(&format!("Proxy-Authorization: {authorization}\r\n"));
     }
-    let mut out = Vec::with_capacity(body.len() * 4);
-    flate2::read::GzDecoder::new(&body[..]).take(BODY_LIMIT as u64).read_to_end(&mut out).map_err(|e| format!("the gzip body is damaged: {e}"))?;
-    Ok(Bytes::from(out))
+    request.push_str("\r\n");
+    let mut out = request.as_bytes();
+    while !out.is_empty() {
+        tcp.writable().await.map_err(|e| e.to_string())?;
+        match tcp.try_write(out) {
+            Ok(n) => out = &out[n..],
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(e) => return Err(format!("the proxy closed the connection: {e}")),
+        }
+    }
+    // Read exactly up to the blank line: what follows belongs to the tunnel.
+    let mut answer = Vec::with_capacity(128);
+    let mut byte = [0u8; 1];
+    while !answer.ends_with(b"\r\n\r\n") {
+        tcp.readable().await.map_err(|e| e.to_string())?;
+        match tcp.try_read(&mut byte) {
+            Ok(0) => return Err("the proxy closed the connection before opening a tunnel".into()),
+            Ok(_) => answer.push(byte[0]),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(e) => return Err(format!("the proxy closed the connection: {e}")),
+        }
+        if answer.len() > 8192 {
+            return Err("the proxy sent an answer that is too long".into());
+        }
+    }
+    let status = String::from_utf8_lossy(&answer);
+    let line = status.lines().next().unwrap_or("");
+    if line.split(' ').nth(1) == Some("200") { Ok(()) } else { Err(format!("the proxy refused the tunnel to {host}:{port}: {line}")) }
+}
+
+fn decode(headers: &HeaderMap, mut body: Bytes) -> Result<Bytes, String> {
+    let encodings: Vec<_> = headers.get_all(CONTENT_ENCODING).iter().map(|v| v.to_str().map_err(|_| "invalid Content-Encoding".to_owned())).collect::<Result<Vec<_>, _>>()?
+        .iter().flat_map(|v| v.split(',').map(|s| s.trim().to_ascii_lowercase())).collect();
+    fn read(reader: impl std::io::Read) -> Result<Bytes, String> {
+        let mut out = Vec::new();
+        reader.take(BODY_LIMIT as u64 + 1).read_to_end(&mut out).map_err(|e| format!("compressed response is damaged: {e}"))?;
+        if out.len() > BODY_LIMIT { return Err("decoded response exceeds the body limit".into()); }
+        Ok(Bytes::from(out))
+    }
+    for encoding in encodings.iter().rev() {
+        body = match encoding.as_str() {
+            "" | "identity" => body,
+            "gzip" | "x-gzip" => read(flate2::read::MultiGzDecoder::new(&body[..]))?,
+            "deflate" => read(flate2::read::ZlibDecoder::new(&body[..])).or_else(|_| read(flate2::read::DeflateDecoder::new(&body[..])))?,
+            "br" => read(brotli::Decompressor::new(&body[..], 4096))?,
+            "zstd" => read(zstd::stream::read::Decoder::new(&body[..]).map_err(|e| format!("invalid zstd response: {e}"))?)?,
+            other => return Err(format!("unsupported response Content-Encoding: {other}")),
+        };
+    }
+    Ok(body)
 }
 
 fn describe(error: &hyper::Error) -> String {
@@ -698,4 +871,25 @@ fn describe(error: &hyper::Error) -> String {
         source = inner.source();
     }
     text
+}
+
+#[cfg(test)]
+mod decoding_tests {
+    use super::*;
+    use std::io::Write;
+    fn unpack(encoding:&str,data:Vec<u8>)->Result<Bytes,String>{let mut h=HeaderMap::new();h.insert(CONTENT_ENCODING,encoding.parse().unwrap());decode(&h,Bytes::from(data))}
+    #[test]
+    fn decodes_supported_encodings_and_stacked_headers() {
+        let plain=b"<html>Ticket AB00123 &amp; decoded response</html>";
+        let mut gzip=flate2::write::GzEncoder::new(Vec::new(),flate2::Compression::fast());gzip.write_all(plain).unwrap();let gzip=gzip.finish().unwrap();
+        let mut zlib=flate2::write::ZlibEncoder::new(Vec::new(),flate2::Compression::fast());zlib.write_all(plain).unwrap();
+        let mut raw=flate2::write::DeflateEncoder::new(Vec::new(),flate2::Compression::fast());raw.write_all(plain).unwrap();
+        let mut br=Vec::new();{let mut writer=brotli::CompressorWriter::new(&mut br,4096,3,22);writer.write_all(plain).unwrap();}
+        let zstd=zstd::stream::encode_all(&plain[..],1).unwrap();
+        for (encoding,bytes) in [("gzip",gzip.clone()),("deflate",zlib.finish().unwrap()),("deflate",raw.finish().unwrap()),("br",br),("zstd",zstd)] {assert_eq!(&unpack(encoding,bytes).unwrap()[..],plain, "{encoding}");}
+        let mut stacked=Vec::new();{let mut writer=brotli::CompressorWriter::new(&mut stacked,4096,3,22);writer.write_all(&gzip).unwrap();}
+        assert_eq!(&unpack("gzip, br",stacked).unwrap()[..],plain);
+        assert!(unpack("unsupported",vec![1]).unwrap_err().contains("unsupported"));
+        assert!(unpack("gzip",vec![1,2,3]).is_err());
+    }
 }

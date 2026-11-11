@@ -15,6 +15,7 @@ pub enum Kind {
 }
 
 pub struct Sample<'a> {
+    pub source_path: Option<&'a [String]>,
     pub kind: Kind,
     pub name: &'a str,
     pub ok: bool,
@@ -66,6 +67,7 @@ pub struct Recorder {
     pub trace: bool,
     /// Rows for BreakTest DB, when the run writes there.
     pub rows: Option<bt_writer_db::Rows>,
+    pub csv: Option<bt_writer_csv::Sender>,
     /// Print events as JSON lines instead of text, for the Studio.
     pub json: bool,
     /// What happened since the last hand-over, per name, for the live view.
@@ -83,10 +85,20 @@ pub struct Window {
 
 impl Recorder {
     pub fn new(progress: std::sync::Arc<Progress>, trace: bool) -> Recorder {
-        Recorder { entries: IndexMap::new(), progress, trace, rows: None, json: false, window: None }
+        Recorder { entries: IndexMap::new(), progress, trace, rows: None, csv: None, json: false, window: None }
     }
 
     pub fn record(&mut self, sample: &Sample) {
+        if let Some(csv) = &self.csv {
+            csv.record(&bt_writer_csv::Row {
+                end: std::time::SystemTime::now(),
+                kind: if sample.kind == Kind::Request { "request" } else { "transaction" },
+                name: sample.name, transaction: sample.parent, success: sample.ok,
+                response_code: (sample.kind == Kind::Request).then_some(sample.status),
+                elapsed: sample.elapsed, latency: sample.latency, connect: sample.connect,
+                sent: sample.sent, received: sample.received, error: sample.error,
+            });
+        }
         if sample.kind == Kind::Request {
             self.progress.requests.fetch_add(1, Ordering::Relaxed);
             if !sample.ok {
@@ -108,6 +120,7 @@ impl Recorder {
                     "type": "sample",
                     "kind": if sample.kind == Kind::Transaction { "transaction" } else { "request" },
                     "name": sample.name,
+                    "sourcePath": sample.source_path,
                     "ok": sample.ok,
                     "status": sample.status,
                     "ms": sample.elapsed.as_secs_f64() * 1000.0,
@@ -191,6 +204,7 @@ pub struct Summary {
     pub startup_phases: Vec<(&'static str, Duration)>,
     /// What was written to BreakTest DB, or why that failed.
     pub written: Option<Result<bt_writer_db::Totals, String>>,
+    pub csv_written: Option<Result<u64, String>>,
 }
 
 impl Summary {
@@ -224,6 +238,11 @@ impl Summary {
             "errors": self.errors(),
             "rows": rows,
             "startupMs": self.time_to_first_byte.map(|d| d.as_secs_f64() * 1000.0),
+            "csv": match &self.csv_written {
+                Some(Ok(rows)) => serde_json::json!({ "rows": rows }),
+                Some(Err(error)) => serde_json::json!({ "error": error }),
+                None => serde_json::Value::Null,
+            },
             "written": match &self.written {
                 Some(Ok(totals)) => serde_json::json!({ "requestRows": totals.request_rows, "batches": totals.batches }),
                 Some(Err(message)) => serde_json::json!({ "error": message }),
@@ -329,6 +348,11 @@ impl fmt::Display for Summary {
         match &self.written {
             Some(Ok(totals)) => writeln!(f, "BreakTest DB: {} request rows in {} batches, {:.1} MB sent, {} retries", totals.request_rows, totals.batches, totals.wire_bytes as f64 / 1e6, totals.retries)?,
             Some(Err(message)) => writeln!(f, "BreakTest DB: FAILED, results are incomplete there: {message}")?,
+            None => {}
+        }
+        match &self.csv_written {
+            Some(Ok(rows)) => writeln!(f, "CSV: {rows} sample rows written")?,
+            Some(Err(error)) => writeln!(f, "CSV: FAILED, results are incomplete: {error}")?,
             None => {}
         }
         if self.dropped_arrivals > 0 {

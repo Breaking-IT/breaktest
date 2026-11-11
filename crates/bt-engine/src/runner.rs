@@ -30,6 +30,10 @@ pub struct Options {
     /// Print what happens as JSON lines on standard output: one `tick` a second during a run,
     /// one `sample` per request during validation. For the Studio.
     pub events: bool,
+    /// Stream request and transaction samples to a new CSV file.
+    pub csv: Option<std::path::PathBuf>,
+    /// Optional external request to stop new iterations and drain results.
+    pub stop: Option<Arc<AtomicBool>>,
 }
 
 /// What one worker thread has to start.
@@ -104,9 +108,23 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
     }
     crate::startup::phase("engine ready");
     let next_user = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let tls = Arc::new(Tls::new(versions, options.insecure));
+    let client_certificate = match &program.client_certificate {
+        Some((cert, key)) => {
+            use rustls::pki_types::pem::PemObject;
+            let chain: Vec<_> = rustls::pki_types::CertificateDer::pem_file_iter(cert)
+                .and_then(|certs| certs.collect::<Result<Vec<_>, _>>())
+                .map_err(|e| format!("cannot read the client certificate {}: {e}", cert.display()))?;
+            if chain.is_empty() {
+                return Err(format!("{} holds no certificate", cert.display()));
+            }
+            let key = rustls::pki_types::PrivateKeyDer::from_pem_file(key).map_err(|e| format!("cannot read the client key {}: {e}", key.display()))?;
+            Some((chain, key))
+        }
+        None => None,
+    };
+    let tls = Arc::new(Tls::new(versions, options.insecure, client_certificate)?);
     let progress = Arc::new(Progress::default());
-    let stop = Arc::new(AtomicBool::new(false));
+    let stop = options.stop.clone().unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
     let started = Instant::now();
     let scenario_name = scenario_name.clone();
     let plans: Vec<Vec<Task>> = plans.into_iter().filter(|tasks| !tasks.is_empty()).collect();
@@ -115,6 +133,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
         Some(config) if !options.validate => Some((bt_writer_db::Writer::start(config.clone(), plans.len(), stop.clone())?, config.clone())),
         _ => None,
     };
+    let csv = options.csv.as_ref().map(|path| bt_writer_csv::Writer::start(path, stop.clone())).transpose()?;
     crate::startup::phase("results store ready");
 
     let (live_sender, live_receiver) = std::sync::mpsc::channel::<std::collections::HashMap<(crate::metrics::Kind, String), crate::metrics::Window>>();
@@ -124,6 +143,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
         .into_iter()
         .enumerate()
         .map(|(index, tasks)| {
+            let csv_sink = csv.as_ref().map(|writer| writer.sender());
             let sink = writer.as_ref().map(|(writer, config)| (writer.sender(), bt_writer_db::Rows::new(config)));
             let (events, live_to) = (options.events, live_sender.clone());
             let (program, tls, progress, stop, scenario_name) = (program.clone(), tls.clone(), progress.clone(), stop.clone(), scenario_name.clone());
@@ -132,6 +152,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
                 let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
                 let local = tokio::task::LocalSet::new();
                 let recorder = Rc::new(RefCell::new(Recorder::new(progress.clone(), validate)));
+                recorder.borrow_mut().csv = csv_sink;
                 let sender = sink.map(|(sender, rows)| {
                     recorder.borrow_mut().rows = Some(rows);
                     sender
@@ -211,7 +232,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
         .collect();
 
     let print = !(options.quiet || options.validate || options.events);
-    let events = options.events && !options.validate;
+    let events = options.events;
     let users_to = writer.as_ref().map(|(writer, _)| writer.sender());
     let reporter = if !print && users_to.is_none() && !events {
         None
@@ -307,8 +328,10 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
         let _ = handle.join();
     }
     let written = writer.map(|(writer, _)| writer.finish());
+    let csv_written = csv.map(|writer| writer.finish());
     Ok(Summary {
         written,
+        csv_written,
         entries: merged.entries,
         elapsed,
         dropped_arrivals: progress.dropped_arrivals.load(Ordering::Relaxed),
@@ -338,7 +361,7 @@ impl Worker {
     }
 
     fn user(&self, workload: &Workload) -> User<'_> {
-        let client = Client::new(self.tls.clone(), self.dns.clone(), self.program.cookies, self.program.connect_timeout);
+        let client = Client::new(self.tls.clone(), self.dns.clone(), self.program.http.clone(), self.program.cookies, self.program.connect_timeout);
         // A validation run for the Studio shows each exchange as it went over the wire.
         client.capture.set(self.validate && self.recorder.borrow().json);
         let id = self.users.fetch_add(1, Ordering::Relaxed) + 1;
@@ -353,6 +376,16 @@ impl Worker {
             }
         }
         user
+    }
+
+    /// Scheduling delays must not hold up an externally requested stop.
+    async fn wait_until(&self, deadline: tokio::time::Instant) -> bool {
+        loop {
+            if self.stop.load(Ordering::Relaxed) { return false; }
+            let now = tokio::time::Instant::now();
+            if now >= deadline { return true; }
+            tokio::time::sleep_until(deadline.min(now + Duration::from_millis(100))).await;
+        }
     }
 
     async fn closed_user(&self, index: usize, after: Duration) {
@@ -370,7 +403,7 @@ impl Worker {
                 println!("\nFlow `{}`", self.program.flows[&workload.flow].name);
             }
         }
-        tokio::time::sleep(after).await;
+        if !self.wait_until(tokio::time::Instant::now() + after).await { return; }
         let user = self.user(workload);
         let progress = self.recorder.borrow().progress.clone();
         progress.users.fetch_add(1, Ordering::Relaxed);
@@ -402,7 +435,7 @@ impl Worker {
             if let Some(pacing) = pacing {
                 let next = began + pacing.pick(&mut user.rng.borrow_mut());
                 let next = deadline.map_or(next, |d| next.min(d));
-                tokio::time::sleep_until(next).await;
+                if !self.wait_until(next).await { break; }
             }
         }
         progress.users.fetch_sub(1, Ordering::Relaxed);
@@ -420,7 +453,7 @@ impl Worker {
         let mut next = tokio::time::Instant::now() + mean.mul_f64(rng.f64());
         let mut running = Vec::new();
         while next < deadline && !self.stop.load(Ordering::Relaxed) {
-            tokio::time::sleep_until(next).await;
+            if !self.wait_until(next).await { break; }
             next += if *random { mean.mul_f64(-(1.0 - rng.f64()).ln()) } else { mean };
             let progress = self.recorder.borrow().progress.clone();
             if alive.get() >= max_users {

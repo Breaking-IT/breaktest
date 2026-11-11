@@ -137,6 +137,63 @@
               "type": "null"
             }
           ]
+        },
+        "keepAlive": {
+          "description": "Keep connections open between requests. Default true.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "sourceAddress": {
+          "description": "Local IP address to send from, on a machine that has several.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "proxy": {
+          "description": "Send requests through a proxy.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Proxy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hosts": {
+          "description": "Host names resolved to a fixed address instead of through DNS.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "auth": {
+          "description": "Credentials sent to servers that ask for them.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Auth"
+          }
+        },
+        "cache": {
+          "description": "Give every user a browser-like cache: unchanged resources are not fetched again.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "clientCertificate": {
+          "description": "Certificate this client presents to servers that ask for one (mutual TLS).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClientCertificate"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "additionalProperties": false
@@ -153,6 +210,94 @@
         "1.1",
         "2",
         "3"
+      ]
+    },
+    "Proxy": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "description": "For example `http://proxy.example.com:3128`.",
+          "type": "string"
+        },
+        "username": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "password": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exclude": {
+          "description": "Hosts reached directly: a name, or a suffix starting with a dot such as `.internal`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "url"
+      ]
+    },
+    "Auth": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "description": "Requests whose URL starts with this get the credentials.",
+          "type": "string"
+        },
+        "username": {
+          "type": "string"
+        },
+        "password": {
+          "type": "string"
+        },
+        "mechanism": {
+          "description": "`basic` (default) sends the credentials with every request; `digest` answers the server's challenge.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AuthMechanism"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "url",
+        "username",
+        "password"
+      ]
+    },
+    "AuthMechanism": {
+      "type": "string",
+      "enum": [
+        "basic",
+        "digest"
+      ]
+    },
+    "ClientCertificate": {
+      "description": "Certificate chain and private key in PEM form, relative to the plan file.",
+      "type": "object",
+      "properties": {
+        "cert": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "cert",
+        "key"
       ]
     },
     "CookieDefaults": {
@@ -219,6 +364,12 @@
     },
     "Step": {
       "description": "One thing a user does. Written as a single-key mapping, for example `- request: {...}`.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      },
       "oneOf": [
         {
           "description": "Send an HTTP request.",
@@ -230,8 +381,7 @@
           },
           "required": [
             "request"
-          ],
-          "additionalProperties": false
+          ]
         },
         {
           "description": "Group steps and report their total time under one name.",
@@ -243,8 +393,7 @@
           },
           "required": [
             "transaction"
-          ],
-          "additionalProperties": false
+          ]
         },
         {
           "description": "Run steps at the same time, as a browser fetches page resources.",
@@ -256,8 +405,7 @@
           },
           "required": [
             "parallel"
-          ],
-          "additionalProperties": false
+          ]
         },
         {
           "description": "Run steps a number of times.",
@@ -269,8 +417,7 @@
           },
           "required": [
             "repeat"
-          ],
-          "additionalProperties": false
+          ]
         },
         {
           "description": "Run steps while a condition holds.",
@@ -282,8 +429,7 @@
           },
           "required": [
             "while"
-          ],
-          "additionalProperties": false
+          ]
         },
         {
           "description": "Run steps when a condition holds.",
@@ -295,8 +441,7 @@
           },
           "required": [
             "if"
-          ],
-          "additionalProperties": false
+          ]
         },
         {
           "description": "Run steps once per value.",
@@ -308,8 +453,7 @@
           },
           "required": [
             "forEach"
-          ],
-          "additionalProperties": false
+          ]
         },
         {
           "description": "Insert the steps of another file, relative to this one.",
@@ -321,8 +465,7 @@
           },
           "required": [
             "include"
-          ],
-          "additionalProperties": false
+          ]
         },
         {
           "description": "Wait.",
@@ -334,8 +477,7 @@
           },
           "required": [
             "think"
-          ],
-          "additionalProperties": false
+          ]
         },
         {
           "description": "Read the next row of a CSV file into variables.",
@@ -347,8 +489,7 @@
           },
           "required": [
             "csv"
-          ],
-          "additionalProperties": false
+          ]
         },
         {
           "description": "Set variables.",
@@ -363,8 +504,7 @@
           },
           "required": [
             "set"
-          ],
-          "additionalProperties": false
+          ]
         },
         {
           "description": "Run a script.",
@@ -376,8 +516,7 @@
           },
           "required": [
             "script"
-          ],
-          "additionalProperties": false
+          ]
         }
       ]
     },
@@ -489,6 +628,35 @@
           "type": [
             "string",
             "null"
+          ]
+        },
+        "keepAlive": {
+          "description": "Close the connection after this request (`false`), overriding the plan default.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "connectTimeout": {
+          "description": "Time allowed to open a connection for this request.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "version": {
+          "description": "HTTP version for this request, overriding the plan default.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HttpVersion"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       },
@@ -655,6 +823,17 @@
       "description": "Where a value comes from. Give exactly one of `regex`, `jsonpath`, `header`, `css`,\n`xpath`, `boundary`.",
       "type": "object",
       "properties": {
+        "source": {
+          "description": "Input for regex/boundary extraction: body (default) or responseHeaders.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExtractInput"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "regex": {
           "type": [
             "string",
@@ -727,6 +906,13 @@
         }
       },
       "additionalProperties": false
+    },
+    "ExtractInput": {
+      "type": "string",
+      "enum": [
+        "body",
+        "responseHeaders"
+      ]
     },
     "Boundary": {
       "type": "object",
@@ -843,6 +1029,28 @@
         "name": {
           "type": "string"
         },
+        "delay": {
+          "description": "Pause before starting this transaction; excluded from its measured duration.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Think"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pacing": {
+          "description": "Minimum cycle duration, including delay and execution; wait after recording results.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Think"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "steps": {
           "type": "array",
           "items": {
@@ -854,6 +1062,126 @@
       "required": [
         "name",
         "steps"
+      ]
+    },
+    "Think": {
+      "description": "A pause: a duration such as `2s`, or `{random: {min: 1s, max: 3s}}`.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Duration"
+        },
+        {
+          "description": "Runtime duration template, for example `${pause}ms`.",
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/ShapedDelay"
+        },
+        {
+          "$ref": "#/$defs/DynamicDelay"
+        }
+      ]
+    },
+    "ShapedDelay": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "fixed": {
+              "$ref": "#/$defs/Duration"
+            }
+          },
+          "required": [
+            "fixed"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Evenly spread between `min` and `max`.",
+          "type": "object",
+          "properties": {
+            "random": {
+              "$ref": "#/$defs/Range"
+            }
+          },
+          "required": [
+            "random"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Mostly around the middle of `min` and `max`, rarely near the ends, never outside.",
+          "type": "object",
+          "properties": {
+            "gaussian": {
+              "$ref": "#/$defs/Range"
+            }
+          },
+          "required": [
+            "gaussian"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Range": {
+      "type": "object",
+      "properties": {
+        "min": {
+          "$ref": "#/$defs/Duration"
+        },
+        "max": {
+          "$ref": "#/$defs/Duration"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "min",
+        "max"
+      ]
+    },
+    "DynamicDelay": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "random": {
+              "$ref": "#/$defs/TemplateRange"
+            }
+          },
+          "required": [
+            "random"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "gaussian": {
+              "$ref": "#/$defs/TemplateRange"
+            }
+          },
+          "required": [
+            "gaussian"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "TemplateRange": {
+      "type": "object",
+      "properties": {
+        "min": {
+          "type": "string"
+        },
+        "max": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "min",
+        "max"
       ]
     },
     "Parallel": {
@@ -991,62 +1319,6 @@
             "$ref": "#/$defs/Scalar"
           }
         }
-      ]
-    },
-    "Think": {
-      "description": "A pause: a duration such as `2s`, or `{random: {min: 1s, max: 3s}}`.",
-      "anyOf": [
-        {
-          "$ref": "#/$defs/Duration"
-        },
-        {
-          "$ref": "#/$defs/ShapedDelay"
-        }
-      ]
-    },
-    "ShapedDelay": {
-      "oneOf": [
-        {
-          "type": "object",
-          "properties": {
-            "fixed": {
-              "$ref": "#/$defs/Duration"
-            }
-          },
-          "required": [
-            "fixed"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "description": "Evenly spread between `min` and `max`.",
-          "type": "object",
-          "properties": {
-            "random": {
-              "$ref": "#/$defs/Range"
-            }
-          },
-          "required": [
-            "random"
-          ],
-          "additionalProperties": false
-        }
-      ]
-    },
-    "Range": {
-      "type": "object",
-      "properties": {
-        "min": {
-          "$ref": "#/$defs/Duration"
-        },
-        "max": {
-          "$ref": "#/$defs/Duration"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "min",
-        "max"
       ]
     },
     "Csv": {
