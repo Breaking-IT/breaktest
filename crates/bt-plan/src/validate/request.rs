@@ -1,0 +1,111 @@
+//! Checks on a request and its scripts.
+
+use super::*;
+
+impl Checker<'_> {
+    pub(super) fn script(&mut self, file: usize, here: &[String], script: &ScriptRef) {
+        self.has_script = true;
+        match (&script.file, &script.inline) {
+            (Some(_), Some(_)) => self.error(file, here, "script-source", "give `file` or `inline`, not both"),
+            (None, None) => self.error(file, here, "script-source", "a script needs `file` or `inline`"),
+            (Some(path), None) => {
+                self.file_exists(file, &at(here, &["file"]), path, "script file");
+            }
+            (None, Some(code)) => {
+                if code.trim().is_empty() {
+                    self.warning(file, &at(here, &["inline"]), "empty-script", "the script is empty");
+                }
+            }
+        }
+    }
+
+    pub(super) fn request(&mut self, file: usize, here: &[String], r: &Request) {
+        let plan = self.plan;
+        match (&r.url, &r.path) {
+            (None, None) => self.error(file, here, "request-target", "a request needs `url` or `path`"),
+            (Some(_), Some(_)) => self.error(file, &at(here, &["path"]), "request-target", "give `url` or `path`, not both"),
+            (Some(url), None) => {
+                self.text(file, &at(here, &["url"]), url);
+                if !url.contains("${") && !url.starts_with("http://") && !url.starts_with("https://") {
+                    self.error(file, &at(here, &["url"]), "request-target", format!("`{url}` is not a full URL; it must start with http:// or https://, or use `path`"));
+                }
+            }
+            (None, Some(path)) => {
+                self.text(file, &at(here, &["path"]), path);
+                if plan.defaults.http.base_url.is_none() {
+                    self.error(file, &at(here, &["path"]), "no-base-url", "`path` needs `defaults.http.baseUrl`; set it, or give a full `url`");
+                } else if !path.starts_with('/') && !path.starts_with("${") {
+                    self.warning(file, &at(here, &["path"]), "request-target", format!("`{path}` does not start with `/`"));
+                }
+            }
+        }
+        if let Some(name) = &r.name {
+            self.text(file, &at(here, &["name"]), name);
+        }
+        if let Some(label) = &r.encoding {
+            if encoding_rs::Encoding::for_label(label.as_bytes()).is_none() {
+                self.error(file, &at(here, &["encoding"]), "encoding", format!("`{label}` is not a known character set; write for example UTF-8, ISO-8859-1 or windows-1252"));
+            }
+        }
+        if let Some(method) = &r.method
+            && (method.is_empty() || !method.bytes().all(|b| b.is_ascii_uppercase())) {
+                self.error(file, &at(here, &["method"]), "method", format!("`{method}` is not an HTTP method; write it in capitals, for example {}", method.to_ascii_uppercase()));
+            }
+        for (name, value) in &r.query {
+            self.scalar(file, &at(here, &["query", name]), value);
+        }
+        for (name, value) in &r.headers {
+            self.text(file, &at(here, &["headers", name]), value);
+        }
+        for (i, name) in r.use_headers.iter().enumerate() {
+            if !plan.header_profiles.contains_key(name) {
+                let known = plan.header_profiles.keys().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", ");
+                let hint = if known.is_empty() { "no `headerProfiles` are defined".to_owned() } else { format!("defined: {known}") };
+                self.error(file, &at(here, &["useHeaders", &i.to_string()]), "unknown-header-profile", format!("header profile `{name}` does not exist; {hint}"));
+            }
+        }
+        match &r.body {
+            Some(Body::Text(text)) => self.text(file, &at(here, &["body"]), text),
+            Some(Body::Structured(StructuredBody::Json(value))) => self.json(file, &at(here, &["body", "json"]), value),
+            Some(Body::Structured(StructuredBody::Form(fields))) => {
+                for (name, value) in fields {
+                    self.scalar(file, &at(here, &["body", "form", name]), value);
+                }
+            }
+            Some(Body::Structured(StructuredBody::File(path))) => {
+                self.file_exists(file, &at(here, &["body", "file"]), path, "body file");
+            }
+            Some(Body::Structured(StructuredBody::Multipart(multipart))) => {
+                let base = at(here, &["body", "multipart"]);
+                if multipart.fields.is_empty() && multipart.files.is_empty() {
+                    self.error(file, &base, "empty-body", "a multipart body needs `fields`, `files` or both");
+                }
+                for (name, value) in &multipart.fields {
+                    self.scalar(file, &at(&base, &["fields", name]), value);
+                }
+                for (index, upload) in multipart.files.iter().enumerate() {
+                    let part = at(&base, &["files", &index.to_string()]);
+                    if upload.name.trim().is_empty() {
+                        self.error(file, &at(&part, &["name"]), "empty-name", "an upload needs the name of its form field");
+                    }
+                    self.file_exists(file, &at(&part, &["file"]), &upload.file, "upload file");
+                    if let Some(filename) = &upload.filename {
+                        self.text(file, &at(&part, &["filename"]), filename);
+                    }
+                }
+            }
+            None => {}
+        }
+        for (key, hooks) in [("before", &r.before), ("after", &r.after)] {
+            for (i, hook) in hooks.iter().enumerate() {
+                self.script(file, &at(here, &[key, &i.to_string(), "script"]), &hook.script);
+            }
+        }
+        for (name, extract) in &r.extract {
+            self.extract(file, &at(here, &["extract", name]), name, extract);
+        }
+        for (i, assert) in r.assert.iter().enumerate() {
+            self.assert(file, &at(here, &["assert", &i.to_string()]), assert);
+        }
+    }
+}

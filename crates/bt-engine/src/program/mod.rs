@@ -1,0 +1,265 @@
+//! The plan compiled once into what the engine runs: includes resolved, `${...}` parsed,
+//! headers merged, regular expressions and JSONPaths built, variables given a slot number.
+//! A program is immutable and shared by every virtual user on every worker thread.
+
+use bt_plan::load::Loaded;
+use bt_plan::model as m;
+use bt_plan::template::{self, Segment};
+use bytes::Bytes;
+use http::{HeaderName, Method};
+use indexmap::IndexMap;
+use regex::Regex;
+use serde_json_path::JsonPath;
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+use std::time::Duration;
+
+mod request;
+mod flow;
+mod extract;
+mod assert;
+mod data;
+mod workload;
+
+pub use request::*;
+pub use flow::*;
+pub use extract::*;
+pub use assert::*;
+pub use data::*;
+pub use workload::*;
+
+pub struct Program {
+    pub name: String,
+    /// Variable name per slot.
+    pub vars: Vec<String>,
+    pub flows: IndexMap<String, Flow>,
+    /// Variables each profile sets, as (slot, value).
+    pub profiles: IndexMap<String, Vec<(usize, String)>>,
+    pub default_profile: Option<String>,
+    pub scenarios: IndexMap<String, Scenario>,
+    pub cookies: bool,
+    pub connect_timeout: Duration,
+    pub response_timeout: Duration,
+    pub http_version: m::HttpVersion,
+    /// Number of CSV sources, for per-user cursors.
+    pub csv_sources: usize,
+    /// Proxy, fixed host addresses, source address, keep-alive and cache.
+    pub http: Arc<crate::settings::HttpSettings>,
+    /// Credentials by URL prefix, first match wins.
+    pub auth: Vec<AuthRule>,
+    /// Certificate chain and key files for mutual TLS.
+    pub client_certificate: Option<(std::path::PathBuf, std::path::PathBuf)>,
+    /// Every script of the plan; steps refer to them by index.
+    pub scripts: Vec<crate::script::Source>,
+    /// Slot per variable name, for scripts.
+    pub slots: std::collections::HashMap<String, usize>,
+}
+
+pub struct AuthRule {
+    pub prefix: String,
+    pub username: Tpl,
+    pub password: Tpl,
+    pub digest: bool,
+}
+
+pub struct Flow {
+    pub name: String,
+    pub steps: Vec<Node>,
+}
+
+impl Delay {
+    pub fn pick(&self, rng: &mut fastrand::Rng) -> Duration {
+        match *self {
+            Delay::Fixed(d) => d,
+            Delay::Random(min, max) => min + (max - min).mul_f64(rng.f64()),
+            Delay::Gaussian(min, max) => {
+                // The middle of the range, three standard deviations to either end, cut off there.
+                let normal = (-2.0 * (1.0 - rng.f64()).ln()).sqrt() * (std::f64::consts::TAU * rng.f64()).cos();
+                min + (max - min).mul_f64((0.5 + normal / 6.0).clamp(0.0, 1.0))
+            }
+        }
+    }
+}
+
+/// Text with variable references, ready to fill in.
+#[derive(Clone, Default)]
+pub struct Tpl(pub Vec<Seg>);
+
+#[derive(Clone)]
+pub enum Seg {
+    Text(Box<str>),
+    Var(usize),
+}
+
+impl Tpl {
+    pub fn literal(text: &str) -> Tpl {
+        Tpl(vec![Seg::Text(text.into())])
+    }
+
+    /// Fills in the variables. A variable that is not set stays as `${name}`, so the gap shows
+    /// up in the request instead of silently becoming empty.
+    pub fn render_into(&self, vars: &[Option<String>], names: &[String], out: &mut String) {
+        for seg in &self.0 {
+            match seg {
+                Seg::Text(text) => out.push_str(text),
+                Seg::Var(slot) => match &vars[*slot] {
+                    Some(value) => out.push_str(value),
+                    None => {
+                        out.push_str("${");
+                        out.push_str(&names[*slot]);
+                        out.push('}');
+                    }
+                },
+            }
+        }
+    }
+
+    pub fn render(&self, vars: &[Option<String>], names: &[String]) -> String {
+        let mut out = String::new();
+        self.render_into(vars, names, &mut out);
+        out
+    }
+
+    pub fn is_static(&self) -> bool {
+        self.0.iter().all(|s| matches!(s, Seg::Text(_)))
+    }
+}
+
+struct Compiler<'a> {
+    loaded: &'a Loaded,
+    plan: &'a m::Plan,
+    slots: IndexMap<String, usize>,
+    csv_sources: usize,
+    scripts: Vec<crate::script::Source>,
+    errors: Vec<String>,
+}
+
+/// Compiles a plan that passed `bt check`. Errors here are features the engine does not
+/// run yet, or values that only fail when built (a JSONPath, a header name).
+pub fn compile(loaded: &Loaded) -> Result<Program, Vec<String>> {
+    let Some(plan) = &loaded.plan else { return Err(vec!["the plan could not be read".into()]) };
+    let mut c = Compiler { loaded, plan, slots: IndexMap::new(), csv_sources: 0, scripts: Vec::new(), errors: Vec::new() };
+
+    let mut profiles = IndexMap::new();
+    for (name, profile) in &plan.profiles {
+        let values = profile.variables.iter().map(|(key, value)| (c.slot(key), value.as_text())).collect();
+        profiles.insert(name.clone(), values);
+    }
+    let default_profile = plan.profiles.iter().find(|(_, p)| p.default).map(|(n, _)| n.clone()).or_else(|| if plan.profiles.len() == 1 { plan.profiles.keys().next().cloned() } else { None });
+
+    let mut flows = IndexMap::new();
+    for (id, flow) in &plan.flows {
+        let steps = c.steps(0, &flow.steps, &format!("flow `{id}`"), &["flows".into(), id.clone(), "steps".into()]);
+        flows.insert(id.clone(), Flow { name: flow.name.clone().unwrap_or_else(|| id.clone()), steps });
+    }
+
+    let mut scenarios = IndexMap::new();
+    for (id, scenario) in &plan.scenarios {
+        let workloads = scenario.workloads.iter().map(|w| c.workload(w)).collect();
+        scenarios.insert(id.clone(), Scenario { enabled: scenario.enabled, workloads });
+    }
+
+    let http = &plan.defaults.http;
+    let proxy = match &http.proxy {
+        Some(proxy) => match crate::settings::ProxySetting::parse(&proxy.url, proxy.username.as_deref(), proxy.password.as_deref(), &proxy.exclude) {
+            Ok(proxy) => Some(proxy),
+            Err(message) => {
+                c.errors.push(message);
+                None
+            }
+        },
+        None => None,
+    };
+    let settings = crate::settings::HttpSettings {
+        keep_alive: http.keep_alive.unwrap_or(true),
+        source: http.source_address.as_deref().and_then(|a| a.parse().ok()),
+        proxy,
+        hosts: http.hosts.iter().filter_map(|(name, address)| address.parse().ok().map(|ip| (name.clone(), ip))).collect(),
+        cache: http.cache.unwrap_or(false),
+    };
+    let auth: Vec<AuthRule> = http.auth.iter().map(|a| AuthRule { prefix: a.url.clone(), username: c.tpl(&a.username), password: c.tpl(&a.password), digest: a.mechanism == Some(m::AuthMechanism::Digest) }).collect();
+    let client_certificate = http.client_certificate.as_ref().map(|cert| (loaded.dir_of(0).join(&cert.cert), loaded.dir_of(0).join(&cert.key)));
+    if !c.errors.is_empty() {
+        return Err(c.errors);
+    }
+    Ok(Program {
+        name: plan.name.clone(),
+        http: Arc::new(settings),
+        auth,
+        client_certificate,
+        vars: c.slots.keys().cloned().collect(),
+        slots: c.slots.iter().map(|(name, slot)| (name.clone(), *slot)).collect(),
+        scripts: c.scripts,
+        flows,
+        profiles,
+        default_profile,
+        scenarios,
+        cookies: plan.defaults.cookies.enabled,
+        connect_timeout: plan.defaults.http.connect_timeout.map(|d| d.0).unwrap_or(Duration::from_secs(10)),
+        response_timeout: plan.defaults.http.response_timeout.map(|d| d.0).unwrap_or(Duration::from_secs(60)),
+        http_version: plan.defaults.http.version.unwrap_or(m::HttpVersion::Auto),
+        csv_sources: c.csv_sources,
+    })
+}
+
+impl Compiler<'_> {
+    fn slot(&mut self, name: &str) -> usize {
+        let next = self.slots.len();
+        *self.slots.entry(name.to_owned()).or_insert(next)
+    }
+
+    fn tpl(&mut self, text: &str) -> Tpl {
+        match template::parse(text) {
+            Ok(segments) => Tpl(segments
+                .into_iter()
+                .map(|s| match s {
+                    Segment::Text(text) => Seg::Text(text.into()),
+                    Segment::Variable(name) => Seg::Var(self.slot(&name)),
+                })
+                .collect()),
+            Err(message) => {
+                self.errors.push(message);
+                Tpl::default()
+            }
+        }
+    }
+
+    /// Registers a script and returns its index.
+    fn script(&mut self, file: usize, script: &m::ScriptRef) -> Option<usize> {
+        let (name, code) = match (&script.file, &script.inline) {
+            (Some(relative), _) => {
+                let path = self.loaded.dir_of(file).join(relative);
+                match std::fs::read_to_string(&path) {
+                    Ok(code) => (relative.clone(), code),
+                    Err(e) => {
+                        self.errors.push(format!("cannot read script {}: {e}", path.display()));
+                        return None;
+                    }
+                }
+            }
+            (None, Some(code)) => (format!("inline script {}", self.scripts.len() + 1), code.clone()),
+            (None, None) => return None,
+        };
+        // A file used in several places is compiled once.
+        if let Some(existing) = self.scripts.iter().position(|s| s.name == name && s.code == code) {
+            return Some(existing);
+        }
+        self.scripts.push(crate::script::Source { name, code, kind: crate::script::Kind::Body });
+        Some(self.scripts.len() - 1)
+    }
+
+    fn condition(&mut self, expression: &str) -> usize {
+        self.scripts.push(crate::script::Source { name: format!("condition `{}`", expression.trim()), code: expression.to_owned(), kind: crate::script::Kind::Condition });
+        self.scripts.len() - 1
+    }
+
+    fn jsonpath(&mut self, text: &str) -> Option<JsonPath> {
+        match JsonPath::parse(text) {
+            Ok(path) => Some(path),
+            Err(e) => {
+                self.errors.push(format!("`{text}` is not a valid JSONPath: {e}"));
+                None
+            }
+        }
+    }
+}

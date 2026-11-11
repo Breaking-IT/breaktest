@@ -1,0 +1,138 @@
+//! Runs the steps of a flow for one virtual user.
+
+use crate::http::{Client, Prepared, Response};
+use crate::metrics::{Kind, Recorder, Sample};
+use crate::program::*;
+use bt_plan::model::OnError;
+use bytes::Bytes;
+use futures_util::StreamExt;
+use http::HeaderValue;
+use std::cell::{Cell, RefCell};
+use std::future::Future;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+mod request;
+mod flow;
+mod extract;
+mod assert;
+
+
+/// Why an iteration ends early.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Abort {
+    NextIteration,
+    StopUser,
+    StopTest,
+}
+
+/// A running transaction: what its steps add up to.
+struct Tx {
+    name: String,
+    failed: Cell<bool>,
+    sent: Cell<u64>,
+    received: Cell<u64>,
+}
+
+/// What one virtual user owns.
+pub struct User<'p> {
+    pub program: &'p Program,
+    pub vars: RefCell<Vec<Option<String>>>,
+    pub client: Client,
+    pub rng: RefCell<fastrand::Rng>,
+    pub recorder: Rc<RefCell<Recorder>>,
+    pub csv_cursors: RefCell<Vec<usize>>,
+    pub on_error: OnError,
+    /// Variables scripts created under names the plan does not use.
+    pub extra: RefCell<std::collections::HashMap<String, String>>,
+    /// The worker thread's script engine, shared by its users.
+    pub scripts: Option<Rc<RefCell<crate::script::Engine>>>,
+    pub id: u64,
+    pub iteration: Cell<u64>,
+    pub verbose: bool,
+}
+
+/// A response as assertions and extractors see it. The body is parsed as JSON at most once.
+pub(super) struct Seen<'r> {
+    pub(super) response: &'r Response,
+    pub(super) text: std::borrow::Cow<'r, str>,
+    json: std::cell::OnceCell<Option<serde_json::Value>>,
+    pub(super) elapsed: Duration,
+}
+
+impl Seen<'_> {
+    pub(super) fn json(&self) -> Option<&serde_json::Value> {
+        self.json.get_or_init(|| serde_json::from_str(&self.text).ok()).as_ref()
+    }
+}
+
+type Step<'a> = Pin<Box<dyn Future<Output = Result<(), Abort>> + 'a>>;
+
+impl<'p> User<'p> {
+    pub fn new(program: &'p Program, client: Client, recorder: Rc<RefCell<Recorder>>, on_error: OnError, scripts: Option<Rc<RefCell<crate::script::Engine>>>, id: u64, verbose: bool) -> User<'p> {
+        User {
+            program,
+            vars: RefCell::new(vec![None; program.vars.len()]),
+            client,
+            rng: RefCell::new(fastrand::Rng::new()),
+            recorder,
+            csv_cursors: RefCell::new(vec![0; program.csv_sources]),
+            on_error,
+            extra: RefCell::new(std::collections::HashMap::new()),
+            scripts,
+            id,
+            iteration: Cell::new(0),
+            verbose,
+        }
+    }
+
+    /// Runs a script for this user.
+    fn script(&self, id: usize, request: Option<&RefCell<Prepared>>, response: Option<&Response>) -> Result<bool, String> {
+        let engine = self.scripts.as_ref().ok_or("the plan has scripts but no script engine was started")?;
+        let call = crate::script::Call { vars: &self.vars, extra: &self.extra, slots: &self.program.slots, request, response, user: self.id, iteration: self.iteration.get(), verbose: self.verbose };
+        engine.borrow_mut().run(id, &call)
+    }
+
+    /// A script step or condition that failed is counted like a failed request, so it shows
+    /// in the results.
+    fn script_failed(&self, id: usize, error: &str, tx: Option<&Tx>) -> Result<(), Abort> {
+        let name = format!("script: {}", self.program.scripts[id].name);
+        self.recorder.borrow_mut().record(&Sample { source_path: None, kind: Kind::Request, name: &name, ok: false, elapsed: Duration::ZERO, latency: Duration::ZERO, connect: None, sent: 0, received: 0, status: 0, error: Some(error), parent: tx.map(|t| t.name.as_str()), detail: None });
+        if let Some(tx) = tx {
+            tx.failed.set(true);
+        }
+        match self.on_error {
+            OnError::Continue => Ok(()),
+            OnError::NextIteration => Err(Abort::NextIteration),
+            OnError::StopUser => Err(Abort::StopUser),
+            OnError::StopTest => Err(Abort::StopTest),
+        }
+    }
+
+    pub fn set(&self, slot: usize, value: String) {
+        self.vars.borrow_mut()[slot] = Some(value);
+    }
+
+    fn render(&self, tpl: &Tpl) -> String {
+        tpl.render(&self.vars.borrow(), &self.program.vars)
+    }
+
+    /// Runs checks and extractors. Returns what failed, in the author's terms.
+    /// Runs the request's assertions and extractors; returns what is wrong, if anything.
+    fn evaluate(&self, request: &Request, response: &Response, elapsed: Duration) -> Vec<String> {
+        let seen = Seen { response, text: String::from_utf8_lossy(&response.body), json: std::cell::OnceCell::new(), elapsed };
+        let mut problems = Vec::new();
+        self.check(request, &seen, &mut problems);
+        self.extract(request, &seen, &mut problems);
+        problems
+    }
+}
+
+fn json_text(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}

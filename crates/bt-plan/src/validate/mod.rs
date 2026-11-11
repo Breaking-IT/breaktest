@@ -1,0 +1,166 @@
+//! Static checks: everything that can be found wrong with a plan without running it.
+
+use crate::diag::Severity;
+use crate::duration::parse_rate;
+use crate::load::Loaded;
+use crate::model::*;
+use crate::template;
+use std::collections::BTreeSet;
+
+mod http;
+mod request;
+mod flow;
+mod extract;
+mod assert;
+mod data;
+mod workload;
+
+
+struct Checker<'a> {
+    loaded: &'a mut Loaded,
+    plan: &'a Plan,
+    /// Variables some step, profile or data file sets.
+    defined: BTreeSet<String>,
+    /// Variables referred to, with where.
+    used: Vec<(usize, Vec<String>, String)>,
+    /// Scripts can set any variable, so unknown names are not reported once one exists.
+    has_script: bool,
+}
+
+fn at(base: &[String], more: &[&str]) -> Vec<String> {
+    base.iter().cloned().chain(more.iter().map(|s| (*s).to_owned())).collect()
+}
+
+pub fn validate(loaded: &mut Loaded) {
+    let Some(plan) = loaded.plan.clone() else { return };
+    let fragments: Vec<(usize, Fragment)> = loaded.fragments.values().cloned().collect();
+    let mut c = Checker { loaded, plan: &plan, defined: BTreeSet::new(), used: Vec::new(), has_script: false };
+
+    if plan.version != 2 {
+        c.error(0, &at(&[], &["version"]), "unsupported-version", format!("this is plan format version 2; found version {}", plan.version));
+    }
+    if plan.flows.is_empty() {
+        c.error(0, &at(&[], &["flows"]), "no-flows", "a plan needs at least one flow");
+    }
+    c.defaults();
+    c.profiles();
+    for (id, flow) in &plan.flows {
+        let base = at(&[], &["flows", id, "steps"]);
+        if flow.steps.is_empty() {
+            c.warning(0, &base, "empty-steps", format!("flow `{id}` has no steps"));
+        }
+        c.steps(0, &base, &flow.steps);
+    }
+    for (file, fragment) in &fragments {
+        c.steps(*file, &at(&[], &["steps"]), &fragment.steps);
+    }
+    c.scenarios();
+    c.unknown_variables();
+}
+
+impl Checker<'_> {
+    fn error(&mut self, file: usize, path: &[String], code: &'static str, message: impl Into<String>) {
+        self.loaded.report(Severity::Error, code, file, path, message);
+    }
+
+    fn warning(&mut self, file: usize, path: &[String], code: &'static str, message: impl Into<String>) {
+        self.loaded.report(Severity::Warning, code, file, path, message);
+    }
+
+    /// Checks `${...}` syntax and remembers which variables the text uses.
+    fn text(&mut self, file: usize, path: &[String], text: &str) {
+        match template::variables(text) {
+            Ok(names) => self.used.extend(names.into_iter().map(|name| (file, path.to_vec(), name))),
+            Err(message) => self.error(file, path, "template", message),
+        }
+    }
+
+    fn scalar(&mut self, file: usize, path: &[String], value: &Scalar) {
+        if let Scalar::Text(text) = value {
+            self.text(file, path, text);
+        }
+    }
+
+    fn define(&mut self, file: usize, path: &[String], name: &str) {
+        if template::is_name(name) {
+            self.defined.insert(name.to_owned());
+        } else {
+            self.error(file, path, "variable-name", format!("`{name}` is not a variable name; names use letters, digits and `_` and do not start with a digit"));
+        }
+    }
+
+    fn file_exists(&mut self, file: usize, path: &[String], relative: &str, what: &str) -> Option<std::path::PathBuf> {
+        if relative.contains("${") {
+            self.text(file, path, relative);
+            return None;
+        }
+        let target = self.loaded.dir_of(file).join(relative);
+        if target.is_file() {
+            Some(target)
+        } else {
+            self.error(file, path, "missing-file", format!("{what} `{relative}` does not exist (looked for {})", target.display()));
+            None
+        }
+    }
+
+    fn profiles(&mut self) {
+        let plan = self.plan;
+        let defaults: Vec<&String> = plan.profiles.iter().filter(|(_, p)| p.default).map(|(name, _)| name).collect();
+        if defaults.len() > 1 {
+            let names = defaults.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
+            self.error(0, &at(&[], &["profiles", defaults[1], "default"]), "several-default-profiles", format!("only one profile can be the default; {names} all are"));
+        }
+        let mut all = BTreeSet::new();
+        for (name, profile) in &plan.profiles {
+            for variable in profile.variables.keys() {
+                self.define(0, &at(&[], &["profiles", name, "variables", variable]), variable);
+                all.insert(variable.clone());
+            }
+        }
+        for (name, profile) in &plan.profiles {
+            let missing: Vec<String> = all.iter().filter(|v| !profile.variables.contains_key(*v)).map(|v| format!("`{v}`")).collect();
+            if !missing.is_empty() {
+                self.warning(0, &at(&[], &["profiles", name]), "profile-missing-variable", format!("profile `{name}` does not set {}, which other profiles do", missing.join(", ")));
+            }
+        }
+    }
+
+    fn json(&mut self, file: usize, path: &[String], value: &serde_json::Value) {
+        match value {
+            serde_json::Value::String(text) => self.text(file, path, text),
+            serde_json::Value::Array(items) => {
+                for (i, item) in items.iter().enumerate() {
+                    self.json(file, &at(path, &[&i.to_string()]), item);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                for (key, item) in map {
+                    self.json(file, &at(path, &[key]), item);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn regex(&mut self, file: usize, path: &[String], pattern: &str) {
+        self.text(file, path, pattern);
+        if !pattern.contains("${")
+            && let Err(e) = regex::Regex::new(pattern) {
+                let reason = e.to_string();
+                let reason = reason.lines().last().unwrap_or("invalid").trim().trim_start_matches("error: ").to_owned();
+                self.error(file, path, "regex", format!("not a valid regular expression: {reason}"));
+            }
+    }
+
+    fn unknown_variables(&mut self) {
+        if self.has_script {
+            return;
+        }
+        let used = std::mem::take(&mut self.used);
+        for (file, path, name) in used {
+            if !self.defined.contains(&name) {
+                self.warning(file, &path, "unknown-variable", format!("variable `{name}` is never set: no profile, extractor, CSV file or `set` step defines it"));
+            }
+        }
+    }
+}
