@@ -9,6 +9,7 @@ name = "bt"
 path = "src/main.rs"
 
 [dependencies]
+bt-agent = { path = "../bt-agent" }
 bt-plan = { path = "../bt-plan" }
 bt-engine = { path = "../bt-engine" }
 bt-writer-db = { path = "../bt-writer-db" }

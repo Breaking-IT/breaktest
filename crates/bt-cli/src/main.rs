@@ -9,18 +9,39 @@ use std::process::ExitCode;
 #[derive(Parser)]
 #[command(name = "bt", version, about = "Performance testing: check, validate and run plans")]
 struct Cli {
+    /// Structured JSON output (JSON lines for execution).
+    #[arg(long, global = true, value_enum, default_value_t = Format::Text)]
+    format: Format,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
+    #[command(hide = true)]
+    ScriptProbe {},
+    /// Serve bounded plan tools over MCP stdio (stdout is protocol only).
+    Mcp {
+        #[arg(long, default_value = ".")]
+        root: PathBuf,
+        /// Permit explicit load runs, still bounded by a timeout.
+        #[arg(long)]
+        allow_load: bool,
+        /// Permit execution of trusted JavaScript (not an OS sandbox).
+        #[arg(long)]
+        allow_scripts: bool,
+    },
+    /// Print the agent workflow guide.
+    Guide {},
+    /// Create agent guides and MCP configuration without overwriting existing files.
+    InitAgent {
+        #[arg(default_value = ".")]
+        directory: PathBuf,
+    },
     /// Check a plan without running it: syntax, references, files, values.
     Check {
         /// The plan file.
         plan: PathBuf,
-        #[arg(long, value_enum, default_value_t = Format::Text)]
-        format: Format,
         /// Treat warnings as errors.
         #[arg(long)]
         strict: bool,
@@ -213,10 +234,27 @@ enum Format {
 
 fn main() -> ExitCode {
     bt_engine::startup::launched();
-    match Cli::parse().command {
-        Command::Check { plan, format, strict } => check(&plan, format, strict),
-        Command::Validate { plan, target } => execute(&plan, target, None, true, true, None, Default::default()),
-        Command::Run { plan, target, workers, quiet, store, load } => {
+    let cli = Cli::parse();
+    let format = cli.format;
+    match cli.command {
+        Command::ScriptProbe {} => { match bt_agent::script_probe() { Ok(v) => { println!("{v}"); ExitCode::SUCCESS }, Err(e) => { eprintln!("{e}"); ExitCode::FAILURE } } }
+        Command::Mcp { root, allow_load, allow_scripts } => {
+            match std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| bt_agent::serve(&root, exe, allow_load, allow_scripts)) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => { eprintln!("{e}"); ExitCode::FAILURE }
+            }
+        }
+        Command::Guide {} => { match format { Format::Text => print!("{}", bt_agent::GUIDE), Format::Json => println!("{}", serde_json::json!({"guide":bt_agent::GUIDE})) }; ExitCode::SUCCESS }
+        Command::InitAgent { directory } => {
+            match std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| bt_agent::init_agent(&directory, &exe)) {
+                Ok(v) => { println!("{v}"); ExitCode::SUCCESS }
+                Err(e) => { eprintln!("{e}"); ExitCode::FAILURE }
+            }
+        }
+        Command::Check { plan, strict } => check(&plan, format, strict),
+        Command::Validate { plan, mut target } => { target.events |= matches!(format, Format::Json); execute(&plan, target, None, true, true, None, Default::default()) },
+        Command::Run { plan, mut target, workers, quiet, store, load } => {
+            target.events |= matches!(format, Format::Json);
             let overrides = bt_engine::program::Overrides { users: load.users, ramp_up: load.ramp_up, duration: load.duration, rate: load.rate, workload: load.workload };
             execute(&plan, target, workers, false, quiet, Some(store), overrides)
         }
@@ -229,7 +267,7 @@ fn main() -> ExitCode {
             };
             match imported {
                 Ok(imported) => {
-                    if report {
+                    if report || matches!(format, Format::Json) {
                         println!("{}", serde_json::to_string_pretty(&imported.report).expect("json"));
                     } else {
                         if !dry_run {
@@ -287,10 +325,12 @@ fn main() -> ExitCode {
             };
             match recorder::import(&har, &out, &options) {
                 Ok(converted) => {
-                    for note in &converted.notes {
-                        eprintln!("note: {note}");
+                    if matches!(format, Format::Json) {
+                        println!("{}", serde_json::json!({"path":out,"requests":converted.requests,"transactions":converted.transactions,"files":converted.files.len(),"notes":converted.notes}));
+                    } else {
+                        for note in &converted.notes { eprintln!("note: {note}"); }
+                        eprintln!("{}: {} request(s) in {} transaction(s), {} file(s) saved", out.display(), converted.requests, converted.transactions, converted.files.len());
                     }
-                    eprintln!("{}: {} request(s) in {} transaction(s), {} file(s) saved", out.display(), converted.requests, converted.transactions, converted.files.len());
                     ExitCode::SUCCESS
                 }
                 Err(message) => {
