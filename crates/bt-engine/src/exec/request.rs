@@ -19,30 +19,28 @@ pub(super) fn quote(text: &str) -> String {
     text.replace('"', "%22").replace('\r', "%0D").replace('\n', "%0A")
 }
 
-pub(super) fn render_json(json: &Json, vars: &[Option<String>], names: &[String]) -> serde_json::Value {
+pub(super) fn render_json(user: &User<'_>, json: &Json) -> serde_json::Value {
     match json {
         Json::Literal(value) => value.clone(),
-        Json::Text(tpl) => serde_json::Value::String(tpl.render(vars, names)),
-        Json::Array(items) => serde_json::Value::Array(items.iter().map(|j| render_json(j, vars, names)).collect()),
-        Json::Object(fields) => serde_json::Value::Object(fields.iter().map(|(k, j)| (k.clone(), render_json(j, vars, names))).collect()),
+        Json::Text(tpl) => serde_json::Value::String(user.render(tpl)),
+        Json::Array(items) => serde_json::Value::Array(items.iter().map(|j| render_json(user, j)).collect()),
+        Json::Object(fields) => serde_json::Value::Object(fields.iter().map(|(k, j)| (k.clone(), render_json(user, j))).collect()),
     }
 }
 
 impl<'p> User<'p> {
     pub(super) fn prepare(&self, request: &Request) -> Result<Prepared, String> {
-        let vars = self.vars.borrow();
-        let names = &self.program.vars;
-        let target = request.url.render(&vars, names);
+        let target = self.render(&request.url);
         let mut url = url::Url::parse(&target).map_err(|e| format!("`{target}` is not a valid URL: {e}"))?;
         if !request.query.is_empty() {
             let mut pairs = url.query_pairs_mut();
             for (key, value) in &request.query {
-                pairs.append_pair(key, &value.render(&vars, names));
+                pairs.append_pair(key, &self.render(&value));
             }
         }
         let mut headers = Vec::with_capacity(request.headers.len());
         for (name, value) in &request.headers {
-            let text = value.render(&vars, names);
+            let text = self.render(&value);
             headers.push((name.clone(), HeaderValue::from_str(&text).map_err(|_| format!("header `{name}` has a value that cannot be sent: {text:?}"))?));
         }
         // Text is sent in the request's character set: UTF-8 unless the plan names another.
@@ -54,8 +52,8 @@ impl<'p> User<'p> {
         };
         let body = match &request.body {
             Body::None => Bytes::new(),
-            Body::Text(tpl) => Bytes::from(encode(tpl.render(&vars, names))),
-            Body::Json(json) => Bytes::from(encode(render_json(json, &vars, names).to_string())),
+            Body::Text(tpl) => Bytes::from(encode(self.render(&tpl))),
+            Body::Json(json) => Bytes::from(encode(render_json(self, json).to_string())),
             Body::Form(fields) => {
                 let mut form = Vec::new();
                 for (key, value) in fields {
@@ -64,7 +62,7 @@ impl<'p> User<'p> {
                     }
                     form_encode(&encode(key.clone()), &mut form);
                     form.push(b'=');
-                    form_encode(&encode(value.render(&vars, names)), &mut form);
+                    form_encode(&encode(self.render(&value)), &mut form);
                 }
                 Bytes::from(form)
             }
@@ -79,11 +77,11 @@ impl<'p> User<'p> {
                         out.extend_from_slice(format!("Content-Type: text/plain; charset={charset}\r\nContent-Transfer-Encoding: 8bit\r\n").as_bytes());
                     }
                     out.extend_from_slice(b"\r\n");
-                    out.extend_from_slice(&encode(value.render(&vars, names)));
+                    out.extend_from_slice(&encode(self.render(&value)));
                     out.extend_from_slice(b"\r\n");
                 }
                 for upload in files {
-                    let filename = upload.filename.render(&vars, names);
+                    let filename = self.render(&upload.filename);
                     out.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"; filename=\"{}\"\r\nContent-Type: {}\r\n", quote(&upload.name), quote(&filename), upload.content_type).as_bytes());
                     if !browser_compatible {
                         out.extend_from_slice(b"Content-Transfer-Encoding: binary\r\n");
@@ -109,8 +107,8 @@ impl<'p> User<'p> {
         }
         // The first credentials whose URL prefix matches, filled in for this user.
         let credentials = self.program.auth.iter().find(|rule| url.as_str().starts_with(&rule.prefix)).map(|rule| crate::settings::Credentials {
-            username: rule.username.render(&vars, names),
-            password: rule.password.render(&vars, names),
+            username: self.render(&rule.username),
+            password: self.render(&rule.password),
             digest: rule.digest,
         });
         let version = request.version.map(|v| match v {

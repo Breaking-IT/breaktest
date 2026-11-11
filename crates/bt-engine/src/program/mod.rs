@@ -89,6 +89,10 @@ pub struct Tpl(pub Vec<Seg>);
 pub enum Seg {
     Text(Box<str>),
     Var(usize),
+    /// A built-in function; its arguments are filled in first.
+    Call(crate::functions::Function, Vec<Tpl>),
+    /// A JavaScript expression: the index of its compiled script.
+    Expr(usize),
 }
 
 impl Tpl {
@@ -97,7 +101,8 @@ impl Tpl {
     }
 
     /// Fills in the variables. A variable that is not set stays as `${name}`, so the gap shows
-    /// up in the request instead of silently becoming empty.
+    /// up in the request instead of silently becoming empty. Function calls and expressions
+    /// need the user they run for: use `User::render`, which handles every kind.
     pub fn render_into(&self, vars: &[Option<String>], names: &[String], out: &mut String) {
         for seg in &self.0 {
             match seg {
@@ -110,8 +115,14 @@ impl Tpl {
                         out.push('}');
                     }
                 },
+                Seg::Call(..) | Seg::Expr(_) => {}
             }
         }
+    }
+
+    /// Whether filling this in needs more than the variables.
+    pub fn is_dynamic(&self) -> bool {
+        self.0.iter().any(|s| matches!(s, Seg::Call(..) | Seg::Expr(_)))
     }
 
     pub fn render(&self, vars: &[Option<String>], names: &[String]) -> String {
@@ -210,18 +221,33 @@ impl Compiler<'_> {
 
     fn tpl(&mut self, text: &str) -> Tpl {
         match template::parse(text) {
-            Ok(segments) => Tpl(segments
-                .into_iter()
-                .map(|s| match s {
-                    Segment::Text(text) => Seg::Text(text.into()),
-                    Segment::Variable(name) => Seg::Var(self.slot(&name)),
-                })
-                .collect()),
+            Ok(segments) => self.segments(segments),
             Err(message) => {
                 self.errors.push(message);
                 Tpl::default()
             }
         }
+    }
+
+    fn segments(&mut self, segments: Vec<Segment>) -> Tpl {
+        Tpl(segments
+            .into_iter()
+            .map(|s| match s {
+                Segment::Text(text) => Seg::Text(text.into()),
+                Segment::Variable(name) => Seg::Var(self.slot(&name)),
+                Segment::Call { name, arguments } => match crate::functions::lookup(&name) {
+                    Some(function) => Seg::Call(function, arguments.into_iter().map(|a| self.segments(a)).collect()),
+                    None => {
+                        self.errors.push(format!("`{name}` is not a function"));
+                        Seg::Text("".into())
+                    }
+                },
+                Segment::Expression(code) => {
+                    self.scripts.push(crate::script::Source { name: format!("expression `{}`", code.trim()), code, kind: crate::script::Kind::Value });
+                    Seg::Expr(self.scripts.len() - 1)
+                }
+            })
+            .collect())
     }
 
     /// Registers a script and returns its index.

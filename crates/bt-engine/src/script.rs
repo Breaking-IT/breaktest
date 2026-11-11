@@ -20,6 +20,8 @@ pub enum Kind {
     Body,
     /// One expression whose truth decides an `if` or `while`.
     Condition,
+    /// One expression whose value, as text, is used in a template: `${= ...}`.
+    Value,
 }
 
 pub struct Source {
@@ -299,7 +301,7 @@ impl Engine {
                 let wrapped = match (index, source.kind) {
                     (0, _) => source.code.clone(),
                     (_, Kind::Body) => format!("(function () {{ \"use strict\";\n{}\n}})", source.code),
-                    (_, Kind::Condition) => format!("(function () {{ \"use strict\"; return (\n{}\n); }})", source.code),
+                    (_, Kind::Condition | Kind::Value) => format!("(function () {{ \"use strict\"; return (\n{}\n); }})", source.code),
                 };
                 let code = v8::String::new(tc, &wrapped).ok_or_else(|| format!("{}: the script is too large", source.name))?;
                 let value = v8::Script::compile(tc, code, None).and_then(|script| script.run(tc));
@@ -320,6 +322,16 @@ impl Engine {
     /// Runs script `id` for one user. Returns the truth of the result (for conditions), or
     /// why the script failed.
     pub fn run(&mut self, id: usize, call: &Call<'_>) -> Result<bool, String> {
+        self.evaluate(id, call, |scope, value| value.boolean_value(scope))
+    }
+
+    /// Runs expression `id` for one user and returns its value as text; `null` and
+    /// `undefined` give an empty text.
+    pub fn value(&mut self, id: usize, call: &Call<'_>) -> Result<String, String> {
+        self.evaluate(id, call, |scope, value| if value.is_null_or_undefined() { String::new() } else { value.to_rust_string_lossy(scope) })
+    }
+
+    fn evaluate<T>(&mut self, id: usize, call: &Call<'_>, read: impl FnOnce(&mut v8::PinScope<'_, '_>, v8::Local<'_, v8::Value>) -> T) -> Result<T, String> {
         self.host.call.set(call as *const Call<'_> as *const Call<'static>);
         *self.host.failure.borrow_mut() = None;
         let result = {
@@ -331,7 +343,7 @@ impl Engine {
             let function = v8::Local::new(tc, &self.functions[id]);
             let receiver = v8::undefined(tc).into();
             match function.call(tc, receiver, &[]) {
-                Some(value) => Ok(value.boolean_value(tc)),
+                Some(value) => Ok(read(tc, value)),
                 None => Err(exception_text(tc, 1)),
             }
         };

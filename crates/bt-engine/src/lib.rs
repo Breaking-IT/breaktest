@@ -1,6 +1,7 @@
 //! The load engine: compiles a plan and runs its scenarios.
 
 pub mod exec;
+pub mod functions;
 pub mod http;
 pub mod lean;
 pub mod metrics;
