@@ -1,4 +1,5 @@
 use super::*;
+use regex::Regex;
 pub enum Condition {
     Native(NativeCondition),
     Script(usize),
