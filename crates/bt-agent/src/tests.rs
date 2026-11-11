@@ -191,9 +191,18 @@ fn nested_include_escape_is_rejected_before_engine_check() {
         "version: 2\nname: Test\nflows:\n  main:\n    steps:\n      - include: nested.yaml\n",
     );
     let mut server = f.server();
-    let error = server
+    let opened = server
         .call("plan_open", &json!({"path":"plan.yaml"}))
-        .unwrap_err();
+        .unwrap();
+    assert!(
+        opened["fileProblems"][0]
+            .as_str()
+            .unwrap()
+            .contains("outside the plan folder"),
+        "{opened}"
+    );
+    // Checking would read the include, so it is refused rather than reported.
+    let error = server.call("plan_check", &json!({})).unwrap_err();
     assert!(error.contains("outside the plan folder"), "{error}");
 }
 #[test]
@@ -214,11 +223,51 @@ fn request_body_files_are_confined_to_root() {
     outside.write("secret.txt", "secret");
     f.write("plan.yaml",&format!("version: 2\nname: Test\nflows:\n  main:\n    steps:\n      - request:\n          method: POST\n          url: https://example.invalid/\n          body:\n            file: {}\n",outside.path.join("secret.txt").display()));
     let mut server = f.server();
-    assert!(
-        server
-            .call("plan_open", &json!({"path":"plan.yaml"}))
-            .is_err()
-    );
+    let opened = server
+        .call("plan_open", &json!({"path":"plan.yaml"}))
+        .unwrap();
+    assert_eq!(opened["fileProblems"].as_array().unwrap().len(), 1);
+    let error = server.call("validate", &json!({})).unwrap_err();
+    assert!(error.contains("body file"), "{error}");
+}
+#[test]
+fn outside_csv_is_reported_named_and_repairable() {
+    // An imported plan whose CSV step still points at the original file outside the folder,
+    // while the import placed a copy in `data/`.
+    let f = Fixture::new();
+    let outside = Fixture::new();
+    outside.write("users.csv", "name\nalice\n");
+    fs::create_dir_all(f.path.join("data")).unwrap();
+    f.write("data/users.csv", "name\nalice\n");
+    let external = outside.path.join("users.csv");
+    f.write("plan.yaml",&format!("version: 2\nname: Test\nflows:\n  main:\n    steps:\n      - csv:\n          file: {}\n      - think: 1ms\n",external.display()));
+    let mut server = f.server();
+    let opened = server
+        .call("plan_open", &json!({"path":"plan.yaml"}))
+        .unwrap();
+    let problem = opened["fileProblems"][0].as_str().unwrap();
+    assert!(problem.contains(&external.to_string_lossy().to_string()), "{problem}");
+    assert!(problem.contains("`data/users.csv`"), "{problem}");
+    assert_eq!(server.call("plan_check", &json!({})).unwrap()["ok"], false);
+    assert!(server.call("plan_outline", &json!({})).is_ok());
+    let error = server.call("validate", &json!({})).unwrap_err();
+    assert!(error.contains("csv file") && error.contains("data/users.csv"), "{error}");
+    // Edits that leave the existing reference alone are allowed; adding another is not.
+    let text = opened["text"].as_str().unwrap().to_owned();
+    let renamed = server
+        .call("node_set", &json!({"path":["name"],"value":"Renamed","expectedText":text}))
+        .unwrap();
+    let text = renamed["text"].as_str().unwrap().to_owned();
+    let error = server
+        .call("node_set", &json!({"path":["flows","main","steps","0","csv","file"],"value":outside.path.join("other.csv"),"expectedText":text}))
+        .unwrap_err();
+    assert!(error.contains("other.csv") && !error.contains("users.csv"), "{error}");
+    // Pointing it at the copy repairs the plan.
+    let fixed = server
+        .call("node_set", &json!({"path":["flows","main","steps","0","csv","file"],"value":"data/users.csv","expectedText":text}))
+        .unwrap();
+    assert!(fixed["text"].as_str().unwrap().contains("data/users.csv"), "{fixed}");
+    assert_eq!(server.call("plan_check", &json!({})).unwrap()["ok"], true);
 }
 
 #[cfg(unix)]

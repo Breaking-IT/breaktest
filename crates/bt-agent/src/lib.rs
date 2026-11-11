@@ -117,6 +117,13 @@ fn path_arg(v: &Value, k: &str) -> Result<Vec<String>> {
         })
         .collect()
 }
+/// Why the server will not run a plan: its file references, one per line.
+fn refused(problems: &[String]) -> String {
+    format!(
+        "The plan refers to files the agent server cannot use; fix these references (node_set) first:\n- {}",
+        problems.join("\n- ")
+    )
+}
 fn read(path: &Path) -> Result<String> {
     if fs::metadata(path).map_err(err)?.len() > MAX_FILE {
         return Err("File exceeds 8 MiB limit".into());
@@ -194,10 +201,43 @@ impl Server {
         }
         Ok(path)
     }
+    /// Refuses a plan whose file references the engine could not read inside the plan folder,
+    /// naming each one.
     fn preflight(&self, path: &Path, text: &str) -> Result<()> {
-        self.inspect_refs(path, text, &mut Vec::new())
+        let problems = self.file_problems(path, text)?;
+        if problems.is_empty() {
+            return Ok(());
+        }
+        Err(refused(&problems))
     }
-    fn inspect_refs(&self, path: &Path, text: &str, seen: &mut Vec<PathBuf>) -> Result<()> {
+    /// Refuses an edit only for file references it adds, so a plan that already points outside
+    /// its folder can still be repaired one reference at a time.
+    fn preflight_edit(&self, path: &Path, before: &str, after: &str) -> Result<()> {
+        let existing = self.file_problems(path, before).unwrap_or_default();
+        let added: Vec<String> = self
+            .file_problems(path, after)?
+            .into_iter()
+            .filter(|p| !existing.contains(p))
+            .collect();
+        if added.is_empty() {
+            return Ok(());
+        }
+        Err(refused(&added))
+    }
+    /// File references (CSV, scripts, bodies, uploads, certificates, includes) that cannot be
+    /// used through this server: outside the plan folder, missing, or computed.
+    fn file_problems(&self, path: &Path, text: &str) -> Result<Vec<String>> {
+        let mut problems = Vec::new();
+        self.inspect_refs(path, text, &mut Vec::new(), &mut problems)?;
+        Ok(problems)
+    }
+    fn inspect_refs(
+        &self,
+        path: &Path,
+        text: &str,
+        seen: &mut Vec<PathBuf>,
+        problems: &mut Vec<String>,
+    ) -> Result<()> {
         if seen.contains(&path.to_owned()) {
             return Ok(());
         }
@@ -207,75 +247,111 @@ impl Server {
         seen.push(path.to_owned());
         let source = bt_plan::source::Source::parse(text).map_err(|e| e.message)?;
         use bt_plan::model::*;
-        fn reference(s: &Server, base: &Path, p: &str) -> Result<PathBuf> {
-            if p.contains("${") {
-                return Err("Dynamic file paths are unavailable through the agent server".into());
-            }
-            s.resolve(&base.join(p).to_string_lossy(), false)
+        struct Refs<'a> {
+            server: &'a Server,
+            base: &'a Path,
+            problems: &'a mut Vec<String>,
         }
-        fn script(s: &Server, base: &Path, r: &ScriptRef) -> Result<()> {
-            if let Some(p) = &r.file {
-                reference(s, base, p)?;
-            }
-            Ok(())
-        }
-        fn steps(s: &Server, base: &Path, list: &[Step], seen: &mut Vec<PathBuf>) -> Result<()> {
-            for step in list {
-                match step {
-                    Step::Include(p) => {
-                        let p = reference(s, base, p)?;
-                        s.inspect_refs(&p, &read(&p)?, seen)?;
-                    }
-                    Step::Csv(c) => {
-                        reference(s, base, &c.file)?;
-                    }
-                    Step::Script(r) => script(s, base, r)?,
-                    Step::Sample(r) => script(s, base, &r.script)?,
-                    Step::Disabled(inner) => {
-                        steps(s, base, std::slice::from_ref(inner.as_ref()), seen)?
-                    }
-                    Step::Request(r) => {
-                        for h in r.before.iter().chain(&r.after) {
-                            script(s, base, &h.script)?;
-                        }
-                        match &r.body {
-                            Some(Body::Structured(StructuredBody::File(p))) => {
-                                reference(s, base, p)?;
+        impl Refs<'_> {
+            fn check(&mut self, kind: &str, p: &str) -> Option<PathBuf> {
+                let problem = if p.contains("${") {
+                    "is computed (`${...}`); the agent server only uses fixed paths".to_owned()
+                } else {
+                    match self.server.resolve(&self.base.join(p).to_string_lossy(), false) {
+                        Ok(path) => return Some(path),
+                        Err(e) if e.contains("outside the plan folder") => {
+                            let mut message = "is outside the plan folder".to_owned();
+                            if let Some(copy) = self.server.copy_inside(p) {
+                                message += &format!("; the folder has `{copy}`, point the reference there");
                             }
-                            Some(Body::Structured(StructuredBody::Multipart(m))) => {
-                                for f in &m.files {
-                                    reference(s, base, &f.file)?;
+                            message
+                        }
+                        Err(e) => e,
+                    }
+                };
+                let problem = format!("{kind} file `{p}` {problem}");
+                if !self.problems.contains(&problem) {
+                    self.problems.push(problem);
+                }
+                None
+            }
+            fn script(&mut self, r: &ScriptRef) {
+                if let Some(p) = &r.file {
+                    self.check("script", p);
+                }
+            }
+            fn steps(&mut self, list: &[Step], seen: &mut Vec<PathBuf>) -> Result<()> {
+                for step in list {
+                    match step {
+                        Step::Include(p) => {
+                            if let Some(p) = self.check("include", p) {
+                                self.server.inspect_refs(&p, &read(&p)?, seen, self.problems)?;
+                            }
+                        }
+                        Step::Csv(c) => {
+                            self.check("csv", &c.file);
+                        }
+                        Step::Script(r) => self.script(r),
+                        Step::Sample(r) => self.script(&r.script),
+                        Step::Disabled(inner) => {
+                            self.steps(std::slice::from_ref(inner.as_ref()), seen)?
+                        }
+                        Step::Request(r) => {
+                            for h in r.before.iter().chain(&r.after) {
+                                self.script(&h.script);
+                            }
+                            match &r.body {
+                                Some(Body::Structured(StructuredBody::File(p))) => {
+                                    self.check("body", p);
                                 }
+                                Some(Body::Structured(StructuredBody::Multipart(m))) => {
+                                    for f in &m.files {
+                                        self.check("upload", &f.file);
+                                    }
+                                }
+                                _ => {}
                             }
-                            _ => {}
                         }
+                        _ => {}
                     }
-                    _ => {}
+                    for (_, child) in bt_plan::load::child_blocks(step) {
+                        self.steps(child, seen)?;
+                    }
                 }
-                for (_, child) in bt_plan::load::child_blocks(step) {
-                    steps(s, base, child, seen)?;
-                }
+                Ok(())
             }
-            Ok(())
         }
         let base = path.parent().ok_or("Missing plan folder")?;
+        let mut refs = Refs {
+            server: self,
+            base,
+            problems,
+        };
         if let Ok(plan) = serde_json::from_value::<Plan>(source.value.clone()) {
             if let Some(c) = plan.defaults.http.client_certificate {
-                reference(self, base, &c.cert)?;
-                reference(self, base, &c.key)?;
+                refs.check("certificate", &c.cert);
+                refs.check("certificate key", &c.key);
             }
             for f in plan.flows.values() {
-                steps(self, base, &f.setup, seen)?;
-                steps(self, base, &f.steps, seen)?;
-                steps(self, base, &f.teardown, seen)?;
+                refs.steps(&f.setup, seen)?;
+                refs.steps(&f.steps, seen)?;
+                refs.steps(&f.teardown, seen)?;
             }
             for f in plan.fragments.values() {
-                steps(self, base, &f.steps, seen)?;
+                refs.steps(&f.steps, seen)?;
             }
         } else if let Ok(fragment) = serde_json::from_value::<Fragment>(source.value) {
-            steps(self, base, &fragment.steps, seen)?;
+            refs.steps(&fragment.steps, seen)?;
         }
         Ok(())
+    }
+    /// A file with the same name already inside the plan folder, as the importer places it.
+    fn copy_inside(&self, reference: &str) -> Option<String> {
+        let name = Path::new(reference).file_name()?.to_str()?;
+        ["data", "files", "scripts", ""]
+            .iter()
+            .map(|dir| if dir.is_empty() { name.to_owned() } else { format!("{dir}/{name}") })
+            .find(|candidate| self.root.join(candidate).is_file())
     }
     fn bridge(&self, method: &str, params: Value) -> Result<Option<Value>> {
         let path = self.root.join(".bt/studio.json");
@@ -340,7 +416,7 @@ impl Server {
             return Err("Document changed; reopen it before editing".into());
         }
         let next = transform(&text)?;
-        self.preflight(&path, &next)?;
+        self.preflight_edit(&path, &text, &next)?;
         if studio {
             return self
                 .bridge("propose_edit", json!({"expected":text,"text":next}))?
@@ -355,22 +431,33 @@ impl Server {
                 let path = self.resolve(string(args, "path")?, false)?;
                 self.plan = Some(path);
                 let (path, text, studio) = self.document()?;
-                self.preflight(&path, &text)?;
+                // Opening reads no referenced file, so bad references are reported, not refused:
+                // the agent can then repair them.
+                let problems = self.file_problems(&path, &text)?;
                 Ok(json!({
-                "path":path,"text":text,"studio":studio}
+                "path":path,"text":text,"studio":studio,"fileProblems":problems}
                 ))
             }
             "plan_outline" | "plan_check" => {
                 let (path, text, _) = self.document()?;
-                self.preflight(&path, &text)?;
+                let problems = self.file_problems(&path, &text)?;
+                // Checking reads included files itself, so those must be inside the folder.
+                let includes: Vec<String> = problems
+                    .iter()
+                    .filter(|p| p.starts_with("include "))
+                    .cloned()
+                    .collect();
+                if !includes.is_empty() {
+                    return Err(refused(&includes));
+                }
                 let loaded = bt_plan::check_text(&path, &text);
                 if name == "plan_outline" {
                     Ok(json!({
-                    "nodes":bt_plan::outline::outline(&loaded),"diagnostics":loaded.diagnostics}
+                    "nodes":bt_plan::outline::outline(&loaded),"diagnostics":loaded.diagnostics,"fileProblems":problems}
                     ))
                 } else {
                     Ok(json!({
-                    "ok":!loaded.has_errors(),"diagnostics":loaded.diagnostics}
+                    "ok":!loaded.has_errors()&&problems.is_empty(),"diagnostics":loaded.diagnostics,"fileProblems":problems}
                     ))
                 }
             }
