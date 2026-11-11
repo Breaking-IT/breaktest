@@ -106,7 +106,7 @@ impl<'p> User<'p> {
             }
         }
         // The first credentials whose URL prefix matches, filled in for this user.
-        let credentials = self.program.auth.iter().find(|rule| url.as_str().starts_with(&rule.prefix)).map(|rule| crate::settings::Credentials {
+        let credentials = request.auth.as_deref().unwrap_or(&self.program.auth).iter().find(|rule| url.as_str().starts_with(&self.render(&rule.prefix))).map(|rule| crate::settings::Credentials {
             username: self.render(&rule.username),
             password: self.render(&rule.password),
             digest: rule.digest,
@@ -117,16 +117,15 @@ impl<'p> User<'p> {
             bt_plan::model::HttpVersion::Http3 => crate::http::Versions::Http3,
             bt_plan::model::HttpVersion::Auto => crate::http::Versions::Auto,
         });
-        Ok(Prepared { method: request.method.clone(), url, headers, body, keep_alive: request.keep_alive, connect_timeout: request.connect_timeout, version, credentials })
+        Ok(Prepared { header_names: request.header_names.clone(), route: request.route.clone(), response_timeout: request.timeout.unwrap_or(self.program.response_timeout), queued: Cell::new(Duration::ZERO), method: request.method.clone(), url, headers, body, keep_alive: request.keep_alive, connect_timeout: request.connect_timeout, version, credentials })
     }
 
     pub(super) async fn request(&self, request: &Request, tx: Option<&Tx>) -> Result<(), Abort> {
         let name = self.render(&request.name);
-        if self.verbose && self.recorder.borrow().json {
+        if self.verbose && self.recorder.borrow().json && request.report == bt_plan::model::ReportPolicy::Always {
             println!("{}", serde_json::json!({"type": "requestStart", "name": name}));
         }
         let started = Instant::now();
-        let limit = request.timeout.unwrap_or(self.program.response_timeout);
         // A validation run for the Studio keeps every response, to show it.
         let capture = self.verbose && self.recorder.borrow().json;
         let outcome = match self.prepare(request) {
@@ -142,10 +141,7 @@ impl<'p> User<'p> {
                 }
                 let result = match refused {
                     Some(error) => Err(error),
-                    None => match tokio::time::timeout(limit, self.client.send(&mut prepared, request.needs_body || capture, request.follow_redirects)).await {
-                        Ok(result) => result,
-                        Err(_) => Err(format!("no complete response within {}", crate::metrics::human(limit))),
-                    },
+                    None => self.client.send(&mut prepared, if request.needs_body || capture || request.response == Some(bt_plan::model::ResponsePolicy::Keep) { crate::http::BodyMode::Keep } else if request.response == Some(bt_plan::model::ResponsePolicy::KeepOnError) { crate::http::BodyMode::OnError } else { crate::http::BodyMode::Discard }, request.follow_redirects).await,
                 };
                 if wire {
                     self.client.capture.set(false);
@@ -155,8 +151,8 @@ impl<'p> User<'p> {
             Err(message) => (Err(message), None),
         };
         let (outcome, prepared) = outcome;
-        let elapsed = started.elapsed();
-        let (ok, error, response) = match outcome {
+        let elapsed = started.elapsed().saturating_sub(prepared.as_ref().map_or(Duration::ZERO, |p| p.queued.get()));
+        let (ok, error, mut response) = match outcome {
             Ok(response) => {
                 let mut problems = self.evaluate(request, &response, elapsed, prepared.as_ref());
                 problems.extend(request.after.iter().filter_map(|id| self.script(*id, None, Some(&response)).err()));
@@ -164,6 +160,9 @@ impl<'p> User<'p> {
             }
             Err(message) => (false, Some(message), None),
         };
+        if request.response == Some(bt_plan::model::ResponsePolicy::Discard) || (ok && request.response == Some(bt_plan::model::ResponsePolicy::KeepOnError)) {
+            if let Some(response) = &mut response { response.body = Bytes::new(); }
+        }
         let (sent, received) = response.as_ref().map(|r| (r.sent, r.received)).unwrap_or((0, 0));
         // The results store keeps what was sent and received for every failed request.
         let inspect = self.verbose && self.recorder.borrow().json;
@@ -205,6 +204,8 @@ impl<'p> User<'p> {
             request_body: sent_body.as_deref(),
             protocol,
         });
+        let report = request.report == bt_plan::model::ReportPolicy::Always || (!ok && request.report == bt_plan::model::ReportPolicy::OnError);
+        if report {
         self.recorder.borrow_mut().record(&Sample {
             source_path: Some(&request.source_path),
             kind: Kind::Request,
@@ -220,7 +221,8 @@ impl<'p> User<'p> {
             status: response.as_ref().map(|r| r.status).unwrap_or(0),
             error: error.as_deref(),
         });
-        if let Some(tx) = tx {
+        }
+        if let Some(tx) = tx.filter(|_| report) {
             tx.sent.set(tx.sent.get() + sent);
             tx.received.set(tx.received.get() + received);
             if !ok {

@@ -136,12 +136,13 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
     let tls = Arc::new(Tls::new(versions, options.insecure, client_certificate)?);
     let progress = Arc::new(Progress::default());
     let stop = options.stop.clone().unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
-    let started = Instant::now();
+    let mut started = Instant::now();
+    let run_started = started;
     let scenario_name = scenario_name.clone();
     let plans: Vec<Vec<Task>> = plans.into_iter().filter(|tasks| !tasks.is_empty()).collect();
     // Registering with the store first means a wrong URL or token stops the run before any load.
     let writer = match &options.writer {
-        Some(config) if !options.validate => Some((bt_writer_db::Writer::start(config.clone(), plans.len(), stop.clone())?, config.clone())),
+        Some(config) if !options.validate => Some((bt_writer_db::Writer::start(config.clone(), plans.len() + usize::from(!scenario.setup.is_empty() || !scenario.teardown.is_empty()), stop.clone())?, config.clone())),
         _ => None,
     };
     let csv = options.csv.as_ref().map(|path| bt_writer_csv::Writer::start(path, stop.clone())).transpose()?;
@@ -149,6 +150,23 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
 
     let (live_sender, live_receiver) = std::sync::mpsc::channel::<std::collections::HashMap<(crate::metrics::Kind, String), crate::metrics::Window>>();
     let live_sender = options.events.then_some(live_sender);
+
+    // Lifecycle flows run on one coordinator before/after workload threads. Nothing is
+    // allocated for this path when the scenario has no setup or teardown.
+    let lifecycle = if scenario.setup.is_empty() && scenario.teardown.is_empty() { None } else {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+        let recorder = Rc::new(RefCell::new(Recorder::new(progress.clone(), options.validate)));
+        recorder.borrow_mut().json = options.events;
+        recorder.borrow_mut().csv = csv.as_ref().map(|w| w.sender());
+        if let Some((_, config)) = &writer { recorder.borrow_mut().rows = Some(bt_writer_db::Rows::new(config)); }
+        let scripts = if program.scripts.is_empty() { None } else { Some(Rc::new(RefCell::new(crate::script::Engine::new(&program.scripts)?))) };
+        let worker = Worker { program: program.clone(), tls: tls.clone(), dns: Dns::default(), recorder: recorder.clone(), stop: stop.clone(), started, validate: options.validate, profile: options.profile.clone(), scenario: scenario_name.clone(), scripts, users: next_user.clone(), gates: None };
+        let local = tokio::task::LocalSet::new();
+        local.block_on(&runtime, worker.lifecycle(&scenario.setup, false));
+        Some((runtime, local, worker, recorder, plans.len()))
+    };
+    // Workload durations start after setup, rather than consuming the setup time.
+    if lifecycle.is_some() { started = Instant::now(); }
 
     let handles: Vec<_> = plans
         .into_iter()
@@ -309,7 +327,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
                             "{}",
                             serde_json::json!({
                                 "type": "tick",
-                                "seconds": started.elapsed().as_secs_f64(),
+                                "seconds": run_started.elapsed().as_secs_f64(),
                                 "users": progress.users.load(Ordering::Relaxed),
                                 "requests": progress.requests.load(Ordering::Relaxed),
                                 "errors": progress.errors.load(Ordering::Relaxed),
@@ -320,7 +338,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
                 }
                 if print && ticks.is_multiple_of(25) {
                     let requests = progress.requests.load(Ordering::Relaxed);
-                    let seconds = started.elapsed().as_secs();
+                    let seconds = run_started.elapsed().as_secs();
                     eprintln!(
                         "[{:02}:{:02}] users {:>5}  requests {:>9} ({:.1}/s)  errors {}",
                         seconds / 60,
@@ -344,7 +362,18 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
         let recorder = handle.join().map_err(|_| "a worker thread failed".to_owned())?;
         merged.merge(recorder);
     }
-    let elapsed = started.elapsed();
+    if let Some((runtime, local, worker, recorder, index)) = lifecycle {
+        local.block_on(&runtime, worker.lifecycle(&scenario.teardown, true));
+        if let Some((writer, _)) = &writer {
+            if let Some(rows) = recorder.borrow_mut().rows.as_mut() {
+                let _ = writer.sender().send(bt_writer_db::Message::Rows { worker: index, chunk: rows.take(), last: true });
+            }
+        }
+        drop(worker);
+        drop(local);
+        merged.merge(Rc::try_unwrap(recorder).ok().expect("lifecycle recorder still in use").into_inner());
+    }
+    let elapsed = run_started.elapsed();
     if let Some((handle, done)) = reporter {
         done.store(true, Ordering::Relaxed);
         handle.thread().unpark();
@@ -386,25 +415,49 @@ impl Worker {
     }
 
     fn user(&self, workload: &Workload, index: usize) -> User<'_> {
+        let mut user = self.create_user(workload.on_error, workload.profile.as_deref(), index);
+        if !self.validate {
+            user.max_rate = workload.max_rate.clone();
+        }
+        user
+    }
+
+    fn create_user(&self, on_error: bt_plan::model::OnError, workload_profile: Option<&str>, index: usize) -> User<'_> {
         let client = Client::new(self.tls.clone(), self.dns.clone(), self.program.http.clone(), self.program.cookies, self.program.connect_timeout);
         // A validation run for the Studio shows each exchange as it went over the wire.
         client.capture.set(self.validate && self.recorder.borrow().json);
         let id = self.users.fetch_add(1, Ordering::Relaxed) + 1;
-        let mut user = User::new(&self.program, client, self.recorder.clone(), workload.on_error, self.scripts.clone(), id, self.validate);
+        let user = User::new(&self.program, client, self.recorder.clone(), on_error, self.scripts.clone(), id, self.validate);
         if !user.csv_cursors.borrow().is_empty() { user.csv_cursors.borrow_mut()[0] = index; }
-        if !self.validate {
-            user.max_rate = workload.max_rate.clone();
-        }
         // A validation run is a try-out: it uses the default profile, not the one the workload
         // would put load on, unless one is asked for.
-        let from_workload = if self.validate { None } else { workload.profile.as_ref() };
-        let profile = self.profile.as_ref().or(from_workload).or(self.program.default_profile.as_ref());
+        let from_workload = if self.validate { None } else { workload_profile };
+        let profile = self.profile.as_deref().or(from_workload).or(self.program.default_profile.as_deref());
         if let Some(values) = profile.and_then(|name| self.program.profiles.get(name)) {
             for (slot, value) in values {
                 user.set(*slot, user.render(value));
             }
         }
         user
+    }
+
+    async fn lifecycle(&self, flows: &[String], teardown: bool) {
+        for (i, name) in flows.iter().enumerate() {
+            if !teardown && self.stop.load(Ordering::Relaxed) { break; }
+            let scenario = &self.program.scenarios[&self.scenario];
+            let index = scenario.workloads.len() + i + if teardown { scenario.setup.len() } else { 0 };
+            let user = self.create_user(bt_plan::model::OnError::StopTest, None, index);
+            let flow = &self.program.flows[name];
+            let progress = self.recorder.borrow().progress.clone();
+            progress.users.fetch_add(1, Ordering::Relaxed);
+            progress.users_started.fetch_add(1, Ordering::Relaxed);
+            let setup = user.iteration(&flow.setup).await;
+            let result = if setup.is_ok() { user.iteration(&flow.steps).await } else { setup };
+            let cleanup = user.iteration(&flow.teardown).await;
+            if matches!(result, Err(Abort::StopTest)) || matches!(cleanup, Err(Abort::StopTest)) { self.stop.store(true, Ordering::Relaxed); }
+            progress.users.fetch_sub(1, Ordering::Relaxed);
+            progress.users_finished.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// Scheduling delays must not hold up an externally requested stop.
@@ -476,10 +529,13 @@ impl Worker {
         let progress = self.recorder.borrow().progress.clone();
         progress.users.fetch_add(1, Ordering::Relaxed);
         progress.users_started.fetch_add(1, Ordering::Relaxed);
+        let flow = &self.program.flows[&workload.flow];
+        let setup = if flow.setup.is_empty() { Ok(()) } else { user.iteration(&flow.setup).await };
+        if matches!(setup, Err(Abort::StopTest)) { self.stop.store(true, Ordering::Relaxed); }
         let mut done = 0u64;
         loop {
             let now = tokio::time::Instant::now();
-            if self.stop.load(Ordering::Relaxed) || iterations.is_some_and(|n| done >= n) || deadline.is_some_and(|d| now >= d) || until.is_some_and(|u| now >= u) {
+            if setup.is_err() || self.stop.load(Ordering::Relaxed) || iterations.is_some_and(|n| done >= n) || deadline.is_some_and(|d| now >= d) || until.is_some_and(|u| now >= u) {
                 break;
             }
             let began = tokio::time::Instant::now();
@@ -494,7 +550,7 @@ impl Worker {
             };
             done += 1;
             match result {
-                Err(Abort::StopUser) => break,
+                Err(Abort::StopUser | Abort::BreakLoop | Abort::ContinueLoop) => break,
                 Err(Abort::StopTest) => {
                     self.stop.store(true, Ordering::Relaxed);
                     break;
@@ -508,6 +564,7 @@ impl Worker {
                 if !self.wait_until(next).await { break; }
             }
         }
+        if !flow.teardown.is_empty() && matches!(user.iteration(&flow.teardown).await, Err(Abort::StopTest)) { self.stop.store(true, Ordering::Relaxed); }
         progress.users.fetch_sub(1, Ordering::Relaxed);
         progress.users_finished.fetch_add(1, Ordering::Relaxed);
     }
@@ -542,9 +599,11 @@ impl Worker {
                 let user = worker.user(workload, index);
                 progress.users.fetch_add(1, Ordering::Relaxed);
                 progress.users_started.fetch_add(1, Ordering::Relaxed);
-                if let Err(Abort::StopTest) = user.iteration(steps).await {
-                    worker.stop.store(true, Ordering::Relaxed);
-                }
+                let flow = &worker.program.flows[&workload.flow];
+                let setup = if flow.setup.is_empty() { Ok(()) } else { user.iteration(&flow.setup).await };
+                let result = if setup.is_ok() { user.iteration(steps).await } else { setup };
+                let cleanup = if flow.teardown.is_empty() { Ok(()) } else { user.iteration(&flow.teardown).await };
+                if matches!(result, Err(Abort::StopTest)) || matches!(cleanup, Err(Abort::StopTest)) { worker.stop.store(true, Ordering::Relaxed); }
                 progress.users.fetch_sub(1, Ordering::Relaxed);
                 progress.users_finished.fetch_add(1, Ordering::Relaxed);
                 alive.set(alive.get() - 1);

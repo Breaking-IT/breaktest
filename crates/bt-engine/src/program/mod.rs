@@ -35,6 +35,8 @@ pub struct Program {
     /// Variable name per slot.
     pub vars: Vec<String>,
     pub flows: IndexMap<String, Flow>,
+    pub fragments: IndexMap<String, Vec<Node>>,
+    pub seed: Option<u64>,
     /// Variables each profile sets, as (slot, value).
     pub profiles: IndexMap<String, Vec<(usize, Tpl)>>,
     pub default_profile: Option<String>,
@@ -60,13 +62,15 @@ pub struct Program {
 }
 
 pub struct AuthRule {
-    pub prefix: String,
+    pub prefix: Tpl,
     pub username: Tpl,
     pub password: Tpl,
     pub digest: bool,
 }
 
 pub struct Flow {
+    pub setup: Vec<Node>,
+    pub teardown: Vec<Node>,
     pub name: String,
     pub steps: Vec<Node>,
 }
@@ -141,6 +145,7 @@ impl Tpl {
 }
 
 struct Compiler<'a> {
+    routes: Vec<Arc<crate::settings::HttpSettings>>,
     loaded: &'a Loaded,
     plan: &'a m::Plan,
     slots: IndexMap<String, usize>,
@@ -155,7 +160,7 @@ struct Compiler<'a> {
 /// run yet, or values that only fail when built (a JSONPath, a header name).
 pub fn compile(loaded: &Loaded) -> Result<Program, Vec<String>> {
     let Some(plan) = &loaded.plan else { return Err(vec!["the plan could not be read".into()]) };
-    let mut c = Compiler { loaded, plan, slots: IndexMap::new(), csv_sources: 0, scripts: Vec::new(), errors: Vec::new(), user_turns: 0 };
+    let mut c = Compiler { routes: Vec::new(), loaded, plan, slots: IndexMap::new(), csv_sources: 0, scripts: Vec::new(), errors: Vec::new(), user_turns: 0 };
 
     let mut profiles = IndexMap::new();
     for (name, profile) in &plan.profiles {
@@ -167,34 +172,21 @@ pub fn compile(loaded: &Loaded) -> Result<Program, Vec<String>> {
     let mut flows = IndexMap::new();
     for (id, flow) in &plan.flows {
         let steps = c.steps(0, &flow.steps, &format!("flow `{id}`"), &["flows".into(), id.clone(), "steps".into()]);
-        flows.insert(id.clone(), Flow { name: flow.name.clone().unwrap_or_else(|| id.clone()), steps });
+        let setup = c.steps(0, &flow.setup, id, &["flows".into(), id.clone(), "setup".into()]);
+        let teardown = c.steps(0, &flow.teardown, id, &["flows".into(), id.clone(), "teardown".into()]);
+        flows.insert(id.clone(), Flow { name: flow.name.clone().unwrap_or_else(|| id.clone()), setup, teardown, steps });
     }
 
+    let fragments = plan.fragments.iter().map(|(id, f)| (id.clone(), c.steps(0, &f.steps, id, &["fragments".into(),id.clone(),"steps".into()]))).collect();
     let mut scenarios = IndexMap::new();
     for (id, scenario) in &plan.scenarios {
         let workloads = scenario.workloads.iter().map(|w| c.workload(w)).collect();
-        scenarios.insert(id.clone(), Scenario { enabled: scenario.enabled, sequence: scenario.order == Some(m::Order::Sequence), workloads });
+        scenarios.insert(id.clone(), Scenario { enabled: scenario.enabled, sequence: scenario.order == Some(m::Order::Sequence), workloads, setup: scenario.setup.clone(), teardown: scenario.teardown.clone() });
     }
 
     let http = &plan.defaults.http;
-    let proxy = match &http.proxy {
-        Some(proxy) => match crate::settings::ProxySetting::parse(&proxy.url, proxy.username.as_deref(), proxy.password.as_deref(), &proxy.exclude) {
-            Ok(proxy) => Some(proxy),
-            Err(message) => {
-                c.errors.push(message);
-                None
-            }
-        },
-        None => None,
-    };
-    let settings = crate::settings::HttpSettings {
-        keep_alive: http.keep_alive.unwrap_or(true),
-        source: http.source_address.as_deref().and_then(|a| a.parse().ok()),
-        proxy,
-        hosts: http.hosts.iter().filter_map(|(name, address)| address.parse().ok().map(|ip| (name.clone(), ip))).collect(),
-        cache: http.cache.unwrap_or(false),
-    };
-    let auth: Vec<AuthRule> = http.auth.iter().map(|a| AuthRule { prefix: a.url.clone(), username: c.tpl(&a.username), password: c.tpl(&a.password), digest: a.mechanism == Some(m::AuthMechanism::Digest) }).collect();
+    let settings = c.http_settings();
+    let auth: Vec<AuthRule> = http.auth.iter().map(|a| AuthRule { prefix: c.tpl(&a.url), username: c.tpl(&a.username), password: c.tpl(&a.password), digest: a.mechanism == Some(m::AuthMechanism::Digest) }).collect();
     let client_certificate = http.client_certificate.as_ref().map(|cert| (loaded.dir_of(0).join(&cert.cert), loaded.dir_of(0).join(&cert.key)));
     if !c.errors.is_empty() {
         return Err(c.errors);
@@ -208,6 +200,8 @@ pub fn compile(loaded: &Loaded) -> Result<Program, Vec<String>> {
         slots: c.slots.iter().map(|(name, slot)| (name.clone(), *slot)).collect(),
         scripts: c.scripts,
         flows,
+        fragments,
+        seed: plan.seed,
         profiles,
         default_profile,
         scenarios,

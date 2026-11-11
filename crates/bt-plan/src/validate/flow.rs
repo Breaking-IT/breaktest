@@ -3,11 +3,38 @@
 use super::*;
 
 impl Checker<'_> {
-    fn condition(&mut self, file:usize, here:&[String], text:&str) {
-        if let Some(expr)=crate::condition::parse(text) {
-            for value in crate::condition::texts(&expr) { self.text(file,here,value); }
-            fn patterns(e:&crate::condition::Expr)->Vec<&str> { use crate::condition::Expr; match e { Expr::Or(a,b)|Expr::And(a,b)=>patterns(a).into_iter().chain(patterns(b)).collect(),Expr::Compare(_,op,b) if op=="matches"=>vec![b],_=>vec![] } }
-            for p in patterns(&expr) { if p.contains("${") { self.error(file,here,"condition-regex","native matches requires a literal pattern"); } else if let Err(e)=regex::Regex::new(p) { self.error(file,here,"condition-regex",format!("invalid condition pattern: {e}")); } }
+    fn condition(&mut self, file: usize, here: &[String], text: &str) {
+        if let Some(expr) = crate::condition::parse(text) {
+            for value in crate::condition::texts(&expr) {
+                self.text(file, here, value);
+            }
+            fn patterns(e: &crate::condition::Expr) -> Vec<&str> {
+                use crate::condition::Expr;
+                match e {
+                    Expr::Or(a, b) | Expr::And(a, b) => {
+                        patterns(a).into_iter().chain(patterns(b)).collect()
+                    }
+                    Expr::Compare(_, op, b) if op == "matches" => vec![b],
+                    _ => vec![],
+                }
+            }
+            for p in patterns(&expr) {
+                if p.contains("${") {
+                    self.error(
+                        file,
+                        here,
+                        "condition-regex",
+                        "native matches requires a literal pattern",
+                    );
+                } else if let Err(e) = regex::Regex::new(p) {
+                    self.error(
+                        file,
+                        here,
+                        "condition-regex",
+                        format!("invalid condition pattern: {e}"),
+                    );
+                }
+            }
         }
     }
 
@@ -15,31 +42,205 @@ impl Checker<'_> {
         for (index, step) in steps.iter().enumerate() {
             let here = at(base, &[&index.to_string(), step.kind()]);
             match step {
-                Step::Disabled(_) => {},
+                Step::Disabled(_) => {}
+                Step::Call(id) => {
+                    if !self.plan.fragments.contains_key(id) {
+                        self.error(
+                            file,
+                            &here,
+                            "unknown-fragment",
+                            format!("fragment `{id}` does not exist"),
+                        );
+                    }
+                }
+                Step::Group(g) => {
+                    self.text(file, &at(&here, &["name"]), &g.name);
+                    self.steps(file, &at(&here, &["steps"]), &g.steps);
+                }
+                Step::Once(steps) => self.steps(file, &here, steps),
+                Step::Percent(p) => {
+                    if !p.of.is_finite() || !(0.0..=100.0).contains(&p.of) {
+                        self.error(
+                            file,
+                            &here,
+                            "percentage",
+                            "of must be a finite percentage in 0..100",
+                        );
+                    }
+                    self.steps(file, &at(&here, &["steps"]), &p.steps);
+                }
+                Step::TimeBox(t) => {
+                    if t.duration.0.is_zero() {
+                        self.error(
+                            file,
+                            &here,
+                            "time-box",
+                            "timeBox for must be greater than zero",
+                        );
+                    }
+                    self.steps(file, &at(&here, &["steps"]), &t.steps);
+                }
+                Step::Stop(_) => {}
+                Step::Choose(c) => {
+                    if c.options.is_empty() {
+                        self.error(
+                            file,
+                            &here,
+                            "choice-options",
+                            "choose needs at least one option",
+                        );
+                    }
+                    if matches!(c.by, ChoiceMode::Value | ChoiceMode::Switch) && c.value.is_none() {
+                        self.error(file, &here, "choice-value", "value/switch mode needs value");
+                    }
+                    if !matches!(c.by, ChoiceMode::Value | ChoiceMode::Switch) && c.value.is_some()
+                    {
+                        self.error(
+                            file,
+                            &here,
+                            "choice-value",
+                            "value is only used in value/switch mode",
+                        );
+                    }
+                    if let Some(value) = &c.value {
+                        self.text(file, &at(&here, &["value"]), value);
+                    }
+                    let mut defaults = 0;
+                    let mut total = 0.;
+                    let mut seen = BTreeSet::new();
+                    for (i, o) in c.options.iter().enumerate() {
+                        let path = at(&here, &["options", &i.to_string()]);
+                        let w = o.weight.unwrap_or(1.0);
+                        total += w;
+                        if !w.is_finite() || w < 0. {
+                            self.error(
+                                file,
+                                &path,
+                                "choice-weight",
+                                "weight must be finite and nonnegative",
+                            );
+                        }
+                        if c.by != ChoiceMode::Weight && o.weight.is_some() {
+                            self.error(
+                                file,
+                                &path,
+                                "choice-weight",
+                                "weight is only used in weight mode",
+                            );
+                        }
+                        if o.default {
+                            defaults += 1;
+                        }
+                        if matches!(c.by, ChoiceMode::Value | ChoiceMode::Switch) {
+                            if c.by == ChoiceMode::Value && o.when.is_some() == o.default {
+                                self.error(
+                                    file,
+                                    &path,
+                                    "choice-match",
+                                    "each value option needs exactly one of when or default",
+                                );
+                            }
+                            if let Some(v) = &o.when {
+                                self.text(file, &path, v);
+                                if !v.contains("${") && !seen.insert(v) {
+                                    self.error(file, &path, "choice-match", "duplicate when value");
+                                }
+                            }
+                        } else if o.when.is_some() || o.default {
+                            self.error(
+                                file,
+                                &path,
+                                "choice-match",
+                                "when/default are only used in value/switch mode",
+                            );
+                        }
+                        self.steps(file, &at(&path, &["steps"]), &o.steps);
+                    }
+                    if defaults > 1 {
+                        self.error(
+                            file,
+                            &here,
+                            "choice-default",
+                            "choose permits only one default",
+                        );
+                    }
+                    if c.by == ChoiceMode::Weight && (!total.is_finite() || total <= 0.) {
+                        self.error(
+                            file,
+                            &here,
+                            "choice-weight",
+                            "sum of weights must be finite and positive",
+                        );
+                    }
+                }
+                Step::Sample(s) => {
+                    if s.name.trim().is_empty() {
+                        self.error(file, &here, "empty-name", "sample needs a name");
+                    }
+                    self.text(file, &at(&here, &["name"]), &s.name);
+                    self.script(file, &at(&here, &["script"]), &s.script);
+                }
+                Step::Dummy(d) => {
+                    if d.name.trim().is_empty() {
+                        self.error(file, &here, "empty-name", "dummy needs a name");
+                    }
+                    self.text(file, &at(&here, &["name"]), &d.name);
+                    if let Some(body) = &d.body {
+                        self.text(file, &at(&here, &["body"]), body);
+                    }
+                    if d.status.is_some_and(|s| !(100..=599).contains(&s)) {
+                        self.error(file, &here, "dummy-status", "dummy status must be 100..599");
+                    }
+                }
                 Step::Request(request) => self.request(file, &here, request),
                 Step::Transaction(t) => {
                     if t.name.trim().is_empty() {
-                        self.error(file, &at(&here, &["name"]), "empty-name", "a transaction needs a name; it is what the results show");
+                        self.error(
+                            file,
+                            &at(&here, &["name"]),
+                            "empty-name",
+                            "a transaction needs a name; it is what the results show",
+                        );
                     }
                     self.text(file, &at(&here, &["name"]), &t.name);
                     for (key, value) in [("delay", &t.delay), ("pacing", &t.pacing)] {
-                        if let Some(value) = value { self.think(file, &at(&here, &[key]), value); }
+                        if let Some(value) = value {
+                            self.think(file, &at(&here, &[key]), value);
+                        }
                     }
                     if t.steps.is_empty() {
-                        self.warning(file, &here, "empty-steps", format!("transaction `{}` has no steps", t.name));
+                        self.warning(
+                            file,
+                            &here,
+                            "empty-steps",
+                            format!("transaction `{}` has no steps", t.name),
+                        );
                     }
                     self.steps(file, &at(&here, &["steps"]), &t.steps);
                 }
                 Step::Parallel(p) => {
                     if p.max_concurrency == Some(0) {
-                        self.error(file, &at(&here, &["maxConcurrency"]), "out-of-range", "`maxConcurrency` must be at least 1");
+                        self.error(
+                            file,
+                            &at(&here, &["maxConcurrency"]),
+                            "out-of-range",
+                            "`maxConcurrency` must be at least 1",
+                        );
                     }
                     self.steps(file, &at(&here, &["steps"]), &p.steps);
                 }
                 Step::Repeat(r) => {
+                    if let Some(index) = &r.index {
+                        self.define(file, &at(&here, &["index"]), index);
+                    }
                     let path = at(&here, &["count"]);
                     match &r.count {
-                        Scalar::Number(n) if n.as_u64().is_none() => self.error(file, &path, "out-of-range", format!("`count` must be a whole number of 0 or more; found {n}")),
+                        Scalar::Number(n) if n.as_u64().is_none() => self.error(
+                            file,
+                            &path,
+                            "out-of-range",
+                            format!("`count` must be a whole number of 0 or more; found {n}"),
+                        ),
                         Scalar::Number(_) => {}
                         Scalar::Text(text) => {
                             self.text(file, &path, text);
@@ -47,20 +248,35 @@ impl Checker<'_> {
                                 self.error(file, &path, "out-of-range", format!("`count` must be a number or a `${{variable}}`; found `{text}`"));
                             }
                         }
-                        Scalar::Bool(_) => self.error(file, &path, "out-of-range", "`count` must be a number or a `${variable}`"),
+                        Scalar::Bool(_) => self.error(
+                            file,
+                            &path,
+                            "out-of-range",
+                            "`count` must be a number or a `${variable}`",
+                        ),
                     }
                     self.steps(file, &at(&here, &["steps"]), &r.steps);
                 }
                 Step::While(w) => {
                     if w.condition.trim().is_empty() {
-                        self.error(file, &at(&here, &["condition"]), "empty-condition", "`condition` is empty");
+                        self.error(
+                            file,
+                            &at(&here, &["condition"]),
+                            "empty-condition",
+                            "`condition` is empty",
+                        );
                     }
                     self.condition(file, &at(&here, &["condition"]), &w.condition);
                     self.steps(file, &at(&here, &["steps"]), &w.steps);
                 }
                 Step::If(branch) => {
                     if branch.condition.trim().is_empty() {
-                        self.error(file, &at(&here, &["condition"]), "empty-condition", "`condition` is empty");
+                        self.error(
+                            file,
+                            &at(&here, &["condition"]),
+                            "empty-condition",
+                            "`condition` is empty",
+                        );
                     }
                     self.condition(file, &at(&here, &["condition"]), &branch.condition);
                     self.steps(file, &at(&here, &["then"]), &branch.then);
@@ -72,9 +288,17 @@ impl Checker<'_> {
                         ForEachItems::Variable(text) => {
                             let path = at(&here, &["in"]);
                             self.text(file, &path, text);
-                            let single = matches!(template::parse(text).as_deref(), Ok([template::Segment::Variable(_)]));
+                            let single = matches!(
+                                template::parse(text).as_deref(),
+                                Ok([template::Segment::Variable(_)])
+                            );
                             if !single {
-                                self.error(file, &path, "for-each-source", "`in` must be a list or exactly one `${variable}`");
+                                self.error(
+                                    file,
+                                    &path,
+                                    "for-each-source",
+                                    "`in` must be a list or exactly one `${variable}`",
+                                );
                             }
                         }
                         ForEachItems::List(values) => {
@@ -105,16 +329,32 @@ impl Checker<'_> {
 
     pub(super) fn think(&mut self, file: usize, here: &[String], think: &Think) {
         match think {
-            Think::Fixed(_) => {},
+            Think::Fixed(_) => {}
             Think::Template(value) => {
-                if !value.contains("${") { self.error(file, here, "think-duration", "think time must be a duration or a variable template"); }
+                if !value.contains("${") {
+                    self.error(
+                        file,
+                        here,
+                        "think-duration",
+                        "think time must be a duration or a variable template",
+                    );
+                }
                 self.text(file, here, value);
-            },
+            }
             Think::Shaped(delay) => self.delay(file, here, delay),
             Think::Dynamic(delay) => {
-                let range = match delay { DynamicDelay::Random(r) | DynamicDelay::Gaussian(r) => r };
+                let range = match delay {
+                    DynamicDelay::Random(r) | DynamicDelay::Gaussian(r) => r,
+                };
                 for (key, value) in [("min", &range.min), ("max", &range.max)] {
-                    if !value.contains("${") && crate::duration::parse(value).is_err() { self.error(file, here, "think-duration", format!("invalid {key} duration: {value}")); }
+                    if !value.contains("${") && crate::duration::parse(value).is_err() {
+                        self.error(
+                            file,
+                            here,
+                            "think-duration",
+                            format!("invalid {key} duration: {value}"),
+                        );
+                    }
                     self.text(file, here, value);
                 }
             }
@@ -128,7 +368,12 @@ impl Checker<'_> {
             ShapedDelay::Fixed(_) => return,
         };
         if range.min > range.max {
-            self.error(file, &at(base, &[key]), "out-of-range", "`min` is larger than `max`");
+            self.error(
+                file,
+                &at(base, &[key]),
+                "out-of-range",
+                "`min` is larger than `max`",
+            );
         }
     }
 }

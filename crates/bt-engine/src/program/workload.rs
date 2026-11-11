@@ -5,6 +5,8 @@ use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub struct Scenario {
+    pub setup: Vec<String>,
+    pub teardown: Vec<String>,
     pub enabled: bool,
     /// Each workload starts when the one before it has finished.
     pub sequence: bool,
