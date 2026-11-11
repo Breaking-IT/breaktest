@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/bt-plan",
     "crates/bt-cli",
+    "crates/bt-agent",
     "crates/bt-engine",
     "crates/bt-writer-db",
     "crates/bt-writer-csv",

@@ -1,0 +1,525 @@
+use super::*;
+use std::io::Cursor;
+use std::sync::atomic::{AtomicUsize, Ordering};
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+struct Fixture {
+    path: PathBuf,
+}
+impl Fixture {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "bt-agent-tests-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&path).unwrap();
+        Self { path }
+    }
+    fn server(&self) -> Server {
+        Server::new(&self.path, PathBuf::from("unused-engine"), false, false).unwrap()
+    }
+    fn write(&self, name: &str, text: &str) {
+        fs::write(self.path.join(name), text).unwrap();
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+fn initialize() -> Value {
+    json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"tests","version":"1"},"capabilities":{}}})
+}
+fn initialized() -> Value {
+    json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+}
+fn rpc(f: &Fixture, messages: &[Value]) -> Vec<Value> {
+    let input = messages
+        .iter()
+        .map(|v| format!("{v}\n"))
+        .collect::<String>();
+    let mut output = Vec::new();
+    serve_io(f.server(), Cursor::new(input), &mut output).unwrap();
+    String::from_utf8(output)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+#[test]
+fn protocol_handshake_notifications_and_tool_discovery() {
+    let f = Fixture::new();
+    let responses = rpc(
+        &f,
+        &[
+            json!({"jsonrpc":"2.0","id":0,"method":"tools/list"}),
+            initialize(),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+            initialized(),
+            json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":999}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/list"}),
+        ],
+    );
+    assert_eq!(
+        responses.len(),
+        4,
+        "notifications must never receive responses"
+    );
+    assert_eq!(responses[0]["error"]["code"], -32002);
+    assert_eq!(responses[1]["result"]["serverInfo"]["name"], "breaktest");
+    assert_eq!(responses[2]["error"]["code"], -32002);
+    let names = responses[3]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert!(names.contains(&"plan_open"));
+    assert!(!names.contains(&"run_start"));
+}
+#[test]
+fn protocol_parse_errors_invalid_params_unknown_tools_recover() {
+    let f = Fixture::new();
+    let mut output = Vec::new();
+    let input = format!(
+        "{{bad json\n{}\n{}\n{}\n{}\n{}\n",
+        initialize(),
+        initialized(),
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"node_get","arguments":[]}}),
+        json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"not-a-tool"}}),
+        json!({"jsonrpc":"2.0","id":5,"method":"ping"})
+    );
+    serve_io(f.server(), Cursor::new(input), &mut output).unwrap();
+    let replies = String::from_utf8(output)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(replies.len(), 5);
+    assert_eq!(replies[0]["error"]["code"], -32700);
+    assert_eq!(replies[2]["error"]["code"], -32602);
+    assert_eq!(replies[3]["error"]["code"], -32602);
+    assert_eq!(replies[4]["result"], json!({}));
+}
+#[test]
+fn tool_failures_are_mcp_results_and_stale_writes_preserve_disk() {
+    let f = Fixture::new();
+    f.write("plan.yaml", "version: 2\nname: Test\nflows: {}\n");
+    let responses = rpc(
+        &f,
+        &[
+            initialize(),
+            initialized(),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"plan_open","arguments":{"path":"plan.yaml"}}}),
+            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"node_set","arguments":{"path":["name"],"value":"changed","expectedText":"stale"}}}),
+        ],
+    );
+    assert_eq!(responses[1]["result"]["isError"], false);
+    assert_eq!(responses[2]["result"]["isError"], true);
+    assert!(
+        fs::read_to_string(f.path.join("plan.yaml"))
+            .unwrap()
+            .contains("name: Test")
+    );
+}
+#[test]
+fn filesystem_tools_reject_traversal_and_absolute_outside_paths() {
+    let f = Fixture::new();
+    let outside = Fixture::new();
+    outside.write("secret.js", "secret");
+    let mut server = f.server();
+    assert!(
+        server
+            .call("script_get", &json!({"path":"../secret.js"}))
+            .is_err()
+    );
+    assert!(
+        server
+            .call(
+                "script_get",
+                &json!({"path":outside.path.join("secret.js")})
+            )
+            .is_err()
+    );
+    assert!(
+        server
+            .call(
+                "script_set",
+                &json!({"path":outside.path.join("new.js"),"text":"new","expectedText":""})
+            )
+            .is_err()
+    );
+}
+#[cfg(unix)]
+#[test]
+fn filesystem_tools_reject_symlink_escape_for_reads_and_new_writes() {
+    use std::os::unix::fs::symlink;
+    let f = Fixture::new();
+    let outside = Fixture::new();
+    outside.write("secret.js", "secret");
+    symlink(&outside.path, f.path.join("outside")).unwrap();
+    let mut server = f.server();
+    assert!(
+        server
+            .call("script_get", &json!({"path":"outside/secret.js"}))
+            .is_err()
+    );
+    assert!(
+        server
+            .call(
+                "script_set",
+                &json!({"path":"outside/new.js","text":"new","expectedText":""})
+            )
+            .is_err()
+    );
+    assert!(!outside.path.join("new.js").exists());
+}
+#[test]
+fn nested_include_escape_is_rejected_before_engine_check() {
+    let f = Fixture::new();
+    let outside = Fixture::new();
+    outside.write("outside.yaml", "steps:\n  - think: 1s\n");
+    f.write(
+        "nested.yaml",
+        &format!(
+            "steps:\n  - include: {}\n",
+            outside.path.join("outside.yaml").display()
+        ),
+    );
+    f.write(
+        "plan.yaml",
+        "version: 2\nname: Test\nflows:\n  main:\n    steps:\n      - include: nested.yaml\n",
+    );
+    let mut server = f.server();
+    let error = server
+        .call("plan_open", &json!({"path":"plan.yaml"}))
+        .unwrap_err();
+    assert!(error.contains("outside the plan folder"), "{error}");
+}
+#[test]
+fn json_payload_file_keys_are_data_not_filesystem_references() {
+    let f = Fixture::new();
+    f.write("plan.yaml","version: 2\nname: Test\nflows:\n  main:\n    steps:\n      - request:\n          method: POST\n          url: https://example.invalid/\n          body:\n            json:\n              file: /outside/application-data.json\n              nested:\n                include: ../../application-data\n");
+    let mut server = f.server();
+    assert!(
+        server
+            .call("plan_open", &json!({"path":"plan.yaml"}))
+            .is_ok()
+    );
+}
+#[test]
+fn request_body_files_are_confined_to_root() {
+    let f = Fixture::new();
+    let outside = Fixture::new();
+    outside.write("secret.txt", "secret");
+    f.write("plan.yaml",&format!("version: 2\nname: Test\nflows:\n  main:\n    steps:\n      - request:\n          method: POST\n          url: https://example.invalid/\n          body:\n            file: {}\n",outside.path.join("secret.txt").display()));
+    let mut server = f.server();
+    assert!(
+        server
+            .call("plan_open", &json!({"path":"plan.yaml"}))
+            .is_err()
+    );
+}
+
+#[cfg(unix)]
+fn fake_engine(f: &Fixture, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = f.path.join("fake-engine");
+    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+    path
+}
+const RUN_PLAN: &str = "version: 2\nname: Test\nflows:\n  main:\n    steps:\n      - think: 1ms\nscenarios:\n  smoke:\n    workloads:\n      - flow: main\n        users: 1\n        iterations: 1\n";
+#[cfg(unix)]
+#[test]
+fn validation_watchdog_reaps_child_without_status_polling() {
+    let f = Fixture::new();
+    f.write("plan.yaml", RUN_PLAN);
+    let exe = fake_engine(&f, "exec sleep 30");
+    let mut server = Server::new(&f.path, exe, false, false).unwrap();
+    server
+        .call("plan_open", &json!({"path":"plan.yaml"}))
+        .unwrap();
+    let started = server
+        .call("validate", &json!({"timeoutSeconds":1}))
+        .unwrap();
+    assert_eq!(started["started"], true, "{started}");
+    std::thread::sleep(Duration::from_millis(1300));
+    let run = server.run.as_ref().unwrap();
+    assert!(
+        run.child.lock().unwrap().try_wait().unwrap().is_some(),
+        "watchdog must terminate even when client does not poll status"
+    );
+}
+#[cfg(unix)]
+#[test]
+fn script_execution_opt_in_covers_included_fragments() {
+    let f = Fixture::new();
+    f.write(
+        "fragment.yaml",
+        "steps:\n  - script: {inline: \"log.info('hello');\"}\n",
+    );
+    f.write(
+        "plan.yaml",
+        &RUN_PLAN.replace("- think: 1ms", "- include: fragment.yaml"),
+    );
+    let exe = fake_engine(&f, "exit 0");
+    let mut denied = Server::new(&f.path, exe.clone(), false, false).unwrap();
+    denied
+        .call("plan_open", &json!({"path":"plan.yaml"}))
+        .unwrap();
+    let error = denied.call("validate", &json!({})).unwrap_err();
+    assert!(error.contains("--allow-scripts"), "{error}");
+    let mut allowed = Server::new(&f.path, exe, false, true).unwrap();
+    allowed
+        .call("plan_open", &json!({"path":"plan.yaml"}))
+        .unwrap();
+    assert_eq!(
+        allowed.call("validate", &json!({})).unwrap()["started"],
+        true
+    );
+}
+#[cfg(unix)]
+#[test]
+fn load_start_is_denied_by_default_and_stop_reaps_child() {
+    let f = Fixture::new();
+    f.write("plan.yaml", RUN_PLAN);
+    let exe = fake_engine(&f, "exec sleep 30");
+    let mut server = Server::new(&f.path, exe, false, false).unwrap();
+    server
+        .call("plan_open", &json!({"path":"plan.yaml"}))
+        .unwrap();
+    assert!(
+        server
+            .call("run_start", &json!({}))
+            .unwrap_err()
+            .contains("--allow-load")
+    );
+    assert_eq!(
+        server.call("validate", &json!({})).unwrap()["started"],
+        true
+    );
+    let stopped = server.call("run_stop", &json!({})).unwrap();
+    assert_eq!(stopped["state"], "finished");
+    assert!(
+        server
+            .run
+            .as_ref()
+            .unwrap()
+            .child
+            .lock()
+            .unwrap()
+            .try_wait()
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
+fn correlation_apply_changes_only_explicit_target_and_keeps_comments() {
+    let f = Fixture::new();
+    let text = "# correlation fixture\nversion: 2\nname: Test\nflows:\n  main:\n    steps:\n      - request:\n          name: Source\n          url: https://example.invalid/token # source comment\n      - request:\n          name: Target\n          url: https://example.invalid/use?token=recorded-value # target comment\n          headers:\n            X-Unrelated: recorded-value # keep literal\nscenarios:\n  smoke:\n    workloads:\n      - {flow: main, users: 1, iterations: 1}\n";
+    f.write("plan.yaml", text);
+    let mut server = f.server();
+    server
+        .call("plan_open", &json!({"path":"plan.yaml"}))
+        .unwrap();
+    let result=server.call("correlation_apply",&json!({"expectedText":text,"sourcePath":["flows","main","steps","0","request"],"variable":"token","value":"recorded-value","extractor":{"jsonpath":"$.token"},"targetPaths":[["flows","main","steps","1","request","url"]]})).unwrap();
+    assert_eq!(result["status"], "saved");
+    let next = fs::read_to_string(f.path.join("plan.yaml")).unwrap();
+    let parsed = bt_plan::source::Source::parse(&next)
+        .map_err(|e| e.message)
+        .unwrap()
+        .value;
+    assert_eq!(
+        parsed["flows"]["main"]["steps"][0]["request"]["extract"]["token"]["jsonpath"],
+        "$.token"
+    );
+    assert_eq!(
+        parsed["flows"]["main"]["steps"][1]["request"]["url"],
+        "https://example.invalid/use?token=${token}"
+    );
+    assert_eq!(
+        parsed["flows"]["main"]["steps"][1]["request"]["headers"]["X-Unrelated"],
+        "recorded-value"
+    );
+    for comment in [
+        "# correlation fixture",
+        "# source comment",
+        "# target comment",
+        "# keep literal",
+    ] {
+        assert!(next.contains(comment), "lost {comment}");
+    }
+    // A missing token in any explicitly selected target aborts the entire edit.
+    let failed=server.call("correlation_apply",&json!({"expectedText":next,"sourcePath":["flows","main","steps","0","request"],"variable":"other","value":"does-not-exist","extractor":{"jsonpath":"$.other"},"targetPaths":[["flows","main","steps","1","request","url"]]}));
+    assert!(failed.is_err());
+    assert_eq!(fs::read_to_string(f.path.join("plan.yaml")).unwrap(), next);
+}
+fn minimal_har() -> String {
+    json!({"log":{"entries":[{"startedDateTime":"2026-01-01T00:00:00Z","time":2,"request":{"method":"GET","url":"https://example.invalid/hello","headers":[]},"response":{"status":200,"headers":[]},"timings":{"send":0,"wait":1,"receive":1}}]}}).to_string()
+}
+#[test]
+fn har_preview_is_read_only_and_export_stays_in_root() {
+    let f = Fixture::new();
+    let outside = Fixture::new();
+    f.write("recording.har", &minimal_har());
+    let mut server = f.server();
+    let preview = server
+        .call("import_har", &json!({"path":"recording.har"}))
+        .unwrap();
+    assert_eq!(preview["report"]["requests"], 1);
+    assert!(preview["yaml"].as_str().unwrap().contains("hello"));
+    assert_eq!(fs::read_dir(&f.path).unwrap().count(), 1);
+    assert!(
+        server
+            .call(
+                "import_har",
+                &json!({"path":"recording.har","out":outside.path.join("export")})
+            )
+            .is_err()
+    );
+    assert!(!outside.path.join("export").exists());
+    let exported = server
+        .call(
+            "import_har",
+            &json!({"path":"recording.har","out":"export"}),
+        )
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(f.path.join("export/plan.yaml")).unwrap(),
+        preview["yaml"].as_str().unwrap()
+    );
+    assert!(
+        exported["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("export/plan.yaml")
+    );
+    assert!(f.path.join("export/import-report.json").is_file());
+    assert!(
+        server
+            .call(
+                "import_har",
+                &json!({"path":"recording.har","out":"export"})
+            )
+            .is_err()
+    );
+}
+#[test]
+fn jmx_preview_does_not_read_external_assets_or_inflate_zip() {
+    let f = Fixture::new();
+    let outside = Fixture::new();
+    outside.write("secret.csv", "TOP_SECRET_ASSET_CONTENT\n");
+    let jmx = format!(
+        r#"<?xml version="1.0"?><jmeterTestPlan version="1.2" properties="5.0" jmeter="5.6.3"><hashTree><TestPlan testname="Test" enabled="true"/><hashTree><ThreadGroup testname="Users" enabled="true"><stringProp name="ThreadGroup.num_threads">1</stringProp></ThreadGroup><hashTree><CSVDataSet testname="External data" enabled="true"><stringProp name="filename">{}</stringProp><stringProp name="variableNames">value</stringProp></CSVDataSet><hashTree/><HTTPSamplerProxy testname="Request" enabled="true"><stringProp name="HTTPSampler.domain">example.invalid</stringProp><stringProp name="HTTPSampler.protocol">https</stringProp><stringProp name="HTTPSampler.path">/</stringProp><stringProp name="HTTPSampler.method">GET</stringProp></HTTPSamplerProxy><hashTree/></hashTree></hashTree></hashTree></jmeterTestPlan>"#,
+        outside.path.join("secret.csv").display()
+    );
+    f.write("recording.jmx", &jmx);
+    let mut server = f.server();
+    let error = server
+        .call("import_jmx", &json!({"path":"recording.jmx"}))
+        .unwrap_err();
+    assert!(error.contains("Absolute JMX file references"));
+    f.write(
+        "recording.jmx",
+        &jmx.replace(
+            &outside
+                .path
+                .join("secret.csv")
+                .to_string_lossy()
+                .to_string(),
+            "missing.csv",
+        ),
+    );
+    let preview = server
+        .call("import_jmx", &json!({"path":"recording.jmx"}))
+        .unwrap();
+    assert!(!preview.to_string().contains("TOP_SECRET_ASSET_CONTENT"));
+    assert!(preview["files"].as_array().unwrap().is_empty());
+    assert_eq!(fs::read_dir(&f.path).unwrap().count(), 1);
+    fs::write(f.path.join("archive.jmx"), [b'P', b'K', 3, 4, 0xff]).unwrap();
+    assert!(
+        server
+            .call("import_jmx", &json!({"path":"archive.jmx"}))
+            .is_err()
+    );
+}
+#[cfg(unix)]
+#[test]
+fn validate_from_runs_selected_suffix_and_removes_temporary_on_drop() {
+    let f = Fixture::new();
+    let text = "version: 2\nname: Test\nflows:\n  main:\n    steps:\n      - think: 1ms\n      - think: 2ms\n      - think: 3ms\n  other:\n    steps:\n      - think: 4ms\nscenarios:\n  all:\n    workloads:\n      - {flow: main, users: 10, iterations: 8}\n      - {flow: other, users: 20, iterations: 5}\n";
+    f.write("plan.yaml", text);
+    let exe = fake_engine(
+        &f,
+        r#"printf '%s\n' '{"type":"sample","sourcePath":["flows","main","steps","0","request"],"responseBody":"selected"}'
+exec sleep 30"#,
+    );
+    let mut server = Server::new(&f.path, exe, false, false).unwrap();
+    server
+        .call("plan_open", &json!({"path":"plan.yaml"}))
+        .unwrap();
+    let started = server
+        .call(
+            "validate_from",
+            &json!({"path":["flows","main","steps","1"]}),
+        )
+        .unwrap();
+    assert_eq!(started["started"], true, "{started}");
+    let temporary = server.run.as_ref().unwrap().temporary.clone().unwrap();
+    assert!(temporary.starts_with(f.path.canonicalize().unwrap()));
+    let value = bt_plan::source::Source::parse(&fs::read_to_string(&temporary).unwrap())
+        .map_err(|e| e.message)
+        .unwrap()
+        .value;
+    assert_eq!(
+        value["flows"]["main"]["steps"],
+        json!([{"think":"2ms"},{"think":"3ms"}])
+    );
+    assert_eq!(
+        value["scenarios"],
+        json!({"agent":{"workloads":[{"flow":"main","users":1,"iterations":1}]}})
+    );
+    assert_eq!(fs::read_to_string(f.path.join("plan.yaml")).unwrap(), text);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let status = loop {
+        let status = server.call("run_status", &json!({})).unwrap();
+        if status["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["type"] == "sample")
+        {
+            break status;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "sample event not received: {status}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let sample = status["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["type"] == "sample")
+        .unwrap();
+    assert_eq!(
+        sample["sourcePath"],
+        json!(["flows", "main", "steps", "1", "request"])
+    );
+    let matches = server
+        .call("response_search", &json!({"query":"selected"}))
+        .unwrap();
+    assert_eq!(matches["matches"][0]["sourcePath"][3], "1");
+    drop(server);
+    assert!(!temporary.exists());
+}
+#[test]
+fn boolean_jsonrpc_request_id_is_rejected() {
+    let f = Fixture::new();
+    let responses = rpc(&f, &[json!({"jsonrpc":"2.0","id":true,"method":"ping"})]);
+    assert_eq!(responses.len(), 1);
+    assert_eq!(responses[0]["error"]["code"], -32600);
+}
