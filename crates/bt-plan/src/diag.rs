@@ -10,7 +10,7 @@ pub enum Severity {
     Warning,
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Diagnostic {
     pub severity: Severity,
     /// Stable short identifier, for example `unknown-flow`.

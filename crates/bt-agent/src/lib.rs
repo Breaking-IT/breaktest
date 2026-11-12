@@ -18,6 +18,15 @@ pub const GUIDE: &str = r#"# BreakTest agent guide
 Start with plan_open, plan_outline and plan_check. Node paths are arrays such as
 ["flows","shop","steps","0","request","path"]. Read node_get before editing.
 Every edit requires expectedText equal to the latest document text returned by plan_open.
+Projects: a folder with breaktest.yaml (settings, headerProfiles, profiles, tests). Each flow is
+a file flows/<id>.yaml (name, setup, steps, teardown) and each shared block shared/<id>.yaml
+(steps, run with `call: <id>`). Pass `file` (for example "flows/checkout.yaml") to plan_open and
+the node/patch tools to work on one; paths are then inside that file, e.g. ["steps","0","request"].
+Outline nodes and diagnostics name their file. Every relative path (CSV, scripts, include) is
+relative to the project folder. Add or remove flows and shared blocks with file_create and
+file_delete instead of writing them into breaktest.yaml. Run events carry sourceFile and
+sourceFilePath for steps written in flow and shared files. Tests (`tests:`) say how many users
+run which flow; validate and run_start take `test` to pick one.
 Use node_set for scalar fields, node_add for mapping/list entries, node_remove or node_move
 for block nodes. plan_patch replaces one unique exact text passage and preserves all other bytes.
 With Studio open, edits apply directly to the live YAML buffer and refresh its UI; then reopen.
@@ -39,7 +48,10 @@ All file tools are confined to --root. No plans or recordings are uploaded by th
 
 pub struct Server {
     root: PathBuf,
+    /// The open plan: a single plan file, or a project's breaktest.yaml.
     plan: Option<PathBuf>,
+    /// The project folder when the open plan is a project.
+    project: Option<PathBuf>,
     exe: PathBuf,
     allow_load: bool,
     allow_scripts: bool,
@@ -59,6 +71,8 @@ struct Run {
     exit: Option<String>,
     temporary: Option<PathBuf>,
     source_offset: Option<(String, usize)>,
+    /// In a project: plan places that are whole files (`["flows","checkout"]`), with the file.
+    origins: Vec<(Vec<String>, String)>,
 }
 impl Run {
     fn mapped_events(&self, events: &[Value]) -> Vec<Value> {
@@ -81,6 +95,13 @@ impl Run {
                         }
                     }
                 }
+                // In a project, also name the file the step is written in and its place there.
+                let place = event.get("sourcePath").and_then(Value::as_array).map(|p| p.iter().filter_map(|s| s.as_str().map(str::to_owned)).collect::<Vec<_>>());
+                if let Some(place) = place
+                    && let Some((prefix, file)) = self.origins.iter().find(|(prefix, _)| place.starts_with(prefix)) {
+                        event["sourceFile"] = json!(file);
+                        event["sourceFilePath"] = json!(place[prefix.len()..]);
+                    }
                 event
             })
             .collect()
@@ -96,6 +117,15 @@ impl Drop for Run {
             let _ = fs::remove_file(path);
         }
     }
+}
+/// Where a document tool reads a file from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Doc {
+    /// Studio's editor buffer: edits go to Studio and stay unsaved there.
+    Live,
+    /// Unsaved text Studio keeps for a file that is not in its editor: read only.
+    Unsaved,
+    Disk,
 }
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -167,6 +197,7 @@ impl Server {
         Ok(Self {
             root,
             plan: None,
+            project: None,
             exe,
             allow_load,
             allow_scripts,
@@ -398,49 +429,213 @@ impl Server {
         }
         Ok(Some(reply["result"].clone()))
     }
+    /// Studio's state, when it runs with this plan open.
+    fn snapshot(&self) -> Result<Option<Value>> {
+        let Some(snapshot) = self.bridge("snapshot", json!({}))? else { return Ok(None) };
+        let plan = self.plan.clone().ok_or("Call plan_open first")?;
+        if self.resolve(string(&snapshot, "path")?, false)? != plan {
+            return Err("Studio has a different plan open".into());
+        }
+        Ok(Some(snapshot))
+    }
+    /// The file in Studio's editor (in a project, one of its files).
+    fn studio_file(&self, snapshot: &Value) -> Result<PathBuf> {
+        self.resolve(snapshot["file"].as_str().map_or_else(|| string(snapshot, "path"), Ok)?, false)
+    }
+    /// The file a document tool works on: `file` of the project, or the plan itself.
+    fn target(&self, args: &Value) -> Result<PathBuf> {
+        let plan = self.plan.clone().ok_or("Call plan_open first")?;
+        let Some(file) = args.get("file").and_then(Value::as_str).filter(|f| !f.is_empty()) else { return Ok(plan) };
+        let root = self.project.as_ref().ok_or("`file` names a file of a project (a folder with breaktest.yaml); this plan is a single file")?;
+        let path = self.resolve(&root.join(file).to_string_lossy(), false)?;
+        if !path.starts_with(root) || !matches!(path.extension().and_then(|e| e.to_str()), Some("yaml" | "yml")) {
+            return Err("`file` must be a YAML file inside the project, for example flows/checkout.yaml".into());
+        }
+        Ok(path)
+    }
+    /// A path relative to the project (or plan) folder, as tools report files.
+    fn relative(&self, path: &Path) -> String {
+        let base = self.project.clone().or_else(|| self.plan.as_ref().and_then(|p| p.parent().map(Path::to_owned))).unwrap_or_else(|| self.root.clone());
+        path.strip_prefix(&base).unwrap_or(path).to_string_lossy().replace('\\', "/")
+    }
+    /// A file's text: Studio's editor buffer when it is the open file there, its unsaved text
+    /// when Studio holds that for another file, else the file on disk.
+    fn read_doc(&self, path: &Path) -> Result<(String, Doc)> {
+        if let Some(snapshot) = self.snapshot()? {
+            if self.studio_file(&snapshot)? == path {
+                return Ok((string(&snapshot, "text")?.into(), Doc::Live));
+            }
+            for (file, text) in snapshot["dirtyFiles"].as_object().into_iter().flatten() {
+                if self.resolve(file, false).ok().as_deref() == Some(path) {
+                    return Ok((text.as_str().unwrap_or_default().into(), Doc::Unsaved));
+                }
+            }
+        }
+        Ok((read(path)?, Doc::Disk))
+    }
     fn document(&self) -> Result<(PathBuf, String, bool)> {
         let path = self.plan.clone().ok_or("Call plan_open first")?;
-        if let Some(snapshot) = self.bridge("snapshot", json!({}))? {
-            let open = self.resolve(string(&snapshot, "path")?, false)?;
-            if open != path {
-                return Err("Studio has a different plan open".into());
+        let (text, doc) = self.read_doc(&path)?;
+        Ok((path, text, doc == Doc::Live))
+    }
+    /// Text Studio has that is not on disk, by file: its editor buffer and unsaved files.
+    fn buffers(&self) -> Result<bt_plan::Buffers> {
+        let mut out = bt_plan::Buffers::new();
+        if let Some(snapshot) = self.snapshot()? {
+            out.insert(self.studio_file(&snapshot)?, string(&snapshot, "text")?.into());
+            for (file, text) in snapshot["dirtyFiles"].as_object().into_iter().flatten() {
+                if let (Ok(path), Some(text)) = (self.resolve(file, false), text.as_str()) {
+                    out.insert(path, text.into());
+                }
             }
-            return Ok((path, string(&snapshot, "text")?.into(), true));
         }
-        let text = read(&path)?;
-        Ok((path, text, false))
+        Ok(out)
+    }
+    /// The whole plan checked as Studio shows it, with `edited` standing in for one file.
+    fn checked(&self, edited: Option<(&Path, &str)>) -> Result<bt_plan::Loaded> {
+        let plan = self.plan.clone().ok_or("Call plan_open first")?;
+        let mut buffers = self.buffers()?;
+        if let Some((path, text)) = edited {
+            buffers.insert(path.to_owned(), text.to_owned());
+        }
+        Ok(bt_plan::check_buffers(&plan, buffers))
+    }
+    /// File references of the open plan the agent server cannot use. A project is looked at as
+    /// a whole, its paths resolved from the project folder.
+    fn problems(&self, edited: Option<(&Path, &str)>) -> Result<Vec<String>> {
+        let plan = self.plan.clone().ok_or("Call plan_open first")?;
+        if self.project.is_none() {
+            let (_, text, _) = self.document()?;
+            return self.file_problems(&plan, edited.map_or(&text, |(_, t)| t));
+        }
+        // A project that cannot be read yet has no references to judge; plan_check says why.
+        let loaded = self.checked(edited)?;
+        let Some(whole) = &loaded.plan else { return Ok(Vec::new()) };
+        self.file_problems(&plan, &bt_plan::write::yaml(&serde_json::to_value(whole).map_err(err)?))
+    }
+    /// The YAML files of the open project: the manifest, flows and shared blocks.
+    fn project_files(&self) -> Vec<Value> {
+        let Some(root) = &self.project else { return Vec::new() };
+        let mut out = vec![json!({"file":bt_plan::load::MANIFEST,"kind":"manifest"})];
+        for (folder, kind) in [("flows", "flow"), ("shared", "shared")] {
+            let mut names: Vec<String> = fs::read_dir(root.join(folder)).into_iter().flatten().flatten()
+                .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+                .filter(|n| n.ends_with(".yaml") || n.ends_with(".yml"))
+                .collect();
+            names.sort();
+            for name in names {
+                let id = name.rsplit_once('.').map_or(name.as_str(), |(id, _)| id).to_owned();
+                out.push(json!({"file":format!("{folder}/{name}"),"kind":kind,"id":id}));
+            }
+        }
+        out
+    }
+    /// Tells Studio that files changed on disk, so it shows them; best effort.
+    fn notify_studio(&self, files: &[&Path]) {
+        let _ = self.bridge("files_changed", json!({"files":files}));
     }
     fn edit(&self, args: &Value, transform: impl FnOnce(&str) -> Result<String>) -> Result<Value> {
-        let (path, text, studio) = self.document()?;
+        let path = self.target(args)?;
+        let (text, doc) = self.read_doc(&path)?;
         if string(args, "expectedText")? != text {
             return Err("Document changed; reopen it before editing".into());
         }
+        if doc == Doc::Unsaved {
+            return Err(format!("{} has unsaved changes in Studio but is not the file in its editor; ask the user to open it in Studio or save it, then retry", self.relative(&path)));
+        }
         let next = transform(&text)?;
-        self.preflight_edit(&path, &text, &next)?;
-        if studio {
+        if self.project.is_some() {
+            let before = self.problems(None).unwrap_or_default();
+            let added: Vec<String> = self.problems(Some((&path, &next)))?.into_iter().filter(|p| !before.contains(p)).collect();
+            if !added.is_empty() {
+                return Err(refused(&added));
+            }
+        } else {
+            self.preflight_edit(&path, &text, &next)?;
+        }
+        if doc == Doc::Live {
             return self
-                .bridge("propose_edit", json!({"expected":text,"text":next}))?
+                .bridge("propose_edit", json!({"expected":text,"text":next,"file":path}))?
                 .ok_or("Studio closed during edit".into());
         }
         atomic_write(&path, &next)?;
-        Ok(json!({"status":"saved","path":path,"text":next}))
+        self.notify_studio(&[&path]);
+        Ok(json!({"status":"saved","path":path,"file":self.relative(&path),"text":next}))
+    }
+    /// A new flow (`flows/<id>.yaml`) or shared block (`shared/<id>.yaml`) in a project.
+    fn file_create(&self, args: &Value) -> Result<Value> {
+        let root = self.project.clone().ok_or("file_create adds a file to a project; open a project folder first")?;
+        let file = string(args, "file")?;
+        let text = string(args, "text")?;
+        let (folder, name) = file.split_once('/').ok_or("file is flows/<id>.yaml or shared/<id>.yaml")?;
+        let id = name.strip_suffix(".yaml").ok_or("file is flows/<id>.yaml or shared/<id>.yaml")?;
+        if !matches!(folder, "flows" | "shared") || id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+            return Err("file is flows/<id>.yaml or shared/<id>.yaml; the id uses letters, digits, `_` and `-`".into());
+        }
+        let dir = root.join(folder);
+        fs::create_dir_all(&dir).map_err(err)?;
+        let path = self.resolve(&dir.join(name).to_string_lossy(), true)?;
+        if path.exists() {
+            return Err(format!("{file} already exists; edit it with the node tools and file: \"{file}\""));
+        }
+        let added: Vec<String> = {
+            let before = self.problems(None).unwrap_or_default();
+            self.problems(Some((&path, text)))?.into_iter().filter(|p| !before.contains(p)).collect()
+        };
+        if !added.is_empty() {
+            return Err(refused(&added));
+        }
+        atomic_write(&path, text)?;
+        self.notify_studio(&[&path]);
+        let loaded = self.checked(None)?;
+        let diagnostics: Vec<_> = loaded.diagnostics.iter().filter(|d| d.file == path).collect();
+        Ok(json!({"status":"created","file":file,"diagnostics":diagnostics}))
+    }
+    /// Removes a flow or shared block file of a project.
+    fn file_delete(&self, args: &Value) -> Result<Value> {
+        let root = self.project.clone().ok_or("file_delete removes a file of a project; open a project folder first")?;
+        let path = self.target(args)?;
+        let relative = self.relative(&path);
+        if !(path.starts_with(root.join("flows")) || path.starts_with(root.join("shared"))) {
+            return Err("Only flow and shared block files (flows/, shared/) can be deleted".into());
+        }
+        let (text, doc) = self.read_doc(&path)?;
+        if doc != Doc::Disk {
+            return Err(format!("{relative} is open or unsaved in Studio; ask the user to close or save it there first"));
+        }
+        if string(args, "expectedText")? != text {
+            return Err("Document changed; read it again before deleting".into());
+        }
+        fs::remove_file(&path).map_err(err)?;
+        self.notify_studio(&[&path]);
+        let loaded = self.checked(None)?;
+        Ok(json!({"status":"deleted","file":relative,"diagnostics":loaded.diagnostics}))
     }
     pub fn call(&mut self, name: &str, args: &Value) -> Result<Value> {
         match name {
             "plan_open" => {
-                let path = self.resolve(string(args, "path")?, false)?;
-                self.plan = Some(path);
-                let (path, text, studio) = self.document()?;
+                // A project opens at its folder or its breaktest.yaml.
+                let given = self.resolve(string(args, "path")?, false)?;
+                let path = self.resolve(&bt_plan::load::resolve(&given).to_string_lossy(), false)?;
+                self.project = bt_plan::load::is_manifest(&path).then(|| path.parent().map(Path::to_owned)).flatten();
+                self.plan = Some(path.clone());
+                let target = self.target(args)?;
+                let (text, doc) = self.read_doc(&target)?;
                 // Opening reads no referenced file, so bad references are reported, not refused:
                 // the agent can then repair them.
-                let problems = self.file_problems(&path, &text)?;
-                Ok(json!({
-                "path":path,"text":text,"studio":studio,"fileProblems":problems}
-                ))
+                let problems = self.problems(None)?;
+                let mut opened = json!({"path":target,"text":text,"studio":doc == Doc::Live,"fileProblems":problems});
+                if let Some(root) = &self.project {
+                    opened["project"] = json!(root);
+                    opened["plan"] = json!(path);
+                    opened["file"] = json!(self.relative(&target));
+                    opened["files"] = json!(self.project_files());
+                    opened["unsavedInStudio"] = json!(doc == Doc::Unsaved);
+                }
+                Ok(opened)
             }
             "plan_outline" | "plan_check" => {
-                let (path, text, _) = self.document()?;
-                let problems = self.file_problems(&path, &text)?;
+                let problems = self.problems(None)?;
                 // Checking reads included files itself, so those must be inside the folder.
                 let includes: Vec<String> = problems
                     .iter()
@@ -450,7 +645,7 @@ impl Server {
                 if !includes.is_empty() {
                     return Err(refused(&includes));
                 }
-                let loaded = bt_plan::check_text(&path, &text);
+                let loaded = self.checked(None)?;
                 if name == "plan_outline" {
                     Ok(json!({
                     "nodes":bt_plan::outline::outline(&loaded),"diagnostics":loaded.diagnostics,"fileProblems":problems}
@@ -462,7 +657,7 @@ impl Server {
                 }
             }
             "node_get" => {
-                let (_, text, _) = self.document()?;
+                let (text, _) = self.read_doc(&self.target(args)?)?;
                 document::get(&text, &path_arg(args, "path")?)
             }
             "node_set" => self.edit(args, |text| {
@@ -494,14 +689,26 @@ impl Server {
                 Ok(text.replacen(find, string(args, "replace")?, 1))
             }),
             "plan_search" => {
-                let (_, text, _) = self.document()?;
                 let q = string(args, "query")?;
-                Ok(json!({
-                "matches":text.lines().enumerate().filter(|(_,l)|l.contains(q)).take(100).map(|(i,l)|json!({
-                "line":i+1,"text":l}
-                )).collect::<Vec<_>>()}
-                ))
+                // In a project, without `file`: every file of it.
+                let files: Vec<PathBuf> = match (&self.project, args.get("file").and_then(Value::as_str)) {
+                    (Some(root), None) => self.project_files().iter().filter_map(|f| f["file"].as_str()).map(|f| root.join(f)).collect(),
+                    _ => vec![self.target(args)?],
+                };
+                let mut matches = Vec::new();
+                for path in files {
+                    let (text, _) = self.read_doc(&path)?;
+                    for (i, line) in text.lines().enumerate().filter(|(_, l)| l.contains(q)) {
+                        if matches.len() == 100 { break; }
+                        let mut found = json!({"line":i+1,"text":line});
+                        if self.project.is_some() { found["file"] = json!(self.relative(&path)); }
+                        matches.push(found);
+                    }
+                }
+                Ok(json!({"matches":matches}))
             }
+            "file_create" => self.file_create(args),
+            "file_delete" => self.file_delete(args),
             "proposal_status" => self
                 .bridge(
                     "proposal_status",
@@ -518,6 +725,12 @@ impl Server {
                     child.kill().map_err(err)?;
                     let status = child.wait().map_err(err)?;
                     run.exit = Some(format!("cancelled: {status}"));
+                    drop(child);
+                    // The child's pipes are closed now; let the readers take the last output.
+                    let deadline = Instant::now() + Duration::from_secs(1);
+                    while run.events.lock().map_err(err)?.readers > 0 && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
                 }
                 self.status()
             }
@@ -816,8 +1029,19 @@ impl Server {
     fn validate_from(&mut self, args: &Value) -> Result<Value> {
         self.ensure_studio_idle()?;
         let (path, text, _studio) = self.document()?;
-        self.preflight(&path, &text)?;
-        let selected = path_arg(args, "path")?;
+        let mut selected = path_arg(args, "path")?;
+        let (text, origins) = if self.project.is_some() {
+            let (whole, origins) = self.whole()?;
+            // A step of a flow file: `file` names it and `path` is its place in that file.
+            if let Some(file) = args.get("file").and_then(Value::as_str) {
+                let (prefix, _) = origins.iter().find(|(_, f)| f == file).ok_or_else(|| format!("{file} is not a flow file of this project"))?;
+                selected = prefix.iter().cloned().chain(selected).collect();
+            }
+            (bt_plan::write::yaml(&whole), origins)
+        } else {
+            self.preflight(&path, &text)?;
+            (text, Vec::new())
+        };
         if selected.len() < 4
             || selected[0] != "flows"
             || selected[2] != "steps"
@@ -840,7 +1064,7 @@ impl Server {
             return Err("Step index out of range".into());
         }
         steps.drain(..index);
-        value["scenarios"] =
+        value["tests"] =
             json!({"agent":{"workloads":[{"flow":selected[1],"users":1,"iterations":1}]}});
         remove_stale_temporaries(path.parent().unwrap());
         let temporary = path.parent().unwrap().join(format!(
@@ -854,13 +1078,14 @@ impl Server {
         let yaml = bt_plan::write::yaml(&value);
         atomic_write(&temporary, &yaml)?;
         let mut params = args.clone();
-        params.as_object_mut().unwrap().remove("scenario");
+        params.as_object_mut().unwrap().remove("test");
         let result = self.start_plan(&params, false, temporary.clone(), yaml, false);
         match result {
             Ok(v) if v["started"] == true => {
                 if let Some(run) = &mut self.run {
                     run.temporary = Some(temporary);
                     run.source_offset = Some((selected[1].clone(), index));
+                    run.origins = origins;
                 }
                 Ok(v)
             }
@@ -870,8 +1095,64 @@ impl Server {
             }
         }
     }
+    /// The open project as one plan, as Studio shows it, with the files flows and shared
+    /// blocks were read from.
+    fn whole(&self) -> Result<(Value, Vec<(Vec<String>, String)>)> {
+        let loaded = self.checked(None)?;
+        if loaded.has_errors() {
+            let problems: Vec<String> = loaded.diagnostics.iter().filter(|d| d.severity == bt_plan::Severity::Error).map(|d| d.to_string()).collect();
+            return Err(format!("The project has errors; fix them first:\n{}", problems.join("\n")));
+        }
+        let plan = loaded.plan.as_ref().ok_or("The project cannot be read; see plan_check")?;
+        let origins = loaded.origins.iter().map(|o| (o.prefix.clone(), loaded.relative(o.file))).collect();
+        Ok((serde_json::to_value(plan).map_err(err)?, origins))
+    }
+    /// Runs a project as one temporary plan file in its folder, so that its relative paths
+    /// mean the same, with unsaved Studio text included.
+    fn start_project(&mut self, args: &Value, load: bool) -> Result<Value> {
+        let root = self.project.clone().ok_or("No project open")?;
+        self.preflight_project()?;
+        let (mut whole, origins) = match self.whole() {
+            Ok(whole) => whole,
+            Err(_) => return Ok(json!({"started":false,"diagnostics":self.checked(None)?.diagnostics})),
+        };
+        // Validation of a project without tests runs every flow once.
+        if !load && whole["tests"].as_object().is_none_or(|t| t.is_empty()) {
+            let workloads: Vec<Value> = whole["flows"].as_object().into_iter().flatten().map(|(flow, _)| json!({"flow":flow,"users":1,"iterations":1})).collect();
+            whole["tests"] = json!({"agent":{"workloads":workloads}});
+        }
+        remove_stale_temporaries(&root);
+        let temporary = root.join(format!(
+            ".bt-validate-{}-{}.yaml",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(err)?.as_nanos()
+        ));
+        let yaml = bt_plan::write::yaml(&whole);
+        atomic_write(&temporary, &yaml)?;
+        match self.start_plan(args, load, temporary.clone(), yaml, false) {
+            Ok(v) if v["started"] == true => {
+                if let Some(run) = &mut self.run {
+                    run.temporary = Some(temporary);
+                    run.origins = origins;
+                }
+                self.status()?;
+                Ok(v)
+            }
+            other => {
+                let _ = fs::remove_file(temporary);
+                other
+            }
+        }
+    }
+    fn preflight_project(&self) -> Result<()> {
+        let problems = self.problems(None)?;
+        if problems.is_empty() { Ok(()) } else { Err(refused(&problems)) }
+    }
     fn start(&mut self, args: &Value, load: bool) -> Result<Value> {
         self.ensure_studio_idle()?;
+        if self.project.is_some() {
+            return self.start_project(args, load);
+        }
         let (path, text, studio) = self.document()?;
         let result = self.start_plan(args, load, path, text, studio)?;
         if result["started"] == true {
@@ -904,13 +1185,13 @@ impl Server {
         if checked.has_errors() {
             return Ok(json!({"started":false,"diagnostics":checked.diagnostics}));
         }
-        let no_scenarios = !load
+        let no_tests = !load
             && checked
                 .plan
                 .as_ref()
-                .is_some_and(|p| p.scenarios.is_empty());
-        if (studio && read(&path)? != text) || no_scenarios {
-            let yaml = if no_scenarios {
+                .is_some_and(|p| p.tests.is_empty());
+        if (studio && read(&path)? != text) || no_tests {
+            let yaml = if no_tests {
                 let mut value = bt_plan::source::Source::parse(&text)
                     .map_err(|e| e.message)?
                     .value;
@@ -922,7 +1203,7 @@ impl Server {
                     .keys()
                     .map(|flow| json!({"flow":flow,"users":1,"iterations":1}))
                     .collect::<Vec<_>>();
-                value["scenarios"] = json!({"agent":{"workloads":workloads}});
+                value["tests"] = json!({"agent":{"workloads":workloads}});
                 bt_plan::write::yaml(&value)
             } else {
                 text
@@ -966,7 +1247,7 @@ impl Server {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .current_dir(&self.root);
-        for flag in ["scenario", "profile"] {
+        for flag in ["test", "profile"] {
             if let Some(v) = args[flag].as_str() {
                 cmd.arg(format!("--{flag}")).arg(v);
             }
@@ -1087,6 +1368,7 @@ impl Server {
             exit: None,
             temporary: None,
             source_offset: None,
+            origins: Vec::new(),
         });
         Ok(json!({"started":true,"timeoutSeconds":timeout}))
     }
@@ -1155,8 +1437,8 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
     let mut out = vec![
         tool(
             "plan_open",
-            "Open a plan inside the configured folder; returns latest Studio buffer or file text.",
-            json!({"path":s}),
+            "Open a plan inside the configured folder: a plan file, or a project (a folder with breaktest.yaml, or that file). Returns the latest Studio buffer or file text of the plan, or of `file` of a project; for a project also its files (manifest, flows/, shared/).",
+            json!({"path":s,"file":s}),
             &["path"],
         ),
         tool(
@@ -1174,44 +1456,56 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         tool(
             "node_get",
             "Read a node by its path.",
-            json!({"path":p}),
+            json!({"path":p,"file":s}),
             &["path"],
         ),
         tool(
             "node_set",
             "Replace a scalar field, preserving surrounding comments; expectedText prevents stale edits.",
-            json!({"path":p,"value":{},"expectedText":s}),
+            json!({"path":p,"value":{},"expectedText":s,"file":s}),
             &["path", "value", "expectedText"],
         ),
         tool(
             "node_add",
             "Append a list item or add a mapping entry; preserve all existing text.",
-            json!({"path":p,"key":s,"value":{},"expectedText":s}),
+            json!({"path":p,"key":s,"value":{},"expectedText":s,"file":s}),
             &["path", "value", "expectedText"],
         ),
         tool(
             "node_remove",
             "Remove a complete block node.",
-            json!({"path":p,"expectedText":s}),
+            json!({"path":p,"expectedText":s,"file":s}),
             &["path", "expectedText"],
         ),
         tool(
             "node_move",
             "Move a complete block node before another node.",
-            json!({"path":p,"before":p,"expectedText":s}),
+            json!({"path":p,"before":p,"expectedText":s,"file":s}),
             &["path", "before", "expectedText"],
         ),
         tool(
             "plan_patch",
             "Replace one unique exact passage; preserves every byte outside it. Studio applies edits directly to the live buffer.",
-            json!({"find":s,"replace":s,"expectedText":s}),
+            json!({"find":s,"replace":s,"expectedText":s,"file":s}),
             &["find", "replace", "expectedText"],
         ),
         tool(
             "plan_search",
-            "Search plan text, at most 100 matching lines.",
-            json!({"query":s}),
+            "Search plan text, at most 100 matching lines; in a project every file unless `file` is given.",
+            json!({"query":s,"file":s}),
             &["query"],
+        ),
+        tool(
+            "file_create",
+            "Project only: create a flow (flows/<id>.yaml: name, steps, setup, teardown) or a shared block (shared/<id>.yaml: steps, run with `call: <id>`). The id is the file name. Returns the new file's diagnostics.",
+            json!({"file":s,"text":s}),
+            &["file", "text"],
+        ),
+        tool(
+            "file_delete",
+            "Project only: delete a flow or shared block file. expectedText is its current text. Workloads or calls that still name it show up in the returned diagnostics.",
+            json!({"file":s,"expectedText":s}),
+            &["file", "expectedText"],
         ),
         tool(
             "proposal_status",
@@ -1221,14 +1515,14 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         ),
         tool(
             "validate_from",
-            "Validate selected top-level flow step and subsequent steps in fresh user state, with flow setup/teardown. Skipped steps do not supply variables/cookies. Uses a temporary single-flow scenario; nested starts are rejected.",
-            json!({"path":p,"profile":s,"timeoutSeconds":{"type":"integer","minimum":1,"maximum":120}}),
+            "Validate selected top-level flow step and subsequent steps in fresh user state, with flow setup/teardown. Skipped steps do not supply variables/cookies. Uses a temporary single-flow test; nested starts are rejected.",
+            json!({"path":p,"file":s,"profile":s,"timeoutSeconds":{"type":"integer","minimum":1,"maximum":120}}),
             &["path"],
         ),
         tool(
             "validate",
             "Run one user/iteration, returns immediately. Poll run_status for request/response data, which can contain credentials.",
-            json!({"scenario":s,"profile":s,"timeoutSeconds":{"type":"integer","minimum":1,"maximum":120}}),
+            json!({"test":s,"profile":s,"timeoutSeconds":{"type":"integer","minimum":1,"maximum":120}}),
             &[],
         ),
         tool(
@@ -1252,7 +1546,7 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         tool(
             "correlation_apply",
             "Add a reviewed extractor to sourcePath and replace the literal value in explicitly selected scalar targetPaths; never changes other fields.",
-            json!({"sourcePath":p,"variable":s,"value":s,"extractor":{"type":"object"},"targetPaths":{"type":"array","items":p},"expectedText":s}),
+            json!({"sourcePath":p,"variable":s,"value":s,"extractor":{"type":"object"},"targetPaths":{"type":"array","items":p},"expectedText":s,"file":s}),
             &[
                 "sourcePath",
                 "variable",
@@ -1324,7 +1618,7 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         ),
     ];
     if allow_load {
-        out.push(tool("run_start","Start a load run, explicitly enabled at server startup; bounded by timeoutSeconds.",json!({"scenario":s,"profile":s,"timeoutSeconds":{"type":"integer","minimum":1,"maximum":120}}),&[]))
+        out.push(tool("run_start","Start a load run, explicitly enabled at server startup; bounded by timeoutSeconds.",json!({"test":s,"profile":s,"timeoutSeconds":{"type":"integer","minimum":1,"maximum":120}}),&[]))
     }
     out
 }

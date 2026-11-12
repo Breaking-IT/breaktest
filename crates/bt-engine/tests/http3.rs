@@ -83,7 +83,7 @@ fn run(name: &str, yaml: String) -> Summary {
     let loaded = bt_plan::check(&path);
     assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics.iter().map(|d| d.to_string()).collect::<Vec<_>>());
     let program = bt_engine::compile(&loaded).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
-    bt_engine::run(Arc::new(program), &Options { scenario: None, profile: None, workers: Some(2), insecure: true, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None }).unwrap()
+    bt_engine::run(Arc::new(program), &Options { test: None, profile: None, workers: Some(2), insecure: true, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None }).unwrap()
 }
 
 fn count(summary: &Summary, name: &str) -> (u64, u64) {
@@ -103,7 +103,7 @@ flows:
     steps:
       - request: {{name: Get, url: 'https://localhost:{udp}/', assert: [{{jsonpath: $.proto, equals: h3}}]}}
       - request: {{name: Post, method: POST, url: 'https://localhost:{udp}/', body: '0123456789', assert: [{{jsonpath: $.received, equals: 10}}]}}
-scenarios:
+tests:
   one: {{workloads: [{{flow: main, users: 4, iterations: 10}}]}}
 "#
     );
@@ -126,7 +126,7 @@ flows:
     steps:
       - request: {{name: Probe, url: 'https://localhost:{tcp}/', extract: {{proto: {{jsonpath: $.proto}}}}}}
       - request: {{name: 'Over ${{proto}}', url: 'https://localhost:{tcp}/'}}
-scenarios:
+tests:
   one: {{workloads: [{{flow: main, users: 1, iterations: 6, newUserEachIteration: true}}]}}
 "#
     );
@@ -192,7 +192,7 @@ flows:
       - request: {{name: Tunnelled again, url: 'https://localhost:{tcp}/', assert: [{{jsonpath: $.proto, equals: tcp}}]}}
       # HTTP/3 does not go through a proxy: this request to an excluded address picks it for itself.
       - request: {{name: Own version, url: 'https://127.0.0.1:{udp}/', version: "3", assert: [{{jsonpath: $.proto, equals: h3}}]}}
-scenarios:
+tests:
   one: {{workloads: [{{flow: main, users: 2, iterations: 2}}]}}
 "#
     );

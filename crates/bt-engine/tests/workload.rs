@@ -35,7 +35,7 @@ fn compile(name: &str, yaml: &str) -> Program {
 }
 
 fn options() -> Options {
-    Options { scenario: None, profile: None, workers: Some(2), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None }
+    Options { test: None, profile: None, workers: Some(2), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None }
 }
 
 fn run(name: &str, yaml: &str) -> Summary {
@@ -65,7 +65,7 @@ flows:
       - request: {name: First, path: /api/home}
       - think: 200ms
       - request: {name: Second, path: /api/home}
-scenarios:
+tests:
   load:
     workloads:
       - flow: main
@@ -90,7 +90,7 @@ flows:
     steps:
       - request: {name: Ping, path: /api/home}
       - think: 100ms
-scenarios:
+tests:
   load:
     workloads:
       - flow: main
@@ -117,7 +117,7 @@ name: Open stages
 defaults: {http: {baseUrl: BASE}}
 flows:
   arrive: {steps: [{request: {name: Arrive, path: /api/home}}]}
-scenarios:
+tests:
   load:
     workloads:
       - flow: arrive
@@ -142,7 +142,7 @@ defaults: {http: {baseUrl: BASE}}
 flows:
   a: {steps: [{request: {name: A, path: /api/home}}, {think: 300ms}]}
   b: {steps: [{request: {name: B, path: /api/home}}, {think: 300ms}]}
-scenarios:
+tests:
   load:
     order: ORDER
     workloads:
@@ -165,7 +165,7 @@ name: Delay
 defaults: {http: {baseUrl: BASE}}
 flows:
   a: {steps: [{request: {name: A, path: /api/home}}, {think: 100ms}]}
-scenarios:
+tests:
   load:
     workloads:
       - {flow: a, users: 1, duration: 300ms, startAfter: 300ms}
@@ -189,7 +189,7 @@ flows:
   shared: {steps: [{request: {name: Shared, path: /api/home}}]}
   own: {steps: [{request: {name: Own, path: /api/home}}]}
   step: {steps: [{throttle: 10/s}, {request: {name: Step, path: /api/home}}, {request: {name: Free, path: /api/home}}]}
-scenarios:
+tests:
   load:
     workloads:
       - {flow: shared, users: 4, duration: 1s, maxRate: 20/s}
@@ -212,7 +212,7 @@ defaults: {http: {baseUrl: BASE}}
 flows:
   closed: {steps: [{request: {name: Closed, path: /api/home}}, {think: 100ms}]}
   open: {steps: [{request: {name: Open, path: /api/home}}]}
-scenarios:
+tests:
   load:
     workloads:
       - flow: closed

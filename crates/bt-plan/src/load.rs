@@ -1,11 +1,37 @@
 //! Reads a plan file and every file it includes.
 
 use crate::diag::{Diagnostic, Severity, display_path};
-use crate::model::{Fragment, Plan, Step};
+use crate::model::{Flow, Fragment, Plan, Step};
 use crate::source::Source;
 use indexmap::IndexMap;
 use serde::de::DeserializeOwned;
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
+
+/// The file that makes a folder a project. Flows and shared blocks sit beside it in `flows/`
+/// and `shared/`, one per file; every relative path in the project is resolved from its folder.
+pub const MANIFEST: &str = "breaktest.yaml";
+
+/// Unsaved editor text, by file path, read instead of the file on disk.
+pub type Buffers = HashMap<PathBuf, String>;
+
+/// The manifest of a project folder, or the path itself when it is a file.
+pub fn resolve(path: &Path) -> PathBuf {
+    if path.is_dir() { path.join(MANIFEST) } else { path.to_path_buf() }
+}
+
+/// Whether this plan file is the manifest of a project folder.
+pub fn is_manifest(path: &Path) -> bool {
+    path.file_name().is_some_and(|name| name == MANIFEST)
+}
+
+/// A part of the plan that was read from its own file: `prefix` in the plan (for example
+/// `["flows", "checkout"]`) is the whole of `file`.
+#[derive(Debug, Clone)]
+pub struct Origin {
+    pub prefix: Vec<String>,
+    pub file: usize,
+}
 
 pub struct FileInfo {
     pub path: PathBuf,
@@ -21,6 +47,13 @@ pub struct Loaded {
     /// Included files by normalised path, with their index in `files`.
     pub fragments: IndexMap<PathBuf, (usize, Fragment)>,
     pub diagnostics: Vec<Diagnostic>,
+    /// The project folder, when the plan is a project's manifest.
+    pub root: Option<PathBuf>,
+    /// Flows and shared blocks read from their own file in a project.
+    pub origins: Vec<Origin>,
+    /// Ids of flows and shared blocks whose file could not be read; they stand in empty.
+    pub unreadable: Vec<String>,
+    buffers: Buffers,
 }
 
 impl Loaded {
@@ -29,11 +62,32 @@ impl Loaded {
     }
 
     /// Directory that relative paths in `file` are resolved against.
+    /// In a project every path is relative to the project folder.
     pub fn dir_of(&self, file: usize) -> PathBuf {
+        if let Some(root) = &self.root { return root.clone(); }
         self.files[file].path.parent().map(Path::to_path_buf).unwrap_or_default()
     }
 
+    /// The file a place in the plan was written in, and the place inside that file.
+    /// Places in other files than the plan file are returned unchanged.
+    pub fn locate(&self, file: usize, path: &[String]) -> (usize, Vec<String>) {
+        if file == 0
+            && let Some(origin) = self.origins.iter().find(|o| path.starts_with(&o.prefix)) {
+                return (origin.file, path[origin.prefix.len()..].to_vec());
+            }
+        (file, path.to_vec())
+    }
+
+    /// The path of `file` relative to the project folder, or to the plan's folder.
+    pub fn relative(&self, file: usize) -> String {
+        let path = &self.files[file].path;
+        let base = self.root.clone().unwrap_or_else(|| self.files[0].path.parent().map(Path::to_path_buf).unwrap_or_default());
+        path.strip_prefix(&base).unwrap_or(path).to_string_lossy().replace('\\', "/")
+    }
+
     pub fn report(&mut self, severity: Severity, code: &'static str, file: usize, path: &[String], message: impl Into<String>) {
+        let (file, path) = self.locate(file, path);
+        let path = path.as_slice();
         let info = &self.files[file];
         let (line, column) = info.source.as_ref().map(|s| s.position(path)).unwrap_or((0, 0));
         self.diagnostics.push(Diagnostic { severity, code, message: message.into(), file: info.path.clone(), line, column, path: display_path(path) });
@@ -47,7 +101,8 @@ impl Loaded {
     fn open_with(&mut self, path: &Path, text: Option<&str>) -> usize {
         let index = self.files.len();
         self.files.push(FileInfo { path: path.to_path_buf(), source: None });
-        match text.map(|t| Ok(t.to_owned())).unwrap_or_else(|| std::fs::read_to_string(path)) {
+        let buffered = self.buffers.get(&normalise(path)).cloned();
+        match text.map(|t| Ok(t.to_owned())).or(buffered.map(Ok)).unwrap_or_else(|| std::fs::read_to_string(path)) {
             Err(e) => self.report(Severity::Error, "unreadable-file", index, &[], format!("cannot read file: {e}")),
             Ok(text) => match Source::parse(&text) {
                 Ok(source) => self.files[index].source = Some(source),
@@ -177,14 +232,52 @@ pub fn child_blocks(step: &Step) -> Vec<(Vec<String>, &[Step])> {
 }
 
 pub fn load(path: &Path) -> Loaded {
-    load_text(path, None)
+    load_buffers(path, Buffers::new())
 }
 
 /// Loads a plan whose own text is given (not yet saved); included files are read from disk.
 pub fn load_text(path: &Path, text: Option<&str>) -> Loaded {
-    let mut loaded = Loaded { plan: None, files: Vec::new(), fragments: IndexMap::new(), diagnostics: Vec::new() };
-    let root = loaded.open_with(path, text);
-    loaded.plan = loaded.decode::<Plan>(root);
+    let path = resolve(path);
+    let mut buffers = Buffers::new();
+    if let Some(text) = text { buffers.insert(normalise(&path), text.to_owned()); }
+    load_buffers(&path, buffers)
+}
+
+/// Loads a plan or project folder; files in `buffers` are read from there instead of disk.
+pub fn load_buffers(path: &Path, buffers: Buffers) -> Loaded {
+    let path = resolve(path);
+    let buffers = buffers.into_iter().map(|(p, t)| (normalise(&p), t)).collect();
+    let root = is_manifest(&path).then(|| normalise(path.parent().unwrap_or(Path::new(""))));
+    let mut loaded = Loaded { plan: None, files: Vec::new(), fragments: IndexMap::new(), diagnostics: Vec::new(), root: root.clone(), origins: Vec::new(), unreadable: Vec::new(), buffers };
+    let root_file = loaded.open(&path);
+    loaded.plan = loaded.decode::<Plan>(root_file);
+    if let Some(dir) = root
+        && let Some(mut plan) = loaded.plan.take() {
+        let flow_files = yaml_files(&dir.join("flows"), &loaded.buffers);
+        let shared_files = yaml_files(&dir.join("shared"), &loaded.buffers);
+        for (file, id) in flow_files {
+            let index = loaded.open(&file);
+            // A flow file that cannot be read still exists: workloads naming it are not wrong.
+            let flow = loaded.decode::<Flow>(index).unwrap_or_else(|| { loaded.unreadable.push(id.clone()); Flow { setup: Vec::new(), teardown: Vec::new(), name: None, steps: Vec::new() } });
+            if plan.flows.contains_key(&id) {
+                loaded.report(Severity::Error, "duplicate-flow", index, &[], format!("flow `{id}` is also written in {MANIFEST}; a flow id is used once"));
+                continue;
+            }
+            loaded.origins.push(Origin { prefix: vec!["flows".into(), id.clone()], file: index });
+            plan.flows.insert(id, flow);
+        }
+        for (file, id) in shared_files {
+            let index = loaded.open(&file);
+            let fragment = loaded.decode::<Fragment>(index).unwrap_or_else(|| { loaded.unreadable.push(id.clone()); Fragment { steps: Vec::new() } });
+            if plan.fragments.contains_key(&id) {
+                loaded.report(Severity::Error, "duplicate-fragment", index, &[], format!("shared block `{id}` is also written in {MANIFEST}; an id is used once"));
+                continue;
+            }
+            loaded.origins.push(Origin { prefix: vec!["fragments".into(), id.clone()], file: index });
+            plan.fragments.insert(id, fragment);
+        }
+        loaded.plan = Some(plan);
+    }
     let mut pending = Vec::new();
     if let Some(plan) = &loaded.plan {
         for (id, flow) in &plan.flows {
@@ -196,11 +289,28 @@ pub fn load_text(path: &Path, text: Option<&str>) -> Loaded {
             includes(&fragment.steps, &mut vec!["fragments".into(), id.clone(), "steps".into()], &mut pending);
         }
     }
-    let mut stack = vec![normalise(path)];
+    let mut stack = vec![normalise(&path)];
     for (file, at) in pending {
-        load_fragment(&mut loaded, root, &file, &at, &mut stack);
+        load_fragment(&mut loaded, root_file, &file, &at, &mut stack);
     }
     loaded
+}
+
+/// The YAML files directly in `dir`, by name, with their id (the name without extension).
+/// Files only in `buffers` (new, not saved yet) count too.
+fn yaml_files(dir: &Path, buffers: &Buffers) -> Vec<(PathBuf, String)> {
+    let dir = normalise(dir);
+    let on_disk = std::fs::read_dir(&dir).into_iter().flatten().filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_file());
+    let buffered = buffers.keys().filter(|p| p.parent() == Some(dir.as_path())).cloned();
+    let mut files: Vec<(PathBuf, String)> = on_disk
+        .map(|p| normalise(&p))
+        .chain(buffered)
+        .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
+        .filter_map(|p| { let id = p.file_stem()?.to_string_lossy().into_owned(); Some((p, id)) })
+        .collect();
+    files.sort();
+    files.dedup();
+    files
 }
 
 fn load_fragment(loaded: &mut Loaded, from: usize, file: &str, at: &[String], stack: &mut Vec<PathBuf>) {
@@ -209,7 +319,15 @@ fn load_fragment(loaded: &mut Loaded, from: usize, file: &str, at: &[String], st
         loaded.report(Severity::Error, "include-cycle", from, at, format!("`{file}` includes itself, directly or through another file"));
         return;
     }
-    if loaded.fragments.contains_key(&target) || loaded.files.iter().any(|f| f.path == target) {
+    if loaded.fragments.contains_key(&target) {
+        return;
+    }
+    // A project's shared block can also be included by its file; it was read already.
+    if let Some(index) = loaded.files.iter().position(|f| f.path == target) {
+        if loaded.origins.iter().any(|o| o.file == index && o.prefix[0] == "fragments")
+            && let Some(fragment) = loaded.decode::<Fragment>(index) {
+                loaded.fragments.insert(target, (index, fragment));
+            }
         return;
     }
     if !target.is_file() {

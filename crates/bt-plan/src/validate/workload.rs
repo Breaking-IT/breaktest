@@ -1,30 +1,30 @@
-//! Checks on scenarios and workloads.
+//! Checks on tests and workloads.
 
 use super::*;
 
 impl Checker<'_> {
-    pub(super) fn scenarios(&mut self) {
+    pub(super) fn tests(&mut self) {
         let plan = self.plan;
-        if plan.scenarios.is_empty() {
-            self.warning(0, &[], "no-scenarios", "the plan has no scenarios, so there is no load to run; flows can still be validated");
+        if plan.tests.is_empty() {
+            self.warning(0, &[], "no-tests", "the plan has no tests, so there is no load to run; flows can still be validated");
             return;
         }
-        let enabled: Vec<&String> = plan.scenarios.iter().filter(|(_, s)| s.enabled).map(|(id, _)| id).collect();
+        let enabled: Vec<&String> = plan.tests.iter().filter(|(_, s)| s.enabled).map(|(id, _)| id).collect();
         if enabled.len() > 1 {
             let names = enabled.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
-            self.warning(0, &at(&[], &["scenarios", enabled[1]]), "several-enabled-scenarios", format!("{names} are all enabled; a run then needs `--scenario`. Set `enabled: false` on the others"));
+            self.warning(0, &at(&[], &["tests", enabled[1]]), "several-enabled-tests", format!("{names} are all enabled; a run then needs `--test`. Set `enabled: false` on the others"));
         }
         let has_default_profile = plan.profiles.values().any(|p| p.default) || plan.profiles.len() == 1;
-        for (id, scenario) in &plan.scenarios {
-            let base = at(&[], &["scenarios", id, "workloads"]);
-            if scenario.workloads.is_empty() {
-                self.error(0, &base, "empty-scenario", format!("scenario `{id}` has no workloads"));
+        for (id, test) in &plan.tests {
+            let base = at(&[], &["tests", id, "workloads"]);
+            if test.workloads.is_empty() {
+                self.error(0, &base, "empty-test", format!("test `{id}` has no workloads"));
             }
-            if scenario.order == Some(Order::Sequence) && scenario.workloads.len() == 1 {
-                self.warning(0, &at(&[], &["scenarios", id, "order"]), "sequence-single", format!("scenario `{id}` has one workload, so `order: sequence` changes nothing"));
+            if test.order == Some(Order::Sequence) && test.workloads.len() == 1 {
+                self.warning(0, &at(&[], &["tests", id, "order"]), "sequence-single", format!("test `{id}` has one workload, so `order: sequence` changes nothing"));
             }
             let mut names = BTreeSet::new();
-            for (i, w) in scenario.workloads.iter().enumerate() {
+            for (i, w) in test.workloads.iter().enumerate() {
                 let here = at(&base, &[&i.to_string()]);
                 match plan.flows.get(&w.flow) {
                     Some(_) => {}
@@ -35,7 +35,7 @@ impl Checker<'_> {
                 }
                 let name = w.name.clone().unwrap_or_else(|| plan.flows.get(&w.flow).and_then(|f| f.name.clone()).unwrap_or_else(|| w.flow.clone()));
                 if !names.insert(name.clone()) {
-                    self.error(0, &here, "duplicate-workload-name", format!("two workloads in scenario `{id}` are called `{name}`; give one a `name` so their results stay apart"));
+                    self.error(0, &here, "duplicate-workload-name", format!("two workloads in test `{id}` are called `{name}`; give one a `name` so their results stay apart"));
                 }
                 match &w.profile {
                     Some(profile) if profile.contains("${") => self.text(0, &at(&here, &["profile"]), profile),

@@ -1,11 +1,24 @@
 <script lang="ts">
-  // The plan as a tree: flows with their steps, scenarios, profiles.
+  // The plan as a tree, in sections: settings, tests, flows, shared blocks, profiles, files.
   import { tick } from "svelte";
-  import type { OutlineNode } from "./backend";
+  import { nodeKey, type OutlineNode } from "./backend";
   import { accepts, movable, canInsert, canDisable, elements, elementGroups, type Placement } from "./plan-edit";
 
 
   let { nodes, selected, onSelect, onMove, onAdd, onNew, flags = [], onToggleFlag, onToggleEnabled, current = true }: { nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onNew: () => void; flags?: string[]; onToggleFlag: (node: OutlineNode) => void; onToggleEnabled: (node: OutlineNode) => void; current?: boolean } = $props();
+  const SECTIONS: { id: string; label: string; add?: string }[] = [
+    { id: "settings", label: "Settings" },
+    { id: "tests", label: "Tests" },
+    { id: "flows", label: "Flows", add: "flow" },
+    { id: "shared", label: "Shared", add: "fragment" },
+    { id: "profiles", label: "Profiles" },
+    { id: "files", label: "Files" },
+  ];
+  const fallback: Record<string, string> = { defaults: "settings", test: "tests", flow: "flows", fragment: "shared", headerProfile: "shared", profile: "profiles" };
+  const sectionOf = (node: OutlineNode) => node.section ?? fallback[node.kind] ?? "files";
+  // Settings is one row; the other sections show with a heading, Tests and Flows even when empty.
+  const sections = $derived(SECTIONS.map(section => ({ ...section, nodes: nodes.filter(node => sectionOf(node) === section.id) }))
+    .filter(section => section.nodes.length || (nodes.length && ["tests", "flows"].includes(section.id))));
   let menu = $state<{x: number; y: number; node: OutlineNode | null} | null>(null);
   let menuElement = $state<HTMLDivElement>();
   let insertion = $state<Placement>("inside");
@@ -28,7 +41,7 @@
     visit(nodes); return result;
   });
   const selectedNode = $derived(flattened.find(node => key(node) === selected));
-  const outer = $derived(selectedNode && flattened.find(node => node.path.join("/") === selectedNode.path.slice(0, -3).join("/") && node.kind !== "flow"));
+  const outer = $derived(selectedNode && flattened.find(node => (node.file ?? "") === (selectedNode.file ?? "") && node.path.join("/") === selectedNode.path.slice(0, -3).join("/") && node.kind !== "flow"));
   function begin(event: PointerEvent, node: OutlineNode) {
     movedPointer = false;
     if (event.button !== 0 || !current || !movable(node)) return;
@@ -48,7 +61,8 @@
     const fraction = (event.clientY - rect.top) / rect.height;
     let placement: Placement = fraction < .3 ? "before" : fraction > .7 ? "after" : "inside";
     if (!accepts(dragging, node, placement) && placement === "inside") placement = fraction < .5 ? "before" : "after";
-    drop = accepts(dragging, node, placement) ? { key: key(node), placement } : null;
+    // Items move within their own file.
+    drop = accepts(dragging, node, placement) && (dragging.file ?? "") === (node.file ?? "") ? { key: key(node), placement } : null;
     const scroller = element.closest<HTMLElement>(".tree");
     if (scroller) {
       const bounds = scroller.getBoundingClientRect();
@@ -67,12 +81,12 @@
   }
   function cancel() { pending = null; dragging = null; drop = null; }
   let expanded = $state<Record<string, boolean>>({});
-  const key = (node: OutlineNode) => node.path.join("/");
+  const key = (node: OutlineNode) => nodeKey(node);
   const isOpen = (node: OutlineNode, depth: number) => expanded[key(node)] ?? depth === 0;
   function all(open: boolean) {
     const next: Record<string, boolean> = {};
     function visit(items: OutlineNode[]) { for (const node of items) { next[key(node)] = open; visit(node.children); } }
-    visit(nodes); expanded = next;
+    visit(nodes); for (const section of SECTIONS) next[`section:${section.id}`] = open; expanded = next;
   }
   // Palette navigation reveals the selected node, including through collapsed ancestors.
   $effect(() => {
@@ -103,8 +117,11 @@
 
   const icons: Record<string, string> = {
     defaults: "⚙",
+    fragment: "◈",
+    headerProfile: "≡",
+    file: "▫",
     flow: "◆",
-    scenario: "▶",
+    test: "▶",
     workload: "◇",
     profile: "●",
     request: "→",
@@ -128,14 +145,24 @@
 <p class="drag-hint">Drop above/below a row to reorder · middle to nest</p>
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="outline-tree" oncontextmenu={(event) => context(event, null)}>
-  {@render branch(nodes, 0)}
+  {#each sections as section (section.id)}
+    {#if section.id === "settings"}{@render branch(section.nodes, 0)}
+    {:else}
+      {@const open = expanded[`section:${section.id}`] ?? true}
+      <div class="section">
+        <button class="section-head ghost" aria-expanded={open} onclick={() => expanded[`section:${section.id}`] = !open}><span class="caret">{open ? "▾" : "▸"}</span>{section.label}<span class="count">{section.nodes.length}</span></button>
+        {#if section.add}<button class="section-add ghost" disabled={!current} title="Add to {section.label}" aria-label="Add to {section.label}" onclick={() => onAdd(null, section.add!, "inside")}>+</button>{/if}
+      </div>
+      {#if open}{#if section.nodes.length}{@render branch(section.nodes, 0)}{:else}<p class="section-empty">None yet</p>{/if}{/if}
+    {/if}
+  {/each}
 </div>
 {#snippet branch(items: OutlineNode[], depth: number)}
   <ul>
     {#each items as node (key(node))}
       <li class:disabled-node={node.disabled}>
         <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div class="item" class:selected={selected === key(node)} class:dragging={dragging?.path.join("/") === key(node)} class:drop-before={drop?.key === key(node) && drop.placement === "before"} class:drop-after={drop?.key === key(node) && drop.placement === "after"} class:drop-inside={drop?.key === key(node) && drop.placement === "inside"} data-outline-path={key(node)} oncontextmenu={(event) => context(event, node)}>
+        <div class="item" class:selected={selected === key(node)} class:dragging={dragging && key(dragging) === key(node)} class:drop-before={drop?.key === key(node) && drop.placement === "before"} class:drop-after={drop?.key === key(node) && drop.placement === "after"} class:drop-inside={drop?.key === key(node) && drop.placement === "inside"} data-outline-path={key(node)} oncontextmenu={(event) => context(event, node)}>
           {#if node.children.length}
             <button class="disclosure ghost" style:margin-left="{4 + depth * 14}px" aria-label="{isOpen(node, depth) ? 'Collapse' : 'Expand'} {node.label}" aria-expanded={isOpen(node, depth)} onclick={() => expanded[key(node)] = !isOpen(node, depth)}>{isOpen(node, depth) ? "▾" : "▸"}</button>
           {:else}<span class="spacer" style:margin-left="{4 + depth * 14}px"></span>{/if}
@@ -157,7 +184,7 @@
   <button class="menu-backdrop" aria-label="Close add menu" onclick={() => menu = null} oncontextmenu={(event) => { event.preventDefault(); menu = null; }}></button>
   <div class="add-menu" bind:this={menuElement} role="dialog" aria-label="Add plan element" style:left="{menu.x}px" style:top="{menu.y}px">
     <strong>{menu.node?.label ?? "Plan"}</strong>
-    <button onclick={() => { menu = null; onNew(); }}>New test plan…</button>
+    <button onclick={() => { menu = null; onNew(); }}>New project…</button>
     <button disabled={!current} onclick={() => add("flow")}>Add flow</button>
     <button disabled={!current} onclick={() => add("fragment")}>Add reusable fragment</button>
     {#if menu.node}<button onclick={()=>{if(menu?.node)onToggleFlag(menu.node);menu=null;}}>Toggle flag</button>{/if}
@@ -234,7 +261,7 @@
     color: var(--warn);
   }
 
-  .icon.scenario {
+  .icon.test {
     color: var(--ok);
   }
 
@@ -256,4 +283,9 @@
   .tree-tools { display: flex; padding: 3px 8px 7px; gap: 4px; }
   .tree-tools button { font-size: 11px; padding: 2px 5px; }
   .count { margin-left: auto; color: var(--dim); font-size: 10px; flex: none; }
+  .section { display: flex; align-items: center; margin-top: 10px; border-top: 1px solid var(--line); padding-top: 4px; }
+  .section-head { flex: 1; justify-content: flex-start; gap: 6px; padding: 4px 8px; font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); border-radius: 0; }
+  .section-head .caret { width: 12px; text-align: center; }
+  .section-add { flex: none; width: 24px; height: 22px; padding: 0; justify-content: center; margin-right: 6px; color: var(--dim); }
+  .section-empty { margin: 2px 0 4px 34px; color: var(--dim); font-size: 11px; }
 </style>

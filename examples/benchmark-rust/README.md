@@ -46,7 +46,7 @@ translation time. To change delays, edit the `think` steps in `purchase.yaml`; c
 those profile variables alone does not change them. Native profiles currently contain
 variables, so protocol defaults live in separate entry-point files.
 
-This is a native equivalent of this reference scenario, not a general JMX importer or
+This is a native equivalent of this reference test, not a general JMX importer or
 proof of every JMeter feature. Multi-iteration cookie-reset policy and arbitrary Groovy
 translation are outside the single-iteration reference coverage.
 

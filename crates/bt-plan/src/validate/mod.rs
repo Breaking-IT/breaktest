@@ -49,7 +49,7 @@ pub fn validate(loaded: &mut Loaded) {
     c.profiles();
     for (id, flow) in &plan.flows {
         let base = at(&[], &["flows", id, "steps"]);
-        if flow.steps.is_empty() {
+        if flow.steps.is_empty() && !c.loaded.unreadable.contains(id) {
             c.warning(0, &base, "empty-steps", format!("flow `{id}` has no steps"));
         }
         c.steps(0, &base, &flow.steps);
@@ -61,7 +61,7 @@ pub fn validate(loaded: &mut Loaded) {
     }
     for (id, fragment) in &plan.fragments { c.steps(0, &at(&[], &["fragments",id,"steps"]), &fragment.steps); }
     c.flow_graph();
-    c.scenarios();
+    c.tests();
     c.unknown_variables();
 }
 

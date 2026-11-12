@@ -40,7 +40,7 @@ pub struct Program {
     /// Variables each profile sets, as (slot, value).
     pub profiles: IndexMap<String, Vec<(usize, Tpl)>>,
     pub default_profile: Option<String>,
-    pub scenarios: IndexMap<String, Scenario>,
+    pub tests: IndexMap<String, LoadTest>,
     pub cookies: bool,
     pub connect_timeout: Duration,
     pub response_timeout: Duration,
@@ -187,10 +187,10 @@ pub fn compile(loaded: &Loaded) -> Result<Program, Vec<String>> {
     }
 
     let fragments = plan.fragments.iter().map(|(id, f)| (id.clone(), c.steps(0, &f.steps, id, &["fragments".into(),id.clone(),"steps".into()]))).collect();
-    let mut scenarios = IndexMap::new();
-    for (id, scenario) in &plan.scenarios {
-        let workloads = scenario.workloads.iter().map(|w| c.workload(w)).collect();
-        scenarios.insert(id.clone(), Scenario { enabled: scenario.enabled, sequence: scenario.order == Some(m::Order::Sequence), workloads, setup: scenario.setup.clone(), teardown: scenario.teardown.clone() });
+    let mut tests = IndexMap::new();
+    for (id, test) in &plan.tests {
+        let workloads = test.workloads.iter().map(|w| c.workload(w)).collect();
+        tests.insert(id.clone(), LoadTest { enabled: test.enabled, sequence: test.order == Some(m::Order::Sequence), workloads, setup: test.setup.clone(), teardown: test.teardown.clone() });
     }
 
     let http = &plan.defaults.http;
@@ -215,7 +215,7 @@ pub fn compile(loaded: &Loaded) -> Result<Program, Vec<String>> {
         seed: plan.seed,
         profiles,
         default_profile,
-        scenarios,
+        tests,
         cookies: plan.defaults.cookies.enabled,
         connect_timeout: plan.defaults.http.connect_timeout.map(|d| d.0).unwrap_or(Duration::from_secs(10)),
         response_timeout: plan.defaults.http.response_timeout.map(|d| d.0).unwrap_or(Duration::from_secs(60)),

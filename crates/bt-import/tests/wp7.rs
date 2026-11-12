@@ -33,7 +33,7 @@ fn steps(plan: &Value) -> &Vec<Value> {
 #[test]
 fn throughput_timers_become_rate_limits_and_timers_take_variables() {
     let (plan, imported) = import("throughput.jmx");
-    let workload = &plan["scenarios"]["load"]["workloads"][0];
+    let workload = &plan["tests"]["load"]["workloads"][0];
     // At the top of the thread group: the whole workload's rate.
     assert_eq!(workload["maxRate"], "120/min", "{}", imported.yaml);
     assert!(workload.get("rateScope").is_none());
@@ -57,9 +57,9 @@ fn throughput_timers_become_rate_limits_and_timers_take_variables() {
 #[test]
 fn thread_groups_become_workloads_with_delays_schedules_and_open_models() {
     let (plan, imported) = import("workloads.jmx");
-    let scenario = &plan["scenarios"]["load"];
-    assert_eq!(scenario["order"], "sequence", "Run Thread Groups consecutively");
-    let workloads = scenario["workloads"].as_array().unwrap();
+    let test = &plan["tests"]["load"];
+    assert_eq!(test["order"], "sequence", "Run Thread Groups consecutively");
+    let workloads = test["workloads"].as_array().unwrap();
     let by_flow = |flow: &str| workloads.iter().find(|w| w["flow"] == flow).unwrap_or_else(|| panic!("no {flow} in {}", imported.yaml));
     // `${__P(users,4)}` writes its default; `bt run --users` overrides it as -J did.
     assert_eq!(by_flow("delayed"), &json!({ "flow": "delayed", "startAfter": "30s", "users": 4, "rampUp": "10s", "duration": "120s" }));

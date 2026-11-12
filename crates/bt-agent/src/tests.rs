@@ -278,7 +278,7 @@ fn fake_engine(f: &Fixture, body: &str) -> PathBuf {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
     path
 }
-const RUN_PLAN: &str = "version: 2\nname: Test\nflows:\n  main:\n    steps:\n      - think: 1ms\nscenarios:\n  smoke:\n    workloads:\n      - flow: main\n        users: 1\n        iterations: 1\n";
+const RUN_PLAN: &str = "version: 2\nname: Test\nflows:\n  main:\n    steps:\n      - think: 1ms\ntests:\n  smoke:\n    workloads:\n      - flow: main\n        users: 1\n        iterations: 1\n";
 #[cfg(unix)]
 #[test]
 fn validation_watchdog_reaps_child_without_status_polling() {
@@ -367,7 +367,7 @@ fn load_start_is_denied_by_default_and_stop_reaps_child() {
 #[test]
 fn correlation_apply_changes_only_explicit_target_and_keeps_comments() {
     let f = Fixture::new();
-    let text = "# correlation fixture\nversion: 2\nname: Test\nflows:\n  main:\n    steps:\n      - request:\n          name: Source\n          url: https://example.invalid/token # source comment\n      - request:\n          name: Target\n          url: https://example.invalid/use?token=recorded-value # target comment\n          headers:\n            X-Unrelated: recorded-value # keep literal\nscenarios:\n  smoke:\n    workloads:\n      - {flow: main, users: 1, iterations: 1}\n";
+    let text = "# correlation fixture\nversion: 2\nname: Test\nflows:\n  main:\n    steps:\n      - request:\n          name: Source\n          url: https://example.invalid/token # source comment\n      - request:\n          name: Target\n          url: https://example.invalid/use?token=recorded-value # target comment\n          headers:\n            X-Unrelated: recorded-value # keep literal\ntests:\n  smoke:\n    workloads:\n      - {flow: main, users: 1, iterations: 1}\n";
     f.write("plan.yaml", text);
     let mut server = f.server();
     server
@@ -498,7 +498,7 @@ fn jmx_preview_does_not_read_external_assets_or_inflate_zip() {
 #[test]
 fn validate_from_runs_selected_suffix_and_removes_temporary_on_drop() {
     let f = Fixture::new();
-    let text = "version: 2\nname: Test\nflows:\n  main:\n    steps:\n      - think: 1ms\n      - think: 2ms\n      - think: 3ms\n  other:\n    steps:\n      - think: 4ms\nscenarios:\n  all:\n    workloads:\n      - {flow: main, users: 10, iterations: 8}\n      - {flow: other, users: 20, iterations: 5}\n";
+    let text = "version: 2\nname: Test\nflows:\n  main:\n    steps:\n      - think: 1ms\n      - think: 2ms\n      - think: 3ms\n  other:\n    steps:\n      - think: 4ms\ntests:\n  all:\n    workloads:\n      - {flow: main, users: 10, iterations: 8}\n      - {flow: other, users: 20, iterations: 5}\n";
     f.write("plan.yaml", text);
     let exe = fake_engine(
         &f,
@@ -527,7 +527,7 @@ exec sleep 30"#,
         json!([{"think":"2ms"},{"think":"3ms"}])
     );
     assert_eq!(
-        value["scenarios"],
+        value["tests"],
         json!({"agent":{"workloads":[{"flow":"main","users":1,"iterations":1}]}})
     );
     assert_eq!(fs::read_to_string(f.path.join("plan.yaml")).unwrap(), text);
@@ -746,4 +746,170 @@ fn stale_validation_temporaries_of_dead_servers_are_removed() {
     assert!(f.path.join(&own).exists());
     assert!(f.path.join(".bt-validate-notapid.yaml").exists());
     assert!(f.path.join("plan.yaml").exists());
+}
+
+const MANIFEST: &str = "version: 2\nname: Project\ntests:\n  smoke:\n    workloads:\n      - {flow: main, users: 1, iterations: 1}\n";
+const MAIN_FLOW: &str = "# the main flow\nname: Main\nsteps:\n  - call: home\n  - think: 1ms\n";
+const HOME: &str = "steps:\n  - think: 2ms\n";
+fn project(f: &Fixture) {
+    fs::create_dir_all(f.path.join("flows")).unwrap();
+    fs::create_dir_all(f.path.join("shared")).unwrap();
+    f.write("breaktest.yaml", MANIFEST);
+    f.write("flows/main.yaml", MAIN_FLOW);
+    f.write("shared/home.yaml", HOME);
+}
+
+#[test]
+fn project_tools_open_edit_create_and_delete_files() {
+    let f = Fixture::new();
+    project(&f);
+    let mut server = f.server();
+    // The folder opens at its manifest and lists the project's files.
+    let opened = server.call("plan_open", &json!({"path":"."})).unwrap();
+    assert!(opened["path"].as_str().unwrap().ends_with("breaktest.yaml"));
+    assert_eq!(opened["text"], MANIFEST);
+    let files: Vec<&str> = opened["files"].as_array().unwrap().iter().map(|f| f["file"].as_str().unwrap()).collect();
+    assert_eq!(files, ["breaktest.yaml", "flows/main.yaml", "shared/home.yaml"]);
+    assert_eq!(server.call("plan_check", &json!({})).unwrap()["ok"], true);
+
+    // A flow file is edited by its own paths; comments stay.
+    let flow = server.call("plan_open", &json!({"path":".","file":"flows/main.yaml"})).unwrap();
+    assert_eq!(flow["text"], MAIN_FLOW);
+    assert_eq!(server.call("node_get", &json!({"file":"flows/main.yaml","path":["steps","1","think"]})).unwrap(), json!("1ms"));
+    let saved = server.call("node_set", &json!({"file":"flows/main.yaml","path":["steps","1","think"],"value":"5ms","expectedText":MAIN_FLOW})).unwrap();
+    assert_eq!(saved["status"], "saved");
+    let on_disk = fs::read_to_string(f.path.join("flows/main.yaml")).unwrap();
+    assert!(on_disk.starts_with("# the main flow") && on_disk.contains("5ms"), "{on_disk}");
+
+    // The outline names each node's file; diagnostics point into the file.
+    let outline = server.call("plan_outline", &json!({})).unwrap();
+    assert!(outline["nodes"].as_array().unwrap().iter().any(|n| n["file"] == "flows/main.yaml" && n["kind"] == "flow"));
+    server.call("plan_patch", &json!({"file":"shared/home.yaml","find":"think: 2ms","replace":"think: nonsense","expectedText":HOME})).unwrap();
+    let checked = server.call("plan_check", &json!({})).unwrap();
+    assert_eq!(checked["ok"], false);
+    assert!(checked["diagnostics"].as_array().unwrap().iter().any(|d| d["file"].as_str().unwrap().ends_with("shared/home.yaml")), "{checked}");
+
+    // Search covers every file and says which.
+    let found = server.call("plan_search", &json!({"query":"think"})).unwrap();
+    let in_files: Vec<&str> = found["matches"].as_array().unwrap().iter().map(|m| m["file"].as_str().unwrap()).collect();
+    assert_eq!(in_files, ["flows/main.yaml", "shared/home.yaml"]);
+
+    // New flows are files; a second one with the same id is refused, and so are bad names.
+    let created = server.call("file_create", &json!({"file":"flows/checkout.yaml","text":"name: Checkout\nsteps:\n  - think: 1ms\n"})).unwrap();
+    assert_eq!(created["status"], "created");
+    assert!(server.call("file_create", &json!({"file":"flows/checkout.yaml","text":"steps: []\n"})).unwrap_err().contains("already exists"));
+    assert!(server.call("file_create", &json!({"file":"data/x.yaml","text":"steps: []\n"})).is_err());
+    assert!(server.call("file_create", &json!({"file":"flows/../x.yaml","text":"steps: []\n"})).is_err());
+    // A reference outside the folder is refused before anything is written.
+    let outside = server.call("file_create", &json!({"file":"flows/leak.yaml","text":"steps:\n  - csv: {file: /etc/passwd}\n"})).unwrap_err();
+    assert!(outside.contains("outside the plan folder"), "{outside}");
+    assert!(!f.path.join("flows/leak.yaml").exists());
+
+    // Deleting needs the current text; what still names the flow shows up in diagnostics.
+    let text = fs::read_to_string(f.path.join("flows/main.yaml")).unwrap();
+    assert!(server.call("file_delete", &json!({"file":"flows/main.yaml","expectedText":"stale"})).is_err());
+    let deleted = server.call("file_delete", &json!({"file":"flows/main.yaml","expectedText":text})).unwrap();
+    assert!(!f.path.join("flows/main.yaml").exists());
+    assert!(deleted["diagnostics"].as_array().unwrap().iter().any(|d| d["code"] == "unknown-flow"), "{deleted}");
+    assert!(server.call("file_delete", &json!({"file":"breaktest.yaml","expectedText":MANIFEST})).is_err());
+}
+
+#[test]
+fn single_file_plans_have_no_project_files() {
+    let f = Fixture::new();
+    f.write("plan.yaml", RUN_PLAN);
+    let mut server = f.server();
+    let opened = server.call("plan_open", &json!({"path":"plan.yaml"})).unwrap();
+    assert!(opened.get("files").is_none());
+    assert!(server.call("node_get", &json!({"file":"flows/main.yaml","path":["steps"]})).unwrap_err().contains("single file"));
+    assert!(server.call("file_create", &json!({"file":"flows/a.yaml","text":"steps: []\n"})).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn project_with_studio_edits_live_file_saves_others_and_validates_the_whole() {
+    use std::net::TcpListener;
+    use std::os::unix::fs::PermissionsExt;
+    use std::sync::atomic::AtomicBool;
+    let f = Fixture::new();
+    project(&f);
+    let manifest = f.path.join("breaktest.yaml").canonicalize().unwrap();
+    let flow = f.path.join("flows/main.yaml").canonicalize().unwrap();
+    let home = f.path.join("shared/home.yaml").canonicalize().unwrap();
+    // Studio shows flows/main.yaml with an unsaved change, and has unsaved text for home.
+    let live_text = MAIN_FLOW.replace("think: 1ms", "think: 7ms");
+    let live = Arc::new(Mutex::new(live_text.clone()));
+    let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let done = Arc::new(AtomicBool::new(false));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    fs::create_dir(f.path.join(".bt")).unwrap();
+    let discovery = f.path.join(".bt/studio.json");
+    fs::write(&discovery, json!({"port":listener.local_addr().unwrap().port(),"token":"test"}).to_string()).unwrap();
+    fs::set_permissions(&discovery, fs::Permissions::from_mode(0o600)).unwrap();
+    let worker = {
+        let (live, requests, done) = (live.clone(), requests.clone(), done.clone());
+        let (manifest, flow, home) = (manifest.clone(), flow.clone(), home.clone());
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !done.load(Ordering::Relaxed) && Instant::now() < deadline {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(2));
+                    continue;
+                };
+                stream.set_nonblocking(false).unwrap();
+                let mut line = String::new();
+                BufReader::new(stream.try_clone().unwrap()).read_line(&mut line).unwrap();
+                let request: Value = serde_json::from_str(&line).unwrap();
+                requests.lock().unwrap().push(request.clone());
+                let result = match request["method"].as_str().unwrap() {
+                    "snapshot" => json!({"path":manifest,"file":flow,"text":*live.lock().unwrap(),"dirtyFiles":{home.to_string_lossy():"steps:\n  - think: 9ms\n"}}),
+                    "propose_edit" => {
+                        assert_eq!(request["params"]["file"], json!(flow));
+                        *live.lock().unwrap() = request["params"]["text"].as_str().unwrap().into();
+                        json!({"status":"applied","saved":false})
+                    }
+                    "files_changed" | "validation" => json!({"status":"ok"}),
+                    other => panic!("Unexpected bridge request: {other}"),
+                };
+                writeln!(stream, "{}", json!({"result":result})).unwrap();
+            }
+        })
+    };
+    let ran = f.path.join("ran.yaml");
+    let exe = fake_engine(&f, &format!(r#"cp "$2" '{}'; printf '%s\n' '{{"type":"sample","name":"Think","ok":true,"sourcePath":["flows","main","steps","1","think"]}}'"#, ran.display()));
+    let mut server = Server::new(&f.path, exe, false, false).unwrap();
+    let opened = server.call("plan_open", &json!({"path":".","file":"flows/main.yaml"})).unwrap();
+    assert_eq!(opened["studio"], true);
+    assert_eq!(opened["text"], live_text);
+
+    // The editor's file is edited live in Studio.
+    let edit = server.call("plan_patch", &json!({"file":"flows/main.yaml","find":"name: Main","replace":"name: Live","expectedText":live_text})).unwrap();
+    assert_eq!(edit["status"], "applied");
+    assert_eq!(fs::read_to_string(&flow).unwrap(), MAIN_FLOW);
+    // A file with unsaved text in Studio that is not in its editor is not written.
+    let unsaved = server.call("plan_patch", &json!({"file":"shared/home.yaml","find":"9ms","replace":"3ms","expectedText":"steps:\n  - think: 9ms\n"})).unwrap_err();
+    assert!(unsaved.contains("unsaved changes in Studio"), "{unsaved}");
+    // Any other file is saved, and Studio is told.
+    let saved = server.call("plan_patch", &json!({"find":"name: Project","replace":"name: Renamed","expectedText":MANIFEST})).unwrap();
+    assert_eq!(saved["status"], "saved");
+    assert!(fs::read_to_string(&manifest).unwrap().contains("name: Renamed"));
+    assert!(requests.lock().unwrap().iter().any(|r| r["method"] == "files_changed" && r["params"]["files"][0] == json!(manifest)));
+
+    // Validation runs the project as Studio shows it, in the project folder.
+    assert_eq!(server.call("validate", &json!({})).unwrap()["started"], true);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let status = loop {
+        let status = server.call("run_status", &json!({})).unwrap();
+        if status["state"] == "finished" { break status; }
+        assert!(Instant::now() < deadline, "{status}");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let plan = fs::read_to_string(&ran).unwrap();
+    assert!(plan.contains("name: Live") && plan.contains("think: 7ms") && plan.contains("think: 9ms") && plan.contains("name: Renamed"), "{plan}");
+    assert_eq!(status["events"][0]["sourceFile"], "flows/main.yaml");
+    assert_eq!(status["events"][0]["sourceFilePath"], json!(["steps", "1", "think"]));
+    drop(server);
+    done.store(true, Ordering::Relaxed);
+    worker.join().unwrap();
 }

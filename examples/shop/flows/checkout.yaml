@@ -1,0 +1,33 @@
+# yaml-language-server: $schema=../../../schemas/flow.schema.json
+name: Purchase
+steps:
+  - csv:
+      file: data/customers.csv   # paths are relative to the project folder
+  - call: home
+  - transaction:
+      name: Checkout
+      steps:
+        - request:
+            name: Pay
+            method: POST
+            path: /api/checkout
+            useHeaders: [api, json]
+            before:
+              - script: {file: scripts/iban.js}
+            body:
+              json:
+                email: ${email}
+                name: ${firstName}
+                iban: ${iban}
+            extract:
+              orderId: {jsonpath: $.id}
+            assert:
+              - status: [200, 201]
+              - maxDuration: 2s
+        - request:
+            name: Order status
+            path: /api/orders/${orderId}
+            useHeaders: [api]
+            assert:
+              - jsonpath: $.status
+                equals: paid

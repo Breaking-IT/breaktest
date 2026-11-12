@@ -42,7 +42,7 @@ declare const vu: {
   readonly number: number;
   /** The iteration, from 0. */
   readonly iteration: number;
-  /** The name of the user's workload; empty in scenario setup and teardown. */
+  /** The name of the user's workload; empty in test setup and teardown. */
   readonly workload: string;
   /** When this user started. */
   readonly startedAt: Date;

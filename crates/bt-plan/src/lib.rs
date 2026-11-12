@@ -13,27 +13,39 @@ pub mod validate;
 pub mod write;
 
 pub use diag::{Diagnostic, Severity};
-pub use load::{Loaded, load, load_text};
+pub use load::{Buffers, Loaded, load, load_buffers, load_text};
 
-/// Loads a plan and runs every static check on it.
+/// Loads a plan, or a project folder, and runs every static check on it.
 pub fn check(path: &std::path::Path) -> Loaded {
-    let mut loaded = load(path);
-    validate::validate(&mut loaded);
-    loaded.diagnostics.sort_by(|a, b| (&a.file, a.line, a.column, a.severity).cmp(&(&b.file, b.line, b.column, b.severity)));
-    loaded
+    finish(load(path))
 }
 
 /// As [`check`], for text that is being edited and may not be saved yet.
 pub fn check_text(path: &std::path::Path, text: &str) -> Loaded {
-    let mut loaded = load_text(path, Some(text));
+    finish(load_text(path, Some(text)))
+}
+
+/// As [`check`], with unsaved editor text for any of the plan's files.
+pub fn check_buffers(path: &std::path::Path, buffers: Buffers) -> Loaded {
+    finish(load_buffers(path, buffers))
+}
+
+fn finish(mut loaded: Loaded) -> Loaded {
     validate::validate(&mut loaded);
-    loaded.diagnostics.sort_by(|a, b| (&a.file, a.line, a.column, a.severity).cmp(&(&b.file, b.line, b.column, b.severity)));
+    loaded.diagnostics.sort_by(|a, b| (&a.file, a.line, a.column, a.severity, a.code, &a.message).cmp(&(&b.file, b.line, b.column, b.severity, b.code, &b.message)));
+    // A shared block that is also included is checked twice.
+    loaded.diagnostics.dedup();
     loaded
 }
 
 /// The JSON Schema of the plan format, for editors.
 pub fn schema() -> serde_json::Value {
     serde_json::to_value(schemars::schema_for!(model::Plan)).expect("schema")
+}
+
+/// The JSON Schema of a flow file in a project's `flows/` folder.
+pub fn flow_schema() -> serde_json::Value {
+    serde_json::to_value(schemars::schema_for!(model::Flow)).expect("schema")
 }
 
 /// The JSON Schema of an included file.

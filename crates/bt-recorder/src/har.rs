@@ -485,7 +485,7 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
             }
         }
     }
-    let _ = writeln!(out, "\nscenarios:\n  recorded:\n    workloads:\n      - flow: recorded\n        users: 1\n        iterations: 1");
+    let _ = writeln!(out, "\ntests:\n  recorded:\n    workloads:\n      - flow: recorded\n        users: 1\n        iterations: 1");
     Converted { yaml: out, files, notes, requests: counter, transactions: transactions.len() }
 }
 

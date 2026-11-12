@@ -59,6 +59,6 @@ flows:
             - request: {name: Request 38, path: /request/37}
             - request: {name: Request 39, path: /request/38}
             - request: {name: Request 40, path: /request/39}
-scenarios:
+tests:
   one:
     workloads: [{flow: main, users: 1, duration: 30s, pacing: {fixed: 40ms}, onError: stopTest}]

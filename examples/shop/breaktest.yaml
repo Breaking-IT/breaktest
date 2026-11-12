@@ -1,0 +1,58 @@
+# yaml-language-server: $schema=../../schemas/plan.schema.json
+#
+# Example project. Point the profiles at a service you own before running it.
+#   bt check examples/shop
+#
+# This file holds the project-wide parts: settings, profiles and tests. Each flow is a file
+# in flows/, each shared block a file in shared/. Paths are relative to this folder.
+version: 2
+name: Shop
+description: Browsing and checkout for the example shop
+
+defaults:
+  http:
+    baseUrl: ${baseUrl}        # from the profile each workload runs with
+    connectTimeout: 10s
+    responseTimeout: 60s
+  headers:
+    User-Agent: BreakTest
+
+headerProfiles:
+  api:
+    Accept: application/json
+  json:
+    Content-Type: application/json
+
+# Environments. A workload picks one; validation uses the default one.
+profiles:
+  local:
+    default: true
+    variables:
+      baseUrl: http://localhost
+  acceptance:
+    variables:
+      baseUrl: https://shop.acceptance.example
+
+# Tests: how many users run which flow. The enabled one runs; pick another with --test.
+tests:
+  load:
+    workloads:
+      - flow: browse
+        name: Browsers
+        users: 20
+        rampUp: 1m
+        duration: 10m
+        pacing: {fixed: 15s}
+        profile: acceptance
+      - flow: checkout
+        name: Buyers
+        rate: 6/min
+        arrivals: random
+        duration: 10m
+        maxUsers: 20
+        profile: acceptance
+  smoke:
+    enabled: false
+    workloads:
+      - {flow: browse, users: 1, iterations: 1}
+      - {flow: checkout, users: 1, iterations: 1}

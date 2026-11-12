@@ -35,7 +35,7 @@ fn fixture(steps: &str, workloads: &str, csv: &str) -> (PathBuf, bt_plan::load::
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("data.csv"), csv).unwrap();
     let yaml = format!(
-        "version: 2\nname: Native data\ndefaults: {{http: {{baseUrl: '{}'}}}}\nprofiles:\n  local:\n    variables: {{greeting: '${{upper(hello)}}'}}\nflows:\n  main:\n    steps:\n{steps}\nscenarios:\n  run:\n    workloads:\n{workloads}\n",
+        "version: 2\nname: Native data\ndefaults: {{http: {{baseUrl: '{}'}}}}\nprofiles:\n  local:\n    variables: {{greeting: '${{upper(hello)}}'}}\nflows:\n  main:\n    steps:\n{steps}\ntests:\n  run:\n    workloads:\n{workloads}\n",
         server()
     );
     let path = dir.join("plan.yaml");
@@ -46,7 +46,7 @@ fn fixture(steps: &str, workloads: &str, csv: &str) -> (PathBuf, bt_plan::load::
 }
 fn options() -> Options {
     Options {
-        scenario: None,
+        test: None,
         profile: None,
         workers: Some(2),
         insecure: false,
@@ -203,7 +203,7 @@ fn csv_explicit_names_header_skip_unquoted_and_stop_test() {
 }
 #[test]
 fn invalid_native_configuration_has_clear_checks() {
-    let yaml = "version: 2\nname: invalid\nflows:\n  main:\n    steps:\n      - counter: {variable: n, step: 0, start: 10, max: 1, format: abc}\n      - random: {variable: r, min: 10, max: 1}\n      - if: {condition: '${n} matches \"[\"', then: []}\nscenarios: {}\n";
+    let yaml = "version: 2\nname: invalid\nflows:\n  main:\n    steps:\n      - counter: {variable: n, step: 0, start: 10, max: 1, format: abc}\n      - random: {variable: r, min: 10, max: 1}\n      - if: {condition: '${n} matches \"[\"', then: []}\ntests: {}\n";
     let loaded = bt_plan::check_text(std::path::Path::new("/tmp/wp5-invalid.yaml"), yaml);
     for code in [
         "counter-step",
@@ -229,7 +229,7 @@ fn counters_reset_each_iteration_per_user() {
     );
     assert_eq!(names(&run(&loaded)), [("n5".into(), 3), ("n6".into(), 3)].into());
     std::fs::remove_dir_all(dir).unwrap();
-    let yaml = "version: 2\nname: invalid\nflows:\n  main:\n    steps:\n      - counter: {variable: n, perUser: false, resetEachIteration: true}\nscenarios: {}\n";
+    let yaml = "version: 2\nname: invalid\nflows:\n  main:\n    steps:\n      - counter: {variable: n, perUser: false, resetEachIteration: true}\ntests: {}\n";
     let loaded = bt_plan::check_text(std::path::Path::new("/tmp/wp7-counter.yaml"), yaml);
     assert!(loaded.diagnostics.iter().any(|d| d.code == "counter-reset"), "{:?}", loaded.diagnostics);
 }
