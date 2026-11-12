@@ -94,6 +94,7 @@ fn steps_of(plan: &Plan, steps: &[Step], base: &[String], line: &dyn Fn(&[String
                 Step::Dummy(d) => (d.name.clone(), "dummy".into()),
                 Step::Transaction(t) => (t.name.clone(), String::new()),
                 Step::Parallel(p) => ("Parallel".into(), format!("{} at once", p.max_concurrency.unwrap_or(6))),
+                Step::Background(b) => (b.name.clone(), "background".into()),
                 Step::Repeat(r) => ("Repeat".into(), format!("{} times", r.count.as_text())),
                 Step::While(w) => ("While".into(), w.condition.clone()),
                 Step::If(branch) => ("If".into(), branch.condition.clone()),

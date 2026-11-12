@@ -61,6 +61,8 @@ pub enum Node {
         max: usize,
         steps: Vec<Node>,
     },
+    /// Steps that run beside the rest of the flow (`background`).
+    Background(Box<Background>),
     Repeat {
         count: Count,
         index: Option<usize>,
@@ -89,6 +91,15 @@ pub enum Node {
     },
     /// Wait for a turn at a rate.
     Throttle(Throttle),
+}
+
+pub struct Background {
+    pub name: String,
+    pub steps: Vec<Node>,
+    pub on_iteration_end: m::BackgroundEnd,
+    pub if_running: m::IfRunning,
+    pub on_error: m::BackgroundError,
+    pub on_test_end: m::BackgroundFinal,
 }
 
 pub struct Choice {
@@ -215,6 +226,18 @@ impl Compiler<'_> {
                         delay: t.delay.as_ref().map(|d| self.think(d)),
                         pacing: t.pacing.as_ref().map(|d| self.think(d)),
                     });
+                }
+                m::Step::Background(b) => {
+                    self.background = true;
+                    let steps = self.steps(file, &b.steps, place, &children_path);
+                    out.push(Node::Background(Box::new(Background {
+                        name: b.name.clone(),
+                        steps,
+                        on_iteration_end: b.on_iteration_end.unwrap_or_default(),
+                        if_running: b.if_running.unwrap_or_default(),
+                        on_error: b.on_error.unwrap_or_default(),
+                        on_test_end: b.on_test_end.unwrap_or_default(),
+                    })));
                 }
                 m::Step::Parallel(p) => {
                     let steps = self.steps(file, &p.steps, place, &children_path);

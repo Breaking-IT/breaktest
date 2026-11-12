@@ -157,6 +157,8 @@ pub enum Step {
     Transaction(Transaction),
     /// Run steps at the same time, as a browser fetches page resources.
     Parallel(Parallel),
+    /// Run steps beside the rest of the flow (fork controller).
+    Background(Background),
     /// Run steps a number of times.
     Repeat(Repeat),
     /// Run steps while a condition holds.
@@ -200,6 +202,8 @@ enum StepBody {
     Transaction(Transaction),
     /// Run steps at the same time, as a browser fetches page resources.
     Parallel(Parallel),
+    /// Run steps beside the rest of the flow (fork controller).
+    Background(Background),
     /// Run steps a number of times.
     Repeat(Repeat),
     /// Run steps while a condition holds.
@@ -262,6 +266,7 @@ impl<'de> Deserialize<'de> for Step {
                         "request" => Step::Request(map.next_value()?),
                         "transaction" => Step::Transaction(map.next_value()?),
                         "parallel" => Step::Parallel(map.next_value()?),
+                        "background" => Step::Background(map.next_value()?),
                         "repeat" => Step::Repeat(map.next_value()?),
                         "while" => Step::While(map.next_value()?),
                         "if" => Step::If(map.next_value()?),
@@ -283,7 +288,7 @@ impl<'de> Deserialize<'de> for Step {
                         "dummy" => Step::Dummy(map.next_value()?),
                         "script" => Step::Script(map.next_value()?),
                         "throttle" => Step::Throttle(map.next_value()?),
-                        other => return Err(serde::de::Error::unknown_variant(other, &["request", "transaction", "parallel", "repeat", "while", "if", "forEach", "include", "think", "csv", "counter", "random", "set", "script", "throttle"])),
+                        other => return Err(serde::de::Error::unknown_variant(other, &["request", "transaction", "parallel", "background", "repeat", "while", "if", "forEach", "include", "think", "csv", "counter", "random", "set", "script", "throttle"])),
                     });
                 }
                 let step = step.ok_or_else(|| serde::de::Error::custom("a step must contain an element"))?;
@@ -300,6 +305,7 @@ impl Serialize for Step {
             Step::Request(value) => StepBody::Request(value.clone()),
             Step::Transaction(value) => StepBody::Transaction(value.clone()),
             Step::Parallel(value) => StepBody::Parallel(value.clone()),
+            Step::Background(value) => StepBody::Background(value.clone()),
             Step::Repeat(value) => StepBody::Repeat(value.clone()),
             Step::While(value) => StepBody::While(value.clone()),
             Step::If(value) => StepBody::If(value.clone()),
@@ -340,6 +346,7 @@ impl Step {
             Step::Request(_) => "request",
             Step::Transaction(_) => "transaction",
             Step::Parallel(_) => "parallel",
+            Step::Background(_) => "background",
             Step::Repeat(_) => "repeat",
             Step::While(_) => "while",
             Step::If(_) => "if",
