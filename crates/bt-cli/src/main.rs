@@ -129,6 +129,21 @@ enum Command {
         #[arg(long, value_enum, default_value_t = UploadMode::Save)]
         uploads: UploadMode,
     },
+    /// Create a plan from curl commands, as browsers copy them ("Copy as cURL").
+    ImportCurl {
+        /// The command, quoted as one argument: `bt import-curl 'curl -H … https://…'`.
+        /// Several commands may be given, one per line. Omit it to use `--file`.
+        command: Option<String>,
+        /// Read the commands from this file; `-` reads standard input.
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// Where to write the plan. Default: print it.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Name of the plan.
+        #[arg(long, default_value = "curl")]
+        name: String,
+    },
     /// Print the JSON Schema of the plan format, for editors.
     Schema {
         /// Schema of an included file (a list of steps) instead of a whole plan.
@@ -288,6 +303,52 @@ fn main() -> ExitCode {
                 Err(message) => {
                     eprintln!("{message}");
                     ExitCode::from(2)
+                }
+            }
+        }
+        Command::ImportCurl { command, file, out, name } => {
+            let text = match (&file, command) {
+                (Some(path), _) if path.as_os_str() == "-" => {
+                    let mut text = String::new();
+                    std::io::Read::read_to_string(&mut std::io::stdin(), &mut text).map(|_| text).map_err(|e| format!("cannot read standard input: {e}"))
+                }
+                (Some(path), _) => std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display())),
+                (None, Some(command)) => Ok(command),
+                (None, None) => Err("give the curl command, quoted, or --file".to_owned()),
+            };
+            let text = match text {
+                // `bt import-curl -X POST https://…` without the leading word.
+                Ok(text) if !text.trim_start().starts_with("curl") && !text.trim_start().starts_with("$ curl") && !text.trim_start().starts_with("'curl") => Ok(format!("curl {text}")),
+                other => other,
+            };
+            let dir = file.as_ref().filter(|f| f.as_os_str() != "-").and_then(|f| f.parent().map(std::path::Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("."));
+            let converted = text.and_then(|text| bt_recorder::curl::convert(&text, &dir, &name));
+            match converted {
+                Ok(converted) => {
+                    let written = match &out {
+                        Some(out) => bt_recorder::har::write(out, &converted),
+                        None => {
+                            print!("{}", converted.yaml);
+                            Ok(())
+                        }
+                    };
+                    if let Err(message) = written {
+                        eprintln!("error: {message}");
+                        return ExitCode::FAILURE;
+                    }
+                    if matches!(format, Format::Json) && out.is_some() {
+                        println!("{}", serde_json::json!({"path":out,"requests":converted.requests,"files":converted.files.len(),"notes":converted.notes}));
+                    } else {
+                        for note in &converted.notes { eprintln!("note: {note}"); }
+                        if let Some(out) = &out {
+                            eprintln!("{}: {} request(s), {} file(s) saved", out.display(), converted.requests, converted.files.len());
+                        }
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(message) => {
+                    eprintln!("error: {message}");
+                    ExitCode::FAILURE
                 }
             }
         }

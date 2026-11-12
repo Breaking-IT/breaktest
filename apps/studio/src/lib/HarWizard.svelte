@@ -1,6 +1,8 @@
 <script lang="ts">
   // Import a HAR recording as a new plan: choose the file, the hosts, and how to shape it.
+  // Or paste curl commands ("Copy as cURL"), which become a plan in one step.
   import { groupHosts, groupSelection } from "./host-groups";
+  import { countCurl, curlPlanName, looksLikeCurl } from "./curl-paste";
   import type { Backend, HarAnalysis, HarOptions } from "./backend";
 
   let { api, initial = null, onClose, onImported }: { api: Backend; initial?: string | null; onClose: () => void; onImported: (path: string, notes: string[]) => void } = $props();
@@ -24,6 +26,41 @@
   let maxMs = $state(25000);
   let uploads = $state<"saveFiles" | "referenceOnly" | "recordedBody">("saveFiles");
   let out = $state("");
+
+  let source = $state<"har" | "curl">("har");
+  let curlText = $state("");
+  let curlOut = $state("");
+  const curlCount = $derived(countCurl(curlText));
+  const curlName = $derived(curlPlanName(curlText));
+
+  async function finishCurl() {
+    if (!looksLikeCurl(curlText)) {
+      problem = "Paste a command that starts with curl.";
+      return;
+    }
+    let target = curlOut.trim() || `${curlName}.yaml`;
+    // A bare file name has no folder yet: ask where to save it.
+    if (!/[\\/]/.test(target)) {
+      const picked = await api.pickSavePlan(target);
+      if (!picked) return;
+      target = picked;
+      curlOut = picked;
+    }
+    busy = true;
+    problem = "";
+    try {
+      const result = await api.curlImport(curlText, target, curlName);
+      onImported(result.path, [`Imported ${result.requests} request${result.requests === 1 ? "" : "s"} from curl`, ...result.notes]);
+    } catch (error) {
+      problem = String(error);
+    }
+    busy = false;
+  }
+
+  async function browseCurl() {
+    const picked = await api.pickSavePlan(curlOut.trim() || `${curlName}.yaml`);
+    if (picked) curlOut = picked;
+  }
 
   const chosen = $derived(Object.entries(hosts).filter(([, on]) => on).map(([host]) => host));
   const rangeProblem = $derived((delay === "random" || delay === "gaussian") && minMs > maxMs ? "The shortest pause cannot be longer than the longest." : "");
@@ -89,16 +126,36 @@
 <div class="backdrop" onclick={onClose}>
   <div class="wizard" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.key === "Escape" && onClose()}>
     <header>
-      <h3>Import HAR</h3>
+      <h3>{source === "curl" ? "Import curl" : "Import HAR"}</h3>
+      {#if source === "har"}
       <ol>
         <li class:on={step === 1}>File</li>
         <li class:on={step === 2}>Hosts</li>
         <li class:on={step === 3}>Options</li>
       </ol>
+      {/if}
     </header>
 
     <div class="body">
       {#if step === 1}
+        <div class="source" role="tablist">
+          <button role="tab" class:on={source === "har"} aria-selected={source === "har"} onclick={() => ((source = "har"), (problem = ""))}>HAR file</button>
+          <button role="tab" class:on={source === "curl"} aria-selected={source === "curl"} onclick={() => ((source = "curl"), (problem = ""))}>Paste curl</button>
+        </div>
+      {/if}
+      {#if step === 1 && source === "curl"}
+        <p>Paste one or more curl commands, for example from the browser's network tab (Copy → Copy as cURL, or Copy all as cURL).</p>
+        <textarea class="mono curl" rows="10" spellcheck="false" placeholder={"curl 'https://shop.example.com/api/cart' \\\n  -H 'accept: application/json' \\\n  --data-raw '{\"item\":7}'"} bind:value={curlText}></textarea>
+        {#if curlText.trim()}
+          {#if curlCount}<p class="ok small">{curlCount} curl command{curlCount === 1 ? "" : "s"}</p>{:else}<p class="bad small">No curl command found.</p>{/if}
+        {/if}
+        <p class="dim small">Headers, cookies, data and form fields, authentication, proxy, <span class="mono">--resolve</span>, timeouts, redirects and client certificates are taken over. Files named with <span class="mono">@file</span> are read from the plan's folder.</p>
+        <label class="row out">
+          <span>Save plan as</span>
+          <input class="mono" bind:value={curlOut} placeholder={`${curlName}.yaml`} />
+          <button onclick={browseCurl}>Browse…</button>
+        </label>
+      {:else if step === 1}
         <p>Select a HAR file captured with a HAR recorder or your browser's network tab.</p>
         <div class="file">
           <button onclick={choose} disabled={busy}>Choose HAR file…</button>
@@ -186,7 +243,9 @@
       <button class="ghost" onclick={onClose}>Cancel</button>
       <span class="spacer"></span>
       <button onclick={() => (step -= 1)} disabled={step === 1}>Back</button>
-      {#if step < 3}
+      {#if source === "curl"}
+        <button class="primary" onclick={finishCurl} disabled={busy || !curlCount}>{busy ? "Importing…" : "Finish"}</button>
+      {:else if step < 3}
         <button class="primary" onclick={() => (step += 1)} disabled={!analysis || busy || (step === 2 && chosen.length === 0)}>Next</button>
       {:else}
         <button class="primary" onclick={finish} disabled={busy || !!rangeProblem || !out.trim()}>{busy ? "Importing HAR…" : "Finish"}</button>
@@ -269,6 +328,24 @@
     align-items: center;
     gap: 10px;
     margin: 10px 0;
+  }
+
+  .source {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 12px;
+  }
+
+  .source button.on {
+    background: var(--select);
+    font-weight: 600;
+  }
+
+  textarea.curl {
+    width: 100%;
+    box-sizing: border-box;
+    resize: vertical;
+    font-size: 12px;
   }
 
   aside {

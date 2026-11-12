@@ -44,10 +44,52 @@ pub struct Entry {
     pub transaction_name: String,
     /// WebSocket and server-sent-event exchanges, which a plan cannot replay yet.
     pub streaming: bool,
+    /// Response headers as recorded, for correlation.
+    pub response_headers: Vec<(String, String)>,
+    /// Response body as text, when the recording has it and it is not binary.
+    pub response_body: Option<String>,
+    pub response_mime: String,
 }
 
+#[derive(Default)]
 pub struct Har {
     pub entries: Vec<Entry>,
+    /// Connection settings that come with the requests (from a curl command; empty for a HAR).
+    pub connection: Connection,
+}
+
+/// Plan-wide connection settings, written under `defaults.http`.
+#[derive(Debug, Clone, Default)]
+pub struct Connection {
+    pub follow_redirects: bool,
+    /// Send `Cookie` headers as given instead of leaving cookies to the cookie manager.
+    pub keep_cookie_headers: bool,
+    pub connect_timeout_ms: Option<u64>,
+    pub response_timeout_ms: Option<u64>,
+    /// `1.1`, `2` or `3`.
+    pub version: Option<String>,
+    pub proxy: Option<ProxySetting>,
+    /// Host name to fixed address.
+    pub hosts: Vec<(String, String)>,
+    pub auth: Vec<AuthSetting>,
+    /// Certificate and key file (PEM).
+    pub client_certificate: Option<(String, String)>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ProxySetting {
+    pub url: String,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub exclude: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AuthSetting {
+    pub url: String,
+    pub username: String,
+    pub password: String,
+    pub digest: bool,
 }
 
 fn text(value: &Value) -> String {
@@ -144,10 +186,46 @@ pub fn parse(json: &str) -> Result<Har, String> {
             has_timing,
             transaction_id: pick(&recorder["transactionId"], &node["_breaktestTransactionId"]),
             transaction_name: pick(&recorder["transactionName"], &node["_breaktestTransactionName"]),
+            response_headers: response["headers"].as_array().map(|h| h.iter().map(|x| (text(&x["name"]), text(&x["value"]))).collect()).unwrap_or_default(),
+            response_mime: text(&response["content"]["mimeType"]),
+            response_body: response_text(&response["content"]),
         });
     }
     entries.sort_by(|a, b| a.start_ms.total_cmp(&b.start_ms).then(a.index.cmp(&b.index)));
-    Ok(Har { entries })
+    Ok(Har { entries, connection: Connection::default() })
+}
+
+/// The response body as text: plain, or base64 when that decodes to UTF-8.
+fn response_text(content: &Value) -> Option<String> {
+    let raw = content["text"].as_str()?;
+    if content["encoding"].as_str().is_some_and(|e| e.eq_ignore_ascii_case("base64")) {
+        return base64_decode(raw).and_then(|bytes| String::from_utf8(bytes).ok());
+    }
+    Some(raw.to_owned())
+}
+
+pub(crate) fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let (mut buffer, mut bits) = (0u32, 0u32);
+    for c in text.bytes() {
+        let value = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' | b'\n' | b'\r' | b' ' => continue,
+            _ => return None,
+        };
+        buffer = (buffer << 6) | value as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buffer >> bits) as u8);
+            buffer &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
 }
 
 /// The last two labels of a host name: `api.example.com` is in `example.com`.
@@ -293,6 +371,11 @@ fn exportable(name: &str) -> bool {
     !name.starts_with(':') && !DROPPED_HEADERS.contains(&name.to_ascii_lowercase().as_str())
 }
 
+/// `exportable`, except that a curl command's `Cookie` header is sent as given.
+fn exportable_in(name: &str, connection: &Connection) -> bool {
+    exportable(name) || (connection.keep_cookie_headers && name.eq_ignore_ascii_case("cookie"))
+}
+
 fn is_multipart(value: &str) -> bool {
     value.to_ascii_lowercase().starts_with("multipart/")
 }
@@ -339,6 +422,12 @@ fn split_url(url: &str) -> (&str, &str) {
 pub fn import(har_path: &std::path::Path, out: &std::path::Path, options: &Options) -> Result<Converted, String> {
     let json = std::fs::read_to_string(har_path).map_err(|e| format!("cannot read {}: {e}", har_path.display()))?;
     let converted = convert(&parse(&json)?, options);
+    write(out, &converted)?;
+    Ok(converted)
+}
+
+/// Writes a converted plan to `out` and its files next to it.
+pub fn write(out: &std::path::Path, converted: &Converted) -> Result<(), String> {
     let dir = out.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
     for (relative, bytes) in &converted.files {
         let target = dir.join(relative);
@@ -347,8 +436,7 @@ pub fn import(har_path: &std::path::Path, out: &std::path::Path, options: &Optio
         }
         std::fs::write(&target, bytes).map_err(|e| format!("cannot write {}: {e}", target.display()))?;
     }
-    std::fs::write(out, &converted.yaml).map_err(|e| format!("cannot write {}: {e}", out.display()))?;
-    Ok(converted)
+    std::fs::write(out, &converted.yaml).map_err(|e| format!("cannot write {}: {e}", out.display()))
 }
 
 pub fn convert(har: &Har, options: &Options) -> Converted {
@@ -405,7 +493,8 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
 
     // Headers shared by regular requests become an explicitly applied common group.
     let regular: Vec<&&Entry> = kept.iter().filter(|e| e.method != "OPTIONS").collect();
-    let common_ok = |name: &str, value: &str| exportable(name) && !(name.eq_ignore_ascii_case("content-type") && is_multipart(value));
+    let connection = &har.connection;
+    let common_ok = |name: &str, value: &str| exportable_in(name, connection) && !(name.eq_ignore_ascii_case("content-type") && is_multipart(value));
     let mut common: Vec<(String, String)> = regular.first().map(|e| e.headers.iter().filter(|(n, v)| common_ok(n, v)).cloned().collect()).unwrap_or_default();
     for entry in regular.iter().skip(1) {
         common.retain(|(name, value)| entry.headers.iter().any(|(n, v)| n.eq_ignore_ascii_case(name) && v == value));
@@ -421,7 +510,7 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
     let mut sets: std::collections::BTreeMap<Vec<(String, String)>, usize> = Default::default();
     for entry in &kept {
         let mut headers: Vec<_> = entry.headers.iter()
-            .filter(|(n, _)| exportable(n) && !n.eq_ignore_ascii_case("content-type"))
+            .filter(|(n, _)| exportable_in(n, connection) && !n.eq_ignore_ascii_case("content-type"))
             .filter(|(n, v)| !common.iter().any(|(cn, cv)| cn.eq_ignore_ascii_case(n) && cv == v))
             .map(|(n, v)| (n.to_ascii_lowercase(), v.clone())).collect();
         headers.sort(); headers.dedup();
@@ -441,7 +530,8 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
     let mut out = String::new();
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let _ = writeln!(out, "# Imported from a HAR recording.\nversion: 2\nname: {}\n", scalar(&options.name));
-    let _ = writeln!(out, "defaults:\n  http:\n    baseUrl: ${{baseUrl}}\n    followRedirects: false");
+    let _ = writeln!(out, "defaults:\n  http:\n    baseUrl: ${{baseUrl}}\n    followRedirects: {}", connection.follow_redirects);
+    write_connection(&mut out, connection);
     if !groups.is_empty() {
         let _ = writeln!(out, "\nheaderProfiles:");
         for (name, headers) in &groups {
@@ -481,7 +571,7 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
             }
             for entry in wave {
                 counter += 1;
-                request(&mut out, indent, entry, counter, options, &base, &groups, &mut files, &mut notes);
+                request(&mut out, indent, entry, counter, options, connection, &base, &groups, &mut files, &mut notes);
             }
         }
     }
@@ -489,8 +579,54 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
     Converted { yaml: out, files, notes, requests: counter, transactions: transactions.len() }
 }
 
+/// The `defaults.http` lines beyond the base URL and redirects.
+fn write_connection(out: &mut String, c: &Connection) {
+    if let Some(ms) = c.connect_timeout_ms {
+        let _ = writeln!(out, "    connectTimeout: {ms}ms");
+    }
+    if let Some(ms) = c.response_timeout_ms {
+        let _ = writeln!(out, "    responseTimeout: {ms}ms");
+    }
+    if let Some(version) = &c.version {
+        let _ = writeln!(out, "    version: \"{version}\"");
+    }
+    if let Some(proxy) = &c.proxy {
+        let _ = writeln!(out, "    proxy:\n      url: {}", scalar(&proxy.url));
+        if let Some(user) = &proxy.username {
+            let _ = writeln!(out, "      username: {}", scalar(user));
+        }
+        if let Some(password) = &proxy.password {
+            let _ = writeln!(out, "      password: {}", scalar(password));
+        }
+        if !proxy.exclude.is_empty() {
+            let _ = writeln!(out, "      exclude:");
+            for host in &proxy.exclude {
+                let _ = writeln!(out, "        - {}", scalar(host));
+            }
+        }
+    }
+    if !c.hosts.is_empty() {
+        let _ = writeln!(out, "    hosts:");
+        for (host, address) in &c.hosts {
+            let _ = writeln!(out, "      {}: {}", scalar(host), scalar(address));
+        }
+    }
+    if !c.auth.is_empty() {
+        let _ = writeln!(out, "    auth:");
+        for auth in &c.auth {
+            let _ = writeln!(out, "      - url: {}\n        username: {}\n        password: {}", scalar(&auth.url), scalar(&auth.username), scalar(&auth.password));
+            if auth.digest {
+                let _ = writeln!(out, "        mechanism: digest");
+            }
+        }
+    }
+    if let Some((cert, key)) = &c.client_certificate {
+        let _ = writeln!(out, "    clientCertificate:\n      cert: {}\n      key: {}", scalar(cert), scalar(key));
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
-fn request(out: &mut String, indent: &str, entry: &Entry, counter: usize, options: &Options, base: &str, groups: &[(String, Vec<(String, String)>)], files: &mut Vec<(String, Vec<u8>)>, notes: &mut Vec<String>) {
+fn request(out: &mut String, indent: &str, entry: &Entry, counter: usize, options: &Options, connection: &Connection, base: &str, groups: &[(String, Vec<(String, String)>)], files: &mut Vec<(String, Vec<u8>)>, notes: &mut Vec<String>) {
     let (origin, rest) = split_url(&entry.url);
     let rest = rest.split('#').next().unwrap_or(rest);
     let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
@@ -543,7 +679,7 @@ fn request(out: &mut String, indent: &str, entry: &Entry, counter: usize, option
     let headers: Vec<&(String, String)> = entry
         .headers
         .iter()
-        .filter(|(n, _)| exportable(n))
+        .filter(|(n, _)| exportable_in(n, connection))
         .filter(|(n, v)| !used.iter().any(|(_, hs)| hs.iter().any(|(cn, cv)| cn.eq_ignore_ascii_case(n) && cv == v)))
         // The engine writes the Content-Type of structured bodies itself.
         .filter(|(n, _)| !(n.eq_ignore_ascii_case("content-type") && (structured_multipart || form_table.is_some())))

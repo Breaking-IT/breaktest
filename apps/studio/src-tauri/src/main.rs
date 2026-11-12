@@ -109,6 +109,17 @@ fn har_import(path: String, out: String, options: bt_recorder::har::Options) -> 
     Ok(Imported { path: out, requests: converted.requests, transactions: converted.transactions, notes: converted.notes })
 }
 
+/// Converts pasted curl commands into a plan file (and any files it uploads) at `out`.
+/// Files the command names with `@file` are read relative to the plan's folder.
+#[tauri::command]
+fn curl_import(text: String, out: String, name: String) -> Result<Imported, String> {
+    let out_path = Path::new(&out);
+    let dir = out_path.parent().unwrap_or(Path::new("."));
+    let converted = bt_recorder::curl::convert(&text, dir, &name)?;
+    bt_recorder::har::write(out_path, &converted)?;
+    Ok(Imported { path: out, requests: converted.requests, transactions: converted.transactions, notes: converted.notes })
+}
+
 #[derive(Serialize)]
 struct JmxImported {
     /// The converted plan, `plan.yaml` in a new folder beside the JMX.
@@ -232,7 +243,8 @@ fn main() {
         .manage(bridge::Bridge::default())
         .setup(|app| { app.state::<bridge::Bridge>().start(app.handle().clone()).map_err(std::io::Error::other)?; Ok(()) })
         .on_page_load(|webview, payload| eprintln!("[page] {:?} {}", payload.event(), webview.url().map(|u| u.to_string()).unwrap_or_default()))
-        .invoke_handler(tauri::generate_handler![bridge::bridge_publish, bridge::bridge_proposals, bridge::bridge_resolve, bridge::chat::agent_list, bridge::chat::agent_send, bridge::chat::agent_chat_state, bridge::chat::agent_new_chat, bridge::chat::agent_stop, open_plan, check_text, save_plan, read_script, write_script, initial_path, start, stop, note, har_analyze, har_import, jmx_import, translate::translate_script])
+        .invoke_handler(tauri::generate_handler![bridge::bridge_publish, bridge::bridge_proposals, bridge::bridge_resolve, bridge::chat::agent_list, bridge::chat::agent_send, bridge::chat::agent_chat_state, bridge::chat::agent_new_chat, bridge::chat::agent_stop, open_plan, check_text, save_plan, read_script, write_script, initial_path, start, stop, note, har_analyze, har_import,
+            curl_import, jmx_import, translate::translate_script])
         .build(tauri::generate_context!())
         .expect("the Studio could not start")
         .run(|app, event| {

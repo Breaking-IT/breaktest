@@ -438,3 +438,42 @@ fn validate_without_scenarios_runs_each_flow_once() {
     }
     std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn import_curl_sends_what_the_command_sends() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for mut socket in listener.incoming().flatten() {
+            socket.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+            let mut seen = Vec::new();
+            let mut buf = [0; 4096];
+            while let Ok(n) = socket.read(&mut buf) {
+                if n == 0 { break; }
+                seen.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&seen);
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let length = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap())).unwrap_or(0);
+                    if body.len() >= length { break; }
+                }
+            }
+            let _ = tx.send(String::from_utf8_lossy(&seen).into_owned());
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        }
+    });
+    let dir = std::env::temp_dir().join(format!("bt-curl-cli-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let plan = dir.join("plan.yaml");
+    let command = format!("curl 'http://{address}/api/items?x=1' -X PATCH -H 'X-Token: abc' -b 'sid=42' --data-raw '{{\"n\":1}}' -H 'Content-Type: application/json'");
+    let output = Command::new(env!("CARGO_BIN_EXE_bt")).args(["import-curl", &command, "--out"]).arg(&plan).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).output().unwrap();
+    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    let sent = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let lower = sent.to_ascii_lowercase();
+    assert!(sent.starts_with("PATCH /api/items?x=1 HTTP/1.1"), "{sent}");
+    assert!(lower.contains("x-token: abc") && lower.contains("cookie: sid=42") && lower.contains("content-type: application/json"), "{sent}");
+    assert!(sent.ends_with("{\"n\":1}"), "{sent}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
