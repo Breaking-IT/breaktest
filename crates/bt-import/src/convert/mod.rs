@@ -52,6 +52,9 @@ pub(crate) struct Scope {
     pub timers: Vec<Value>,
     pub before: Vec<Value>,
     pub after: Vec<Value>,
+    /// Script assertions as `after` hooks: they follow the post-processor hooks, as JMeter
+    /// runs assertions after post-processors.
+    pub assert_hooks: Vec<Value>,
     pub extract: Vec<(String, Value)>,
     pub asserts: Vec<Value>,
     /// Rate limits (Constant / Precise Throughput Timer) found at this level, as
@@ -215,6 +218,7 @@ impl<'a> Converter<'a> {
                     scope.extract.extend(extract);
                     scope.restore.append(&mut self.restore);
                 }
+                Kind::Assertion if child.class.starts_with("JSR223") || child.class.starts_with("BeanShell") => scope.assert_hooks.extend(self.hook(child)),
                 Kind::Assertion => {
                     let (asserts, extract) = self.assertion(child);
                     scope.asserts.extend(asserts);

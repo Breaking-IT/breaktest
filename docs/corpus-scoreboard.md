@@ -9,7 +9,7 @@
 | Nothing left to review, convert or translate | 114 | 26% |
 | Could not be read | 0 | 0% |
 
-Scripts to translate: 6236 uses of 630 different scripts.
+Scripts to translate: 6238 uses of 631 different scripts.
 
 ## Elements
 
@@ -78,7 +78,7 @@ Converted: written to the plan. Review: written, with a note. Pending: waits for
 | WebSocketConnectSampler | 3 | 0 | 0 | 0 | 13 | 0 | 0 |  |
 | CustomThreadGroup | 2 | 1 | 0 | 0 | 0 | 0 | 1 |  |
 | PingFrameFilter | 2 | 0 | 0 | 0 | 2 | 0 | 0 |  |
-| JSR223Assertion | 2 | 0 | 0 | 2 | 0 | 0 | 0 | WP4 |
+| JSR223Assertion | 2 | 0 | 2 | 0 | 0 | 0 | 0 |  |
 | WebSocketSendWaitSampler | 2 | 0 | 0 | 0 | 20 | 0 | 0 |  |
 | JDBCDataSource | 2 | 0 | 0 | 0 | 2 | 0 | 0 |  |
 | JDBCSampler | 2 | 0 | 0 | 0 | 3 | 0 | 3 |  |

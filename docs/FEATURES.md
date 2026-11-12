@@ -756,6 +756,7 @@ What is converted today:
 | Counter (also reset each iteration), Random Variable, User Parameters (one value set) | `counter`, `random`, `set` |
 | CSV Data Set | `csv` at its controller entry; the file is copied to `data/` |
 | JSR223 and BeanShell pre- and post-processors, JSR223 sampler | hook or `script` step pointing at a placeholder that fails; the original source is saved beside it |
+| JSR223 and BeanShell assertions | an `after` hook script, after the post-processor hooks as JMeter orders them; the translation fails the request with `response.ok = false` and `response.message` (JMeter's `AssertionResult.setFailure` / `setFailureMessage`) |
 
 How scope is handled: JMeter applies configuration, timers, extractors and assertions to
 every sampler in the subtree where they stand. The importer resolves that and writes each

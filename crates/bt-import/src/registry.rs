@@ -36,7 +36,7 @@ pub fn kind(class: &str) -> Kind {
         "ConstantTimer" | "UniformRandomTimer" | "GaussianRandomTimer" | "PoissonRandomTimer" | "ConstantThroughputTimer" | "PreciseThroughputTimer" => Timer,
         "JSR223PreProcessor" | "BeanShellPreProcessor" => PreProcessor,
         "RegexExtractor" | "JSONPostProcessor" | "BoundaryExtractor" | "HtmlExtractor" | "XPathExtractor" | "XPath2Extractor" | "JSR223PostProcessor" | "BeanShellPostProcessor" => PostProcessor,
-        "ResponseAssertion" | "JSONPathAssertion" | "DurationAssertion" | "SizeAssertion" | "XPathAssertion" | "XPath2Assertion" => Assertion,
+        "ResponseAssertion" | "JSONPathAssertion" | "DurationAssertion" | "SizeAssertion" | "XPathAssertion" | "XPath2Assertion" | "JSR223Assertion" | "BeanShellAssertion" => Assertion,
 
         "ResultCollector" | "BackendListener" | "Summariser" | "ProxyControl" | "RecordingController" | "ListenersSection" | "NonTestElementsSection" | "BreakTestAiKnowledge" | "DebugSampler" | "DebugPostProcessor"
         | "ResultSaver" | "StatVisualizer" | "MissingTestElement" => Ignored,
@@ -48,7 +48,7 @@ pub fn kind(class: &str) -> Kind {
         // WP3 workload
         "SyncTimer" => Pending("WP3"),
         // WP4 extract and assert
-        "JSR223Assertion" | "BeanShellAssertion" | "MD5HexAssertion" | "XMLAssertion" | "HTMLAssertion" | "ResultAction" => Pending("WP4"),
+        "MD5HexAssertion" | "XMLAssertion" | "HTMLAssertion" | "ResultAction" => Pending("WP4"),
         // WP5 data and functions
         "JSONDataSet" | "XMLDataSet" | "YAMLDataSet" | "JSR223Timer" | "BeanShellTimer" => Pending("WP5"),
         "JSR223Listener" | "BeanShellListener" => Pending("WP6"),
