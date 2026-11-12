@@ -632,6 +632,12 @@
       <h3 id="jmx-report-title">Opened {jmx.source.split(/[\\/]/).pop()}</h3>
       <p class="dim">Converted to <code>{jmx.path}</code>. The JMX is not changed; Save writes this plan.</p>
       <p>{jmx.summary}</p>
+      {#if jmx.report.correlations?.length}
+        <details>
+          <summary><strong>Correlated from the recording</strong> <span class="dim">({jmx.report.correlations.length})</span></summary>
+          <ul>{#each jmx.report.correlations as line (line)}<li class="dim">{line}</li>{/each}</ul>
+        </details>
+      {/if}
       {#each [["Needs review", jmx.report.review], ["Not converted", jmx.report.unsupported]] as [title, list] (title)}
         {#if (list as ImportNote[]).length}
           <h4>{title} ({(list as ImportNote[]).length})</h4>

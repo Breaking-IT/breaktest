@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 mod assert;
+mod correlate;
 mod data;
 mod functions;
 mod extract;
@@ -528,7 +529,8 @@ pub fn convert(source: &Source, source_dir: Option<&Path>, name: &str) -> Import
         foreach_inputs: Default::default(),
         restore: Vec::new(),
     };
-    let plan = converter.plan(&source.root, name);
+    let mut plan = converter.plan(&source.root, name);
+    correlate::recorded(&mut plan, &source.recorded, &mut converter.report);
     let yaml = format!("# Imported from a JMeter test plan. See import-report.json for what needs review.\n{}", bt_plan::write::yaml(&plan));
     let function = regex::Regex::new(r"\$\{__([A-Za-z0-9_]+)").expect("pattern");
     // `__jm__<loop>__idx` is a variable the plan sets, not a function left over.

@@ -54,7 +54,7 @@ export type CorrelationProposal = { id: string; rule: string; group: string; nam
 export type HarImported = { path: string; requests: number; transactions: number; notes: string[] };
 /** One element of a JMX import that needs a look: names from the test plan down to it. */
 export type ImportNote = { path: string; element: string; reason: string };
-export type ImportReport = { requests: number; flows: number; review: ImportNote[]; unsupported: ImportNote[]; scripts: ImportScript[] };
+export type ImportReport = { requests: number; flows: number; review: ImportNote[]; unsupported: ImportNote[]; scripts: ImportScript[]; correlations?: string[] };
 /** A script the import saved beside the plan; `file` is the original source. */
 export type ImportScript = { file: string; language: string; lines: number; uses: number; status: string };
 /** A script translated by a coding agent: its JavaScript file and text. */
