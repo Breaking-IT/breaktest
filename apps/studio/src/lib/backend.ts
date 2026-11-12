@@ -73,6 +73,8 @@ export interface Backend {
   pickSavePlan(suggested: string): Promise<string | null>;
   harAnalyze(path: string): Promise<HarAnalysis>;
   harImport(path: string, out: string, options: HarOptions): Promise<HarImported>;
+  /** Converts pasted curl commands into a plan at `out`. */
+  curlImport(text: string, out: string, name: string): Promise<HarImported>;
   initialPath(): Promise<string | null>;
   pickPlan(): Promise<string | null>;
   open(path: string): Promise<Opened>;
@@ -115,6 +117,7 @@ async function tauriBackend(): Promise<Backend> {
     pickSavePlan: (suggested) => dialog.save({ defaultPath: suggested, filters: [{ name: "Plans", extensions: ["yaml", "yml"] }] }),
     harAnalyze: (path) => invoke("har_analyze", { path }),
     harImport: (path, out, options) => invoke("har_import", { path, out, options }),
+    curlImport: (text, out, name) => invoke("curl_import", { text, out, name }),
     open: (path) => invoke("open_plan", { path }),
     check: (path, text) => invoke("check_text", { path, text }),
     save: (path, text) => invoke("save_plan", { path, text }),
@@ -292,6 +295,7 @@ function previewBackend(): Backend {
     pickSavePlan: async (suggested) => suggested,
     harAnalyze: async () => ({ requests: 42, hosts: [["shop.example.com", 31], ["api.example.com", 8], ["cdn.example.net", 3]], uploads: ["photo.png"], explicitTransactions: false }),
     harImport: async (_path, out) => ({ path: out, requests: 39, transactions: 4, notes: ["3 request(s) were answered from the browser cache or never sent, and are left out"] }),
+    curlImport: async (text, out) => ({ path: out, requests: Math.max(1, (text.match(/(^|[\s;&])curl\s/g) ?? []).length), transactions: 1, notes: [] }),
     open: async (path) => ({ path, text: SAMPLE, checked: check(SAMPLE) }),
     check: async (_path, text) => check(text),
     save: async () => {},
