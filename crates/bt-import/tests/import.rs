@@ -282,3 +282,30 @@ fn fork_controllers_parallel_samplers_and_structured_conditions_are_native() {
         assert!(imported.report.elements[element].converted > 0, "{element}");
     }
 }
+
+#[test]
+fn script_assertions_become_after_hooks_behind_post_processors() {
+    // The assertion stands before the post-processor in the tree; JMeter still runs it after.
+    let xml = r#"<jmeterTestPlan><hashTree><TestPlan testclass="TestPlan" testname="Plan"/><hashTree>
+<ThreadGroup testclass="ThreadGroup" testname="Users"><stringProp name="ThreadGroup.num_threads">1</stringProp></ThreadGroup><hashTree>
+<HTTPSamplerProxy testclass="HTTPSamplerProxy" testname="Order"><stringProp name="HTTPSampler.domain">localhost</stringProp><stringProp name="HTTPSampler.path">/order</stringProp></HTTPSamplerProxy><hashTree>
+<JSR223Assertion testclass="JSR223Assertion" testname="Order confirmed"><stringProp name="scriptLanguage">groovy</stringProp><stringProp name="script">if (!prev.getResponseDataAsString().contains("CONFIRMED")) { AssertionResult.setFailure(true); AssertionResult.setFailureMessage("not confirmed") }</stringProp></JSR223Assertion><hashTree/>
+<JSR223PostProcessor testclass="JSR223PostProcessor" testname="Keep id"><stringProp name="scriptLanguage">groovy</stringProp><stringProp name="script">vars.put("id", "1")</stringProp></JSR223PostProcessor><hashTree/>
+</hashTree></hashTree></hashTree></hashTree></jmeterTestPlan>"#;
+    let source = bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();
+    let imported = bt_import::convert(&source, None, "assertion");
+    let checked = bt_plan::check_text(Path::new("/tmp/assertion-import.yaml"), &imported.yaml);
+    // Only converted in memory: the script files are not on disk.
+    let errors: Vec<_> = checked.diagnostics.iter().filter(|d| d.severity == bt_plan::Severity::Error && d.code != "missing-file").collect();
+    assert!(errors.is_empty(), "{errors:?}\n{}", imported.yaml);
+    let plan: serde_json::Value = bt_plan::source::Source::parse(&imported.yaml).unwrap_or_else(|e| panic!("{}", e.message)).value;
+    let after = &plan["flows"]["users"]["steps"][0]["request"]["after"];
+    let files: Vec<&str> = after.as_array().unwrap().iter().map(|h| h["script"]["file"].as_str().unwrap()).collect();
+    assert_eq!(files.len(), 2, "{after}");
+    assert!(files[0].starts_with("scripts/keep_id-") && files[1].starts_with("scripts/order_confirmed-"), "{files:?}");
+    let tally = &imported.report.elements["JSR223Assertion"];
+    assert_eq!((tally.pending, tally.review), (0, 1), "converted, with the translation to review");
+    let placeholder = imported.files.iter().find(|(path, _)| path.starts_with("scripts/order_confirmed-") && path.ends_with(".js")).unwrap();
+    assert!(String::from_utf8_lossy(&placeholder.1).contains("response.ok = false"));
+    assert!(imported.report.scripts.iter().any(|s| s.file.starts_with("scripts/order_confirmed-")));
+}
