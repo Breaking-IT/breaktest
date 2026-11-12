@@ -4,7 +4,8 @@
 //! transactions (the recorder's own markers when the HAR has them, otherwise a new transaction
 //! after an idle gap), requests that overlapped in time become a parallel step, headers every
 //! request shares move to the plan defaults, and the pause between transactions is kept in
-//! the chosen form. Predefined correlation rules are not part of this import.
+//! the chosen form. Correlation rules (`correlate`) turn values a response hands out into
+//! extractors and variables.
 
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
