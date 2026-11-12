@@ -545,3 +545,52 @@ fn har_import_correlates_a_csrf_token_so_the_replay_passes() {
     assert_eq!(proposals[0]["targetLabels"][0], "POST /save");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn record_proxies_marks_transactions_from_stdin_and_writes_the_plan() {
+    let address = token_server();
+    let dir = std::env::temp_dir().join(format!("bt-record-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .args(["record", "--port", "0", "--name", "Shop", "--out"]).arg(dir.join("plan.yaml"))
+        .arg("--ca-dir").arg(dir.join("ca"))
+        .stdin(Stdio::piped()).stderr(Stdio::piped()).stdout(Stdio::null())
+        .spawn().unwrap();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    let proxy = line.trim().strip_prefix("Recording on ").and_then(|r| r.split_whitespace().next()).expect(&line).to_owned();
+    let mut stdin = child.stdin.take().unwrap();
+    let send = |raw: String| {
+        let mut socket = std::net::TcpStream::connect(&proxy).unwrap();
+        socket.write_all(raw.as_bytes()).unwrap();
+        let mut out = String::new();
+        let _ = socket.read_to_string(&mut out);
+        out
+    };
+    // Each line is a transaction name; wait until the recorder has taken it.
+    let mut mark = |name: &str| {
+        writeln!(stdin, "{name}").unwrap();
+        let mut seen = String::new();
+        stderr.read_line(&mut seen).unwrap();
+        while !seen.contains(&format!("transaction `{name}`")) {
+            seen.clear();
+            stderr.read_line(&mut seen).unwrap();
+        }
+    };
+    mark("Open form");
+    assert!(send(format!("GET http://{address}/form HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n")).contains("live-token-"));
+    mark("Save");
+    send(format!("POST http://{address}/save HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 30\r\nConnection: close\r\n\r\n_csrf=live-token-000001&item=7"));
+    writeln!(stdin, "stop").unwrap();
+    let status = child.wait().unwrap();
+    assert!(status.success());
+    let plan = std::fs::read_to_string(dir.join("plan.yaml")).unwrap();
+    assert!(plan.contains("name: Open form") && plan.contains("name: Save") && plan.contains("${spring_csrf_token}"), "{plan}");
+    assert!(dir.join("plan.har").is_file() && dir.join("ca/ca.pem").is_file());
+    // The recorded plan replays: the token is taken from the form each time.
+    let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(dir.join("plan.yaml")).output().unwrap();
+    assert!(output.status.success(), "{}\n{plan}", String::from_utf8_lossy(&output.stdout));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

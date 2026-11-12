@@ -75,7 +75,63 @@
     if (step === 4) await propose();
   }
 
-  let source = $state<"har" | "curl">("har");
+  let source = $state<"har" | "curl" | "record">("har");
+
+  // Recording through the proxy: markers start transactions; stopping continues as a HAR import.
+  let recordPort = $state(8888);
+  let recordInclude = $state("");
+  let recordExclude = $state("");
+  let recordingAt = $state<{ address: string; caPath: string } | null>(null);
+  let recordedCount = $state(0);
+  let transactionName = $state("");
+  let transactions = $state<string[]>([]);
+  let poll: ReturnType<typeof setInterval> | null = null;
+
+  async function startRecording() {
+    problem = "";
+    try {
+      recordingAt = await api.recordStart(recordPort, recordInclude, recordExclude);
+      transactions = [];
+      recordedCount = 0;
+      poll = setInterval(async () => (recordedCount = await api.recordStatus().catch(() => recordedCount)), 1000);
+    } catch (error) {
+      problem = String(error);
+    }
+  }
+
+  async function markTransaction() {
+    const name = transactionName.trim() || `${String(transactions.length + 1).padStart(2, "0")}_Transaction`;
+    await api.recordMark(name);
+    transactions = [...transactions, name];
+    transactionName = "";
+  }
+
+  function stopPolling() {
+    if (poll) clearInterval(poll);
+    poll = null;
+  }
+
+  async function stopRecording() {
+    stopPolling();
+    busy = true;
+    try {
+      const path = await api.recordStop();
+      recordingAt = null;
+      source = "har";
+      busy = false;
+      await load(path);
+      if (analysis) step = 2;
+    } catch (error) {
+      problem = String(error);
+      busy = false;
+    }
+  }
+
+  async function close() {
+    stopPolling();
+    if (recordingAt) await api.recordCancel();
+    onClose();
+  }
   let curlText = $state("");
   let curlOut = $state("");
   const curlCount = $derived(countCurl(curlText));
@@ -163,10 +219,10 @@
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="backdrop" onclick={onClose}>
-  <div class="wizard" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.key === "Escape" && onClose()}>
+    <div class="backdrop" onclick={close}>
+  <div class="wizard" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.key === "Escape" && close()}>
     <header>
-      <h3>{source === "curl" ? "Import curl" : "Import HAR"}</h3>
+      <h3>{source === "curl" ? "Import curl" : source === "record" ? "Record" : "Import HAR"}</h3>
       {#if source === "har"}
       <ol>
         <li class:on={step === 1}>File</li>
@@ -181,10 +237,26 @@
       {#if step === 1}
         <div class="source" role="tablist">
           <button role="tab" class:on={source === "har"} aria-selected={source === "har"} onclick={() => ((source = "har"), (problem = ""))}>HAR file</button>
-          <button role="tab" class:on={source === "curl"} aria-selected={source === "curl"} onclick={() => ((source = "curl"), (problem = ""))}>Paste curl</button>
+          <button role="tab" class:on={source === "curl"} aria-selected={source === "curl"} onclick={() => ((source = "curl"), (problem = ""))} disabled={!!recordingAt}>Paste curl</button>
+          <button role="tab" class:on={source === "record"} aria-selected={source === "record"} onclick={() => ((source = "record"), (problem = ""))}>Record</button>
         </div>
       {/if}
-      {#if step === 1 && source === "curl"}
+      {#if step === 1 && source === "record"}
+        {#if !recordingAt}
+          <p>Record a plan through a local proxy: set the browser's HTTP and HTTPS proxy to it, then use the site. HTTP/1.1 and HTTP/2 are recorded; HTTPS is opened with a local certificate authority, created on first use.</p>
+          <label class="row"><span>Port</span><input type="number" min="1" max="65535" bind:value={recordPort} /></label>
+          <label class="row hostlist"><span>Record only these hosts</span><input class="mono" placeholder="all; or shop.example.com, .example.com" bind:value={recordInclude} /></label>
+          <label class="row hostlist"><span>Never record (passed through)</span><input class="mono" placeholder="for example .google-analytics.com" bind:value={recordExclude} /></label>
+        {:else}
+          <p class="ok">Recording on <span class="mono">{recordingAt.address}</span> · {recordedCount} request{recordedCount === 1 ? "" : "s"}</p>
+          <p class="dim small">Trust <span class="mono">{recordingAt.caPath}</span> in the browser (or open <span class="mono">http://bt.recorder/ca.pem</span> through the proxy) so HTTPS can be recorded.</p>
+          <div class="file">
+            <input class="mono" placeholder="Transaction name, for example Log in" bind:value={transactionName} onkeydown={(e) => e.key === "Enter" && markTransaction()} />
+            <button onclick={markTransaction}>Start transaction</button>
+          </div>
+          {#if transactions.length}<p class="dim small">Transactions: {transactions.join(" → ")}</p>{:else}<p class="dim small">Without transactions, a new one starts after an idle gap.</p>{/if}
+        {/if}
+      {:else if step === 1 && source === "curl"}
         <p>Paste one or more curl commands, for example from the browser's network tab (Copy → Copy as cURL, or Copy all as cURL).</p>
         <textarea class="mono curl" rows="10" spellcheck="false" placeholder={"curl 'https://shop.example.com/api/cart' \\\n  -H 'accept: application/json' \\\n  --data-raw '{\"item\":7}'"} bind:value={curlText}></textarea>
         {#if curlText.trim()}
@@ -314,10 +386,16 @@
     </div>
 
     <footer>
-      <button class="ghost" onclick={onClose}>Cancel</button>
+      <button class="ghost" onclick={close}>Cancel</button>
       <span class="spacer"></span>
       <button onclick={() => (step -= 1)} disabled={step === 1}>Back</button>
-      {#if source === "curl"}
+      {#if source === "record"}
+        {#if recordingAt}
+          <button class="primary" onclick={stopRecording} disabled={busy}>{busy ? "Stopping…" : "Stop and import"}</button>
+        {:else}
+          <button class="primary" onclick={startRecording}>Start recording</button>
+        {/if}
+      {:else if source === "curl"}
         <button class="primary" onclick={finishCurl} disabled={busy || !curlCount}>{busy ? "Importing…" : "Finish"}</button>
       {:else if step < 4}
         <button class="primary" onclick={next} disabled={!analysis || busy || (step === 2 && chosen.length === 0) || (step === 3 && !!rangeProblem)}>Next</button>
@@ -408,6 +486,10 @@
     display: flex;
     gap: 6px;
     margin-bottom: 12px;
+  }
+
+  .row.hostlist {
+    grid-template-columns: 220px 1fr;
   }
 
   .source button.on {
