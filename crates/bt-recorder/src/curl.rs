@@ -206,11 +206,12 @@ pub struct Parsed {
 
 /// Reads the curl commands in `text`. Files named with `@file` are read relative to `dir`.
 pub fn parse(text: &str, dir: &Path) -> Result<Parsed, String> {
-    parse_words(split_commands(text)?, dir)
+    parse_words(split_commands(text)?, Some(dir))
 }
 
-/// Reads commands that are already split into words.
-pub fn parse_words(commands: Vec<Vec<String>>, dir: &Path) -> Result<Parsed, String> {
+/// Reads commands that are already split into words. Without `dir`, `@file` references are
+/// not read (reported instead), for callers that must not touch the file system.
+pub fn parse_words(commands: Vec<Vec<String>>, dir: Option<&Path>) -> Result<Parsed, String> {
     let mut notes: Vec<String> = Vec::new();
     let mut connection = Connection { keep_cookie_headers: true, ..Default::default() };
     let mut entries = Vec::new();
@@ -239,7 +240,11 @@ pub fn parse_words(commands: Vec<Vec<String>>, dir: &Path) -> Result<Parsed, Str
     Ok(Parsed { har: Har { entries, connection }, notes })
 }
 
-fn read_file(dir: &Path, name: &str, notes: &mut Vec<String>) -> Option<String> {
+fn read_file(dir: Option<&Path>, name: &str, notes: &mut Vec<String>) -> Option<String> {
+    let Some(dir) = dir else {
+        notes.push(format!("`@{name}` is not read here; add the file's content to the request"));
+        return None;
+    };
     if name == "-" {
         notes.push("data read from standard input (`@-`) is not in the command; the body is left empty".into());
         return None;
@@ -270,7 +275,7 @@ fn seconds_to_ms(value: &str, option: &str, notes: &mut Vec<String>) -> Option<u
     }
 }
 
-fn read_command(words: &[String], dir: &Path, connection: &mut Connection, notes: &mut Vec<String>) -> Result<Command, String> {
+fn read_command(words: &[String], dir: Option<&Path>, connection: &mut Connection, notes: &mut Vec<String>) -> Result<Command, String> {
     let mut command = Command::default();
     let mut user: Option<String> = None;
     let mut digest = false;
@@ -368,7 +373,7 @@ fn short_name(flag: char) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn apply(command: &mut Command, connection: &mut Connection, user: &mut Option<String>, digest: &mut bool, name: &str, value: Option<&str>, dir: &Path, notes: &mut Vec<String>) {
+fn apply(command: &mut Command, connection: &mut Connection, user: &mut Option<String>, digest: &mut bool, name: &str, value: Option<&str>, dir: Option<&Path>, notes: &mut Vec<String>) {
     let value = value.unwrap_or("");
     match name {
         "url" => command.urls.push(value.to_owned()),
@@ -670,6 +675,11 @@ fn entry(command: &Command, url: &str, index: usize, _connection: &Connection, n
 }
 
 /// Converts curl commands to a plan: the YAML, files to write beside it, and notes.
+/// [`convert`] without reading any file the command names.
+pub fn convert_without_files(text: &str, name: &str) -> Result<crate::har::Converted, String> {
+    Ok(convert_parsed(parse_words(split_commands(text)?, None)?, name))
+}
+
 pub fn convert(text: &str, dir: &Path, name: &str) -> Result<crate::har::Converted, String> {
     let parsed = parse(text, dir)?;
     Ok(convert_parsed(parsed, name))

@@ -580,13 +580,13 @@ impl Server {
             "script_api" => Ok(json!({
             "typescript":include_str!("../../../apps/studio/src/lib/bt.d.ts")}
             )),
-            "import_har" | "import_jmx" => self.import(name, args),
+            "import_har" | "import_jmx" | "import_curl" => self.import(name, args),
             "script_run" => self.script_run(args),
             "correlation_suggest" => self.correlations(),
             "correlation_apply" => self.correlate(args),
             "validate_from" => self.validate_from(args),
-            "translations_pending" | "translation_save" | "import_curl" => Err(format!(
-                "{name} is unavailable: pending bounded WP6/WP7/WP8 integration; use the documented CLI importer outside this server"
+            "translations_pending" | "translation_save" => Err(format!(
+                "{name} is unavailable: pending bounded WP6/WP7 integration; use the documented CLI importer outside this server"
             )),
             _ => Err(format!("Unknown tool: {name}")),
         }
@@ -619,6 +619,37 @@ impl Server {
                 _ => {}
             }
         }
+        // Rule matches first: they come with the extractor to pass to correlation_apply.
+        let exchanges: Vec<bt_recorder::correlate::Exchange> = events
+            .iter()
+            .map(|e| {
+                use bt_recorder::correlate::Context;
+                let sent = ["url", "requestBody", "requestHeaders"]
+                    .iter()
+                    .filter_map(|k| e[*k].as_str())
+                    .map(|t| (Context::Raw, t.to_owned()))
+                    .collect();
+                let headers = e["responseHeaders"]
+                    .as_str()
+                    .unwrap_or("")
+                    .lines()
+                    .filter_map(|l| l.split_once(':'))
+                    .map(|(n, v)| (n.trim().to_owned(), v.trim().to_owned()))
+                    .collect();
+                bt_recorder::correlate::Exchange {
+                    request: sent,
+                    response_headers: headers,
+                    response_body: e["responseBody"].as_str().map(str::to_owned),
+                    label: e["name"].as_str().unwrap_or("").to_owned(),
+                }
+            })
+            .collect();
+        let rules: Vec<Value> = bt_recorder::correlate::propose(&exchanges, &bt_recorder::correlate::builtin_rules())
+            .into_iter()
+            .filter(|p| !p.generic)
+            .take(100)
+            .map(|p| json!({"sourcePath":events[p.source]["sourcePath"],"rule":p.rule,"name":p.name,"variable":p.variable,"value":p.value,"extractor":p.extract,"laterRequests":p.targets.iter().map(|t| json!({"name":events[*t]["name"],"sourcePath":events[*t]["sourcePath"]})).collect::<Vec<_>>()}))
+            .collect();
         let mut candidates = Vec::new();
         for (i, event) in events.iter().enumerate() {
             let Some(body) = event["responseBody"].as_str() else {
@@ -642,13 +673,13 @@ impl Server {
                 if !later.is_empty() {
                     candidates.push(json!({"sourcePath":event["sourcePath"],"jsonpath":path,"value":value,"laterRequests":later}));
                     if candidates.len() >= 100 {
-                        return Ok(json!({"candidates":candidates,"truncated":true}));
+                        return Ok(json!({"rules":rules,"candidates":candidates,"truncated":true}));
                     }
                 }
             }
         }
         Ok(
-            json!({"candidates":candidates,"truncated":false,"note":"Candidates are suggestions only; review token meaning and target fields before applying."}),
+            json!({"rules":rules,"candidates":candidates,"truncated":false,"note":"Rule matches carry the extractor to apply; JSON candidates are suggestions only. Review token meaning and target fields before applying."}),
         )
     }
     fn correlate(&self, args: &Value) -> Result<Value> {
@@ -703,9 +734,27 @@ impl Server {
         })
     }
     fn import(&self, name: &str, args: &Value) -> Result<Value> {
+        let (yaml, files, report) = if name == "import_curl" {
+            let command = string(args, "command")?;
+            if command.len() > 1 << 20 {
+                return Err("The curl command is larger than 1 MiB".into());
+            }
+            // Files the command names (`@file`) are not read: the server stays in its folder.
+            let result = bt_recorder::curl::convert_without_files(command, "curl")?;
+            (
+                result.yaml,
+                result.files,
+                json!({"requests":result.requests,"notes":result.notes}),
+            )
+        } else {
+            self.import_file(name, args)?
+        };
+        self.write_import(args, yaml, files, report)
+    }
+    fn import_file(&self, name: &str, args: &Value) -> Result<(String, Vec<(String, Vec<u8>)>, Value)> {
         let source = self.resolve(string(args, "path")?, false)?;
         let text = read(&source)?;
-        let (yaml, files, report) = if name == "import_har" {
+        Ok(if name == "import_har" {
             let har = bt_recorder::har::parse(&text)?;
             let options = bt_recorder::har::Options {
                 name: source
@@ -719,7 +768,7 @@ impl Server {
             (
                 result.yaml,
                 result.files,
-                json!({"requests":result.requests,"transactions":result.transactions,"notes":result.notes}),
+                json!({"requests":result.requests,"transactions":result.transactions,"notes":result.notes,"correlations":result.correlations}),
             )
         } else {
             // The current converter can read absolute paths even with source_dir=None.
@@ -765,7 +814,9 @@ impl Server {
                 result.files,
                 json!({"report":result.report,"note":"External referenced assets are not read. Copy missing files into the imported folder as indicated by the report."}),
             )
-        };
+        })
+    }
+    fn write_import(&self, args: &Value, yaml: String, files: Vec<(String, Vec<u8>)>, report: Value) -> Result<Value> {
         if yaml.len() as u64 > MAX_FILE
             || files.iter().map(|(_, b)| b.len()).sum::<usize>() > MAX_FILE as usize
         {
@@ -1245,7 +1296,7 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         ),
         tool(
             "correlation_suggest",
-            "Suggest JSON response values reused in later requests from captured validation (can contain credentials). Does not edit anything.",
+            "Suggest response values reused in later requests from captured validation (can contain credentials): matches of the predefined correlation rules (OAuth, ASP.NET, JSF, CSRF, SAML, Keycloak, Entra ID, Okta, Salesforce, SAP, …) with their extractor, and JSON values. Does not edit anything.",
             json!({}),
             &[],
         ),
@@ -1273,6 +1324,12 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
             "Convert a HAR inside the plan folder. Without out, preview only; with out, create a new folder. May read recorded credentials.",
             json!({"path":s,"out":s}),
             &["path"],
+        ),
+        tool(
+            "import_curl",
+            "Convert curl commands (one per line, as browsers copy them) to a plan. Files named with @file are not read. Without out, preview only; with out, create a new folder. May contain credentials.",
+            json!({"command":s,"out":s}),
+            &["command"],
         ),
         tool(
             "import_jmx",
