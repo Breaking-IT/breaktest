@@ -128,6 +128,24 @@ enum Command {
         /// Uploaded files: save them next to the plan, only refer to them, or keep the recorded body.
         #[arg(long, value_enum, default_value_t = UploadMode::Save)]
         uploads: UploadMode,
+        /// Only list the proposed correlations, as JSON, and write nothing.
+        #[arg(long)]
+        correlations: bool,
+        /// Apply no correlation rules.
+        #[arg(long)]
+        no_correlate: bool,
+        /// Also apply the generic candidates: values from responses that later requests send.
+        #[arg(long)]
+        correlate_generic: bool,
+        /// A custom correlation rule file (JSON); repeat for more. Read after the built-in rules.
+        #[arg(long = "rules")]
+        rule_files: Vec<PathBuf>,
+        /// Leave out the correlation with this id (see --correlations); repeat for more.
+        #[arg(long = "skip")]
+        skip: Vec<String>,
+        /// Apply the correlation with this id although it is off by default; repeat for more.
+        #[arg(long = "include")]
+        include: Vec<String>,
     },
     /// Create a plan from curl commands, as browsers copy them ("Copy as cURL").
     ImportCurl {
@@ -352,7 +370,7 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Command::ImportHar { har, out, info, name, hosts, keep_errors, add_index, idle, delay, spread, fixed_ms, min_ms, max_ms, uploads } => {
+        Command::ImportHar { har, out, info, name, hosts, keep_errors, add_index, idle, delay, spread, fixed_ms, min_ms, max_ms, uploads, correlations, no_correlate, correlate_generic, rule_files, skip, include } => {
             use bt_recorder::har as recorder;
             if info {
                 let analysis = std::fs::read_to_string(&har).map_err(|e| format!("cannot read {}: {e}", har.display())).and_then(|json| recorder::parse(&json)).map(|parsed| recorder::analyze(&parsed));
@@ -387,7 +405,24 @@ fn main() -> ExitCode {
                     UploadMode::Reference => recorder::Uploads::ReferenceOnly,
                     UploadMode::Body => recorder::Uploads::RecordedBody,
                 },
+                correlation: bt_recorder::correlate::Choice { no_rules: no_correlate, generic: correlate_generic, skip, include, rule_files },
             };
+            if correlations {
+                let listed = std::fs::read_to_string(&har).map_err(|e| format!("cannot read {}: {e}", har.display())).and_then(|json| recorder::parse(&json)).and_then(|parsed| recorder::proposals(&parsed, &options));
+                return match listed {
+                    Ok(mut proposals) => {
+                        for proposal in &mut proposals {
+                            proposal.enabled = options.correlation.applies(proposal);
+                        }
+                        println!("{}", serde_json::to_string_pretty(&proposals).expect("json"));
+                        ExitCode::SUCCESS
+                    }
+                    Err(message) => {
+                        eprintln!("error: {message}");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
             match recorder::import(&har, &out, &options) {
                 Ok(converted) => {
                     if matches!(format, Format::Json) {
