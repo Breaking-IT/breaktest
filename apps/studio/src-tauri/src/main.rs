@@ -109,6 +109,13 @@ fn har_import(path: String, out: String, options: bt_recorder::har::Options) -> 
     Ok(Imported { path: out, requests: converted.requests, transactions: converted.transactions, notes: converted.notes })
 }
 
+/// The correlations proposed for a HAR recording with these options, for review.
+#[tauri::command]
+fn har_correlations(path: String, options: bt_recorder::har::Options) -> Result<Vec<bt_recorder::correlate::Proposal>, String> {
+    let json = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {path}: {e}"))?;
+    bt_recorder::har::proposals(&bt_recorder::har::parse(&json)?, &options)
+}
+
 /// Converts pasted curl commands into a plan file (and any files it uploads) at `out`.
 /// Files the command names with `@file` are read relative to the plan's folder.
 #[tauri::command]
@@ -244,7 +251,7 @@ fn main() {
         .setup(|app| { app.state::<bridge::Bridge>().start(app.handle().clone()).map_err(std::io::Error::other)?; Ok(()) })
         .on_page_load(|webview, payload| eprintln!("[page] {:?} {}", payload.event(), webview.url().map(|u| u.to_string()).unwrap_or_default()))
         .invoke_handler(tauri::generate_handler![bridge::bridge_publish, bridge::bridge_proposals, bridge::bridge_resolve, bridge::chat::agent_list, bridge::chat::agent_send, bridge::chat::agent_chat_state, bridge::chat::agent_new_chat, bridge::chat::agent_stop, open_plan, check_text, save_plan, read_script, write_script, initial_path, start, stop, note, har_analyze, har_import,
-            curl_import, jmx_import, translate::translate_script])
+            curl_import, har_correlations, jmx_import, translate::translate_script])
         .build(tauri::generate_context!())
         .expect("the Studio could not start")
         .run(|app, event| {
