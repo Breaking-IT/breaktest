@@ -62,6 +62,18 @@
           ]
         },
         {
+          "description": "Run steps beside the rest of the flow (fork controller).",
+          "type": "object",
+          "properties": {
+            "background": {
+              "$ref": "#/$defs/Background"
+            }
+          },
+          "required": [
+            "background"
+          ]
+        },
+        {
           "description": "Run steps a number of times.",
           "type": "object",
           "properties": {
@@ -1454,6 +1466,155 @@
       "additionalProperties": false,
       "required": [
         "steps"
+      ]
+    },
+    "Background": {
+      "description": "Steps that run beside the rest of the flow for the same user and its variables, as a\nbrowser keeps polling while the user goes on (JMeter's fork controller).",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "onIterationEnd": {
+          "description": "What happens to it when the iteration that started it ends. Default `stop`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BackgroundEnd"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ifRunning": {
+          "description": "When the step is reached while its earlier start still runs. Default `skip`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/IfRunning"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "onError": {
+          "description": "When one of its requests or samples fails. Default `continue`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BackgroundError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "onTestEnd": {
+          "description": "When the user ends (end of the test, a stop, or its last iteration). Default `stop`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BackgroundFinal"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Step"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "steps"
+      ]
+    },
+    "BackgroundEnd": {
+      "description": "How a background ends with its iteration.",
+      "oneOf": [
+        {
+          "description": "Finish the request in flight, then stop.",
+          "type": "string",
+          "const": "stop"
+        },
+        {
+          "description": "Stop at once; the request in flight is dropped.",
+          "type": "string",
+          "const": "cancel"
+        },
+        {
+          "description": "The iteration waits until the background is done.",
+          "type": "string",
+          "const": "wait"
+        },
+        {
+          "description": "Keep running into the next iterations of the same user.",
+          "type": "string",
+          "const": "keep"
+        }
+      ]
+    },
+    "IfRunning": {
+      "description": "What reaching a background step does while its earlier start still runs.",
+      "oneOf": [
+        {
+          "description": "Leave the running one; start nothing.",
+          "type": "string",
+          "const": "skip"
+        },
+        {
+          "description": "Stop the running one (finishing its request in flight) and start again.",
+          "type": "string",
+          "const": "restart"
+        },
+        {
+          "description": "Wait for the running one to finish, then start again.",
+          "type": "string",
+          "const": "wait"
+        }
+      ]
+    },
+    "BackgroundError": {
+      "description": "What a failed request or sample in a background does.",
+      "oneOf": [
+        {
+          "description": "Go on with the background's next step.",
+          "type": "string",
+          "const": "continue"
+        },
+        {
+          "description": "End the background.",
+          "type": "string",
+          "const": "stop"
+        },
+        {
+          "description": "End the background and the user's iteration, letting a request in flight finish.",
+          "type": "string",
+          "const": "endIteration"
+        },
+        {
+          "description": "End the background and the user's iteration at once.",
+          "type": "string",
+          "const": "endIterationNow"
+        }
+      ]
+    },
+    "BackgroundFinal": {
+      "description": "How a background ends with its user.",
+      "oneOf": [
+        {
+          "description": "Finish the request in flight, then stop.",
+          "type": "string",
+          "const": "stop"
+        },
+        {
+          "description": "Stop at once.",
+          "type": "string",
+          "const": "cancel"
+        }
       ]
     },
     "Repeat": {

@@ -54,6 +54,13 @@ impl Checker<'_> {
                     self.text(file, &at(&here, &["name"]), &g.name);
                     self.steps(file, &at(&here, &["steps"]), &g.steps);
                 }
+                Step::Background(b) => {
+                    self.text(file, &at(&here, &["name"]), &b.name);
+                    if b.steps.is_empty() {
+                        self.warning(file, &here, "empty-steps", format!("background `{}` has no steps", b.name));
+                    }
+                    self.steps(file, &at(&here, &["steps"]), &b.steps);
+                }
                 Step::Once(steps) => self.steps(file, &here, steps),
                 Step::Percent(p) => {
                     if !p.of.is_finite() || !(0.0..=100.0).contains(&p.of) {

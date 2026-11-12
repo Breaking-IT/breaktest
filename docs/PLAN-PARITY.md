@@ -199,8 +199,12 @@ Owns: `crates/bt-engine/src/http.rs`, `lean.rs`, `settings.rs`, `exec/request.rs
 
 ## WP2 Flow control
 
-Integrated into `main` with WP1, preserving concurrent engine and Studio changes. Background/fork execution is deferred; remaining importer
+Integrated into `main` with WP1, preserving concurrent engine and Studio changes. Remaining importer
 mappings and compatibility boundaries are listed in [WP2 results](WP2-RESULTS.md).
+**Background done, 2026-11-12:** `background` (the fork controller) with `onIterationEnd`,
+`ifRunning`, `onError` and `onTestEnd`, imported from Fork Controller; bzm Parallel Controller
+imports as `parallel`, and the fork's structured If/While conditions as native conditions.
+See FEATURES.md, "Background (fork controller)".
 
 Owns: `model/flow.rs`, `program/flow.rs`, `exec/flow.rs`.
 
@@ -235,7 +239,7 @@ flows:
 - Scenario-level setup and teardown flows (setUp / tearDown thread groups):
   `scenarios.<name>.setup: [flow]` and `teardown: [flow]`, run with one user before and after.
 - Fork controller (21 files): `background: { name, steps, onIterationEnd: stop | wait | keep }`.
-  Last in this package; may slip to a follow-up.
+  Done: also `cancel`, and the fork's `ifRunning`, `onError` and `onTestEnd` options.
 - Random and weighted choices use the user's own random seed, so a run is repeatable.
 
 ## WP3 Workload (scenario settings)

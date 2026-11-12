@@ -21,6 +21,9 @@ mod flow;
 mod extract;
 mod assert;
 mod workload;
+mod background;
+
+pub use background::{Backgrounds, Held};
 
 
 /// Why an iteration ends early.
@@ -68,6 +71,10 @@ pub struct User<'p> {
     pub turns: Box<[Cell<u64>]>,
     /// What scripts keep per user (`vu.*`, `stop.*`); `None` when the plan has no script.
     pub script: Option<Box<crate::script::UserState>>,
+    /// The user itself, for background branches to hold; set by [`Held`].
+    pub me: std::rc::Weak<User<'p>>,
+    /// Background branches; `None` when the plan has no `background` step.
+    pub background: Option<Box<Backgrounds<'p>>>,
 }
 
 /// A response as assertions and extractors see it. The body is parsed as JSON at most once.
@@ -107,6 +114,8 @@ impl<'p> User<'p> {
             turns: (0..program.user_turns).map(|_| Cell::new(0)).collect(),
             script: (!program.scripts.is_empty()).then(Box::default),
             scripts,
+            me: std::rc::Weak::new(),
+            background: program.background.then(|| Box::new(Backgrounds::new())),
         }
     }
 
@@ -146,12 +155,7 @@ impl<'p> User<'p> {
         if let Some(tx) = tx {
             tx.failed.set(true);
         }
-        match self.on_error {
-            OnError::Continue => Ok(()),
-            OnError::NextIteration => Err(Abort::NextIteration),
-            OnError::StopUser => Err(Abort::StopUser),
-            OnError::StopTest => Err(Abort::StopTest),
-        }
+        self.error_abort()
     }
 
     pub fn set(&self, slot: usize, value: String) {

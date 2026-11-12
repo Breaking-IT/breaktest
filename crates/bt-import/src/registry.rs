@@ -31,7 +31,7 @@ pub fn kind(class: &str) -> Kind {
         "ThreadGroup" | "SetupThreadGroup" | "PostThreadGroup" | "CustomThreadGroup" | "OpenModelThreadGroup" => ThreadGroup,
         "HTTPSamplerProxy" | "HTTPSampler" | "HTTPSampler2" | "JSR223Sampler" | "TestAction" | "DummySampler" => Sampler,
         "TransactionController" | "ParallelController" | "LoopController" | "IfController" | "WhileController" | "GenericController" | "ModuleController" | "SwitchController" | "RandomController" | "InterleaveControl" | "OnceOnlyController" | "ThroughputController" | "RunTime"
-        | "ForeachController" | "WeightedSwitchController" | "RandomOrderController" | "IncludeController" | "CriticalSectionController" => Controller,
+        | "ForeachController" | "WeightedSwitchController" | "RandomOrderController" | "IncludeController" | "CriticalSectionController" | "ForkController" | "ParallelSampler" => Controller,
         "DNSCacheManager" | "AuthManager" | "CacheManager" | "ConfigTestElement" | "HeaderManager" | "CookieManager" | "Arguments" | "CSVDataSet" | "CounterConfig" | "RandomVariableConfig" | "RandomCSVDataSetConfig" | "UserParameters" => Config,
         "ConstantTimer" | "UniformRandomTimer" | "GaussianRandomTimer" | "PoissonRandomTimer" | "ConstantThroughputTimer" | "PreciseThroughputTimer" => Timer,
         "JSR223PreProcessor" | "BeanShellPreProcessor" => PreProcessor,
@@ -44,7 +44,7 @@ pub fn kind(class: &str) -> Kind {
         // WP1 requests and connection settings
         "KeystoreConfig" | "ClientCertificateConfig" => Pending("WP1"),
         // WP2 flow control
-        "TestFragmentController" | "TestFragmentsSection" | "ForkController" | "WaitForValue" | "ParallelSampler" => Pending("WP2"),
+        "TestFragmentController" | "TestFragmentsSection" | "WaitForValue" => Pending("WP2"),
         // WP3 workload
         "SyncTimer" => Pending("WP3"),
         // WP4 extract and assert

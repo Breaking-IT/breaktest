@@ -11,7 +11,7 @@ setup/teardown and scenario setup/teardown. Native choices accept a plan seed. T
 validator, outline, compiler and executor all understand the new child paths.
 
 [FEATURES.md](FEATURES.md#flow-control-wp2) documents syntax and exact behavior.
-Background/fork execution is deferred as explicitly permitted by the plan. Plugin-specific
+Background/fork execution was deferred as the plan permitted; it landed on 2026-11-12 as the `background` step (FEATURES.md, "Background (fork controller)"). Plugin-specific
 weighted-switch/ForEach mapping, random-order-all-children, critical sections and wait-for-
 value remain reported as pending; native weighted selection and forEach execution exist.
 

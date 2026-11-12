@@ -4,7 +4,7 @@ use super::*;
 
 impl<'p> User<'p> {
     pub async fn iteration(&self, steps: &'p [Node]) -> Result<(), Abort> {
-        match self.run(steps, None).await {
+        match self.with_branches(self.run(steps, None)).await {
             Err(Abort::BreakLoop | Abort::ContinueLoop) => {
                 self.execution_failed("Flow control", "loop control used outside a loop", None)?;
                 Err(Abort::StopUser)
@@ -58,12 +58,7 @@ impl<'p> User<'p> {
         if ok {
             return Ok(());
         }
-        match self.on_error {
-            OnError::Continue => Ok(()),
-            OnError::NextIteration => Err(Abort::NextIteration),
-            OnError::StopUser => Err(Abort::StopUser),
-            OnError::StopTest => Err(Abort::StopTest),
-        }
+        self.error_abort()
     }
 
     pub(super) fn pause_duration(&self, delay: &RuntimeDelay) -> Result<Duration, String> {
@@ -94,7 +89,7 @@ impl<'p> User<'p> {
         match self.pause_duration(delay) {
             Ok(duration) => {
                 if !self.verbose {
-                    tokio::time::sleep(duration.saturating_sub(elapsed)).await;
+                    self.sleep(duration.saturating_sub(elapsed)).await;
                 }
                 Ok(())
             }
@@ -106,10 +101,14 @@ impl<'p> User<'p> {
         }
     }
 
-    pub(super) fn run<'a>(&'a self, steps: &'a [Node], tx: Option<&'a Tx>) -> Step<'a> {
+    pub(super) fn run<'a>(&'a self, steps: &'p [Node], tx: Option<&'a Tx>) -> Step<'a> {
         Box::pin(async move {
             for node in steps {
+                if let Some(abort) = self.interrupted() {
+                    return Err(abort);
+                }
                 match node {
+                    Node::Background(step) => self.start_background(step).await?,
                     Node::Call(id) => self.run(&self.program.fragments[id], tx).await?,
                     Node::Group(steps) => self.run(steps, tx).await?,
                     Node::Once { cursor, steps } => {
