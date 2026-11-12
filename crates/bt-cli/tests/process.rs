@@ -477,3 +477,71 @@ fn import_curl_sends_what_the_command_sends() {
     assert!(sent.ends_with("{\"n\":1}"), "{sent}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A server that hands out a new CSRF token with every form and accepts only the latest.
+fn token_server() -> std::net::SocketAddr {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let mut issued = 0u32;
+        for mut socket in listener.incoming().flatten() {
+            socket.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+            let mut seen = Vec::new();
+            let mut buf = [0; 4096];
+            while let Ok(n) = socket.read(&mut buf) {
+                if n == 0 { break; }
+                seen.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&seen);
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let length = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap())).unwrap_or(0);
+                    if body.len() >= length { break; }
+                }
+            }
+            let text = String::from_utf8_lossy(&seen).into_owned();
+            let (status, body) = if text.starts_with("GET /form") {
+                issued += 1;
+                ("200 OK", format!(r#"<form><input type="hidden" name="_csrf" value="live-token-{issued:06}"></form>"#))
+            } else if text.ends_with(&format!("_csrf=live-token-{issued:06}&item=7")) {
+                ("200 OK", "saved".to_owned())
+            } else {
+                ("403 Forbidden", "bad token".to_owned())
+            };
+            let _ = socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+        }
+    });
+    address
+}
+
+#[test]
+fn har_import_correlates_a_csrf_token_so_the_replay_passes() {
+    let address = token_server();
+    let dir = std::env::temp_dir().join(format!("bt-har-correlate-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let har = serde_json::json!({"log": {"entries": [
+        {"startedDateTime": "2026-11-10T10:00:00.000Z", "time": 20, "serverIPAddress": "127.0.0.1",
+         "request": {"method": "GET", "url": format!("http://{address}/form"), "headers": []},
+         "response": {"status": 200, "headers": [{"name": "Content-Type", "value": "text/html"}],
+                      "content": {"mimeType": "text/html", "text": r#"<form><input type="hidden" name="_csrf" value="recorded-token-1"></form>"#}}},
+        {"startedDateTime": "2026-11-10T10:00:01.000Z", "time": 20, "serverIPAddress": "127.0.0.1",
+         "request": {"method": "POST", "url": format!("http://{address}/save"), "headers": [{"name": "Content-Type", "value": "application/x-www-form-urlencoded"}],
+                     "postData": {"mimeType": "application/x-www-form-urlencoded", "text": "_csrf=recorded-token-1&item=7"}},
+         "response": {"status": 200, "headers": [], "content": {"mimeType": "text/plain", "text": "saved"}}},
+    ]}});
+    let file = dir.join("recording.har");
+    std::fs::write(&file, har.to_string()).unwrap();
+    let import = |out: &str, extra: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("import-har").arg(&file).arg("--out").arg(dir.join(out)).args(["--delay", "none"]).args(extra).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(dir.join(out)).output().unwrap()
+    };
+    let correlated = import("correlated.yaml", &[]);
+    assert!(correlated.status.success(), "{}\n{}", String::from_utf8_lossy(&correlated.stdout), std::fs::read_to_string(dir.join("correlated.yaml")).unwrap());
+    assert!(std::fs::read_to_string(dir.join("correlated.yaml")).unwrap().contains("${spring_csrf_token}"));
+    let recorded = import("recorded.yaml", &["--no-correlate"]);
+    assert!(!recorded.status.success(), "the recorded token is refused: {}", String::from_utf8_lossy(&recorded.stdout));
+    let listed = Command::new(env!("CARGO_BIN_EXE_bt")).arg("import-har").arg(&file).arg("--correlations").output().unwrap();
+    let proposals: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(proposals[0]["id"], "spring-csrf-token@0:1");
+    assert_eq!(proposals[0]["targetLabels"][0], "POST /save");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -1,0 +1,142 @@
+use bt_recorder::{correlate, har};
+use serde_json::json;
+
+fn entry(second: u32, method: &str, url: &str, status: u16, request: serde_json::Value, response: serde_json::Value) -> serde_json::Value {
+    let mut node = json!({
+        "startedDateTime": format!("2026-11-10T10:00:{second:02}.000Z"),
+        "time": 50.0,
+        "serverIPAddress": "10.0.0.1",
+        "request": {"method": method, "url": url, "headers": [{"name": "Accept", "value": "*/*"}]},
+        "response": {"status": status, "headers": [], "content": {"mimeType": "text/html"}},
+    });
+    for (key, value) in request.as_object().unwrap() {
+        node["request"][key] = value.clone();
+    }
+    for (key, value) in response.as_object().unwrap() {
+        node["response"][key] = value.clone();
+    }
+    node
+}
+
+const VIEWSTATE: &str = "/wEPDwUKMTY3NzE5MjIzOWRk+abc=";
+const CODE: &str = "SplxlOBeZQQYbYS6WxSbIA";
+
+fn recording() -> String {
+    json!({"log": {"entries": [
+        entry(0, "GET", "https://shop.example.com/login.aspx", 200, json!({}), json!({"content": {"mimeType": "text/html",
+            "text": format!(r#"<form><input type="hidden" name="__VIEWSTATE" id="__VIEWSTATE" value="{VIEWSTATE}" /><input type="hidden" name="__EVENTVALIDATION" value="EV-123456789" /></form>"#)}})),
+        entry(1, "POST", "https://shop.example.com/login.aspx", 302, json!({"postData": {"mimeType": "application/x-www-form-urlencoded",
+            "text": format!("__VIEWSTATE={}&__EVENTVALIDATION=EV-123456789&user=alice", correlate_encode(VIEWSTATE))}}),
+            json!({"headers": [{"name": "Location", "value": format!("https://shop.example.com/callback?code={CODE}&state=xyz")}]})),
+        entry(2, "GET", &format!("https://shop.example.com/callback?code={CODE}&state=xyz"), 200, json!({}), json!({})),
+        entry(3, "POST", "https://shop.example.com/oauth/token", 200, json!({"postData": {"mimeType": "application/x-www-form-urlencoded", "text": format!("grant_type=authorization_code&code={CODE}")}}),
+            json!({"content": {"mimeType": "application/json", "text": r#"{"access_token":"eyJhbGciOi.payload.sig","token_type":"Bearer","order":{"orderId":"ORD-778899"}}"#}})),
+        entry(4, "GET", "https://shop.example.com/api/orders/ORD-778899", 200, json!({"headers": [{"name": "Authorization", "value": "Bearer eyJhbGciOi.payload.sig"}]}), json!({})),
+    ]}})
+    .to_string()
+}
+
+fn correlate_encode(text: &str) -> String {
+    bt_recorder::curl::form_encode(text)
+}
+
+fn check(yaml: &str) -> Vec<String> {
+    let dir = std::env::temp_dir().join(format!("bt-corr-{}-{}", std::process::id(), yaml.len()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let loaded = bt_plan::check_text(&dir.join("plan.yaml"), yaml);
+    loaded.diagnostics.iter().filter(|d| d.severity == bt_plan::Severity::Error).map(|d| format!("{d}")).collect()
+}
+
+#[test]
+fn the_rule_file_loads_every_family() {
+    let rules = correlate::builtin_rules();
+    assert_eq!(rules.len(), 81);
+    assert_eq!(correlate::fast_rules(&rules), 34, "every input and meta tag rule has the fast path");
+    for family in ["OAuth", "ASP.NET", "JavaServer Faces", "SAML", "Keycloak", "Microsoft Entra ID", "Okta", "Salesforce", "SAP", "CSRF Meta Tags"] {
+        assert!(rules.iter().any(|r| r.group == family), "{family}");
+    }
+}
+
+#[test]
+fn rules_find_values_and_later_requests_use_the_variable() {
+    let parsed = har::parse(&recording()).unwrap();
+    let options = har::Options { delay: har::Delay::None, ..Default::default() };
+    let proposals = har::proposals(&parsed, &options).unwrap();
+    let rules: Vec<&str> = proposals.iter().filter(|p| !p.generic).map(|p| p.rule.as_str()).collect();
+    assert_eq!(rules, vec!["aspnet-viewstate", "aspnet-event-validation", "oauth-code-header", "oauth-access-token"], "{proposals:#?}");
+    let generic: Vec<&str> = proposals.iter().filter(|p| p.generic).map(|p| p.value.as_str()).collect();
+    assert_eq!(generic, vec!["ORD-778899"], "{proposals:#?}");
+    assert!(proposals.iter().all(|p| p.enabled != p.generic));
+
+    let converted = har::convert(&parsed, &options);
+    let yaml = &converted.yaml;
+    assert_eq!(check(yaml), Vec::<String>::new(), "{yaml}");
+    assert_eq!(converted.correlations.len(), 4, "{yaml}");
+    // The source gets the rule's extractor; the form field sends the variable.
+    assert!(yaml.contains("extract:\n                  aspnet_viewstate:\n                    regex:"), "{yaml}");
+    assert!(yaml.contains("__VIEWSTATE: ${aspnet_viewstate}") || yaml.contains("__VIEWSTATE: \"${aspnet_viewstate}\""), "{yaml}");
+    assert!(!yaml.contains("MTY3NzE5MjIzOWRk"), "the recorded ViewState is gone: {yaml}");
+    // A header extractor for the redirect, used decoded in the query table and in the form.
+    assert!(yaml.contains("oauth_code:\n                    from: headers"), "{yaml}");
+    assert!(yaml.contains("code: ${oauth_code}") || yaml.contains("code: \"${oauth_code}\""), "{yaml}");
+    assert!(yaml.contains("Authorization: Bearer ${oauth_access_token}") || yaml.contains("Authorization: \"Bearer ${oauth_access_token}\""), "{yaml}");
+    // Generic candidates are off unless asked for.
+    assert!(yaml.contains("/api/orders/ORD-778899"), "{yaml}");
+    assert!(converted.notes.iter().any(|n| n.contains("not applied")), "{:?}", converted.notes);
+
+    let generic = har::Options { correlation: correlate::Choice { generic: true, ..Default::default() }, ..options.clone() };
+    let converted = har::convert(&parsed, &generic);
+    assert!(converted.yaml.contains("/api/orders/${orderId}") && converted.yaml.contains("jsonpath: $.order.orderId"), "{}", converted.yaml);
+    assert_eq!(check(&converted.yaml), Vec::<String>::new());
+
+    // Switching one off by id, and all rules off.
+    let skip = har::Options { correlation: correlate::Choice { skip: vec!["oauth-access-token@3:1".into()], ..Default::default() }, ..options.clone() };
+    assert!(har::convert(&parsed, &skip).yaml.contains("Bearer eyJhbGciOi.payload.sig"));
+    let none = har::Options { correlation: correlate::Choice { no_rules: true, ..Default::default() }, ..options.clone() };
+    let plain = har::convert(&parsed, &none);
+    assert!(plain.correlations.is_empty() && !plain.yaml.contains("extract:"), "{}", plain.yaml);
+}
+
+#[test]
+fn a_reused_name_gets_a_suffix_only_while_the_first_value_is_still_needed() {
+    let page = |v: &str| json!({"content": {"mimeType": "text/html", "text": format!(r#"<input type="hidden" name="_csrf" value="{v}">"#)}});
+    let post = |v: &str| json!({"postData": {"mimeType": "application/x-www-form-urlencoded", "text": format!("_csrf={v}&x=1")}});
+    let har = json!({"log": {"entries": [
+        entry(0, "GET", "https://a.example.com/one", 200, json!({}), page("token-aaaaaa")),
+        entry(1, "POST", "https://a.example.com/one", 200, post("token-aaaaaa"), page("token-bbbbbb")),
+        entry(2, "POST", "https://a.example.com/two", 200, post("token-bbbbbb"), json!({})),
+    ]}});
+    let converted = har::convert(&har::parse(&har.to_string()).unwrap(), &har::Options::default());
+    let names: Vec<&str> = converted.correlations.iter().map(|c| c.variable.as_str()).collect();
+    assert_eq!(names, vec!["spring_csrf_token", "spring_csrf_token"], "{}", converted.yaml);
+    assert_eq!(check(&converted.yaml), Vec::<String>::new());
+}
+
+#[test]
+fn custom_rules_load_from_a_file_and_replace_built_in_ones() {
+    let dir = std::env::temp_dir().join(format!("bt-rules-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("rules.json");
+    std::fs::write(&file, r#"{"rules": [{"id": "shop-cart", "name": "Cart id", "variableName": "cart_id", "extractorType": "REGEX", "responseField": "HEADERS", "expression": "(?i)x-cart: (\\w+)"}]}"#).unwrap();
+    let rules = correlate::load_rules(std::slice::from_ref(&file)).unwrap();
+    assert_eq!(rules.len(), 82);
+    assert!(rules.iter().any(|r| r.id == "shop-cart" && r.group == "Custom"));
+    std::fs::write(&file, r#"{"rules": [{"id": "bad", "variableName": "x y", "expression": "("}]}"#).unwrap();
+    assert!(correlate::load_rules(&[file]).is_err());
+}
+
+#[test]
+fn values_are_found_encoded_and_decoded() {
+    let applied = correlate::apply(
+        &[correlate::Proposal {
+            id: "x".into(), rule: "r".into(), group: "g".into(), name: "n".into(), variable: "v".into(), value: "a+b/c==".into(), source: 0, source_label: String::new(),
+            targets: vec![1], target_labels: vec![], generic: false, enabled: true, extract: json!({"regex": "(.*)"}),
+        }],
+        &correlate::Choice::default(),
+    );
+    use correlate::Context::{Decoded, Raw};
+    assert_eq!(applied.substitute(1, "x=a+b/c==", Raw), "x=${v}");
+    assert_eq!(applied.substitute(1, "x=a%2Bb%2Fc%3D%3D", Raw), "x=${urlEncode(${v})}");
+    assert_eq!(applied.substitute(1, "a b/c==", Decoded), "${urlDecode(${v})}");
+    assert_eq!(applied.substitute(2, "a+b/c==", Raw), "a+b/c==", "only targets change");
+}
