@@ -504,6 +504,7 @@ name = "bt-import"
 version = "0.0.0"
 dependencies = [
  "bt-plan",
+ "bt-recorder",
  "encoding_rs",
  "regex",
  "roxmltree",
