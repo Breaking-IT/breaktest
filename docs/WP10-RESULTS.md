@@ -72,8 +72,9 @@ Normal exit removes only this Studio instance's token-owned discovery file.
 
 ## Boundaries and remaining acceptance
 
-- WP7 translation cache/pending-translation tools and WP8 curl import are not advertised
-  until their contracts exist. The bundled script declarations reflect the baseline
+- WP7 translation cache/pending-translation tools are not advertised until their contracts
+  exist. WP8 added `import_curl` (files named with `@file` are not read) and rule matches,
+  with their extractor, in `correlation_suggest`. The bundled script declarations reflect the baseline
   engine; replace them with WP6's actual `bt.d.ts` on integration.
 - JMX agent import accepts plain XML only. It rejects absolute file references before
   conversion, does not read relative external assets, and reports missing files. ZIP
