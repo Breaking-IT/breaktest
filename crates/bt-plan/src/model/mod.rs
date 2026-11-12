@@ -26,7 +26,7 @@ pub use workload::*;
 
 pub type Map<V> = IndexMap<String, V>;
 
-/// A test plan: what users do (flows), how many do it (scenarios) and against what (profiles).
+/// A test plan: what users do (flows), how many do it (tests) and against what (profiles).
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Plan {
@@ -44,9 +44,11 @@ pub struct Plan {
     /// Environments. A workload picks one; validation uses the default one.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub profiles: Map<Profile>,
-    /// What a user does, keyed by id.
+    /// What a user does, keyed by id. In a project, also one file per flow in `flows/`.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub flows: Map<Flow>,
-    /// Reusable blocks invoked by `call`; recursion is rejected.
+    /// Reusable blocks invoked by `call`; recursion is rejected. In a project, also one file
+    /// per block in `shared/`.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub fragments: Map<Fragment>,
     /// Optional reproducible per-user seed for native flow choices and random functions.
@@ -54,7 +56,7 @@ pub struct Plan {
     pub seed: Option<u64>,
     /// Workloads: how many users run which flow, and how.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
-    pub scenarios: Map<Scenario>,
+    pub tests: Map<LoadTest>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]

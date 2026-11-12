@@ -28,9 +28,9 @@ fn run(yaml:&str)->Summary {
     let loaded=bt_plan::check_text(std::path::Path::new("/tmp/wp1-plan.yaml"),yaml);
     assert!(!loaded.has_errors(),"{:?}",loaded.diagnostics);
     let program=bt_engine::compile(&loaded).unwrap_or_else(|e|panic!("{e:?}"));
-    bt_engine::run(Arc::new(program),&Options{scenario:None,profile:None,workers:Some(1),insecure:true,validate:false,quiet:true,writer:None,events:false,csv:None,stop:None}).unwrap()
+    bt_engine::run(Arc::new(program),&Options{test:None,profile:None,workers:Some(1),insecure:true,validate:false,quiet:true,writer:None,events:false,csv:None,stop:None}).unwrap()
 }
-fn plan(url:&str,extra:&str,steps:&str)->String {format!("version: 2\nname: WP1\ndefaults:\n  http: {{baseUrl: '{url}'{extra}}}\nflows:\n  main:\n    steps:\n{steps}\nscenarios:\n  test:\n    workloads: [{{flow: main, users: 1, iterations: 1}}]\n")}
+fn plan(url:&str,extra:&str,steps:&str)->String {format!("version: 2\nname: WP1\ndefaults:\n  http: {{baseUrl: '{url}'{extra}}}\nflows:\n  main:\n    steps:\n{steps}\ntests:\n  test:\n    workloads: [{{flow: main, users: 1, iterations: 1}}]\n")}
 #[test]
 fn h1_connection_limit_excludes_queue_from_timeout_and_timing() {
     let s=server(Duration::from_millis(40),"ok",200);

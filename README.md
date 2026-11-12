@@ -33,7 +33,7 @@ require `--allow-scripts` and load runs require `--allow-load`.
 ## Try it
 
 ```bash
-cargo run -p bt-cli -- check examples/shop/shop.yaml
+cargo run -p bt-cli -- check examples/shop
 ```
 
 ```bash
@@ -174,7 +174,7 @@ crates/bt-import         JMX to plan conversion (bt import-jmx)
 crates/bt-cli            the `bt` command
 apps/studio              the Studio: Tauri 2 shell (Rust) and Svelte 5 interface
 schemas/                 generated JSON Schema for editors (`bt schema`)
-examples/shop            example plan with an included flow, a CSV file and a script
+examples/shop            example project: flows, a shared block, a CSV file and a script
 benches/script-engines   scripting-language benchmark
 benches/http             CPU and memory next to a raw hyper + rustls client
 ```
@@ -183,7 +183,7 @@ Planned crates: `bt-http` (split out of the engine with the lean buffers), `bt-s
 `bt-control`.
 
 The [BenchMark Rust reference flow](examples/benchmark-rust/README.md) provides a native
-97-request purchase scenario matching the supplied JMX, with automatic, HTTP/1.1, HTTP/2
+97-request purchase test matching the supplied JMX, with automatic, HTTP/1.1, HTTP/2
 and HTTP/3 entry points.
 
 Studio’s explorer **Add…** button and right-click menu create new test plans, flows,

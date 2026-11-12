@@ -8,13 +8,23 @@ Base: `5be1110`. Branch: `codex/wp10-agent`. WP6/WP7 were being implemented sepa
 ## Implemented
 
 `bt mcp --root /absolute/plan/folder` serves MCP over newline-delimited stdio JSON-RPC,
-negotiating protocol `2025-06-18`. It advertises 27 working tools: plan opening, outline,
+negotiating protocol `2025-06-18`. It advertises 29 working tools: plan opening, outline,
 checks/search, scalar and block edits, exact text patches, Studio proposal status,
 validation and validation from a top-level step, stopping/status, response search,
 reviewed correlation application and JSON token suggestions, HAR/JMX import, script
 read/write/probes, and schema/function/feature/script references. `--allow-load` adds
 `run_start`; `--allow-scripts` permits trusted scripts in validation or script probes.
 Neither option is enabled by default. Script execution is **not an OS sandbox**.
+
+Projects (a folder with `breaktest.yaml`, flows in `flows/`, shared blocks in `shared/`):
+`plan_open` takes the folder and lists its files; the node, patch, search and correlation
+tools take `file` to work on one of them, with paths inside that file; `file_create` and
+`file_delete` add and remove flow and shared block files. Checks, file-reference preflight
+and validation cover the whole project as Studio shows it, unsaved text included;
+validation runs it as one temporary plan file in the project folder, and run events carry
+`sourceFile`/`sourceFilePath` for steps written in flow and shared files. With Studio open,
+the file in its editor is edited live; other files are saved and Studio reloads them, unless
+Studio holds unsaved text for them.
 
 `bt guide` explains the workflow. `bt init-agent [folder]` creates AGENTS.md, CLAUDE.md
 and Claude-compatible .mcp.json, refusing existing files; other clients can use the

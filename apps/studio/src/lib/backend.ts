@@ -4,8 +4,16 @@
 import { parseDocument, isMap, isSeq, type Document } from "yaml";
 
 export type Diagnostic = { severity: "error" | "warning"; code: string; message: string; file: string; line: number; column: number; path: string };
-export type OutlineNode = { disabled?: boolean; kind: string; label: string; detail: string; path: string[]; line: number; children: OutlineNode[] };
-export type Checked = { name: string | null; diagnostics: Diagnostic[]; outline: OutlineNode[]; scenarios: [string, boolean][] };
+/** `path` is the place inside `file`: relative to the project folder, empty for the plan file.
+ * Top-level nodes carry the explorer `section` they belong to. */
+export type OutlineNode = { disabled?: boolean; kind: string; label: string; detail: string; path: string[]; file?: string; section?: string; line: number; children: OutlineNode[] };
+/** `root` is the project folder when the plan is a project's `breaktest.yaml`. */
+export type Checked = { name: string | null; diagnostics: Diagnostic[]; outline: OutlineNode[]; tests: [string, boolean][]; root?: string | null };
+
+/** Identifies a node across the files of a project: its file and its place in that file. */
+export function nodeKey(node: { file?: string; path: string[] }): string {
+  return (node.file ? `${node.file}:` : "") + node.path.join("/");
+}
 export type Opened = { path: string; text: string; checked: Checked };
 
 export type ResponseStats = {
@@ -75,10 +83,15 @@ export interface Backend {
   harImport(path: string, out: string, options: HarOptions): Promise<HarImported>;
   initialPath(): Promise<string | null>;
   pickPlan(): Promise<string | null>;
+  /** A project folder (one with a breaktest.yaml). */
+  pickFolder(): Promise<string | null>;
   open(path: string): Promise<Opened>;
-  check(path: string, text: string): Promise<Checked>;
+  /** Checks `plan` (a plan file or a project's manifest), reading `buffers` (unsaved text by
+   * absolute file path) instead of those files on disk. */
+  check(plan: string, buffers: Record<string, string>): Promise<Checked>;
+  readFile(path: string): Promise<string>;
   save(path: string, text: string): Promise<void>;
-  start(path: string, scenario: string | null, validate: boolean, csv: string | null, onError: string | null): Promise<void>;
+  start(path: string, test: string | null, validate: boolean, csv: string | null, onError: string | null): Promise<void>;
   stop(): Promise<void>;
   onEvent(handler: (event: EngineEvent) => void): void;
   onLog(handler: (line: string) => void): void;
@@ -101,6 +114,10 @@ async function tauriBackend(): Promise<Backend> {
       const picked = await dialog.open({ multiple: false, filters: [{ name: "Plans", extensions: ["yaml", "yml", "jmx"] }] });
       return typeof picked === "string" ? picked : null;
     },
+    pickFolder: async () => {
+      const picked = await dialog.open({ multiple: false, directory: true });
+      return typeof picked === "string" ? picked : null;
+    },
     pickHar: async () => {
       const picked = await dialog.open({ multiple: false, filters: [{ name: "HAR files", extensions: ["har"] }] });
       return typeof picked === "string" ? picked : null;
@@ -116,9 +133,10 @@ async function tauriBackend(): Promise<Backend> {
     harAnalyze: (path) => invoke("har_analyze", { path }),
     harImport: (path, out, options) => invoke("har_import", { path, out, options }),
     open: (path) => invoke("open_plan", { path }),
-    check: (path, text) => invoke("check_text", { path, text }),
+    check: (plan, buffers) => invoke("check_files", { plan, buffers }),
+    readFile: (path) => invoke("read_file", { path }),
     save: (path, text) => invoke("save_plan", { path, text }),
-    start: (path, scenario, validate, csv, onError) => invoke("start", { path, scenario, validate, csv, onError, insecure: false }),
+    start: (path, test, validate, csv, onError) => invoke("start", { path, test, validate, csv, onError, insecure: false }),
     stop: () => invoke("stop"),
     onEvent: (handler) => void listen<EngineEvent>("bt-event", (e) => handler(e.payload)),
     onLog: (handler) => void listen<string>("bt-log", (e) => handler(e.payload)),
@@ -173,7 +191,7 @@ flows:
             json:
               email: anna@example.com
 
-scenarios:
+tests:
   load:
     workloads:
       - flow: browse
@@ -221,12 +239,12 @@ export function previewOutline(doc: Document): OutlineNode[] {
   }
   const groups=doc.get('headerProfiles',true);
   if(isMap(groups))for(const pair of groups.items){const id=String(pair.key);out.push({kind:'headerProfile',label:id,detail:'headers',path:['headerProfiles',id],line:at(pair.key),children:[]});}
-  const scenarios=doc.get('scenarios',true);
-  if(isMap(scenarios))for(const pair of scenarios.items){
-    const id=String(pair.key), scenario=pair.value;
-    const workloads=isMap(scenario)?scenario.get('workloads',true):undefined;
-    const children:OutlineNode[]=isSeq(workloads)?workloads.items.flatMap((workload,i)=>isMap(workload)?[{kind:'workload',label:String(workload.get('name')??workload.get('flow')??'Workload'),detail:'',path:['scenarios',id,'workloads',String(i)],line:at(workload),children:[]}]:[]):[];
-    out.push({kind:'scenario',label:id,detail:'',disabled:isMap(scenario)&&scenario.get('enabled')===false,path:['scenarios',id],line:at(pair.key),children});
+  const tests=doc.get('tests',true);
+  if(isMap(tests))for(const pair of tests.items){
+    const id=String(pair.key), test=pair.value;
+    const workloads=isMap(test)?test.get('workloads',true):undefined;
+    const children:OutlineNode[]=isSeq(workloads)?workloads.items.flatMap((workload,i)=>isMap(workload)?[{kind:'workload',label:String(workload.get('name')??workload.get('flow')??'Workload'),detail:'',path:['tests',id,'workloads',String(i)],line:at(workload),children:[]}]:[]):[];
+    out.push({kind:'test',label:id,detail:'',disabled:isMap(test)&&test.get('enabled')===false,path:['tests',id],line:at(pair.key),children});
   }
   const profiles=doc.get('profiles',true);
   if(isMap(profiles))for(const pair of profiles.items){const id=String(pair.key);out.push({kind:'profile',label:id,detail:'',path:['profiles',id],line:at(pair.key),children:[]});}
@@ -259,12 +277,12 @@ function previewBackend(): Backend {
     const doc = parseDocument(text);
     const lines = new LineIndex(text);
     const diagnostics: Diagnostic[] = doc.errors.map((e) => ({ severity: "error", code: "yaml-syntax", message: e.message.split("\n")[0], file: "preview.yaml", line: lines.lineOf(e.pos[0]), column: 1, path: "" }));
-    const scenarios = doc.get("scenarios", true);
+    const tests = doc.get("tests", true);
     return {
       name: String(doc.get("name") ?? "") || null,
       diagnostics,
       outline: doc.errors.length ? [] : previewOutline(doc),
-      scenarios: isMap(scenarios) ? scenarios.items.map((p) => [String((p.key as any).value), (p.value as any)?.get?.("enabled") !== false]) : [],
+      tests: isMap(tests) ? tests.items.map((p) => [String((p.key as any).value), (p.value as any)?.get?.("enabled") !== false]) : [],
     };
   };
   const names = ["Homepage content", "Categories", "Products"];
@@ -275,6 +293,7 @@ function previewBackend(): Backend {
     pickCsv: async () => "preview-results.csv",
     initialPath: async () => "preview.yaml",
     pickPlan: async () => "preview.yaml",
+    pickFolder: async () => "preview.yaml",
     pickHar: async () => "recording.har",
     pickJmx: async () => "shop.jmx",
     jmxImport: async () => ({ path: "shop-plan/plan.yaml", summary: "3 requests in 2 flows; 1 to review, 1 script to translate", report: { requests: 3, flows: 2, review: [
@@ -293,9 +312,10 @@ function previewBackend(): Backend {
     harAnalyze: async () => ({ requests: 42, hosts: [["shop.example.com", 31], ["api.example.com", 8], ["cdn.example.net", 3]], uploads: ["photo.png"], explicitTransactions: false }),
     harImport: async (_path, out) => ({ path: out, requests: 39, transactions: 4, notes: ["3 request(s) were answered from the browser cache or never sent, and are left out"] }),
     open: async (path) => ({ path, text: SAMPLE, checked: check(SAMPLE) }),
-    check: async (_path, text) => check(text),
+    check: async (plan, buffers) => check(buffers[plan] ?? SAMPLE),
+    readFile: async () => { throw new Error("The browser preview has a single file"); },
     save: async () => {},
-    start: async (_path, _scenario, validate) => {
+    start: async (_path, _test, validate) => {
       clearInterval(timer);
       if (validate) {
         onEvent({ type: "flow", name: "Browse" });

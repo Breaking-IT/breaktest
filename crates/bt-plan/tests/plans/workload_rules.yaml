@@ -7,7 +7,7 @@ flows:
       - request: {path: /}
       - throttle: fast
       - throttle: {rate: 10/s, scope: user}
-scenarios:
+tests:
   wrong:
     order: sequence
     workloads:

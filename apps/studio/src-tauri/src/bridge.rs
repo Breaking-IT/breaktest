@@ -84,6 +84,11 @@ fn request(inner: &mut Inner, value: &Value) -> Result<Value, String> {
             if Some(expected) != inner.snapshot["text"].as_str() {
                 return Err("Document changed; read snapshot again".into());
             }
+            // In a project the editor shows one of its files; an edit names the file it is for.
+            let open = inner.snapshot.get("file").filter(|f| f.is_string()).unwrap_or(&inner.snapshot["path"]).clone();
+            if !params["file"].is_null() && params["file"] != open {
+                return Err("That file is not the one open in Studio's editor; read the snapshot again".into());
+            }
             if inner
                 .proposals
                 .values()
@@ -94,7 +99,7 @@ fn request(inner: &mut Inner, value: &Value) -> Result<Value, String> {
                 return Err("An editor update is already in progress".into());
             }
             let id = uuid::Uuid::new_v4().to_string();
-            inner.proposals.insert(id.clone(), json!({"id":id,"status":"pending","path":inner.snapshot["path"],"expected":expected,"text":text}));
+            inner.proposals.insert(id.clone(), json!({"id":id,"status":"pending","path":inner.snapshot["path"],"file":open,"expected":expected,"text":text}));
             Ok(json!({"id":id,"status":"pending"}))
         }
         "validation" => {
@@ -103,6 +108,11 @@ fn request(inner: &mut Inner, value: &Value) -> Result<Value, String> {
             }
             inner.snapshot["agentValidation"] = params["result"].clone();
             Ok(json!({"status":"validation","path":params["path"],"result":params["result"]}))
+        }
+        // The agent wrote project files Studio does not have in its editor.
+        "files_changed" => {
+            let files = params["files"].as_array().ok_or("files is required")?;
+            Ok(json!({"status":"files_changed","path":inner.snapshot["path"],"files":files}))
         }
         "proposal_status" => {
             let id = params["id"].as_str().ok_or("id is required")?;
@@ -153,6 +163,9 @@ fn connection(mut stream: TcpStream, state: &Bridge, app: &AppHandle) {
         } else {
             if pending["status"] == "validation" {
                 let _ = app.emit("bt-agent-validation", pending);
+            }
+            if pending["status"] == "files_changed" {
+                let _ = app.emit("bt-agent-files", pending);
             }
             result
         }

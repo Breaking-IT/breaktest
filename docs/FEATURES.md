@@ -13,6 +13,26 @@ JMeter: <element or function>
 <what it does, and anything that differs from JMeter>
 ```
 
+## Projects
+
+### Project folder
+JMeter: one .jmx with its CSV files and scripts beside it
+```
+shop/
+  breaktest.yaml        # settings, header profiles, profiles and tests
+  flows/checkout.yaml   # one flow per file: name, setup, steps, teardown; id = file name
+  shared/home.yaml      # one shared block per file: steps; run with `call: home`
+  data/  scripts/  recordings/  responses/
+```
+A folder with a `breaktest.yaml` is a project. `bt check shop`, `bt run shop` and Studio's
+Open folder take the folder or its `breaktest.yaml`. Flows and shared blocks are found in
+`flows/` and `shared/`, so adding one never touches the manifest; they can still be written
+inline in `breaktest.yaml`, but an id is used once. Every relative path in a project (CSV
+files, scripts, uploads, `include`) is resolved from the project folder, whichever file it is
+written in. Diagnostics point at the file and line where the problem is. A single YAML file
+plan still works as before. Editor schemas: `bt schema`, `bt schema --flow`,
+`bt schema --fragment`.
+
 ## Templates and functions (WP0, WP5)
 
 ### Variables
@@ -222,7 +242,7 @@ flows:
           steps: [{think: 100ms}, {request: {path: /poll}}]
       - sample: {name: Compute, script: {inline: 'vars.set("ready", "yes");'}}
       - dummy: {name: Stub, status: 200, body: ok, latency: 5ms}
-scenarios:
+tests:
   load:
     setup: [prepare]              # named flows, one user each, sequentially
     teardown: [cleanup]
@@ -246,12 +266,12 @@ scenarios:
 | `sample` | Time a script and record exactly one request-like success/failure; `fail()` propagates workload error policy | JSR223 Sampler; script translation remains WP7 |
 | `dummy` | Synthetic status/body/delay sample, no HTTP; status >=400 fails and applies workload error policy | Dummy Sampler (plugin-specific success/time settings need review) |
 | Flow `setup` / `teardown` | Same user/session/variables, once before iterations and after completion or graceful stop/duration expiry | User lifecycle |
-| Scenario `setup` / `teardown` | Separate users, before workloads and after they drain; scenario setup failure stops load but still runs teardown | setUp / tearDown Thread Groups |
+| Test `setup` / `teardown` | Separate users, before workloads and after they drain; test setup failure stops load but still runs teardown | setUp / tearDown Thread Groups |
 
-Lifecycle requests use the ordinary engine, CSV/DB writers and validation events. Scenario
+Lifecycle requests use the ordinary engine, CSV/DB writers and validation events. Test
 setup does not consume workload duration. Teardown runs after graceful stops, not process
-kill/crash. Per-user setup uses the workload error policy; scenario lifecycle uses stop-test
-on error. Setup variables are local to their user; scenario setup does not implicitly
+kill/crash. Per-user setup uses the workload error policy; test lifecycle uses stop-test
+on error. Setup variables are local to their user; test setup does not implicitly
 export variables to workload users. `newUserEachIteration` retains its existing connection-
 reset behavior; lifecycle steps still run once per scheduled user.
 
@@ -310,7 +330,7 @@ Replaces `rate`/`duration`. `rate` holds a rate `for` a time, `rampRate` changes
 ### Workloads one after another
 JMeter: Test Plan "Run Thread Groups consecutively"
 ```yaml
-scenarios:
+tests:
   load: { order: sequence, workloads: [...] }
 ```
 Each workload starts when every user of the one before it has finished. `together` (default)
@@ -614,7 +634,7 @@ JMeter: `ctx.getThreadNum()`, `vars.getIteration()`, `ctx.getThreadGroup().getNa
 vu.number; vu.iteration; vu.workload; vu.startedAt
 ```
 `vu.number` (alias `vu.id`) counts from 1 across the run; `vu.iteration` from 0.
-`vu.workload` is empty in scenario setup and teardown.
+`vu.workload` is empty in test setup and teardown.
 
 ### Cookies
 JMeter: `CookieManager` from a script (`ctx.getCurrentSampler().getCookieManager()`).
@@ -664,7 +684,7 @@ defaults: {scripts: {timeout: 2s}}
 Each script call may run this long (default 5s). One watchdog thread per run stops a call
 that runs over, which counts as a failed step; the user goes on as `onError` says.
 
-Start-up: the scripts are compiled once, for the up-front check. That engine runs scenario
+Start-up: the scripts are compiled once, for the up-front check. That engine runs test
 setup and teardown; the worker threads start from V8's code cache of it rather than
 compiling again.
 
@@ -698,7 +718,7 @@ What is converted today:
 | HTTP Request Defaults (server, timeouts, protocol version) | `defaults.http`; the most used server becomes `baseUrl` |
 | HTTP Header Manager at any level, headers on a sampler | request `headers`; headers every request shares move to `defaults.headers` |
 | HTTP Cookie Manager | cookies on; without one, `defaults.cookies.enabled: false` |
-| Thread group, Open Model Thread Group, plugin thread groups with the standard settings; BreakTest scenarios and workloads | `flows`, `scenarios` with users, ramp-up, duration, iterations, pacing, error action, new user each iteration; start delay as `startAfter`; BreakTest `threadsPhase(users, seconds)` and open model schedules (`rate`, `random_arrivals`, `even_arrivals`, `pause`) as `stages`; "Run Thread Groups consecutively" as `order: sequence`; `${__P(name,default)}` as its default |
+| Thread group, Open Model Thread Group, plugin thread groups with the standard settings; BreakTest tests and workloads | `flows`, `tests` with users, ramp-up, duration, iterations, pacing, error action, new user each iteration; start delay as `startAfter`; BreakTest `threadsPhase(users, seconds)` and open model schedules (`rate`, `random_arrivals`, `even_arrivals`, `pause`) as `stages`; "Run Thread Groups consecutively" as `order: sequence`; `${__P(name,default)}` as its default |
 | HTTP request | `request`: method, `path` or `url`, `query`, `form`, raw `body`, `multipart`, file body, redirects, keep-alive, timeouts, encoding, version |
 | Transaction (with BreakTest delay and pacing), Parallel, Loop, If, While, ForEach, Simple controller | `transaction`, `parallel`, `repeat`, `if`, `while`, `forEach`, `group`; simple Groovy and JEXL conditions (`${__groovy("${x}" != "0")}`, `vars.get`, `Math.random() < p`) become native conditions |
 | Module, Include, Test Fragment, Switch, Random, Interleave, Weighted Switch, Throughput, Runtime, Once Only controller | `call` with `fragments`, `choose`, `percent`, `timeBox`, `once`; Random Order and Critical Section become a `group` with a review note |
@@ -750,7 +770,7 @@ effects, literal JSONPath dollar signs and scoped data settings.
 UI mode edits the same YAML used by the CLI. Request tabs include typed extractor and
 assertion controls, including `which: all`, alternate sources and nested `not` checks.
 Advanced settings expose response retention/reporting and scoped transport options.
-Workload forms edit `startAfter`, `maxRate`, `rateScope` and ramp/hold `stages`; scenarios
+Workload forms edit `startAfter`, `maxRate`, `rateScope` and ramp/hold `stages`; tests
 expose sequential order and lifecycle flows. The add menu includes the native flow and
 data steps, and both editors suggest native template functions and scoped variables.
 
@@ -791,9 +811,9 @@ even when rows have different numbers of extras. This also applies when
 `header: true` skips the header. Rows missing selected columns remain errors.
 When variables are inferred from the header, the existing exact-width check remains.
 
-### Validation without scenarios
+### Validation without tests
 
 `bt validate plan.yaml` (including Studio’s Validate action) runs each flow once with
-one user when the plan has no scenarios. It uses the default profile, or `--profile`,
-and does not add a scenario to the YAML. Load runs still require a scenario; an
-explicit `--scenario` must name an existing scenario.
+one user when the plan has no tests. It uses the default profile, or `--profile`,
+and does not add a test to the YAML. Load runs still require a test; an
+explicit `--test` must name an existing test.

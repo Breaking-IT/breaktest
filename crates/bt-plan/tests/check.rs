@@ -11,11 +11,11 @@ fn codes(name: &str) -> Vec<(&'static str, usize, String)> {
 
 #[test]
 fn example_plan_is_clean() {
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/shop/shop.yaml");
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/shop");
     let loaded = check(&example);
     let text: Vec<String> = loaded.diagnostics.iter().map(|d| d.to_string()).collect();
     assert!(text.is_empty(), "{}", text.join("\n"));
-    assert_eq!(loaded.fragments.len(), 1);
+    assert_eq!(loaded.plan.as_ref().unwrap().fragments.len(), 1);
     assert_eq!(loaded.plan.unwrap().flows.len(), 2);
 }
 
@@ -91,7 +91,7 @@ fn unknown_variable_is_a_warning() {
 fn schema_describes_the_plan() {
     let schema = bt_plan::schema();
     let text = schema.to_string();
-    for key in ["flows", "scenarios", "headerProfiles", "useHeaders", "rampUp", "forEach"] {
+    for key in ["flows", "tests", "headerProfiles", "useHeaders", "rampUp", "forEach"] {
         assert!(text.contains(key), "schema lacks {key}");
     }
 }
@@ -100,7 +100,7 @@ fn schema_describes_the_plan() {
 #[test]
 fn committed_schemas_are_current() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
-    for (file, schema) in [("plan.schema.json", bt_plan::schema()), ("fragment.schema.json", bt_plan::fragment_schema())] {
+    for (file, schema) in [("plan.schema.json", bt_plan::schema()), ("fragment.schema.json", bt_plan::fragment_schema()), ("flow.schema.json", bt_plan::flow_schema())] {
         let committed: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root.join(file)).unwrap()).unwrap();
         assert_eq!(committed, schema, "schemas/{file} is out of date");
     }
@@ -109,7 +109,7 @@ fn committed_schemas_are_current() {
 #[test]
 fn disabled_steps_round_trip_and_keep_editor_paths() {
     use bt_plan::model::Step;
-    let text = "version: 2\nname: Disabled\nflows:\n  main:\n    steps:\n      - enabled: false\n        transaction:\n          name: Paused\n          steps:\n            - include: missing.yaml\n      - think: 1s\n        enabled: true\nscenarios:\n  run:\n    workloads: [{flow: main, users: 1, iterations: 1}]\n";
+    let text = "version: 2\nname: Disabled\nflows:\n  main:\n    steps:\n      - enabled: false\n        transaction:\n          name: Paused\n          steps:\n            - include: missing.yaml\n      - think: 1s\n        enabled: true\ntests:\n  run:\n    workloads: [{flow: main, users: 1, iterations: 1}]\n";
     let loaded = bt_plan::check_text(std::path::Path::new("/tmp/disabled-plan.yaml"), text);
     assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
     let outline = bt_plan::outline::outline(&loaded);

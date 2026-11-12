@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type {OutlineNode} from './backend';
+  import {nodeKey,type OutlineNode} from './backend';
   import {searchPlan,replaceHits,removeHits,replacementPreview,cleanupEmptyControllers,searchAreas,searchTypes,pathKey,type SearchOptions,type SearchHit} from './search-plan';
   let {text,nodes,selected,current=true,onEdit,onFlags,onGo,onClose}: {text:string;nodes:OutlineNode[];current?:boolean;selected:OutlineNode|null;onEdit:(s:string)=>void;onFlags:(paths:string[])=>void;onGo:(hit:SearchHit)=>void;onClose:()=>void}=$props();
   let query=$state(''), replacement=$state(''), regex=$state(false), caseSensitive=$state(false), scope=$state('all'), areas=$state<string[]>([]), rowField=$state<'both'|'names'|'values'>('both'), byType=$state(false), types=$state<string[]>(['request']);
@@ -28,7 +28,7 @@
     const next=cleanupEmptyControllers(text);previous={before:text,after:next};onEdit(next);onFlags([]);status='Empty controllers removed from the open plan. Undo is available.';error='';
   }catch(e){error=String(e);}}
   function navigate(delta:number){if(!hits.length||stale)return;active=(active+delta+hits.length)%hits.length;onGo(hits[active]);}
-  function flag(){if(stale)return;onFlags([...new Set(hits.filter((_,i)=>chosen.includes(i)).map(h=>h.owner.path.join('/')))]);status='Matches flagged in the explorer';}
+  function flag(){if(stale)return;onFlags([...new Set(hits.filter((_,i)=>chosen.includes(i)).map(h=>nodeKey(h.owner)))]);status='Matches flagged in the explorer';}
   function apply(all:boolean,remove:'rows'|'elements'|null=null){if(stale||!previewOptions)return;try{
     const selectedHits=hits.filter((_,i)=>all||chosen.includes(i));
     const next=remove?removeHits(text,selectedHits,remove==='rows'):replaceHits(text,selectedHits,previewOptions,replacement);
