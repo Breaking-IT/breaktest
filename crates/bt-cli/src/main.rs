@@ -162,6 +162,45 @@ enum Command {
         #[arg(long, default_value = "curl")]
         name: String,
     },
+    /// Record a plan through a local proxy. Set the browser's HTTP and HTTPS proxy to
+    /// 127.0.0.1:<port> and trust the certificate authority it prints. Type a transaction name
+    /// and Enter to start a transaction; `stop`, Ctrl+D or Ctrl+C ends the recording, which is
+    /// then imported like a HAR file.
+    Record {
+        /// Port to listen on, on 127.0.0.1.
+        #[arg(long, default_value_t = 8888)]
+        port: u16,
+        /// Where to write the plan.
+        #[arg(long, default_value = "plan.yaml")]
+        out: PathBuf,
+        /// Also keep the recording as HAR here. Default: beside the plan, with `.har`.
+        #[arg(long)]
+        har: Option<PathBuf>,
+        /// Name of the plan.
+        #[arg(long, default_value = "Recorded")]
+        name: String,
+        /// Record only this host (or `.example.com` for a domain); repeat for more.
+        #[arg(long = "host")]
+        hosts: Vec<String>,
+        /// Do not record this host, and pass its HTTPS through unopened; repeat for more.
+        #[arg(long = "exclude-host")]
+        exclude: Vec<String>,
+        /// Folder of the certificate authority. Default: ~/.bt/recorder-ca.
+        #[arg(long)]
+        ca_dir: Option<PathBuf>,
+        /// Accept any server certificate (self-signed test servers).
+        #[arg(long)]
+        insecure: bool,
+        /// Apply no correlation rules.
+        #[arg(long)]
+        no_correlate: bool,
+        /// Also apply the generic correlation candidates.
+        #[arg(long)]
+        correlate_generic: bool,
+        /// A custom correlation rule file (JSON); repeat for more.
+        #[arg(long = "rules")]
+        rule_files: Vec<PathBuf>,
+    },
     /// Print the JSON Schema of the plan format, for editors.
     Schema {
         /// Schema of an included file (a list of steps) instead of a whole plan.
@@ -321,6 +360,85 @@ fn main() -> ExitCode {
                 Err(message) => {
                     eprintln!("{message}");
                     ExitCode::from(2)
+                }
+            }
+        }
+        Command::Record { port, out, har, name, hosts, exclude, ca_dir, insecure, no_correlate, correlate_generic, rule_files } => {
+            use bt_recorder::{har as recorder, proxy};
+            let mut options = proxy::ProxyOptions::new(port);
+            options.include = hosts;
+            options.exclude = exclude;
+            options.insecure_upstream = insecure;
+            options.stop_on_interrupt = true;
+            if let Some(dir) = ca_dir {
+                options.ca_dir = dir;
+            }
+            let recording = match proxy::start(options) {
+                Ok(recording) => recording,
+                Err(message) => {
+                    eprintln!("error: {message}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            eprintln!("Recording on {} (HTTP and HTTPS proxy).", recording.address);
+            eprintln!("Trust the certificate authority {} in the browser, or open http://bt.recorder/ca.pem through the proxy.", recording.ca_path().display());
+            eprintln!("Type a transaction name and Enter to start a transaction; `stop`, Ctrl+D, Ctrl+C or http://bt.recorder/stop ends the recording.");
+            let stopper = recording.stopper();
+            let names = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+            {
+                let names = names.clone();
+                std::thread::spawn(move || {
+                    use std::io::{BufRead, IsTerminal};
+                    let terminal = std::io::stdin().is_terminal();
+                    for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+                        let line = line.trim().to_owned();
+                        if matches!(line.as_str(), "stop" | "q" | "quit") {
+                            stopper();
+                            return;
+                        }
+                        if let Ok(mut names) = names.lock() {
+                            names.push(line);
+                        }
+                    }
+                    // Ctrl+D at a terminal ends the recording; without one (a background run),
+                    // `/__bt/stop` or Ctrl+C does.
+                    if terminal {
+                        stopper();
+                    }
+                });
+            }
+            // Marks are taken from the input thread here, so `Recording` stays on this thread.
+            let recording = loop {
+                for name in names.lock().map(|mut n| std::mem::take(&mut *n)).unwrap_or_default() {
+                    recording.mark(&name);
+                    eprintln!("transaction `{name}` started ({} request(s) so far)", recording.requests());
+                }
+                if recording.stopped() {
+                    break recording;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            };
+            let text = recording.stop();
+            let har_path = har.unwrap_or_else(|| out.with_extension("har"));
+            if let Err(e) = std::fs::write(&har_path, &text) {
+                eprintln!("error: cannot write {}: {e}", har_path.display());
+                return ExitCode::FAILURE;
+            }
+            let options = recorder::Options {
+                name,
+                delay: recorder::Delay::AsRecorded { percent: 0 },
+                correlation: bt_recorder::correlate::Choice { no_rules: no_correlate, generic: correlate_generic, rule_files, ..Default::default() },
+                ..Default::default()
+            };
+            match recorder::import(&har_path, &out, &options) {
+                Ok(converted) => {
+                    for note in &converted.notes { eprintln!("note: {note}"); }
+                    eprintln!("{}: {} request(s) in {} transaction(s); recording kept in {}", out.display(), converted.requests, converted.transactions, har_path.display());
+                    ExitCode::SUCCESS
+                }
+                Err(message) => {
+                    eprintln!("error: {message}");
+                    ExitCode::FAILURE
                 }
             }
         }

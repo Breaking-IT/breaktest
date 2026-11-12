@@ -81,6 +81,15 @@ export interface Backend {
   harCorrelations(path: string, options: HarOptions): Promise<CorrelationProposal[]>;
   /** A custom correlation rule file (JSON). */
   pickRules(): Promise<string | null>;
+  /** Starts the recording proxy; `include` and `exclude` are host lists, comma separated. */
+  recordStart(port: number, include: string, exclude: string): Promise<{ address: string; caPath: string }>;
+  /** Starts a transaction in the recording. */
+  recordMark(name: string): Promise<void>;
+  /** Requests recorded so far. */
+  recordStatus(): Promise<number>;
+  /** Stops the recording and writes it as a HAR file; returns its path. */
+  recordStop(): Promise<string>;
+  recordCancel(): Promise<void>;
   /** Converts pasted curl commands into a plan at `out`. */
   curlImport(text: string, out: string, name: string): Promise<HarImported>;
   initialPath(): Promise<string | null>;
@@ -127,6 +136,11 @@ async function tauriBackend(): Promise<Backend> {
     harImport: (path, out, options) => invoke("har_import", { path, out, options }),
     curlImport: (text, out, name) => invoke("curl_import", { text, out, name }),
     harCorrelations: (path, options) => invoke("har_correlations", { path, options }),
+    recordStart: (port, include, exclude) => invoke("record_start", { port, include, exclude }),
+    recordMark: (name) => invoke("record_mark", { name }),
+    recordStatus: () => invoke("record_status"),
+    recordStop: () => invoke("record_stop"),
+    recordCancel: () => invoke("record_cancel"),
     pickRules: async () => {
       const picked = await dialog.open({ multiple: false, filters: [{ name: "Correlation rules", extensions: ["json"] }] });
       return typeof picked === "string" ? picked : null;
@@ -284,6 +298,7 @@ function previewBackend(): Backend {
     };
   };
   const names = ["Homepage content", "Categories", "Products"];
+  let recorded = 0;
   return {
     readScript:async (_plan,reference)=>{if(!scripts.has(reference))throw new Error("Script file not found in browser preview");return scripts.get(reference)!;},
     writeScript:async (_plan,reference,text,expected)=>{if(expected===null&&scripts.has(reference))throw new Error("File exists");if(expected!==null&&scripts.get(reference)!==expected)throw new Error("File changed");scripts.set(reference,text);return reference;},
@@ -315,6 +330,11 @@ function previewBackend(): Backend {
       { id: "generic-JSON:$.order.orderId@12", rule: "generic", group: "Generic", name: "JSON `orderId`", variable: "orderId", value: "ORD-778899", source: 12, sourceLabel: "POST /api/orders", targets: [13], targetLabels: ["GET /api/orders/ORD-778899"], generic: true, enabled: false, extract: { jsonpath: "$.order.orderId" } },
     ],
     pickRules: async () => "my-rules.json",
+    recordStart: async (port) => ((recorded = 0), { address: `127.0.0.1:${port}`, caPath: "~/.bt/recorder-ca/ca.pem" }),
+    recordMark: async () => {},
+    recordStatus: async () => (recorded += 3),
+    recordStop: async () => "recording.har",
+    recordCancel: async () => {},
     curlImport: async (text, out) => ({ path: out, requests: Math.max(1, (text.match(/(^|[\s;&])curl\s/g) ?? []).length), transactions: 1, notes: [] }),
     open: async (path) => ({ path, text: SAMPLE, checked: check(SAMPLE) }),
     check: async (_path, text) => check(text),
