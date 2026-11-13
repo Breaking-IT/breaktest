@@ -21,6 +21,21 @@ pub struct Loaded {
     /// Included files by normalised path, with their index in `files`.
     pub fragments: IndexMap<PathBuf, (usize, Fragment)>,
     pub diagnostics: Vec<Diagnostic>,
+    /// Files the plan names (CSV, scripts, bodies, uploads, certificates), found by the
+    /// checker; includes are in `files`. `bt pack` packs these.
+    pub references: Vec<FileRef>,
+}
+
+/// A file named in a plan, as written there.
+#[derive(Debug, Clone)]
+pub struct FileRef {
+    /// Index in `Loaded::files` of the file that names it.
+    pub file: usize,
+    pub path: Vec<String>,
+    /// The path as written, relative to that file's folder; may hold `${...}`.
+    pub relative: String,
+    /// What it is, for example `CSV file`.
+    pub what: &'static str,
 }
 
 impl Loaded {
@@ -47,7 +62,7 @@ impl Loaded {
     fn open_with(&mut self, path: &Path, text: Option<&str>) -> usize {
         let index = self.files.len();
         self.files.push(FileInfo { path: path.to_path_buf(), source: None });
-        match text.map(|t| Ok(t.to_owned())).unwrap_or_else(|| std::fs::read_to_string(path)) {
+        match text.map(|t| Ok(t.to_owned())).unwrap_or_else(|| crate::archive::read_to_string(path)) {
             Err(e) => self.report(Severity::Error, "unreadable-file", index, &[], format!("cannot read file: {e}")),
             Ok(text) => match Source::parse(&text) {
                 Ok(source) => self.files[index].source = Some(source),
@@ -183,7 +198,17 @@ pub fn load(path: &Path) -> Loaded {
 
 /// Loads a plan whose own text is given (not yet saved); included files are read from disk.
 pub fn load_text(path: &Path, text: Option<&str>) -> Loaded {
-    let mut loaded = Loaded { plan: None, files: Vec::new(), fragments: IndexMap::new(), diagnostics: Vec::new() };
+    let mut loaded = Loaded { plan: None, files: Vec::new(), fragments: IndexMap::new(), diagnostics: Vec::new(), references: Vec::new() };
+    // A plan archive opens at its entry plan.
+    let entry = match crate::archive::entry_path(path) {
+        Ok(entry) => entry,
+        Err(message) => {
+            loaded.files.push(FileInfo { path: path.to_path_buf(), source: None });
+            loaded.report(Severity::Error, "archive", 0, &[], message);
+            return loaded;
+        }
+    };
+    let path = entry.as_path();
     let root = loaded.open_with(path, text);
     loaded.plan = loaded.decode::<Plan>(root);
     let mut pending = Vec::new();
@@ -213,7 +238,7 @@ fn load_fragment(loaded: &mut Loaded, from: usize, file: &str, at: &[String], st
     if loaded.fragments.contains_key(&target) || loaded.files.iter().any(|f| f.path == target) {
         return;
     }
-    if !target.is_file() {
+    if !crate::archive::is_file(&target) {
         loaded.report(Severity::Error, "missing-file", from, at, format!("included file `{file}` does not exist (looked for {})", target.display()));
         return;
     }

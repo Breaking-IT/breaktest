@@ -44,7 +44,7 @@ enum Command {
     },
     /// Check a plan without running it: syntax, references, files, values.
     Check {
-        /// The plan file.
+        /// The plan file, or a plan archive (.btz).
         plan: PathBuf,
         /// Treat warnings as errors.
         #[arg(long)]
@@ -128,6 +128,26 @@ enum Command {
         /// Uploaded files: save them next to the plan, only refer to them, or keep the recorded body.
         #[arg(long, value_enum, default_value_t = UploadMode::Save)]
         uploads: UploadMode,
+    },
+    /// Pack a plan and every file it reads into one archive (.btz) that run, check and
+    /// validate open directly.
+    Pack {
+        /// The plan file.
+        plan: PathBuf,
+        /// Where to write. Default: next to the plan, named after it, with `.btz`.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        /// Also pack files matching this glob, relative to the plan folder (for paths a plan
+        /// builds at run time); repeat for more.
+        #[arg(long = "include", value_name = "GLOB")]
+        include: Vec<String>,
+        /// Pack this parameter file; running the archive starts from its values. Values from
+        /// --param and the environment are never packed.
+        #[arg(long, value_name = "FILE")]
+        params: Option<PathBuf>,
+        /// Pack files that look like private keys or certificates.
+        #[arg(long)]
+        include_secrets: bool,
     },
     /// Print the JSON Schema of the plan format, for editors.
     Schema {
@@ -343,6 +363,33 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Command::Pack { plan, output, include, params, include_secrets } => {
+            let options = bt_plan::pack::Options { output, include, params, include_secrets, engine: env!("CARGO_PKG_VERSION").into() };
+            let result = bt_plan::pack::pack(&plan, &options);
+            if matches!(format, Format::Json) {
+                let value = match &result { Ok(packed) => serde_json::to_value(packed), Err(refused) => serde_json::to_value(refused) };
+                println!("{}", serde_json::to_string_pretty(&value.expect("json")).expect("json"));
+            }
+            match result {
+                Ok(packed) => {
+                    if matches!(format, Format::Text) {
+                        for warning in &packed.warnings { eprintln!("warning: {warning}"); }
+                        let kib = |bytes: u64| bytes.div_ceil(1024);
+                        println!("{}", packed.output.display());
+                        eprintln!("{} file(s), {} KiB packed into {} KiB", packed.files.len(), kib(packed.total_size), kib(packed.archive_size));
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(refused) => {
+                    if matches!(format, Format::Text) {
+                        for warning in &refused.warnings { eprintln!("warning: {warning}"); }
+                        for error in &refused.errors { eprintln!("error: {error}"); }
+                        eprintln!("nothing was packed");
+                    }
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Command::Schema { fragment } => {
             let schema = if fragment { bt_plan::fragment_schema() } else { bt_plan::schema() };
             println!("{}", serde_json::to_string_pretty(&schema).expect("schema"));
@@ -433,7 +480,7 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
     }
     let program = match bt_engine::compile(&loaded) {
         Ok(mut program) => {
-            program.params = match parameters::load(target.params.as_deref(), &target.parameters) {
+            program.params = match parameters::packed(&loaded).and_then(|mut packed| { packed.extend(parameters::load(target.params.as_deref(), &target.parameters)?); Ok(packed) }) {
                 Ok(values) => values, Err(error) => { eprintln!("error: {error}"); return ExitCode::FAILURE; }
             };
             if let Some(policy) = &target.on_error {

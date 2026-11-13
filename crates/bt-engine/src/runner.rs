@@ -139,13 +139,14 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
     let client_certificate = match &program.client_certificate {
         Some((cert, key)) => {
             use rustls::pki_types::pem::PemObject;
-            let chain: Vec<_> = rustls::pki_types::CertificateDer::pem_file_iter(cert)
-                .and_then(|certs| certs.collect::<Result<Vec<_>, _>>())
+            let pem = |path: &std::path::Path| bt_plan::archive::read(path).map_err(rustls::pki_types::pem::Error::Io);
+            let chain: Vec<_> = pem(cert)
+                .and_then(|bytes| rustls::pki_types::CertificateDer::pem_slice_iter(&bytes).collect::<Result<Vec<_>, _>>())
                 .map_err(|e| format!("cannot read the client certificate {}: {e}", cert.display()))?;
             if chain.is_empty() {
                 return Err(format!("{} holds no certificate", cert.display()));
             }
-            let key = rustls::pki_types::PrivateKeyDer::from_pem_file(key).map_err(|e| format!("cannot read the client key {}: {e}", key.display()))?;
+            let key = pem(key).and_then(|bytes| rustls::pki_types::PrivateKeyDer::from_pem_slice(&bytes)).map_err(|e| format!("cannot read the client key {}: {e}", key.display()))?;
             Some((chain, key))
         }
         None => None,
