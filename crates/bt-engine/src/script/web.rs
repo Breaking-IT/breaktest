@@ -289,14 +289,15 @@ pub(super) fn file_callback(scope: &mut v8::PinScope, args: v8::FunctionCallback
         if host.appended.replace(false) {
             host.runtime.flush();
         }
-        match std::fs::read(&path) {
+        match bt_plan::archive::read_for_script(&path) {
             Ok(bytes) => set_text(scope, &mut rv, &String::from_utf8_lossy(&bytes)),
             Err(error) => throw(scope, &format!("cannot read {}: {error}", path.display())),
         }
     } else {
         let text = arg(scope, &args, 2);
         host.appended.set(true);
-        host.runtime.append(path, text);
+        // An archive is never written to: appends go next to it.
+        host.runtime.append(bt_plan::archive::writable(&path), text);
     }
 }
 

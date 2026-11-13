@@ -100,7 +100,7 @@ pub fn read_bytes(bytes: &[u8]) -> Result<Source, String> {
             if name == "testplan.jmx" { plan = Some(content) } else { archive.push((name, content)) }
         }
     }
-    let plan = plan.ok_or("the archive has no testplan.jmx")?;
+    let plan = plan.ok_or_else(|| if zip.file_names().any(|n| n == "manifest.json") { "this is a BreakTest plan archive (.btz) made by `bt pack`; run it with `bt run`".to_owned() } else { "the archive has no testplan.jmx".to_owned() })?;
     Ok(Source { root: parse(&plan)?, archive })
 }
 

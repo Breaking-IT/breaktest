@@ -113,7 +113,7 @@ impl Compiler<'_> {
             }
             Some(m::Body::Structured(m::StructuredBody::File(path))) => {
                 let full = self.loaded.dir_of(file).join(path);
-                match std::fs::read(&full) {
+                match bt_plan::archive::read(&full) {
                     Ok(bytes) => Body::File(Bytes::from(bytes)),
                     Err(e) => {
                         self.errors.push(format!("cannot read body file {}: {e}", full.display()));
@@ -127,7 +127,7 @@ impl Compiler<'_> {
                 let mut files = Vec::new();
                 for upload in &multipart.files {
                     let full = self.loaded.dir_of(file).join(&upload.file);
-                    match std::fs::read(&full) {
+                    match bt_plan::archive::read(&full) {
                         Ok(bytes) => {
                             let default_name = full.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                             files.push(Upload {

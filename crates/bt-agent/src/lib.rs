@@ -227,6 +227,10 @@ impl Server {
     /// File references (CSV, scripts, bodies, uploads, certificates, includes) that cannot be
     /// used through this server: outside the plan folder, missing, or computed.
     fn file_problems(&self, path: &Path, text: &str) -> Result<Vec<String>> {
+        // `bt pack` kept every reference inside the archive.
+        if bt_plan::archive::of(path).is_some() {
+            return Ok(Vec::new());
+        }
         let mut problems = Vec::new();
         self.inspect_refs(path, text, &mut Vec::new(), &mut problems)?;
         Ok(problems)
@@ -400,6 +404,12 @@ impl Server {
     }
     fn document(&self) -> Result<(PathBuf, String, bool)> {
         let path = self.plan.clone().ok_or("Call plan_open first")?;
+        if bt_plan::archive::is_archive(&path) {
+            // A packed plan (`bt pack`): read-only, every file it names is inside it.
+            let archive = bt_plan::archive::mount(&path)?;
+            let text = archive.get(&archive.manifest.entry).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
+            return Ok((archive.plan_path(), text, false));
+        }
         if let Some(snapshot) = self.bridge("snapshot", json!({}))? {
             let open = self.resolve(string(&snapshot, "path")?, false)?;
             if open != path {
@@ -412,6 +422,9 @@ impl Server {
     }
     fn edit(&self, args: &Value, transform: impl FnOnce(&str) -> Result<String>) -> Result<Value> {
         let (path, text, studio) = self.document()?;
+        if bt_plan::archive::of(&path).is_some() {
+            return Err("A plan archive (.btz) is read-only; edit the plan folder it was packed from and pack it again".into());
+        }
         if string(args, "expectedText")? != text {
             return Err("Document changed; reopen it before editing".into());
         }
@@ -816,6 +829,9 @@ impl Server {
     fn validate_from(&mut self, args: &Value) -> Result<Value> {
         self.ensure_studio_idle()?;
         let (path, text, _studio) = self.document()?;
+        if bt_plan::archive::of(&path).is_some() {
+            return Err("validate_from needs the plan folder, not a plan archive (.btz)".into());
+        }
         self.preflight(&path, &text)?;
         let selected = path_arg(args, "path")?;
         if selected.len() < 4
@@ -909,6 +925,9 @@ impl Server {
                 .plan
                 .as_ref()
                 .is_some_and(|p| p.scenarios.is_empty());
+        if no_scenarios && bt_plan::archive::of(&path).is_some() {
+            return Err("The plan archive has no scenarios to validate; validate the plan folder it was packed from".into());
+        }
         if (studio && read(&path)? != text) || no_scenarios {
             let yaml = if no_scenarios {
                 let mut value = bt_plan::source::Source::parse(&text)

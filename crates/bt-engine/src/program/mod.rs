@@ -272,7 +272,7 @@ impl Compiler<'_> {
         let (name, code) = match (&script.file, &script.inline) {
             (Some(relative), _) => {
                 let path = self.loaded.dir_of(file).join(relative);
-                match std::fs::read_to_string(&path) {
+                match bt_plan::archive::read_to_string(&path) {
                     Ok(code) => (relative.clone(), code),
                     Err(e) => {
                         self.errors.push(format!("cannot read script {}: {e}", path.display()));

@@ -100,13 +100,14 @@ impl Checker<'_> {
         }
     }
 
-    fn file_exists(&mut self, file: usize, path: &[String], relative: &str, what: &str) -> Option<std::path::PathBuf> {
+    fn file_exists(&mut self, file: usize, path: &[String], relative: &str, what: &'static str) -> Option<std::path::PathBuf> {
+        self.loaded.references.push(crate::load::FileRef { file, path: path.to_vec(), relative: relative.to_owned(), what });
         if relative.contains("${") {
             self.text(file, path, relative);
             return None;
         }
         let target = self.loaded.dir_of(file).join(relative);
-        if target.is_file() {
+        if crate::archive::is_file(&target) {
             Some(target)
         } else {
             self.error(file, path, "missing-file", format!("{what} `{relative}` does not exist (looked for {})", target.display()));

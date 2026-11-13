@@ -844,3 +844,51 @@ When variables are inferred from the header, the existing exact-width check rema
 one user when the plan has no scenarios. It uses the default profile, or `--profile`,
 and does not add a scenario to the YAML. Load runs still require a scenario; an
 explicit `--scenario` must name an existing scenario.
+
+## Pack a plan (WP16)
+
+### `bt pack`
+JMeter: none (k6 `archive`).
+```bash
+bt pack plan.yaml                     # writes plan.btz next to it
+bt pack plan.yaml -o out/shop.btz --include 'data/extra/*.json' --params staging.yaml
+bt run shop.btz                       # also bt check, bt validate and bt mcp (plan_open)
+```
+Packs the plan and every file it names into one `.btz`: included files, CSV data, script
+files, request body files, uploads, the client certificate and key, and files that scripts
+or `${= ...}` expressions read with `files.read('...')` / `files.lines('...')` and a literal
+path. A path built at run time (`${...}` in a file name, `files.read(name)`) is listed as a
+warning; `--include` (repeatable, `*`, `?` and `**`, relative to the plan folder) adds the
+files it can name. The plan must pass `bt check` first; nothing is written otherwise.
+
+Refused, with nothing written: a file outside the plan folder (also through a link), an
+absolute path, an `--include` pattern that leaves the folder, and files that look like
+private keys or certificates (`.pem`, `.key`, `.crt`, `.p12`, … or PEM content) unless
+`--include-secrets` is given. Parameters are packed only from a file given with `--params`,
+never from `--param` or the environment.
+
+### The archive
+A plain ZIP (deflate) that any tool opens:
+```
+manifest.json   format (1), entry plan name, engine version, size and sha256 per file, total size
+plan.yaml       the entry plan, as written
+files/...       every other file at its path in the plan folder; references stay as written
+```
+The same shape as the BreakTest JMX archive (`testplan.jmx` plus `files/`), which
+`bt import-jmx` reads; each command says which tool opens the other kind. Entries are
+sorted, with fixed times and permissions and no user or host names, so the same files give
+the same bytes (and the same hash). Unpacked, an archive holds at most 2 GiB.
+
+### Running from an archive
+`bt run`, `bt validate` and `bt check` take a `.btz` where they take a plan. Nothing is
+extracted: files are read from the archive in memory, and messages name them as
+`shop.btz/plan.yaml:12:5` (the entry plan by its original name). `files.append` writes next
+to the archive, never into it; `files.read` of a file the archive does not hold reads it
+next to the archive too. A parameter file packed with `--params` gives the starting values;
+`--params` and `--param` on the command line override them. Over MCP, `plan_open` on a
+`.btz` gives the plan read-only: outline, check and validate work, edits are refused.
+
+`bt check` rule `archive`: the file is not a readable ZIP, has no `manifest.json` (a JMeter
+archive is pointed to `bt import-jmx`), has a newer format, or a file does not match its
+size and checksum in the manifest (damaged or changed after packing). A file missing from
+the archive is `missing-file`, as for a plan folder.
