@@ -20,7 +20,7 @@ The plan and the decisions behind it are in [docs/PLAN.md](docs/PLAN.md); what c
 | 4. BreakTest DB writer | `bt run --db-url ...` writes requests, transactions, failed-request details and virtual users, verified by reading a run back from the real store. CSV samples can be written alongside the DB sink using `--csv`. Live aggregates stream to Studio. Not yet: generator CPU/memory metrics |
 | 5. HTTP/3 | Works: `version: "3"` forces it, `auto` upgrades after a server advertises it (Alt-Svc). Uses quinn and h3 untuned: about 69 KB per user |
 | 6. Studio | [WP9](docs/WP9-RESULTS.md) adds forms for WP1–WP5 settings, workload stages, nested assertions, extractors, native step menus and function hints. First version runs: outline, YAML-mode with live checks, UI-mode forms that write back to the YAML, Validate with a request inspector, Run with live results, shortcuts and a command palette. A Settings form for connections, proxy, fixed host addresses, authorization, cache and client certificate; a light/dark/system theme switch; a HAR import wizard, collapsible outline branches, resizable panels and docked/floating results. Drag/drop reorders steps and moves them between groups; request forms use tabs and YAML folds keep step names visible. Right-click inserts supported steps and creates new test plans. Not yet: multi-file editing, installers |
-| 7. Recorder | HAR import works (`bt import-har`, and the wizard in the Studio). Not yet: recording proxy, correlation suggestions |
+| 7. Recorder | [WP8](docs/FEATURES.md#recording-curl-import-and-correlation-wp8): HAR import (`bt import-har`, and the wizard in the Studio), curl import (`bt import-curl`, Studio paste box), the recording proxy (`bt record`, HTTP/1.1 and HTTP/2, local CA, Studio Record tab with transaction markers), and correlation: 81 predefined rules applied by HAR, recording and BreakTest-archive JMX import, a review step in the wizard, custom rule files, generic candidates off by default. Not yet: WebSocket recording |
 
 ## Coding agents
 
@@ -134,6 +134,16 @@ Importing a HAR recording as a plan (`--info` only lists its hosts):
 
 ```bash
 bt import-har recording.har --out plan.yaml --host shop.example.com --delay as-recorded
+```
+
+Correlation rules turn values the server hands out (session tokens, ViewStates, CSRF tokens,
+OAuth codes) into extractors and variables; `--correlations` lists them, `--no-correlate`
+leaves them out. A curl command, or a recording made through the proxy, becomes a plan the
+same way:
+
+```bash
+bt import-curl 'curl https://shop.example.com/api/cart -H "accept: application/json"' --out cart.yaml
+bt record --port 8888 --out plan.yaml --host .shop.example.com
 ```
 
 The Studio does the same with File, Hosts and Options steps (`Cmd/Ctrl+I`), and opens the

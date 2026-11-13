@@ -64,6 +64,9 @@ pub struct Report {
     /// JMeter functions (`${__name(...)}`) left in the plan's text, with their number of uses.
     pub functions: BTreeMap<String, usize>,
     pub scripts: Vec<Script>,
+    /// Correlations applied from the recorded responses of a BreakTest archive.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub correlations: Vec<String>,
 }
 
 impl Report {
@@ -108,6 +111,6 @@ impl Report {
             total(|t| t.disabled),
             self.scripts.len(),
             self.functions.values().sum::<usize>(),
-        )
+        ) + &if self.correlations.is_empty() { String::new() } else { format!("; {} correlations applied", self.correlations.len()) }
     }
 }
