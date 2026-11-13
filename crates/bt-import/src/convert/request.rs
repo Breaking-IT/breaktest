@@ -40,7 +40,7 @@ fn merged(headers: &[(String, String)]) -> Map<String, Value> {
     out.into_iter().map(|(name, value)| (text(&name), json!(text(&value)))).collect()
 }
 
-fn requests<'v>(value: &'v mut Value, out: &mut Vec<&'v mut Map<String, Value>>) {
+pub(super) fn requests<'v>(value: &'v mut Value, out: &mut Vec<&'v mut Map<String, Value>>) {
     match value {
         Value::Array(items) => items.iter_mut().for_each(|item| requests(item, out)),
         Value::Object(map) => {
@@ -185,6 +185,11 @@ impl Converter<'_> {
         let mut request = scope.request_settings.clone();
         transport(element, &mut request, &mut notes);
         request.insert("name".into(), json!(text(&element.name)));
+        // Removed again after correlation (`correlate::recorded`).
+        let exchange = element.text("BreakTest.recording.exchangeId").trim();
+        if !exchange.is_empty() {
+            request.insert(super::correlate::EXCHANGE.into(), json!(exchange));
+        }
         let method = element.given("HTTPSampler.method").unwrap_or("GET").trim().to_ascii_uppercase();
         if method != "GET" {
             request.insert("method".into(), json!(method));

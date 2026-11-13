@@ -54,11 +54,15 @@ export type EngineEvent = { type: "phase"; message: string } | { type: "requestS
 
 export type HarAnalysis = { requests: number; hosts: [string, number][]; uploads: string[]; explicitTransactions: boolean };
 export type HarDelay = { mode: "asRecorded"; percent: number } | { mode: "fixed"; ms: number } | { mode: "random" | "gaussian"; minMs: number; maxMs: number } | { mode: "none" };
-export type HarOptions = { name: string; hosts: string[] | null; ignoreErrors: boolean; addIndex: boolean; idleSeconds: number; delay: HarDelay; uploads: "saveFiles" | "referenceOnly" | "recordedBody" };
+/** Which correlations a HAR import applies: rules unless `noRules`, generic candidates when `generic`, and the ids switched by hand. */
+export type CorrelationChoice = { noRules: boolean; generic: boolean; skip: string[]; include: string[]; ruleFiles: string[] };
+export type HarOptions = { name: string; hosts: string[] | null; ignoreErrors: boolean; addIndex: boolean; idleSeconds: number; delay: HarDelay; uploads: "saveFiles" | "referenceOnly" | "recordedBody"; correlation?: CorrelationChoice };
+/** A value from a response that later requests send, and the extractor that takes it. */
+export type CorrelationProposal = { id: string; rule: string; group: string; name: string; variable: string; value: string; source: number; sourceLabel: string; targets: number[]; targetLabels: string[]; generic: boolean; enabled: boolean; extract: Record<string, unknown> };
 export type HarImported = { path: string; requests: number; transactions: number; notes: string[] };
 /** One element of a JMX import that needs a look: names from the test plan down to it. */
 export type ImportNote = { path: string; element: string; reason: string };
-export type ImportReport = { requests: number; flows: number; review: ImportNote[]; unsupported: ImportNote[]; scripts: ImportScript[] };
+export type ImportReport = { requests: number; flows: number; review: ImportNote[]; unsupported: ImportNote[]; scripts: ImportScript[]; correlations?: string[] };
 /** A script the import saved beside the plan; `file` is the original source. */
 export type ImportScript = { file: string; language: string; lines: number; uses: number; status: string };
 /** A script translated by a coding agent: its JavaScript file and text. */
@@ -81,6 +85,21 @@ export interface Backend {
   pickSavePlan(suggested: string): Promise<string | null>;
   harAnalyze(path: string): Promise<HarAnalysis>;
   harImport(path: string, out: string, options: HarOptions): Promise<HarImported>;
+  /** Proposed correlations of a HAR recording, for the wizard's review step. */
+  harCorrelations(path: string, options: HarOptions): Promise<CorrelationProposal[]>;
+  /** A custom correlation rule file (JSON). */
+  pickRules(): Promise<string | null>;
+  /** Starts the recording proxy; `include` and `exclude` are host lists, comma separated. */
+  recordStart(port: number, include: string, exclude: string): Promise<{ address: string; caPath: string }>;
+  /** Starts a transaction in the recording. */
+  recordMark(name: string): Promise<void>;
+  /** Requests recorded so far. */
+  recordStatus(): Promise<number>;
+  /** Stops the recording and writes it as a HAR file; returns its path. */
+  recordStop(): Promise<string>;
+  recordCancel(): Promise<void>;
+  /** Converts pasted curl commands into a plan at `out`. */
+  curlImport(text: string, out: string, name: string): Promise<HarImported>;
   initialPath(): Promise<string | null>;
   pickPlan(): Promise<string | null>;
   /** A project folder (one with a breaktest.yaml). */
@@ -132,6 +151,17 @@ async function tauriBackend(): Promise<Backend> {
     pickSavePlan: (suggested) => dialog.save({ defaultPath: suggested, filters: [{ name: "Plans", extensions: ["yaml", "yml"] }] }),
     harAnalyze: (path) => invoke("har_analyze", { path }),
     harImport: (path, out, options) => invoke("har_import", { path, out, options }),
+    curlImport: (text, out, name) => invoke("curl_import", { text, out, name }),
+    harCorrelations: (path, options) => invoke("har_correlations", { path, options }),
+    recordStart: (port, include, exclude) => invoke("record_start", { port, include, exclude }),
+    recordMark: (name) => invoke("record_mark", { name }),
+    recordStatus: () => invoke("record_status"),
+    recordStop: () => invoke("record_stop"),
+    recordCancel: () => invoke("record_cancel"),
+    pickRules: async () => {
+      const picked = await dialog.open({ multiple: false, filters: [{ name: "Correlation rules", extensions: ["json"] }] });
+      return typeof picked === "string" ? picked : null;
+    },
     open: (path) => invoke("open_plan", { path }),
     check: (plan, buffers) => invoke("check_files", { plan, buffers }),
     readFile: (path) => invoke("read_file", { path }),
@@ -286,6 +316,7 @@ function previewBackend(): Backend {
     };
   };
   const names = ["Homepage content", "Categories", "Products"];
+  let recorded = 0;
   return {
     readScript:async (_plan,reference)=>{if(!scripts.has(reference))throw new Error("Script file not found in browser preview");return scripts.get(reference)!;},
     writeScript:async (_plan,reference,text,expected)=>{if(expected===null&&scripts.has(reference))throw new Error("File exists");if(expected!==null&&scripts.get(reference)!==expected)throw new Error("File changed");scripts.set(reference,text);return reference;},
@@ -311,6 +342,19 @@ function previewBackend(): Backend {
     pickSavePlan: async (suggested) => suggested,
     harAnalyze: async () => ({ requests: 42, hosts: [["shop.example.com", 31], ["api.example.com", 8], ["cdn.example.net", 3]], uploads: ["photo.png"], explicitTransactions: false }),
     harImport: async (_path, out) => ({ path: out, requests: 39, transactions: 4, notes: ["3 request(s) were answered from the browser cache or never sent, and are left out"] }),
+    harCorrelations: async (_path, options) => [
+      { id: "aspnet-viewstate@3:1", rule: "aspnet-viewstate", group: "ASP.NET", name: "ASP.NET ViewState", variable: "aspnet_viewstate", value: "/wEPDwUKMTY3NzE5MjIzOWRk", source: 3, sourceLabel: "GET /login.aspx", targets: [4], targetLabels: ["POST /login.aspx"], generic: false, enabled: true, extract: { regex: "(?i)<input…" } },
+      { id: "oauth-access-token@7:1", rule: "oauth-access-token", group: "OAuth", name: "OAuth access token", variable: "oauth_access_token", value: "eyJhbGciOiJIUzI1NiJ9.e30.sig", source: 7, sourceLabel: "POST /oauth/token", targets: [8, 9, 12], targetLabels: ["GET /api/cart", "GET /api/orders", "POST /api/orders"], generic: false, enabled: true, extract: { jsonpath: "$.access_token" } },
+      ...(options.correlation?.ruleFiles.length ? [{ id: "shop-cart@9:1", rule: "shop-cart", group: "Custom", name: "Cart id", variable: "cart_id", value: "C-12345678", source: 9, sourceLabel: "GET /api/cart", targets: [12], targetLabels: ["POST /api/orders"], generic: false, enabled: true, extract: { regex: "x-cart: (\\w+)", from: "headers" } }] : []),
+      { id: "generic-JSON:$.order.orderId@12", rule: "generic", group: "Generic", name: "JSON `orderId`", variable: "orderId", value: "ORD-778899", source: 12, sourceLabel: "POST /api/orders", targets: [13], targetLabels: ["GET /api/orders/ORD-778899"], generic: true, enabled: false, extract: { jsonpath: "$.order.orderId" } },
+    ],
+    pickRules: async () => "my-rules.json",
+    recordStart: async (port) => ((recorded = 0), { address: `127.0.0.1:${port}`, caPath: "~/.bt/recorder-ca/ca.pem" }),
+    recordMark: async () => {},
+    recordStatus: async () => (recorded += 3),
+    recordStop: async () => "recording.har",
+    recordCancel: async () => {},
+    curlImport: async (text, out) => ({ path: out, requests: Math.max(1, (text.match(/(^|[\s;&])curl\s/g) ?? []).length), transactions: 1, notes: [] }),
     open: async (path) => ({ path, text: SAMPLE, checked: check(SAMPLE) }),
     check: async (plan, buffers) => check(buffers[plan] ?? SAMPLE),
     readFile: async () => { throw new Error("The browser preview has a single file"); },

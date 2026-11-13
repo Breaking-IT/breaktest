@@ -1,7 +1,10 @@
 <script lang="ts">
   // Import a HAR recording as a new plan: choose the file, the hosts, and how to shape it.
+  // Or paste curl commands ("Copy as cURL"), which become a plan in one step.
   import { groupHosts, groupSelection } from "./host-groups";
-  import type { Backend, HarAnalysis, HarOptions } from "./backend";
+  import { countCurl, curlPlanName, looksLikeCurl } from "./curl-paste";
+  import type { Backend, CorrelationProposal, HarAnalysis, HarOptions } from "./backend";
+  import { correlationChoice, groupProposals } from "./correlation-review";
 
   let { api, initial = null, onClose, onImported }: { api: Backend; initial?: string | null; onClose: () => void; onImported: (path: string, notes: string[]) => void } = $props();
 
@@ -24,6 +27,144 @@
   let maxMs = $state(25000);
   let uploads = $state<"saveFiles" | "referenceOnly" | "recordedBody">("saveFiles");
   let out = $state("");
+
+  // Step 4: correlations proposed for the chosen hosts, switched on or off one by one.
+  let proposals = $state<CorrelationProposal[]>([]);
+  let chosenCorrelations = $state<Record<string, boolean>>({});
+  let ruleFiles = $state<string[]>([]);
+  let proposing = $state(false);
+  const proposalGroups = $derived(groupProposals(proposals));
+
+  function baseOptions(): HarOptions {
+    return {
+      name: fileName.replace(/\.har$/i, ""),
+      hosts: analysis && chosen.length === analysis.hosts.length ? null : chosen,
+      ignoreErrors,
+      addIndex,
+      idleSeconds,
+      delay: delay === "asRecorded" ? { mode: delay, percent } : delay === "fixed" ? { mode: delay, ms: fixedMs } : delay === "none" ? { mode: delay } : { mode: delay, minMs, maxMs },
+      uploads,
+      correlation: correlationChoice(proposals, chosenCorrelations, ruleFiles),
+    };
+  }
+
+  async function propose() {
+    if (!harPath) return;
+    proposing = true;
+    problem = "";
+    try {
+      proposals = await api.harCorrelations(harPath, { ...baseOptions(), correlation: correlationChoice([], {}, ruleFiles) });
+      chosenCorrelations = Object.fromEntries(proposals.map((p) => [p.id, chosenCorrelations[p.id] ?? p.enabled]));
+    } catch (error) {
+      proposals = [];
+      problem = String(error);
+    }
+    proposing = false;
+  }
+
+  async function addRules() {
+    const picked = await api.pickRules();
+    if (picked && !ruleFiles.includes(picked)) {
+      ruleFiles = [...ruleFiles, picked];
+      await propose();
+    }
+  }
+
+  async function next() {
+    step += 1;
+    if (step === 4) await propose();
+  }
+
+  let source = $state<"har" | "curl" | "record">("har");
+
+  // Recording through the proxy: markers start transactions; stopping continues as a HAR import.
+  let recordPort = $state(8888);
+  let recordInclude = $state("");
+  let recordExclude = $state("");
+  let recordingAt = $state<{ address: string; caPath: string } | null>(null);
+  let recordedCount = $state(0);
+  let transactionName = $state("");
+  let transactions = $state<string[]>([]);
+  let poll: ReturnType<typeof setInterval> | null = null;
+
+  async function startRecording() {
+    problem = "";
+    try {
+      recordingAt = await api.recordStart(recordPort, recordInclude, recordExclude);
+      transactions = [];
+      recordedCount = 0;
+      poll = setInterval(async () => (recordedCount = await api.recordStatus().catch(() => recordedCount)), 1000);
+    } catch (error) {
+      problem = String(error);
+    }
+  }
+
+  async function markTransaction() {
+    const name = transactionName.trim() || `${String(transactions.length + 1).padStart(2, "0")}_Transaction`;
+    await api.recordMark(name);
+    transactions = [...transactions, name];
+    transactionName = "";
+  }
+
+  function stopPolling() {
+    if (poll) clearInterval(poll);
+    poll = null;
+  }
+
+  async function stopRecording() {
+    stopPolling();
+    busy = true;
+    try {
+      const path = await api.recordStop();
+      recordingAt = null;
+      source = "har";
+      busy = false;
+      await load(path);
+      if (analysis) step = 2;
+    } catch (error) {
+      problem = String(error);
+      busy = false;
+    }
+  }
+
+  async function close() {
+    stopPolling();
+    if (recordingAt) await api.recordCancel();
+    onClose();
+  }
+  let curlText = $state("");
+  let curlOut = $state("");
+  const curlCount = $derived(countCurl(curlText));
+  const curlName = $derived(curlPlanName(curlText));
+
+  async function finishCurl() {
+    if (!looksLikeCurl(curlText)) {
+      problem = "Paste a command that starts with curl.";
+      return;
+    }
+    let target = curlOut.trim() || `${curlName}.yaml`;
+    // A bare file name has no folder yet: ask where to save it.
+    if (!/[\\/]/.test(target)) {
+      const picked = await api.pickSavePlan(target);
+      if (!picked) return;
+      target = picked;
+      curlOut = picked;
+    }
+    busy = true;
+    problem = "";
+    try {
+      const result = await api.curlImport(curlText, target, curlName);
+      onImported(result.path, [`Imported ${result.requests} request${result.requests === 1 ? "" : "s"} from curl`, ...result.notes]);
+    } catch (error) {
+      problem = String(error);
+    }
+    busy = false;
+  }
+
+  async function browseCurl() {
+    const picked = await api.pickSavePlan(curlOut.trim() || `${curlName}.yaml`);
+    if (picked) curlOut = picked;
+  }
 
   const chosen = $derived(Object.entries(hosts).filter(([, on]) => on).map(([host]) => host));
   const rangeProblem = $derived((delay === "random" || delay === "gaussian") && minMs > maxMs ? "The shortest pause cannot be longer than the longest." : "");
@@ -64,15 +205,7 @@
 
   async function finish() {
     if (!harPath || !analysis) return;
-    const options: HarOptions = {
-      name: fileName.replace(/\.har$/i, ""),
-      hosts: chosen.length === analysis.hosts.length ? null : chosen,
-      ignoreErrors,
-      addIndex,
-      idleSeconds,
-      delay: delay === "asRecorded" ? { mode: delay, percent } : delay === "fixed" ? { mode: delay, ms: fixedMs } : delay === "none" ? { mode: delay } : { mode: delay, minMs, maxMs },
-      uploads,
-    };
+    const options = baseOptions();
     busy = true;
     problem = "";
     try {
@@ -86,19 +219,56 @@
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="backdrop" onclick={onClose}>
-  <div class="wizard" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.key === "Escape" && onClose()}>
+    <div class="backdrop" onclick={close}>
+  <div class="wizard" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.key === "Escape" && close()}>
     <header>
-      <h3>Import HAR</h3>
+      <h3>{source === "curl" ? "Import curl" : source === "record" ? "Record" : "Import HAR"}</h3>
+      {#if source === "har"}
       <ol>
         <li class:on={step === 1}>File</li>
         <li class:on={step === 2}>Hosts</li>
         <li class:on={step === 3}>Options</li>
+        <li class:on={step === 4}>Correlations</li>
       </ol>
+      {/if}
     </header>
 
     <div class="body">
       {#if step === 1}
+        <div class="source" role="tablist">
+          <button role="tab" class:on={source === "har"} aria-selected={source === "har"} onclick={() => ((source = "har"), (problem = ""))}>HAR file</button>
+          <button role="tab" class:on={source === "curl"} aria-selected={source === "curl"} onclick={() => ((source = "curl"), (problem = ""))} disabled={!!recordingAt}>Paste curl</button>
+          <button role="tab" class:on={source === "record"} aria-selected={source === "record"} onclick={() => ((source = "record"), (problem = ""))}>Record</button>
+        </div>
+      {/if}
+      {#if step === 1 && source === "record"}
+        {#if !recordingAt}
+          <p>Record a plan through a local proxy: set the browser's HTTP and HTTPS proxy to it, then use the site. HTTP/1.1 and HTTP/2 are recorded; HTTPS is opened with a local certificate authority, created on first use.</p>
+          <label class="row"><span>Port</span><input type="number" min="1" max="65535" bind:value={recordPort} /></label>
+          <label class="row hostlist"><span>Record only these hosts</span><input class="mono" placeholder="all; or shop.example.com, .example.com" bind:value={recordInclude} /></label>
+          <label class="row hostlist"><span>Never record (passed through)</span><input class="mono" placeholder="for example .google-analytics.com" bind:value={recordExclude} /></label>
+        {:else}
+          <p class="ok">Recording on <span class="mono">{recordingAt.address}</span> · {recordedCount} request{recordedCount === 1 ? "" : "s"}</p>
+          <p class="dim small">Trust <span class="mono">{recordingAt.caPath}</span> in the browser (or open <span class="mono">http://bt.recorder/ca.pem</span> through the proxy) so HTTPS can be recorded.</p>
+          <div class="file">
+            <input class="mono" placeholder="Transaction name, for example Log in" bind:value={transactionName} onkeydown={(e) => e.key === "Enter" && markTransaction()} />
+            <button onclick={markTransaction}>Start transaction</button>
+          </div>
+          {#if transactions.length}<p class="dim small">Transactions: {transactions.join(" → ")}</p>{:else}<p class="dim small">Without transactions, a new one starts after an idle gap.</p>{/if}
+        {/if}
+      {:else if step === 1 && source === "curl"}
+        <p>Paste one or more curl commands, for example from the browser's network tab (Copy → Copy as cURL, or Copy all as cURL).</p>
+        <textarea class="mono curl" rows="10" spellcheck="false" placeholder={"curl 'https://shop.example.com/api/cart' \\\n  -H 'accept: application/json' \\\n  --data-raw '{\"item\":7}'"} bind:value={curlText}></textarea>
+        {#if curlText.trim()}
+          {#if curlCount}<p class="ok small">{curlCount} curl command{curlCount === 1 ? "" : "s"}</p>{:else}<p class="bad small">No curl command found.</p>{/if}
+        {/if}
+        <p class="dim small">Headers, cookies, data and form fields, authentication, proxy, <span class="mono">--resolve</span>, timeouts, redirects and client certificates are taken over. Files named with <span class="mono">@file</span> are read from the plan's folder.</p>
+        <label class="row out">
+          <span>Save plan as</span>
+          <input class="mono" bind:value={curlOut} placeholder={`${curlName}.yaml`} />
+          <button onclick={browseCurl}>Browse…</button>
+        </label>
+      {:else if step === 1}
         <p>Select a HAR file captured with a HAR recorder or your browser's network tab.</p>
         <div class="file">
           <button onclick={choose} disabled={busy}>Choose HAR file…</button>
@@ -173,6 +343,39 @@
           </fieldset>
         {/if}
 
+      {:else if step === 4 && analysis}
+        <p>Values the server hands out that later requests send back. A checked one is taken from the response when the plan runs, instead of being sent as recorded.</p>
+        {#if proposing}
+          <p class="dim">Looking for correlations…</p>
+        {:else if !proposals.length}
+          <p class="dim">No correlations found. The recording may hold no response bodies, or nothing it receives is sent back.</p>
+        {:else}
+          <div class="correlations">
+            {#each proposalGroups as group (group.title)}
+              <h4>{group.title} <span class="dim">({group.items.length})</span>{#if group.generic}<span class="dim small"> · off unless checked; review before use</span>{/if}</h4>
+              <ul>
+                {#each group.items as proposal (proposal.id)}
+                  <li>
+                    <label>
+                      <input type="checkbox" bind:checked={chosenCorrelations[proposal.id]} />
+                      <span><b>{proposal.name}</b> → <span class="mono">${"{"}{proposal.variable}{"}"}</span></span>
+                    </label>
+                    <div class="detail dim small">
+                      <span class="mono value" title={proposal.value}>{proposal.value}</span>
+                      <span>from <span class="mono">{proposal.sourceLabel}</span>, sent by {proposal.targets.length} later request{proposal.targets.length === 1 ? "" : "s"}{#if proposal.targetLabels.length}&nbsp;(<span class="mono">{proposal.targetLabels.slice(0, 2).join(", ")}{proposal.targetLabels.length > 2 ? ", …" : ""}</span>){/if}</span>
+                    </div>
+                  </li>
+                {/each}
+              </ul>
+            {/each}
+          </div>
+        {/if}
+        <div class="bulk">
+          <button onclick={addRules} disabled={proposing}>Add rules file…</button>
+          {#each ruleFiles as file (file)}<span class="mono dim small">{file.split(/[\\/]/).pop()}</span>{/each}
+        </div>
+      {/if}
+      {#if step >= 3 && analysis}
         <label class="row out">
           <span>Save plan as</span>
           <input class="mono" bind:value={out} />
@@ -183,13 +386,21 @@
     </div>
 
     <footer>
-      <button class="ghost" onclick={onClose}>Cancel</button>
+      <button class="ghost" onclick={close}>Cancel</button>
       <span class="spacer"></span>
       <button onclick={() => (step -= 1)} disabled={step === 1}>Back</button>
-      {#if step < 3}
-        <button class="primary" onclick={() => (step += 1)} disabled={!analysis || busy || (step === 2 && chosen.length === 0)}>Next</button>
+      {#if source === "record"}
+        {#if recordingAt}
+          <button class="primary" onclick={stopRecording} disabled={busy}>{busy ? "Stopping…" : "Stop and import"}</button>
+        {:else}
+          <button class="primary" onclick={startRecording}>Start recording</button>
+        {/if}
+      {:else if source === "curl"}
+        <button class="primary" onclick={finishCurl} disabled={busy || !curlCount}>{busy ? "Importing…" : "Finish"}</button>
+      {:else if step < 4}
+        <button class="primary" onclick={next} disabled={!analysis || busy || (step === 2 && chosen.length === 0) || (step === 3 && !!rangeProblem)}>Next</button>
       {:else}
-        <button class="primary" onclick={finish} disabled={busy || !!rangeProblem || !out.trim()}>{busy ? "Importing HAR…" : "Finish"}</button>
+        <button class="primary" onclick={finish} disabled={busy || proposing || !!rangeProblem || !out.trim()}>{busy ? "Importing HAR…" : "Finish"}</button>
       {/if}
     </footer>
   </div>
@@ -271,6 +482,28 @@
     margin: 10px 0;
   }
 
+  .source {
+    display: flex;
+    gap: 6px;
+    margin-bottom: 12px;
+  }
+
+  .row.hostlist {
+    grid-template-columns: 220px 1fr;
+  }
+
+  .source button.on {
+    background: var(--select);
+    font-weight: 600;
+  }
+
+  textarea.curl {
+    width: 100%;
+    box-sizing: border-box;
+    resize: vertical;
+    font-size: 12px;
+  }
+
   aside {
     margin-top: 22px;
     border: 1px solid var(--line);
@@ -305,6 +538,47 @@
 
   .hosts li:last-child {
     border-bottom: none;
+  }
+
+  .correlations {
+    max-height: 42vh;
+    overflow: auto;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 0 10px;
+  }
+
+  .correlations h4 {
+    margin: 10px 0 4px;
+  }
+
+  .correlations ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .correlations li {
+    padding: 4px 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .correlations li:last-child {
+    border-bottom: none;
+  }
+
+  .detail {
+    display: flex;
+    flex-direction: column;
+    padding-left: 24px;
+    overflow-wrap: anywhere;
+  }
+
+  .value {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .check {

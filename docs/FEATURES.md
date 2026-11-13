@@ -812,6 +812,111 @@ require WP7 review. Import tests include native calls, nested calls, output-vari
 effects, literal JSONPath dollar signs and scoped data settings.
 
 
+## Recording, curl import and correlation (WP8)
+
+None of these add to the plan format: they write plans with the requests, `extract` and
+`${variables}` described above.
+
+### curl import
+JMeter: none (the fork's "Import from cURL")
+```bash
+bt import-curl 'curl https://shop.example.com/api/cart -H "accept: application/json" --data-raw "{\"item\":7}"' --out plan.yaml
+bt import-curl --file commands.txt          # several commands, one per line; `-` reads stdin
+```
+The command is split as a POSIX shell does (quotes, `$'…'`, `\` and `^` line continuations;
+commands separated by newlines, `;` or `&&`, as "Copy all as cURL" writes them), and goes
+through the HAR converter, so the plan looks like a HAR import. Without `--out` the plan is
+printed. Taken over: `-X`, `-H` (also `@file`), `-d`/`--data`/`--data-ascii`/`--data-raw`/
+`--data-binary`/`--data-urlencode` (all forms, joined with `&`, `@file` read beside the plan;
+form bodies become `form:`), `--json`, `-G`, `-I`, `-F`/`--form-string` (fields, `@file` uploads
+saved to `files/`, `<file` contents, `;type=`, `;filename=`), `-T`, `-u` (with `--digest`) as
+`defaults.http.auth`, `--oauth2-bearer`, `-b name=value` as a `Cookie` header (a cookie file is
+reported), `-A`, `-e`, `-x` with credentials and `--proxy-user`/`--noproxy` as
+`defaults.http.proxy`, `--resolve` as `defaults.http.hosts`, `--connect-timeout` and `--max-time`
+as `connectTimeout`/`responseTimeout`, `-L` as `followRedirects: true`, `--http1.1`/`--http2`/
+`--http3` as `version`, `--cert`/`--key` as `clientCertificate`, `--url`, `--url-query`.
+`-k` is reported (run with `bt run --insecure`); `--compressed` is what the engine does anyway;
+output and progress options are ignored; anything else is listed as left out. In the Studio:
+Import HAR… (⌘I) → **Paste curl**.
+
+### Correlation rules
+JMeter: none built in (the fork's predefined correlations; Correlation Recorder plugin)
+```yaml
+- request:
+    name: /login.aspx
+    path: /login.aspx
+    extract:
+      aspnet_viewstate:
+        regex: (?i)<input(?=[^>]{0,600}\sname=["']__VIEWSTATE["'])[^>]{0,600}\svalue=["']([^"']+)["']
+- request:
+    method: POST
+    path: /login.aspx
+    body:
+      form:
+        __VIEWSTATE: ${aspnet_viewstate}
+```
+`crates/bt-recorder/rules/correlation-rules.json` holds 81 rules in 35 families, ported from
+the fork's `predefined-correlation-rules.json`: OAuth and OpenID Connect, ASP.NET, JSF, CSRF
+tokens (Django, Rails, Spring, Laravel, meta tags, cookies and headers, Flask-WTF), SAML,
+Keycloak, Entra ID, Okta, Salesforce, SAP, ServiceNow, SharePoint, Drupal, WordPress, Magento,
+Liferay, Atlassian, PeopleSoft, Oracle ADF, Siebel, SignalR, CAS, Cognito, Jenkins, Matrix and
+generic JSON tokens. A rule finds a value in a response's body or headers (regex with a
+template, or a JSON path). When a later request sends that value, the response gets the rule's
+`extract` and the value becomes the variable, also where it is sent URL-encoded
+(`${urlEncode(${v})}`), decoded (`${urlDecode(${v})}`) or HTML-escaped. A value used later is
+taken from the nearest response before it; a rule's variable gets `_2`, `_3`… only while an
+earlier value in it is still needed. Values shorter than six characters are not correlated. A
+request that sends a value is never in one parallel step with the request it comes from.
+
+Applied by default by HAR import, the recording proxy and JMX import of BreakTest archives
+(which keep each sampler's recorded response); listed in the import report. The HAR wizard has a
+**Correlations** step to switch each one; the command line lists them and switches them by id:
+```bash
+bt import-har rec.har --correlations              # proposals as JSON, nothing written
+bt import-har rec.har --skip oauth-state-header@3:1 --include generic-JSON:$.order.id@7
+bt import-har rec.har --no-correlate
+```
+
+### Custom correlation rules
+```bash
+bt import-har rec.har --rules my-rules.json       # also `bt record --rules`, and "Add rules file…" in the wizard
+```
+```json
+{"rules": [{"id": "shop-cart", "name": "Cart id", "variableName": "cart_id",
+  "extractorType": "REGEX", "responseField": "HEADERS", "expression": "(?i)x-cart: (\\w+)"}]}
+```
+Same format as the built-in file (`groups` of `rules`, or `rules`, or a plain list):
+`extractorType` `REGEX` (with optional `template`, default `$1$`) or `JSON_PATH` (RFC 9535, as
+the engine reads it); `responseField` `BODY` or `HEADERS`; optional `maxMatches` (default 1;
+later matches are taken with `which`). A rule with the id of a built-in one replaces it.
+
+### Generic correlation candidates
+JMeter: none
+Values a response hands out that a later request sends and no earlier request did: JSON
+values (extracted by their JSON path), form fields (`<input name value>`), query parameters of
+a redirect, and `X-…` response headers that carry a token, session or id. Values that look like
+words, short numbers or static file paths are skipped. Off by default: the wizard lists them
+unchecked, `--correlate-generic` applies them all, `--include <id>` one.
+
+### Recording proxy
+JMeter: HTTP(S) Test Script Recorder
+```bash
+bt record --port 8888 --out plan.yaml --host .shop.example.com --exclude-host .analytics.example
+```
+Set the browser's HTTP and HTTPS proxy to `127.0.0.1:8888` and trust the certificate authority
+it prints (`~/.bt/recorder-ca/ca.pem`, created on first use; also served at
+`http://bt.recorder/ca.pem` through the proxy). HTTPS is opened with a certificate for each host
+signed by that authority; the browser can speak HTTP/1.1 or HTTP/2, and so can the server. Hosts
+outside `--host` are forwarded but not recorded; `--exclude-host` hosts are not recorded and
+their HTTPS is passed through unopened. Type a transaction name and Enter to start a transaction;
+`stop`, Ctrl+D, Ctrl+C or `http://bt.recorder/stop` ends the recording. The recording is kept as
+`plan.har` and imported like a HAR file, so transactions, parallel waves, header profiles,
+correlation and the pauses between transactions (as recorded) are the same. `--insecure` accepts
+self-signed servers. In the Studio: Import HAR… → **Record**, with a field to start transactions
+and **Stop and import**, which continues with the HAR steps. Markers can also come from any tool:
+`GET http://127.0.0.1:8888/__bt/transaction?name=Checkout`. Not recorded: WebSocket, request
+bodies that are not text.
+
 ## Studio forms (WP9)
 
 UI mode edits the same YAML used by the CLI. Request tabs include typed extractor and

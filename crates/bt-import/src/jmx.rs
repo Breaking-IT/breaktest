@@ -77,6 +77,56 @@ pub struct Source {
     pub root: Element,
     /// Files inside a BreakTest archive (`files/...`), by path.
     pub archive: Vec<(String, Vec<u8>)>,
+    /// Responses a BreakTest archive recorded, by exchange id (`BreakTest.recording.exchangeId`
+    /// of a sampler); they let the import correlate dynamic values.
+    pub recorded: std::collections::HashMap<String, Recorded>,
+}
+
+/// A recorded response.
+#[derive(Debug, Clone, Default)]
+pub struct Recorded {
+    pub headers: Vec<(String, String)>,
+    /// The body as text, when it is text.
+    pub body: Option<String>,
+}
+
+/// The recorded exchanges of each manifest's active capture, with their bodies.
+fn recordings<R: std::io::Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, manifests: &[String]) -> std::collections::HashMap<String, Recorded> {
+    let mut read = |name: &str| -> Option<Vec<u8>> {
+        let mut entry = zip.by_name(name).ok()?;
+        let mut content = Vec::new();
+        entry.read_to_end(&mut content).ok()?;
+        Some(content)
+    };
+    let mut captures: Vec<String> = Vec::new();
+    for manifest in manifests {
+        let Some(root) = read(manifest).and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) else { continue };
+        let active = root["activeCaptureId"].as_str().unwrap_or("");
+        for capture in root["captures"].as_array().into_iter().flatten() {
+            if active.is_empty() || capture["id"].as_str() == Some(active) {
+                if let Some(path) = capture["exchanges"].as_str() {
+                    captures.push(path.to_owned());
+                }
+            }
+        }
+    }
+    let mut out = std::collections::HashMap::new();
+    for path in captures {
+        let Some(root) = read(&path).and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) else { continue };
+        for exchange in root["exchanges"].as_array().into_iter().flatten() {
+            let Some(id) = exchange["id"].as_str() else { continue };
+            let response = &exchange["response"];
+            let headers = response["headers"].as_array().into_iter().flatten().map(|h| (h["name"].as_str().unwrap_or("").to_owned(), h["value"].as_str().unwrap_or("").to_owned())).collect();
+            let content = &response["content"];
+            let body = match (content["text"].as_str(), content["_breaktestBodyRef"].as_str()) {
+                (Some(text), _) if content["encoding"].as_str() != Some("base64") => Some(text.to_owned()),
+                (_, Some(reference)) if content["_breaktestBodyEncoding"].as_str().is_none_or(|e| e.eq_ignore_ascii_case("utf8")) => read(reference).and_then(|b| String::from_utf8(b).ok()),
+                _ => None,
+            };
+            out.insert(id.to_owned(), Recorded { headers, body });
+        }
+    }
+    out
 }
 
 pub fn read(path: &std::path::Path) -> Result<Source, String> {
@@ -86,13 +136,17 @@ pub fn read(path: &std::path::Path) -> Result<Source, String> {
 
 pub fn read_bytes(bytes: &[u8]) -> Result<Source, String> {
     if !bytes.starts_with(b"PK") {
-        return Ok(Source { root: parse(bytes)?, archive: Vec::new() });
+        return Ok(Source { root: parse(bytes)?, archive: Vec::new(), recorded: Default::default() });
     }
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| format!("not a readable archive: {e}"))?;
     let (mut plan, mut archive) = (None, Vec::new());
+    let mut manifests = Vec::new();
     for index in 0..zip.len() {
         let mut entry = zip.by_index(index).map_err(|e| format!("archive entry {index}: {e}"))?;
         let name = entry.name().to_owned();
+        if name.starts_with("recordings/manifests/") && name.ends_with(".json") {
+            manifests.push(name.clone());
+        }
         // Recorded exchanges are large and not needed to convert the plan.
         if name == "testplan.jmx" || name.starts_with("files/") && !name.ends_with('/') {
             let mut content = Vec::new();
@@ -101,7 +155,8 @@ pub fn read_bytes(bytes: &[u8]) -> Result<Source, String> {
         }
     }
     let plan = plan.ok_or("the archive has no testplan.jmx")?;
-    Ok(Source { root: parse(&plan)?, archive })
+    let recorded = recordings(&mut zip, &manifests);
+    Ok(Source { root: parse(&plan)?, archive, recorded })
 }
 
 fn parse(bytes: &[u8]) -> Result<Element, String> {

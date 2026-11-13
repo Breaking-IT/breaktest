@@ -4,7 +4,8 @@
 //! transactions (the recorder's own markers when the HAR has them, otherwise a new transaction
 //! after an idle gap), requests that overlapped in time become a parallel step, headers every
 //! request shares move to the plan defaults, and the pause between transactions is kept in
-//! the chosen form. Predefined correlation rules are not part of this import.
+//! the chosen form. Correlation rules (`correlate`) turn values a response hands out into
+//! extractors and variables.
 
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -44,10 +45,52 @@ pub struct Entry {
     pub transaction_name: String,
     /// WebSocket and server-sent-event exchanges, which a plan cannot replay yet.
     pub streaming: bool,
+    /// Response headers as recorded, for correlation.
+    pub response_headers: Vec<(String, String)>,
+    /// Response body as text, when the recording has it and it is not binary.
+    pub response_body: Option<String>,
+    pub response_mime: String,
 }
 
+#[derive(Default)]
 pub struct Har {
     pub entries: Vec<Entry>,
+    /// Connection settings that come with the requests (from a curl command; empty for a HAR).
+    pub connection: Connection,
+}
+
+/// Plan-wide connection settings, written under `defaults.http`.
+#[derive(Debug, Clone, Default)]
+pub struct Connection {
+    pub follow_redirects: bool,
+    /// Send `Cookie` headers as given instead of leaving cookies to the cookie manager.
+    pub keep_cookie_headers: bool,
+    pub connect_timeout_ms: Option<u64>,
+    pub response_timeout_ms: Option<u64>,
+    /// `1.1`, `2` or `3`.
+    pub version: Option<String>,
+    pub proxy: Option<ProxySetting>,
+    /// Host name to fixed address.
+    pub hosts: Vec<(String, String)>,
+    pub auth: Vec<AuthSetting>,
+    /// Certificate and key file (PEM).
+    pub client_certificate: Option<(String, String)>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ProxySetting {
+    pub url: String,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub exclude: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AuthSetting {
+    pub url: String,
+    pub username: String,
+    pub password: String,
+    pub digest: bool,
 }
 
 fn text(value: &Value) -> String {
@@ -144,10 +187,46 @@ pub fn parse(json: &str) -> Result<Har, String> {
             has_timing,
             transaction_id: pick(&recorder["transactionId"], &node["_breaktestTransactionId"]),
             transaction_name: pick(&recorder["transactionName"], &node["_breaktestTransactionName"]),
+            response_headers: response["headers"].as_array().map(|h| h.iter().map(|x| (text(&x["name"]), text(&x["value"]))).collect()).unwrap_or_default(),
+            response_mime: text(&response["content"]["mimeType"]),
+            response_body: response_text(&response["content"]),
         });
     }
     entries.sort_by(|a, b| a.start_ms.total_cmp(&b.start_ms).then(a.index.cmp(&b.index)));
-    Ok(Har { entries })
+    Ok(Har { entries, connection: Connection::default() })
+}
+
+/// The response body as text: plain, or base64 when that decodes to UTF-8.
+fn response_text(content: &Value) -> Option<String> {
+    let raw = content["text"].as_str()?;
+    if content["encoding"].as_str().is_some_and(|e| e.eq_ignore_ascii_case("base64")) {
+        return base64_decode(raw).and_then(|bytes| String::from_utf8(bytes).ok());
+    }
+    Some(raw.to_owned())
+}
+
+pub(crate) fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let (mut buffer, mut bits) = (0u32, 0u32);
+    for c in text.bytes() {
+        let value = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' | b'\n' | b'\r' | b' ' => continue,
+            _ => return None,
+        };
+        buffer = (buffer << 6) | value as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buffer >> bits) as u8);
+            buffer &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
 }
 
 /// The last two labels of a host name: `api.example.com` is in `example.com`.
@@ -213,11 +292,13 @@ pub struct Options {
     pub idle_seconds: u32,
     pub delay: Delay,
     pub uploads: Uploads,
+    /// Which correlations to apply: rules by default, generic candidates when asked.
+    pub correlation: crate::correlate::Choice,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { name: "Recorded".into(), hosts: None, ignore_errors: true, add_index: false, idle_seconds: 4, delay: Delay::AsRecorded { percent: 50 }, uploads: Uploads::SaveFiles }
+        Options { name: "Recorded".into(), hosts: None, ignore_errors: true, add_index: false, idle_seconds: 4, delay: Delay::AsRecorded { percent: 50 }, uploads: Uploads::SaveFiles, correlation: Default::default() }
     }
 }
 
@@ -229,6 +310,8 @@ pub struct Converted {
     pub notes: Vec<String>,
     pub requests: usize,
     pub transactions: usize,
+    /// The correlations applied, with their variables.
+    pub correlations: Vec<crate::correlate::AppliedCorrelation>,
 }
 
 struct Transaction<'a> {
@@ -255,7 +338,7 @@ fn redirect_target(entry: &Entry) -> Option<String> {
 
 /// Requests that were in flight together form a wave; a wave ends at the earliest completion
 /// in it, and the target of a redirect always starts a new one.
-fn waves<'a>(entries: &[&'a Entry]) -> Vec<Vec<&'a Entry>> {
+fn waves<'a>(entries: &[&'a Entry], correlated: &Correlated) -> Vec<Vec<&'a Entry>> {
     let mut groups: Vec<Vec<&Entry>> = Vec::new();
     let mut current: Vec<&Entry> = Vec::new();
     let mut boundary = f64::INFINITY;
@@ -271,7 +354,9 @@ fn waves<'a>(entries: &[&'a Entry]) -> Vec<Vec<&'a Entry>> {
             }
             None => false,
         };
-        if !current.is_empty() && (entry.start_ms > boundary || follows_redirect) {
+        // A request that sends a value extracted from one still in this wave must wait for it.
+        let needs_earlier = correlated.sources_of(entry).iter().any(|source| current.iter().any(|e| e.index == *source));
+        if !current.is_empty() && (entry.start_ms > boundary || follows_redirect || needs_earlier) {
             groups.push(std::mem::take(&mut current));
             boundary = f64::INFINITY;
         }
@@ -293,6 +378,11 @@ fn exportable(name: &str) -> bool {
     !name.starts_with(':') && !DROPPED_HEADERS.contains(&name.to_ascii_lowercase().as_str())
 }
 
+/// `exportable`, except that a curl command's `Cookie` header is sent as given.
+fn exportable_in(name: &str, connection: &Connection) -> bool {
+    exportable(name) || (connection.keep_cookie_headers && name.eq_ignore_ascii_case("cookie"))
+}
+
 fn is_multipart(value: &str) -> bool {
     value.to_ascii_lowercase().starts_with("multipart/")
 }
@@ -300,7 +390,12 @@ fn is_multipart(value: &str) -> bool {
 /// A YAML scalar: plain when that is unambiguous, otherwise double-quoted. `${` in recorded
 /// text is escaped so it is not read as a variable.
 fn scalar(value: &str) -> String {
-    let escaped = value.replace("${", "$${");
+    template_scalar(&value.replace("${", "$${"))
+}
+
+/// A YAML scalar of text that is already a template (`$${` for a literal `${`).
+fn template_scalar(escaped: &str) -> String {
+    let escaped = escaped.to_owned();
     let plain = !escaped.is_empty()
         && escaped.chars().all(|c| c.is_ascii_alphanumeric() || "_./-+=@%~:,;()* ".contains(c))
         && !escaped.starts_with([' ', '-', '@', '%', '*', ':', ',']) && !escaped.ends_with([' ', ':'])
@@ -339,6 +434,12 @@ fn split_url(url: &str) -> (&str, &str) {
 pub fn import(har_path: &std::path::Path, out: &std::path::Path, options: &Options) -> Result<Converted, String> {
     let json = std::fs::read_to_string(har_path).map_err(|e| format!("cannot read {}: {e}", har_path.display()))?;
     let converted = convert(&parse(&json)?, options);
+    write(out, &converted)?;
+    Ok(converted)
+}
+
+/// Writes a converted plan to `out` and its files next to it.
+pub fn write(out: &std::path::Path, converted: &Converted) -> Result<(), String> {
     let dir = out.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
     for (relative, bytes) in &converted.files {
         let target = dir.join(relative);
@@ -347,11 +448,11 @@ pub fn import(har_path: &std::path::Path, out: &std::path::Path, options: &Optio
         }
         std::fs::write(&target, bytes).map_err(|e| format!("cannot write {}: {e}", target.display()))?;
     }
-    std::fs::write(out, &converted.yaml).map_err(|e| format!("cannot write {}: {e}", out.display()))?;
-    Ok(converted)
+    std::fs::write(out, &converted.yaml).map_err(|e| format!("cannot write {}: {e}", out.display()))
 }
 
-pub fn convert(har: &Har, options: &Options) -> Converted {
+/// The requests an import keeps, in order, with notes on what it leaves out.
+fn kept<'a>(har: &'a Har, options: &Options) -> (Vec<&'a Entry>, Vec<String>) {
     let mut notes = Vec::new();
     let selected = |entry: &Entry| options.hosts.as_ref().is_none_or(|hosts| hosts.iter().any(|h| h == &entry.host));
     let mut cached = 0;
@@ -376,6 +477,96 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
     }
     if streaming > 0 {
         notes.push(format!("{streaming} WebSocket or server-sent-event exchange(s) are left out; plans cannot replay them yet"));
+    }
+    (kept, notes)
+}
+
+/// The kept requests as correlation exchanges: what each sends, as the plan will write it.
+fn exchanges(kept: &[&Entry], connection: &Connection) -> Vec<crate::correlate::Exchange> {
+    use crate::correlate::{Context, Exchange};
+    kept.iter()
+        .map(|entry| {
+            let (_, rest) = split_url(&entry.url);
+            let mut request = vec![(Context::Raw, rest.to_owned())];
+            if let Some((_, query)) = rest.split_once('?') {
+                for pair in query.split('&') {
+                    request.push((Context::Decoded, percent_decode(pair.split_once('=').map(|(_, v)| v).unwrap_or(""))));
+                }
+            }
+            request.extend(entry.headers.iter().filter(|(n, _)| exportable_in(n, connection)).map(|(_, v)| (Context::Raw, v.clone())));
+            if let Some(post) = &entry.post {
+                if let Some(text) = &post.text {
+                    request.push((Context::Raw, text.clone()));
+                    if post.mime.to_ascii_lowercase().starts_with("application/x-www-form-urlencoded") {
+                        request.extend(text.split('&').map(|p| (Context::Decoded, percent_decode(p.split_once('=').map(|(_, v)| v).unwrap_or("")))));
+                    }
+                }
+                request.extend(post.params.iter().filter(|p| p.file_name.is_none()).map(|p| (Context::Decoded, p.value.clone())));
+            }
+            let (path, _) = rest.split_once('?').unwrap_or((rest, ""));
+            Exchange { request, response_headers: entry.response_headers.clone(), response_body: entry.response_body.clone().filter(|_| {
+                let header = entry.response_headers.iter().find(|(n, _)| n.eq_ignore_ascii_case("content-type")).map(|(_, v)| v.as_str());
+                crate::correlate::scannable(header.unwrap_or(&entry.response_mime))
+            }), label: format!("{} {path}", entry.method) }
+        })
+        .collect()
+}
+
+/// The correlations proposed for a recording with these options (hosts decide what is kept).
+pub fn proposals(har: &Har, options: &Options) -> Result<Vec<crate::correlate::Proposal>, String> {
+    let rules = crate::correlate::load_rules(&options.correlation.rule_files)?;
+    let (kept, _) = kept(har, options);
+    Ok(crate::correlate::propose(&exchanges(&kept, &har.connection), &rules))
+}
+
+/// The applied correlations, by entry.
+#[derive(Default)]
+struct Correlated {
+    applied: crate::correlate::Applied,
+    /// Entry index to position among the kept entries.
+    position: HashMap<usize, usize>,
+}
+
+impl Correlated {
+    fn position(&self, entry: &Entry) -> usize {
+        self.position.get(&entry.index).copied().unwrap_or(usize::MAX)
+    }
+
+    /// Entry indexes of the sources whose values this entry sends.
+    fn sources_of(&self, entry: &Entry) -> Vec<usize> {
+        let sources = self.applied.sources_of(self.position(entry));
+        if sources.is_empty() {
+            return sources;
+        }
+        self.position.iter().filter(|(_, position)| sources.contains(position)).map(|(index, _)| *index).collect()
+    }
+
+    /// Recorded text as a plan template, correlated values replaced.
+    fn text(&self, entry: &Entry, text: &str, context: crate::correlate::Context) -> String {
+        self.applied.substitute(self.position(entry), &text.replace("${", "$${"), context)
+    }
+}
+
+pub fn convert(har: &Har, options: &Options) -> Converted {
+    let (kept, mut notes) = kept(har, options);
+    let connection = &har.connection;
+    let mut correlated = Correlated { position: kept.iter().enumerate().map(|(p, e)| (e.index, p)).collect(), ..Default::default() };
+    if kept.iter().any(|e| e.response_body.is_some() || !e.response_headers.is_empty()) {
+        let rules = crate::correlate::load_rules(&options.correlation.rule_files).unwrap_or_else(|error| {
+            notes.push(format!("custom correlation rules are not used: {error}"));
+            crate::correlate::builtin_rules()
+        });
+        let proposals = crate::correlate::propose(&exchanges(&kept, connection), &rules);
+        correlated.applied = crate::correlate::apply(&proposals, &options.correlation);
+        let applied = correlated.applied.correlations.len();
+        let left = proposals.iter().filter(|p| !options.correlation.applies(p)).count();
+        if applied > 0 {
+            let list: Vec<String> = correlated.applied.correlations.iter().map(|c| format!("`{}` ({})", c.variable, c.name)).collect();
+            notes.push(format!("{applied} correlation(s) applied: {}", list.join(", ")));
+        }
+        if left > 0 {
+            notes.push(format!("{left} correlation candidate(s) not applied; list them with `bt import-har --correlations` or in the import wizard"));
+        }
     }
 
     // Transactions: the recorder's markers when present, otherwise a new one after an idle gap.
@@ -405,7 +596,7 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
 
     // Headers shared by regular requests become an explicitly applied common group.
     let regular: Vec<&&Entry> = kept.iter().filter(|e| e.method != "OPTIONS").collect();
-    let common_ok = |name: &str, value: &str| exportable(name) && !(name.eq_ignore_ascii_case("content-type") && is_multipart(value));
+    let common_ok = |name: &str, value: &str| exportable_in(name, connection) && !(name.eq_ignore_ascii_case("content-type") && is_multipart(value));
     let mut common: Vec<(String, String)> = regular.first().map(|e| e.headers.iter().filter(|(n, v)| common_ok(n, v)).cloned().collect()).unwrap_or_default();
     for entry in regular.iter().skip(1) {
         common.retain(|(name, value)| entry.headers.iter().any(|(n, v)| n.eq_ignore_ascii_case(name) && v == value));
@@ -421,7 +612,7 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
     let mut sets: std::collections::BTreeMap<Vec<(String, String)>, usize> = Default::default();
     for entry in &kept {
         let mut headers: Vec<_> = entry.headers.iter()
-            .filter(|(n, _)| exportable(n) && !n.eq_ignore_ascii_case("content-type"))
+            .filter(|(n, _)| exportable_in(n, connection) && !n.eq_ignore_ascii_case("content-type"))
             .filter(|(n, v)| !common.iter().any(|(cn, cv)| cn.eq_ignore_ascii_case(n) && cv == v))
             .map(|(n, v)| (n.to_ascii_lowercase(), v.clone())).collect();
         headers.sort(); headers.dedup();
@@ -441,7 +632,8 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
     let mut out = String::new();
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let _ = writeln!(out, "# Imported from a HAR recording.\nversion: 2\nname: {}\n", scalar(&options.name));
-    let _ = writeln!(out, "defaults:\n  http:\n    baseUrl: ${{baseUrl}}\n    followRedirects: false");
+    let _ = writeln!(out, "defaults:\n  http:\n    baseUrl: ${{baseUrl}}\n    followRedirects: {}", connection.follow_redirects);
+    write_connection(&mut out, connection);
     if !groups.is_empty() {
         let _ = writeln!(out, "\nheaderProfiles:");
         for (name, headers) in &groups {
@@ -474,23 +666,70 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
         let _ = writeln!(out, "      - transaction:\n          name: {}", scalar(&transaction.name));
         if let Some(delay) = transaction_delay { let _ = writeln!(out, "          delay: {delay}"); }
         let _ = writeln!(out, "          steps:");
-        for wave in waves(&transaction.entries) {
+        for wave in waves(&transaction.entries, &correlated) {
             let (indent, parallel) = if wave.len() > 1 { ("                  ", true) } else { ("            ", false) };
             if parallel {
                 let _ = writeln!(out, "            - parallel:\n                steps:");
             }
             for entry in wave {
                 counter += 1;
-                request(&mut out, indent, entry, counter, options, &base, &groups, &mut files, &mut notes);
+                request(&mut out, indent, entry, counter, options, connection, &correlated, &base, &groups, &mut files, &mut notes);
             }
         }
     }
     let _ = writeln!(out, "\ntests:\n  recorded:\n    workloads:\n      - flow: recorded\n        users: 1\n        iterations: 1");
-    Converted { yaml: out, files, notes, requests: counter, transactions: transactions.len() }
+    Converted { yaml: out, files, notes, requests: counter, transactions: transactions.len(), correlations: correlated.applied.correlations }
+}
+
+/// The `defaults.http` lines beyond the base URL and redirects.
+fn write_connection(out: &mut String, c: &Connection) {
+    if let Some(ms) = c.connect_timeout_ms {
+        let _ = writeln!(out, "    connectTimeout: {ms}ms");
+    }
+    if let Some(ms) = c.response_timeout_ms {
+        let _ = writeln!(out, "    responseTimeout: {ms}ms");
+    }
+    if let Some(version) = &c.version {
+        let _ = writeln!(out, "    version: \"{version}\"");
+    }
+    if let Some(proxy) = &c.proxy {
+        let _ = writeln!(out, "    proxy:\n      url: {}", scalar(&proxy.url));
+        if let Some(user) = &proxy.username {
+            let _ = writeln!(out, "      username: {}", scalar(user));
+        }
+        if let Some(password) = &proxy.password {
+            let _ = writeln!(out, "      password: {}", scalar(password));
+        }
+        if !proxy.exclude.is_empty() {
+            let _ = writeln!(out, "      exclude:");
+            for host in &proxy.exclude {
+                let _ = writeln!(out, "        - {}", scalar(host));
+            }
+        }
+    }
+    if !c.hosts.is_empty() {
+        let _ = writeln!(out, "    hosts:");
+        for (host, address) in &c.hosts {
+            let _ = writeln!(out, "      {}: {}", scalar(host), scalar(address));
+        }
+    }
+    if !c.auth.is_empty() {
+        let _ = writeln!(out, "    auth:");
+        for auth in &c.auth {
+            let _ = writeln!(out, "      - url: {}\n        username: {}\n        password: {}", scalar(&auth.url), scalar(&auth.username), scalar(&auth.password));
+            if auth.digest {
+                let _ = writeln!(out, "        mechanism: digest");
+            }
+        }
+    }
+    if let Some((cert, key)) = &c.client_certificate {
+        let _ = writeln!(out, "    clientCertificate:\n      cert: {}\n      key: {}", scalar(cert), scalar(key));
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn request(out: &mut String, indent: &str, entry: &Entry, counter: usize, options: &Options, base: &str, groups: &[(String, Vec<(String, String)>)], files: &mut Vec<(String, Vec<u8>)>, notes: &mut Vec<String>) {
+fn request(out: &mut String, indent: &str, entry: &Entry, counter: usize, options: &Options, connection: &Connection, correlated: &Correlated, base: &str, groups: &[(String, Vec<(String, String)>)], files: &mut Vec<(String, Vec<u8>)>, notes: &mut Vec<String>) {
+    use crate::correlate::Context::{Decoded, Raw};
     let (origin, rest) = split_url(&entry.url);
     let rest = rest.split('#').next().unwrap_or(rest);
     let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
@@ -511,14 +750,14 @@ fn request(out: &mut String, indent: &str, entry: &Entry, counter: usize, option
     let as_table = !has_body && unique && !pairs.is_empty();
     let target = if as_table || query.is_empty() { path.to_owned() } else { format!("{path}?{query}") };
     if origin == base {
-        let _ = writeln!(out, "{inner}path: {}", scalar(&target));
+        let _ = writeln!(out, "{inner}path: {}", template_scalar(&correlated.text(entry, &target, Raw)));
     } else {
-        let _ = writeln!(out, "{inner}url: {}", scalar(&format!("{origin}{target}")));
+        let _ = writeln!(out, "{inner}url: {}", template_scalar(&correlated.text(entry, &format!("{origin}{target}"), Raw)));
     }
     if as_table {
         let _ = writeln!(out, "{inner}query:");
         for (key, value) in &pairs {
-            let _ = writeln!(out, "{inner}  {}: {}", scalar(key), scalar(value));
+            let _ = writeln!(out, "{inner}  {}: {}", scalar(key), template_scalar(&correlated.text(entry, value, Decoded)));
         }
     }
 
@@ -543,7 +782,7 @@ fn request(out: &mut String, indent: &str, entry: &Entry, counter: usize, option
     let headers: Vec<&(String, String)> = entry
         .headers
         .iter()
-        .filter(|(n, _)| exportable(n))
+        .filter(|(n, _)| exportable_in(n, connection))
         .filter(|(n, v)| !used.iter().any(|(_, hs)| hs.iter().any(|(cn, cv)| cn.eq_ignore_ascii_case(n) && cv == v)))
         // The engine writes the Content-Type of structured bodies itself.
         .filter(|(n, _)| !(n.eq_ignore_ascii_case("content-type") && (structured_multipart || form_table.is_some())))
@@ -551,7 +790,7 @@ fn request(out: &mut String, indent: &str, entry: &Entry, counter: usize, option
     if !headers.is_empty() {
         let _ = writeln!(out, "{inner}headers:");
         for (name, value) in headers {
-            let _ = writeln!(out, "{inner}  {}: {}", scalar(name), scalar(value));
+            let _ = writeln!(out, "{inner}  {}: {}", scalar(name), template_scalar(&correlated.text(entry, value, Raw)));
         }
     }
 
@@ -562,7 +801,7 @@ fn request(out: &mut String, indent: &str, entry: &Entry, counter: usize, option
             if !fields.is_empty() {
                 let _ = writeln!(out, "{inner}    fields:");
                 for field in fields {
-                    let _ = writeln!(out, "{inner}      {}: {}", scalar(&field.name), scalar(&field.value));
+                    let _ = writeln!(out, "{inner}      {}: {}", scalar(&field.name), template_scalar(&correlated.text(entry, &field.value, Decoded)));
                 }
             }
             let uploads: Vec<&Param> = post.params.iter().filter(|p| p.file_name.is_some()).collect();
@@ -590,11 +829,18 @@ fn request(out: &mut String, indent: &str, entry: &Entry, counter: usize, option
         } else if let Some(fields) = form_table {
             let _ = writeln!(out, "{inner}body:\n{inner}  form:");
             for (key, value) in fields {
-                let _ = writeln!(out, "{inner}    {}: {}", scalar(key), scalar(value));
+                let _ = writeln!(out, "{inner}    {}: {}", scalar(key), template_scalar(&correlated.text(entry, value, Decoded)));
             }
         } else if let Some(body) = post.text.as_deref().filter(|t| !t.is_empty()) {
             // Always quoted: the body is sent exactly as it was recorded.
-            let _ = writeln!(out, "{inner}body: {}", serde_json::to_string(&body.replace("${", "$${")).unwrap_or_default());
+            let _ = writeln!(out, "{inner}body: {}", serde_json::to_string(&correlated.text(entry, body, Raw)).unwrap_or_default());
+        }
+    }
+    if let Some(extracts) = correlated.applied.extracts.get(&correlated.position(entry)) {
+        let map: serde_json::Map<String, Value> = extracts.iter().cloned().collect();
+        let _ = writeln!(out, "{inner}extract:");
+        for line in bt_plan::write::yaml(&Value::Object(map)).lines() {
+            let _ = writeln!(out, "{inner}  {line}");
         }
     }
     if options.ignore_errors && entry.status >= 400 {
