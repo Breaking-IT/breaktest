@@ -1,4 +1,4 @@
-//! The load engine: compiles a plan and runs its tests.
+//! The load engine: compiles a plan and runs its scenarios.
 
 pub mod exec;
 pub mod functions;

@@ -233,3 +233,79 @@ fn a_jmx_opened_in_the_studio_converts_into_a_new_folder_beside_it() {
     assert_eq!(std::fs::read(&source).unwrap(), original, "the JMX is left as it was");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn fork_controllers_parallel_samplers_and_structured_conditions_are_native() {
+    let request = |name: &str| format!(r#"<HTTPSamplerProxy testclass="HTTPSamplerProxy" testname="{name}"><stringProp name="HTTPSampler.domain">localhost</stringProp><stringProp name="HTTPSampler.path">/{name}</stringProp></HTTPSamplerProxy><hashTree/>"#);
+    let condition = |prefix: &str, a: &str, op: &str, b: &str| format!(r#"<elementProp name="" elementType="{prefix}Condition"><stringProp name="{prefix}.condition.operand1">{a}</stringProp><stringProp name="{prefix}.condition.operator">{op}</stringProp><stringProp name="{prefix}.condition.operand2">{b}</stringProp></elementProp>"#);
+    let xml = format!(
+        r#"<jmeterTestPlan><hashTree><TestPlan testclass="TestPlan" testname="Plan"/><hashTree>
+<ThreadGroup testclass="ThreadGroup" testname="Users"><stringProp name="ThreadGroup.num_threads">1</stringProp></ThreadGroup><hashTree>
+<ForkController testclass="ForkController" testname="Keep alive"/><hashTree>
+<WhileController testclass="WhileController" testname="Playing"><stringProp name="WhileController.condition"/><stringProp name="WhileController.conditionMatch">all</stringProp><collectionProp name="WhileController.conditions">{playing}</collectionProp></WhileController><hashTree>{ping}</hashTree>
+</hashTree>
+<ForkController testclass="ForkController" testname="Session"><stringProp name="ForkController.iteration_end_action">KEEP_RUNNING</stringProp><stringProp name="ForkController.running_action">RESTART</stringProp><stringProp name="ForkController.error_action">END_ITERATION_IMMEDIATE</stringProp><stringProp name="ForkController.final_stop_action">IMMEDIATE</stringProp></ForkController><hashTree>{tick}</hashTree>
+<com.blazemeter.jmeter.controller.ParallelSampler testclass="com.blazemeter.jmeter.controller.ParallelSampler" testname="Resources"><intProp name="MAX_THREAD_NUMBER">4</intProp><boolProp name="PARENT_SAMPLE">true</boolProp><boolProp name="LIMIT_MAX_THREAD_NUMBER">true</boolProp></com.blazemeter.jmeter.controller.ParallelSampler><hashTree>{a}{b}</hashTree>
+<com.blazemeter.jmeter.controller.ParallelSampler testclass="com.blazemeter.jmeter.controller.ParallelSampler" testname="Unlimited"><intProp name="MAX_THREAD_NUMBER">2</intProp><boolProp name="PARENT_SAMPLE">false</boolProp><boolProp name="LIMIT_MAX_THREAD_NUMBER">false</boolProp></com.blazemeter.jmeter.controller.ParallelSampler><hashTree>{a}{b}{c}</hashTree>
+<IfController testclass="IfController" testname="Any"><stringProp name="IfController.condition"/><stringProp name="IfController.conditionMatch">any</stringProp><collectionProp name="IfController.conditions">{count}{absent}</collectionProp></IfController><hashTree>{c}</hashTree>
+</hashTree></hashTree></hashTree></jmeterTestPlan>"#,
+        playing = condition("WhileController", "${playing}", "equals", "true"),
+        count = condition("IfController", "${n}", "greater_than_or_equal", "1"),
+        absent = condition("IfController", "${token}", "not_exists", ""),
+        ping = request("ping"),
+        tick = request("tick"),
+        a = request("a"),
+        b = request("b"),
+        c = request("c"),
+    );
+    let source = bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();
+    let imported = bt_import::convert(&source, None, "fork");
+    let checked = bt_plan::check_text(Path::new("/tmp/fork-import.yaml"), &imported.yaml);
+    assert!(!checked.has_errors(), "{:?}\n{}", checked.diagnostics, imported.yaml);
+    let plan: serde_json::Value = bt_plan::source::Source::parse(&imported.yaml).unwrap_or_else(|e| panic!("{}", e.message)).value;
+    let steps = &plan["flows"]["users"]["steps"];
+    // Defaults are the plan's defaults, so the first fork writes none of them.
+    assert_eq!(steps[0]["background"]["name"], "Keep alive");
+    assert!(steps[0]["background"].get("onIterationEnd").is_none());
+    assert_eq!(steps[0]["background"]["steps"][0]["while"]["condition"], "${playing} == 'true'");
+    let session = &steps[1]["background"];
+    assert_eq!((session["onIterationEnd"].as_str(), session["ifRunning"].as_str(), session["onError"].as_str(), session["onTestEnd"].as_str()), (Some("keep"), Some("restart"), Some("endIterationNow"), Some("cancel")));
+    // PARENT_SAMPLE reports the branches as one transaction; the thread limit is kept.
+    assert_eq!(steps[2]["transaction"]["name"], "Resources");
+    assert_eq!(steps[2]["transaction"]["steps"][0]["parallel"]["maxConcurrency"], 4);
+    // Without the limit, every child runs at once.
+    assert_eq!(steps[3]["parallel"]["maxConcurrency"], 3);
+    // `not_exists` has no native form: the condition is JavaScript.
+    assert_eq!(steps[4]["if"]["condition"], r#"(Number(String(vars.get("n") ?? "")) >= Number("1")) || (!vars.has("token"))"#);
+    for element in ["ForkController", "ParallelSampler"] {
+        assert_eq!(imported.report.elements[element].pending, 0, "{element}");
+        assert!(imported.report.elements[element].converted > 0, "{element}");
+    }
+}
+
+#[test]
+fn script_assertions_become_after_hooks_behind_post_processors() {
+    // The assertion stands before the post-processor in the tree; JMeter still runs it after.
+    let xml = r#"<jmeterTestPlan><hashTree><TestPlan testclass="TestPlan" testname="Plan"/><hashTree>
+<ThreadGroup testclass="ThreadGroup" testname="Users"><stringProp name="ThreadGroup.num_threads">1</stringProp></ThreadGroup><hashTree>
+<HTTPSamplerProxy testclass="HTTPSamplerProxy" testname="Order"><stringProp name="HTTPSampler.domain">localhost</stringProp><stringProp name="HTTPSampler.path">/order</stringProp></HTTPSamplerProxy><hashTree>
+<JSR223Assertion testclass="JSR223Assertion" testname="Order confirmed"><stringProp name="scriptLanguage">groovy</stringProp><stringProp name="script">if (!prev.getResponseDataAsString().contains("CONFIRMED")) { AssertionResult.setFailure(true); AssertionResult.setFailureMessage("not confirmed") }</stringProp></JSR223Assertion><hashTree/>
+<JSR223PostProcessor testclass="JSR223PostProcessor" testname="Keep id"><stringProp name="scriptLanguage">groovy</stringProp><stringProp name="script">vars.put("id", "1")</stringProp></JSR223PostProcessor><hashTree/>
+</hashTree></hashTree></hashTree></hashTree></jmeterTestPlan>"#;
+    let source = bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();
+    let imported = bt_import::convert(&source, None, "assertion");
+    let checked = bt_plan::check_text(Path::new("/tmp/assertion-import.yaml"), &imported.yaml);
+    // Only converted in memory: the script files are not on disk.
+    let errors: Vec<_> = checked.diagnostics.iter().filter(|d| d.severity == bt_plan::Severity::Error && d.code != "missing-file").collect();
+    assert!(errors.is_empty(), "{errors:?}\n{}", imported.yaml);
+    let plan: serde_json::Value = bt_plan::source::Source::parse(&imported.yaml).unwrap_or_else(|e| panic!("{}", e.message)).value;
+    let after = &plan["flows"]["users"]["steps"][0]["request"]["after"];
+    let files: Vec<&str> = after.as_array().unwrap().iter().map(|h| h["script"]["file"].as_str().unwrap()).collect();
+    assert_eq!(files.len(), 2, "{after}");
+    assert!(files[0].starts_with("scripts/keep_id-") && files[1].starts_with("scripts/order_confirmed-"), "{files:?}");
+    let tally = &imported.report.elements["JSR223Assertion"];
+    assert_eq!((tally.pending, tally.review), (0, 1), "converted, with the translation to review");
+    let placeholder = imported.files.iter().find(|(path, _)| path.starts_with("scripts/order_confirmed-") && path.ends_with(".js")).unwrap();
+    assert!(String::from_utf8_lossy(&placeholder.1).contains("response.ok = false"));
+    assert!(imported.report.scripts.iter().any(|s| s.file.starts_with("scripts/order_confirmed-")));
+}

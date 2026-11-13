@@ -108,11 +108,16 @@ impl Checker<'_> {
                     "stop loop/next requires an enclosing repeat, while, forEach or timeBox",
                 );
             }
-            let loops = loops
-                + usize::from(matches!(
-                    step,
-                    Step::Repeat(_) | Step::While(_) | Step::ForEach(_) | Step::TimeBox(_)
-                ));
+            // A background runs on its own: loop control inside it cannot reach a loop outside.
+            let loops = if matches!(step, Step::Background(_)) {
+                0
+            } else {
+                loops
+                    + usize::from(matches!(
+                        step,
+                        Step::Repeat(_) | Step::While(_) | Step::ForEach(_) | Step::TimeBox(_)
+                    ))
+            };
             for (keys, children) in crate::load::child_blocks(step) {
                 let mut child = here.clone();
                 child.extend(keys);

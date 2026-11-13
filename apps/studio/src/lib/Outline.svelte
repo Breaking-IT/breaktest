@@ -127,6 +127,7 @@
     request: "→",
     transaction: "▣",
     parallel: "⇉",
+    background: "⇢",
     repeat: "↻",
     while: "↻",
     if: "?",

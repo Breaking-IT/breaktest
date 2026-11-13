@@ -31,8 +31,10 @@ impl Converter<'_> {
                     _ => "txt",
                 };
                 let original = format!("{stem}.{extension}");
+                // A script assertion fails its request through the response, not by throwing.
+                let assertion = if element.class.ends_with("Assertion") { "// In JMeter this was an assertion: set `response.ok = false` and `response.message` to fail the request.\n" } else { "" };
                 let placeholder = format!(
-                    "// Not translated yet. The original {language} script is in {}.\n// Translate it to the plan's JavaScript (see the script API), then remove this line:\nfail(\"script not translated yet: {}\");\n",
+                    "// Not translated yet. The original {language} script is in {}.\n{assertion}// Translate it to the plan's JavaScript (see the script API), then remove this line:\nfail(\"script not translated yet: {}\");\n",
                     original.trim_start_matches("scripts/"),
                     original.trim_start_matches("scripts/")
                 );

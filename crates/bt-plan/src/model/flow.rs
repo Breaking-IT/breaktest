@@ -174,6 +174,76 @@ pub struct TimeBox {
     pub duration: Dur,
     pub steps: Vec<Step>,
 }
+/// Steps that run beside the rest of the flow for the same user and its variables, as a
+/// browser keeps polling while the user goes on (JMeter's fork controller).
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Background {
+    pub name: String,
+    /// What happens to it when the iteration that started it ends. Default `stop`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_iteration_end: Option<BackgroundEnd>,
+    /// When the step is reached while its earlier start still runs. Default `skip`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub if_running: Option<IfRunning>,
+    /// When one of its requests or samples fails. Default `continue`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_error: Option<BackgroundError>,
+    /// When the user ends (end of the test, a stop, or its last iteration). Default `stop`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_test_end: Option<BackgroundFinal>,
+    pub steps: Vec<Step>,
+}
+/// How a background ends with its iteration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum BackgroundEnd {
+    /// Finish the request in flight, then stop.
+    #[default]
+    Stop,
+    /// Stop at once; the request in flight is dropped.
+    Cancel,
+    /// The iteration waits until the background is done.
+    Wait,
+    /// Keep running into the next iterations of the same user.
+    Keep,
+}
+/// What reaching a background step does while its earlier start still runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum IfRunning {
+    /// Leave the running one; start nothing.
+    #[default]
+    Skip,
+    /// Stop the running one (finishing its request in flight) and start again.
+    Restart,
+    /// Wait for the running one to finish, then start again.
+    Wait,
+}
+/// What a failed request or sample in a background does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum BackgroundError {
+    /// Go on with the background's next step.
+    #[default]
+    Continue,
+    /// End the background.
+    Stop,
+    /// End the background and the user's iteration, letting a request in flight finish.
+    EndIteration,
+    /// End the background and the user's iteration at once.
+    EndIterationNow,
+}
+/// How a background ends with its user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum BackgroundFinal {
+    /// Finish the request in flight, then stop.
+    #[default]
+    Stop,
+    /// Stop at once.
+    Cancel,
+}
 /// Stop the nearest loop, current iteration, user or whole test.
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

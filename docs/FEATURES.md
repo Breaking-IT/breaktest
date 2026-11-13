@@ -301,9 +301,54 @@ Missing/ambiguous module paths emit unresolved calls that fail `bt check`. Loop 
 names are encoded injectively (UTF-8 hex) to preserve spaces, punctuation and case without
 creating invalid YAML variable names. References inside untranslated scripts still need WP7.
 
-Background/fork execution remains the follow-up explicitly allowed by the WP2 plan.
 Plugin-specific weighted-switch/ForEach mappings, random-order-all-children, critical
 sections and wait-for-value remain reported as pending; no substitutes are silently emitted.
+
+### Background (fork controller)
+JMeter: the BreakTest fork's Fork Controller.
+```yaml
+- set: {playing: "true"}
+- background:
+    name: Keep alive
+    onIterationEnd: stop        # stop (default) | cancel | wait | keep
+    ifRunning: skip             # skip (default) | restart | wait
+    onError: continue           # continue (default) | stop | endIteration | endIterationNow
+    onTestEnd: stop             # stop (default) | cancel
+    steps:
+      - while:
+          condition: ${playing} == 'true'
+          steps:
+            - request: {path: /keepalive}
+            - think: 5s
+- request: {path: /watch}
+- set: {playing: "false"}
+```
+The steps run beside the rest of the flow, for the same user: they share its variables,
+cookies and connections, as the fork's worker shares the thread's variables. `stop` lets the
+request in flight finish and be recorded, then ends before the next step at any depth, and
+ends a pause at once; `cancel` drops the request in flight unrecorded. `wait` holds the
+iteration's end until the background is done. `keep` lets it run on into the user's next
+iterations, also during pacing waits, unless the workload has `newUserEachIteration` (then it
+ends as `onTestEnd` says). `ifRunning` applies when the step is reached while its earlier start
+still runs, such as in a loop or with `keep`.
+
+A failure in the background follows its own `onError`, never the workload's `onError`:
+`endIteration` ends the user's iteration before the main flow's next step, `endIterationNow`
+at once. Script `stop.*()` and `stop` steps end the background only; `stop: loop`/`next` must
+have a loop inside the background (`bt check`). Background requests are recorded without an
+enclosing transaction: a transaction the background stands in does not wait for it or count
+it. The user's teardown runs after its backgrounds have ended. A validation stopped from the
+Studio cancels them.
+
+State: a plan without `background` adds one pointer per user and nothing on the request
+path. With one, each user holds its list of running branches; a branch costs its own future,
+no thread.
+
+JMX: Fork Controller maps to `background` with its iteration-end, running, error and final-stop
+options. The fork's structured If/While conditions (`conditions` with `conditionMatch` all or
+any) become native conditions, or JavaScript for the negated operators. bzm Parallel Controller
+(`ParallelSampler`) becomes `parallel`, each child a branch, at most `MAX_THREAD_NUMBER` at once
+when limited (otherwise all at once), inside a transaction named after it with `PARENT_SAMPLE`.
 
 ## Workload (WP3)
 
@@ -720,7 +765,8 @@ What is converted today:
 | HTTP Cookie Manager | cookies on; without one, `defaults.cookies.enabled: false` |
 | Thread group, Open Model Thread Group, plugin thread groups with the standard settings; BreakTest tests and workloads | `flows`, `tests` with users, ramp-up, duration, iterations, pacing, error action, new user each iteration; start delay as `startAfter`; BreakTest `threadsPhase(users, seconds)` and open model schedules (`rate`, `random_arrivals`, `even_arrivals`, `pause`) as `stages`; "Run Thread Groups consecutively" as `order: sequence`; `${__P(name,default)}` as its default |
 | HTTP request | `request`: method, `path` or `url`, `query`, `form`, raw `body`, `multipart`, file body, redirects, keep-alive, timeouts, encoding, version |
-| Transaction (with BreakTest delay and pacing), Parallel, Loop, If, While, ForEach, Simple controller | `transaction`, `parallel`, `repeat`, `if`, `while`, `forEach`, `group`; simple Groovy and JEXL conditions (`${__groovy("${x}" != "0")}`, `vars.get`, `Math.random() < p`) become native conditions |
+| Transaction (with BreakTest delay and pacing), Parallel, Loop, If, While, ForEach, Simple controller | `transaction`, `parallel`, `repeat`, `if`, `while`, `forEach`, `group`; simple Groovy and JEXL conditions (`${__groovy("${x}" != "0")}`, `vars.get`, `Math.random() < p`) and the fork's structured conditions become native conditions |
+| Fork Controller (BreakTest fork), bzm Parallel Controller | `background` with its options; `parallel` (in a transaction with `PARENT_SAMPLE`) |
 | Module, Include, Test Fragment, Switch, Random, Interleave, Weighted Switch, Throughput, Runtime, Once Only controller | `call` with `fragments`, `choose`, `percent`, `timeBox`, `once`; Random Order and Critical Section become a `group` with a review note |
 | `__jm__<loop>__idx` | the loop's `index` (Loop controller, thread group) or a counter set in the loop (While, ForEach) |
 | Constant, Uniform Random, Gaussian Random, Poisson timer, also with `${variables}`; Flow Control Action pause | `think` before every sampler in the timer's scope |
@@ -730,6 +776,7 @@ What is converted today:
 | Counter (also reset each iteration), Random Variable, User Parameters (one value set) | `counter`, `random`, `set` |
 | CSV Data Set | `csv` at its controller entry; the file is copied to `data/` |
 | JSR223 and BeanShell pre- and post-processors, JSR223 sampler | hook or `script` step pointing at a placeholder that fails; the original source is saved beside it |
+| JSR223 and BeanShell assertions | an `after` hook script, after the post-processor hooks as JMeter orders them; the translation fails the request with `response.ok = false` and `response.message` (JMeter's `AssertionResult.setFailure` / `setFailureMessage`) |
 
 How scope is handled: JMeter applies configuration, timers, extractors and assertions to
 every sampler in the subtree where they stand. The importer resolves that and writes each

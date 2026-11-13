@@ -15,7 +15,7 @@ The plan and the decisions behind it are in [docs/PLAN.md](docs/PLAN.md); what c
 |---|---|
 | 0. Scripting language | Done: JavaScript on V8. [Report](benches/script-engines/REPORT.md) |
 | 1. Plan format | `bt check` and `bt schema` work; [WP5](docs/WP5-RESULTS.md) adds native template functions, conditions, CLI parameters, counters, random variables and CSV scope/order/EOF controls; WP4 adds extract sources and `which`/`required`, Java-style regexes, XPath namespaces and XPath 2 functions, and richer assertions (status classes, `not`, `size`, `duration`); `bt fmt` waits for the comment-preserving YAML editing needed by the Studio |
-| 2. Engine core | [WP1](docs/WP1-RESULTS.md) adds connection limits, header casing, retention/reporting policies and scoped transport settings. [WP2](docs/WP2-RESULTS.md) adds reusable fragments, native choices, loop actions, synthetic samples and lifecycle hooks. Runs: `bt run` and `bt validate` over HTTP/1.1 and HTTP/2, closed and open workloads; WP3 adds staged ramp/hold schedules, workloads in sequence, `startAfter`, a `maxRate` limiter and run overrides. [Measurement](benches/http/README.md). HTTP/1.1 uses a lean connection: 1.5 KB per idle user over HTTP, 10 KB over HTTPS. Not yet: lean HTTP/2 |
+| 2. Engine core | [WP1](docs/WP1-RESULTS.md) adds connection limits, header casing, retention/reporting policies and scoped transport settings. [WP2](docs/WP2-RESULTS.md) adds reusable fragments, native choices, loop actions, synthetic samples, lifecycle hooks and `background` branches (the fork controller). Runs: `bt run` and `bt validate` over HTTP/1.1 and HTTP/2, closed and open workloads; WP3 adds staged ramp/hold schedules, workloads in sequence, `startAfter`, a `maxRate` limiter and run overrides. [Measurement](benches/http/README.md). HTTP/1.1 uses a lean connection: 1.5 KB per idle user over HTTP, 10 KB over HTTPS. Not yet: lean HTTP/2 |
 | 3. Scripting | JavaScript on V8 runs: `script` steps, `before`/`after` hooks, `if`, `while`. WP6 adds `result` for samples, response verdicts in `after` hooks, `crypto`, dates, `files`, `vu`, `cookies`, `xml`, `shared`, `stop`, browser-style globals (`atob`, `URL`, `TextEncoder`) and a script time limit (`defaults.scripts.timeout`); types in the Studio's `bt.d.ts` |
 | 4. BreakTest DB writer | `bt run --db-url ...` writes requests, transactions, failed-request details and virtual users, verified by reading a run back from the real store. CSV samples can be written alongside the DB sink using `--csv`. Live aggregates stream to Studio. Not yet: generator CPU/memory metrics |
 | 5. HTTP/3 | Works: `version: "3"` forces it, `auto` upgrades after a server advertises it (Alt-Svc). Uses quinn and h3 untuned: about 69 KB per user |
@@ -33,7 +33,7 @@ require `--allow-scripts` and load runs require `--allow-load`.
 ## Try it
 
 ```bash
-cargo run -p bt-cli -- check examples/shop
+cargo run -p bt-cli -- check examples/shop/shop.yaml
 ```
 
 ```bash
@@ -174,7 +174,7 @@ crates/bt-import         JMX to plan conversion (bt import-jmx)
 crates/bt-cli            the `bt` command
 apps/studio              the Studio: Tauri 2 shell (Rust) and Svelte 5 interface
 schemas/                 generated JSON Schema for editors (`bt schema`)
-examples/shop            example project: flows, a shared block, a CSV file and a script
+examples/shop            example plan with an included flow, a CSV file and a script
 benches/script-engines   scripting-language benchmark
 benches/http             CPU and memory next to a raw hyper + rustls client
 ```
@@ -183,7 +183,7 @@ Planned crates: `bt-http` (split out of the engine with the lean buffers), `bt-s
 `bt-control`.
 
 The [BenchMark Rust reference flow](examples/benchmark-rust/README.md) provides a native
-97-request purchase test matching the supplied JMX, with automatic, HTTP/1.1, HTTP/2
+97-request purchase scenario matching the supplied JMX, with automatic, HTTP/1.1, HTTP/2
 and HTTP/3 entry points.
 
 Studio’s explorer **Add…** button and right-click menu create new test plans, flows,

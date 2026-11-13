@@ -271,11 +271,6 @@ impl<'p> User<'p> {
         if ok {
             return Ok(());
         }
-        match self.on_error {
-            OnError::Continue => Ok(()),
-            OnError::NextIteration => Err(Abort::NextIteration),
-            OnError::StopUser => Err(Abort::StopUser),
-            OnError::StopTest => Err(Abort::StopTest),
-        }
+        self.error_abort()
     }
 }

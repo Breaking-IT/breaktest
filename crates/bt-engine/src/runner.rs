@@ -478,13 +478,14 @@ impl Worker {
             if (self.validate || !teardown) && self.stop.load(Ordering::Relaxed) { break; }
             let test = self.test();
             let index = test.workloads.len() + i + if teardown { test.setup.len() } else { 0 };
-            let user = self.create_user(bt_plan::model::OnError::StopTest, None, index);
+            let user = crate::exec::Held::new(self.create_user(bt_plan::model::OnError::StopTest, None, index));
             let flow = &self.program.flows[name];
             let progress = self.recorder.borrow().progress.clone();
             progress.users.fetch_add(1, Ordering::Relaxed);
             progress.users_started.fetch_add(1, Ordering::Relaxed);
             let setup = self.iteration(&user, &flow.setup).await;
             let result = if setup.is_ok() { self.iteration(&user, &flow.steps).await } else { setup };
+            user.end_background(self.validate && self.stop.load(Ordering::Relaxed)).await;
             let cleanup = self.iteration(&user, &flow.teardown).await;
             if matches!(result, Err(Abort::StopTest)) || matches!(cleanup, Err(Abort::StopTest)) { self.stop.store(true, Ordering::Relaxed); }
             progress.users.fetch_sub(1, Ordering::Relaxed);
@@ -572,7 +573,10 @@ impl Worker {
             }
         }
         if !self.wait_until(base + after).await { return; }
-        let user = self.user(workload, index);
+        let user = crate::exec::Held::new(self.user(workload, index));
+        if let Some(background) = &user.background {
+            background.keep.set(!workload.new_user_each_iteration);
+        }
         let progress = self.recorder.borrow().progress.clone();
         progress.users.fetch_add(1, Ordering::Relaxed);
         progress.users_started.fetch_add(1, Ordering::Relaxed);
@@ -608,9 +612,11 @@ impl Worker {
                 let next = began + pacing.pick(&mut user.rng.borrow_mut());
                 let next = deadline.map_or(next, |d| next.min(d));
                 let next = until.map_or(next, |u| next.min(u));
-                if !self.wait_until(next).await { break; }
+                // `keep` background branches go on between iterations.
+                if !user.drive(self.wait_until(next)).await { break; }
             }
         }
+        user.end_background(self.validate && self.stop.load(Ordering::Relaxed)).await;
         if !flow.teardown.is_empty() && matches!(self.iteration(&user, &flow.teardown).await, Err(Abort::StopTest)) { self.stop.store(true, Ordering::Relaxed); }
         progress.users.fetch_sub(1, Ordering::Relaxed);
         progress.users_finished.fetch_add(1, Ordering::Relaxed);
@@ -643,12 +649,13 @@ impl Worker {
             running.push(tokio::task::spawn_local(async move {
                 let workload = worker.workload(index);
                 let steps = &worker.program.flows[&workload.flow].steps;
-                let user = worker.user(workload, index);
+                let user = crate::exec::Held::new(worker.user(workload, index));
                 progress.users.fetch_add(1, Ordering::Relaxed);
                 progress.users_started.fetch_add(1, Ordering::Relaxed);
                 let flow = &worker.program.flows[&workload.flow];
                 let setup = if flow.setup.is_empty() { Ok(()) } else { user.iteration(&flow.setup).await };
                 let result = if setup.is_ok() { user.iteration(steps).await } else { setup };
+                user.end_background(false).await;
                 let cleanup = if flow.teardown.is_empty() { Ok(()) } else { user.iteration(&flow.teardown).await };
                 if matches!(result, Err(Abort::StopTest)) || matches!(cleanup, Err(Abort::StopTest)) { worker.stop.store(true, Ordering::Relaxed); }
                 progress.users.fetch_sub(1, Ordering::Relaxed);
