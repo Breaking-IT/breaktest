@@ -36,7 +36,7 @@ flows:
           name: Visit
           steps:
             - request: {{name: Home, path: /}}
-scenarios:
+tests:
   load:
     workloads:
       - {{flow: main, users: 1, duration: 30s, pacing: {{fixed: 10ms}}}}
@@ -265,7 +265,7 @@ fn validation_reports_compressed_body_timings_and_reused_socket() {
     let dir = std::env::temp_dir().join(format!("bt-stats-{}-{}", std::process::id(), address.port()));
     std::fs::create_dir_all(&dir).unwrap();
     let plan = dir.join("plan.yaml");
-    std::fs::write(&plan, format!("version: 2\nname: Stats\ndefaults: {{http: {{baseUrl: 'http://{address}'}}}}\nflows:\n  main:\n    steps:\n      - request: {{name: First, path: /, before: [{{script: {{inline: '{{ const until = Date.now() + 80; while (Date.now() < until) {{}} }}'}}}}]}}\n      - request: {{name: Second, path: /}}\nscenarios:\n  one: {{workloads: [{{flow: main, users: 1, iterations: 1}}]}}\n")).unwrap();
+    std::fs::write(&plan, format!("version: 2\nname: Stats\ndefaults: {{http: {{baseUrl: 'http://{address}'}}}}\nflows:\n  main:\n    steps:\n      - request: {{name: First, path: /, before: [{{script: {{inline: '{{ const until = Date.now() + 80; while (Date.now() < until) {{}} }}'}}}}]}}\n      - request: {{name: Second, path: /}}\ntests:\n  one: {{workloads: [{{flow: main, users: 1, iterations: 1}}]}}\n")).unwrap();
     let csv = dir.join("samples.csv");
     let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).arg("--events").arg("--csv").arg(&csv).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
@@ -390,7 +390,7 @@ flows:
       - request: {{name: must-not-run, path: /}}
     teardown:
       - request: {{name: must-not-cleanup, path: /}}
-scenarios:
+tests:
   one: {{workloads: [{{flow: main, users: 1, iterations: 1}}]}}
 "#)).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan)
@@ -418,10 +418,10 @@ scenarios:
 }
 
 #[test]
-fn validate_without_scenarios_runs_each_flow_once() {
+fn validate_without_tests_runs_each_flow_once() {
     let (plan, _) = fixture();
     let original = std::fs::read_to_string(&plan).unwrap();
-    let yaml = format!("{}  second:\n    steps:\n      - request: {{name: Second, path: /second}}\n", original.split("scenarios:").next().unwrap());
+    let yaml = format!("{}  second:\n    steps:\n      - request: {{name: Second, path: /second}}\n", original.split("tests:").next().unwrap());
     std::fs::write(&plan, &yaml).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_bt"))
         .arg("validate").arg(&plan).arg("--events").output().unwrap();
@@ -431,10 +431,10 @@ fn validate_without_scenarios_runs_each_flow_once() {
     let requests: Vec<_> = events.iter().filter(|e| e["type"] == "sample" && e["kind"] == "request").collect();
     assert_eq!(requests.len(), 2, "{events:?}");
     assert_eq!(std::fs::read_to_string(&plan).unwrap(), yaml);
-    for args in [vec!["run"], vec!["validate", "--scenario", "missing"]] {
+    for args in [vec!["run"], vec!["validate", "--test", "missing"]] {
         let output = Command::new(env!("CARGO_BIN_EXE_bt")).args(args).arg(&plan).output().unwrap();
         assert!(!output.status.success());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("scenario"));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("test"));
     }
     std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }

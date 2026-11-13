@@ -23,15 +23,19 @@ struct Checked {
     name: Option<String>,
     diagnostics: Vec<bt_plan::Diagnostic>,
     outline: Vec<bt_plan::outline::Node>,
-    /// Scenario ids, with whether each is enabled.
-    scenarios: Vec<(String, bool)>,
+    /// Test ids, with whether each is enabled.
+    tests: Vec<(String, bool)>,
+    /// The project folder when the plan is a project's manifest; outline `file`s are relative
+    /// to it.
+    root: Option<String>,
 }
 
 fn checked(loaded: bt_plan::Loaded) -> Checked {
     Checked {
+        root: loaded.root.as_ref().map(|r| r.to_string_lossy().into_owned()),
         name: loaded.plan.as_ref().map(|p| p.name.clone()),
         outline: bt_plan::outline::outline(&loaded),
-        scenarios: loaded.plan.as_ref().map(|p| p.scenarios.iter().map(|(id, s)| (id.clone(), s.enabled)).collect()).unwrap_or_default(),
+        tests: loaded.plan.as_ref().map(|p| p.tests.iter().map(|(id, s)| (id.clone(), s.enabled)).collect()).unwrap_or_default(),
         diagnostics: loaded.diagnostics,
     }
 }
@@ -43,21 +47,35 @@ struct Opened {
     checked: Checked,
 }
 
+/// Opens a plan file, or a project: its folder or its `breaktest.yaml`.
 #[tauri::command]
 fn open_plan(path: String) -> Result<Opened, String> {
+    let resolved = bt_plan::load::resolve(Path::new(&path));
+    if !resolved.is_file() {
+        return Err(format!("{path} is not a plan file or a project folder (a folder with {})", bt_plan::load::MANIFEST));
+    }
+    let path = resolved.to_string_lossy().into_owned();
     let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {path}: {e}"))?;
     let checked = checked(bt_plan::check_text(Path::new(&path), &text));
     Ok(Opened { path, text, checked })
 }
 
-/// Checks the text in the editor, saved or not.
+/// Checks the plan with the editor's text for any of its files, saved or not.
 #[tauri::command]
-fn check_text(path: String, text: String) -> Checked {
-    checked(bt_plan::check_text(Path::new(&path), &text))
+fn check_files(plan: String, buffers: std::collections::HashMap<String, String>) -> Checked {
+    checked(bt_plan::check_buffers(Path::new(&plan), buffers.into_iter().map(|(p, t)| (PathBuf::from(p), t)).collect()))
+}
+
+/// Reads one of a project's files to edit it.
+#[tauri::command]
+fn read_file(path: String) -> Result<String, String> {
+    std::fs::read_to_string(&path).map_err(|e| format!("cannot read {path}: {e}"))
 }
 
 #[tauri::command]
 fn save_plan(path: String, text: String) -> Result<(), String> {
+    // A new flow or shared block may be the first file in its folder.
+    if let Some(dir) = Path::new(&path).parent() { std::fs::create_dir_all(dir).map_err(|e| format!("cannot save {path}: {e}"))?; }
     std::fs::write(&path, text).map_err(|e| format!("cannot save {path}: {e}"))
 }
 
@@ -160,7 +178,7 @@ fn engine() -> PathBuf {
 }
 
 #[tauri::command]
-fn start(app: AppHandle, running: State<Running>, path: String, scenario: Option<String>, validate: bool, insecure: bool, csv: Option<String>, on_error: Option<String>) -> Result<(), String> {
+fn start(app: AppHandle, running: State<Running>, path: String, test: Option<String>, validate: bool, insecure: bool, csv: Option<String>, on_error: Option<String>) -> Result<(), String> {
     let mut slot = running.0.lock().unwrap();
     if slot.is_some() {
         return Err("a run is already in progress or draining results".into());
@@ -169,8 +187,8 @@ fn start(app: AppHandle, running: State<Running>, path: String, scenario: Option
     let mut command = Command::new(&engine);
     command.arg(if validate { "validate" } else { "run" }).arg(&path).arg("--events").arg("--control");
     if let Some(csv) = csv { command.arg("--csv").arg(csv); }
-    if let Some(scenario) = scenario {
-        command.args(["--scenario", &scenario]);
+    if let Some(test) = test {
+        command.args(["--test", &test]);
     }
     if insecure {
         command.arg("--insecure");
@@ -232,7 +250,7 @@ fn main() {
         .manage(bridge::Bridge::default())
         .setup(|app| { app.state::<bridge::Bridge>().start(app.handle().clone()).map_err(std::io::Error::other)?; Ok(()) })
         .on_page_load(|webview, payload| eprintln!("[page] {:?} {}", payload.event(), webview.url().map(|u| u.to_string()).unwrap_or_default()))
-        .invoke_handler(tauri::generate_handler![bridge::bridge_publish, bridge::bridge_proposals, bridge::bridge_resolve, bridge::chat::agent_list, bridge::chat::agent_send, bridge::chat::agent_chat_state, bridge::chat::agent_new_chat, bridge::chat::agent_stop, open_plan, check_text, save_plan, read_script, write_script, initial_path, start, stop, note, har_analyze, har_import, jmx_import, translate::translate_script])
+        .invoke_handler(tauri::generate_handler![bridge::bridge_publish, bridge::bridge_proposals, bridge::bridge_resolve, bridge::chat::agent_list, bridge::chat::agent_send, bridge::chat::agent_chat_state, bridge::chat::agent_new_chat, bridge::chat::agent_stop, open_plan, check_files, read_file, save_plan, read_script, write_script, initial_path, start, stop, note, har_analyze, har_import, jmx_import, translate::translate_script])
         .build(tauri::generate_context!())
         .expect("the Studio could not start")
         .run(|app, event| {
@@ -281,5 +299,24 @@ mod jmx_tests {
         // A second open makes a second folder; the first, maybe edited, is left alone.
         assert!(jmx_import(source.to_string_lossy().into_owned()).unwrap().path.ends_with("shop-plan-2/plan.yaml"));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod project_tests {
+    use super::*;
+    #[test]
+    fn a_project_folder_opens_at_its_manifest_and_checks_unsaved_files() {
+        let shop = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/shop");
+        let opened = open_plan(shop.to_string_lossy().into_owned()).unwrap();
+        assert!(opened.path.ends_with("breaktest.yaml"), "{}", opened.path);
+        assert!(opened.checked.diagnostics.is_empty(), "{:?}", opened.checked.diagnostics);
+        assert!(opened.checked.root.is_some());
+        let browse = opened.checked.outline.iter().find(|n| n.kind == "flow" && n.detail == "browse").unwrap();
+        assert_eq!(browse.file, "flows/browse.yaml");
+        let file = shop.join("flows/browse.yaml").to_string_lossy().into_owned();
+        let buffers = [(file, "name: Browse\nsteps: []\n".to_owned())].into_iter().collect();
+        let checked = check_files(opened.path, buffers);
+        assert!(checked.diagnostics.iter().any(|d| d.code == "empty-steps" && d.file.ends_with("flows/browse.yaml")), "{:?}", checked.diagnostics);
     }
 }

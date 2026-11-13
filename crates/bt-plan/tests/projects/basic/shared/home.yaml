@@ -1,0 +1,4 @@
+steps:
+  - request:
+      name: Home
+      path: /

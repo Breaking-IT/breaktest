@@ -94,7 +94,7 @@ fn fixture_with(defaults: &str, body: &str) -> Fixture {
 }
 
 fn run(f: &Fixture) -> Summary {
-    let options = Options { scenario: None, profile: None, workers: Some(1), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None };
+    let options = Options { test: None, profile: None, workers: Some(1), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None };
     bt_engine::run(Arc::new(bt_engine::compile(&f.loaded).unwrap()), &options).unwrap()
 }
 
@@ -119,7 +119,7 @@ fn script_step(code: &str) -> String {
 fn script_then(code: &str, path: &str) -> String {
     let code = format!("{CHECK}\n{code}").replace('\n', "\n            ");
     format!(
-        "flows:\n  main:\n    steps:\n      - script:\n          inline: |\n            {code}\n      - request: {{path: '{path}'}}\nscenarios: {{test: {{workloads: [{{flow: main, users: 1, iterations: 1}}]}}}}\n"
+        "flows:\n  main:\n    steps:\n      - script:\n          inline: |\n            {code}\n      - request: {{path: '{path}'}}\ntests: {{test: {{workloads: [{{flow: main, users: 1, iterations: 1}}]}}}}\n"
     )
 }
 
@@ -152,7 +152,7 @@ flows:
       - sample:
           name: wrong-place
           script: {{inline: 'response.status'}}
-scenarios: {{test: {{workloads: [{{flow: main, users: 1, iterations: 2}}]}}}}
+tests: {{test: {{workloads: [{{flow: main, users: 1, iterations: 2}}]}}}}
 "##
     ));
     let s = run(&f);
@@ -200,7 +200,7 @@ flows:
           assert: [{{status: 200}}]
           after: [{{script: {{inline: 'if (!response.ok && response.status === 404) response.ok = true;'}}}}]
       - request: {{path: '/order/${{order}}'}}
-scenarios: {{test: {{workloads: [{{flow: main, users: 1, iterations: 1}}]}}}}
+tests: {{test: {{workloads: [{{flow: main, users: 1, iterations: 1}}]}}}}
 "##
     ));
     let s = run(&f);
@@ -319,7 +319,7 @@ flows:
           inline: |
             {CHECK}
             check(files.lines("out/log.txt").length === 6, "appends are read back in order: " + files.read("out/log.txt"));
-scenarios:
+tests:
   test:
     teardown: [last]
     workloads: [{{flow: main, users: 3, iterations: 2}}]
@@ -352,7 +352,7 @@ flows:
             check(vu.startedAt instanceof Date && Date.now() - vu.startedAt.getTime() < 60000, "startedAt");
             check(vu.id === vu.number, "id is number");
       - request: {{path: '/${{= vu.workload}}/${{= vu.number}}/${{= vu.iteration}}'}}
-scenarios: {{test: {{workloads: [{{name: shoppers, flow: main, users: 2, iterations: 2}}]}}}}
+tests: {{test: {{workloads: [{{name: shoppers, flow: main, users: 2, iterations: 2}}]}}}}
 "##
     ));
     assert_clean(&run(&f));
@@ -380,7 +380,7 @@ flows:
       - request: {{path: /with}}
       - script: {{inline: 'cookies.clear();'}}
       - request: {{path: /without}}
-scenarios: {{test: {{workloads: [{{flow: main, users: 1, iterations: 1}}]}}}}
+tests: {{test: {{workloads: [{{flow: main, users: 1, iterations: 1}}]}}}}
 "##
     ));
     assert_clean(&run(&f));
@@ -415,7 +415,7 @@ flows:
                   check(threw.includes("not well-formed"), "malformed: " + threw);
                   vars.set("second", doc.find("/shop/item")[1].attr("id"));
       - request: {{path: '/item/${{second}}'}}
-scenarios: {{test: {{workloads: [{{flow: main, users: 1, iterations: 1}}]}}}}
+tests: {{test: {{workloads: [{{flow: main, users: 1, iterations: 1}}]}}}}
 "##
     ));
     assert_clean(&run(&f));
@@ -433,13 +433,13 @@ flows:
   main:
     steps:
       - request: {path: '/use/${= shared.get("token")}/${= shared.get("gone") === undefined}'}
-scenarios:
+tests:
   test:
     setup: [prepare]
     workloads: [{flow: main, users: 4, iterations: 1}]
 "##,
     );
-    let options = Options { scenario: None, profile: None, workers: Some(2), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None };
+    let options = Options { test: None, profile: None, workers: Some(2), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None };
     let s = bt_engine::run(Arc::new(bt_engine::compile(&f.loaded).unwrap()), &options).unwrap();
     assert_clean(&s);
     assert_eq!(paths(&f), vec!["/use/abc/true"; 4]);
@@ -457,7 +457,7 @@ flows:
       - request: {{path: /body}}
       - script: {{inline: 'try {{ stop.{action}(); }} catch (e) {{}} vars.set("after", "ran");'}}
       - request: {{path: /never}}
-scenarios: {{test: {{workloads: [{{flow: main, users: 1, iterations: 3}}]}}}}
+tests: {{test: {{workloads: [{{flow: main, users: 1, iterations: 3}}]}}}}
 "##
         ));
         let s = run(&f);
@@ -474,7 +474,7 @@ flows:
   main:
     steps:
       - request: {path: /skipped, before: [{script: {inline: 'if (vu.iteration === 1) stop.iteration();'}}]}
-scenarios: {test: {workloads: [{flow: main, users: 1, iterations: 3}]}}
+tests: {test: {workloads: [{flow: main, users: 1, iterations: 3}]}}
 "##,
     );
     assert_clean(&run(&f));
@@ -498,7 +498,7 @@ flows:
             - script: {inline: 'vars.put("late", "x"); request.url = request.url + "?seen=" + (request.url.includes("4111") ? "yes" : "no");'}
             - script: {inline: 'vars.put("card", "changed-too-late");'}
       - request: {path: '/next/${late}/${card}'}
-scenarios: {test: {workloads: [{flow: main, users: 1, iterations: 2}]}}
+tests: {test: {workloads: [{flow: main, users: 1, iterations: 2}]}}
 "##,
     );
     assert_clean(&run(&f));
@@ -516,7 +516,7 @@ flows:
       - script: {inline: 'try { while (true) {} } catch (e) {} '}
       - script: {inline: 'vars.set("next", "fine");'}
       - request: {path: '/after/${next}'}
-scenarios: {test: {workloads: [{flow: main, users: 1, iterations: 2}]}}
+tests: {test: {workloads: [{flow: main, users: 1, iterations: 2}]}}
 "##,
     );
     let started = std::time::Instant::now();
@@ -532,7 +532,7 @@ fn bt_check_refuses_a_zero_time_limit() {
     let dir = std::env::temp_dir().join(format!("bt-wp6-check-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("plan.yaml");
-    std::fs::write(&path, "version: 2\nname: x\ndefaults: {scripts: {timeout: 0s}}\nflows: {main: {steps: [{script: {inline: '1'}}]}}\nscenarios: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}\n").unwrap();
+    std::fs::write(&path, "version: 2\nname: x\ndefaults: {scripts: {timeout: 0s}}\nflows: {main: {steps: [{script: {inline: '1'}}]}}\ntests: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}\n").unwrap();
     let loaded = bt_plan::check(&path);
     assert!(loaded.diagnostics.iter().any(|d| format!("{d:?}").contains("script-timeout")), "{:?}", loaded.diagnostics);
     std::fs::remove_dir_all(dir).unwrap();

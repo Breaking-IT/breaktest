@@ -1,10 +1,10 @@
-//! Compiled scenarios and workloads. Schedules are worked out here, once: a closed workload
+//! Compiled tests and workloads. Schedules are worked out here, once: a closed workload
 //! becomes the list of its users' start and stop times, an open one a piecewise-linear rate.
 
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub struct Scenario {
+pub struct LoadTest {
     pub setup: Vec<String>,
     pub teardown: Vec<String>,
     pub enabled: bool,
@@ -243,8 +243,8 @@ impl Program {
             return Ok(());
         }
         let (mut closed, mut open, mut named) = (false, false, false);
-        for scenario in self.scenarios.values_mut() {
-            for workload in &mut scenario.workloads {
+        for test in self.tests.values_mut() {
+            for workload in &mut test.workloads {
                 if overrides.workload.as_ref().is_some_and(|name| *name != workload.name) {
                     continue;
                 }

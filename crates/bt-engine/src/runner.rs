@@ -1,10 +1,10 @@
-//! Runs a scenario: one single-threaded async runtime per worker thread, every virtual user an
+//! Runs a test: one single-threaded async runtime per worker thread, every virtual user an
 //! async task pinned to one worker.
 
 use crate::exec::{Abort, User};
 use crate::http::{Client, Dns, Tls, Versions};
 use crate::metrics::{Progress, Recorder, Summary};
-use crate::program::{Program, Scenario, Shape, Workload};
+use crate::program::{LoadTest, Program, Shape, Workload};
 use bt_plan::model::HttpVersion;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -13,15 +13,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub struct Options {
-    /// Scenario to run; the enabled one when absent.
-    pub scenario: Option<String>,
+    /// Test to run; the enabled one when absent.
+    pub test: Option<String>,
     /// Profile for every workload, overriding the plan.
     pub profile: Option<String>,
     /// Worker threads; one per core when absent.
     pub workers: Option<usize>,
     /// Accept any TLS certificate.
     pub insecure: bool,
-    /// Run scenario flows, or all flows in a plan without scenarios, once with one user.
+    /// Run test flows, or all flows in a plan without tests, once with one user.
     pub validate: bool,
     /// No progress lines.
     pub quiet: bool,
@@ -55,8 +55,8 @@ struct Gate {
 
 pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> {
     // Flow-only plans are useful while authoring. Validation needs no load model,
-    // and must not mutate the plan or silently ignore an explicit scenario name.
-    let validation_scenario = (options.validate && options.scenario.is_none() && program.scenarios.is_empty()).then(|| Arc::new(Scenario {
+    // and must not mutate the plan or silently ignore an explicit test name.
+    let validation_test = (options.validate && options.test.is_none() && program.tests.is_empty()).then(|| Arc::new(LoadTest {
         setup: Vec::new(), teardown: Vec::new(), enabled: true, sequence: false,
         workloads: program.flows.keys().map(|flow| Workload {
             name: flow.clone(), flow: flow.clone(),
@@ -66,18 +66,18 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
         }).collect(),
     }));
     let validation_name = String::from("validation");
-    let (scenario_name, scenario) = match &options.scenario {
-        Some(name) => program.scenarios.get_key_value(name).ok_or_else(|| {
-            let known = program.scenarios.keys().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", ");
-            format!("scenario `{name}` does not exist; defined: {known}")
+    let (test_name, test) = match &options.test {
+        Some(name) => program.tests.get_key_value(name).ok_or_else(|| {
+            let known = program.tests.keys().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", ");
+            format!("test `{name}` does not exist; defined: {known}")
         })?,
-        None if validation_scenario.is_some() => (&validation_name, validation_scenario.as_deref().unwrap()),
+        None if validation_test.is_some() => (&validation_name, validation_test.as_deref().unwrap()),
         None => {
-            let enabled: Vec<_> = program.scenarios.iter().filter(|(_, s)| s.enabled).collect();
+            let enabled: Vec<_> = program.tests.iter().filter(|(_, s)| s.enabled).collect();
             match enabled.as_slice() {
                 [one] => *one,
-                [] => return Err("no scenario is enabled; pass --scenario".into()),
-                _ => return Err(format!("several scenarios are enabled ({}); pass --scenario", enabled.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", "))),
+                [] => return Err("no test is enabled; pass --test".into()),
+                _ => return Err(format!("several tests are enabled ({}); pass --test", enabled.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", "))),
             }
         }
     };
@@ -90,8 +90,8 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
     let mut plans: Vec<Vec<Task>> = vec![Vec::new(); workers];
     let mut next = 0;
     let mut seen_flows = Vec::new();
-    let mut tasks_of = vec![0usize; scenario.workloads.len()];
-    for (index, workload) in scenario.workloads.iter().enumerate() {
+    let mut tasks_of = vec![0usize; test.workloads.len()];
+    for (index, workload) in test.workloads.iter().enumerate() {
         if options.validate {
             if !seen_flows.contains(&&workload.flow) {
                 seen_flows.push(&workload.flow);
@@ -118,7 +118,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
             }
         }
     }
-    let gates: Option<Arc<[Gate]>> = (scenario.sequence && !options.validate).then(|| tasks_of.iter().map(|&tasks| Gate { tasks, left: tasks.into(), ended: Default::default(), notify: Default::default() }).collect());
+    let gates: Option<Arc<[Gate]>> = (test.sequence && !options.validate).then(|| tasks_of.iter().map(|&tasks| Gate { tasks, left: tasks.into(), ended: Default::default(), notify: Default::default() }).collect());
 
     let versions = match program.http_version {
         HttpVersion::Http11 => Versions::Http11,
@@ -155,11 +155,11 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
     let stop = options.stop.clone().unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
     let mut started = Instant::now();
     let run_started = started;
-    let scenario_name = scenario_name.clone();
+    let test_name = test_name.clone();
     let plans: Vec<Vec<Task>> = plans.into_iter().filter(|tasks| !tasks.is_empty()).collect();
     // Registering with the store first means a wrong URL or token stops the run before any load.
     let writer = match &options.writer {
-        Some(config) if !options.validate => Some((bt_writer_db::Writer::start(config.clone(), plans.len() + usize::from(!scenario.setup.is_empty() || !scenario.teardown.is_empty()), stop.clone())?, config.clone())),
+        Some(config) if !options.validate => Some((bt_writer_db::Writer::start(config.clone(), plans.len() + usize::from(!test.setup.is_empty() || !test.teardown.is_empty()), stop.clone())?, config.clone())),
         _ => None,
     };
     let csv_stdout = options.csv.as_deref() == Some(std::path::Path::new("-"));
@@ -170,17 +170,17 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
     let live_sender = options.events.then_some(live_sender);
 
     // Lifecycle flows run on one coordinator before/after workload threads. Nothing is
-    // allocated for this path when the scenario has no setup or teardown.
-    let lifecycle = if scenario.setup.is_empty() && scenario.teardown.is_empty() { None } else {
+    // allocated for this path when the test has no setup or teardown.
+    let lifecycle = if test.setup.is_empty() && test.teardown.is_empty() { None } else {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
         let recorder = Rc::new(RefCell::new(Recorder::new(progress.clone(), options.validate && !csv_stdout)));
         recorder.borrow_mut().json = options.events;
         recorder.borrow_mut().csv = csv.as_ref().map(|w| w.sender());
         if let Some((_, config)) = &writer { recorder.borrow_mut().rows = Some(bt_writer_db::Rows::new(config)); }
         let scripts = checked.take().map(|engine| Rc::new(RefCell::new(engine)));
-        let worker = Worker { program: program.clone(), tls: tls.clone(), dns: Dns::default(), recorder: recorder.clone(), stop: stop.clone(), started, validate: options.validate, profile: options.profile.clone(), scenario: scenario_name.clone(), validation_scenario: validation_scenario.clone(), scripts, users: next_user.clone(), gates: None };
+        let worker = Worker { program: program.clone(), tls: tls.clone(), dns: Dns::default(), recorder: recorder.clone(), stop: stop.clone(), started, validate: options.validate, profile: options.profile.clone(), test: test_name.clone(), validation_test: validation_test.clone(), scripts, users: next_user.clone(), gates: None };
         let local = tokio::task::LocalSet::new();
-        local.block_on(&runtime, worker.lifecycle(&scenario.setup, false));
+        local.block_on(&runtime, worker.lifecycle(&test.setup, false));
         Some((runtime, local, worker, recorder, plans.len()))
     };
     // Workload durations start after setup, rather than consuming the setup time.
@@ -193,9 +193,9 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
             let csv_sink = csv.as_ref().map(|writer| writer.sender());
             let sink = writer.as_ref().map(|(writer, config)| (writer.sender(), bt_writer_db::Rows::new(config)));
             let (events, live_to) = (options.events, live_sender.clone());
-            let (program, tls, progress, stop, scenario_name) = (program.clone(), tls.clone(), progress.clone(), stop.clone(), scenario_name.clone());
+            let (program, tls, progress, stop, test_name) = (program.clone(), tls.clone(), progress.clone(), stop.clone(), test_name.clone());
             let (validate, profile, next_user, gates) = (options.validate, options.profile.clone(), next_user.clone(), gates.clone());
-            let validation_scenario = validation_scenario.clone();
+            let validation_test = validation_test.clone();
             let script_runtime = script_runtime.clone();
             std::thread::spawn(move || {
                 let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
@@ -208,7 +208,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
                 });
                 // Compiled once here, shared by every user of this thread.
                 let scripts = script_runtime.map(|runtime| Rc::new(RefCell::new(crate::script::Engine::new(&program.scripts, &runtime).expect("scripts were checked before the run"))));
-                let worker = Rc::new(Worker { program, tls, dns: Dns::default(), recorder: recorder.clone(), stop, started, validate, profile, scenario: scenario_name, validation_scenario, scripts, users: next_user, gates });
+                let worker = Rc::new(Worker { program, tls, dns: Dns::default(), recorder: recorder.clone(), stop, started, validate, profile, test: test_name, validation_test, scripts, users: next_user, gates });
                 if events {
                     let mut recorder = recorder.borrow_mut();
                     recorder.json = true;
@@ -387,7 +387,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
         merged.merge(recorder);
     }
     if let Some((runtime, local, worker, recorder, index)) = lifecycle {
-        local.block_on(&runtime, worker.lifecycle(&scenario.teardown, true));
+        local.block_on(&runtime, worker.lifecycle(&test.teardown, true));
         if let Some((writer, _)) = &writer {
             if let Some(rows) = recorder.borrow_mut().rows.as_mut() {
                 let _ = writer.sender().send(bt_writer_db::Message::Rows { worker: index, chunk: rows.take(), last: true });
@@ -425,22 +425,22 @@ struct Worker {
     started: Instant,
     validate: bool,
     profile: Option<String>,
-    scenario: String,
-    validation_scenario: Option<Arc<Scenario>>,
+    test: String,
+    validation_test: Option<Arc<LoadTest>>,
     scripts: Option<Rc<RefCell<crate::script::Engine>>>,
     /// Numbers users across all workers, starting at 1.
     users: Arc<std::sync::atomic::AtomicU64>,
-    /// Per workload, when the scenario runs them in sequence.
+    /// Per workload, when the test runs them in sequence.
     gates: Option<Arc<[Gate]>>,
 }
 
 impl Worker {
-    fn scenario(&self) -> &Scenario {
-        self.validation_scenario.as_deref().unwrap_or_else(|| &self.program.scenarios[&self.scenario])
+    fn test(&self) -> &LoadTest {
+        self.validation_test.as_deref().unwrap_or_else(|| &self.program.tests[&self.test])
     }
 
     fn workload(&self, index: usize) -> &Workload {
-        &self.scenario().workloads[index]
+        &self.test().workloads[index]
     }
 
     fn user(&self, workload: &Workload, index: usize) -> User<'_> {
@@ -476,8 +476,8 @@ impl Worker {
     async fn lifecycle(&self, flows: &[String], teardown: bool) {
         for (i, name) in flows.iter().enumerate() {
             if (self.validate || !teardown) && self.stop.load(Ordering::Relaxed) { break; }
-            let scenario = self.scenario();
-            let index = scenario.workloads.len() + i + if teardown { scenario.setup.len() } else { 0 };
+            let test = self.test();
+            let index = test.workloads.len() + i + if teardown { test.setup.len() } else { 0 };
             let user = crate::exec::Held::new(self.create_user(bt_plan::model::OnError::StopTest, None, index));
             let flow = &self.program.flows[name];
             let progress = self.recorder.borrow().progress.clone();

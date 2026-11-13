@@ -55,7 +55,7 @@ flows:
   get:
     steps:
       - request: {{name: GET, {before}url: "{url}"}}
-scenarios:
+tests:
   rig:
     workloads:
       - {{flow: get, users: {users}, {load}}}

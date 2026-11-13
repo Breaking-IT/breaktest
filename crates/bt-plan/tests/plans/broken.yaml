@@ -31,7 +31,7 @@ flows:
       - repeat:
           count: -1
           steps: []
-scenarios:
+tests:
   one:
     workloads:
       - {flow: ghost, users: 1, duration: 1m}

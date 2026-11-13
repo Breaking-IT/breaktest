@@ -36,7 +36,7 @@ fn run(name: &str, yaml: &str, options: Options) -> Summary {
 }
 
 fn options() -> Options {
-    Options { scenario: None, profile: None, workers: Some(2), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None }
+    Options { test: None, profile: None, workers: Some(2), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None }
 }
 
 fn count(summary: &Summary, kind: Kind, name: &str) -> (u64, u64) {
@@ -88,7 +88,7 @@ flows:
                 assert: [{jsonpath: $.status, equals: paid}]
       - request: {name: Redirected, path: /redirect, assert: [{contains: Shop}]}
       - request: {name: Compressed, path: /gzip, extract: {token: {jsonpath: $.token}}, assert: [{contains: abc123}]}
-scenarios:
+tests:
   load:
     workloads:
       - {flow: buy, users: 4, iterations: 5}
@@ -120,7 +120,7 @@ flows:
       - request: {name: Previous order, path: '/api/orders/${orderId}', assert: [{status: [200, 401]}], extract: {seen: {jsonpath: $.status, default: refused}}}
       - request: {name: 'Seen ${seen}', path: /api/home}
       - request: {name: Pay, method: POST, path: /api/checkout, body: {json: {email: a@b.c}}, extract: {orderId: {jsonpath: $.id}}}
-scenarios:
+tests:
   keep: {workloads: [{flow: main, users: 1, iterations: 3}]}
   fresh: {enabled: false, workloads: [{flow: main, users: 1, iterations: 3, newUserEachIteration: true}]}
 "#
@@ -128,7 +128,7 @@ scenarios:
     let keep = run("keep", &yaml, options());
     // First iteration has no order yet; the next two see their own order.
     assert_eq!(count(&keep, Kind::Request, "Seen paid").0, 2, "{keep}");
-    let fresh = run("fresh", &yaml, Options { scenario: Some("fresh".into()), ..options() });
+    let fresh = run("fresh", &yaml, Options { test: Some("fresh".into()), ..options() });
     assert_eq!(count(&fresh, Kind::Request, "Seen refused").0, 3, "{fresh}");
 }
 
@@ -149,7 +149,7 @@ flows:
             - request: {name: No match, path: /api/home, extract: {x: {regex: 'zzz(.)'}}}
             - request: {name: Too slow, path: /slow}
       - request: {name: Refused, url: 'http://127.0.0.1:1/'}
-scenarios:
+tests:
   one: {workloads: [{flow: main, users: 1, iterations: 1}]}
 "#
     .replace("BASE", &server());
@@ -173,7 +173,7 @@ defaults: {http: {baseUrl: BASE}}
 flows:
   ping: {steps: [{request: {name: Ping, path: /api/home}}]}
   arrive: {steps: [{request: {name: Arrive, path: /api/home}}]}
-scenarios:
+tests:
   timed:
     workloads:
       - {flow: ping, users: 5, duration: 2s, pacing: {fixed: 100ms}}
@@ -236,7 +236,7 @@ flows:
           after:
             - script: {inline: 'fail("title was " + response.json().title)'}
       - script: {inline: 'undefinedFunction()'}
-scenarios:
+tests:
   one: {workloads: [{flow: main, users: 3, iterations: 2}]}
 "#
     .replace("BASE", &server());
@@ -322,7 +322,7 @@ flows:
           path: /echo
           body: 'café'
           assert: [{jsonpath: $.hex, equals: '636166c3a9'}]
-scenarios:
+tests:
   one: {workloads: [{flow: main, users: 1, iterations: 1}]}
 "#
     .replace("BASE", &server());
@@ -403,7 +403,7 @@ flows:
       - request: {{name: Closing, path: /headers, keepAlive: false, assert: [{{jsonpath: $.connection, equals: close}}]}}
       - request: {{name: Kept, path: /headers, assert: [{{status: 200}}]}}
       - request: {{name: Unreachable, url: 'http://10.255.255.1:81/', connectTimeout: 300ms}}
-scenarios:
+tests:
   one: {{workloads: [{{flow: main, users: 1, iterations: 2}}]}}
 "#
     );
@@ -441,7 +441,7 @@ flows:
       - request: {name: Fresh first, path: /cached/fresh, assert: [{status: 200}]}
       - request: {name: Fresh again, path: /cached/fresh, assert: [{status: 304}]}
       - request: {name: No credentials here, path: /api/home, assert: [{status: 200}]}
-scenarios:
+tests:
   one: {workloads: [{flow: main, users: 1, iterations: 1}]}
 "#
     .replace("BASE", &server());
@@ -489,7 +489,7 @@ flows:
           useHeaders: [last, first]
           headers: {x-SHARED: request}
           assert: [{jsonpath: '$["x-shared"]', equals: request}]
-scenarios:
+tests:
   smoke:
     workloads: [{flow: main, users: 1, iterations: 1}]
 "#;
@@ -509,7 +509,7 @@ flows:
       - set: {{pause: '120'}}
       - think: '${{pause}}ms'
       - request: {{name: After pause, url: '{}/api/home'}}
-scenarios:
+tests:
   test:
     workloads: [{{flow: main, users: 1, iterations: 1}}]
 "#, server());
@@ -552,7 +552,7 @@ flows:
             - {jsonpath: '$["x-state"]', equals: abc123}
             - {jsonpath: '$["x-hidden"]', equals: 'html&value'}
             - {jsonpath: '$["x-token"]', equals: brotli-decoded}
-scenarios:
+tests:
   test: {workloads: [{flow: main, users: 1, iterations: 1}]}
 "#;
     let summary=run("native-extraction",&yaml.replace("BASE",&server()),options());
@@ -573,7 +573,7 @@ flows:
           delay: 100ms
           pacing: 300ms
           steps: [{request: {url: BASE/api/home}}]
-scenarios:
+tests:
   test: {workloads: [{flow: main, users: 1, iterations: 1}]}
 "#;
     let summary=run("native-transaction-timing",&yaml.replace("BASE",&server()),options());
@@ -605,7 +605,7 @@ flows:
             - {jsonpath: '$["x-upper"]', equals: ANNA}
             - {jsonpath: '$["x-nested"]', equals: "aanna-X, Y"}
             - {jsonpath: '$["x-sum"]', equals: "n=3"}
-scenarios:
+tests:
   smoke:
     workloads: [{flow: main, users: 2, iterations: 2}]
 "#;

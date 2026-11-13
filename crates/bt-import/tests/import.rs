@@ -170,7 +170,7 @@ fn wp2_fragments_loop_indices_actions_and_lifecycle_are_native() {
     let bt_plan::model::Step::Call(id)=&p.flows["users"].steps[0] else {panic!("no call")};assert!(p.fragments.contains_key(id));
     let bt_plan::model::Step::Repeat(r)=&p.flows["users"].steps[1] else {panic!("no repeat")};
     let bt_plan::model::Step::Request(request)=&r.steps[0] else {panic!("no request")};assert_eq!(request.path.as_deref(),Some(format!("/${{{}}}",r.index.as_ref().unwrap()).as_str()));
-    let scenario=p.scenarios.values().next().unwrap();assert_eq!(scenario.setup,vec!["before"]);assert_eq!(scenario.teardown,vec!["after"]);assert_eq!(scenario.workloads.len(),1);
+    let test=p.tests.values().next().unwrap();assert_eq!(test.setup,vec!["before"]);assert_eq!(test.teardown,vec!["after"]);assert_eq!(test.workloads.len(),1);
     assert_eq!(imported.report.elements["ModuleController"].converted,1);
     assert_eq!(imported.report.elements["TestFragmentController"].converted,1);
 }

@@ -1,4 +1,4 @@
-//! Thread group settings and BreakTest scenarios as plan scenarios.
+//! Thread group settings and BreakTest JMX scenarios as plan tests.
 
 use super::*;
 
@@ -150,7 +150,7 @@ fn open_stages(schedule: &str, notes: &mut Vec<String>) -> Option<(Vec<Value>, b
 }
 
 impl Converter<'_> {
-    /// One workload from the settings of a thread group or a BreakTest scenario workload.
+    /// One workload from the settings of a thread group or a BreakTest JMX scenario workload.
     fn workload(&mut self, settings: &Element, flow: &str, notes: &mut Vec<String>) -> Value {
         let mut workload = Map::new();
         workload.insert("flow".into(), json!(flow));
@@ -254,10 +254,10 @@ impl Converter<'_> {
         }
     }
 
-    /// Scenarios: the BreakTest ones when the plan has them, otherwise one with every thread group.
-    pub(super) fn scenarios(&mut self, scenarios: &[&Element], flows: &[(&Element, String)]) -> Value {
+    /// Tests: the BreakTest JMX scenarios when the plan has them, otherwise one with every thread group.
+    pub(super) fn tests(&mut self, tests: &[&Element], flows: &[(&Element, String)]) -> Value {
         let mut out = Map::new();
-        if scenarios.is_empty() {
+        if tests.is_empty() {
             let mut workloads = Vec::new();
             for (group, flow) in flows {
                 let mut notes = Vec::new();
@@ -277,10 +277,10 @@ impl Converter<'_> {
             return Value::Object(out);
         }
         let mut one_enabled = false;
-        for scenario in scenarios {
+        for test in tests {
             let mut notes = Vec::new();
             let mut workloads = Vec::new();
-            for settings in scenario.elements("Scenario.workloads") {
+            for settings in test.elements("Scenario.workloads") {
                 let id = settings.text("ScenarioWorkload.thread_group_id");
                 let flow = flows.iter().find(|(group, _)| group.text("BreakTest.threadGroup.id") == id || group.name == settings.name);
                 match flow {
@@ -297,24 +297,24 @@ impl Converter<'_> {
                 }
             }
             let mut body = Map::new();
-            if scenario.flag("Scenario.run_consecutively", false) {
+            if test.flag("Scenario.run_consecutively", false) {
                 body.insert("order".into(), json!("sequence"));
             }
-            // A plan runs one scenario by default: the first enabled one stays enabled.
-            if !scenario.enabled || one_enabled {
+            // A plan runs one test by default: the first enabled one stays enabled.
+            if !test.enabled || one_enabled {
                 body.insert("enabled".into(), json!(false));
             } else if !workloads.is_empty() {
                 one_enabled = true;
             }
             if workloads.is_empty() {
-                notes.push("the scenario has no workload that could be converted and was left out".into());
+                notes.push("the test has no workload that could be converted and was left out".into());
             } else {
                 body.insert("workloads".into(), Value::Array(workloads));
-                out.insert(unique(slug(&scenario.name), &out), Value::Object(body));
+                out.insert(unique(slug(&test.name), &out), Value::Object(body));
             }
-            self.record(scenario, if notes.is_empty() { Outcome::Converted } else { Outcome::Review(notes.join("; ")) });
+            self.record(test, if notes.is_empty() { Outcome::Converted } else { Outcome::Review(notes.join("; ")) });
         }
-        // With BreakTest scenarios the thread groups carry no settings of their own.
+        // With BreakTest tests the thread groups carry no settings of their own.
         for (group, _) in flows {
             self.record(group, Outcome::Converted);
         }

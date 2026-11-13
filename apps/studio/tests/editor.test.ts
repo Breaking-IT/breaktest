@@ -77,11 +77,11 @@ test('moves between conditional branches without losing the else list', () => {
   assert.equal(branch.then.length,0);
   assert.deepEqual(branch.else.map((s:any)=>s.request.name),['B','A']);
 });
-test('moves workloads between scenarios', () => {
-  const yaml='scenarios:\n  one:\n    workloads:\n      - {flow: f, users: 2}\n  two:\n    workloads: []\n';
-  const result=moveNode(yaml,{kind:'workload',path:['scenarios','one','workloads','0']},{kind:'scenario',path:['scenarios','two']},'inside');
-  assert.deepEqual(result.path,['scenarios','two','workloads','0']);
-  assert.equal(parseDocument(result.text).toJS().scenarios.two.workloads[0].users,2);
+test('moves workloads between tests', () => {
+  const yaml='tests:\n  one:\n    workloads:\n      - {flow: f, users: 2}\n  two:\n    workloads: []\n';
+  const result=moveNode(yaml,{kind:'workload',path:['tests','one','workloads','0']},{kind:'test',path:['tests','two']},'inside');
+  assert.deepEqual(result.path,['tests','two','workloads','0']);
+  assert.equal(parseDocument(result.text).toJS().tests.two.workloads[0].users,2);
 });
 test('rejects moves that invalidate anchor ordering', () => {
   const yaml='flows:\n  f:\n    steps:\n      - request: {name: A, headers: &headers {Accept: text/plain}}\n      - request: {name: B, headers: *headers}\n';
@@ -160,7 +160,7 @@ test('completion works before typing a value, including references and booleans'
   const {yamlSuggestions}=await import('../src/lib/yaml-complete.ts');
   const labels=(text:string)=>yamlSuggestions(text,text.length)?.options.map(o=>o.label) ?? [];
   assert.ok(labels('flows:\n  main:\n    steps:\n      - request:\n          method: ').includes('GET'));
-  assert.ok(labels('profiles:\n  local: {}\nscenarios:\n  load:\n    workloads:\n      - profile: ').includes('local'));
+  assert.ok(labels('profiles:\n  local: {}\ntests:\n  load:\n    workloads:\n      - profile: ').includes('local'));
   assert.ok(labels('headerProfiles:\n  browser: {}\nflows:\n  main:\n    steps:\n      - request:\n          useHeaders: [').includes('browser'));
   assert.ok(labels('flows:\n  main:\n    steps:\n      - request:\n          followRedirects: ').includes('false'));
 });

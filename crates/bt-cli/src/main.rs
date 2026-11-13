@@ -50,13 +50,13 @@ enum Command {
         #[arg(long)]
         strict: bool,
     },
-    /// Run scenario flows (or all flows when no scenarios exist) once and show each request.
+    /// Run test flows (or all flows when no tests exist) once and show each request.
     Validate {
         plan: PathBuf,
         #[command(flatten)]
         target: Target,
     },
-    /// Run a scenario and print the results.
+    /// Run a test and print the results.
     Run {
         plan: PathBuf,
         #[command(flatten)]
@@ -132,8 +132,11 @@ enum Command {
     /// Print the JSON Schema of the plan format, for editors.
     Schema {
         /// Schema of an included file (a list of steps) instead of a whole plan.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "flow")]
         fragment: bool,
+        /// Schema of a flow file in a project's `flows/` folder.
+        #[arg(long)]
+        flow: bool,
     },
 }
 
@@ -191,9 +194,9 @@ struct Target {
     /// Parameter mapping in a JSON or YAML file.
     #[arg(long, value_name = "FILE")]
     params: Option<PathBuf>,
-    /// Scenario to use. Default: the enabled one.
+    /// Test to use. Default: the enabled one.
     #[arg(long)]
-    scenario: Option<String>,
+    test: Option<String>,
     /// Profile for every workload, overriding the plan.
     #[arg(long)]
     profile: Option<String>,
@@ -343,8 +346,8 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Command::Schema { fragment } => {
-            let schema = if fragment { bt_plan::fragment_schema() } else { bt_plan::schema() };
+        Command::Schema { fragment, flow } => {
+            let schema = if fragment { bt_plan::fragment_schema() } else if flow { bt_plan::flow_schema() } else { bt_plan::schema() };
             println!("{}", serde_json::to_string_pretty(&schema).expect("schema"));
             ExitCode::SUCCESS
         }
@@ -362,12 +365,14 @@ fn check(plan: &std::path::Path, format: Format, strict: bool) -> ExitCode {
             for diagnostic in &loaded.diagnostics {
                 eprintln!("{diagnostic}");
             }
-            if let Some(plan) = &loaded.plan {
+            if let (Some(plan), Some(_)) = (&loaded.plan, &loaded.root) {
+                eprintln!("{}: {} flow(s), {} shared block(s), {} test(s), {} file(s): {errors} error(s), {warnings} warning(s)", plan.name, plan.flows.len(), plan.fragments.len(), plan.tests.len(), loaded.files.len());
+            } else if let Some(plan) = &loaded.plan {
                 eprintln!(
-                    "{}: {} flow(s), {} scenario(s), {} included file(s): {errors} error(s), {warnings} warning(s)",
+                    "{}: {} flow(s), {} test(s), {} included file(s): {errors} error(s), {warnings} warning(s)",
                     plan.name,
                     plan.flows.len(),
-                    plan.scenarios.len(),
+                    plan.tests.len(),
                     loaded.fragments.len()
                 );
             } else {
@@ -438,7 +443,7 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
             };
             if let Some(policy) = &target.on_error {
                 let policy = match policy.as_str() { "continue" => bt_plan::model::OnError::Continue, "nextIteration" => bt_plan::model::OnError::NextIteration, "stopUser" => bt_plan::model::OnError::StopUser, _ => bt_plan::model::OnError::StopTest };
-                for scenario in program.scenarios.values_mut() { for workload in &mut scenario.workloads { workload.on_error = policy; } }
+                for test in program.tests.values_mut() { for workload in &mut test.workloads { workload.on_error = policy; } }
             }
             if let Err(message) = program.apply(&overrides) {
                 eprintln!("error: {message}");
@@ -474,7 +479,7 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
         });
     }
     let events = target.events;
-    let options = bt_engine::Options { scenario: target.scenario, profile: target.profile, workers, insecure: target.insecure, validate, quiet, writer, events, csv: target.csv, stop: Some(stop) };
+    let options = bt_engine::Options { test: target.test, profile: target.profile, workers, insecure: target.insecure, validate, quiet, writer, events, csv: target.csv, stop: Some(stop) };
     match bt_engine::run(program, &options) {
         Ok(summary) => {
             if events {
