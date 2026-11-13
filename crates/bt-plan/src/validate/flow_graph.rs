@@ -29,13 +29,13 @@ impl Checker<'_> {
                 &mut vec![format!("fragment:{id}")],
             );
         }
-        for (id, scenario) in &plan.scenarios {
-            for (key, ids) in [("setup", &scenario.setup), ("teardown", &scenario.teardown)] {
+        for (id, test) in &plan.tests {
+            for (key, ids) in [("setup", &test.setup), ("teardown", &test.teardown)] {
                 for (i, name) in ids.iter().enumerate() {
                     if !plan.flows.contains_key(name) {
                         self.error(
                             0,
-                            &at(&[], &["scenarios", id, key, &i.to_string()]),
+                            &at(&[], &["tests", id, key, &i.to_string()]),
                             "unknown-flow",
                             format!("lifecycle flow `{name}` does not exist"),
                         );

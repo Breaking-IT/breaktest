@@ -63,7 +63,7 @@ fn fixture(body: &str) -> (PathBuf, bt_plan::load::Loaded, Arc<Mutex<Vec<String>
 }
 
 fn run(p: &bt_plan::load::Loaded) -> Summary {
-    let options = Options { scenario: None, profile: None, workers: Some(1), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None };
+    let options = Options { test: None, profile: None, workers: Some(1), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None };
     bt_engine::run(Arc::new(bt_engine::compile(p).unwrap()), &options).unwrap()
 }
 
@@ -98,7 +98,7 @@ flows:
       - set: {playing: "false"}
       - think: 60ms
       - request: {path: /end}
-scenarios: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}
+tests: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}
 "#,
     );
     let s = run(&p);
@@ -126,7 +126,7 @@ flows:
           steps:
             - repeat: {{count: 1000, steps: [{{request: {{path: /slow}}}}]}}
       - think: 120ms
-scenarios: {{test: {{workloads: [{{flow: main, users: 1, iterations: 2}}]}}}}
+tests: {{test: {{workloads: [{{flow: main, users: 1, iterations: 2}}]}}}}
 "#
         )
     };
@@ -162,7 +162,7 @@ flows:
           steps:
             - repeat: {count: 3, steps: [{request: {path: /slow-wait}}]}
       - request: {path: /main}
-scenarios: {test: {workloads: [{flow: main, users: 1, iterations: 2}]}}
+tests: {test: {workloads: [{flow: main, users: 1, iterations: 2}]}}
 "#,
     );
     let s = run(&p);
@@ -183,7 +183,7 @@ flows:
             - repeat: {count: 1000, steps: [{request: {path: /tick}}, {think: 10ms}]}
       - request: {path: /main}
       - think: 30ms
-scenarios: {test: {workloads: [{flow: main, users: 1, iterations: 3}]}}
+tests: {test: {workloads: [{flow: main, users: 1, iterations: 3}]}}
 "#,
     );
     let s = run(&p);
@@ -213,7 +213,7 @@ flows:
                   - request: {{path: /begin}}
                   - repeat: {{count: 1000, steps: [{{request: {{path: /tick}}}}, {{think: 10ms}}]}}
             - think: 30ms
-scenarios: {{test: {{workloads: [{{flow: main, users: 1, iterations: 1}}]}}}}
+tests: {{test: {{workloads: [{{flow: main, users: 1, iterations: 1}}]}}}}
 "#
         )
     };
@@ -243,7 +243,7 @@ flows:
             - request: {{path: /after-failure}}
       - think: 150ms
       - request: {{path: /main-end}}
-scenarios: {{test: {{workloads: [{{flow: main, users: 1, iterations: 1}}]}}}}
+tests: {{test: {{workloads: [{{flow: main, users: 1, iterations: 1}}]}}}}
 "#
         )
     };
@@ -269,7 +269,7 @@ flows:
       - background: {name: Checker, steps: [{request: {path: /fail}}]}
       - think: 50ms
       - request: {path: /main}
-scenarios: {test: {workloads: [{flow: main, users: 1, iterations: 2, onError: stopUser}]}}
+tests: {test: {workloads: [{flow: main, users: 1, iterations: 2, onError: stopUser}]}}
 "#,
     );
     let s = run(&p);
@@ -308,10 +308,10 @@ flows:
             - while: {condition: "${playing} == 'true'", steps: [{request: {path: /ping}}, {think: 5s}]}
       - request: {path: /slow-main}
       - set: {playing: "false"}
-scenarios: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}
+tests: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}
 "#,
     );
-    let options = Options { scenario: None, profile: None, workers: Some(1), insecure: false, validate: true, quiet: true, writer: None, events: false, csv: None, stop: None };
+    let options = Options { test: None, profile: None, workers: Some(1), insecure: false, validate: true, quiet: true, writer: None, events: false, csv: None, stop: None };
     let s = bt_engine::run(Arc::new(bt_engine::compile(&p).unwrap()), &options).unwrap();
     assert_eq!(s.errors(), 0);
     let pings = count(&seen, "/ping");

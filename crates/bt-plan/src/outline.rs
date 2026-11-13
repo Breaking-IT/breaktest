@@ -6,15 +6,21 @@ use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Node {
-    /// `flow`, `scenario`, `workload`, `profile`, or a step kind such as `request`.
+    /// `flow`, `test`, `workload`, `profile`, or a step kind such as `request`.
     pub kind: String,
     pub disabled: bool,
     pub label: String,
     /// Extra text shown dimmed, for example a method or a duration.
     pub detail: String,
-    /// Where it is in the document, for example `["flows", "browse", "steps", "0", "request"]`.
+    /// Where it is in its file, for example `["flows", "browse", "steps", "0", "request"]`.
+    /// In a project, a flow in `flows/browse.yaml` is the whole file: its path is `[]`.
     pub path: Vec<String>,
-    /// 1-based line in the plan file.
+    /// The file it is written in, relative to the project folder; empty for the plan file.
+    pub file: String,
+    /// Top-level nodes only: `settings`, `tests`, `flows`, `shared`, `profiles` or `files`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub section: String,
+    /// 1-based line in its file.
     pub line: usize,
     pub children: Vec<Node>,
 }
@@ -23,25 +29,82 @@ fn at(base: &[String], more: &[&str]) -> Vec<String> {
     base.iter().cloned().chain(more.iter().map(|s| (*s).to_owned())).collect()
 }
 
+/// The explorer's sections, in order.
+pub const SECTIONS: [&str; 6] = ["settings", "tests", "flows", "shared", "profiles", "files"];
+
+fn section_of(kind: &str) -> &'static str {
+    match kind {
+        "defaults" => "settings",
+        "test" => "tests",
+        "flow" => "flows",
+        "fragment" | "headerProfile" => "shared",
+        "profile" => "profiles",
+        _ => "files",
+    }
+}
+
+/// Folders of a project whose files are listed under Files.
+const FILE_FOLDERS: [&str; 4] = ["data", "scripts", "recordings", "responses"];
+
 pub fn outline(loaded: &Loaded) -> Vec<Node> {
+    let mut nodes = plan_nodes(loaded);
+    for node in &mut nodes {
+        node.section = section_of(&node.kind).into();
+        place(loaded, node);
+    }
+    if let Some(root) = &loaded.root {
+        for folder in FILE_FOLDERS {
+            let mut found = Vec::new();
+            files_in(&root.join(folder), &mut found);
+            found.sort();
+            for file in found {
+                let relative = file.strip_prefix(root).unwrap_or(&file).to_string_lossy().replace('\\', "/");
+                let label = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                nodes.push(Node { kind: "file".into(), disabled: false, label, detail: folder.into(), path: Vec::new(), file: relative, section: "files".into(), line: 0, children: Vec::new() });
+            }
+        }
+    }
+    nodes.sort_by_key(|n| SECTIONS.iter().position(|s| *s == n.section));
+    nodes
+}
+
+fn files_in(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) { continue; }
+        if path.is_dir() { files_in(&path, out); } else { out.push(path); }
+    }
+}
+
+/// Moves a node from its place in the plan to its place in the file it is written in.
+fn place(loaded: &Loaded, node: &mut Node) {
+    let (file, path) = loaded.locate(0, &node.path);
+    node.line = loaded.files[file].source.as_ref().map(|s| s.position(&path).0).unwrap_or(0);
+    node.file = if file == 0 { String::new() } else { loaded.relative(file) };
+    node.path = path;
+    for child in &mut node.children { place(loaded, child); }
+}
+
+fn plan_nodes(loaded: &Loaded) -> Vec<Node> {
     let Some(plan) = &loaded.plan else { return Vec::new() };
-    let line = |path: &[String]| loaded.files[0].source.as_ref().map(|s| s.position(path).0).unwrap_or(0);
+    let line = |_: &[String]| 0;
     let mut out = Vec::new();
     // Plan-wide settings: connections, proxy, authorization, default headers.
     let settings = at(&[], &["defaults"]);
-    out.push(Node { disabled: false, kind: "defaults".into(), label: "Settings".into(), detail: String::new(), line: line(&settings), children: Vec::new(), path: settings });
+    out.push(Node { file: String::new(), section: String::new(), disabled: false, kind: "defaults".into(), label: "Settings".into(), detail: String::new(), line: line(&settings), children: Vec::new(), path: settings });
     for (id, flow) in &plan.flows {
         let path = at(&[], &["flows", id]);
 
-        out.push(Node { disabled: false, kind: "flow".into(), label: flow.name.clone().unwrap_or_else(|| id.clone()), detail: id.clone(), line: line(&path), children: [("setup", &flow.setup), ("steps", &flow.steps), ("teardown", &flow.teardown)].into_iter().flat_map(|(key,s)| steps_of(plan,s,&at(&path,&[key]),&line)).collect(), path });
+        out.push(Node { file: String::new(), section: String::new(), disabled: false, kind: "flow".into(), label: flow.name.clone().unwrap_or_else(|| id.clone()), detail: id.clone(), line: line(&path), children: [("setup", &flow.setup), ("steps", &flow.steps), ("teardown", &flow.teardown)].into_iter().flat_map(|(key,s)| steps_of(plan,s,&at(&path,&[key]),&line)).collect(), path });
     }
     for (id, f) in &plan.fragments {
         let path = at(&[], &["fragments",id]);
-        out.push(Node { disabled: false, kind: "fragment".into(), label: id.clone(), detail: String::new(), line: line(&path), children: steps_of(plan,&f.steps,&at(&path,&["steps"]),&line),path });
+        out.push(Node { file: String::new(), section: String::new(), disabled: false, kind: "fragment".into(), label: id.clone(), detail: String::new(), line: line(&path), children: steps_of(plan,&f.steps,&at(&path,&["steps"]),&line),path });
     }
-    for (id, scenario) in &plan.scenarios {
-        let path = at(&[], &["scenarios", id]);
-        let children = scenario
+    for (id, test) in &plan.tests {
+        let path = at(&[], &["tests", id]);
+        let children = test
             .workloads
             .iter()
             .enumerate()
@@ -52,18 +115,18 @@ pub fn outline(loaded: &Loaded) -> Vec<Node> {
                     (None, Some(rate)) => rate.clone(),
                     _ => String::new(),
                 };
-                Node { disabled: false, kind: "workload".into(), label: w.name.clone().unwrap_or_else(|| w.flow.clone()), detail: load, line: line(&path), children: Vec::new(), path }
+                Node { file: String::new(), section: String::new(), disabled: false, kind: "workload".into(), label: w.name.clone().unwrap_or_else(|| w.flow.clone()), detail: load, line: line(&path), children: Vec::new(), path }
             })
             .collect();
-        out.push(Node { disabled: !scenario.enabled, kind: "scenario".into(), label: id.clone(), detail: if scenario.enabled { String::new() } else { "off".into() }, line: line(&path), children, path });
+        out.push(Node { file: String::new(), section: String::new(), disabled: !test.enabled, kind: "test".into(), label: id.clone(), detail: if test.enabled { String::new() } else { "off".into() }, line: line(&path), children, path });
     }
     for (id, headers) in &plan.header_profiles {
         let path = at(&[], &["headerProfiles", id]);
-        out.push(Node {disabled: false, kind: "headerProfile".into(), label: id.clone(), detail: format!("{} headers", headers.len()), line: line(&path), children: Vec::new(), path});
+        out.push(Node { file: String::new(), section: String::new(), disabled: false, kind: "headerProfile".into(), label: id.clone(), detail: format!("{} headers", headers.len()), line: line(&path), children: Vec::new(), path});
     }
     for (id, profile) in &plan.profiles {
         let path = at(&[], &["profiles", id]);
-        out.push(Node { disabled: false, kind: "profile".into(), label: id.clone(), detail: if profile.default { "default".into() } else { String::new() }, line: line(&path), children: Vec::new(), path });
+        out.push(Node { file: String::new(), section: String::new(), disabled: false, kind: "profile".into(), label: id.clone(), detail: if profile.default { "default".into() } else { String::new() }, line: line(&path), children: Vec::new(), path });
     }
     out
 }
@@ -113,7 +176,7 @@ fn steps_of(plan: &Plan, steps: &[Step], base: &[String], line: &dyn Fn(&[String
             let nested = crate::load::child_blocks(step).into_iter().flat_map(|(keys, children)| {
                 let mut child = path.clone(); child.extend(keys); steps_of(plan, children, &child, line)
             }).collect();
-            Node { disabled, kind: step.kind().to_owned(), label, detail, line: line(&path), children: nested, path }
+            Node { file: String::new(), section: String::new(), disabled, kind: step.kind().to_owned(), label, detail, line: line(&path), children: nested, path }
         })
         .collect()
 }

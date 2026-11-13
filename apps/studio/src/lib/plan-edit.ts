@@ -4,12 +4,14 @@ export type Placement = "before" | "inside" | "after";
 export type TreeNode = { kind: string; path: string[] };
 const containers = new Set(["flow", "fragment", "transaction", "parallel", "background", "repeat", "while", "forEach", "group", "once", "percent", "timeBox"]);
 export function movable(node: TreeNode): boolean {
-  return ["flow", "fragment", "profile", "scenario", "workload"].includes(node.kind) || /^\d+$/.test(node.path.at(-2) ?? "");
+  // A flow or shared block that is a whole file of a project has nowhere to move to.
+  if (!node.path.length) return false;
+  return ["flow", "fragment", "profile", "test", "workload"].includes(node.kind) || /^\d+$/.test(node.path.at(-2) ?? "");
 }
 export function accepts(source: TreeNode, target: TreeNode, placement: Placement): boolean {
   if (!movable(source) || source.path.every((s, i) => target.path[i] === s)) return false;
-  if (["flow", "fragment", "profile", "scenario"].includes(source.kind)) return placement !== "inside" && source.kind === target.kind;
-  if (source.kind === "workload") return placement === "inside" ? target.kind === "scenario" : target.kind === "workload";
+  if (["flow", "fragment", "profile", "test"].includes(source.kind)) return placement !== "inside" && source.kind === target.kind;
+  if (source.kind === "workload") return placement === "inside" ? target.kind === "test" : target.kind === "workload";
   if (placement === "inside") return containers.has(target.kind) || target.kind === "if";
   return /^\d+$/.test(target.path.at(-2) ?? "") && target.kind !== "workload";
 }
@@ -24,7 +26,7 @@ export function moveNode(text: string, source: TreeNode, target: TreeNode, place
     try { parseDocument(next).toJS(); } catch { throw new Error("This move would put a YAML alias before its anchor."); }
     return next;
   }
-  const mapped = ["flow", "fragment", "profile", "scenario"].includes(source.kind);
+  const mapped = ["flow", "fragment", "profile", "test"].includes(source.kind);
   const sourcePath = mapped || source.kind === "workload" ? source.path : source.path.slice(0, -1);
   const parent = doc.getIn(sourcePath.slice(0, -1), true);
   let moved: unknown;
@@ -48,7 +50,7 @@ export function moveNode(text: string, source: TreeNode, target: TreeNode, place
   selected = source.kind === "workload" ? moved : isMap(moved) ? moved.get(source.kind, true) : undefined;
   if (!selected) throw new Error("The outline changed. Select the item again.");
   const targetPath = placement === "inside"
-    ? target.kind === "once" ? target.path : [...target.path, target.kind === "scenario" ? "workloads" : target.kind === "if" ? "then" : "steps"]
+    ? target.kind === "once" ? target.path : [...target.path, target.kind === "test" ? "workloads" : target.kind === "if" ? "then" : "steps"]
     : (target.kind === "workload" ? target.path.slice(0, -1) : target.path.slice(0, -2));
   let destination = doc.getIn(targetPath, true);
   if (destination === undefined && placement === "inside") {
@@ -136,13 +138,13 @@ export const elementGroups = [
   {label: 'Data and configuration', kinds: ['csv', 'set', 'counter', 'random', 'include', 'call']},
 ];
 export function canDisable(node: TreeNode | null): boolean {
-  return !!node && (node.kind === 'scenario' || /^\d+$/.test(node.path.at(-2) ?? '')) && node.kind !== 'workload';
+  return !!node && (node.kind === 'test' || /^\d+$/.test(node.path.at(-2) ?? '')) && node.kind !== 'workload';
 }
 export function toggleEnabled(text: string, node: TreeNode): string {
-  if (!canDisable(node)) throw new Error('Select a step or scenario to enable or disable.');
+  if (!canDisable(node)) throw new Error('Select a step or test to enable or disable.');
   const doc = parseDocument(text);
   if (doc.errors.length) throw new Error('Fix the YAML syntax before disabling elements.');
-  const path = node.kind === 'scenario' ? node.path : node.path.slice(0, -1);
+  const path = node.kind === 'test' ? node.path : node.path.slice(0, -1);
   const target = doc.getIn(path, true);
   if (!isMap(target)) throw new Error('The element changed. Select it again.');
   if (target.get('enabled') === false) target.delete('enabled');

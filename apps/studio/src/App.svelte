@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { backend, isPreview, type Backend, type Checked, type ImportNote, type JmxImported, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
+  import { backend, isPreview, nodeKey, type Backend, type Checked, type ImportNote, type JmxImported, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
   import { groupNotes, noteTarget } from "./lib/jmx-report";
   import { moveNode, insertNode, toggleEnabled, type Placement } from "./lib/plan-edit";
   import PlanSearch from "./lib/PlanSearch.svelte";
@@ -36,12 +36,17 @@
   let pending = $state<string[]>([]);
   let phase = $state("");
 
-  // The plan: the YAML text is the single source of truth for both views.
+  // The plan: the YAML text is the single source of truth for both views. In a project the
+  // editor holds one of its files at a time: `path` and `text` are that file, `plan` is the
+  // project's breaktest.yaml (or the plan file), and other files' unsaved text waits in `others`.
+  let plan = $state<string | null>(null);
   let path = $state<string | null>(null);
+  let activeFile = $state("");
+  let others = $state<Record<string, { text: string; saved: string }>>({});
   let text = $state("");
   let savedText = $state("");
   let checkedText = $state("");
-  let checked = $state<Checked>({ name: null, diagnostics: [], outline: [], scenarios: [] });
+  let checked = $state<Checked>({ name: null, diagnostics: [], outline: [], tests: [] });
   let view = $state<"yaml" | "ui">("yaml");
   let searchOpen = $state(false);
   let onError = $state("plan");
@@ -60,15 +65,21 @@
   let summary = $state<Summary | null>(null);
   let logs = $state<string[]>([]);
   let exitCode = $state<number | null | undefined>(undefined);
-  let scenario = $state<string | null>(null);
+  let test = $state<string | null>(null);
 
   async function syncAgent() {
     if (isPreview || !path) return;
-    await invoke("bridge_publish", { snapshot: { path, text, revision, selected, checked, validation: { samples: samples.slice(-100), logs: logs.slice(-100), summary, running, agent: agentRun, mode: runMode } } });
+    await invoke("bridge_publish", { snapshot: snapshotNow() });
+  }
+  /** What the agent bridge sees: the plan, the file in the editor and its live text, and the
+   * unsaved text of the project's other files. */
+  function snapshotNow() {
+    const dirtyFiles = Object.fromEntries(Object.entries(others).filter(([, o]) => o.text !== o.saved).map(([file, o]) => [file, o.text]));
+    return { path: plan, file: path, text, dirtyFiles, revision, selected, checked, validation: { samples: samples.slice(-100), logs: logs.slice(-100), summary, running, agent: agentRun, mode: runMode } };
   }
   $effect(() => {
     if (isPreview || !path) return;
-    const snapshot = { path, text, revision, selected, checked, validation: { samples: samples.slice(-100), logs: logs.slice(-100), summary, running, agent: agentRun, mode: runMode } };
+    const snapshot = snapshotNow();
     const timer = setTimeout(() => { void invoke("bridge_publish", { snapshot }).catch(error => { message = String(error); }); }, 100);
     return () => clearTimeout(timer);
   });
@@ -81,20 +92,26 @@
       const before = text;
       let applied = false;
       try {
-        const next = applyAgentEdit(path, before, edit);
+        const next = applyAgentEdit(plan, before, edit, path);
         changed(next);
         applied = true;
         lastAgentEdit = {before, after: next};
         await invoke("bridge_resolve", {id:edit.id,status:"accepted",current:before,revision});
         message = "Updated by chat";
       } catch (error) {
-        if (applied && path === edit.path && text === edit.text) { changed(before); lastAgentEdit = null; }
+        if (applied && path === (edit.file ?? edit.path) && text === edit.text) { changed(before); lastAgentEdit = null; }
         message = String(error);
         void invoke("bridge_resolve", {id:edit.id,status:"rejected",current:before,revision}).catch(() => {});
       }
     }).then(keep);
+    // The agent saved project files that are not in the editor: show them as they are now.
+    void listen<{path:string;files:string[]}>("bt-agent-files", ({payload}) => {
+      if (payload.path !== plan) return;
+      for (const file of payload.files) if (others[file] && others[file].text === others[file].saved) delete others[file];
+      clearTimeout(checkTimer); void recheck();
+    }).then(keep);
     void listen<{path:string;result:{state:string;events:any[];exit:string|null}}>("bt-agent-validation", ({payload}) => {
-      if (payload.path !== path) return;
+      if (payload.path !== plan) return;
       const result = payload.result;
       workspace?.showResults(); runMode = "validate"; agentRun = true;
       samples = result.events.filter(e=>e.type==="sample"||e.type==="flow").map(e=>e.type==="flow"?{flow:e.name}:e);
@@ -106,7 +123,7 @@
       pending = []; ticks = [];
     }).then(keep);
     void listen<{path:string;running:boolean}>("bt-agent-chat", ({payload}) => {
-      if (payload.path === path && !payload.running && agentRun && running) {
+      if (payload.path === plan && !payload.running && agentRun && running) {
         running = false; phase = "Agent finished; last validation output shown"; exitCode = undefined;
       }
     }).then(keep);
@@ -141,15 +158,26 @@
   let ready = $state(false);
   let help = $state(false);
 
-  const dirty = $derived(text !== savedText);
+  const dirty = $derived(text !== savedText || Object.values(others).some((o) => o.text !== o.saved));
+  const root = $derived(checked.root ?? null);
+  /** Absolute path of a file of the open plan: relative to the project, empty for the plan. */
+  function absOf(file: string): string {
+    return file && root ? `${root}/${file}` : plan!;
+  }
+  /** The project-relative name of an absolute path, empty for the plan file. */
+  function fileOf(abs: string): string | null {
+    if (abs === plan) return "";
+    return root && abs.startsWith(`${root}/`) ? abs.slice(root.length + 1) : null;
+  }
+  const activeDiagnostics = $derived(checked.diagnostics.filter((d) => d.file === path));
   const errors = $derived(checked.diagnostics.filter((d) => d.severity === "error"));
   const warnings = $derived(checked.diagnostics.filter((d) => d.severity === "warning"));
-  const fileName = $derived(path?.split(/[\\/]/).pop() ?? "");
+  const fileName = $derived(activeFile || (plan?.split(/[\\/]/).pop() ?? ""));
   const mod = navigator.platform.includes("Mac") ? "⌘" : "Ctrl+";
 
   function findNode(nodes: OutlineNode[], key: string): OutlineNode | null {
     for (const node of nodes) {
-      if (node.path.join("/") === key) return node;
+      if (nodeKey(node) === key) return node;
       const inside = findNode(node.children, key);
       if (inside) return inside;
     }
@@ -171,16 +199,18 @@
   }
 
   async function recheck() {
-    if (!api || path === null) return;
+    if (!api || path === null || plan === null) return;
     const round = ++checkRound;
     const snapshot = text;
-    const result = await api.check(path, snapshot);
+    const buffers: Record<string, string> = { [path]: snapshot };
+    for (const [file, other] of Object.entries(others)) if (other.text !== other.saved) buffers[file] = other.text;
+    const result = await api.check(plan, buffers);
     if (round !== checkRound) return; // a newer check is on its way
     checked = result;
     checkedText = snapshot;
     // Keep the selection on the same item when the text around it changed.
-    if (selected) selected = findNode(result.outline, selected.path.join("/"));
-    if (scenario && !result.scenarios.some(([id]) => id === scenario)) scenario = null;
+    if (selected) selected = findNode(result.outline, nodeKey(selected));
+    if (test && !result.tests.some(([id]) => id === test)) test = null;
   }
 
   async function openPath(target: string) {
@@ -189,7 +219,9 @@
     opening = true;
     try {
       const opened = await api.open(target);
-      path = opened.path;
+      plan = path = opened.path;
+      activeFile = "";
+      others = {};
       revision++; lastAgentEdit = null;
       text = savedText = checkedText = opened.text;
       checked = opened.checked;
@@ -200,7 +232,7 @@
       }
       selected = null;
       flags = [];
-      scenario = null;
+      test = null;
       message = "";
     } catch (error) {
       message = String(error);
@@ -229,7 +261,7 @@
       opening = false;
     }
     await openPath(converted.path);
-    if (path === converted.path) {
+    if (plan === converted.path) {
       jmx = { ...converted, source };
       translations = {};
       jmxOpen = true;
@@ -282,6 +314,11 @@
   async function save() {
     if (!api || path === null) return false;
     try {
+      for (const [file, other] of Object.entries(others)) {
+        if (other.text === other.saved) continue;
+        await api.save(file, other.text);
+        other.saved = other.text;
+      }
       await api.save(path, text);
       savedText = text;
       message = "Saved";
@@ -312,7 +349,7 @@
     stopping = false;
     engineInfo = "";
     try {
-      await api.start(path, scenario, validate, csv, onError==="plan"?null:onError);
+      await api.start(plan!, test, validate, csv, onError==="plan"?null:onError);
     } catch (error) {
       running = false;
       logs = [String(error)];
@@ -323,7 +360,7 @@
   async function stop() {
     try {
       if (agentRun && path) {
-        await Promise.all(["codex", "claude"].map(agent => invoke("agent_stop", {path, agent})));
+        await Promise.all(["codex", "claude"].map(agent => invoke("agent_stop", {path: plan, agent})));
         running = false; phase = "Validation stopped with chat";
       } else await api?.stop();
       stopping = true;
@@ -335,29 +372,90 @@
     catch (error) { message = String(error); }
   }
 
+  /** A new project: a folder with breaktest.yaml and a first flow. A folder that already is a
+   * project is opened instead. */
   async function newPlan() {
+    if (!api) return;
+    if (dirty && !(await save())) return;
+    try {
+      const folder = await api.pickFolder();
+      if (!folder) return;
+      const manifest = `${folder}/breaktest.yaml`;
+      try { await api.readFile(manifest); await openPath(manifest); return; } catch { /* not a project yet */ }
+      await api.save(`${folder}/flows/main.yaml`, "name: Main\nsteps: []\n");
+      await api.save(manifest, `version: 2\nname: ${folder.split(/[\\/]/).pop() || "New test"}\n\n# Environments. A test picks one; validation uses the default one.\nprofiles:\n  local:\n    default: true\n    variables:\n      baseUrl: http://localhost\n\ndefaults:\n  http:\n    baseUrl: \${baseUrl}\n\n# Tests: how many users run which flow (flows/*.yaml).\ntests:\n  load:\n    workloads:\n      - {flow: main, users: 1, iterations: 1}\n`);
+      await openPath(manifest);
+    } catch (error) { message = String(error); }
+  }
+
+  /** A plan in one YAML file, as before projects. */
+  async function newSingleFilePlan() {
     if (!api) return;
     if (dirty && !(await save())) return;
     try {
       const target = await api.pickSavePlan("untitled.yaml");
       if (!target) return;
-      await api.save(target, "version: 2\nname: New test\nflows:\n  main:\n    steps: []\nscenarios:\n  load:\n    workloads:\n      - {flow: main, users: 1, iterations: 1}\n");
+      await api.save(target, "version: 2\nname: New test\nflows:\n  main:\n    steps: []\ntests:\n  load:\n    workloads:\n      - {flow: main, users: 1, iterations: 1}\n");
       await openPath(target);
     } catch (error) { message = String(error); }
   }
+
+  async function openFolder() {
+    const picked = await api?.pickFolder();
+    if (picked) await openPath(picked);
+  }
+
   async function add(target: OutlineNode | null, kind: string, placement: Placement) {
+    if (root && (kind === "flow" || kind === "fragment")) return addFile(kind);
     try {
+      if (target && (target.file ?? "") !== activeFile) await switchFile(target.file ?? "");
       if (text !== checkedText) throw new Error("Wait for the outline to finish updating.");
       const result = insertNode(text, target, kind, placement);
       changed(result.text); clearTimeout(checkTimer); await recheck();
-      const node = findNode(checked.outline, result.path.join("/"));
+      const node = findNode(checked.outline, nodeKey({ file: activeFile, path: result.path }));
       if (node) select(node);
       message = `Added ${kind}`;
     } catch (error) { message = String(error); }
   }
 
+  /** In a project a new flow or shared block is a new file in flows/ or shared/. */
+  async function addFile(kind: string) {
+    if (!api || !root) return;
+    const folder = kind === "flow" ? "flows" : "shared";
+    const taken = new Set(checked.outline.filter((n) => n.file?.startsWith(`${folder}/`)).map((n) => n.file));
+    let id = kind === "flow" ? "flow" : "block", number = 1;
+    while (taken.has(`${folder}/${id}.yaml`)) id = `${kind === "flow" ? "flow" : "block"}${++number}`;
+    const body = kind === "flow" ? `name: New flow\nsteps: []\n` : `steps: []\n`;
+    try {
+      await api.save(`${root}/${folder}/${id}.yaml`, body);
+      clearTimeout(checkTimer); await recheck();
+      const node = checked.outline.find((n) => n.file === `${folder}/${id}.yaml`);
+      if (node) await select(node);
+      message = `Created ${folder}/${id}.yaml`;
+    } catch (error) { message = String(error); }
+  }
+
+  /** Puts another file of the project in the editor; unsaved text of the current one is kept. */
+  async function switchFile(file: string) {
+    if (!api || file === activeFile || plan === null) return;
+    const target = absOf(file);
+    // Unsaved text is kept; a file without changes is read again, as it may have changed on disk.
+    const kept = others[target] && others[target].text !== others[target].saved ? others[target] : undefined;
+    const next = kept ? kept.text : await api.readFile(target);
+    if (path) others[path] = { text, saved: savedText };
+    delete others[target];
+    path = target;
+    activeFile = file;
+    savedText = kept ? kept.saved : next;
+    text = checkedText = next;
+    lastAgentEdit = null;
+    revision++;
+  }
+
   async function move(source: OutlineNode, target: OutlineNode, placement: Placement) {
     try {
+      if ((source.file ?? "") !== (target.file ?? "")) throw new Error("Items move within their own file.");
+      if ((source.file ?? "") !== activeFile) await switchFile(source.file ?? "");
       if (text !== checkedText) throw new Error("Wait for the outline to finish updating.");
       const result = moveNode(text, source, target, placement);
       selected = { ...source, path: result.path };
@@ -370,24 +468,30 @@
 
   async function toggleNode(node: OutlineNode) {
     try {
+      if ((node.file ?? "") !== activeFile) await switchFile(node.file ?? "");
       if (text !== checkedText) throw new Error("Wait for the outline to finish updating.");
       changed(toggleEnabled(text, node)); clearTimeout(checkTimer); await recheck();
-      const updated = findNode(checked.outline, node.path.join('/'));
+      const updated = findNode(checked.outline, nodeKey(node));
       if (updated) select(updated);
     } catch (error) { message = String(error); }
   }
 
-  function select(node: OutlineNode) {
+  async function select(node: OutlineNode) {
+    // Files under data/, scripts/ and so on are listed, not edited here.
+    if (node.kind === "file") { selected = node; message = node.file ?? ""; return; }
+    if ((node.file ?? "") !== activeFile) {
+      try { await switchFile(node.file ?? ""); } catch (error) { message = String(error); return; }
+    }
     selected = node;
-    if (view === "yaml") yamlEditor?.goToLine(node.line);
+    if (view === "yaml") queueMicrotask(() => yamlEditor?.goToLine(node.line));
   }
 
   async function inlineAllScripts() {
     if(!api||!path)return;
-    const snapshot=text,plan=path;
+    const snapshot=text,file=path,planFile=plan!;
     try {
-      const next=await inlineScriptFiles(snapshot,ref=>api!.readScript(plan,ref));
-      if(text!==snapshot||path!==plan)throw new Error("The plan changed while reading scripts. Try again.");
+      const next=await inlineScriptFiles(snapshot,ref=>api!.readScript(planFile,ref));
+      if(text!==snapshot||path!==file)throw new Error("The plan changed while reading scripts. Try again.");
       changed(next);
     }catch(error){notes=[String(error)];}
   }
@@ -395,23 +499,37 @@
   function navigateSample(sample:Sample) {
     if(!sample.sourcePath)return;
     let target=sample.sourcePath;
-    let node=findNode(checked.outline,target.join("/"));
-    while(!node&&target.length){target=target.slice(0,-1);node=findNode(checked.outline,target.join("/"));}
-    if(node)select(node);
+    let node=findNode(checked.outline,planKey(target));
+    while(!node&&target.length){target=target.slice(0,-1);node=findNode(checked.outline,planKey(target));}
+    if(node)void select(node);
+  }
+
+  /** The node key of a place in the plan as the engine names it (`flows.<id>.steps…`), which
+   * in a project may be in the flow's or shared block's own file. */
+  function planKey(target: string[]): string {
+    const [collection, id, ...rest] = target;
+    const owner = root && checked.outline.find((n) => n.file && ((collection === "flows" && n.kind === "flow" && n.detail === id) || (collection === "fragments" && n.kind === "fragment" && n.label === id)));
+    return owner ? nodeKey({ file: owner.file, path: rest }) : target.join("/");
   }
 
   function nextFlag() {
-    const flagged = flatten(checked.outline).filter(({node})=>flags.includes(node.path.join("/")));
+    const flagged = flatten(checked.outline).filter(({node})=>flags.includes(nodeKey(node)));
     if (!flagged.length) return;
-    const index = flagged.findIndex(({node})=>node.path.join("/")===selected?.path.join("/"));
-    select(flagged[(index+1)%flagged.length].node);
+    const index = flagged.findIndex(({node})=>selected!==null&&nodeKey(node)===nodeKey(selected));
+    void select(flagged[(index+1)%flagged.length].node);
   }
 
-  function nextProblem() {
+  async function nextProblem() {
     const all = checked.diagnostics;
     if (!all.length) return;
+    // The next problem after the cursor's file, wrapping round.
+    const first = all.find((d) => d.file === path) ?? all[0];
+    const file = fileOf(first.file);
+    if (file !== null && file !== activeFile) {
+      try { await switchFile(file); } catch (error) { message = String(error); return; }
+    }
     view = "yaml";
-    queueMicrotask(() => yamlEditor?.goToLine(all[0].line));
+    queueMicrotask(() => yamlEditor?.goToLine(first.line));
   }
 
   const commands = $derived<Command[]>([
@@ -423,6 +541,9 @@
     { id: "stop", title: "Stop", keys: `${mod}.`, run: stop },
     { id: "save", title: "Save", keys: `${mod}S`, run: async () => { await save(); } },
     { id: "open", title: "Open plan…", keys: `${mod}O`, run: open },
+    { id: "open-folder", title: "Open project folder…", hint: "a folder with breaktest.yaml", run: openFolder },
+    { id: "new-project", title: "New project…", hint: "a folder with breaktest.yaml and flows/", run: newPlan },
+    { id: "new-single-file", title: "New single-file plan…", run: newSingleFilePlan },
     { id: "import-har", title: "Import HAR…", hint: "create a plan from a recording", keys: `${mod}I`, run: () => (importing = true) },
     { id: "import-jmx", title: "Open JMeter plan (JMX)…", hint: "convert it to a plan beside the JMX", keys: `${mod}⇧I`, run: importJmx },
     ...(jmx ? [{ id: "jmx-report", title: "Show JMX import report", hint: jmx.summary, run: () => (jmxOpen = true) }] : []),
@@ -431,8 +552,8 @@
     { id: "theme-light", title: "Appearance: light", run: () => (theme = "light") },
     { id: "theme-dark", title: "Appearance: dark", run: () => (theme = "dark") },
     { id: "theme-system", title: "Appearance: follow the system", run: () => (theme = "system") },
-    ...checked.scenarios.map(([id]) => ({ id: `scenario-${id}`, title: `Use scenario: ${id}`, run: () => (scenario = id) })),
-    ...flatten(checked.outline).map(({ node, trail }) => ({ id: `go-${node.path.join("/")}`, title: node.label, hint: `${node.kind}${trail ? ` · ${trail}` : ""} · line ${node.line}`, run: () => select(node) })),
+    ...checked.tests.map(([id]) => ({ id: `test-${id}`, title: `Use test: ${id}`, run: () => (test = id) })),
+    ...flatten(checked.outline).map(({ node, trail }) => ({ id: `go-${nodeKey(node)}`, title: node.label, hint: `${node.kind}${trail ? ` · ${trail}` : ""}${node.file ? ` · ${node.file}` : ""} · line ${node.line}`, run: () => void select(node) })),
   ]);
 
   function keydown(event: KeyboardEvent) {
@@ -501,7 +622,7 @@
   <header class="bar">
     <strong class="product">BreakTest Studio</strong>
     {#if path}
-      <span class="plan">{checked.name ?? fileName}</span>
+      <span class="plan">{checked.name ?? fileName}</span>{#if root}<span class="dim project" title={root}>project</span>{/if}
       <span class="dim file">{fileName}{dirty ? " •" : ""}</span>
     {/if}
     <span class="spacer"></span>
@@ -511,9 +632,9 @@
         <button class:on={view === "ui"} onclick={() => (view = "ui")} role="tab" aria-selected={view === "ui"}>UI</button>
         <button class:on={view === "yaml"} onclick={() => (view = "yaml")} role="tab" aria-selected={view === "yaml"}>YAML</button>
       </div>
-      <select bind:value={scenario} title="Scenario to run">
-        <option value={null}>Enabled scenario</option>
-        {#each checked.scenarios as [id] (id)}<option value={id}>{id}</option>{/each}
+      <select bind:value={test} title="Test to run">
+        <option value={null}>Enabled test</option>
+        {#each checked.tests as [id] (id)}<option value={id}>{id}</option>{/each}
       </select>
       <select aria-label="On execution error" bind:value={onError} disabled={running} title="Override error handling for this run">
         <option value="plan">On error: plan setting</option><option value="continue">On error: continue</option><option value="nextIteration">On error: next iteration</option><option value="stopUser">On error: stop user</option><option value="stopTest">On error: stop test</option>
@@ -548,8 +669,9 @@
       <h1>BreakTest Studio</h1>
       <p class="dim">Open a plan to edit, validate and run it.</p>
       <div class="start">
-        <button onclick={newPlan}>New test plan…</button>
+        <button onclick={newPlan}>New project…</button>
         <button class="primary" onclick={open}>Open plan… <kbd>{mod}O</kbd></button>
+        <button onclick={openFolder}>Open folder…</button>
         <button onclick={() => (importing = true)}>Import HAR… <kbd>{mod}I</kbd></button>
         <button onclick={importJmx} disabled={opening}>{opening ? "Converting…" : "Open JMX…"} <kbd>{mod}⇧I</kbd></button>
       </div>
@@ -580,16 +702,16 @@
   {:else}
     <Workspace bind:this={workspace} showChat={assistantOpen}>
       {#snippet outline()}
-        {#key path}<Outline nodes={checked.outline} selected={selected?.path.join("/") ?? ""} onSelect={select} onMove={move} onAdd={add} onNew={newPlan} onToggleEnabled={toggleNode} {flags} onToggleFlag={(node)=>{const key=node.path.join("/");flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={text === checkedText} />{/key}
+        {#key plan}<Outline nodes={checked.outline} selected={selected ? nodeKey(selected) : ""} onSelect={select} onMove={move} onAdd={add} onNew={newPlan} onToggleEnabled={toggleNode} {flags} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={text === checkedText} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
       {/snippet}
       {#snippet editor()}
         <div class="pane" class:hidden={view !== "yaml"}>
-          <Editor bind:this={yamlEditor} {text} diagnostics={checked.diagnostics} onChange={changed} />
+          <Editor bind:this={yamlEditor} {text} diagnostics={activeDiagnostics} onChange={changed} />
         </div>
-        {#if view === "ui"}<div class="pane"><Inspector node={selected} {text} api={api!} planPath={path!} onEdit={changed} /></div>{/if}
+        {#if view === "ui"}<div class="pane"><Inspector node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} api={api!} planPath={plan!} onEdit={changed} /></div>{/if}
       {/snippet}
-      {#snippet chat()}<Assistant path={path!} preview={isPreview} sync={syncAgent} onClose={()=>assistantOpen=false} onUndo={lastAgentEdit?.after===text ? ()=>{changed(lastAgentEdit!.before);lastAgentEdit=null;} : undefined} />{/snippet}
+      {#snippet chat()}<Assistant path={plan!} preview={isPreview} sync={syncAgent} onClose={()=>assistantOpen=false} onUndo={lastAgentEdit?.after===text ? ()=>{changed(lastAgentEdit!.before);lastAgentEdit=null;} : undefined} />{/snippet}
       {#snippet results()}<Results onNavigate={navigateSample} mode={runMode} {pending} {phase} {running} {samples} {ticks} {summary} {logs} {exitCode} />{/snippet}
     </Workspace>
     <footer class="status">
@@ -606,7 +728,7 @@
   {/if}
 </div>
 
-{#if searchOpen}<PlanSearch {text} nodes={checked.outline} {selected} current={text===checkedText} onEdit={changed} onFlags={(next)=>flags=next} onGo={(hit)=>{selected=hit.owner;view="yaml";queueMicrotask(()=>yamlEditor?.goToLine(hit.line));}} onClose={()=>searchOpen=false}/>{/if}
+{#if searchOpen}<PlanSearch {text} nodes={checked.outline.filter((n) => (n.file ?? "") === activeFile)} {selected} current={text===checkedText} onEdit={changed} onFlags={(next)=>flags=next} onGo={(hit)=>{selected={...hit.owner,file:activeFile||undefined};view="yaml";queueMicrotask(()=>yamlEditor?.goToLine(hit.line));}} onClose={()=>searchOpen=false}/>{/if}
 
 {#if palette}<Palette {commands} onClose={() => (palette = false)} />{/if}
 

@@ -171,26 +171,26 @@ class Converter:
                 if node.tag=='ThreadGroup':threads.append((node,sub));continue
                 self.config(node);visit(sub)
         visit(root.find('hashTree'))
-        flows={};scenarios={}
+        flows={};tests={}
         for i,(node,tree) in enumerate(threads):
             ident=f'flow-{i+1}';before=self.counts.copy();steps=self.steps(tree,[],ident)
             flows[ident]={'name':node.get('testname'),'steps':steps}
             loop=node.find("elementProp[@name='ThreadGroup.main_controller']");lp=props(loop) if loop is not None else {}
-            if lp.get('LoopController.continue_forever')=='true':raise ValueError('Infinite loop needs a bounded scenario duration')
-            scenarios[ident]={'enabled':node.get('enabled')!='false','workloads':[{'flow':ident,'users':int(props(node).get('ThreadGroup.num_threads','1')),'iterations':int(lp.get('LoopController.loops','1')),'newUserEachIteration':True,'onError':'stopTest'}]}
+            if lp.get('LoopController.continue_forever')=='true':raise ValueError('Infinite loop needs a bounded test duration')
+            tests[ident]={'enabled':node.get('enabled')!='false','workloads':[{'flow':ident,'users':int(props(node).get('ThreadGroup.num_threads','1')),'iterations':int(lp.get('LoopController.loops','1')),'newUserEachIteration':True,'onError':'stopTest'}]}
             self.inventory.append({'id':ident,'name':node.get('testname'),'enabled':node.get('enabled')!='false','counts':dict(self.counts-before)})
         constants,setup=self.setup()
         for flow in flows.values():flow['steps']=[setup,*self.csv,*flow['steps']]
-        plan={'version':2,'name':self.source.stem,'headerProfiles':self.groups,'profiles':{'recorded':{'default':True,'variables':constants}},'flows':flows,'scenarios':scenarios}
-        for scenario in scenarios.values():
-            if scenario.get('enabled') is True:scenario.pop('enabled')
+        plan={'version':2,'name':self.source.stem,'headerProfiles':self.groups,'profiles':{'recorded':{'default':True,'variables':constants}},'flows':flows,'tests':tests}
+        for test in tests.values():
+            if test.get('enabled') is True:test.pop('enabled')
         original_group_count = len(self.groups)
         plan = optimize(plan)
         self.groups = plan['headerProfiles']
         self.out.mkdir(parents=True,exist_ok=False)
         for name,code in self.scripts.items():target=self.out/name;target.parent.mkdir(exist_ok=True);target.write_text(code)
         (self.out/'plan.yaml').write_text(yaml_text(plan))
-        report={'source':str(self.source),'sha256':hashlib.sha256(raw).hexdigest(),'flows':self.inventory,'groovyScripts':self.counts['groovyScripts'],'javascriptFiles':len(self.scripts),'headerGroups':len(self.groups),'headerGroupsBeforeOptimization':original_group_count,'sourceMapping':self.mapping,'notes':['Original and CSV account file are unchanged.','Disabled backup is kept as a disabled scenario.','Transaction delays precede transaction timing, matching BreakTest; Validate skips waits.','Reviewed ticket logging scripts are translated from Groovy to JavaScript; JMeter runtime functions use JavaScript; response-header regex and HTML input extraction are native YAML. Unknown scripts fail conversion for explicit review.','Shared config defaults and validation stop-on-error are preserved; workload defaults are one user and the source loop count.']}
+        report={'source':str(self.source),'sha256':hashlib.sha256(raw).hexdigest(),'flows':self.inventory,'groovyScripts':self.counts['groovyScripts'],'javascriptFiles':len(self.scripts),'headerGroups':len(self.groups),'headerGroupsBeforeOptimization':original_group_count,'sourceMapping':self.mapping,'notes':['Original and CSV account file are unchanged.','Disabled backup is kept as a disabled test.','Transaction delays precede transaction timing, matching BreakTest; Validate skips waits.','Reviewed ticket logging scripts are translated from Groovy to JavaScript; JMeter runtime functions use JavaScript; response-header regex and HTML input extraction are native YAML. Unknown scripts fail conversion for explicit review.','Shared config defaults and validation stop-on-error are preserved; workload defaults are one user and the source loop count.']}
         (self.out/'conversion-report.json').write_text(json.dumps(report,indent=2))
         print(json.dumps({k:report[k] for k in ['flows','groovyScripts','javascriptFiles','headerGroups']},indent=2))
 

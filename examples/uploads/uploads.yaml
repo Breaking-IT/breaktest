@@ -39,7 +39,7 @@ flows:
             name2: ""
           headers:
             X-Header: ""
-scenarios:
+tests:
   once:
     workloads:
       - { flow: upload, users: 1, iterations: 1 }

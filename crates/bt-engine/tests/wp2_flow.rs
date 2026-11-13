@@ -66,7 +66,7 @@ fn fixture(body: &str) -> (PathBuf, bt_plan::load::Loaded, Arc<Mutex<Vec<String>
 }
 fn options() -> Options {
     Options {
-        scenario: None,
+        test: None,
         profile: None,
         workers: Some(1),
         insecure: false,
@@ -105,7 +105,7 @@ flows:
                   - call: exit
                   - request: {path: /never}
       - request: {path: /end}
-scenarios: {test: {workloads: [{flow: main, users: 1, iterations: 2}]}}
+tests: {test: {workloads: [{flow: main, users: 1, iterations: 2}]}}
 "#,
     );
     let compiled = bt_engine::compile(&p).unwrap();
@@ -151,7 +151,7 @@ flows:
           options:
             - {steps: [{request: {path: /random-a}}]}
             - {steps: [{request: {path: /random-b}}]}
-scenarios: {test: {workloads: [{flow: main, users: 1, iterations: 6}]}}
+tests: {test: {workloads: [{flow: main, users: 1, iterations: 6}]}}
 "#,
     );
     assert_eq!(run(&p).errors(), 0);
@@ -163,12 +163,12 @@ scenarios: {test: {workloads: [{flow: main, users: 1, iterations: 6}]}}
     std::fs::remove_dir_all(dir).unwrap();
 }
 #[test]
-fn scenario_and_user_lifecycle_survive_stop_test() {
+fn test_and_user_lifecycle_survive_stop_test() {
     let (dir, p, seen) = fixture(
         r#"
 flows:
-  before: {steps: [{request: {path: /scenario-setup}}]}
-  after: {steps: [{request: {path: /scenario-teardown}}]}
+  before: {steps: [{request: {path: /test-setup}}]}
+  after: {steps: [{request: {path: /test-teardown}}]}
   main:
     setup: [{set: {ready: yes}}, {request: {path: /user-setup}}]
     teardown: [{request: {path: '/user-teardown-${ready}'}}]
@@ -176,7 +176,7 @@ flows:
       - request: {path: /body}
       - stop: test
       - request: {path: /never}
-scenarios:
+tests:
   test:
     setup: [before]
     teardown: [after]
@@ -187,11 +187,11 @@ scenarios:
     assert_eq!(
         *seen.lock().unwrap(),
         vec![
-            "/scenario-setup",
+            "/test-setup",
             "/user-setup",
             "/body",
             "/user-teardown-yes",
-            "/scenario-teardown"
+            "/test-teardown"
         ]
     );
     std::fs::remove_dir_all(dir).unwrap();
@@ -206,7 +206,7 @@ flows:
     setup: [{{request: {{path: /setup}}}}]
     teardown: [{{request: {{path: /teardown}}}}]
     steps: [{{request: {{path: /body}}}}, {{stop: {action}}}, {{request: {{path: /never}}}}]
-scenarios: {{test: {{workloads: [{{flow: main, users: 1, iterations: 3}}]}}}}
+tests: {{test: {{workloads: [{{flow: main, users: 1, iterations: 3}}]}}}}
 "#
         ));
         run(&p);
@@ -235,7 +235,7 @@ flows:
             - sample: {name: script-ok, script: {inline: 'vars.set("sample", "ok");'}}
             - sample: {name: script-fails, script: {inline: 'fail("expected");'}}
       - request: {path: '/after-${sample}'}
-scenarios: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}
+tests: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}
 "#,
     );
     let s = run(&p);
@@ -264,7 +264,7 @@ flows:
       - percent: {of: 101, steps: []}
       - choose: {by: weight, options: [{weight: 0, steps: []}]}
       - timeBox: {for: 0ms, steps: []}
-scenarios: {}
+tests: {}
 "#;
     let p = bt_plan::check_text(std::path::Path::new("/tmp/wp2-invalid.yaml"), text);
     for code in [
@@ -296,7 +296,7 @@ flows:
     setup: [{{request: {{path: /setup}}}}]
     teardown: [{{request: {{path: /cleanup}}}}]
     steps: [{{request: {{path: /body}}}}, {{think: 40ms}}]
-scenarios: {{test: {{workloads: [{workload}]}}}}
+tests: {{test: {{workloads: [{workload}]}}}}
 "#
         ));
         let s = run(&p);
@@ -310,14 +310,14 @@ scenarios: {{test: {{workloads: [{workload}]}}}}
     }
 }
 #[test]
-fn scenario_setup_failure_skips_load_but_still_cleans_up() {
+fn test_setup_failure_skips_load_but_still_cleans_up() {
     let (dir, p, seen) = fixture(
         r#"
 flows:
   before: {steps: [{dummy: {name: setup-failed, status: 500}}]}
   after: {steps: [{request: {path: /cleanup}}]}
   main: {steps: [{request: {path: /never}}]}
-scenarios: {test: {setup: [before], teardown: [after], workloads: [{flow: main, users: 1, iterations: 1}]}}
+tests: {test: {setup: [before], teardown: [after], workloads: [{flow: main, users: 1, iterations: 1}]}}
 "#,
     );
     assert_eq!(run(&p).errors(), 1);
@@ -333,7 +333,7 @@ flows:
     steps:
       - timeBox: {for: 5ms, steps: [{repeat: {count: 1000000000, steps: [{set: {x: y}}]}}]}
       - request: {path: /after}
-scenarios: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}
+tests: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}
 "#,
     );
     let start = std::time::Instant::now();
@@ -361,7 +361,7 @@ flows:
           condition: 'true'
           steps: [{request: {path: /while}}, {stop: loop}, {request: {path: /never}}]
       - request: {path: /after}
-scenarios: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}
+tests: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}
 "#,
     );
     assert_eq!(run(&p).errors(), 0);
@@ -387,7 +387,7 @@ flows:
                   - {when: first, steps: [{request: {path: /first}}]}
                   - {when: named, steps: [{request: {path: /named}}]}
                   - {when: default, default: true, steps: [{request: {path: /fallback}}]}
-scenarios: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}
+tests: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}
 "#,
     );
     assert_eq!(run(&p).errors(), 0);
@@ -399,14 +399,14 @@ scenarios: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}
 }
 
 #[test]
-fn scenario_lifecycle_supports_http2_connection_tasks() {
+fn test_lifecycle_supports_http2_connection_tasks() {
     let (dir, mut p, seen) = fixture(
         r#"
 flows:
   before: {steps: [{request: {path: /setup-h2}}]}
   after: {steps: [{request: {path: /cleanup-h2}}]}
   main: {steps: [{request: {path: /body-h2}}]}
-scenarios: {test: {setup: [before], teardown: [after], workloads: [{flow: main, users: 1, iterations: 1}]}}
+tests: {test: {setup: [before], teardown: [after], workloads: [{flow: main, users: 1, iterations: 1}]}}
 "#,
     );
     p.plan.as_mut().unwrap().defaults.http.version = Some(bt_plan::model::HttpVersion::Http2);

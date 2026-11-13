@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Plan",
-  "description": "A test plan: what users do (flows), how many do it (scenarios) and against what (profiles).",
+  "description": "A test plan: what users do (flows), how many do it (tests) and against what (profiles).",
   "type": "object",
   "properties": {
     "version": {
@@ -47,14 +47,14 @@
       }
     },
     "flows": {
-      "description": "What a user does, keyed by id.",
+      "description": "What a user does, keyed by id. In a project, also one file per flow in `flows/`.",
       "type": "object",
       "additionalProperties": {
         "$ref": "#/$defs/Flow"
       }
     },
     "fragments": {
-      "description": "Reusable blocks invoked by `call`; recursion is rejected.",
+      "description": "Reusable blocks invoked by `call`; recursion is rejected. In a project, also one file\nper block in `shared/`.",
       "type": "object",
       "additionalProperties": {
         "$ref": "#/$defs/Fragment"
@@ -69,19 +69,18 @@
       "format": "uint64",
       "minimum": 0
     },
-    "scenarios": {
+    "tests": {
       "description": "Workloads: how many users run which flow, and how.",
       "type": "object",
       "additionalProperties": {
-        "$ref": "#/$defs/Scenario"
+        "$ref": "#/$defs/LoadTest"
       }
     }
   },
   "additionalProperties": false,
   "required": [
     "version",
-    "name",
-    "flows"
+    "name"
   ],
   "$defs": {
     "Defaults": {
@@ -2549,7 +2548,7 @@
         "steps"
       ]
     },
-    "Scenario": {
+    "LoadTest": {
       "type": "object",
       "properties": {
         "setup": {
@@ -2567,7 +2566,7 @@
           }
         },
         "enabled": {
-          "description": "The enabled scenario runs by default; `--scenario` picks another.",
+          "description": "The enabled test runs by default; `--test` picks another.",
           "type": "boolean",
           "default": true
         },

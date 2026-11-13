@@ -38,7 +38,7 @@ fragments:
   checkout:
     steps:
       - dummy: {name: Checkout, status: 200}
-scenarios:
+tests:
   load:
     order: sequence
     workloads:

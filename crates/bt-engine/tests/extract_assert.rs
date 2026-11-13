@@ -71,7 +71,7 @@ fn server() -> String {
 }
 
 fn plan(steps: &str) -> String {
-    format!("version: 2\nname: WP4\ndefaults:\n  http: {{baseUrl: {}}}\nflows:\n  main:\n    steps:\n{steps}\nscenarios:\n  test:\n    workloads: [{{flow: main, users: 1, iterations: 1}}]\n", server())
+    format!("version: 2\nname: WP4\ndefaults:\n  http: {{baseUrl: {}}}\nflows:\n  main:\n    steps:\n{steps}\ntests:\n  test:\n    workloads: [{{flow: main, users: 1, iterations: 1}}]\n", server())
 }
 
 fn run(name: &str, yaml: &str) -> Summary {
@@ -83,7 +83,7 @@ fn run(name: &str, yaml: &str) -> Summary {
     let problems: Vec<String> = loaded.diagnostics.iter().filter(|d| d.severity == bt_plan::Severity::Error).map(|d| d.to_string()).collect();
     assert!(problems.is_empty(), "{}", problems.join("\n"));
     let program = bt_engine::compile(&loaded).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
-    let options = Options { scenario: None, profile: None, workers: Some(1), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None };
+    let options = Options { test: None, profile: None, workers: Some(1), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None };
     bt_engine::run(Arc::new(program), &options).unwrap()
 }
 

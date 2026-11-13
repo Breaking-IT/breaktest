@@ -51,8 +51,8 @@ def replay(source, directory, binary):
         for key in profile.get('variables',{}):
             if key.startswith('origin_'):profile['variables'][key]=f'http://127.0.0.1:{server.server_port}'
     # Continue after unavailable recorded resources to exercise the entire flow.
-    for scenario in plan['scenarios'].values():
-        for workload in scenario['workloads']:workload['onError']='continue'
+    for test in plan['tests'].values():
+        for workload in test['workloads']:workload['onError']='continue'
     path=directory/'replay.yaml';path.write_text(yaml_text(plan))
     try:
         result=subprocess.run([str(binary),'validate',str(path),'--events'],capture_output=True,text=True,timeout=120)

@@ -368,10 +368,10 @@ impl<'a> Converter<'a> {
         for (e,path) in &blocks { let id = unique(slug(&e.name), &fragment_values); fragment_values.insert(id.clone(),Value::Null); self.fragment_ids.push((path.clone(),id)); }
         // Everything outside the thread groups applies to all of them.
         let mut global = Scope::default();
-        let (mut groups, mut scenarios) = (Vec::new(), Vec::new());
+        let (mut groups, mut tests) = (Vec::new(), Vec::new());
         // A rate limit outside the thread groups applies to each workload whole.
         self.at_group_top = true;
-        self.gather(&root.children, &mut global, &mut groups, &mut scenarios);
+        self.gather(&root.children, &mut global, &mut groups, &mut tests);
         self.at_group_top = false;
         self.base = request::origin(&global.http.protocol, &global.http.domain, &global.http.port).or_else(|| Self::common_origin(root));
 
@@ -455,31 +455,31 @@ impl<'a> Converter<'a> {
         plan.insert("flows".into(), flows);
         fragment_values.extend(std::mem::take(&mut self.module_fragments));
         if !fragment_values.is_empty() { plan.insert("fragments".into(),Value::Object(fragment_values)); }
-        let classic = scenarios.is_empty();
-        let mut scenarios = self.scenarios(&scenarios, &flow_of);
+        let classic = tests.is_empty();
+        let mut tests = self.tests(&tests, &flow_of);
         // "Run Thread Groups consecutively".
         if classic && root.flag("TestPlan.serialize_threadgroups", false)
-            && let Some(map) = scenarios.as_object_mut()
+            && let Some(map) = tests.as_object_mut()
         {
-            for scenario in map.values_mut().filter_map(Value::as_object_mut) {
-                scenario.insert("order".into(), json!("sequence"));
+            for test in map.values_mut().filter_map(Value::as_object_mut) {
+                test.insert("order".into(), json!("sequence"));
             }
         }
-        if let Some(map) = scenarios.as_object_mut() { for scenario in map.values_mut().filter_map(Value::as_object_mut) {
-            if !setup_flows.is_empty() { scenario.insert("setup".into(),json!(setup_flows)); }
-            if !teardown_flows.is_empty() { scenario.insert("teardown".into(),json!(teardown_flows)); }
+        if let Some(map) = tests.as_object_mut() { for test in map.values_mut().filter_map(Value::as_object_mut) {
+            if !setup_flows.is_empty() { test.insert("setup".into(),json!(setup_flows)); }
+            if !teardown_flows.is_empty() { test.insert("teardown".into(),json!(teardown_flows)); }
         } }
-        if scenarios.as_object().is_some_and(|map| !map.is_empty()) {
-            plan.insert("scenarios".into(), scenarios);
+        if tests.as_object().is_some_and(|map| !map.is_empty()) {
+            plan.insert("tests".into(), tests);
         }
         Value::Object(plan)
     }
 
-    /// Sorts the elements outside thread groups: sections, profiles, scenarios, configuration.
-    fn gather(&mut self, children: &'a [Element], global: &mut Scope, groups: &mut Vec<&'a Element>, scenarios: &mut Vec<&'a Element>) {
+    /// Sorts the elements outside thread groups: sections, profiles, tests, configuration.
+    fn gather(&mut self, children: &'a [Element], global: &mut Scope, groups: &mut Vec<&'a Element>, tests: &mut Vec<&'a Element>) {
         for child in children {
             match child.class.as_str() {
-                "ThreadGroupsSection" | "ProfilesSection" | "ScenariosSection" | "TestFragmentsSection" => self.gather(&child.children, global, groups, scenarios),
+                "ThreadGroupsSection" | "ProfilesSection" | "ScenariosSection" | "TestFragmentsSection" => self.gather(&child.children, global, groups, tests),
                 // An empty section says nothing.
                 _ if child.class.ends_with("Section") && child.children.is_empty() => {}
                 "SharedProfile" => self.collect(&child.children, global),
@@ -489,7 +489,7 @@ impl<'a> Converter<'a> {
                     self.record(child, Outcome::Converted);
                 }
                 "Profile" => self.record(child, Outcome::Review("only the default profile is converted; a plan profile holds variables, not settings (WP7)".into())),
-                "Scenario" => scenarios.push(child),
+                "Scenario" => tests.push(child),
                 "ThreadGroup" | "SetupThreadGroup" | "PostThreadGroup" | "CustomThreadGroup" | "OpenModelThreadGroup" => groups.push(child),
                 "TestFragmentController" if child.enabled => {},
                 _ => match kind(&child.class) {

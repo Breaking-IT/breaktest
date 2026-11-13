@@ -23,13 +23,13 @@ test('form changes retain comments, unknown properties and string types',()=>{
 });
 
 test('forms find nested schemas for all parity controls and structured values',()=>{
-  for(const field of ['maxRate','rateScope','startAfter','stages']) assert.ok(schemaVariants(schemaAt(['scenarios','load','workloads',0,field])).length);
+  for(const field of ['maxRate','rateScope','startAfter','stages']) assert.ok(schemaVariants(schemaAt(['tests','load','workloads',0,field])).length);
   for(const field of ['from','which','required','xpath','boundary']) assert.ok(schemaVariants(schemaAt([...path,'extract','token',field])).length);
   const input=schemaAt([...path,'extract','token','from']);
   assert.ok(schemaVariants(input)[variantIndex(input,{variable:'page'})].properties?.variable);
   const status=schemaAt([...path,'assert',0,'status']);
   assert.equal(schemaVariants(status)[variantIndex(status,[200,'3xx'])].type,'array');
-  const stage=schemaAt(['scenarios','load','workloads',0,'stages',0]);
+  const stage=schemaAt(['tests','load','workloads',0,'stages',0]);
   assert.ok(schemaVariants(stage)[0].properties.rampTo);
   const step=schemaAt(['flows','browse','steps',0]);
   assert.ok(schemaVariants(step)[variantIndex(step,{choose:{by:'random',options:[]}})].properties.choose);
@@ -118,7 +118,7 @@ test('browser outline exposes parity nodes at native document paths',async()=>{
     teardown: [{stop: user}]
 fragments:
   reusable: {steps: []}
-scenarios:
+tests:
   load: {workloads: [{flow: main, users: 1}]}
 `);
   const outline=previewOutline(doc);
@@ -126,15 +126,15 @@ scenarios:
   const flow=outline.find(n=>n.kind==='flow')!;
   assert.deepEqual(flow.children.map(n=>n.kind),['counter','once','stop']);
   assert.deepEqual(flow.children[1].children[0].children[0].path,['flows','main','steps','0','once','0','choose','options','0','steps','0','dummy']);
-  assert.deepEqual(outline.find(n=>n.kind==='scenario')!.children[0].path,['scenarios','load','workloads','0']);
+  assert.deepEqual(outline.find(n=>n.kind==='test')!.children[0].path,['tests','load','workloads','0']);
   assert.ok(outline.some(n=>n.kind==='fragment'));
 });
 
 test('const-based enums choose the existing value and complete all choices',()=>{
-  const scope=schemaAt(['scenarios','load','workloads',0,'rateScope']);
+  const scope=schemaAt(['tests','load','workloads',0,'rateScope']);
   const variants=schemaVariants(scope);
   assert.equal(variants[variantIndex(scope,'user')].const,'user');
   assert.equal(variants[variantIndex(scope,'workload')].const,'workload');
-  const source='scenarios:\n  load:\n    workloads:\n      - flow: main\n        rateScope: ';
+  const source='tests:\n  load:\n    workloads:\n      - flow: main\n        rateScope: ';
   assert.deepEqual(yamlSuggestions(source,source.length)?.options.map(o=>o.label),['workload','user']);
 });
