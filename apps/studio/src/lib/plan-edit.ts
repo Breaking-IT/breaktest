@@ -2,7 +2,7 @@ import { isMap, isSeq, parseDocument, type Node } from "yaml";
 
 export type Placement = "before" | "inside" | "after";
 export type TreeNode = { kind: string; path: string[] };
-const containers = new Set(["flow", "fragment", "transaction", "parallel", "repeat", "while", "forEach", "group", "once", "percent", "timeBox"]);
+const containers = new Set(["flow", "fragment", "transaction", "parallel", "background", "repeat", "while", "forEach", "group", "once", "percent", "timeBox"]);
 export function movable(node: TreeNode): boolean {
   // A flow or shared block that is a whole file of a project has nowhere to move to.
   if (!node.path.length) return false;
@@ -79,6 +79,7 @@ export const elements = [
   { kind: "request", label: "HTTP request", value: { name: "New request", path: "/" } },
   { kind: "transaction", label: "Transaction", value: { name: "New transaction", steps: [] } },
   { kind: "parallel", label: "Parallel controller", value: { steps: [] } },
+  { kind: "background", label: "Background (fork)", value: { name: "Keep alive", steps: [] } },
   { kind: "repeat", label: "Repeat controller", value: { count: 1, steps: [] } },
   { kind: "while", label: "While controller", value: { condition: "false", steps: [] } },
   { kind: "if", label: "If controller", value: { condition: "true", then: [] } },
@@ -132,7 +133,7 @@ export function insertNode(text: string, target: TreeNode | null, kind: string, 
 
 export const elementGroups = [
   {label: 'Samplers', kinds: ['request', 'script', 'sample', 'dummy']},
-  {label: 'Controllers', kinds: ['transaction', 'parallel', 'repeat', 'while', 'if', 'forEach', 'group', 'once', 'percent', 'choose', 'timeBox', 'stop']},
+  {label: 'Controllers', kinds: ['transaction', 'parallel', 'background', 'repeat', 'while', 'if', 'forEach', 'group', 'once', 'percent', 'choose', 'timeBox', 'stop']},
   {label: 'Timers', kinds: ['think', 'throttle']},
   {label: 'Data and configuration', kinds: ['csv', 'set', 'counter', 'random', 'include', 'call']},
 ];

@@ -49,6 +49,8 @@ pub struct Program {
     pub csv_sources: usize,
     /// Number of per-user rate limits, for each user's next turn.
     pub user_turns: usize,
+    /// Whether any flow has a `background` step: users then drive background branches.
+    pub background: bool,
     /// Proxy, fixed host addresses, source address, keep-alive and cache.
     pub http: Arc<crate::settings::HttpSettings>,
     /// Credentials by URL prefix, first match wins.
@@ -163,13 +165,14 @@ struct Compiler<'a> {
     errors: Vec<String>,
     /// Per-user rate limits handed out so far.
     user_turns: usize,
+    background: bool,
 }
 
 /// Compiles a plan that passed `bt check`. Errors here are features the engine does not
 /// run yet, or values that only fail when built (a JSONPath, a header name).
 pub fn compile(loaded: &Loaded) -> Result<Program, Vec<String>> {
     let Some(plan) = &loaded.plan else { return Err(vec!["the plan could not be read".into()]) };
-    let mut c = Compiler { routes: Vec::new(), loaded, plan, slots: IndexMap::new(), csv_sources: 0, scripts: Vec::new(), errors: Vec::new(), user_turns: 0 };
+    let mut c = Compiler { routes: Vec::new(), loaded, plan, slots: IndexMap::new(), csv_sources: 0, scripts: Vec::new(), errors: Vec::new(), user_turns: 0, background: false };
 
     let mut profiles = IndexMap::new();
     for (name, profile) in &plan.profiles {
@@ -223,6 +226,7 @@ pub fn compile(loaded: &Loaded) -> Result<Program, Vec<String>> {
         params: Default::default(),
         csv_sources: if c.csv_sources == 0 { 0 } else { c.csv_sources + 1 },
         user_turns: c.user_turns,
+        background: c.background,
     })
 }
 

@@ -37,6 +37,115 @@ pub(super) fn condition(raw: &str) -> (String, bool) {
     (expression, review)
 }
 
+/// The BreakTest fork's structured If/While conditions (`<prefix>.conditions`: operand,
+/// operator, operand; `<prefix>.conditionMatch` all or any). A native condition when every
+/// part has one, otherwise JavaScript (the native grammar has no negation). `None` when the
+/// element has none. The second value says whether someone should check it.
+fn structured_condition(element: &Element, prefix: &str) -> Option<(String, bool)> {
+    let Some(crate::jmx::Prop::List(list)) = element.prop(&format!("{prefix}.conditions")) else { return None };
+    let any = element.text(&format!("{prefix}.conditionMatch")).trim() == "any";
+    let field = |c: &Element, name: &str| c.text(&format!("{prefix}.condition.{name}")).to_owned();
+    let (mut native, mut script, mut review) = (Vec::new(), Vec::new(), false);
+    for (_, prop) in list {
+        let crate::jmx::Prop::Element(c) = prop else { continue };
+        let (a, b) = (field(c, "operand1"), field(c, "operand2"));
+        if a.trim().is_empty() && b.trim().is_empty() {
+            continue;
+        }
+        let operator = field(c, "operator");
+        let operator = if operator.trim().is_empty() { "equals" } else { operator.trim() };
+        let (na, mut nb) = (native_operand(&a), native_operand(&b));
+        if (operator.starts_with("greater_than") || operator.starts_with("less_than"))
+            && b.trim().parse::<f64>().is_ok_and(f64::is_finite)
+        {
+            nb = b.trim().to_owned();
+        }
+        let name = a.trim().strip_prefix("${").and_then(|n| n.strip_suffix('}')).unwrap_or(a.trim()).to_owned();
+        let literal = !b.contains("${");
+        native.push(match operator {
+            "equals" => Some(format!("{na} == {nb}")),
+            "not_equals" => Some(format!("{na} != {nb}")),
+            "contains" => Some(format!("{na} contains {nb}")),
+            "matches_regex" => Some(format!("{na} matches {}", native_operand(&format!("^(?:{b})$")))),
+            "starts_with" if literal => Some(format!("{na} matches {}", native_operand(&format!("^{}", regex::escape(&b))))),
+            "ends_with" if literal => Some(format!("{na} matches {}", native_operand(&format!("{}$", regex::escape(&b))))),
+            "greater_than" => Some(format!("{na} > {nb}")),
+            "greater_than_or_equal" => Some(format!("{na} >= {nb}")),
+            "less_than" => Some(format!("{na} < {nb}")),
+            "less_than_or_equal" => Some(format!("{na} <= {nb}")),
+            "exists" => Some(format!("defined({name})")),
+            _ => None,
+        });
+        let (ja, jb) = (script_operand(&a, &mut review), script_operand(&b, &mut review));
+        script.push(match operator {
+            "equals" => format!("{ja} === {jb}"),
+            "not_equals" => format!("{ja} !== {jb}"),
+            "contains" => format!("{ja}.includes({jb})"),
+            "not_contains" => format!("!{ja}.includes({jb})"),
+            "starts_with" => format!("{ja}.startsWith({jb})"),
+            "not_starts_with" => format!("!{ja}.startsWith({jb})"),
+            "ends_with" => format!("{ja}.endsWith({jb})"),
+            "not_ends_with" => format!("!{ja}.endsWith({jb})"),
+            "matches_regex" => format!("new RegExp(\"^(?:\" + {jb} + \")$\").test({ja})"),
+            "not_matches_regex" => format!("!new RegExp(\"^(?:\" + {jb} + \")$\").test({ja})"),
+            "greater_than" => format!("Number({ja}) > Number({jb})"),
+            "greater_than_or_equal" => format!("Number({ja}) >= Number({jb})"),
+            "less_than" => format!("Number({ja}) < Number({jb})"),
+            "less_than_or_equal" => format!("Number({ja}) <= Number({jb})"),
+            "exists" => format!("vars.has({})", serde_json::to_string(&name).unwrap()),
+            "not_exists" => format!("!vars.has({})", serde_json::to_string(&name).unwrap()),
+            other => {
+                review = true;
+                format!("false /* unknown operator {other} */")
+            }
+        });
+    }
+    if script.is_empty() {
+        return None;
+    }
+    let join = if any { " || " } else { " && " };
+    let wrap = |parts: Vec<String>| if parts.len() == 1 { parts.into_iter().next().unwrap() } else { parts.iter().map(|p| format!("({p})")).collect::<Vec<_>>().join(join) };
+    if native.iter().all(Option::is_some) {
+        let expression = wrap(native.into_iter().flatten().collect());
+        if bt_plan::condition::parse(&expression).is_some() {
+            return Some((expression, false));
+        }
+    }
+    Some((wrap(script), review))
+}
+
+/// An operand as the native grammar has it: a lone `${name}` as it is, anything else quoted
+/// as text (JMeter compares strings).
+fn native_operand(raw: &str) -> String {
+    let converted = text(raw);
+    let lone = converted.strip_prefix("${").and_then(|n| n.strip_suffix('}')).is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.'));
+    if lone {
+        return converted;
+    }
+    format!("'{}'", converted.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
+/// An operand as JavaScript text: variables read with `vars.get`, the rest as string literals.
+fn script_operand(raw: &str, review: &mut bool) -> String {
+    use std::sync::LazyLock;
+    static VARIABLE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_.]*)\}").expect("pattern"));
+    let mut parts = Vec::new();
+    let mut last = 0;
+    for found in VARIABLE.captures_iter(raw) {
+        let whole = found.get(0).unwrap();
+        if whole.start() > last {
+            parts.push(serde_json::to_string(&raw[last..whole.start()]).unwrap());
+        }
+        parts.push(format!("String(vars.get({}) ?? \"\")", serde_json::to_string(&found[1]).unwrap()));
+        last = whole.end();
+    }
+    if last < raw.len() || parts.is_empty() {
+        parts.push(serde_json::to_string(&raw[last..]).unwrap());
+    }
+    *review |= raw[last..].contains("${") || parts.iter().any(|p| p.contains("${"));
+    if parts.len() == 1 { parts.remove(0) } else { format!("({})", parts.join(" + ")) }
+}
+
 /// A simple Groovy or JEXL condition (`${__groovy("${x}" != "0")}`) as a native one, when
 /// it only compares variables and literals: `vars.get("x")` and `"${x}"` are `${x}`,
 /// `Integer.parseInt(...)` a number, `Math.random() < p` a draw from `random(...)`. `<` and `>`
@@ -385,6 +494,51 @@ impl Converter<'_> {
                 transaction.insert("steps".into(), Value::Array(steps));
                 Some(json!({ "transaction": transaction }))
             }
+            // The BreakTest fork's Fork Controller: its children run beside the rest of the flow.
+            "ForkController" => {
+                let mut background = Map::new();
+                background.insert("name".into(), json!(text(&element.name)));
+                // (JMX property, plan key, JMeter value → plan value); the first value of
+                // each is the default, except GRACEFUL for the iteration end.
+                type Choices = &'static [(&'static str, &'static str)];
+                let options: [(&str, &str, Choices); 4] = [
+                    ("ForkController.iteration_end_action", "onIterationEnd", &[("IMMEDIATE", "cancel"), ("GRACEFUL", "stop"), ("WAIT", "wait"), ("KEEP_RUNNING", "keep")]),
+                    ("ForkController.running_action", "ifRunning", &[("SKIP", "skip"), ("RESTART", "restart"), ("WAIT", "wait")]),
+                    ("ForkController.error_action", "onError", &[("CONTINUE", "continue"), ("STOP_FORK", "stop"), ("END_ITERATION_GRACEFUL", "endIteration"), ("END_ITERATION_IMMEDIATE", "endIterationNow")]),
+                    ("ForkController.final_stop_action", "onTestEnd", &[("GRACEFUL", "stop"), ("IMMEDIATE", "cancel")]),
+                ];
+                for (property, key, values) in options {
+                    let Some(given) = element.given(property) else { continue };
+                    match values.iter().find(|(jmeter, _)| *jmeter == given.trim()) {
+                        // The fork's defaults are the plan's: written only when they differ.
+                        Some((_, value)) if *value != values[if key == "onIterationEnd" { 1 } else { 0 }].1 => {
+                            background.insert(key.into(), json!(value));
+                        }
+                        Some(_) => {}
+                        None => notes.push(format!("{property} `{given}` is unknown; the default is used")),
+                    }
+                }
+                background.insert("steps".into(), Value::Array(steps));
+                Some(json!({ "background": background }))
+            }
+            // bzm - Parallel Controller: each child runs on its own, at most MAX_THREAD_NUMBER at
+            // once; with PARENT_SAMPLE they report as one sample.
+            "ParallelSampler" => {
+                let mut parallel = Map::new();
+                let limit = element.text("MAX_THREAD_NUMBER").trim().parse::<u32>().ok().filter(|n| *n > 0);
+                let max = match limit {
+                    Some(limit) if element.flag("LIMIT_MAX_THREAD_NUMBER", false) => limit,
+                    _ => steps.len().max(1) as u32,
+                };
+                parallel.insert("maxConcurrency".into(), json!(max));
+                parallel.insert("steps".into(), Value::Array(steps));
+                let parallel = json!({ "parallel": parallel });
+                Some(if element.flag("PARENT_SAMPLE", false) {
+                    json!({ "transaction": { "name": text(&element.name), "steps": [parallel] } })
+                } else {
+                    parallel
+                })
+            }
             "ParallelController" => {
                 let mut parallel = Map::new();
                 if let Ok(limit) = element
@@ -413,6 +567,13 @@ impl Converter<'_> {
                 Some(
                     json!({ "repeat": { "count": count, "index": loop_index(&element.name), "steps": steps } }),
                 )
+            }
+            "IfController" if element.text("IfController.condition").trim().is_empty() && structured_condition(element, "IfController").is_some() => {
+                let (expression, review) = structured_condition(element, "IfController").unwrap_or_default();
+                if review {
+                    notes.push("check the structured condition's JavaScript".into());
+                }
+                Some(json!({ "if": { "condition": expression, "then": steps } }))
             }
             "IfController" => {
                 // Without a condition JMeter never runs the children.
@@ -450,6 +611,13 @@ impl Converter<'_> {
             "RandomOrderController" => {
                 notes.push("the children run in the written order, not shuffled".into());
                 Some(json!({ "group": { "name": text(&element.name), "steps": steps } }))
+            }
+            "WhileController" if element.text("WhileController.condition").trim().is_empty() && structured_condition(element, "WhileController").is_some() => {
+                let (expression, review) = structured_condition(element, "WhileController").unwrap_or_default();
+                if review {
+                    notes.push("check the structured condition's JavaScript".into());
+                }
+                Some(json!({ "while": { "condition": expression, "steps": steps } }))
             }
             "WhileController" => {
                 let raw = element.text("WhileController.condition").trim().to_owned();

@@ -1,0 +1,359 @@
+//! `background` steps: branches that run beside the user's flow, for the same user and its
+//! variables (JMeter's fork controller).
+//!
+//! A branch is a future kept in the user's [`Backgrounds`]. Whatever is running for the user
+//! (an iteration, a pause between iterations, the end of the user) is wrapped in
+//! [`User::drive`], which polls the branches alongside it, so a branch can outlive the step and
+//! even the iteration that started it. A branch knows it is one through the `BRANCH` task-local:
+//! every step checks it before starting, so a graceful stop ends the branch before its next
+//! step at any depth, after the request in flight.
+
+use super::*;
+use bt_plan::model::{BackgroundEnd, BackgroundError, BackgroundFinal, IfRunning};
+use std::rc::Rc;
+use std::task::{Context, Poll, Waker};
+use tokio::sync::Notify;
+
+/// One started branch: how it is told to end, and whether it has.
+pub struct Branch {
+    /// The `background` step it came from.
+    key: usize,
+    on_iteration_end: BackgroundEnd,
+    on_test_end: BackgroundFinal,
+    on_error: BackgroundError,
+    /// Finish the step in flight, then end.
+    stop: Cell<bool>,
+    /// End at once: the driver drops the branch.
+    cancel: Cell<bool>,
+    /// A request or sample failed under an `onError` that ends something.
+    failed: Cell<bool>,
+    done: Cell<bool>,
+    ended: Notify,
+    /// Wakes the branch's pauses when it is told to stop.
+    interrupt: Notify,
+}
+
+impl Branch {
+    fn finish(&self) {
+        self.done.set(true);
+        self.ended.notify_waiters();
+    }
+    async fn ended(&self) {
+        loop {
+            let notified = self.ended.notified();
+            let mut notified = std::pin::pin!(notified);
+            notified.as_mut().enable();
+            if self.done.get() {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
+tokio::task_local! {
+    static BRANCH: Rc<Branch>;
+}
+
+type Future<'p> = Pin<Box<dyn std::future::Future<Output = ()> + 'p>>;
+
+/// A user's background branches.
+#[derive(Default)]
+pub struct Backgrounds<'p> {
+    branches: RefCell<Vec<Rc<Branch>>>,
+    futures: RefCell<Vec<(Rc<Branch>, Future<'p>)>>,
+    waker: RefCell<Option<Waker>>,
+    /// A branch ended the iteration: 1 before the main flow's next step, 2 at once.
+    end_iteration: Cell<u8>,
+    cut: Notify,
+    /// `keep` branches survive the iteration; not when the next iteration is a new user.
+    pub keep: Cell<bool>,
+}
+
+impl<'p> Backgrounds<'p> {
+    pub fn new() -> Self {
+        Backgrounds { keep: Cell::new(true), ..Default::default() }
+    }
+
+    fn wake(&self) {
+        if let Some(waker) = self.waker.borrow().as_ref() {
+            waker.wake_by_ref();
+        }
+    }
+
+    fn stop(&self, branch: &Branch, at_once: bool) {
+        if at_once {
+            branch.cancel.set(true);
+        }
+        branch.stop.set(true);
+        branch.interrupt.notify_waiters();
+        self.wake();
+    }
+
+    /// Polls every branch once; branches started meanwhile are polled too.
+    fn poll(&self, cx: &mut Context<'_>) {
+        {
+            let mut waker = self.waker.borrow_mut();
+            if !waker.as_ref().is_some_and(|w| w.will_wake(cx.waker())) {
+                *waker = Some(cx.waker().clone());
+            }
+        }
+        loop {
+            let mut list = std::mem::take(&mut *self.futures.borrow_mut());
+            if list.is_empty() {
+                break;
+            }
+            let mut finished = Vec::new();
+            list.retain_mut(|(branch, future)| {
+                if branch.cancel.get() || future.as_mut().poll(cx).is_ready() {
+                    finished.push(branch.clone());
+                    return false;
+                }
+                true
+            });
+            let started = std::mem::take(&mut *self.futures.borrow_mut());
+            let again = !started.is_empty();
+            list.extend(started);
+            *self.futures.borrow_mut() = list;
+            // `retain_mut` dropped them outside any borrow: a cancelled branch drops its request.
+            for branch in finished {
+                branch.finish();
+            }
+            if !again {
+                break;
+            }
+        }
+        self.branches.borrow_mut().retain(|b| !b.done.get());
+    }
+
+    async fn wait(&self, branches: &[Rc<Branch>]) {
+        for branch in branches {
+            branch.ended().await;
+        }
+    }
+
+    async fn cut(&self) {
+        loop {
+            let notified = self.cut.notified();
+            let mut notified = std::pin::pin!(notified);
+            notified.as_mut().enable();
+            if self.end_iteration.get() == 2 {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    /// Drops every branch without waiting; the last resort when a user goes away.
+    pub fn clear(&self) {
+        let futures = std::mem::take(&mut *self.futures.borrow_mut());
+        let branches = std::mem::take(&mut *self.branches.borrow_mut());
+        drop(futures);
+        for branch in branches {
+            branch.finish();
+        }
+    }
+}
+
+/// A user that background branches can hold on to. Dropping it drops the branches, which hold
+/// the user too.
+pub struct Held<'p>(Rc<User<'p>>);
+
+impl<'p> Held<'p> {
+    pub fn new(user: User<'p>) -> Self {
+        Held(Rc::new_cyclic(|me| {
+            let mut user = user;
+            user.me = me.clone();
+            user
+        }))
+    }
+}
+
+impl<'p> std::ops::Deref for Held<'p> {
+    type Target = User<'p>;
+    fn deref(&self) -> &User<'p> {
+        &self.0
+    }
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        if let Some(background) = &self.0.background {
+            background.clear();
+        }
+    }
+}
+
+impl<'p> User<'p> {
+    /// Runs `main` while this user's background branches run beside it.
+    pub async fn drive<F: std::future::Future>(&self, main: F) -> F::Output {
+        let Some(background) = &self.background else {
+            return main.await;
+        };
+        let mut main = std::pin::pin!(main);
+        std::future::poll_fn(|cx| {
+            if let Poll::Ready(value) = main.as_mut().poll(cx) {
+                return Poll::Ready(value);
+            }
+            background.poll(cx);
+            Poll::Pending
+        })
+        .await
+    }
+
+    /// Before each step: a branch told to stop ends here, and so does a main flow whose
+    /// iteration a branch ended.
+    #[inline]
+    pub(super) fn interrupted(&self) -> Option<Abort> {
+        let background = self.background.as_ref()?;
+        match BRANCH.try_with(|branch| branch.stop.get()) {
+            Ok(true) => Some(Abort::StopUser),
+            Ok(false) => None,
+            Err(_) => (background.end_iteration.get() != 0).then_some(Abort::NextIteration),
+        }
+    }
+
+    /// What a failed request or sample does: the workload's `onError`, or in a branch the
+    /// branch's own.
+    pub(super) fn error_abort(&self) -> Result<(), Abort> {
+        if self.background.is_some()
+            && let Ok(branch) = BRANCH.try_with(Rc::clone)
+        {
+            if branch.on_error == BackgroundError::Continue {
+                return Ok(());
+            }
+            branch.failed.set(true);
+            return Err(Abort::StopUser);
+        }
+        match self.on_error {
+            OnError::Continue => Ok(()),
+            OnError::NextIteration => Err(Abort::NextIteration),
+            OnError::StopUser => Err(Abort::StopUser),
+            OnError::StopTest => Err(Abort::StopTest),
+        }
+    }
+
+    /// Sleeps, or in a branch until the branch is told to stop.
+    pub(super) async fn sleep(&self, duration: Duration) {
+        if self.background.is_some()
+            && let Ok(branch) = BRANCH.try_with(Rc::clone)
+        {
+            let notified = branch.interrupt.notified();
+            let mut notified = std::pin::pin!(notified);
+            notified.as_mut().enable();
+            if branch.stop.get() {
+                return;
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(duration) => {}
+                _ = notified => {}
+            }
+            return;
+        }
+        tokio::time::sleep(duration).await;
+    }
+
+    /// A `background` step: starts its branch, unless one from this step still runs.
+    pub(super) async fn start_background(&self, step: &'p crate::program::Background) -> Result<(), Abort> {
+        let background = self.background.as_ref().expect("plans with background steps give users backgrounds");
+        let Some(me) = self.me.upgrade() else {
+            return self.execution_failed(&step.name, "background steps cannot run here", None);
+        };
+        let key = step as *const crate::program::Background as usize;
+        let running = background.branches.borrow().iter().find(|b| b.key == key && !b.done.get()).cloned();
+        if let Some(previous) = running {
+            match step.if_running {
+                IfRunning::Skip => return Ok(()),
+                IfRunning::Restart => {
+                    background.stop(&previous, false);
+                    previous.ended().await;
+                }
+                IfRunning::Wait => previous.ended().await,
+            }
+        }
+        let branch = Rc::new(Branch {
+            key,
+            on_iteration_end: step.on_iteration_end,
+            on_test_end: step.on_test_end,
+            on_error: step.on_error,
+            stop: Cell::new(false),
+            cancel: Cell::new(false),
+            failed: Cell::new(false),
+            done: Cell::new(false),
+            ended: Notify::new(),
+            interrupt: Notify::new(),
+        });
+        let steps: &'p [Node] = &step.steps;
+        let own = branch.clone();
+        let future = BRANCH.scope(branch.clone(), async move {
+            // Its result is its own: loop control, stops and failures end the branch only,
+            // unless `onError` says the iteration ends too.
+            let _ = me.run(steps, None).await;
+            if own.failed.get()
+                && !own.stop.get()
+                && let Some(background) = &me.background
+            {
+                match own.on_error {
+                    BackgroundError::EndIteration => background.end_iteration.set(background.end_iteration.get().max(1)),
+                    BackgroundError::EndIterationNow => {
+                        background.end_iteration.set(2);
+                        background.cut.notify_waiters();
+                    }
+                    BackgroundError::Continue | BackgroundError::Stop => {}
+                }
+            }
+        });
+        background.branches.borrow_mut().push(branch.clone());
+        background.futures.borrow_mut().push((branch, Box::pin(future)));
+        background.wake();
+        Ok(())
+    }
+
+    /// One iteration (or setup, or teardown) with its background branches: they run beside it,
+    /// may end it, and end with it as their `onIterationEnd` says.
+    pub(super) async fn with_branches(&self, main: impl std::future::Future<Output = Result<(), Abort>>) -> Result<(), Abort> {
+        let Some(background) = &self.background else {
+            return main.await;
+        };
+        self.drive(async {
+            background.end_iteration.set(0);
+            let result = tokio::select! {
+                biased;
+                _ = background.cut() => Err(Abort::NextIteration),
+                result = main => result,
+            };
+            let keep = background.keep.get();
+            let branches: Vec<Rc<Branch>> = background.branches.borrow().iter().filter(|b| !b.done.get()).cloned().collect();
+            let mut waits = Vec::new();
+            for branch in branches {
+                let end = match branch.on_iteration_end {
+                    BackgroundEnd::Keep if keep => continue,
+                    BackgroundEnd::Keep if branch.on_test_end == BackgroundFinal::Cancel => BackgroundEnd::Cancel,
+                    BackgroundEnd::Keep => BackgroundEnd::Stop,
+                    end => end,
+                };
+                match end {
+                    BackgroundEnd::Stop => background.stop(&branch, false),
+                    BackgroundEnd::Cancel => background.stop(&branch, true),
+                    BackgroundEnd::Wait | BackgroundEnd::Keep => {}
+                }
+                waits.push(branch);
+            }
+            background.wait(&waits).await;
+            background.end_iteration.set(0);
+            result
+        })
+        .await
+    }
+
+    /// Ends every branch as its `onTestEnd` says, or at once.
+    pub async fn end_background(&self, at_once: bool) {
+        let Some(background) = &self.background else { return };
+        let branches: Vec<Rc<Branch>> = background.branches.borrow().iter().filter(|b| !b.done.get()).cloned().collect();
+        for branch in &branches {
+            background.stop(branch, at_once || branch.on_test_end == BackgroundFinal::Cancel);
+        }
+        self.drive(background.wait(&branches)).await;
+        background.clear();
+    }
+}

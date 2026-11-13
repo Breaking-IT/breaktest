@@ -330,8 +330,8 @@ impl Converter<'_> {
         if !scope.before.is_empty() {
             request.insert("before".into(), Value::Array(scope.before.clone()));
         }
-        if !scope.after.is_empty() {
-            request.insert("after".into(), Value::Array(scope.after.clone()));
+        if !scope.after.is_empty() || !scope.assert_hooks.is_empty() {
+            request.insert("after".into(), Value::Array(scope.after.iter().chain(&scope.assert_hooks).cloned().collect()));
         }
         if !scope.extract.is_empty() {
             request.insert("extract".into(), Value::Object(scope.extract.iter().cloned().collect()));

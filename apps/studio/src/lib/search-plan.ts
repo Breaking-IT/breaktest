@@ -91,7 +91,7 @@ export function cleanupEmptyControllers(text:string):string {
     if(!isSeq(sequence))return;
     for(let index=sequence.items.length-1;index>=0;index--){
       const step=sequence.items[index];if(!isMap(step))continue;
-      for(const kind of ['transaction','parallel','repeat','while','if','forEach']){
+      for(const kind of ['transaction','parallel','background','repeat','while','if','forEach']){
         const controller=step.get(kind,true);if(!isMap(controller))continue;
         const branches=kind==='if'?['then','else']:['steps'];
         for(const branch of branches)clean(controller.get(branch,true));

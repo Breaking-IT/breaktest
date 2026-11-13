@@ -8,7 +8,7 @@ export async function inlineScriptFiles(text:string,read:(reference:string)=>Pro
     script(step.get('script',true));
     const request=step.get('request',true);
     if(isMap(request))for(const phase of ['before','after']){const hooks=request.get(phase,true);if(isSeq(hooks))for(const hook of hooks.items)if(isMap(hook))script(hook.get('script',true));}
-    for(const kind of ['transaction','parallel','repeat','while','if','forEach']){const group=step.get(kind,true);if(isMap(group))for(const branch of ['steps','then','else'])steps(group.get(branch,true));}
+    for(const kind of ['transaction','parallel','background','repeat','while','if','forEach']){const group=step.get(kind,true);if(isMap(group))for(const branch of ['steps','then','else'])steps(group.get(branch,true));}
   }}
   const flows=doc.get('flows',true);if(isMap(flows))for(const pair of flows.items)if(isMap(pair.value))steps(pair.value.get('steps',true));
   const cache=new Map<string,Promise<string>>();
