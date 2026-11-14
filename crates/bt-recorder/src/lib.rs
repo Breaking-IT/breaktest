@@ -1,3 +1,6 @@
 //! Creating plans from recordings.
 
+pub mod correlate;
+pub mod curl;
 pub mod har;
+pub mod proxy;

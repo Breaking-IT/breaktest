@@ -456,6 +456,47 @@ fn har_preview_is_read_only_and_export_stays_in_root() {
     );
 }
 #[test]
+fn curl_import_previews_writes_and_never_reads_named_files() {
+    let f = Fixture::new();
+    f.write("secret.txt", "TOP_SECRET_FILE_CONTENT");
+    let mut server = f.server();
+    let preview = server
+        .call("import_curl", &json!({"command":"curl -X POST https://example.invalid/api -H 'X-Key: 1' -d @secret.txt"}))
+        .unwrap();
+    let yaml = preview["yaml"].as_str().unwrap();
+    assert!(yaml.contains("method: POST") && yaml.contains("X-Key"), "{yaml}");
+    assert!(!yaml.contains("TOP_SECRET"), "{yaml}");
+    assert!(preview["report"]["notes"].to_string().contains("not read here"));
+    server
+        .call("import_curl", &json!({"command":"curl https://example.invalid/","out":"from-curl"}))
+        .unwrap();
+    assert!(f.path.join("from-curl/plan.yaml").is_file());
+    assert!(server.call("import_curl", &json!({"command":"wget https://example.invalid/"})).is_err());
+    assert!(super::tools_list(false).iter().any(|t| t["name"] == "import_curl"), "import_curl is advertised");
+}
+#[cfg(unix)]
+#[test]
+fn correlation_suggest_lists_rule_matches_with_their_extractor() {
+    let f = Fixture::new();
+    f.write("plan.yaml", RUN_PLAN);
+    let first = json!({"type":"sample","kind":"request","name":"token","ok":true,"sourcePath":["flows","main","steps","0"],"url":"https://example.invalid/oauth/token","responseBody":"{\"access_token\":\"tok-abcdef123\"}"});
+    let second = json!({"type":"sample","kind":"request","name":"orders","ok":true,"sourcePath":["flows","main","steps","1"],"url":"https://example.invalid/orders","requestHeaders":"GET /orders HTTP/1.1\nauthorization: Bearer tok-abcdef123\n"});
+    let exe = fake_engine(&f, &format!("printf '%s\\n' '{first}' '{second}'"));
+    let mut server = Server::new(&f.path, exe, false, false).unwrap();
+    server.call("plan_open", &json!({"path":"plan.yaml"})).unwrap();
+    assert_eq!(server.call("validate", &json!({})).unwrap()["started"], true);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while server.call("run_status", &json!({})).unwrap()["state"] != "finished" {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let suggested = server.call("correlation_suggest", &json!({})).unwrap();
+    let rule = &suggested["rules"][0];
+    assert_eq!(rule["rule"], "oauth-access-token", "{suggested}");
+    assert_eq!(rule["extractor"], json!({"jsonpath":"$.access_token"}));
+    assert_eq!(rule["laterRequests"][0]["name"], "orders");
+}
+#[test]
 fn jmx_preview_does_not_read_external_assets_or_inflate_zip() {
     let f = Fixture::new();
     let outside = Fixture::new();

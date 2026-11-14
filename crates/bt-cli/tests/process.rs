@@ -438,3 +438,159 @@ fn validate_without_tests_runs_each_flow_once() {
     }
     std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn import_curl_sends_what_the_command_sends() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for mut socket in listener.incoming().flatten() {
+            socket.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+            let mut seen = Vec::new();
+            let mut buf = [0; 4096];
+            while let Ok(n) = socket.read(&mut buf) {
+                if n == 0 { break; }
+                seen.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&seen);
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let length = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap())).unwrap_or(0);
+                    if body.len() >= length { break; }
+                }
+            }
+            let _ = tx.send(String::from_utf8_lossy(&seen).into_owned());
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        }
+    });
+    let dir = std::env::temp_dir().join(format!("bt-curl-cli-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let plan = dir.join("plan.yaml");
+    let command = format!("curl 'http://{address}/api/items?x=1' -X PATCH -H 'X-Token: abc' -b 'sid=42' --data-raw '{{\"n\":1}}' -H 'Content-Type: application/json'");
+    let output = Command::new(env!("CARGO_BIN_EXE_bt")).args(["import-curl", &command, "--out"]).arg(&plan).output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).output().unwrap();
+    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    let sent = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let lower = sent.to_ascii_lowercase();
+    assert!(sent.starts_with("PATCH /api/items?x=1 HTTP/1.1"), "{sent}");
+    assert!(lower.contains("x-token: abc") && lower.contains("cookie: sid=42") && lower.contains("content-type: application/json"), "{sent}");
+    assert!(sent.ends_with("{\"n\":1}"), "{sent}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A server that hands out a new CSRF token with every form and accepts only the latest.
+fn token_server() -> std::net::SocketAddr {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let mut issued = 0u32;
+        for mut socket in listener.incoming().flatten() {
+            socket.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+            let mut seen = Vec::new();
+            let mut buf = [0; 4096];
+            while let Ok(n) = socket.read(&mut buf) {
+                if n == 0 { break; }
+                seen.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&seen);
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let length = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap())).unwrap_or(0);
+                    if body.len() >= length { break; }
+                }
+            }
+            let text = String::from_utf8_lossy(&seen).into_owned();
+            let (status, body) = if text.starts_with("GET /form") {
+                issued += 1;
+                ("200 OK", format!(r#"<form><input type="hidden" name="_csrf" value="live-token-{issued:06}"></form>"#))
+            } else if text.ends_with(&format!("_csrf=live-token-{issued:06}&item=7")) {
+                ("200 OK", "saved".to_owned())
+            } else {
+                ("403 Forbidden", "bad token".to_owned())
+            };
+            let _ = socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+        }
+    });
+    address
+}
+
+#[test]
+fn har_import_correlates_a_csrf_token_so_the_replay_passes() {
+    let address = token_server();
+    let dir = std::env::temp_dir().join(format!("bt-har-correlate-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let har = serde_json::json!({"log": {"entries": [
+        {"startedDateTime": "2026-11-10T10:00:00.000Z", "time": 20, "serverIPAddress": "127.0.0.1",
+         "request": {"method": "GET", "url": format!("http://{address}/form"), "headers": []},
+         "response": {"status": 200, "headers": [{"name": "Content-Type", "value": "text/html"}],
+                      "content": {"mimeType": "text/html", "text": r#"<form><input type="hidden" name="_csrf" value="recorded-token-1"></form>"#}}},
+        {"startedDateTime": "2026-11-10T10:00:01.000Z", "time": 20, "serverIPAddress": "127.0.0.1",
+         "request": {"method": "POST", "url": format!("http://{address}/save"), "headers": [{"name": "Content-Type", "value": "application/x-www-form-urlencoded"}],
+                     "postData": {"mimeType": "application/x-www-form-urlencoded", "text": "_csrf=recorded-token-1&item=7"}},
+         "response": {"status": 200, "headers": [], "content": {"mimeType": "text/plain", "text": "saved"}}},
+    ]}});
+    let file = dir.join("recording.har");
+    std::fs::write(&file, har.to_string()).unwrap();
+    let import = |out: &str, extra: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("import-har").arg(&file).arg("--out").arg(dir.join(out)).args(["--delay", "none"]).args(extra).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(dir.join(out)).output().unwrap()
+    };
+    let correlated = import("correlated.yaml", &[]);
+    assert!(correlated.status.success(), "{}\n{}", String::from_utf8_lossy(&correlated.stdout), std::fs::read_to_string(dir.join("correlated.yaml")).unwrap());
+    assert!(std::fs::read_to_string(dir.join("correlated.yaml")).unwrap().contains("${spring_csrf_token}"));
+    let recorded = import("recorded.yaml", &["--no-correlate"]);
+    assert!(!recorded.status.success(), "the recorded token is refused: {}", String::from_utf8_lossy(&recorded.stdout));
+    let listed = Command::new(env!("CARGO_BIN_EXE_bt")).arg("import-har").arg(&file).arg("--correlations").output().unwrap();
+    let proposals: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(proposals[0]["id"], "spring-csrf-token@0:1");
+    assert_eq!(proposals[0]["targetLabels"][0], "POST /save");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn record_proxies_marks_transactions_from_stdin_and_writes_the_plan() {
+    let address = token_server();
+    let dir = std::env::temp_dir().join(format!("bt-record-cli-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .args(["record", "--port", "0", "--name", "Shop", "--out"]).arg(dir.join("plan.yaml"))
+        .arg("--ca-dir").arg(dir.join("ca"))
+        .stdin(Stdio::piped()).stderr(Stdio::piped()).stdout(Stdio::null())
+        .spawn().unwrap();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    let proxy = line.trim().strip_prefix("Recording on ").and_then(|r| r.split_whitespace().next()).expect(&line).to_owned();
+    let mut stdin = child.stdin.take().unwrap();
+    let send = |raw: String| {
+        let mut socket = std::net::TcpStream::connect(&proxy).unwrap();
+        socket.write_all(raw.as_bytes()).unwrap();
+        let mut out = String::new();
+        let _ = socket.read_to_string(&mut out);
+        out
+    };
+    // Each line is a transaction name; wait until the recorder has taken it.
+    let mut mark = |name: &str| {
+        writeln!(stdin, "{name}").unwrap();
+        let mut seen = String::new();
+        stderr.read_line(&mut seen).unwrap();
+        while !seen.contains(&format!("transaction `{name}`")) {
+            seen.clear();
+            stderr.read_line(&mut seen).unwrap();
+        }
+    };
+    mark("Open form");
+    assert!(send(format!("GET http://{address}/form HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n")).contains("live-token-"));
+    mark("Save");
+    send(format!("POST http://{address}/save HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 30\r\nConnection: close\r\n\r\n_csrf=live-token-000001&item=7"));
+    writeln!(stdin, "stop").unwrap();
+    let status = child.wait().unwrap();
+    assert!(status.success());
+    let plan = std::fs::read_to_string(dir.join("plan.yaml")).unwrap();
+    assert!(plan.contains("name: Open form") && plan.contains("name: Save") && plan.contains("${spring_csrf_token}"), "{plan}");
+    assert!(dir.join("plan.har").is_file() && dir.join("ca/ca.pem").is_file());
+    // The recorded plan replays: the token is taken from the form each time.
+    let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(dir.join("plan.yaml")).output().unwrap();
+    assert!(output.status.success(), "{}\n{plan}", String::from_utf8_lossy(&output.stdout));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
