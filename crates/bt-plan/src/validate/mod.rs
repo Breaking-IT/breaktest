@@ -15,6 +15,7 @@ mod extract;
 mod assert;
 mod data;
 mod workload;
+mod retry;
 
 
 struct Checker<'a> {
@@ -61,6 +62,7 @@ pub fn validate(loaded: &mut Loaded) {
     }
     for (id, fragment) in &plan.fragments { c.steps(0, &at(&[], &["fragments",id,"steps"]), &fragment.steps); }
     c.flow_graph();
+    c.end_if_failed_graph();
     c.tests();
     c.unknown_variables();
 }

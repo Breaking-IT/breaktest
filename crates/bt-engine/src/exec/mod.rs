@@ -22,8 +22,10 @@ mod extract;
 mod assert;
 mod workload;
 mod background;
+mod retry;
 
 pub use background::{Backgrounds, Held};
+pub use retry::Attempt;
 
 
 /// Why an iteration ends early.
@@ -34,6 +36,8 @@ pub enum Abort {
     NextIteration,
     StopUser,
     StopTest,
+    /// A step inside a `retry` failed: the attempt ends. Never leaves its `retry`.
+    FailedAttempt,
 }
 
 /// A running transaction: what its steps add up to.
@@ -75,6 +79,8 @@ pub struct User<'p> {
     pub me: std::rc::Weak<User<'p>>,
     /// Background branches; `None` when the plan has no `background` step.
     pub background: Option<Box<Backgrounds<'p>>>,
+    /// Something failed in this iteration; noted only when the plan has `endIfFailed`.
+    pub failed: Cell<bool>,
 }
 
 /// A response as assertions and extractors see it. The body is parsed as JSON at most once.
@@ -116,6 +122,7 @@ impl<'p> User<'p> {
             scripts,
             me: std::rc::Weak::new(),
             background: program.background.then(|| Box::new(Backgrounds::new())),
+            failed: Cell::new(false),
         }
     }
 

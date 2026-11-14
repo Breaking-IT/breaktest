@@ -506,6 +506,30 @@
           ]
         },
         {
+          "description": "Run steps again when one of them fails.",
+          "type": "object",
+          "properties": {
+            "retry": {
+              "$ref": "#/$defs/Retry"
+            }
+          },
+          "required": [
+            "retry"
+          ]
+        },
+        {
+          "description": "End the iteration, user or test when something in this iteration failed.",
+          "type": "object",
+          "properties": {
+            "endIfFailed": {
+              "$ref": "#/$defs/EndIfFailed"
+            }
+          },
+          "required": [
+            "endIfFailed"
+          ]
+        },
+        {
           "description": "Run steps a number of times.",
           "type": "object",
           "properties": {
@@ -1938,6 +1962,106 @@
           "description": "Stop at once.",
           "type": "string",
           "const": "cancel"
+        }
+      ]
+    },
+    "Retry": {
+      "description": "Run the steps again when one of them fails, up to `times` more attempts. An attempt ends at\nits first failure: a request, sample, dummy or script step that fails, whatever the\nworkload's `onError` says. After the last failed attempt the workload's `onError` applies.",
+      "type": "object",
+      "properties": {
+        "times": {
+          "description": "Attempts after the first: `times: 3` runs the steps at most four times.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "wait": {
+          "description": "Pause between attempts: a duration such as `500ms`, or `{min: 200ms, max: 2s}` for a\nrandom pause in that range. Default: no pause.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RetryWait"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "backoff": {
+          "description": "Multiply the pause by this after each attempt: with `wait: 1s` and `backoff: 2` the\npauses are 1s, 2s, 4s. At least 1. Default 1.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "report": {
+          "description": "Which attempts are results: `all` (default) records each attempt, `last` only the last\none, as if earlier attempts had `report: never`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RetryReport"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Step"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "times",
+        "steps"
+      ]
+    },
+    "RetryWait": {
+      "description": "The pause between attempts.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Duration"
+        },
+        {
+          "description": "Evenly spread between `min` and `max`.",
+          "$ref": "#/$defs/Range"
+        }
+      ]
+    },
+    "RetryReport": {
+      "description": "Which attempts of a `retry` are recorded.",
+      "oneOf": [
+        {
+          "description": "Every attempt's results, each carrying its attempt number.",
+          "type": "string",
+          "const": "all"
+        },
+        {
+          "description": "Only the last attempt: the one that succeeded, or the final one.",
+          "type": "string",
+          "const": "last"
+        }
+      ]
+    },
+    "EndIfFailed": {
+      "description": "End the iteration, the user or the test when a request, sample or script step of the\ncurrent iteration has failed so far (Gatling's `exitHereIfFailed`).",
+      "oneOf": [
+        {
+          "description": "Skip to the user's next iteration.",
+          "type": "string",
+          "const": "iteration"
+        },
+        {
+          "description": "Stop the user after its teardown.",
+          "type": "string",
+          "const": "user"
+        },
+        {
+          "description": "Stop the test; running iterations drain and teardowns run.",
+          "type": "string",
+          "const": "test"
         }
       ]
     },
