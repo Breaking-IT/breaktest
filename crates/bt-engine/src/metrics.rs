@@ -38,6 +38,40 @@ pub struct Sample<'a> {
     pub detail: Option<&'a bt_writer_db::ErrorDetail<'a>>,
 }
 
+/// A result held until its attempt is known to count (`retry` with `report: last`).
+pub struct Kept {
+    transaction_id: Option<String>,
+    transaction_started: Option<std::time::Instant>,
+    source_path: Option<Vec<String>>,
+    kind: Kind,
+    name: String,
+    ok: bool,
+    elapsed: Duration,
+    latency: Duration,
+    connect: Option<Duration>,
+    sent: u64,
+    received: u64,
+    status: u16,
+    error: Option<String>,
+    parent: Option<String>,
+    detail: Option<KeptDetail>,
+    end: std::time::SystemTime,
+    attempt: u32,
+    /// The `--events` line, made when the result happened.
+    event: Option<String>,
+}
+
+struct KeptDetail {
+    url: String,
+    assertions: String,
+    message: String,
+    request_headers: String,
+    response_headers: String,
+    response_body: Option<String>,
+    request_body: Option<String>,
+    protocol: String,
+}
+
 pub struct Stats {
     pub times: Histogram<u64>,
     /// Exact sum of sample microseconds, independent of histogram bucket rounding.
@@ -82,6 +116,8 @@ pub struct Recorder {
     pub json: bool,
     /// What happened since the last hand-over, per name, for the live view.
     pub window: Option<std::collections::HashMap<(Kind, String), Window>>,
+    /// The plan has a `retry`: results carry their attempt, and `report: last` holds them.
+    pub retry: bool,
 }
 
 /// A short stretch of results for one name.
@@ -95,38 +131,92 @@ pub struct Window {
 
 impl Recorder {
     pub fn new(progress: std::sync::Arc<Progress>, trace: bool) -> Recorder {
-        Recorder { origin: std::time::Instant::now(), entries: IndexMap::new(), progress, trace, rows: None, csv: None, json: false, window: None }
+        Recorder { origin: std::time::Instant::now(), entries: IndexMap::new(), progress, trace, rows: None, csv: None, json: false, window: None, retry: false }
     }
 
     pub fn record(&mut self, sample: &Sample) {
-        if let Some(csv) = &self.csv {
-            csv.record(&bt_writer_csv::Row {
-                end: std::time::SystemTime::now(),
-                kind: if sample.kind == Kind::Request { "request" } else { "transaction" },
-                name: sample.name, transaction: sample.parent, success: sample.ok,
-                response_code: (sample.kind == Kind::Request).then_some(sample.status),
-                elapsed: sample.elapsed, latency: sample.latency, connect: sample.connect,
-                sent: sample.sent, received: sample.received, error: sample.error,
-            });
-        }
-        if sample.kind == Kind::Request {
-            self.progress.requests.fetch_add(1, Ordering::Relaxed);
-            if !sample.ok {
-                self.progress.errors.fetch_add(1, Ordering::Relaxed);
+        let mut attempt = None;
+        // Only plans with a `retry` look for the attempt a result belongs to.
+        if self.retry
+            && let Some(current) = crate::exec::Attempt::current()
+        {
+            attempt = Some(current.number);
+            if let Some(holder) = current.holder() {
+                holder.hold(self.keep(sample, current.number));
+                return;
             }
         }
-        if let Some(window) = &mut self.window {
-            let entry = window.entry((sample.kind, sample.name.to_owned())).or_default();
-            let us = sample.elapsed.as_micros() as u64;
-            entry.count += 1;
-            entry.errors += u64::from(!sample.ok);
-            entry.total_us += us;
-            entry.max_us = entry.max_us.max(us);
+        self.write(sample, std::time::SystemTime::now(), attempt, None);
+    }
+
+    /// An owned copy of a result whose attempt may still be dropped (`report: last`).
+    fn keep(&self, sample: &Sample, attempt: u32) -> Kept {
+        Kept {
+            transaction_id: sample.transaction_id.map(str::to_owned),
+            transaction_started: sample.transaction_started,
+            source_path: sample.source_path.map(<[String]>::to_vec),
+            kind: sample.kind,
+            name: sample.name.to_owned(),
+            ok: sample.ok,
+            elapsed: sample.elapsed,
+            latency: sample.latency,
+            connect: sample.connect,
+            sent: sample.sent,
+            received: sample.received,
+            status: sample.status,
+            error: sample.error.map(str::to_owned),
+            parent: sample.parent.map(str::to_owned),
+            detail: sample.detail.map(|d| KeptDetail {
+                url: d.url.to_owned(),
+                assertions: d.assertions.to_owned(),
+                message: d.message.to_owned(),
+                request_headers: d.request_headers.to_owned(),
+                response_headers: d.response_headers.to_owned(),
+                response_body: d.response_body.map(str::to_owned),
+                request_body: d.request_body.map(str::to_owned),
+                protocol: d.protocol.to_owned(),
+            }),
+            end: std::time::SystemTime::now(),
+            attempt,
+            event: (self.trace && self.json).then(|| self.event(sample, Some(attempt)).to_string()),
         }
-        if self.trace && self.json {
-            println!(
-                "{}",
-                serde_json::json!({
+    }
+
+    /// Records a result that was held until its attempt was known to count.
+    pub(crate) fn write_kept(&mut self, kept: &Kept) {
+        let detail = kept.detail.as_ref().map(|d| bt_writer_db::ErrorDetail {
+            url: &d.url,
+            assertions: &d.assertions,
+            message: &d.message,
+            request_headers: &d.request_headers,
+            response_headers: &d.response_headers,
+            response_body: d.response_body.as_deref(),
+            request_body: d.request_body.as_deref(),
+            protocol: &d.protocol,
+        });
+        let sample = Sample {
+            transaction_id: kept.transaction_id.as_deref(),
+            transaction_started: kept.transaction_started,
+            response_stats: None,
+            source_path: kept.source_path.as_deref(),
+            kind: kept.kind,
+            name: &kept.name,
+            ok: kept.ok,
+            elapsed: kept.elapsed,
+            latency: kept.latency,
+            connect: kept.connect,
+            sent: kept.sent,
+            received: kept.received,
+            status: kept.status,
+            error: kept.error.as_deref(),
+            parent: kept.parent.as_deref(),
+            detail: detail.as_ref(),
+        };
+        self.write(&sample, kept.end, Some(kept.attempt), kept.event.as_deref());
+    }
+
+    fn event(&self, sample: &Sample, attempt: Option<u32>) -> serde_json::Value {
+        let mut event = serde_json::json!({
                     "type": "sample",
                     "kind": if sample.kind == Kind::Transaction { "transaction" } else { "request" },
                     "name": sample.name,
@@ -151,8 +241,44 @@ impl Recorder {
                     "requestBody": sample.detail.and_then(|d| d.request_body),
                     "protocol": sample.detail.map(|d| d.protocol),
                     "responseStats": sample.response_stats,
-                })
-            );
+                });
+        if let Some(attempt) = attempt {
+            event["attempt"] = attempt.into();
+        }
+        event
+    }
+
+    fn write(&mut self, sample: &Sample, end: std::time::SystemTime, attempt: Option<u32>, event: Option<&str>) {
+        if let Some(csv) = &self.csv {
+            csv.record(&bt_writer_csv::Row {
+                end,
+                kind: if sample.kind == Kind::Request { "request" } else { "transaction" },
+                name: sample.name, transaction: sample.parent, success: sample.ok,
+                response_code: (sample.kind == Kind::Request).then_some(sample.status),
+                elapsed: sample.elapsed, latency: sample.latency, connect: sample.connect,
+                sent: sample.sent, received: sample.received, error: sample.error,
+                attempt,
+            });
+        }
+        if sample.kind == Kind::Request {
+            self.progress.requests.fetch_add(1, Ordering::Relaxed);
+            if !sample.ok {
+                self.progress.errors.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        if let Some(window) = &mut self.window {
+            let entry = window.entry((sample.kind, sample.name.to_owned())).or_default();
+            let us = sample.elapsed.as_micros() as u64;
+            entry.count += 1;
+            entry.errors += u64::from(!sample.ok);
+            entry.total_us += us;
+            entry.max_us = entry.max_us.max(us);
+        }
+        if self.trace && self.json {
+            match event {
+                Some(line) => println!("{line}"),
+                None => println!("{}", self.event(sample, attempt)),
+            }
         } else if self.trace {
             let label = if sample.kind == Kind::Transaction { "transaction".to_owned() } else if sample.status == 0 { "---".to_owned() } else { sample.status.to_string() };
             let mark = if sample.ok { "ok  " } else { "FAIL" };
@@ -162,7 +288,6 @@ impl Recorder {
             }
         }
         if let Some(rows) = &mut self.rows {
-            let end = std::time::SystemTime::now();
             match sample.kind {
                 Kind::Transaction => rows.transaction(end, sample.name, sample.ok, sample.sent, sample.received, sample.elapsed),
                 Kind::Request => {
@@ -419,5 +544,20 @@ mod timing_tests {
         let row = &summary.to_json()["rows"][0];
         assert_eq!(row["avgMs"].as_f64().unwrap(), live_sum as f64 / 4.0 / 1000.0);
         assert!(row["p95Ms"].as_f64().unwrap() < 66.0);
+    }
+}
+
+#[cfg(test)]
+mod attempt_tests {
+    use super::*;
+
+    #[test]
+    fn sample_events_carry_the_attempt_only_inside_a_retry() {
+        let recorder = Recorder::new(Default::default(), true);
+        let sample = Sample { transaction_id: None, transaction_started: None, response_stats: None, source_path: None, kind: Kind::Request,
+            name: "pay", ok: false, elapsed: Duration::ZERO, latency: Duration::ZERO, connect: None, sent: 0, received: 0,
+            status: 500, error: Some("500"), parent: None, detail: None };
+        assert_eq!(recorder.event(&sample, Some(2))["attempt"], 2);
+        assert!(recorder.event(&sample, None).get("attempt").is_none());
     }
 }

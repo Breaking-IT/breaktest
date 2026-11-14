@@ -61,6 +61,8 @@ impl Checker<'_> {
                     }
                     self.steps(file, &at(&here, &["steps"]), &b.steps);
                 }
+                Step::Retry(r) => self.retry(file, &here, r),
+                Step::EndIfFailed(_) => {}
                 Step::Once(steps) => self.steps(file, &here, steps),
                 Step::Percent(p) => {
                     if !p.of.is_finite() || !(0.0..=100.0).contains(&p.of) {

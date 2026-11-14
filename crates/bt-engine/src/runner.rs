@@ -163,7 +163,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
         _ => None,
     };
     let csv_stdout = options.csv.as_deref() == Some(std::path::Path::new("-"));
-    let csv = options.csv.as_ref().map(|path| bt_writer_csv::Writer::start(path, stop.clone())).transpose()?;
+    let csv = options.csv.as_ref().map(|path| bt_writer_csv::Writer::start_with(path, stop.clone(), program.retry)).transpose()?;
     crate::startup::phase("results store ready");
 
     let (live_sender, live_receiver) = std::sync::mpsc::channel::<std::collections::HashMap<(crate::metrics::Kind, String), crate::metrics::Window>>();
@@ -174,6 +174,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
     let lifecycle = if scenario.setup.is_empty() && scenario.teardown.is_empty() { None } else {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
         let recorder = Rc::new(RefCell::new(Recorder::new(progress.clone(), options.validate && !csv_stdout)));
+        recorder.borrow_mut().retry = program.retry;
         recorder.borrow_mut().json = options.events;
         recorder.borrow_mut().csv = csv.as_ref().map(|w| w.sender());
         if let Some((_, config)) = &writer { recorder.borrow_mut().rows = Some(bt_writer_db::Rows::new(config)); }
@@ -202,6 +203,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
                 let local = tokio::task::LocalSet::new();
                 let recorder = Rc::new(RefCell::new(Recorder::new(progress.clone(), validate && !csv_stdout)));
                 recorder.borrow_mut().csv = csv_sink;
+                recorder.borrow_mut().retry = program.retry;
                 let sender = sink.map(|(sender, rows)| {
                     recorder.borrow_mut().rows = Some(rows);
                     sender
@@ -606,7 +608,7 @@ impl Worker {
                     self.stop.store(true, Ordering::Relaxed);
                     break;
                 }
-                Ok(()) | Err(Abort::NextIteration) => {}
+                Ok(()) | Err(Abort::NextIteration | Abort::FailedAttempt) => {}
             }
             if let Some(pacing) = pacing {
                 let next = began + pacing.pick(&mut user.rng.borrow_mut());

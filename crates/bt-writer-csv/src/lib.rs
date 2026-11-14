@@ -10,6 +10,7 @@ use std::sync::{
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const HEADER: &str = "end_time_unix_us,kind,name,transaction,success,response_code,elapsed_us,latency_us,connect_us,sent_bytes,received_bytes,error\r\n";
+pub const HEADER_WITH_ATTEMPT: &str = "end_time_unix_us,kind,name,transaction,success,response_code,elapsed_us,latency_us,connect_us,sent_bytes,received_bytes,error,attempt\r\n";
 const MAX_ROW_BYTES: usize = 64 * 1024;
 const QUEUED_ROWS: usize = 1024;
 
@@ -26,6 +27,9 @@ pub struct Row<'a> {
     pub sent: u64,
     pub received: u64,
     pub error: Option<&'a str>,
+    /// Which attempt of a `retry` this result belongs to (1-based); written only by writers
+    /// started with an `attempt` column.
+    pub attempt: Option<u32>,
 }
 
 #[derive(Clone)]
@@ -33,6 +37,8 @@ pub struct Sender {
     queue: SyncSender<Vec<u8>>,
     failure: Arc<Mutex<Option<String>>>,
     stop: Arc<AtomicBool>,
+    /// Whether rows end with an `attempt` column (the plan has a `retry`).
+    attempt: bool,
 }
 impl Sender {
     fn fail(&self, error: String) {
@@ -47,7 +53,7 @@ impl Sender {
         if self.failure.lock().unwrap().is_some() {
             return;
         }
-        match encode(row) {
+        match encode(row, self.attempt) {
             Ok(bytes) => {
                 if let Err(error) = self.queue.try_send(bytes) {
                     self.fail(match error {
@@ -71,6 +77,11 @@ pub struct Writer {
 impl Writer {
     /// Refuse to overwrite an existing result file. Open before any load is started.
     pub fn start(path: &Path, stop: Arc<AtomicBool>) -> Result<Self, String> {
+        Self::start_with(path, stop, false)
+    }
+    /// With `attempt`, rows end with an `attempt` column: the attempt of a `retry` a result
+    /// belongs to, empty outside one. Plans without `retry` get no such column.
+    pub fn start_with(path: &Path, stop: Arc<AtomicBool>, attempt: bool) -> Result<Self, String> {
         let stdout = path == Path::new("-");
         let output: Box<dyn Write + Send> = if stdout {
             Box::new(std::io::stdout())
@@ -80,7 +91,7 @@ impl Writer {
         };
         let mut output = BufWriter::with_capacity(64 * 1024, output);
         output
-            .write_all(HEADER.as_bytes())
+            .write_all(if attempt { HEADER_WITH_ATTEMPT } else { HEADER }.as_bytes())
             .and_then(|_| output.flush())
             .map_err(|e| format!("cannot write CSV header: {e}"))?;
         let (queue, receiver) = mpsc::sync_channel::<Vec<u8>>(QUEUED_ROWS);
@@ -89,6 +100,7 @@ impl Writer {
             queue,
             failure: failure.clone(),
             stop: stop.clone(),
+            attempt,
         };
         let handle = std::thread::Builder::new()
             .name("bt-csv-writer".into())
@@ -144,7 +156,7 @@ impl Writer {
     }
 }
 
-fn encode(row: &Row<'_>) -> Result<Vec<u8>, String> {
+fn encode(row: &Row<'_>, attempt: bool) -> Result<Vec<u8>, String> {
     let text_size: usize = [
         row.kind,
         row.name,
@@ -176,7 +188,9 @@ fn encode(row: &Row<'_>) -> Result<Vec<u8>, String> {
         row.sent.to_string(),
         row.received.to_string(),
         row.error.unwrap_or("").into(),
+        row.attempt.map(|n| n.to_string()).unwrap_or_default(),
     ];
+    let fields = if attempt { &fields[..] } else { &fields[..fields.len() - 1] };
     let mut result = String::with_capacity(text_size + 128);
     for (i, field) in fields.iter().enumerate() {
         if i > 0 {
@@ -214,14 +228,20 @@ mod tests {
             sent: 5,
             received: 6,
             error: Some("line 1\nline 2"),
+            attempt: Some(2),
         }
     }
     #[test]
     fn quotes_csv_fields_and_preserves_units_and_missing_values() {
         assert_eq!(
-            String::from_utf8(encode(&row()).unwrap()).unwrap(),
+            String::from_utf8(encode(&row(), false).unwrap()).unwrap(),
             "123,request,\"A, \"\"quoted\"\"\",Buy,false,500,42,12,,5,6,\"line 1\nline 2\"\r\n"
         );
+        assert_eq!(
+            String::from_utf8(encode(&Row { attempt: None, ..row() }, true).unwrap()).unwrap(),
+            "123,request,\"A, \"\"quoted\"\"\",Buy,false,500,42,12,,5,6,\"line 1\nline 2\",\r\n"
+        );
+        assert!(String::from_utf8(encode(&row(), true).unwrap()).unwrap().ends_with("\",2\r\n"));
     }
     #[test]
     fn drains_all_producers_and_refuses_overwrite() {
@@ -265,6 +285,7 @@ mod tests {
             queue,
             stop: stop.clone(),
             failure: failure.clone(),
+            attempt: false,
         };
         sender.record(&row());
         sender.record(&row());

@@ -160,6 +160,7 @@ pub fn children(step: &Step) -> Option<&[Step]> {
         Step::Transaction(s) => Some(&s.steps),
         Step::Parallel(s) => Some(&s.steps),
         Step::Background(s) => Some(&s.steps),
+        Step::Retry(s) => Some(&s.steps),
         Step::Repeat(s) => Some(&s.steps),
         Step::While(s) => Some(&s.steps),
         Step::ForEach(s) => Some(&s.steps),
