@@ -3,7 +3,7 @@ import { StateField, type EditorState } from "@codemirror/state";
 import { codeFolding, foldEffect, foldedRanges, foldService, unfoldEffect } from "@codemirror/language";
 
 export type NamedFold = { from: number; to: number; line: number; kind: string; label: string };
-const kinds = new Set(["request", "transaction", "parallel", "background", "repeat", "while", "if", "forEach", "script", "csv", "set", "think"]);
+const kinds = new Set(["request", "transaction", "parallel", "background", "retry", "repeat", "while", "if", "forEach", "script", "csv", "set", "think"]);
 export function namedFolds(state: EditorState): NamedFold[] {
   const text = state.doc.toString();
   const result: NamedFold[] = [];

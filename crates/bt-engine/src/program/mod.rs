@@ -21,6 +21,8 @@ mod data;
 mod condition;
 pub use condition::*;
 mod workload;
+mod retry;
+pub use retry::*;
 
 pub use request::*;
 pub use flow::*;
@@ -51,6 +53,10 @@ pub struct Program {
     pub user_turns: usize,
     /// Whether any flow has a `background` step: users then drive background branches.
     pub background: bool,
+    /// Whether any flow has a `retry` step: failures then end the attempt they happen in.
+    pub retry: bool,
+    /// Whether any flow has an `endIfFailed` step: users then note failures per iteration.
+    pub end_if_failed: bool,
     /// Proxy, fixed host addresses, source address, keep-alive and cache.
     pub http: Arc<crate::settings::HttpSettings>,
     /// Credentials by URL prefix, first match wins.
@@ -166,13 +172,15 @@ struct Compiler<'a> {
     /// Per-user rate limits handed out so far.
     user_turns: usize,
     background: bool,
+    retry: bool,
+    end_if_failed: bool,
 }
 
 /// Compiles a plan that passed `bt check`. Errors here are features the engine does not
 /// run yet, or values that only fail when built (a JSONPath, a header name).
 pub fn compile(loaded: &Loaded) -> Result<Program, Vec<String>> {
     let Some(plan) = &loaded.plan else { return Err(vec!["the plan could not be read".into()]) };
-    let mut c = Compiler { routes: Vec::new(), loaded, plan, slots: IndexMap::new(), csv_sources: 0, scripts: Vec::new(), errors: Vec::new(), user_turns: 0, background: false };
+    let mut c = Compiler { routes: Vec::new(), loaded, plan, slots: IndexMap::new(), csv_sources: 0, scripts: Vec::new(), errors: Vec::new(), user_turns: 0, background: false, retry: false, end_if_failed: false };
 
     let mut profiles = IndexMap::new();
     for (name, profile) in &plan.profiles {
@@ -227,6 +235,8 @@ pub fn compile(loaded: &Loaded) -> Result<Program, Vec<String>> {
         csv_sources: if c.csv_sources == 0 { 0 } else { c.csv_sources + 1 },
         user_turns: c.user_turns,
         background: c.background,
+        retry: c.retry,
+        end_if_failed: c.end_if_failed,
     })
 }
 

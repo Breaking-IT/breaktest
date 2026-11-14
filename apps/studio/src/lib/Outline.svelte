@@ -111,6 +111,8 @@
     transaction: "▣",
     parallel: "⇉",
     background: "⇢",
+    retry: "⟲",
+    endIfFailed: "⊘",
     repeat: "↻",
     while: "↻",
     if: "?",
