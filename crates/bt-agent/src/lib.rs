@@ -258,6 +258,10 @@ impl Server {
     /// File references (CSV, scripts, bodies, uploads, certificates, includes) that cannot be
     /// used through this server: outside the plan folder, missing, or computed.
     fn file_problems(&self, path: &Path, text: &str) -> Result<Vec<String>> {
+        // `bt pack` kept every reference inside the archive.
+        if bt_plan::archive::of(path).is_some() {
+            return Ok(Vec::new());
+        }
         let mut problems = Vec::new();
         self.inspect_refs(path, text, &mut Vec::new(), &mut problems)?;
         Ok(problems)
@@ -461,6 +465,10 @@ impl Server {
     /// A file's text: Studio's editor buffer when it is the open file there, its unsaved text
     /// when Studio holds that for another file, else the file on disk.
     fn read_doc(&self, path: &Path) -> Result<(String, Doc)> {
+        if bt_plan::archive::is_archive(path) {
+            let archive = bt_plan::archive::mount(path)?;
+            return Ok((archive.get(&archive.manifest.entry).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default(), Doc::Disk));
+        }
         if let Some(snapshot) = self.snapshot()? {
             if self.studio_file(&snapshot)? == path {
                 return Ok((string(&snapshot, "text")?.into(), Doc::Live));
@@ -475,6 +483,12 @@ impl Server {
     }
     fn document(&self) -> Result<(PathBuf, String, bool)> {
         let path = self.plan.clone().ok_or("Call plan_open first")?;
+        if bt_plan::archive::is_archive(&path) {
+            // A packed plan (`bt pack`): read-only, every file it names is inside it.
+            let archive = bt_plan::archive::mount(&path)?;
+            let text = archive.get(&archive.manifest.entry).map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
+            return Ok((archive.plan_path(), text, false));
+        }
         let (text, doc) = self.read_doc(&path)?;
         Ok((path, text, doc == Doc::Live))
     }
@@ -536,6 +550,9 @@ impl Server {
     }
     fn edit(&self, args: &Value, transform: impl FnOnce(&str) -> Result<String>) -> Result<Value> {
         let path = self.target(args)?;
+        if bt_plan::archive::of(&path).is_some() {
+            return Err("A plan archive (.btz) is read-only; edit the plan folder it was packed from and pack it again".into());
+        }
         let (text, doc) = self.read_doc(&path)?;
         if string(args, "expectedText")? != text {
             return Err("Document changed; reopen it before editing".into());
@@ -1080,6 +1097,9 @@ impl Server {
     fn validate_from(&mut self, args: &Value) -> Result<Value> {
         self.ensure_studio_idle()?;
         let (path, text, _studio) = self.document()?;
+        if bt_plan::archive::of(&path).is_some() {
+            return Err("validate_from needs the plan folder, not a plan archive (.btz)".into());
+        }
         let mut selected = path_arg(args, "path")?;
         let (text, origins) = if self.project.is_some() {
             let (whole, origins) = self.whole()?;
@@ -1241,6 +1261,9 @@ impl Server {
                 .plan
                 .as_ref()
                 .is_some_and(|p| p.tests.is_empty());
+        if no_tests && bt_plan::archive::of(&path).is_some() {
+            return Err("The plan archive has no tests to validate; validate the plan folder it was packed from".into());
+        }
         if (studio && read(&path)? != text) || no_tests {
             let yaml = if no_tests {
                 let mut value = bt_plan::source::Source::parse(&text)

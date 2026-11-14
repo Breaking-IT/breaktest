@@ -68,13 +68,9 @@ impl Compiler<'_> {
     pub(super) fn csv(&mut self, file: usize, c: &m::Csv) -> Option<CsvSource> {
         let path = self.loaded.dir_of(file).join(&c.file);
         let delimiter = c.delimiter.as_deref().unwrap_or(",").as_bytes()[0];
-        let mut reader = match csv::ReaderBuilder::new()
-            .delimiter(delimiter)
-            .has_headers(false)
-            .quoting(c.quoted != Some(false))
-            .flexible(true)
-            .from_path(&path)
-        {
+        let mut reader = match bt_plan::archive::reader(&path).map(|file| {
+            csv::ReaderBuilder::new().delimiter(delimiter).has_headers(false).quoting(c.quoted != Some(false)).flexible(true).from_reader(file)
+        }) {
             Ok(r) => r,
             Err(e) => {
                 self.errors.push(format!("CSV {}: {e}", path.display()));

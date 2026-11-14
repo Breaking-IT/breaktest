@@ -954,3 +954,30 @@ fn project_with_studio_edits_live_file_saves_others_and_validates_the_whole() {
     done.store(true, Ordering::Relaxed);
     worker.join().unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn packed_plan_opens_checks_and_validates_read_only() {
+    let f = Fixture::new();
+    f.write("fragment.yaml", "steps:\n  - think: 1ms\n");
+    f.write("plan.yaml", &RUN_PLAN.replace("- think: 1ms", "- include: fragment.yaml"));
+    bt_plan::pack::pack(&f.path.join("plan.yaml"), &bt_plan::pack::Options { output: Some(f.path.join("shop.btz")), ..Default::default() }).unwrap();
+    fs::remove_file(f.path.join("fragment.yaml")).unwrap();
+    let exe = fake_engine(&f, "echo \"$2\" > args.txt");
+    let mut server = Server::new(&f.path, exe, false, false).unwrap();
+    let opened = server.call("plan_open", &json!({"path":"shop.btz"})).unwrap();
+    assert!(opened["text"].as_str().unwrap().contains("include: fragment.yaml"), "{opened}");
+    assert_eq!(opened["fileProblems"], json!([]));
+    let checked = server.call("plan_check", &json!({})).unwrap();
+    assert_eq!(checked["ok"], true, "{checked}");
+    let text = opened["text"].as_str().unwrap();
+    let error = server.call("node_set", &json!({"path":["name"],"value":"x","expectedText":text})).unwrap_err();
+    assert!(error.contains("read-only"), "{error}");
+    assert_eq!(server.call("validate", &json!({})).unwrap()["started"], true);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !f.path.join("args.txt").exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let argument = fs::read_to_string(f.path.join("args.txt")).unwrap();
+    assert!(argument.trim().ends_with("shop.btz/plan.yaml"), "{argument}");
+}

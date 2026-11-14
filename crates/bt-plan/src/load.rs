@@ -54,6 +54,21 @@ pub struct Loaded {
     /// Ids of flows and shared blocks whose file could not be read; they stand in empty.
     pub unreadable: Vec<String>,
     buffers: Buffers,
+    /// Files the plan names (CSV, scripts, bodies, uploads, certificates), found by the
+    /// checker; includes are in `files`. `bt pack` packs these.
+    pub references: Vec<FileRef>,
+}
+
+/// A file named in a plan, as written there.
+#[derive(Debug, Clone)]
+pub struct FileRef {
+    /// Index in `Loaded::files` of the file that names it.
+    pub file: usize,
+    pub path: Vec<String>,
+    /// The path as written, relative to that file's folder; may hold `${...}`.
+    pub relative: String,
+    /// What it is, for example `CSV file`.
+    pub what: &'static str,
 }
 
 impl Loaded {
@@ -102,7 +117,7 @@ impl Loaded {
         let index = self.files.len();
         self.files.push(FileInfo { path: path.to_path_buf(), source: None });
         let buffered = self.buffers.get(&normalise(path)).cloned();
-        match text.map(|t| Ok(t.to_owned())).or(buffered.map(Ok)).unwrap_or_else(|| std::fs::read_to_string(path)) {
+        match text.map(|t| Ok(t.to_owned())).or(buffered.map(Ok)).unwrap_or_else(|| crate::archive::read_to_string(path)) {
             Err(e) => self.report(Severity::Error, "unreadable-file", index, &[], format!("cannot read file: {e}")),
             Ok(text) => match Source::parse(&text) {
                 Ok(source) => self.files[index].source = Some(source),
@@ -248,8 +263,18 @@ pub fn load_text(path: &Path, text: Option<&str>) -> Loaded {
 pub fn load_buffers(path: &Path, buffers: Buffers) -> Loaded {
     let path = resolve(path);
     let buffers = buffers.into_iter().map(|(p, t)| (normalise(&p), t)).collect();
+    let mut loaded = Loaded { plan: None, files: Vec::new(), fragments: IndexMap::new(), diagnostics: Vec::new(), root: None, origins: Vec::new(), unreadable: Vec::new(), buffers, references: Vec::new() };
+    // A plan archive opens at its entry plan (a packed project at its manifest).
+    let path = match crate::archive::entry_path(&path) {
+        Ok(entry) => entry,
+        Err(message) => {
+            loaded.files.push(FileInfo { path: path.clone(), source: None });
+            loaded.report(Severity::Error, "archive", 0, &[], message);
+            return loaded;
+        }
+    };
     let root = is_manifest(&path).then(|| normalise(path.parent().unwrap_or(Path::new(""))));
-    let mut loaded = Loaded { plan: None, files: Vec::new(), fragments: IndexMap::new(), diagnostics: Vec::new(), root: root.clone(), origins: Vec::new(), unreadable: Vec::new(), buffers };
+    loaded.root = root.clone();
     let root_file = loaded.open(&path);
     loaded.plan = loaded.decode::<Plan>(root_file);
     if let Some(dir) = root
@@ -301,7 +326,15 @@ pub fn load_buffers(path: &Path, buffers: Buffers) -> Loaded {
 /// Files only in `buffers` (new, not saved yet) count too.
 fn yaml_files(dir: &Path, buffers: &Buffers) -> Vec<(PathBuf, String)> {
     let dir = normalise(dir);
-    let on_disk = std::fs::read_dir(&dir).into_iter().flatten().filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_file());
+    let on_disk: Vec<PathBuf> = match crate::archive::find(&dir) {
+        // A packed project: its files under this folder of the archive.
+        Some((archive, folder)) => archive.files()
+            .filter(|f| f.strip_prefix(&folder).and_then(|rest| rest.strip_prefix('/')).is_some_and(|name| !name.contains('/')))
+            .map(|f| archive.path.join(f))
+            .collect(),
+        None => std::fs::read_dir(&dir).into_iter().flatten().filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_file()).collect(),
+    };
+    let on_disk = on_disk.into_iter();
     let buffered = buffers.keys().filter(|p| p.parent() == Some(dir.as_path())).cloned();
     let mut files: Vec<(PathBuf, String)> = on_disk
         .map(|p| normalise(&p))
@@ -331,7 +364,7 @@ fn load_fragment(loaded: &mut Loaded, from: usize, file: &str, at: &[String], st
             }
         return;
     }
-    if !target.is_file() {
+    if !crate::archive::is_file(&target) {
         loaded.report(Severity::Error, "missing-file", from, at, format!("included file `{file}` does not exist (looked for {})", target.display()));
         return;
     }

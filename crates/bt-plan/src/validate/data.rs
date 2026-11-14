@@ -74,14 +74,16 @@ impl Checker<'_> {
             // The first row names the columns.
             if let Some(path) = found {
                 if delimiter.len() == 1 {
-                    let first = csv::ReaderBuilder::new()
-                        .delimiter(delimiter.as_bytes()[0])
-                        .quoting(csv.quoted != Some(false))
-                        .has_headers(false)
-                        .from_path(&path)
-                        .ok()
-                        .and_then(|mut r| r.records().next())
-                        .and_then(Result::ok);
+                    let first = crate::archive::reader(&path).ok().and_then(|reader| {
+                        csv::ReaderBuilder::new()
+                            .delimiter(delimiter.as_bytes()[0])
+                            .quoting(csv.quoted != Some(false))
+                            .has_headers(false)
+                            .from_reader(reader)
+                            .records()
+                            .next()
+                            .and_then(Result::ok)
+                    });
                     if let Some(first) = first {
                         for column in &first {
                             self.define(file, &at(here, &["file"]), column.trim());
