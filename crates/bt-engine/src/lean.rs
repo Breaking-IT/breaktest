@@ -193,24 +193,70 @@ impl LeanConn {
         parser.capture = capture;
         let mut received = 0u64;
         loop {
-            self.tcp.readable().await.map_err(|e| Failure::Error(e.to_string()))?;
+            let read = match self.receive(buffers, &mut |plain| parser.feed(plain)).await {
+                Ok(read) => read,
+                Err(Received::Io(e)) => return Err(if reused && received == 0 { Failure::Stale } else { Failure::Error(e) }),
+                Err(Received::Data(e)) => return Err(Failure::Error(e)),
+            };
+            received += read.bytes;
+            sent += read.sent;
+            if read.eof && !parser.done() {
+                if reused && parser.first_byte.is_none() {
+                    return Err(Failure::Stale);
+                }
+                parser.end_of_stream()?;
+            }
+            if parser.done() {
+                self.closed = read.eof || !parser.keep_alive;
+                return Ok(Reply {
+                    status: parser.status,
+                    headers: parser.headers.take().unwrap_or_default(),
+                    head: parser.raw_head.take(),
+                    body: std::mem::take(&mut parser.body),
+                    body_bytes: parser.body_bytes,
+                    first_byte: parser.first_byte.unwrap_or(read.at).min(read.at),
+                    last_byte: read.at,
+                    sent,
+                    received,
+                });
+            }
+        }
+    }
+
+    /// Whether TLS negotiated HTTP/2 (ALPN `h2`).
+    pub fn alpn_h2(&self) -> bool {
+        self.tls.as_ref().is_some_and(|tls| tls.alpn_protocol() == Some(b"h2"))
+    }
+
+    pub fn peer_certificates(&self) -> Vec<rustls::pki_types::CertificateDer<'static>> {
+        self.tls.as_ref().and_then(|tls| tls.peer_certificates()).map(|c| c.to_vec()).unwrap_or_default()
+    }
+
+    /// Writes `data` (encrypted when this is TLS). Returns the bytes on the wire.
+    pub async fn send(&mut self, data: &[u8]) -> Result<u64, String> {
+        self.write(data).await
+    }
+
+    /// Waits for data, reads what has arrived and hands the plaintext to `feed`, in pieces.
+    pub async fn receive(&mut self, buffers: &Buffers, feed: &mut dyn FnMut(&[u8]) -> Result<(), String>) -> Result<Arrived, Received> {
+        loop {
+            self.tcp.readable().await.map_err(|e| Received::Io(e.to_string()))?;
             let mut net = buffers.take();
-            let read = self.tcp.try_read(&mut net);
-            let n = match read {
+            let n = match self.tcp.try_read(&mut net) {
                 Ok(n) => n,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                     buffers.put(net);
                     continue;
                 }
                 Err(e) => {
-                    return Err(if reused && received == 0 { Failure::Stale } else { Failure::Error(e.to_string()) });
+                    buffers.put(net);
+                    return Err(Received::Io(e.to_string()));
                 }
             };
-            let received_at = Instant::now();
-            received += n as u64;
+            let at = Instant::now();
             let mut eof = n == 0;
             let fed = match self.tls.as_mut() {
-                None => parser.feed(&net[..n]),
+                None => feed(&net[..n]),
                 Some(tls) => {
                     let mut plain = buffers.take();
                     let mut slice = &net[..n];
@@ -225,7 +271,7 @@ impl LeanConn {
                                     eof = true;
                                     break 'records;
                                 }
-                                Ok(m) => outcome = parser.feed(&plain[..m]),
+                                Ok(m) => outcome = feed(&plain[..m]),
                                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                                 Err(e) => outcome = Err(e.to_string()),
                             }
@@ -242,32 +288,26 @@ impl LeanConn {
                 }
             };
             buffers.put(net);
-            fed?;
-            if self.tls.as_ref().is_some_and(|tls| tls.wants_write()) {
-                sent += self.flush_tls().await?;
-            }
-            if eof && !parser.done() {
-                if reused && parser.first_byte.is_none() {
-                    return Err(Failure::Stale);
-                }
-                parser.end_of_stream()?;
-            }
-            if parser.done() {
-                self.closed = eof || !parser.keep_alive;
-                return Ok(Reply {
-                    status: parser.status,
-                    headers: parser.headers.take().unwrap_or_default(),
-                    head: parser.raw_head.take(),
-                    body: std::mem::take(&mut parser.body),
-                    body_bytes: parser.body_bytes,
-                    first_byte: parser.first_byte.unwrap_or(received_at).min(received_at),
-                    last_byte: received_at,
-                    sent,
-                    received,
-                });
-            }
+            fed.map_err(Received::Data)?;
+            let sent = if self.tls.as_ref().is_some_and(|tls| tls.wants_write()) { self.flush_tls().await.map_err(Received::Io)? } else { 0 };
+            return Ok(Arrived { bytes: n as u64, sent, eof, at });
         }
     }
+}
+
+/// One read: bytes on the wire, bytes TLS had to send back, end of stream, and when.
+pub struct Arrived {
+    pub bytes: u64,
+    pub sent: u64,
+    pub eof: bool,
+    pub at: Instant,
+}
+
+pub enum Received {
+    /// The socket failed.
+    Io(String),
+    /// What arrived could not be decrypted or understood.
+    Data(String),
 }
 
 enum Framing {
