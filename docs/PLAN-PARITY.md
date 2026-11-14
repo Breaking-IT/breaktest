@@ -481,6 +481,29 @@ Owns: `crates/bt-recorder/`. After WP4 (extract sources) and WP7 (shared emitter
   markers from Studio, think times as recorded. The result goes through the HAR import
   pipeline, so grouping, parallel waves, header profiles and correlation are shared.
 
+**Status: done, 2026-11-12** (branch `claude/wp8-recorder-6fe9fd`). Entries in
+[FEATURES.md](FEATURES.md#recording-curl-import-and-correlation-wp8). No plan-format change.
+
+- curl import: `bt import-curl` (argument, `--file`, stdin) and the Studio paste box; every flag
+  listed above, plus `--json`, `-G`, `-I`, `-T`, `--digest`, `--oauth2-bearer`, `--http*`,
+  `--url-query`; several commands per paste. Goes through the HAR converter.
+- Correlation: `crates/bt-recorder/rules/correlation-rules.json`, the fork's 81 rules in 35
+  families (three Jayway root filters rewritten as plain RFC 9535 paths). Applied by HAR import,
+  `bt record` and JMX import of BreakTest archives (from the archive's recorded exchanges,
+  matched by `BreakTest.recording.exchangeId`); raw, URL-encoded, URL-decoded and HTML-escaped
+  uses; nearest source; no source and target in one parallel wave. Wizard review step, custom
+  rule files (`--rules`, "Add rules file…"), `bt import-har --correlations/--skip/--include/
+  --no-correlate`. Verified on a real BenchMart recording: 0 failed requests correlated, three
+  403s with `--no-correlate`.
+- Generic candidates: JSON values, form fields, redirect parameters, token response headers;
+  off by default (`--correlate-generic`, wizard checkboxes).
+- Recording proxy: `bt record`; HTTP/1.1 and HTTP/2 both sides (ALPN), local CA in
+  `~/.bt/recorder-ca`, `--host`/`--exclude-host` (excluded HTTPS tunnelled unopened), markers
+  from stdin, Studio (Record tab) or `/__bt/transaction`, recorded timing, HAR kept beside the
+  plan. Not done: WebSocket recording, binary request bodies, upstream proxy chaining.
+- Agent server: `import_curl` (never reads `@file` references); `correlation_suggest` adds rule
+  matches with their extractor to its JSON candidates.
+
 ## WP9 Studio forms
 
 Forms, menus, completion and browser-preview parity are integrated.
