@@ -1,11 +1,13 @@
 //! Plan format: the YAML model, loading with includes, and static checks.
 
+pub mod archive;
 pub mod diag;
 pub mod duration;
 pub mod functions;
 pub mod load;
 pub mod model;
 pub mod outline;
+pub mod pack;
 pub mod pattern;
 pub mod source;
 pub mod template;
