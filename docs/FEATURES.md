@@ -350,6 +350,84 @@ any) become native conditions, or JavaScript for the negated operators. bzm Para
 (`ParallelSampler`) becomes `parallel`, each child a branch, at most `MAX_THREAD_NUMBER` at once
 when limited (otherwise all at once), inside a transaction named after it with `PARENT_SAMPLE`.
 
+## Retry and end if failed (WP14)
+
+From Gatling (`tryMax`, `exitHereIfFailed`); JMeter has no standard element for either.
+
+### Retry
+JMeter: none (plugin retry controllers; none in the corpus, so the importer maps nothing).
+```yaml
+- retry:
+    times: 3                 # attempts after the first: at most 4 runs
+    wait: 500ms              # between attempts; or {min: 200ms, max: 2s} random
+    backoff: 2               # optional: multiply the wait after each attempt (500ms, 1s, 2s)
+    report: all              # all (default) | last
+    steps:
+      - request: {path: /pay}
+```
+The steps run again when one of them fails, up to `times` more. **A failure** is anything
+the workload's `onError` reacts to: a request (whatever its `report`), `sample`, `dummy` or
+`script` step that fails, including in a transaction, loop, `if`, call or `parallel` branch
+inside the retry. Template function errors are recorded but, as outside a retry, are not
+failures. Inside a retry the first failure ends the attempt at once, whatever `onError`
+says: the rest of the attempt does not run (running `parallel` branches drain first). When
+the last attempt fails, the workload's `onError` applies at the retry, as for one failed
+request; in an enclosing retry that fails its attempt, in a `background` its own `onError`.
+
+Variables set by a failed attempt stay. `stop` steps and script `stop.*()` inside a retry
+are not failures: they end the retry and the iteration, user or test as usual, with no
+further attempt; `stop: loop`/`next` pass through to the enclosing loop. The wait is drawn
+before each new attempt (`backoff` multiplies the first wait by `backoff^(n-1)` before
+attempt `n+1`); a validation run does not wait, as with `think`. A `background` started
+inside an attempt is not part of it: its failures follow its own `onError` and its results
+carry no attempt.
+
+**How attempts are recorded.** Each result recorded inside a retry carries its attempt
+number, 1-based, from the innermost retry: requests, samples, dummies, failed script steps
+and transactions inside the attempt.
+- CSV (`--csv`): plans with a `retry` get a last column `attempt`, empty for results outside
+  any retry. Plans without one keep the usual columns.
+- `--events`: sample events of an attempt have `"attempt": n`; other samples have no field.
+- BreakTest DB and the summary: no attempt number (Phase E). Every recorded attempt counts as
+  its own result in counts, errors and percentiles.
+- `report: all`: every attempt is recorded, failed ones as failures. `report: last`: only
+  the last attempt (the one that passed, or the final one) is recorded; earlier attempts are
+  left out of the summary, live counts, CSV, events and the database, as `report: never`.
+  Their results are held per attempt until it ends, then written with the time they
+  happened. In nested retries an outer `report: last` drops a whole outer attempt, inner
+  attempts included.
+
+A transaction around a retry takes the outcome of the last attempt (it fails only if that
+attempt failed or something else in it did); its time includes all attempts and waits. Its
+bytes count every recorded attempt (with `report: last` only the last). A transaction inside
+a retry is a result of each attempt.
+
+`bt check`: `times: 0` warns (no retry), `backoff` below 1 or not a number is an error and
+without `wait` a warning, a random `wait` with max below min is an error, no steps warns.
+
+### End if failed
+JMeter: none (the thread group's "Action on sampler error" acts at once, see `onError`).
+```yaml
+- request: {path: /login}
+- endIfFailed: iteration     # iteration | user | test
+- request: {path: /account}
+```
+Ends the iteration (`iteration`), the user after its teardown (`user`), or the test
+(`test`: running iterations drain, teardowns run) when a failure (as above) happened in the
+user's current iteration so far, setup and teardown counting as iterations of their own. A
+retry that ended in a passing attempt is not a failure; one whose attempts all failed is.
+Failures in a `background` do not count (they have their own `onError`); `endIfFailed`
+inside a background, also through a call or include, is a `bt check` error. With
+`onError: continue` this lets a flow go on after a failed optional request and still stop
+before the steps that need an earlier one.
+
+State: a plan without `retry` or `endIfFailed` pays nothing per request; the recorder looks
+for an attempt only when the plan has a `retry`. `retry` keeps its attempt on the stack of
+the running step (a task-local, as `background` branches); `report: last` holds an attempt's
+results until the attempt ends. `endIfFailed` notes failures in one byte per user, set only
+when the plan has one; it fits in the user's existing padding (the per-user struct stays at
+608 bytes).
+
 ## Workload (WP3)
 
 ### Stages, closed model

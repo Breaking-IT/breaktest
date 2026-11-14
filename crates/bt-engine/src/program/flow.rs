@@ -63,6 +63,10 @@ pub enum Node {
     },
     /// Steps that run beside the rest of the flow (`background`).
     Background(Box<Background>),
+    /// Steps run again when one of them fails (`retry`).
+    Retry(Box<Retry>),
+    /// End the iteration, user or test when something in this iteration failed.
+    EndIfFailed(m::EndIfFailed),
     Repeat {
         count: Count,
         index: Option<usize>,
@@ -226,6 +230,15 @@ impl Compiler<'_> {
                         delay: t.delay.as_ref().map(|d| self.think(d)),
                         pacing: t.pacing.as_ref().map(|d| self.think(d)),
                     });
+                }
+                m::Step::Retry(r) => {
+                    self.retry = true;
+                    let steps = self.steps(file, &r.steps, place, &children_path);
+                    out.push(Node::Retry(Box::new(Retry::compile(r, steps))));
+                }
+                m::Step::EndIfFailed(level) => {
+                    self.end_if_failed = true;
+                    out.push(Node::EndIfFailed(*level));
                 }
                 m::Step::Background(b) => {
                     self.background = true;

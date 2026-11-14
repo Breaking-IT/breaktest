@@ -216,6 +216,9 @@ impl<'p> User<'p> {
     /// What a failed request or sample does: the workload's `onError`, or in a branch the
     /// branch's own.
     pub(super) fn error_abort(&self) -> Result<(), Abort> {
+        if let Some(abort) = self.attempt_failed() {
+            return Err(abort);
+        }
         if self.background.is_some()
             && let Ok(branch) = BRANCH.try_with(Rc::clone)
         {
@@ -224,6 +227,9 @@ impl<'p> User<'p> {
             }
             branch.failed.set(true);
             return Err(Abort::StopUser);
+        }
+        if self.program.end_if_failed {
+            self.failed.set(true);
         }
         match self.on_error {
             OnError::Continue => Ok(()),

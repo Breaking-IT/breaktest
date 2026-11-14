@@ -4,6 +4,7 @@ use super::*;
 
 impl<'p> User<'p> {
     pub async fn iteration(&self, steps: &'p [Node]) -> Result<(), Abort> {
+        self.failed.set(false);
         match self.with_branches(self.run(steps, None)).await {
             Err(Abort::BreakLoop | Abort::ContinueLoop) => {
                 self.execution_failed("Flow control", "loop control used outside a loop", None)?;
@@ -109,6 +110,8 @@ impl<'p> User<'p> {
                 }
                 match node {
                     Node::Background(step) => self.start_background(step).await?,
+                    Node::Retry(retry) => self.retry(retry, tx).await?,
+                    Node::EndIfFailed(level) => self.end_if_failed(*level)?,
                     Node::Call(id) => self.run(&self.program.fragments[id], tx).await?,
                     Node::Group(steps) => self.run(steps, tx).await?,
                     Node::Once { cursor, steps } => {
@@ -342,9 +345,10 @@ impl<'p> User<'p> {
                                 .into_iter()
                                 .filter_map(Result::err)
                                 .max_by_key(|a| match a {
-                                    Abort::StopTest => 5,
-                                    Abort::StopUser => 4,
-                                    Abort::NextIteration => 3,
+                                    Abort::StopTest => 6,
+                                    Abort::StopUser => 5,
+                                    Abort::NextIteration => 4,
+                                    Abort::FailedAttempt => 3,
                                     Abort::BreakLoop => 2,
                                     Abort::ContinueLoop => 1,
                                 });
