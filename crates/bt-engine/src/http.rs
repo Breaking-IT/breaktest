@@ -4,6 +4,7 @@
 //! server offers it through ALPN, HTTP/1.1 otherwise.
 
 use crate::lean::{Buffers, Failure, LeanConn};
+use crate::lean_h2::LeanH2;
 use crate::settings::{Cached, Challenge, Credentials, HttpSettings};
 use bytes::{Bytes, BytesMut};
 use http::header::{ACCEPT_ENCODING, CONTENT_ENCODING, COOKIE, HOST, LOCATION, SET_COOKIE};
@@ -220,8 +221,18 @@ impl ResponseStats {
 enum Transport {
     H3(H3Sender),
     Lean(Box<LeanConn>),
+    Lean2(Box<Lean2>),
     H1(http1::SendRequest<Full<Bytes>>),
     H2(http2::SendRequest<Full<Bytes>>),
+}
+
+/// A lean HTTP/2 connection. It serves one request at a time, so it is taken out of the
+/// pool while in use and always put back under the origin it was opened for; other names
+/// it was verified for (connection coalescing) borrow it from there.
+struct Lean2 {
+    conn: LeanH2,
+    home: Origin,
+    aliases: Vec<Origin>,
 }
 
 #[derive(Default)]
@@ -523,6 +534,63 @@ impl Client {
                     Err(message) => return Err(message),
                 }
             }
+            if let Transport::Lean2(lean) = &mut conn.transport {
+                let mut headers = self.headers(request, &origin, false)?;
+                // Connection-specific fields have no meaning in HTTP/2 (RFC 9113 8.2.2).
+                for name in [http::header::CONNECTION, HeaderName::from_static("keep-alive"), HeaderName::from_static("proxy-connection"), http::header::TRANSFER_ENCODING, http::header::UPGRADE] {
+                    headers.remove(name);
+                }
+                if headers.get(http::header::TE).is_some_and(|te| te != "trailers") {
+                    headers.remove(http::header::TE);
+                }
+                if !headers.contains_key(http::header::CONTENT_LENGTH) && (!request.body.is_empty() || matches!(request.method, Method::POST | Method::PUT | Method::PATCH)) {
+                    headers.insert(http::header::CONTENT_LENGTH, HeaderValue::from(request.body.len()));
+                }
+                let pseudo = [
+                    (":method", request.method.as_str()),
+                    (":scheme", request.url.scheme()),
+                    (":authority", &request.url[url::Position::BeforeHost..url::Position::AfterPort]),
+                    (":path", &request.url[url::Position::BeforePath..url::Position::AfterQuery]),
+                ];
+                if connect.is_none() { begin = Instant::now(); }
+                stats.started = Some(begin);
+                stats.sending(begin.elapsed());
+                match lean.conn.exchange(&self.net.buffers, pseudo, &headers, &request.body, mode).await {
+                    Ok(reply) => {
+                        if reply.status == 421 && conn.h2_authority.as_ref().is_some_and(|authority| authority.host != origin.host) {
+                            // Misdirected on a shared connection: retry once on a dedicated one,
+                            // as 421 permits even for a non-idempotent request (RFC 9110).
+                            self.dedicated.borrow_mut().insert(origin.clone());
+                            lean.aliases.retain(|alias| alias != &origin);
+                            prior += begin.elapsed();
+                            self.checkin(origin.clone(), conn, reused);
+                            force_dedicated = true;
+                            continue;
+                        }
+                        let received_in = reply.last_byte.saturating_duration_since(begin);
+                        if self.use_cookies {
+                            self.store_cookies(&origin, request.url.path(), &reply.headers);
+                        }
+                        let latency = reply.first_byte.saturating_duration_since(begin);
+                        let want_body = mode.keeps(reply.status);
+                        let encoded = reply.body_bytes;
+                        let complete = want_body && encoded == reply.body.len() as u64;
+                        let body = if want_body { decode(&reply.headers, Bytes::from(reply.body))? } else { Bytes::new() };
+                        if self.capture.get() { stats.finish(received_in, latency, &reply.headers, encoded, &body, complete); }
+                        self.note_alt_svc(&origin, &reply.headers);
+                        let wire = self.capture.get().then(|| Wire {
+                            protocol: "HTTP/2",
+                            request: fields(&pseudo, &headers),
+                            response: fields(&[(":status", &reply.status.to_string())], &reply.headers),
+                        });
+                        self.checkin(origin, conn, reused);
+                        return Ok(Response { elapsed: prior + received_in, stats: self.capture.get().then_some(stats), status: reply.status, headers: reply.headers, body, latency, connect, sent: reply.sent, received: reply.received, http2: true, wire });
+                    }
+                    Err(Failure::Stale) if attempt == 1 => { prior += begin.elapsed(); continue; },
+                    Err(Failure::Stale) => return Err("the server closed the connection".into()),
+                    Err(Failure::Error(message)) => return Err(message),
+                }
+            }
             if let Transport::Lean(lean) = &mut conn.transport {
                 let headers = self.headers(request, &origin, true)?;
                 let mut head = Vec::with_capacity(512);
@@ -588,7 +656,7 @@ impl Client {
             stats.started = Some(begin);
                 stats.sending(begin.elapsed());
             let result = match &mut conn.transport {
-                Transport::Lean(_) | Transport::H3(_) => unreachable!("handled above"),
+                Transport::Lean(_) | Transport::Lean2(_) | Transport::H3(_) => unreachable!("handled above"),
                 Transport::H1(sender) => match sender.ready().await {
                     Ok(()) => sender.send_request(built).await,
                     Err(e) => Err(e),
@@ -665,6 +733,7 @@ impl Client {
                 Transport::H3(sender) => Some(Transport::H3(sender.clone())),
                 Transport::H1(sender) if !sender.is_closed() => return conns.pop(),
                 Transport::Lean(lean) if !lean.closed => return conns.pop(),
+                Transport::Lean2(lean) if !lean.conn.closed => return conns.pop(),
                 _ => None,
             };
             if let Some(transport) = transport { return Some(Conn { transport, info: conn.info.clone(), started: conn.started, h2_authority: conn.h2_authority.clone() }); }
@@ -679,11 +748,23 @@ impl Client {
             || settings.proxy.as_ref().is_some_and(|p| p.applies(&origin.host))
             || (origin.version == Versions::Auto && self.net.http3.borrow().contains_key(origin))
         { return None; }
-        // Snapshot senders before resolving DNS; never hold a pool borrow across an await.
+        let shareable = |other: &Origin| other.https && other.host != origin.host && other.port == origin.port
+            && other.version == origin.version && other.route == origin.route
+            && !settings.proxy.as_ref().is_some_and(|p| p.applies(&other.host));
+        // A lean connection already verified for this name is borrowed without asking again.
+        if let Some(conn) = self.take_lean2(|home, _, lean| shareable(home) && !lean.conn.closed && lean.aliases.contains(origin)) {
+            return Some(conn);
+        }
+        // Snapshot candidates before resolving DNS; never hold a pool borrow across an await.
+        let lean: Vec<(Origin, SocketAddr, Arc<H2Authority>)> = self.idle.borrow().iter()
+            .filter(|(other, _)| shareable(other))
+            .flat_map(|(other, pool)| pool.connections.iter().map(move |conn| (other, conn)))
+            .filter_map(|(other, conn)| match (&conn.transport, conn.info.destination, &conn.h2_authority) {
+                (Transport::Lean2(l), Some(peer), Some(authority)) if !l.conn.closed => Some((other.clone(), peer, authority.clone())),
+                _ => None,
+            }).collect();
         let candidates: Vec<_> = self.idle.borrow().iter()
-            .filter(|(other, _)| other.https && other.host != origin.host && other.port == origin.port
-                && other.version == origin.version && other.route == origin.route
-                && !settings.proxy.as_ref().is_some_and(|p| p.applies(&other.host)))
+            .filter(|(other, _)| shareable(other))
             .flat_map(|(_, pool)| &pool.connections)
             .filter_map(|conn| match &conn.transport {
                 Transport::H2(sender) if !sender.is_closed() => Some(Conn {
@@ -691,7 +772,7 @@ impl Client {
                 }),
                 _ => None,
             }).collect();
-        if candidates.is_empty() { return None; }
+        if candidates.is_empty() && lean.is_empty() { return None; }
         let cached = self.net.names.borrow().get(&(origin.host.clone(), origin.port)).copied();
         let addresses: Vec<_> = match settings.hosts.get(&*origin.host) {
             Some(ip) => vec![SocketAddr::new(*ip, origin.port)],
@@ -704,6 +785,15 @@ impl Client {
         // Another request may have established or rejected an alias while DNS was pending.
         if let Some(conn) = self.checkout(origin) { return Some(conn); }
         if self.dedicated.borrow().contains(origin) { return None; }
+        if let Some((_, _, authority)) = lean.iter().find(|(_, peer, authority)| addresses.contains(peer) && authority.covers(&self.tls, &origin.host)) {
+            let authority = authority.clone();
+            let conn = self.take_lean2(|home, conn, lean| shareable(home) && !lean.conn.closed
+                && conn.h2_authority.as_ref().is_some_and(|a| Arc::ptr_eq(a, &authority)));
+            if let Some(mut conn) = conn {
+                if let Transport::Lean2(lean) = &mut conn.transport { lean.aliases.push(origin.clone()); }
+                return Some(conn);
+            }
+        }
         let conn = candidates.into_iter().find(|conn| conn.info.destination.is_some_and(|peer| addresses.contains(&peer))
             && conn.h2_authority.as_ref().is_some_and(|authority| authority.covers(&self.tls, &origin.host)))?;
         let Transport::H2(sender) = &conn.transport else { return None };
@@ -718,10 +808,30 @@ impl Client {
         Some(conn)
     }
 
+    /// Takes an idle lean HTTP/2 connection out of whichever pool holds it.
+    fn take_lean2(&self, wanted: impl Fn(&Origin, &Conn, &Lean2) -> bool) -> Option<Conn> {
+        let mut idle = self.idle.borrow_mut();
+        for (home, pool) in idle.iter_mut() {
+            let found = pool.connections.iter().position(|conn| matches!(&conn.transport, Transport::Lean2(lean) if wanted(home, conn, lean)));
+            if let Some(index) = found {
+                return Some(pool.connections.remove(index));
+            }
+        }
+        None
+    }
+
     fn checkin(&self, origin: Origin, conn: Conn, reused: bool) {
+        if let Transport::Lean2(lean) = &conn.transport {
+            if !lean.conn.closed {
+                let home = lean.home.clone();
+                self.idle.borrow_mut().entry(home).or_default().connections.push(conn);
+            }
+            return;
+        }
         let keep = match &conn.transport {
             Transport::H2(_) | Transport::H3(_) => !reused,
             Transport::Lean(lean) => !lean.closed,
+            Transport::Lean2(_) => unreachable!("handled above"),
             Transport::H1(sender) => !sender.is_closed(),
         };
         if keep { self.idle.borrow_mut().entry(origin).or_default().connections.push(conn); }
@@ -758,6 +868,24 @@ impl Client {
             let conn = LeanConn::connect(tcp, tls, &self.net.buffers).await?;
             if origin.https { info.ssl_ms = Some(start.elapsed().as_secs_f64() * 1000.0); info.tls_version = conn.tls_version(); }
             return Ok(Conn { transport: Transport::Lean(Box::new(conn)), info, started, h2_authority: None });
+        }
+        // A user that never has two requests in flight gets the lean connection for HTTP/2
+        // too; one that can (parallel steps, a connection limit) gets hyper's multiplexing.
+        if origin.https && settings.max_connections_per_host.is_none() {
+            let name = ServerName::try_from(origin.host.to_string()).map_err(|_| format!("`{}` is not a valid server name", origin.host))?;
+            let config = if matches!(version, Versions::Http2 | Versions::Http3) { self.tls.http2.clone() } else { self.tls.config.clone() };
+            let start = Instant::now();
+            let conn = LeanConn::connect(tcp, Some((config, name)), &self.net.buffers).await?;
+            info.ssl_ms = Some(start.elapsed().as_secs_f64() * 1000.0);
+            info.tls_version = conn.tls_version();
+            let http2 = conn.alpn_h2();
+            self.net.http2.borrow_mut().insert(origin.clone(), http2);
+            if !http2 {
+                return Ok(Conn { transport: Transport::Lean(Box::new(conn)), info, started, h2_authority: None });
+            }
+            let h2_authority = Some(Arc::new(H2Authority { host: origin.host.clone(), certificates: conn.peer_certificates() }));
+            let lean = Lean2 { conn: LeanH2::new(conn), home: origin.clone(), aliases: Vec::new() };
+            return Ok(Conn { transport: Transport::Lean2(Box::new(lean)), info, started, h2_authority });
         }
         // hyper writes from here on: the TLS hello goes out next.
         crate::startup::byte_sent();
@@ -1234,3 +1362,7 @@ mod decoding_tests {
 #[cfg(test)]
 #[path = "http/coalescing_tests.rs"]
 mod coalescing_tests;
+
+#[cfg(test)]
+#[path = "http/lean_h2_tests.rs"]
+mod lean_h2_tests;

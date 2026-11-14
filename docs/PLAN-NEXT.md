@@ -9,6 +9,14 @@ load-generator agent, `breaktest-db`).
 > **Changed 2026-11-11:** platform integration (Phase B) is postponed. Phases C and G are
 > replaced by [PLAN-PARITY.md](PLAN-PARITY.md): JMX import and the engine features it needs,
 > split into work packages.
+>
+> **Added 2026-11-12:** [PLAN-K6-GATLING.md](PLAN-K6-GATLING.md) adds WP11 to WP16, taken
+> from k6 and Gatling: tags, thresholds, custom metrics, retry, shared connections and
+> `bt pack`. It also records what we decided not to take (metric exports, soft checks,
+> sharding in the engine).
+>
+> **Added 2026-11-12:** [PLAN-WEBSOCKET.md](PLAN-WEBSOCKET.md) adds WP17 to WP21: WebSocket
+> at parity with the fork, including Match handlers, plus HAR and JMX import.
 
 ## Goals, in order
 
@@ -24,7 +32,7 @@ one of goals 1 to 3 worse is not finished.
 
 ## Where we are
 
-Built: plan format v2, engine (HTTP/1.1 lean, HTTP/2 via hyper, HTTP/3 via quinn),
+Built: plan format v2, engine (HTTP/1.1 lean, HTTP/2 lean or via hyper when requests run in parallel, HTTP/3 via quinn),
 JavaScript on V8, BreakTest DB writer (4 tables), CSV writer, HAR import, Studio with
 forms, drag/drop, search, completion, Validate and Run.
 
@@ -98,6 +106,11 @@ since the decoder is positional) could carry:
 - a trace id per request (W3C `traceparent` sent to the system under test), which links a
   slow request to its trace in Tempo
 - request body on error rows, next to the headers and response that are there now
+- a tag set id per request row and a `tagsets` table (WP11)
+- a `metrics` table for custom metrics per second, per tag set (WP13)
+- a `thresholds` table with each threshold's result per run (WP12)
+- the attempt number of a retried request (WP14) and the time spent waiting for a pooled
+  connection (WP15)
 
 Raw rows stay the default. No sampling of errors.
 
