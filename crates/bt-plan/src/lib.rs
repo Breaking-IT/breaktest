@@ -12,6 +12,7 @@ pub mod pattern;
 pub mod source;
 pub mod template;
 pub mod validate;
+pub mod values;
 pub mod write;
 
 pub use diag::{Diagnostic, Severity};

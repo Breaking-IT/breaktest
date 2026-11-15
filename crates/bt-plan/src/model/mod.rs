@@ -105,8 +105,57 @@ pub struct Profile {
     /// The profile used when a workload names none, and for validation runs.
     #[serde(default, skip_serializing_if = "is_false")]
     pub default: bool,
+    /// Variables of this environment. They are set after the values of `files` and win
+    /// from them.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub variables: Map<Scalar>,
+    /// Files of this environment, relative to the plan file. A `.yaml`, `.yml`, `.json` or
+    /// `.xml` file holds values that become variables when a user starts; a `.csv` file is a
+    /// data source that gives every iteration its next row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<ProfileFile>,
+}
+
+/// A file of a profile: its path, or a CSV file with the options of the `csv` step.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ProfileFile {
+    /// The extension says what it is: `.yaml`, `.yml`, `.json` and `.xml` hold values (nested
+    /// ones are named by their path, as `db.host`); `.csv` holds rows, the first names the
+    /// columns.
+    Path(String),
+    /// A CSV file (whatever its extension) with `sharing`, `onEnd`, `order` and the other
+    /// options of the `csv` step.
+    Csv(Csv),
+}
+
+impl ProfileFile {
+    /// The path as written.
+    pub fn path(&self) -> &str {
+        match self {
+            ProfileFile::Path(path) => path,
+            ProfileFile::Csv(csv) => &csv.file,
+        }
+    }
+
+    /// The CSV source this entry is, if it is one: the mapping form, or a `.csv` path.
+    pub fn csv(&self) -> Option<Csv> {
+        match self {
+            ProfileFile::Csv(csv) => Some(csv.clone()),
+            ProfileFile::Path(path) if crate::values::kind(path) == Some(crate::values::Kind::Csv) => Some(Csv {
+                file: path.clone(),
+                header: None,
+                quoted: None,
+                order: None,
+                seed: None,
+                variables: Vec::new(),
+                delimiter: None,
+                sharing: None,
+                on_end: None,
+            }),
+            ProfileFile::Path(_) => None,
+        }
+    }
 }
 
 /// A plain value: text, number or true/false.

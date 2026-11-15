@@ -523,6 +523,7 @@ dependencies = [
  "fancy-regex",
  "indexmap 2.14.2",
  "regex",
+ "roxmltree",
  "saphyr",
  "schemars 1.2.3",
  "serde",

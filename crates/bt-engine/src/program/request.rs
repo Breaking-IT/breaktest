@@ -182,7 +182,7 @@ impl Compiler<'_> {
             extract,
             checks,
             timeout: r.timeout.map(|d| d.0),
-            follow_redirects: r.follow_redirects.or(plan.defaults.http.follow_redirects).unwrap_or(true),
+            follow_redirects: r.follow_redirects.or(plan.defaults.http.follow_redirects).unwrap_or(false),
             needs_body: needs_body || !after.is_empty(),
             needs_wire,
             charset: r.encoding.clone(),
