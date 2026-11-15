@@ -9,7 +9,7 @@ export type HoverInfo = {title: string; lines: string[]; code?: string};
 const MAX = 8;
 
 const where = (d: Definition, label: (file: string) => string) => `${label(d.file)}:${d.line}`;
-const KIND_NAMES: Record<string, string> = {headerSet: 'Header set', sharedBlock: 'Shared block', flow: 'Flow', profile: 'Profile', file: 'File'};
+const KIND_NAMES: Record<string, string> = {headerSet: 'Header set', sharedBlock: 'Shared transaction', flow: 'Flow', profile: 'Profile', file: 'File'};
 
 /** Hover text for a reference; `label` names a project file ('' is the plan). */
 export function hoverInfo(ref: Reference, index: ProjectIndex, current = '', label: (file: string) => string = (f) => f || 'this file'): HoverInfo {
@@ -28,8 +28,10 @@ export function hoverInfo(ref: Reference, index: ProjectIndex, current = '', lab
   if (ref.kind === 'headerSet') return {title, lines, code: d.headers?.length ? d.headers.map(([k, v]) => `${k}: ${v}`).join('\n') : '(no headers)'};
   if (ref.kind === 'profile') {
     const vars = index.definitions.filter((v) => v.kind === 'variable' && v.profile === ref.name && v.source === 'profile');
-    return {title, lines, code: vars.length ? vars.slice(0, MAX).map((v) => `${v.name}: ${v.value}`).join('\n') : undefined};
+    const code = [...(d.value ? [`baseUrl: ${d.value}`] : []), ...vars.slice(0, MAX).map((v) => `${v.name}: ${v.value}`)];
+    return {title, lines, code: code.length ? code.join('\n') : undefined};
   }
+  if (ref.kind === 'flow' && d.value && d.value !== ref.name) lines.push(`Name: ${d.value}`);
   return {title, lines};
 }
 
@@ -42,10 +44,17 @@ function variableInfo(ref: Reference, defs: Definition[], index: ProjectIndex, l
       : ['Not defined in this project. An unset variable is sent as written.']};
   }
   const lines: string[] = [];
+  // Values known before the run: per profile, and a flow's overrides on top of them.
   const profiles = defs.filter((d) => d.source === 'profile' || d.source === 'profileFile');
-  const code = profiles.length ? profiles.slice(0, MAX).map((d) => `${d.profile ?? '?'}: ${d.value ?? ''}` + (d.source === 'profileFile' ? `   (${d.detail})` : '')).join('\n') : undefined;
+  const overrides = defs.filter((d) => d.source === 'override');
+  const known = [
+    ...profiles.slice(0, MAX).map((d) => `${d.profile ?? '?'}: ${d.value ?? ''}` + (d.source === 'profileFile' ? `   (${d.detail})` : '')),
+    ...overrides.slice(0, MAX).map((d) => `flow ${d.flow}: ${d.value ?? ''}`),
+  ];
+  const code = known.length ? known.join('\n') : undefined;
   if (profiles.length) lines.push(`Profile variable (${label(profiles[0].file)})`);
-  for (const d of defs.filter((d) => !profiles.includes(d)).slice(0, MAX)) {
+  for (const d of overrides.slice(0, MAX)) lines.push(`Set by the overrides of flow ${d.flow} at ${where(d, label)}`);
+  for (const d of defs.filter((d) => !profiles.includes(d) && !overrides.includes(d)).slice(0, MAX)) {
     const at = where(d, label);
     switch (d.source) {
       case 'set': lines.push(/\$\{/.test(d.value ?? '') ? `Set to \`${d.value}\` at ${at} (computed when it runs)` : `Set to \`${d.value}\` at ${at}`); break;

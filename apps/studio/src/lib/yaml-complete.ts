@@ -4,7 +4,7 @@
 import {templateFunctions, templatePrefix} from './template-functions.ts';
 import {isMap,isSeq,isScalar,parseDocument} from 'yaml';
 import {snippet, type Completion, type CompletionContext, type CompletionResult} from '@codemirror/autocomplete';
-import {entry, isArray, keyOptions, plainOf, sample, schemaFor, schemasAt, variants, field, type KeyOption, type Schema} from './yaml-schema.ts';
+import {entry, entrySample, isArray, itemSample, keyOptions, plainOf, sample, schemaFor, schemasAt, variants, field, type KeyOption, type Schema} from './yaml-schema.ts';
 import {buildIndex, namesOf, refKindFor, type RefKind} from './yaml-refs.ts';
 import {indentWidth} from './yaml-indent.ts';
 
@@ -28,6 +28,7 @@ function find(value:unknown,predicate:(v:any)=>boolean,path:string[]=[]):string[
 export function variableNames(text:string,position:number,contextPath?:string[]):string[] {
   const doc=parseDocument(text);const root=doc.toJS() ?? {};const names=new Set<string>();
   for(const profile of Object.values(root.profiles ?? {}) as any[])for(const name of Object.keys(profile?.variables ?? {}))names.add(name);
+  const transactions=root.shared?.transactions ?? {};
   const path=contextPath??find(doc.contents,v=>isScalar(v)&&!!v.range&&position>=v.range[0]&&position<=v.range[1]);
   const visited = new Set<string>();
   function steps(items:any[]) {for(const item of items ?? []){
@@ -40,17 +41,17 @@ export function variableNames(text:string,position:number,contextPath?:string[])
     if(item.counter?.variable)names.add(item.counter.variable);
     if(item.random?.variable)names.add(item.random.variable);
     for(const [name,extract] of Object.entries(item.request?.extract ?? {}) as [string,any][])if((extract.which ?? extract.match)==='all'){names.add(name+'_count'); if(extract.compat==='jmeterNames')names.add(name+'_matchNr');}
-    if(item.call && root.fragments?.[item.call] && !visited.has(item.call)){visited.add(item.call);steps(root.fragments[item.call].steps);}
+    if(item.call && transactions[item.call] && !visited.has(item.call)){visited.add(item.call);steps(transactions[item.call].steps);}
     for(const script of [item.script,...(item.request?.before??[]).map((h:any)=>h.script),...(item.request?.after??[]).map((h:any)=>h.script)]) {
       for(const match of String(script?.inline??'').matchAll(/vars\.(?:set|put)\(\s*["']([^"']+)["']/g))names.add(match[1]);
     }
     for(const value of Object.values(item) as any[]){if(Array.isArray(value)){steps(value);}else if(value&&typeof value==='object'){steps(value.steps);steps(value.then);steps(value.else); for(const option of value.options ?? [])steps(option.steps);}}
   }}
   const flows=path?.[0]==='flows'?[root.flows?.[path[1]]]:Object.values(root.flows ?? {});
-  for(const flow of flows as any[]){steps(flow?.setup);steps(flow?.steps);steps(flow?.teardown);}
-  if(path?.[0]==='fragments')steps(root.fragments?.[path[1]]?.steps);
-  // A flow or shared block file of a project: its steps are at the top.
-  if(!root.flows&&!root.fragments){steps(root.setup);steps(root.steps);steps(root.teardown);}
+  for(const flow of flows as any[]){for(const name of Object.keys(flow?.overrides?.variables ?? {}))names.add(name);steps(flow?.setup);steps(flow?.steps);steps(flow?.teardown);}
+  if(path?.[0]==='shared'&&path[1]==='transactions')steps(transactions[path[2]]?.steps);
+  // A flow or shared transaction file of a project: its steps (and a flow's overrides) are at the top.
+  if(!root.flows&&!root.shared){for(const name of Object.keys(root.overrides?.variables ?? {}))names.add(name);steps(root.setup);steps(root.steps);steps(root.teardown);}
   return [...names].sort();
 }
 
@@ -100,8 +101,15 @@ export function yamlSuggestions(text:string,position:number,options:CompletionOp
     const parent=path.slice(0,-1);const mapping=doc.getIn(parent,true);const existing=isMap(mapping)?mapping.items.map(p=>String(p.key)):[];
     const rel=(from-(position-line.length))-baseIndent;
     const hasColon=/^\s*:/.test(tail.slice(text.slice(position).match(/^\w*/)![0].length));
+    // The first key of a new list item may insert the whole item (a stage, a test's flow entry).
+    const newItem=/-\s*\w*$/.test(line)&&existing.every(k=>k==='__completion__')&&/^\d+$/.test(parent.at(-1)??'');
+    const listItems=newItem?schemasAt(root,parent.slice(0,-1)).filter(isArray).map(s=>s.items):[];
     const result:PlanCompletion[]=keyOptions(root,schemasAt(root,parent)).filter(o=>!existing.includes(o.key))
-      .map(o=>hasColon?{label:o.key,type:o.step?'type':'property',detail:o.type,info:o.description,description:o.description,apply:o.key}:option(o,keyTemplate(root,o,unit,rel)));
+      .map(o=>{
+        if(hasColon)return {label:o.key,type:o.step?'type':'property',detail:o.type,info:o.description,description:o.description,apply:o.key};
+        const whole=listItems.map(items=>itemSample(items,o.key,unit)).find(Boolean);
+        return option(o,whole?whole.map((l,i)=>(i?'\n'+pad(rel):'')+l).join(''):keyTemplate(root,o,unit,rel));
+      });
     return {from,options:result,validFor:/^\w*$/};
   }
   // Empty values have no scalar range. Insert a temporary value at the cursor so
@@ -131,10 +139,11 @@ function structure(root:Schema,at:Schema[],line:string,position:number,word:stri
   const typed=word.toLowerCase();
   const keep=(o:KeyOption)=>o.key.toLowerCase().startsWith(typed);
   let result:PlanCompletion[]=[];
-  const items=at.filter(isArray).flatMap(s=>variants(root,s.items??{}));
+  const lists=at.filter(isArray).map(s=>s.items??{});
+  const items=lists.flatMap(s=>variants(root,s));
   if(items.length){
     result=keyOptions(root,items).filter(keep).map(o=>{
-      const lines=entry(o.key,sample(root,o.schema,unit),unit);
+      const lines=lists.map(l=>itemSample(l,o.key,unit)).find(Boolean)??entry(o.key,sample(root,o.schema,unit),unit);
       return option(o,'\n'+pad(rel+u)+'- '+lines.map((l,i)=>(i?'\n'+pad(rel+u+2):'')+l).join(''));
     });
   }
@@ -142,9 +151,14 @@ function structure(root:Schema,at:Schema[],line:string,position:number,word:stri
   if(!result.length&&!items.length&&objects.length){
     result=keyOptions(root,objects).filter(keep).map(o=>option(o,'\n'+pad(rel+u)+keyTemplate(root,o,unit,rel+u)));
   }
-  const maps=at.filter(s=>!s.properties&&s.additionalProperties&&typeof s.additionalProperties==='object').flatMap(s=>variants(root,s.additionalProperties));
+  const values=at.filter(s=>!s.properties&&s.additionalProperties&&typeof s.additionalProperties==='object').map(s=>s.additionalProperties);
+  const maps=values.flatMap(s=>variants(root,s));
   if(!result.length&&!items.length&&maps.some(s=>s.properties)){
-    result=keyOptions(root,maps).filter(keep).map(o=>option(o,'\n'+pad(rel+u)+field('name')+':\n'+pad(rel+2*u)+keyTemplate(root,o,unit,rel+2*u)));
+    // A whole new entry first (`tests:` gets a test with a flow and a stage), then its keys one by one.
+    const whole=values.map(v=>entrySample(root,v,unit)).find(Boolean);
+    const first:PlanCompletion[]=whole&&whole.label.startsWith(typed)
+      ?[option({key:whole.label,schema:{},description:whole.description,type:'new entry',step:false},'\n'+pad(rel+u)+entry(field('name'),whole.sample,unit).map((l,i)=>(i?'\n'+pad(rel+u):'')+l).join(''),1)]:[];
+    result=[...first,...keyOptions(root,maps).filter(keep).map(o=>option(o,'\n'+pad(rel+u)+field('name')+':\n'+pad(rel+2*u)+keyTemplate(root,o,unit,rel+2*u)))];
   }
   if(!result.length)return null;
   // Replace the spaces after the colon too, so the skeleton starts on the next line.
