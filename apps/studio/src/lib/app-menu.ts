@@ -1,0 +1,32 @@
+// The application menu's link to the window: the same action can arrive from the menu and from
+// the keyboard shortcut the menu shows. Some platforms deliver both for one key press; a repeat
+// of an action within a moment is dropped.
+
+import type { RecentPlan } from "./recent-plans";
+
+export function menuDispatcher(actions: Record<string, () => unknown>, now: () => number = () => Date.now(), window = 300) {
+  let last = { id: "", at: -Infinity };
+  return (id: string): boolean => {
+    const action = actions[id];
+    if (!action) return false;
+    const at = now();
+    if (last.id === id && at - last.at < window) return false;
+    last = { id, at };
+    void action();
+    return true;
+  };
+}
+
+/** The item of Open Recent a menu id names (`recent:<index>`). */
+export function recentTarget(id: string, recent: RecentPlan[]): string | null {
+  const match = /^recent:(\d+)$/.exec(id);
+  return match ? (recent[Number(match[1])]?.path ?? null) : null;
+}
+
+/** A flow id from a recording's file name: lowercase words joined by `-`. */
+export function flowIdFor(name: string, taken: string[] = []): string {
+  const base = name.replace(/\.har$/i, "").toLowerCase().replace(/[^a-z0-9_]+/g, "-").replace(/^-+|-+$/g, "") || "recorded";
+  let id = base;
+  for (let n = 2; taken.includes(id); n++) id = `${base}-${n}`;
+  return id;
+}

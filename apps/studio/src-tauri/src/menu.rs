@@ -1,0 +1,186 @@
+//! The application menu. Every item of Studio's own sends its id to the window as a `menu`
+//! event; the interface runs the same action as its button, shortcut or palette command. The
+//! interface keeps Open Recent and which items are available up to date.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use tauri::menu::{IsMenuItem, Menu, MenuItem, MenuItemBuilder, PredefinedMenuItem, Submenu, SubmenuBuilder};
+use tauri::{AppHandle, Emitter, Manager, Wry};
+
+/// Items that need an open plan.
+const NEED_PLAN: [&str; 12] = ["close-project", "save", "save-all", "find-replace", "toggle-mode", "toggle-chat", "next-problem", "validate", "run", "csv-results", "inline-scripts", "palette"];
+
+#[derive(Default)]
+pub struct MenuState(Mutex<Option<Handles>>);
+
+struct Handles {
+    recent: Submenu<Wry>,
+    items: HashMap<String, MenuItem<Wry>>,
+}
+
+/// One item: id, label and shortcut (`CmdOrCtrl+…`), as the keyboard shortcuts of the window.
+const FILE: &[(&str, &str, Option<&str>)] = &[
+    ("new-project", "New Project…", None),
+    ("new-single-file", "New Single-File Plan…", None),
+    ("open-project", "Open Project…", None),
+    ("open-plan", "Open Plan File…", Some("CmdOrCtrl+O")),
+];
+const FILE_AFTER_RECENT: &[(&str, &str, Option<&str>)] = &[("close-project", "Close Project", None)];
+const IMPORT: &[(&str, &str, Option<&str>)] = &[("import-har", "Import HAR…", Some("CmdOrCtrl+I")), ("import-jmx", "Import JMX…", Some("CmdOrCtrl+Shift+I"))];
+const SAVE: &[(&str, &str, Option<&str>)] = &[("save", "Save", Some("CmdOrCtrl+S")), ("save-all", "Save All", Some("CmdOrCtrl+Alt+S"))];
+const EDIT: &[(&str, &str, Option<&str>)] = &[("find-replace", "Search and Replace…", Some("CmdOrCtrl+Shift+F"))];
+const VIEW: &[(&str, &str, Option<&str>)] = &[
+    ("palette", "Command Palette…", Some("CmdOrCtrl+K")),
+    ("toggle-mode", "Switch UI / YAML", Some("CmdOrCtrl+E")),
+    ("toggle-chat", "Show or Hide Agent Chat", None),
+    ("next-problem", "Go to Next Problem", None),
+];
+const THEMES: &[(&str, &str, Option<&str>)] = &[("theme-system", "Follow the System", None), ("theme-light", "Light", None), ("theme-dark", "Dark", None)];
+const RUN: &[(&str, &str, Option<&str>)] = &[("validate", "Validate", Some("CmdOrCtrl+Enter")), ("run", "Run", Some("CmdOrCtrl+R")), ("stop", "Stop", Some("CmdOrCtrl+."))];
+const RUN_MORE: &[(&str, &str, Option<&str>)] = &[("csv-results", "Save Results as CSV…", None)];
+const TOOLS: &[(&str, &str, Option<&str>)] = &[("correlation-rules", "Correlation Rules…", None), ("inline-scripts", "Store All Scripts Inline", None), ("jmx-report", "Show JMX Import Report", None)];
+const HELP: &[(&str, &str, Option<&str>)] = &[("shortcuts", "Keyboard Shortcuts", None)];
+
+fn items(app: &AppHandle, list: &[(&str, &str, Option<&str>)], all: &mut HashMap<String, MenuItem<Wry>>) -> tauri::Result<Vec<MenuItem<Wry>>> {
+    list.iter()
+        .map(|(id, label, keys)| {
+            let mut builder = MenuItemBuilder::with_id(*id, *label).enabled(!NEED_PLAN.contains(id) && !matches!(*id, "stop" | "jmx-report"));
+            if let Some(keys) = keys {
+                builder = builder.accelerator(*keys);
+            }
+            let item = builder.build(app)?;
+            all.insert((*id).to_owned(), item.clone());
+            Ok(item)
+        })
+        .collect()
+}
+
+fn refs(list: &[MenuItem<Wry>]) -> Vec<&dyn IsMenuItem<Wry>> {
+    list.iter().map(|i| i as &dyn IsMenuItem<Wry>).collect()
+}
+
+/// Builds the menu, sets it on the app and passes its clicks on to the window.
+pub fn install(app: &AppHandle) -> tauri::Result<()> {
+    let mut all = HashMap::new();
+    let separator = || PredefinedMenuItem::separator(app);
+    let recent = SubmenuBuilder::new(app, "Open Recent").item(&MenuItemBuilder::with_id("recent-none", "No Recent Plans").enabled(false).build(app)?).build()?;
+
+    let file_items = items(app, FILE, &mut all)?;
+    let close = items(app, FILE_AFTER_RECENT, &mut all)?;
+    let import = items(app, IMPORT, &mut all)?;
+    let save = items(app, SAVE, &mut all)?;
+    let mut file = SubmenuBuilder::new(app, "File").items(&refs(&file_items)).item(&recent).items(&refs(&close)).item(&separator()?).items(&refs(&import)).item(&separator()?).items(&refs(&save));
+    if !cfg!(target_os = "macos") {
+        file = file.item(&separator()?).item(&PredefinedMenuItem::quit(app, Some("Exit"))?);
+    }
+    let file = file.build()?;
+
+    // On macOS the text fields only get copy and paste from an Edit menu with these items;
+    // elsewhere the web view handles those keys itself.
+    let find = items(app, EDIT, &mut all)?;
+    let mut edit = SubmenuBuilder::new(app, "Edit");
+    if cfg!(target_os = "macos") {
+        edit = edit
+            .item(&PredefinedMenuItem::undo(app, None)?)
+            .item(&PredefinedMenuItem::redo(app, None)?)
+            .item(&separator()?)
+            .item(&PredefinedMenuItem::cut(app, None)?)
+            .item(&PredefinedMenuItem::copy(app, None)?)
+            .item(&PredefinedMenuItem::paste(app, None)?)
+            .item(&PredefinedMenuItem::select_all(app, None)?)
+            .item(&separator()?);
+    }
+    let edit = edit.items(&refs(&find)).build()?;
+
+    let view_items = items(app, VIEW, &mut all)?;
+    let themes = items(app, THEMES, &mut all)?;
+    let appearance = SubmenuBuilder::new(app, "Appearance").items(&refs(&themes)).build()?;
+    let view = SubmenuBuilder::new(app, "View").items(&refs(&view_items)).item(&separator()?).item(&appearance).item(&separator()?).item(&PredefinedMenuItem::fullscreen(app, None)?).build()?;
+
+    let run_items = items(app, RUN, &mut all)?;
+    let run_more = items(app, RUN_MORE, &mut all)?;
+    let run = SubmenuBuilder::new(app, "Run").items(&refs(&run_items)).item(&separator()?).items(&refs(&run_more)).build()?;
+    let tools_items = items(app, TOOLS, &mut all)?;
+    let tools = SubmenuBuilder::new(app, "Tools").items(&refs(&tools_items)).build()?;
+    let help_items = items(app, HELP, &mut all)?;
+    let mut help = SubmenuBuilder::new(app, "Help").items(&refs(&help_items));
+    if !cfg!(target_os = "macos") {
+        help = help.item(&separator()?).item(&PredefinedMenuItem::about(app, Some("About BreakTest Studio"), None)?);
+    }
+    let help = help.build()?;
+
+    let menu = Menu::new(app)?;
+    if cfg!(target_os = "macos") {
+        let name = "BreakTest Studio";
+        let application = SubmenuBuilder::new(app, name)
+            .item(&PredefinedMenuItem::about(app, None, None)?)
+            .item(&separator()?)
+            .item(&PredefinedMenuItem::services(app, None)?)
+            .item(&separator()?)
+            .item(&PredefinedMenuItem::hide(app, None)?)
+            .item(&PredefinedMenuItem::hide_others(app, None)?)
+            .item(&PredefinedMenuItem::show_all(app, None)?)
+            .item(&separator()?)
+            .item(&PredefinedMenuItem::quit(app, None)?)
+            .build()?;
+        menu.append(&application)?;
+    }
+    menu.append_items(&[&file, &edit, &view, &run, &tools])?;
+    if cfg!(target_os = "macos") {
+        let window = SubmenuBuilder::new(app, "Window").item(&PredefinedMenuItem::minimize(app, None)?).item(&PredefinedMenuItem::maximize(app, None)?).build()?;
+        menu.append(&window)?;
+    }
+    menu.append(&help)?;
+    app.set_menu(menu)?;
+    app.on_menu_event(|app, event| {
+        let _ = app.emit("menu", event.id().as_ref());
+    });
+    *app.state::<MenuState>().0.lock().unwrap() = Some(Handles { recent, items: all });
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
+pub struct Recent {
+    name: String,
+    path: String,
+}
+
+/// Fills Open Recent; an item's id is `recent:<index>` in the list given.
+#[tauri::command]
+pub fn menu_recent(app: AppHandle, state: tauri::State<MenuState>, items: Vec<Recent>) -> Result<(), String> {
+    let guard = state.0.lock().unwrap();
+    let Some(handles) = guard.as_ref() else { return Ok(()) };
+    let fail = |e: tauri::Error| e.to_string();
+    for old in handles.recent.items().map_err(fail)? {
+        handles.recent.remove(&old).map_err(fail)?;
+    }
+    if items.is_empty() {
+        handles.recent.append(&MenuItemBuilder::with_id("recent-none", "No Recent Plans").enabled(false).build(&app).map_err(fail)?).map_err(fail)?;
+        return Ok(());
+    }
+    for (index, item) in items.iter().enumerate() {
+        let label = format!("{} — {}", item.name, item.path);
+        handles.recent.append(&MenuItemBuilder::with_id(format!("recent:{index}"), label).build(&app).map_err(fail)?).map_err(fail)?;
+    }
+    handles.recent.append(&PredefinedMenuItem::separator(&app).map_err(fail)?).map_err(fail)?;
+    handles.recent.append(&MenuItemBuilder::with_id("recent-clear", "Clear Recent").build(&app).map_err(fail)?).map_err(fail)?;
+    Ok(())
+}
+
+/// Which items can be used: those that need a plan, Stop while running, the JMX report.
+#[tauri::command]
+pub fn menu_state(state: tauri::State<MenuState>, has_plan: bool, running: bool, has_jmx: bool) -> Result<(), String> {
+    let guard = state.0.lock().unwrap();
+    let Some(handles) = guard.as_ref() else { return Ok(()) };
+    for (id, item) in &handles.items {
+        let enabled = match id.as_str() {
+            "stop" => running,
+            "validate" | "run" => has_plan && !running,
+            "jmx-report" => has_jmx,
+            other if NEED_PLAN.contains(&other) => has_plan,
+            _ => true,
+        };
+        item.set_enabled(enabled).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
