@@ -30,11 +30,10 @@ fn at(base: &[String], more: &[&str]) -> Vec<String> {
 }
 
 /// The explorer's sections, in order.
-pub const SECTIONS: [&str; 6] = ["settings", "tests", "flows", "shared", "profiles", "files"];
+pub const SECTIONS: [&str; 5] = ["tests", "flows", "shared", "profiles", "files"];
 
 fn section_of(kind: &str) -> &'static str {
     match kind {
-        "defaults" => "settings",
         "test" => "tests",
         "flow" => "flows",
         "fragment" | "headerProfile" => "shared",
@@ -90,38 +89,36 @@ fn plan_nodes(loaded: &Loaded) -> Vec<Node> {
     let Some(plan) = &loaded.plan else { return Vec::new() };
     let line = |_: &[String]| 0;
     let mut out = Vec::new();
-    // Plan-wide settings: connections, proxy, authorization, default headers.
-    let settings = at(&[], &["defaults"]);
-    out.push(Node { file: String::new(), section: String::new(), disabled: false, kind: "defaults".into(), label: "Settings".into(), detail: String::new(), line: line(&settings), children: Vec::new(), path: settings });
     for (id, flow) in &plan.flows {
         let path = at(&[], &["flows", id]);
 
         out.push(Node { file: String::new(), section: String::new(), disabled: false, kind: "flow".into(), label: flow.name.clone().unwrap_or_else(|| id.clone()), detail: id.clone(), line: line(&path), children: [("setup", &flow.setup), ("steps", &flow.steps), ("teardown", &flow.teardown)].into_iter().flat_map(|(key,s)| steps_of(plan,s,&at(&path,&[key]),&line)).collect(), path });
     }
-    for (id, f) in &plan.fragments {
-        let path = at(&[], &["fragments",id]);
+    for (id, f) in &plan.shared.transactions {
+        let path = at(&[], &["shared", "transactions", id]);
         out.push(Node { file: String::new(), section: String::new(), disabled: false, kind: "fragment".into(), label: id.clone(), detail: String::new(), line: line(&path), children: steps_of(plan,&f.steps,&at(&path,&["steps"]),&line),path });
     }
     for (id, test) in &plan.tests {
         let path = at(&[], &["tests", id]);
         let children = test
-            .workloads
+            .flows
             .iter()
             .enumerate()
             .map(|(i, w)| {
-                let path = at(&path, &["workloads", &i.to_string()]);
-                let load = match (&w.users, &w.rate) {
-                    (Some(users), _) => format!("{users} users"),
-                    (None, Some(rate)) => rate.clone(),
-                    _ => String::new(),
+                let path = at(&path, &["flows", &i.to_string()]);
+                let load = if w.is_open() {
+                    let peak = w.stages.iter().flat_map(|s| [&s.rate, &s.ramp_to]).flatten().filter_map(|r| r.per_second().ok()).fold(0.0f64, f64::max);
+                    format!("{peak}/s")
+                } else {
+                    format!("{} users", w.stages.iter().filter_map(|s| s.users).max().unwrap_or(1))
                 };
                 Node { file: String::new(), section: String::new(), disabled: false, kind: "workload".into(), label: w.name.clone().unwrap_or_else(|| w.flow.clone()), detail: load, line: line(&path), children: Vec::new(), path }
             })
             .collect();
-        out.push(Node { file: String::new(), section: String::new(), disabled: !test.enabled, kind: "test".into(), label: id.clone(), detail: if test.enabled { String::new() } else { "off".into() }, line: line(&path), children, path });
+        out.push(Node { file: String::new(), section: String::new(), disabled: false, kind: "test".into(), label: id.clone(), detail: crate::duration::format(test.duration.0), line: line(&path), children, path });
     }
-    for (id, headers) in &plan.header_profiles {
-        let path = at(&[], &["headerProfiles", id]);
+    for (id, headers) in &plan.shared.headers {
+        let path = at(&[], &["shared", "headers", id]);
         out.push(Node { file: String::new(), section: String::new(), disabled: false, kind: "headerProfile".into(), label: id.clone(), detail: format!("{} headers", headers.len()), line: line(&path), children: Vec::new(), path});
     }
     for (id, profile) in &plan.profiles {
@@ -144,7 +141,7 @@ fn steps_of(plan: &Plan, steps: &[Step], base: &[String], line: &dyn Fn(&[String
                 Step::Request(r) => {
                     let method = r.method.clone().unwrap_or_else(|| "GET".into());
                     let target = r.path.clone().or_else(|| r.url.clone()).unwrap_or_default();
-                    (r.name.clone().unwrap_or_else(|| target.clone()), format!("{method} {target}"))
+                    (r.name.clone().unwrap_or_else(|| r.default_name()), format!("{method} {target}"))
                 }
                 Step::Call(id) => (id.clone(), "call".into()),
                 Step::Group(g) => (g.name.clone(), "group".into()),
@@ -156,7 +153,7 @@ fn steps_of(plan: &Plan, steps: &[Step], base: &[String], line: &dyn Fn(&[String
                 Step::Sample(s) => (s.name.clone(), "sample".into()),
                 Step::Dummy(d) => (d.name.clone(), "dummy".into()),
                 Step::Transaction(t) => (t.name.clone(), String::new()),
-                Step::Parallel(p) => ("Parallel".into(), format!("{} at once", p.max_concurrency.unwrap_or(6))),
+                Step::Parallel(p) => ("Parallel".into(), format!("{} at once", p.max_concurrency.unwrap_or(100))),
                 Step::Background(b) => (b.name.clone(), "background".into()),
                 Step::Retry(r) => ("Retry".into(), format!("{} more times", r.times)),
                 Step::EndIfFailed(level) => ("End if failed".into(), format!("{level:?}").to_lowercase()),

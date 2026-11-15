@@ -1,4 +1,4 @@
-//! The plan as it is written in YAML, version 2.
+//! The plan as it is written in YAML, version 3 (see docs/PLAN-FORMAT-V3.md).
 //!
 //! These types mirror the file one to one: field names are the YAML keys (camelCase), unknown
 //! keys are rejected, and the JSON Schema for editors is generated from them.
@@ -28,59 +28,59 @@ pub use retry::*;
 
 pub type Map<V> = IndexMap<String, V>;
 
-/// A test plan: what users do (flows), how many do it (tests) and against what (profiles).
+/// A test plan: how many users do what (tests), against what (profiles), and what they do
+/// (flows).
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Plan {
-    /// Format version. This is version 2.
+    /// Format version. This is version 3.
     pub version: u32,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// Settings every request starts from.
-    #[serde(default)]
-    pub defaults: Defaults,
-    /// Named sets of headers a request can pull in with `useHeaders`.
-    #[serde(default, skip_serializing_if = "Map::is_empty")]
-    pub header_profiles: Map<Map<String>>,
-    /// Environments. A workload picks one; validation uses the default one.
-    #[serde(default, skip_serializing_if = "Map::is_empty")]
-    pub profiles: Map<Profile>,
-    /// What a user does, keyed by id. In a project, also one file per flow in `flows/`.
-    #[serde(default, skip_serializing_if = "Map::is_empty")]
-    pub flows: Map<Flow>,
-    /// Reusable blocks invoked by `call`; recursion is rejected. In a project, also one file
-    /// per block in `shared/`.
-    #[serde(default, skip_serializing_if = "Map::is_empty")]
-    pub fragments: Map<Fragment>,
     /// Optional reproducible per-user seed for native flow choices and random functions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
-    /// Workloads: how many users run which flow, and how.
+    /// Tests: how many users run which flows, and how. `bt run --test` picks one.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub tests: Map<LoadTest>,
+    /// Environments: HTTP settings, headers and variables. A test picks one; validation uses
+    /// the flow's, or the default one.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub profiles: Map<Profile>,
+    /// What flows share: header sets and transactions.
+    #[serde(default, skip_serializing_if = "Shared::is_empty")]
+    pub shared: Shared,
+    /// What a user does, keyed by id. In a project, also one file per flow in `flows/`.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub flows: Map<Flow>,
 }
 
+/// What flows share. In a project, also one file per item in `shared/headers/` and
+/// `shared/transactions/`.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Defaults {
-    #[serde(default)]
-    pub http: HttpDefaults,
-    /// Headers sent with every request.
+pub struct Shared {
+    /// Named sets of headers a request pulls in with `useHeaders`.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
-    pub headers: Map<String>,
-    #[serde(default)]
-    pub cookies: CookieDefaults,
-    #[serde(default, skip_serializing_if = "ScriptDefaults::is_empty")]
-    pub scripts: ScriptDefaults,
+    pub headers: Map<Map<String>>,
+    /// Reusable steps run by `call`; recursion is rejected.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub transactions: Map<Fragment>,
 }
 
-/// Settings for every script of the plan.
+impl Shared {
+    pub fn is_empty(&self) -> bool {
+        self.headers.is_empty() && self.transactions.is_empty()
+    }
+}
+
+/// Settings for every script of the run.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScriptDefaults {
     /// Longest one script call may run (default 5s). A script that runs longer is stopped
-    /// and counted as a failed step; the user carries on as `onError` says.
+    /// and counted as a failed step; the user carries on as the flow's `onError` says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<Dur>,
 }
@@ -99,12 +99,24 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+/// An environment: where requests go and with what. Profiles stand alone; one does not
+/// inherit from another.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Profile {
-    /// The profile used when a workload names none, and for validation runs.
+    /// The profile used when a test names none, and for validation runs.
     #[serde(default, skip_serializing_if = "is_false")]
     pub default: bool,
+    #[serde(default, skip_serializing_if = "HttpSettings::is_empty")]
+    pub http: HttpSettings,
+    /// Headers sent with every request.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub headers: Map<String>,
+    /// Give every user a cookie jar. Default true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cookies: Option<bool>,
+    #[serde(default, skip_serializing_if = "ScriptDefaults::is_empty")]
+    pub scripts: ScriptDefaults,
     /// Variables of this environment. They are set after the values of `files` and win
     /// from them.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
@@ -158,6 +170,61 @@ impl ProfileFile {
     }
 }
 
+/// Profile settings a flow replaces, whichever profile runs.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Overrides {
+    #[serde(default, skip_serializing_if = "HttpSettings::is_empty")]
+    pub http: HttpSettings,
+    /// Headers added to, or replacing, the profile's.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub headers: Map<String>,
+    /// Variables added to, or replacing, the profile's.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub variables: Map<Scalar>,
+}
+
+impl Overrides {
+    pub fn is_empty(&self) -> bool {
+        self.http.is_empty() && self.headers.is_empty() && self.variables.is_empty()
+    }
+}
+
+/// The settings a flow runs with: the chosen profile with the flow's overrides on top.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Effective {
+    pub http: HttpSettings,
+    pub headers: Map<String>,
+    pub variables: Map<Scalar>,
+    pub cookies: bool,
+}
+
+impl Plan {
+    /// The profile with `default: true`, or the only one.
+    pub fn default_profile(&self) -> Option<&str> {
+        self.profiles.iter().find(|(_, p)| p.default).map(|(name, _)| name.as_str()).or_else(|| if self.profiles.len() == 1 { self.profiles.keys().next().map(String::as_str) } else { None })
+    }
+
+    /// Settings for `flow` when `profile` runs; built-in settings when the profile is absent.
+    pub fn effective(&self, profile: Option<&str>, flow: Option<&Flow>) -> Effective {
+        let base = profile.and_then(|name| self.profiles.get(name));
+        let mut out = match base {
+            Some(p) => Effective { http: p.http.clone(), headers: p.headers.clone(), variables: p.variables.clone(), cookies: p.cookies.unwrap_or(true) },
+            None => Effective { cookies: true, ..Default::default() },
+        };
+        if let Some(overrides) = flow.and_then(|f| f.overrides.as_ref()) {
+            out.http = overrides.http.over(&out.http);
+            for (name, value) in &overrides.headers {
+                // Header names are case-insensitive: an override replaces the profile's spelling.
+                out.headers.retain(|known, _| !known.eq_ignore_ascii_case(name));
+                out.headers.insert(name.clone(), value.clone());
+            }
+            out.variables.extend(overrides.variables.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
+        out
+    }
+}
+
 /// A plain value: text, number or true/false.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(untagged)]
@@ -180,19 +247,36 @@ impl Scalar {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Flow {
+    /// Display name; the id is used when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Profile for validation runs of this flow (default: the default profile). Load tests
+    /// ignore it: there the test decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// After a failed request, sample or script step: `stop` (default) ends the iteration,
+    /// `continue` goes on with the next step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_error: Option<OnError>,
+    /// Profile settings this flow replaces, whichever profile runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overrides: Option<Overrides>,
     /// Once per virtual user, before the first iteration.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub setup: Vec<Step>,
     /// Once per virtual user, including graceful stop or duration expiry.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub teardown: Vec<Step>,
-    /// Display name; the id is used when absent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
     pub steps: Vec<Step>,
 }
 
-/// A file pulled in with `include`: a list of steps.
+impl Flow {
+    pub fn empty() -> Flow {
+        Flow { name: None, profile: None, on_error: None, overrides: None, setup: Vec::new(), teardown: Vec::new(), steps: Vec::new() }
+    }
+}
+
+/// A shared transaction, or a file pulled in with `include`: a list of steps.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Fragment {

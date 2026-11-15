@@ -1,24 +1,29 @@
-//! Tests: how many users run which flow.
+//! Tests: how many users run which flows.
 
 use super::*;
 
+/// A load test: flows run by users for `duration`.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LoadTest {
-    /// Flows run sequentially with one user before any workloads.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub setup: Vec<String>,
-    /// Flows run sequentially after workloads, also after a graceful stop.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub teardown: Vec<String>,
-    /// The enabled test runs by default; `--test` picks another.
-    #[serde(default = "yes")]
-    pub enabled: bool,
-    /// `together` (default): every workload starts with the run. `sequence`: each workload
-    /// starts when the one before it has finished (JMeter: "Run Thread Groups consecutively").
+    /// The hard stop of the run: users still busy then stop where they are. The run ends
+    /// earlier when every user has finished.
+    pub duration: Dur,
+    /// Profile every flow of this test runs with. Defaults to the default profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// `together` (default): every flow entry starts with the run. `sequence`: each starts
+    /// when the one before it has finished (JMeter: "Run Thread Groups consecutively").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<Order>,
-    pub workloads: Vec<Workload>,
+    /// Flows run sequentially with one user before the load starts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setup: Vec<String>,
+    /// Flows run sequentially after the load, also after a graceful stop.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub teardown: Vec<String>,
+    /// The flows to run, each with its own load model.
+    pub flows: Vec<Workload>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -28,8 +33,8 @@ pub enum Order {
     Sequence,
 }
 
-/// How many users run a flow. Closed model: a fixed number of users. Open model: users arrive
-/// at a rate, however long each takes.
+/// One flow of a test and its load. Closed model (default): a number of users, set by
+/// `stages`. Open model: users arrive at a rate, each runs the flow once.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Workload {
@@ -38,54 +43,40 @@ pub struct Workload {
     /// Name in the results. Defaults to the flow's name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// `closed` (default) or `open`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<WorkloadModel>,
-    /// Closed model: number of users.
+    /// The load over time. Closed: `{users: 50, ramp: 1m, hold: 5m}`. Open:
+    /// `{rate: 1, rampTo: 5, ramp: 2m}`. A stage starts when the one before it finished its
+    /// ramp and `hold`; the last stage holds until the test's `duration` ends. Closed model
+    /// default: one user.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<Stage>,
+    /// Closed model: a user leaves after this many iterations. Default: no limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub users: Option<u32>,
-    /// Closed model: time over which the users start.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ramp_up: Option<Dur>,
-    /// How long the workload runs, ramp-up included.
+    pub loops: Option<u64>,
+    /// Closed model: a user starts no new iteration once it has run this long, counted from
+    /// its own start. Default: no limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration: Option<Dur>,
-    /// Closed model: iterations per user, instead of or on top of `duration`.
+    /// Closed model: time from the start of one iteration to the start of the next:
+    /// `15s`, or `{min: 10s, max: 20s, distribution: random}`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub iterations: Option<u64>,
-    /// Closed model: time from the start of one iteration to the start of the next.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pacing: Option<ShapedDelay>,
-    /// Open model: arrivals, for example `6/min` or `20/s`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rate: Option<String>,
+    pub pacing: Option<Pacing>,
     /// Open model: `even` spacing (default) or `random` arrivals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arrivals: Option<Arrivals>,
     /// Open model: most users alive at once; arrivals beyond it are dropped and counted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_users: Option<u32>,
-    /// Profile to run with. Defaults to the default profile.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profile: Option<String>,
-    /// After a failed request: `continue` (default), `nextIteration`, `stopUser`, `stopTest`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub on_error: Option<OnError>,
     /// Start every iteration as a new user: no cookies, connections or TLS sessions kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_user_each_iteration: Option<bool>,
-    /// Wait this long before the workload starts: after the run starts, or with
-    /// `order: sequence` after the workload before it has finished. `duration` and `stages`
-    /// count from here. JMeter: thread group "Startup delay".
+    /// Wait this long before this entry starts: after the run starts, or with
+    /// `order: sequence` after the entry before it has finished. Stages count from here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_after: Option<Dur>,
-    /// The load as a list of steps, instead of `users`/`rampUp`/`duration` (closed model) or
-    /// `rate`/`duration` (open model). Closed: `{ rampTo: 50, over: 1m }`, `{ hold: 5m }`.
-    /// Open: `{ rate: 10/s, for: 5m }`, `{ rampRate: 50/s, over: 2m }`, `{ hold: 1m }`.
-    /// Users leaving on a ramp down finish their iteration first. JMeter: Ultimate / Concurrency
-    /// Thread Group, Arrivals Thread Group schedules.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stages: Option<Vec<Stage>>,
-    /// Most requests per time for this workload, for example `600/min`; requests wait for
+    /// Most requests per time for this entry, for example `600/min`; requests wait for
     /// their turn. JMeter: Constant Throughput Timer, Precise Throughput Timer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_rate: Option<String>,
@@ -95,45 +86,116 @@ pub struct Workload {
     pub rate_scope: Option<RateScope>,
 }
 
-/// One step of a workload's schedule. Give exactly one of `rampTo`, `hold`, `rate` or
-/// `rampRate`.
+impl Workload {
+    pub fn is_open(&self) -> bool {
+        self.model == Some(WorkloadModel::Open)
+    }
+}
+
+/// One step of the load over time. Closed model: `users`, `ramp`, `hold`. Open model: `rate`,
+/// `rampTo`, `ramp`, `hold`.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Stage {
-    /// Closed model: change the number of users to this, spread over `over`.
+    /// Closed model: the number of users to reach.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ramp_to: Option<u32>,
-    /// Time a `rampTo` or `rampRate` takes; 0 (default) changes at once.
+    pub users: Option<u32>,
+    /// Open model: new users per second at the start of the stage. Default: where the stage
+    /// before ended. A number is per second; text carries a unit, for example `6/min`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub over: Option<Dur>,
-    /// Keep the current number of users, or the current rate, this long.
+    pub rate: Option<Rate>,
+    /// Open model: new users per second at the end of the stage. Default: `rate`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ramp_to: Option<Rate>,
+    /// Time over which the users or the rate change evenly. Default 0: at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ramp: Option<Dur>,
+    /// Time to stay at the stage's end before the next stage starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold: Option<Dur>,
-    /// Open model: arrivals at this rate, for example `10/s`, for `for`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rate: Option<String>,
-    /// How long a `rate` stage lasts.
-    #[serde(default, rename = "for", skip_serializing_if = "Option::is_none")]
-    pub for_: Option<Dur>,
-    /// Open model: change the arrival rate evenly to this over `over`; `0/s` ramps down.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ramp_rate: Option<String>,
 }
 
 impl Stage {
-    /// True for the open-model kinds (`rate`, `rampRate`).
-    pub fn is_open(&self) -> bool {
-        self.rate.is_some() || self.ramp_rate.is_some()
+    /// Time from the start of this stage to the start of the next.
+    pub fn length(&self) -> std::time::Duration {
+        self.ramp.map(|d| d.0).unwrap_or_default() + self.hold.map(|d| d.0).unwrap_or_default()
     }
 }
 
-/// A rate in a stage: like `rate`, but `0/s` (or `0`) is allowed.
-pub fn stage_rate(text: &str) -> Result<f64, String> {
-    let count = text.split_once('/').map_or(text, |(count, _)| count).trim();
-    if count.parse::<f64>().is_ok_and(|n| n == 0.0) {
-        return Ok(0.0);
+/// New users per time: a number per second, or text with a unit such as `6/min`.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Rate {
+    PerSecond(f64),
+    Text(String),
+}
+
+impl Rate {
+    /// Users per second; 0 is allowed.
+    pub fn per_second(&self) -> Result<f64, String> {
+        match self {
+            Rate::PerSecond(n) if *n >= 0.0 && n.is_finite() => Ok(*n),
+            Rate::PerSecond(n) => Err(format!("`{n}` is not a rate; it cannot be negative")),
+            Rate::Text(text) => {
+                let count = text.split_once('/').map_or(text.as_str(), |(count, _)| count).trim();
+                if count.parse::<f64>().is_ok_and(|n| n == 0.0) {
+                    return Ok(0.0);
+                }
+                if let Ok(n) = text.trim().parse::<f64>() {
+                    return if n >= 0.0 { Ok(n) } else { Err(format!("`{text}` is not a rate; it cannot be negative")) };
+                }
+                crate::duration::parse_rate(text)
+            }
+        }
     }
-    crate::duration::parse_rate(text)
+}
+
+/// Time from the start of one iteration to the start of the next.
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum Pacing {
+    /// The same every iteration, for example `15s`.
+    Fixed(Dur),
+    Spec(PacingSpec),
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PacingSpec {
+    /// The pacing, or its shortest value.
+    pub min: Dur,
+    /// The longest value, for `random` and `gaussian`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<Dur>,
+    /// `fixed` (uses `min`), `random` (even between `min` and `max`; the default when `max`
+    /// is given) or `gaussian` (mostly around the middle, never outside).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distribution: Option<Distribution>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum Distribution {
+    Fixed,
+    Random,
+    Gaussian,
+}
+
+impl Pacing {
+    /// The pacing as a delay shape.
+    pub fn shape(&self) -> ShapedDelay {
+        match self {
+            Pacing::Fixed(d) => ShapedDelay::Fixed(*d),
+            Pacing::Spec(spec) => {
+                let max = spec.max.unwrap_or(spec.min);
+                match spec.distribution.unwrap_or(if spec.max.is_some() { Distribution::Random } else { Distribution::Fixed }) {
+                    Distribution::Fixed => ShapedDelay::Fixed(spec.min),
+                    Distribution::Random => ShapedDelay::Random(Range { min: spec.min, max }),
+                    Distribution::Gaussian => ShapedDelay::Gaussian(Range { min: spec.min, max }),
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -191,12 +253,13 @@ pub enum Arrivals {
     Random,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+/// What a user does after a failed request, sample or script step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum OnError {
+    /// End the iteration; the user starts its next one.
+    #[default]
+    Stop,
+    /// Go on with the next step.
     Continue,
-    NextIteration,
-    StopUser,
-    StopTest,
 }
-

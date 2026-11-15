@@ -57,7 +57,7 @@ pub(super) fn requests<'v>(value: &'v mut Value, out: &mut Vec<&'v mut Map<Strin
 }
 
 /// Moves the headers every request has, with the same value, out of the requests; returns
-/// them for `defaults.headers`.
+/// them for the profile's `headers`.
 pub(super) fn factor_headers(flows: &mut Value) -> Map<String, Value> {
     let mut all = Vec::new();
     requests(flows, &mut all);

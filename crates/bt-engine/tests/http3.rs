@@ -83,7 +83,7 @@ fn run(name: &str, yaml: String) -> Summary {
     let loaded = bt_plan::check(&path);
     assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics.iter().map(|d| d.to_string()).collect::<Vec<_>>());
     let program = bt_engine::compile(&loaded).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
-    bt_engine::run(Arc::new(program), &Options { test: None, profile: None, workers: Some(2), insecure: true, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None }).unwrap()
+    bt_engine::run(Arc::new(program), &Options { test: Some("one".into()), workers: Some(2), insecure: true, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None }).unwrap()
 }
 
 fn count(summary: &Summary, name: &str) -> (u64, u64) {
@@ -95,16 +95,16 @@ fn a_plan_can_ask_for_http3() {
     let (_, udp) = servers();
     let yaml = format!(
         r#"
-version: 2
+version: 3
 name: Forced HTTP/3
-defaults: {{http: {{version: "3"}}}}
+profiles: {{local: {{http: {{version: "3"}}}}}}
 flows:
   main:
     steps:
       - request: {{name: Get, url: 'https://localhost:{udp}/', assert: [{{jsonpath: $.proto, equals: h3}}]}}
       - request: {{name: Post, method: POST, url: 'https://localhost:{udp}/', body: '0123456789', assert: [{{jsonpath: $.received, equals: 10}}]}}
 tests:
-  one: {{workloads: [{{flow: main, users: 4, iterations: 10}}]}}
+  one: {{duration: 1m, flows: [{{flow: main, stages: [{{users: 4}}], loops: 10}}]}}
 "#
     );
     let summary = run("forced", yaml);
@@ -119,7 +119,7 @@ fn an_advertised_http3_is_used_for_the_next_connection() {
     // go over TCP and learn about HTTP/3 from Alt-Svc; later ones use it.
     let yaml = format!(
         r#"
-version: 2
+version: 3
 name: Upgrade
 flows:
   main:
@@ -127,7 +127,7 @@ flows:
       - request: {{name: Probe, url: 'https://localhost:{tcp}/', extract: {{proto: {{jsonpath: $.proto}}}}}}
       - request: {{name: 'Over ${{proto}}', url: 'https://localhost:{tcp}/'}}
 tests:
-  one: {{workloads: [{{flow: main, users: 1, iterations: 6, newUserEachIteration: true}}]}}
+  one: {{duration: 1m, flows: [{{flow: main, loops: 6, newUserEachIteration: true}}]}}
 "#
     );
     let summary = run("upgrade", yaml);
@@ -179,12 +179,13 @@ fn https_goes_through_a_proxy_tunnel_and_a_request_can_pick_its_version() {
     let (proxy_port, tunnels) = tunnel_proxy();
     let yaml = format!(
         r#"
-version: 2
+version: 3
 name: Tunnel
-defaults:
-  http:
-    version: "1.1"
-    proxy: {{url: 'http://127.0.0.1:{proxy_port}', exclude: [127.0.0.1]}}
+profiles:
+  local:
+    http:
+      version: "1.1"
+      proxy: {{url: 'http://127.0.0.1:{proxy_port}', exclude: [127.0.0.1]}}
 flows:
   main:
     steps:
@@ -193,7 +194,7 @@ flows:
       # HTTP/3 does not go through a proxy: this request to an excluded address picks it for itself.
       - request: {{name: Own version, url: 'https://127.0.0.1:{udp}/', version: "3", assert: [{{jsonpath: $.proto, equals: h3}}]}}
 tests:
-  one: {{workloads: [{{flow: main, users: 2, iterations: 2}}]}}
+  one: {{duration: 1m, flows: [{{flow: main, stages: [{{users: 2}}], loops: 2}}]}}
 "#
     );
     let summary = run("tunnel", yaml);

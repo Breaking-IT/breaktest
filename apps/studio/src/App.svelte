@@ -476,7 +476,7 @@
     try {
       const target = await api.pickSavePlan("untitled.yaml");
       if (!target) return;
-      await api.save(target, "version: 2\nname: New test\nflows:\n  main:\n    steps: []\ntests:\n  load:\n    workloads:\n      - {flow: main, users: 1, iterations: 1}\n");
+      await api.save(target, "version: 3\nname: New test\ntests:\n  load:\n    duration: 1m\n    flows:\n      - {flow: main, loops: 1}\nflows:\n  main:\n    steps: []\n");
       await openPath(target);
     } catch (error) { message = String(error); }
   }

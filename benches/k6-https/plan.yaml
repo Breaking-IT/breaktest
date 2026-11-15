@@ -1,11 +1,18 @@
-version: 2
+version: 3
 name: HTTPS CPU comparison
-defaults:
-  http: {baseUrl: 'https://127.0.0.1:18443', version: '1.1', keepAlive: true}
-  headers: {User-Agent: benchmark-client, Accept: application/octet-stream}
-  cookies: {enabled: false}
+tests:
+  one:
+    duration: 30s
+    flows: [{flow: main, pacing: 40ms}]
+profiles:
+  local:
+    http: {baseUrl: 'https://127.0.0.1:18443', version: '1.1'}
+    headers: {User-Agent: benchmark-client, Accept: application/octet-stream}
+    cookies: false
 flows:
   main:
+    # A failed request stops the test: go on to the end of the iteration, then end it.
+    onError: continue
     steps:
       - transaction:
           name: Transaction 1
@@ -59,6 +66,4 @@ flows:
             - request: {name: Request 38, path: /request/37}
             - request: {name: Request 39, path: /request/38}
             - request: {name: Request 40, path: /request/39}
-tests:
-  one:
-    workloads: [{flow: main, users: 1, duration: 30s, pacing: {fixed: 40ms}, onError: stopTest}]
+      - endIfFailed: test

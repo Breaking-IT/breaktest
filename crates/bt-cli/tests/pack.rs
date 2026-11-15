@@ -33,7 +33,7 @@ fn pack_then_check_validate_and_run_the_archive_with_packed_parameters() {
     std::fs::write(dir.join("staging.yaml"), "env: staging\n").unwrap();
     std::fs::write(
         dir.join("shop.yaml"),
-        format!("version: 2\nname: Shop\ndefaults: {{http: {{baseUrl: 'http://{address}'}}}}\nflows:\n  main:\n    steps:\n      - csv: {{file: data/users.csv}}\n      - request: {{name: Home, path: '/${{param(env)}}/${{name}}'}}\ntests:\n  smoke: {{workloads: [{{flow: main, users: 1, iterations: 1}}]}}\n"),
+        format!("version: 3\nname: Shop\nprofiles: {{local: {{http: {{baseUrl: 'http://{address}'}}}}}}\nflows:\n  main:\n    steps:\n      - csv: {{file: data/users.csv}}\n      - request: {{name: Home, path: '/${{param(env)}}/${{name}}'}}\ntests:\n  smoke: {{duration: 1m, flows: [{{flow: main, loops: 1}}]}}\n"),
     )
     .unwrap();
     let plan = dir.join("shop.yaml");
@@ -53,7 +53,11 @@ fn pack_then_check_validate_and_run_the_archive_with_packed_parameters() {
 
     let validated = bt(&["validate".as_ref(), archive.as_os_str()]);
     assert!(validated.status.success(), "{}{}", String::from_utf8_lossy(&validated.stdout), String::from_utf8_lossy(&validated.stderr));
-    let run = bt(&["run".as_ref(), archive.as_os_str(), "--quiet".as_ref(), "--param".as_ref(), "env=prod".as_ref()]);
+    // A run always says which test; without it the error lists the tests.
+    let unnamed = bt(&["run".as_ref(), archive.as_os_str(), "--quiet".as_ref()]);
+    assert!(!unnamed.status.success());
+    assert!(String::from_utf8_lossy(&unnamed.stderr).contains("pass --test") && String::from_utf8_lossy(&unnamed.stderr).contains("`smoke`"), "{}", String::from_utf8_lossy(&unnamed.stderr));
+    let run = bt(&["run".as_ref(), archive.as_os_str(), "--test".as_ref(), "smoke".as_ref(), "--quiet".as_ref(), "--param".as_ref(), "env=prod".as_ref()]);
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
     assert_eq!(*seen.lock().unwrap(), ["GET /staging/ann HTTP/1.1", "GET /prod/ann HTTP/1.1"]);
 

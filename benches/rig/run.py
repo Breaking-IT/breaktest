@@ -45,20 +45,25 @@ def run_measured(command, cwd, env=None):
 
 def plan(work, name, url, version, users, duration, pacing_ms, ramp_s=1, script=False, iterations=None):
     before = "before: [{script: {file: iban.js}}], headers: {X-Iban: '${iban}'}, " if script else ""
-    load = f"iterations: {iterations}" if iterations else f"rampUp: {ramp_s}s, duration: {duration}s, pacing: {{fixed: {pacing_ms}ms}}"
-    text = f"""version: 2
+    # A number of iterations ends the run by itself; otherwise the test's duration does.
+    stages = f"stages: [{{users: {users}, ramp: {ramp_s}s}}]"
+    load = f"{stages}, loops: {iterations}" if iterations else f"{stages}, pacing: {pacing_ms}ms"
+    total = "10m" if iterations else f"{duration}s"
+    text = f"""version: 3
 name: rig
-defaults:
-  http: {{version: "{version}"}}
-  cookies: {{enabled: false}}
+tests:
+  rig:
+    duration: {total}
+    flows:
+      - {{flow: get, {load}}}
+profiles:
+  rig:
+    http: {{version: "{version}"}}
+    cookies: false
 flows:
   get:
     steps:
       - request: {{name: GET, {before}url: "{url}"}}
-tests:
-  rig:
-    workloads:
-      - {{flow: get, users: {users}, {load}}}
 """
     path = work / f"{name}.yaml"
     path.write_text(text)
@@ -68,7 +73,7 @@ tests:
 
 
 def bt(args, work, plan_path, workers=None):
-    command = [str(BT), "run", str(plan_path), "--insecure", "--quiet", "--events"]
+    command = [str(BT), "run", str(plan_path), "--test", "rig", "--insecure", "--quiet", "--events"]
     if workers:
         command += ["--workers", str(workers)]
     result = run_measured(pinned(args.client_cores, command), work)

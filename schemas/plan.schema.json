@@ -1,11 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Plan",
-  "description": "A test plan: what users do (flows), how many do it (tests) and against what (profiles).",
+  "description": "A test plan: how many users do what (tests), against what (profiles), and what they do\n(flows).",
   "type": "object",
   "properties": {
     "version": {
-      "description": "Format version. This is version 2.",
+      "description": "Format version. This is version 3.",
       "type": "integer",
       "format": "uint32",
       "minimum": 0
@@ -19,47 +19,6 @@
         "null"
       ]
     },
-    "defaults": {
-      "description": "Settings every request starts from.",
-      "$ref": "#/$defs/Defaults",
-      "default": {
-        "http": {},
-        "cookies": {
-          "enabled": true
-        }
-      }
-    },
-    "headerProfiles": {
-      "description": "Named sets of headers a request can pull in with `useHeaders`.",
-      "type": "object",
-      "additionalProperties": {
-        "type": "object",
-        "additionalProperties": {
-          "type": "string"
-        }
-      }
-    },
-    "profiles": {
-      "description": "Environments. A workload picks one; validation uses the default one.",
-      "type": "object",
-      "additionalProperties": {
-        "$ref": "#/$defs/Profile"
-      }
-    },
-    "flows": {
-      "description": "What a user does, keyed by id. In a project, also one file per flow in `flows/`.",
-      "type": "object",
-      "additionalProperties": {
-        "$ref": "#/$defs/Flow"
-      }
-    },
-    "fragments": {
-      "description": "Reusable blocks invoked by `call`; recursion is rejected. In a project, also one file\nper block in `shared/`.",
-      "type": "object",
-      "additionalProperties": {
-        "$ref": "#/$defs/Fragment"
-      }
-    },
     "seed": {
       "description": "Optional reproducible per-user seed for native flow choices and random functions.",
       "type": [
@@ -70,10 +29,28 @@
       "minimum": 0
     },
     "tests": {
-      "description": "Workloads: how many users run which flow, and how.",
+      "description": "Tests: how many users run which flows, and how. `bt run --test` picks one.",
       "type": "object",
       "additionalProperties": {
         "$ref": "#/$defs/LoadTest"
+      }
+    },
+    "profiles": {
+      "description": "Environments: HTTP settings, headers and variables. A test picks one; validation uses\nthe flow's, or the default one.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Profile"
+      }
+    },
+    "shared": {
+      "description": "What flows share: header sets and transactions.",
+      "$ref": "#/$defs/Shared"
+    },
+    "flows": {
+      "description": "What a user does, keyed by id. In a project, also one file per flow in `flows/`.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Flow"
       }
     }
   },
@@ -83,12 +60,363 @@
     "name"
   ],
   "$defs": {
-    "Defaults": {
+    "LoadTest": {
+      "description": "A load test: flows run by users for `duration`.",
       "type": "object",
       "properties": {
+        "duration": {
+          "description": "The hard stop of the run: users still busy then stop where they are. The run ends\nearlier when every user has finished.",
+          "$ref": "#/$defs/Duration"
+        },
+        "profile": {
+          "description": "Profile every flow of this test runs with. Defaults to the default profile.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "order": {
+          "description": "`together` (default): every flow entry starts with the run. `sequence`: each starts\nwhen the one before it has finished (JMeter: \"Run Thread Groups consecutively\").",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Order"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "setup": {
+          "description": "Flows run sequentially with one user before the load starts.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "teardown": {
+          "description": "Flows run sequentially after the load, also after a graceful stop.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "flows": {
+          "description": "The flows to run, each with its own load model.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Workload"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "duration",
+        "flows"
+      ]
+    },
+    "Duration": {
+      "description": "A duration: 500ms, 10s, 1m, 2h, or combined as 1m30s.",
+      "type": "string",
+      "pattern": "^(0|([0-9]+(\\.[0-9]+)?(ms|s|m|min|h))+)$"
+    },
+    "Order": {
+      "type": "string",
+      "enum": [
+        "together",
+        "sequence"
+      ]
+    },
+    "Workload": {
+      "description": "One flow of a test and its load. Closed model (default): a number of users, set by\n`stages`. Open model: users arrive at a rate, each runs the flow once.",
+      "type": "object",
+      "properties": {
+        "flow": {
+          "description": "Id of the flow to run.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Name in the results. Defaults to the flow's name.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "description": "`closed` (default) or `open`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkloadModel"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stages": {
+          "description": "The load over time. Closed: `{users: 50, ramp: 1m, hold: 5m}`. Open:\n`{rate: 1, rampTo: 5, ramp: 2m}`. A stage starts when the one before it finished its\nramp and `hold`; the last stage holds until the test's `duration` ends. Closed model\ndefault: one user.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Stage"
+          }
+        },
+        "loops": {
+          "description": "Closed model: a user leaves after this many iterations. Default: no limit.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "duration": {
+          "description": "Closed model: a user starts no new iteration once it has run this long, counted from\nits own start. Default: no limit.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pacing": {
+          "description": "Closed model: time from the start of one iteration to the start of the next:\n`15s`, or `{min: 10s, max: 20s, distribution: random}`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Pacing"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "arrivals": {
+          "description": "Open model: `even` spacing (default) or `random` arrivals.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Arrivals"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "maxUsers": {
+          "description": "Open model: most users alive at once; arrivals beyond it are dropped and counted.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "newUserEachIteration": {
+          "description": "Start every iteration as a new user: no cookies, connections or TLS sessions kept.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "startAfter": {
+          "description": "Wait this long before this entry starts: after the run starts, or with\n`order: sequence` after the entry before it has finished. Stages count from here.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "maxRate": {
+          "description": "Most requests per time for this entry, for example `600/min`; requests wait for\ntheir turn. JMeter: Constant Throughput Timer, Precise Throughput Timer.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rateScope": {
+          "description": "Who shares `maxRate`: `workload` (default, all its users together) or `user` (each\nuser on its own).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RateScope"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "flow"
+      ]
+    },
+    "WorkloadModel": {
+      "type": "string",
+      "enum": [
+        "closed",
+        "open"
+      ]
+    },
+    "Stage": {
+      "description": "One step of the load over time. Closed model: `users`, `ramp`, `hold`. Open model: `rate`,\n`rampTo`, `ramp`, `hold`.",
+      "type": "object",
+      "properties": {
+        "users": {
+          "description": "Closed model: the number of users to reach.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "rate": {
+          "description": "Open model: new users per second at the start of the stage. Default: where the stage\nbefore ended. A number is per second; text carries a unit, for example `6/min`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rate"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rampTo": {
+          "description": "Open model: new users per second at the end of the stage. Default: `rate`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Rate"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ramp": {
+          "description": "Time over which the users or the rate change evenly. Default 0: at once.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hold": {
+          "description": "Time to stay at the stage's end before the next stage starts.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "Rate": {
+      "description": "New users per time: a number per second, or text with a unit such as `6/min`.",
+      "anyOf": [
+        {
+          "type": "number",
+          "format": "double"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "Pacing": {
+      "description": "Time from the start of one iteration to the start of the next.",
+      "anyOf": [
+        {
+          "description": "The same every iteration, for example `15s`.",
+          "$ref": "#/$defs/Duration"
+        },
+        {
+          "$ref": "#/$defs/PacingSpec"
+        }
+      ]
+    },
+    "PacingSpec": {
+      "type": "object",
+      "properties": {
+        "min": {
+          "description": "The pacing, or its shortest value.",
+          "$ref": "#/$defs/Duration"
+        },
+        "max": {
+          "description": "The longest value, for `random` and `gaussian`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "distribution": {
+          "description": "`fixed` (uses `min`), `random` (even between `min` and `max`; the default when `max`\nis given) or `gaussian` (mostly around the middle, never outside).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Distribution"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "min"
+      ]
+    },
+    "Distribution": {
+      "type": "string",
+      "enum": [
+        "fixed",
+        "random",
+        "gaussian"
+      ]
+    },
+    "Arrivals": {
+      "type": "string",
+      "enum": [
+        "even",
+        "random"
+      ]
+    },
+    "RateScope": {
+      "oneOf": [
+        {
+          "description": "Shared by every user (of the workload, or that runs the step).",
+          "type": "string",
+          "const": "workload"
+        },
+        {
+          "description": "Each user keeps to the rate on its own.",
+          "type": "string",
+          "const": "user"
+        }
+      ]
+    },
+    "Profile": {
+      "description": "An environment: where requests go and with what. Profiles stand alone; one does not\ninherit from another.",
+      "type": "object",
+      "properties": {
+        "default": {
+          "description": "The profile used when a test names none, and for validation runs.",
+          "type": "boolean"
+        },
         "http": {
-          "$ref": "#/$defs/HttpDefaults",
-          "default": {}
+          "$ref": "#/$defs/HttpSettings"
         },
         "headers": {
           "description": "Headers sent with every request.",
@@ -98,18 +426,33 @@
           }
         },
         "cookies": {
-          "$ref": "#/$defs/CookieDefaults",
-          "default": {
-            "enabled": true
-          }
+          "description": "Give every user a cookie jar. Default true.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "scripts": {
           "$ref": "#/$defs/ScriptDefaults"
+        },
+        "variables": {
+          "description": "Variables of this environment. They are set after the values of `files` and win\nfrom them.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Scalar"
+          }
+        },
+        "files": {
+          "description": "Files of this environment, relative to the plan file. A `.yaml`, `.yml`, `.json` or\n`.xml` file holds values that become variables when a user starts; a `.csv` file is a\ndata source that gives every iteration its next row.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProfileFile"
+          }
         }
       },
       "additionalProperties": false
     },
-    "HttpDefaults": {
+    "HttpSettings": {
       "type": "object",
       "properties": {
         "maxConnectionsPerHost": {
@@ -253,11 +596,6 @@
         "keepOnError"
       ]
     },
-    "Duration": {
-      "description": "A duration: 500ms, 10s, 1m, 2h, or combined as 1m30s.",
-      "type": "string",
-      "pattern": "^(0|([0-9]+(\\.[0-9]+)?(ms|s|m|min|h))+)$"
-    },
     "HttpVersion": {
       "type": "string",
       "enum": [
@@ -355,22 +693,12 @@
         "key"
       ]
     },
-    "CookieDefaults": {
-      "type": "object",
-      "properties": {
-        "enabled": {
-          "type": "boolean",
-          "default": true
-        }
-      },
-      "additionalProperties": false
-    },
     "ScriptDefaults": {
-      "description": "Settings for every script of the plan.",
+      "description": "Settings for every script of the run.",
       "type": "object",
       "properties": {
         "timeout": {
-          "description": "Longest one script call may run (default 5s). A script that runs longer is stopped\nand counted as a failed step; the user carries on as `onError` says.",
+          "description": "Longest one script call may run (default 5s). A script that runs longer is stopped\nand counted as a failed step; the user carries on as the flow's `onError` says.",
           "anyOf": [
             {
               "$ref": "#/$defs/Duration"
@@ -379,30 +707,6 @@
               "type": "null"
             }
           ]
-        }
-      },
-      "additionalProperties": false
-    },
-    "Profile": {
-      "type": "object",
-      "properties": {
-        "default": {
-          "description": "The profile used when a workload names none, and for validation runs.",
-          "type": "boolean"
-        },
-        "variables": {
-          "description": "Variables of this environment. They are set after the values of `files` and win\nfrom them.",
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/Scalar"
-          }
-        },
-        "files": {
-          "description": "Files of this environment, relative to the plan file. A `.yaml`, `.yml`, `.json` or\n`.xml` file holds values that become variables when a user starts; a `.csv` file is a\ndata source that gives every iteration its next row.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/ProfileFile"
-          }
         }
       },
       "additionalProperties": false
@@ -541,30 +845,34 @@
         "stopTest"
       ]
     },
-    "Flow": {
+    "Shared": {
+      "description": "What flows share. In a project, also one file per item in `shared/headers/` and\n`shared/transactions/`.",
       "type": "object",
       "properties": {
-        "setup": {
-          "description": "Once per virtual user, before the first iteration.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/Step"
+        "headers": {
+          "description": "Named sets of headers a request pulls in with `useHeaders`.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
           }
         },
-        "teardown": {
-          "description": "Once per virtual user, including graceful stop or duration expiry.",
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/Step"
+        "transactions": {
+          "description": "Reusable steps run by `call`; recursion is rejected.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Fragment"
           }
-        },
-        "name": {
-          "description": "Display name; the id is used when absent.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
+        }
+      },
+      "additionalProperties": false
+    },
+    "Fragment": {
+      "description": "A shared transaction, or a file pulled in with `include`: a list of steps.",
+      "type": "object",
+      "properties": {
         "steps": {
           "type": "array",
           "items": {
@@ -911,7 +1219,7 @@
       "type": "object",
       "properties": {
         "auth": {
-          "description": "Scoped credentials, overriding plan credentials when present.",
+          "description": "Scoped credentials, overriding the profile's credentials when present.",
           "type": [
             "array",
             "null"
@@ -921,14 +1229,14 @@
           }
         },
         "hosts": {
-          "description": "Scoped fixed host addresses, merged over defaults.http.hosts.",
+          "description": "Scoped fixed host addresses, merged over the profile's.",
           "type": "object",
           "additionalProperties": {
             "type": "string"
           }
         },
         "cache": {
-          "description": "Override the plan's browser-cache setting for this request.",
+          "description": "Override the profile's browser-cache setting for this request.",
           "type": [
             "boolean",
             "null"
@@ -964,7 +1272,7 @@
           ]
         },
         "proxy": {
-          "description": "Proxy for this request, overriding defaults.http.proxy.",
+          "description": "Proxy for this request, overriding the profile's.",
           "anyOf": [
             {
               "$ref": "#/$defs/Proxy"
@@ -975,14 +1283,14 @@
           ]
         },
         "sourceAddress": {
-          "description": "Local IP address for this request, overriding defaults.http.sourceAddress.",
+          "description": "Local IP address for this request, overriding the profile's.",
           "type": [
             "string",
             "null"
           ]
         },
         "name": {
-          "description": "Name in the results. Defaults to method and path.",
+          "description": "Name in the results. Defaults to the path as written: `${variables}` unresolved, no\nquery string, no method.",
           "type": [
             "string",
             "null"
@@ -1002,7 +1310,7 @@
           ]
         },
         "path": {
-          "description": "Path appended to `defaults.http.baseUrl`. Give this or `url`.",
+          "description": "Path appended to the profile's `http.baseUrl`. Give this or `url`.",
           "type": [
             "string",
             "null"
@@ -1021,7 +1329,7 @@
           }
         },
         "useHeaders": {
-          "description": "Header profiles to add, in order.",
+          "description": "Header sets from `shared.headers` to add, in order.",
           "type": "array",
           "items": {
             "type": "string"
@@ -1076,7 +1384,7 @@
           ]
         },
         "followRedirects": {
-          "description": "Follow redirects for this request; without it `defaults.http.followRedirects`\ndecides, which is off unless set.",
+          "description": "Follow redirects for this request; without it the profile's `http.followRedirects`\ndecides, which is off unless set.",
           "type": [
             "boolean",
             "null"
@@ -1090,7 +1398,7 @@
           ]
         },
         "keepAlive": {
-          "description": "Close the connection after this request (`false`), overriding the plan default.",
+          "description": "Close the connection after this request (`false`), overriding the profile.",
           "type": [
             "boolean",
             "null"
@@ -1108,7 +1416,7 @@
           ]
         },
         "version": {
-          "description": "HTTP version for this request, overriding the plan default.",
+          "description": "HTTP version for this request, overriding the profile.",
           "anyOf": [
             {
               "$ref": "#/$defs/HttpVersion"
@@ -1116,6 +1424,13 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "rec": {
+          "description": "Short id of the recorded request and response this request was made from, for example\n`a1f3`. The engine ignores it.",
+          "type": [
+            "string",
+            "null"
           ]
         }
       },
@@ -1926,7 +2241,7 @@
       "type": "object",
       "properties": {
         "maxConcurrency": {
-          "description": "Most steps in flight at once. Default 6, like a browser per host.",
+          "description": "Most steps in flight at once. Default 100.",
           "type": [
             "integer",
             "null"
@@ -2665,24 +2980,59 @@
         "rate"
       ]
     },
-    "RateScope": {
-      "oneOf": [
-        {
-          "description": "Shared by every user (of the workload, or that runs the step).",
-          "type": "string",
-          "const": "workload"
-        },
-        {
-          "description": "Each user keeps to the rate on its own.",
-          "type": "string",
-          "const": "user"
-        }
-      ]
-    },
-    "Fragment": {
-      "description": "A file pulled in with `include`: a list of steps.",
+    "Flow": {
       "type": "object",
       "properties": {
+        "name": {
+          "description": "Display name; the id is used when absent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "profile": {
+          "description": "Profile for validation runs of this flow (default: the default profile). Load tests\nignore it: there the test decides.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "onError": {
+          "description": "After a failed request, sample or script step: `stop` (default) ends the iteration,\n`continue` goes on with the next step.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OnError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "overrides": {
+          "description": "Profile settings this flow replaces, whichever profile runs.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Overrides"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "setup": {
+          "description": "Once per virtual user, before the first iteration.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Step"
+          }
+        },
+        "teardown": {
+          "description": "Once per virtual user, including graceful stop or duration expiry.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Step"
+          }
+        },
         "steps": {
           "type": "array",
           "items": {
@@ -2695,313 +3045,41 @@
         "steps"
       ]
     },
-    "LoadTest": {
-      "type": "object",
-      "properties": {
-        "setup": {
-          "description": "Flows run sequentially with one user before any workloads.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "teardown": {
-          "description": "Flows run sequentially after workloads, also after a graceful stop.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "enabled": {
-          "description": "The enabled test runs by default; `--test` picks another.",
-          "type": "boolean",
-          "default": true
-        },
-        "order": {
-          "description": "`together` (default): every workload starts with the run. `sequence`: each workload\nstarts when the one before it has finished (JMeter: \"Run Thread Groups consecutively\").",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Order"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "workloads": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/Workload"
-          }
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "workloads"
-      ]
-    },
-    "Order": {
-      "type": "string",
-      "enum": [
-        "together",
-        "sequence"
-      ]
-    },
-    "Workload": {
-      "description": "How many users run a flow. Closed model: a fixed number of users. Open model: users arrive\nat a rate, however long each takes.",
-      "type": "object",
-      "properties": {
-        "flow": {
-          "description": "Id of the flow to run.",
-          "type": "string"
-        },
-        "name": {
-          "description": "Name in the results. Defaults to the flow's name.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "model": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/WorkloadModel"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "users": {
-          "description": "Closed model: number of users.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint32",
-          "minimum": 0
-        },
-        "rampUp": {
-          "description": "Closed model: time over which the users start.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Duration"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "duration": {
-          "description": "How long the workload runs, ramp-up included.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Duration"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "iterations": {
-          "description": "Closed model: iterations per user, instead of or on top of `duration`.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
-        },
-        "pacing": {
-          "description": "Closed model: time from the start of one iteration to the start of the next.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/ShapedDelay"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "rate": {
-          "description": "Open model: arrivals, for example `6/min` or `20/s`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "arrivals": {
-          "description": "Open model: `even` spacing (default) or `random` arrivals.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Arrivals"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "maxUsers": {
-          "description": "Open model: most users alive at once; arrivals beyond it are dropped and counted.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint32",
-          "minimum": 0
-        },
-        "profile": {
-          "description": "Profile to run with. Defaults to the default profile.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "onError": {
-          "description": "After a failed request: `continue` (default), `nextIteration`, `stopUser`, `stopTest`.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/OnError"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "newUserEachIteration": {
-          "description": "Start every iteration as a new user: no cookies, connections or TLS sessions kept.",
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "startAfter": {
-          "description": "Wait this long before the workload starts: after the run starts, or with\n`order: sequence` after the workload before it has finished. `duration` and `stages`\ncount from here. JMeter: thread group \"Startup delay\".",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Duration"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "stages": {
-          "description": "The load as a list of steps, instead of `users`/`rampUp`/`duration` (closed model) or\n`rate`/`duration` (open model). Closed: `{ rampTo: 50, over: 1m }`, `{ hold: 5m }`.\nOpen: `{ rate: 10/s, for: 5m }`, `{ rampRate: 50/s, over: 2m }`, `{ hold: 1m }`.\nUsers leaving on a ramp down finish their iteration first. JMeter: Ultimate / Concurrency\nThread Group, Arrivals Thread Group schedules.",
-          "type": [
-            "array",
-            "null"
-          ],
-          "items": {
-            "$ref": "#/$defs/Stage"
-          }
-        },
-        "maxRate": {
-          "description": "Most requests per time for this workload, for example `600/min`; requests wait for\ntheir turn. JMeter: Constant Throughput Timer, Precise Throughput Timer.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "rateScope": {
-          "description": "Who shares `maxRate`: `workload` (default, all its users together) or `user` (each\nuser on its own).",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/RateScope"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "flow"
-      ]
-    },
-    "WorkloadModel": {
-      "type": "string",
-      "enum": [
-        "closed",
-        "open"
-      ]
-    },
-    "Arrivals": {
-      "type": "string",
-      "enum": [
-        "even",
-        "random"
-      ]
-    },
     "OnError": {
-      "type": "string",
-      "enum": [
-        "continue",
-        "nextIteration",
-        "stopUser",
-        "stopTest"
+      "description": "What a user does after a failed request, sample or script step.",
+      "oneOf": [
+        {
+          "description": "End the iteration; the user starts its next one.",
+          "type": "string",
+          "const": "stop"
+        },
+        {
+          "description": "Go on with the next step.",
+          "type": "string",
+          "const": "continue"
+        }
       ]
     },
-    "Stage": {
-      "description": "One step of a workload's schedule. Give exactly one of `rampTo`, `hold`, `rate` or\n`rampRate`.",
+    "Overrides": {
+      "description": "Profile settings a flow replaces, whichever profile runs.",
       "type": "object",
       "properties": {
-        "rampTo": {
-          "description": "Closed model: change the number of users to this, spread over `over`.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint32",
-          "minimum": 0
+        "http": {
+          "$ref": "#/$defs/HttpSettings"
         },
-        "over": {
-          "description": "Time a `rampTo` or `rampRate` takes; 0 (default) changes at once.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Duration"
-            },
-            {
-              "type": "null"
-            }
-          ]
+        "headers": {
+          "description": "Headers added to, or replacing, the profile's.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
         },
-        "hold": {
-          "description": "Keep the current number of users, or the current rate, this long.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Duration"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "rate": {
-          "description": "Open model: arrivals at this rate, for example `10/s`, for `for`.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "for": {
-          "description": "How long a `rate` stage lasts.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Duration"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "rampRate": {
-          "description": "Open model: change the arrival rate evenly to this over `over`; `0/s` ramps down.",
-          "type": [
-            "string",
-            "null"
-          ]
+        "variables": {
+          "description": "Variables added to, or replacing, the profile's.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Scalar"
+          }
         }
       },
       "additionalProperties": false

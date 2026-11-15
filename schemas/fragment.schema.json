@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Fragment",
-  "description": "A file pulled in with `include`: a list of steps.",
+  "description": "A shared transaction, or a file pulled in with `include`: a list of steps.",
   "type": "object",
   "properties": {
     "steps": {
@@ -350,7 +350,7 @@
       "type": "object",
       "properties": {
         "auth": {
-          "description": "Scoped credentials, overriding plan credentials when present.",
+          "description": "Scoped credentials, overriding the profile's credentials when present.",
           "type": [
             "array",
             "null"
@@ -360,14 +360,14 @@
           }
         },
         "hosts": {
-          "description": "Scoped fixed host addresses, merged over defaults.http.hosts.",
+          "description": "Scoped fixed host addresses, merged over the profile's.",
           "type": "object",
           "additionalProperties": {
             "type": "string"
           }
         },
         "cache": {
-          "description": "Override the plan's browser-cache setting for this request.",
+          "description": "Override the profile's browser-cache setting for this request.",
           "type": [
             "boolean",
             "null"
@@ -403,7 +403,7 @@
           ]
         },
         "proxy": {
-          "description": "Proxy for this request, overriding defaults.http.proxy.",
+          "description": "Proxy for this request, overriding the profile's.",
           "anyOf": [
             {
               "$ref": "#/$defs/Proxy"
@@ -414,14 +414,14 @@
           ]
         },
         "sourceAddress": {
-          "description": "Local IP address for this request, overriding defaults.http.sourceAddress.",
+          "description": "Local IP address for this request, overriding the profile's.",
           "type": [
             "string",
             "null"
           ]
         },
         "name": {
-          "description": "Name in the results. Defaults to method and path.",
+          "description": "Name in the results. Defaults to the path as written: `${variables}` unresolved, no\nquery string, no method.",
           "type": [
             "string",
             "null"
@@ -441,7 +441,7 @@
           ]
         },
         "path": {
-          "description": "Path appended to `defaults.http.baseUrl`. Give this or `url`.",
+          "description": "Path appended to the profile's `http.baseUrl`. Give this or `url`.",
           "type": [
             "string",
             "null"
@@ -460,7 +460,7 @@
           }
         },
         "useHeaders": {
-          "description": "Header profiles to add, in order.",
+          "description": "Header sets from `shared.headers` to add, in order.",
           "type": "array",
           "items": {
             "type": "string"
@@ -515,7 +515,7 @@
           ]
         },
         "followRedirects": {
-          "description": "Follow redirects for this request; without it `defaults.http.followRedirects`\ndecides, which is off unless set.",
+          "description": "Follow redirects for this request; without it the profile's `http.followRedirects`\ndecides, which is off unless set.",
           "type": [
             "boolean",
             "null"
@@ -529,7 +529,7 @@
           ]
         },
         "keepAlive": {
-          "description": "Close the connection after this request (`false`), overriding the plan default.",
+          "description": "Close the connection after this request (`false`), overriding the profile.",
           "type": [
             "boolean",
             "null"
@@ -547,7 +547,7 @@
           ]
         },
         "version": {
-          "description": "HTTP version for this request, overriding the plan default.",
+          "description": "HTTP version for this request, overriding the profile.",
           "anyOf": [
             {
               "$ref": "#/$defs/HttpVersion"
@@ -555,6 +555,13 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "rec": {
+          "description": "Short id of the recorded request and response this request was made from, for example\n`a1f3`. The engine ignores it.",
+          "type": [
+            "string",
+            "null"
           ]
         }
       },
@@ -1473,7 +1480,7 @@
       "type": "object",
       "properties": {
         "maxConcurrency": {
-          "description": "Most steps in flight at once. Default 6, like a browser per host.",
+          "description": "Most steps in flight at once. Default 100.",
           "type": [
             "integer",
             "null"

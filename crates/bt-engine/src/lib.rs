@@ -15,5 +15,5 @@ pub mod startup;
 pub mod xpath;
 
 pub use metrics::Summary;
-pub use program::{Program, compile};
+pub use program::{Program, Target, compile, compile_for};
 pub use runner::{Options, run};

@@ -18,7 +18,7 @@ pub struct Transaction {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Parallel {
-    /// Most steps in flight at once. Default 6, like a browser per host.
+    /// Most steps in flight at once. Default 100.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_concurrency: Option<u32>,
     pub steps: Vec<Step>,

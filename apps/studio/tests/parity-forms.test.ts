@@ -18,18 +18,18 @@ test('form changes retain comments, unknown properties and string types',()=>{
   assert.deepEqual(request.futureSetting,{nested:[1,'two']});
   assert.equal(fieldValue('false',schemaAt([...path,'extract','token','default'])),'false');
   assert.equal(fieldValue('000',schemaAt(['flows','browse','steps',0,'counter','format'])),'000');
-  assert.equal(fieldValue('12',schemaAt(['defaults','http','maxConnectionsPerHost'])),12);
-  assert.throws(()=>fieldValue('1.5',schemaAt(['defaults','http','maxConnectionsPerHost'])),/number/);
+  assert.equal(fieldValue('12',schemaAt(['profiles','local','http','maxConnectionsPerHost'])),12);
+  assert.throws(()=>fieldValue('1.5',schemaAt(['profiles','local','http','maxConnectionsPerHost'])),/number/);
 });
 
 test('forms find nested schemas for all parity controls and structured values',()=>{
-  for(const field of ['maxRate','rateScope','startAfter','stages']) assert.ok(schemaVariants(schemaAt(['tests','load','workloads',0,field])).length);
+  for(const field of ['maxRate','rateScope','startAfter','stages']) assert.ok(schemaVariants(schemaAt(['tests','load','flows',0,field])).length);
   for(const field of ['from','which','required','xpath','boundary']) assert.ok(schemaVariants(schemaAt([...path,'extract','token',field])).length);
   const input=schemaAt([...path,'extract','token','from']);
   assert.ok(schemaVariants(input)[variantIndex(input,{variable:'page'})].properties?.variable);
   const status=schemaAt([...path,'assert',0,'status']);
   assert.equal(schemaVariants(status)[variantIndex(status,[200,'3xx'])].type,'array');
-  const stage=schemaAt(['tests','load','workloads',0,'stages',0]);
+  const stage=schemaAt(['tests','load','flows',0,'stages',0]);
   assert.ok(schemaVariants(stage)[0].properties.rampTo);
   const step=schemaAt(['flows','browse','steps',0]);
   assert.ok(schemaVariants(step)[variantIndex(step,{choose:{by:'random',options:[]}})].properties.choose);
@@ -131,11 +131,11 @@ tests:
 });
 
 test('const-based enums choose the existing value and complete all choices',()=>{
-  const scope=schemaAt(['tests','load','workloads',0,'rateScope']);
+  const scope=schemaAt(['tests','load','flows',0,'rateScope']);
   const variants=schemaVariants(scope);
   assert.equal(variants[variantIndex(scope,'user')].const,'user');
   assert.equal(variants[variantIndex(scope,'workload')].const,'workload');
-  const source='tests:\n  load:\n    workloads:\n      - flow: main\n        rateScope: ';
+  const source='tests:\n  load:\n    flows:\n      - flow: main\n        rateScope: ';
   assert.deepEqual(yamlSuggestions(source,source.length)?.options.map(o=>o.label),['workload','user']);
 });
 
@@ -152,11 +152,11 @@ test('a new project starts with one GET / request, default headers and a baseUrl
   const {newProjectFiles}=await import('../src/lib/new-project.ts');
   const files=newProjectFiles('shop');
   const flow=parseDocument(files.flow).toJS(),manifest=parseDocument(files.manifest).toJS();
-  assert.deepEqual(flow.steps,[{request:{name:'Home',path:'/'}}]);
+  assert.deepEqual(flow.steps,[{request:{path:'/'}}]);
   assert.equal(manifest.profiles.local.variables.baseUrl,'http://localhost');
-  assert.deepEqual(Object.keys(manifest.defaults.headers),['User-Agent','Accept','Accept-Encoding']);
+  assert.deepEqual(Object.keys(manifest.profiles.local.headers),['User-Agent','Accept','Accept-Encoding']);
   assert.equal(manifest.name,'shop');
-  assert.equal(manifest.tests.load.workloads[0].flow,'main');
+  assert.equal(manifest.tests.load.flows[0].flow,'main');
 });
 
 test('the parallel limit shows the engine default and is written only when set',async()=>{

@@ -35,6 +35,13 @@ fn mapping(out: &mut String, map: &serde_json::Map<String, Value>, indent: usize
         }
         out.push_str(&key_text(key));
         out.push(':');
+        // Header set names stay on one line: `useHeaders: [api, json]`.
+        if key == "useHeaders" && value.as_array().is_some_and(|items| !items.is_empty() && items.iter().all(Value::is_string)) {
+            out.push(' ');
+            out.push_str(&flow(value));
+            out.push('\n');
+            continue;
+        }
         nested(out, value, indent + 2);
     }
 }
@@ -82,9 +89,27 @@ fn flow(value: &Value) -> String {
     match value {
         Value::Array(items) => format!("[{}]", items.iter().map(flow).collect::<Vec<_>>().join(", ")),
         Value::Object(map) => format!("{{{}}}", map.iter().map(|(k, v)| format!("{}: {}", key_text(k), flow(v))).collect::<Vec<_>>().join(", ")),
+        Value::String(text) if is_plain(text) && !text.contains([',', '[', ']', '{', '}']) => text.clone(),
         Value::String(text) => quoted(text),
         other => other.to_string(),
     }
+}
+
+/// The top-level keys of a plan in the order they are written: tests and profiles first,
+/// flows last. Keys not listed keep their place after `seed`.
+pub const PLAN_KEY_ORDER: [&str; 8] = ["version", "name", "description", "seed", "tests", "profiles", "shared", "flows"];
+
+/// A plan value with its top-level keys in the written order.
+pub fn ordered(plan: Value) -> Value {
+    let Value::Object(mut map) = plan else { return plan };
+    let mut out = serde_json::Map::new();
+    for key in PLAN_KEY_ORDER {
+        if let Some(value) = map.shift_remove(key) {
+            out.insert(key.to_owned(), value);
+        }
+    }
+    out.extend(map);
+    Value::Object(out)
 }
 
 fn scalar(out: &mut String, value: &Value, indent: usize) {
@@ -206,6 +231,15 @@ mod tests {
                 [1, "two", [3]]
             ] } }
         }));
+    }
+
+    #[test]
+    fn header_sets_are_written_on_one_line_and_plans_in_order() {
+        let text = yaml(&json!({ "request": { "path": "/a", "useHeaders": ["api", "json", "a b", "x,y"] } }));
+        assert_eq!(text, "request:\n  path: /a\n  useHeaders: [api, json, a b, \"x,y\"]\n");
+        round_trip(json!({ "useHeaders": ["api", "true", "1", "a: b", "x,y"] }));
+        let plan = ordered(json!({ "flows": {}, "name": "N", "shared": {}, "version": 3, "profiles": {}, "tests": {} }));
+        assert_eq!(plan.as_object().unwrap().keys().collect::<Vec<_>>(), ["version", "name", "tests", "profiles", "shared", "flows"]);
     }
 
     #[test]

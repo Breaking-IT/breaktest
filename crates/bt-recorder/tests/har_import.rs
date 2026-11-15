@@ -87,21 +87,49 @@ fn a_recording_becomes_a_valid_plan() {
     assert!(yaml.contains("name: 01_Transaction") && yaml.contains("name: 02_Transaction"));
     assert!(yaml.contains("delay: {random: {min: 5000ms, max: 15000ms}}"), "{yaml}");
     assert!(!yaml.contains("think:"), "delays belong to transactions: {yaml}");
-    for default in ["connectTimeout:", "responseTimeout:", "maxConcurrency:", "method: GET"] {
+    for default in ["connectTimeout:", "responseTimeout:", "maxConcurrency:", "method: GET", "followRedirects:", "version: auto", "version: \"auto\"", "model:", "onError:", "enabled:", "defaults:", "workloads:"] {
         assert!(!yaml.contains(default), "optional default {default} should be omitted: {yaml}");
     }
+    // The written order: the test and the profile first, shared headers, the flow last.
+    let keys: Vec<String> = bt_plan::source::Source::parse(yaml).unwrap_or_else(|e| panic!("{}", e.message)).value.as_object().unwrap().keys().cloned().collect();
+    assert_eq!(keys, ["version", "name", "tests", "profiles", "shared", "flows"], "{yaml}");
+    assert!(yaml.contains("version: 3\n") && yaml.contains("tests:\n  recorded:\n    duration: 1h\n    flows:\n      - flow: recorded\n        loops: 1\n"), "{yaml}");
     let loaded = bt_plan::check_text(std::path::Path::new("/tmp/har-timing.yaml"), yaml);
     let plan = loaded.plan.unwrap();
+    // A request is named after its path, so no name is written; each carries the id of its
+    // recorded exchange, and the ids lead back to the entries of the recording.
+    fn requests<'a>(steps: &'a [bt_plan::model::Step], out: &mut Vec<&'a bt_plan::model::Request>) {
+        use bt_plan::model::Step;
+        for step in steps { match step { Step::Request(r) => out.push(r), Step::Transaction(t) => requests(&t.steps, out), Step::Parallel(p) => requests(&p.steps, out), _ => {} } }
+    }
+    let mut all = Vec::new();
+    requests(&plan.flows["recorded"].steps, &mut all);
+    assert_eq!(all.len(), 8);
+    assert!(all.iter().all(|r| r.name.is_none()), "{yaml}");
+    assert!(!yaml.contains("name: /"), "{yaml}");
+    let ids: Vec<&str> = all.iter().map(|r| r.rec.as_deref().expect("rec")).collect();
+    assert!(ids.iter().all(|id| id.len() >= 4 && id.bytes().all(|b| b.is_ascii_hexdigit())), "{ids:?}");
+    assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), 8, "{ids:?}");
+    assert_eq!(converted.recorded.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ids);
+    for ((_, index), request) in converted.recorded.iter().zip(&all) {
+        let recorded = &har.entries.iter().find(|e| e.index == *index).expect("entry").url;
+        let path = request.path.as_deref().or(request.url.as_deref()).unwrap();
+        assert!(recorded.contains(path.split('?').next().unwrap()), "{recorded} is not {path}");
+    }
+    // The same recording gives the same ids again.
+    assert_eq!(har::convert(&har, &Options { name: "Again".into(), ..Options::default() }).recorded, converted.recorded);
     let transactions = &plan.flows["recorded"].steps;
     assert!(matches!(&transactions[0], bt_plan::model::Step::Transaction(t) if t.delay.is_none()));
     assert!(matches!(&transactions[1], bt_plan::model::Step::Transaction(t) if t.delay.is_some()));
     // The redirect target starts on its own; the two overlapping requests are parallel.
     assert_eq!(yaml.matches("- parallel:").count(), 1, "{yaml}");
     // Shared headers become explicitly applied groups; Host, Cookie and pseudo-headers are dropped.
-    assert!(yaml.contains("headerProfiles:\n  recorded-common:\n    User-Agent: Recorder/1.0\n    Accept: \"*/*\""), "{yaml}");
+    assert!(yaml.contains("shared:\n  headers:\n    recorded-common:\n      User-Agent: Recorder/1.0\n      Accept: \"*/*\""), "{yaml}");
+    // Header set names are written on one line.
+    assert!(yaml.contains("useHeaders: [recorded-common]") && !yaml.contains("useHeaders:\n"), "{yaml}");
     assert!(!yaml.contains("Cookie") && !yaml.contains("authority") && !yaml.contains("Host:"), "{yaml}");
     // The main origin is the base URL; the other host keeps its full URL.
-    assert!(yaml.contains("baseUrl: https://shop.example.com") && yaml.contains("url: https://cdn.example.net/app.js"), "{yaml}");
+    assert!(yaml.contains("profiles:\n  recorded:\n    default: true\n    http:\n      baseUrl: https://shop.example.com\n") && yaml.contains("url: https://cdn.example.net/app.js"), "{yaml}");
     // Query parameters of a GET become a table; a POST keeps them in the path.
     assert!(yaml.contains("query:\n") && yaml.contains("category: shoes") && yaml.contains("path: \"/login?next=%2Fhome\""), "{yaml}");
     // Form, upload and raw bodies; recorded `${` is not a variable.
@@ -162,8 +190,8 @@ fn header_groups_preserve_each_recorded_request_including_preflights() {
     let loaded=bt_plan::check_text(std::path::Path::new("/tmp/header-groups.yaml"),&converted.yaml);
     assert!(!loaded.has_errors(),"{:?}",loaded.diagnostics);
     let plan=loaded.plan.unwrap();
-    assert!(plan.defaults.headers.is_empty());
-    assert!(plan.header_profiles.len()>=2);
+    assert!(plan.profiles["recorded"].headers.is_empty());
+    assert!(plan.shared.headers.len()>=2);
     fn requests<'a>(steps: &'a [Step], out:&mut Vec<&'a bt_plan::model::Request>) {
         for step in steps {match step {Step::Request(r)=>out.push(r),Step::Transaction(t)=>requests(&t.steps,out),Step::Parallel(p)=>requests(&p.steps,out),_=>{}}}
     }
@@ -171,7 +199,7 @@ fn header_groups_preserve_each_recorded_request_including_preflights() {
     assert_eq!(actual.len(),5);
     for (i,r) in actual.iter().enumerate() {
         let mut merged=std::collections::BTreeMap::new();
-        for group in &r.use_headers { for (k,v) in &plan.header_profiles[group] {merged.insert(k.to_ascii_lowercase(),v.clone());} }
+        for group in &r.use_headers { for (k,v) in &plan.shared.headers[group] {merged.insert(k.to_ascii_lowercase(),v.clone());} }
         for (k,v) in &r.headers {merged.insert(k.to_ascii_lowercase(),v.clone());}
         let expected=entries[i]["request"]["headers"].as_array().unwrap().iter().map(|h|(h["name"].as_str().unwrap().to_ascii_lowercase(),h["value"].as_str().unwrap().to_owned())).collect();
         assert_eq!(merged,expected,"request {i}");

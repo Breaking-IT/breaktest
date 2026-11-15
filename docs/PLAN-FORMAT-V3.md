@@ -1,0 +1,253 @@
+# Plan format version 3
+
+Written 2026-11-15. Version 3 replaces version 2 in one step: `version: 3` is the only format
+the tools read. There is no converter and no old key is accepted; an old key is an
+`unknown key` error like any other typo.
+
+What changed, in the order of a plan file:
+
+| Version 2 | Version 3 |
+|---|---|
+| `defaults` (http, headers, cookies, scripts) | on each profile |
+| `headerProfiles` | `shared.headers` |
+| `fragments` | `shared.transactions` |
+| `tests.<id>.workloads`, `enabled` | `tests.<id>.flows`, required `duration`, `profile`; no default test |
+| workload `users` / `rampUp` / `duration` / `iterations` / `rate`, old `stages` | `stages` only, plus `loops`, `duration`, `pacing` per user |
+| workload `profile`, `onError` | test `profile`; flow `onError` |
+| request name defaults to `METHOD path` | defaults to the path |
+| `parallel.maxConcurrency` default 6 | default 100 |
+
+## Order of the file
+
+Writers (importers, Studio) write the keys in this order, so the short parts come first:
+
+```yaml
+version: 3
+name: Shop
+description: Browsing and checkout
+seed: 42            # optional
+tests: {}
+profiles: {}
+shared: {}
+flows: {}
+```
+
+## Tests
+
+A test has a required `duration`, the hard stop of the whole run, an optional `profile` used
+by all its flows (default: the default profile), and `flows`: the list of flow entries.
+`setup`, `teardown` and `order` are unchanged.
+
+```yaml
+tests:
+  load:
+    duration: 10m
+    profile: acceptance
+    flows:
+      - flow: browse
+        name: Browsers            # name in the results; default: the flow's name
+        stages:                   # closed model, the default
+          - {users: 20, ramp: 1m}
+          - {users: 50, ramp: 2m, hold: 5m}
+          - {users: 10, ramp: 30s}
+        pacing: {min: 10s, max: 20s, distribution: random}
+      - flow: checkout
+        model: open
+        stages:
+          - {rate: 0.1, rampTo: 1, ramp: 2m}
+          - {rate: 1, ramp: 5m}
+        arrivals: random
+        maxUsers: 20
+  smoke:
+    duration: 1m
+    flows:
+      - {flow: browse, loops: 1}
+      - {flow: checkout, loops: 1}
+```
+
+There is no default test and no `enabled` key. `bt run` always needs `--test`; without it
+the error lists the test names. `bt validate` without `--test` runs every flow of the plan
+once.
+
+The run ends at `duration`: users still busy stop where they are, then teardowns run. It ends
+earlier when every user has finished (through `loops`, a per-user `duration`, or stages that
+end at 0 users).
+
+### Closed model (`model: closed`, the default)
+
+`stages` is a list; each stage has
+
+- `users`: the number of users to reach,
+- `ramp`: the time over which the number changes evenly (default 0: at once),
+- `hold` (optional): time to stay at `users` before the next stage starts.
+
+A stage starts when the one before it has finished its ramp and its `hold`. The last stage
+holds until the test's `duration` ends, so a `hold` there has no meaning (warning). Users that
+leave on a ramp down finish their iteration first. Without `stages` the flow runs with one
+user: `stages: [{users: 1}]`.
+
+Per user, on the flow entry:
+
+- no limit (default): a user iterates until the test ends or a stage removes it;
+- `loops: 5`: a user leaves after this many iterations;
+- `duration: 5m`: a user starts no new iteration once it has run this long, counted from its
+  own start. `loops` and `duration` together: whichever comes first;
+- `pacing`: time from the start of one iteration to the start of the next. `pacing: 15s` is
+  fixed; `pacing: {min: 10s, max: 20s, distribution: random}` picks per iteration.
+  `distribution` is `fixed` (uses `min`), `random` (even between `min` and `max`, the default
+  when `max` is given) or `gaussian` (around the middle, never outside).
+
+### Open model (`model: open`)
+
+Users arrive at a rate and each runs the flow once. `stages` is a list; each stage has
+
+- `rate`: new users per second at the start of the stage (default: where the stage before
+  ended, 0 for the first). A number is per second; text can carry a unit: `6/min`, `2/s`;
+- `rampTo`: new users per second at the end of the stage (default: `rate`, a constant stage);
+- `ramp`: the time the change takes;
+- `hold` (optional): time to stay at the end rate before the next stage starts.
+
+After the last stage its end rate goes on until the test's `duration`. `arrivals: random`
+and `maxUsers` are unchanged. `loops`, `duration` and `pacing` do not apply.
+
+### Unchanged on a flow entry
+
+`name`, `startAfter`, `newUserEachIteration`, `maxRate`, `rateScope`.
+
+### Command line
+
+`bt run --test <name>` is required. `--profile` replaces the test's profile. `--duration`
+replaces the test's duration. `--users` and `--ramp-up` replace a closed entry's stages by one
+stage; `--rate` replaces an open entry's stages by one constant stage. `--workload <name>`
+limits `--users`, `--ramp-up` and `--rate` to one flow entry, by its name; `--duration` is the
+test's. `--on-error continue|stop|nextIteration|stopUser|stopTest` overrides every flow's
+`onError` for one execution.
+
+## Profiles and settings
+
+Top-level `defaults` is gone. A profile holds everything that used to be there, plus its
+variables. Profiles stand alone: a profile does not inherit from another one.
+
+```yaml
+profiles:
+  local:
+    default: true
+    http:
+      baseUrl: http://localhost:8080
+      connectTimeout: 10s
+      responseTimeout: 60s
+      version: auto              # the default: negotiated
+    headers:
+      User-Agent: BreakTest
+    cookies: true                # default true
+    scripts: {timeout: 5s}
+    variables:
+      tenant: demo
+  acceptance:
+    http: {baseUrl: https://shop.acceptance.example}
+    headers: {User-Agent: BreakTest}
+    variables: {tenant: acc}
+```
+
+`http.version` defaults to `auto`; `http.followRedirects` to false. `cookies` is now a plain
+true/false. A profile's `files` (value files and CSV files) are unchanged. A plan without
+profiles runs with the built-in settings; a request with a `path` then has no base URL, which
+is an error.
+
+A flow can override profile settings. The overrides apply on top of whichever profile runs.
+A flow can also name the `profile` its validation runs use (default: the default profile);
+load tests ignore it, there the test decides.
+
+```yaml
+flows:
+  checkout:
+    name: Purchase
+    profile: acceptance          # validation runs only
+    onError: continue            # default: stop
+    overrides:
+      http: {responseTimeout: 120s}
+      headers: {X-Channel: web}
+      variables: {basket: large}
+    steps: []
+```
+
+`overrides` takes `http`, `headers` and `variables`. `http.maxConnectionsPerHost` and
+`http.clientCertificate` are per profile only. Maps (`headers`, `variables`, `http.hosts`)
+merge key by key; other settings replace.
+
+Precedence, highest first: request > flow `overrides` > the chosen profile > built-in.
+For headers: request `headers` > `useHeaders` sets, in order > flow overrides > profile.
+
+Which profile is chosen:
+
+- a load test: `--profile`, else the test's `profile`, else the default profile;
+- a validation run: `--profile`, else the flow's `profile`, else the default profile.
+
+The default profile is the one with `default: true`, or the only one. Script timeout and
+client certificate are taken once per run, from the run's profile (for a validation run
+without `--profile`: the default profile).
+
+## Flow `onError`
+
+What a user does after a failed request, sample or script step:
+
+- `stop` (default): the iteration ends there; the user starts its next iteration.
+- `continue`: the user goes on with the next step.
+
+This replaces the workload's `onError`. Stopping the user or the test after a failure is done
+with an `endIfFailed: user` or `endIfFailed: test` step.
+
+## Shared
+
+One container for everything flows share. It replaces `headerProfiles` and `fragments`.
+
+```yaml
+shared:
+  headers:
+    api: {Accept: application/json}
+    json: {Content-Type: application/json}
+  transactions:
+    home:
+      steps:
+        - transaction:
+            name: Open homepage
+            steps:
+              - request: {path: /api/home, useHeaders: [api]}
+```
+
+`useHeaders: [api, json]` names sets in `shared.headers`. `call: home` runs the steps of
+`shared.transactions.home`.
+
+A project folder follows the same organisation, one item per file, the file name being the id:
+
+```
+breaktest.yaml                    version, name, tests, profiles
+flows/browse.yaml                 a flow
+shared/headers/api.yaml           a header set: a mapping of header name to value
+shared/transactions/home.yaml     a shared transaction: `steps:`
+```
+
+Items may also be written in `breaktest.yaml` under `shared`; an id is used once.
+
+## Requests
+
+- `name` defaults to the path as written in the plan: `${variables}` unresolved, no query
+  string, no method. With `url` it is the part after the host. Results use this name.
+  Importers write `name` only when it differs from that.
+- `rec`: optional short id of the recorded request and response this request was made from,
+  for example `rec: a1f3`. Letters, digits, `-` and `_`, at most 32. The engine ignores it;
+  HAR import writes one per request. The store of recordings is a later package.
+- `useHeaders` is written on one line: `useHeaders: [api, json]`.
+
+```yaml
+- request:
+    path: /api/orders/${orderId}     # name in the results: /api/orders/${orderId}
+    useHeaders: [api, json]
+    rec: a1f3
+```
+
+## Other defaults
+
+- `parallel.maxConcurrency`: 100.
+- Writers leave out every value that equals its default (`method: GET`, `model: closed`,
+  `version: auto`, `maxConcurrency: 100`, `onError: stop`, ...).

@@ -152,7 +152,11 @@ impl Compiler<'_> {
             children_path.push("steps".into());
             match step {
                 m::Step::Disabled(_) => {}
-                m::Step::Call(id) => out.push(Node::Call(id.clone())),
+                m::Step::Call(id) => {
+                    // Compiled once per set of settings it is called under.
+                    self.calls.push((id.clone(), self.context));
+                    out.push(Node::Call(call_key(id, self.context)));
+                }
                 m::Step::Group(g) => out.push(Node::Group(self.steps(
                     file,
                     &g.steps,
@@ -255,7 +259,7 @@ impl Compiler<'_> {
                 m::Step::Parallel(p) => {
                     let steps = self.steps(file, &p.steps, place, &children_path);
                     out.push(Node::Parallel {
-                        max: p.max_concurrency.unwrap_or(6).max(1) as usize,
+                        max: p.max_concurrency.unwrap_or(100).max(1) as usize,
                         steps,
                     });
                 }

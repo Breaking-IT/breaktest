@@ -55,7 +55,7 @@ fn fixture(body: &str) -> (PathBuf, bt_plan::load::Loaded, Arc<Mutex<Vec<String>
     ));
     std::fs::create_dir_all(&dir).unwrap();
     let yaml = format!(
-        "version: 2\nname: Flow control\ndefaults: {{http: {{baseUrl: 'http://{}'}}}}\n{body}",
+        "version: 3\nname: Flow control\nprofiles: {{local: {{http: {{baseUrl: 'http://{}'}}}}}}\n{body}",
         rx.recv().unwrap()
     );
     let path = dir.join("plan.yaml");
@@ -66,8 +66,7 @@ fn fixture(body: &str) -> (PathBuf, bt_plan::load::Loaded, Arc<Mutex<Vec<String>
 }
 fn options() -> Options {
     Options {
-        test: None,
-        profile: None,
+        test: Some("test".into()),
         workers: Some(1),
         insecure: false,
         validate: false,
@@ -85,9 +84,10 @@ fn run(p: &bt_plan::load::Loaded) -> Summary {
 fn calls_nested_loops_once_and_loop_control_keep_the_right_scope() {
     let (dir, p, seen) = fixture(
         r#"
-fragments:
-  skip: {steps: [{stop: next}]}
-  exit: {steps: [{stop: loop}]}
+shared:
+  transactions:
+    skip: {steps: [{stop: next}]}
+    exit: {steps: [{stop: loop}]}
 flows:
   main:
     steps:
@@ -105,7 +105,7 @@ flows:
                   - call: exit
                   - request: {path: /never}
       - request: {path: /end}
-tests: {test: {workloads: [{flow: main, users: 1, iterations: 2}]}}
+tests: {test: {duration: 30s, flows: [{flow: main, loops: 2}]}}
 "#,
     );
     let compiled = bt_engine::compile(&p).unwrap();
@@ -151,7 +151,7 @@ flows:
           options:
             - {steps: [{request: {path: /random-a}}]}
             - {steps: [{request: {path: /random-b}}]}
-tests: {test: {workloads: [{flow: main, users: 1, iterations: 6}]}}
+tests: {test: {duration: 30s, flows: [{flow: main, loops: 6}]}}
 "#,
     );
     assert_eq!(run(&p).errors(), 0);
@@ -180,7 +180,8 @@ tests:
   test:
     setup: [before]
     teardown: [after]
-    workloads: [{flow: main, users: 1, iterations: 4}]
+    duration: 30s
+    flows: [{flow: main, loops: 4}]
 "#,
     );
     assert_eq!(run(&p).errors(), 0);
@@ -206,7 +207,7 @@ flows:
     setup: [{{request: {{path: /setup}}}}]
     teardown: [{{request: {{path: /teardown}}}}]
     steps: [{{request: {{path: /body}}}}, {{stop: {action}}}, {{request: {{path: /never}}}}]
-tests: {{test: {{workloads: [{{flow: main, users: 1, iterations: 3}}]}}}}
+tests: {{test: {{duration: 30s, flows: [{{flow: main, loops: 3}}]}}}}
 "#
         ));
         run(&p);
@@ -226,6 +227,7 @@ fn time_box_and_synthetic_samples_report_once_and_propagate_errors() {
         r#"
 flows:
   main:
+    onError: continue
     steps:
       - timeBox: {for: 20ms, steps: [{think: 1ms}, {request: {path: /timed}}]}
       - transaction:
@@ -235,7 +237,7 @@ flows:
             - sample: {name: script-ok, script: {inline: 'vars.set("sample", "ok");'}}
             - sample: {name: script-fails, script: {inline: 'fail("expected");'}}
       - request: {path: '/after-${sample}'}
-tests: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}
+tests: {test: {duration: 30s, flows: [{flow: main, loops: 1}]}}
 "#,
     );
     let s = run(&p);
@@ -251,11 +253,12 @@ tests: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}
 }
 #[test]
 fn checks_reject_cycles_missing_calls_and_bad_choices() {
-    let text = r#"version: 2
+    let text = r#"version: 3
 name: invalid
-fragments:
-  a: {steps: [{call: b}]}
-  b: {steps: [{call: a}]}
+shared:
+  transactions:
+    a: {steps: [{call: b}]}
+    b: {steps: [{call: a}]}
 flows:
   main:
     steps:
@@ -285,9 +288,10 @@ tests: {}
 
 #[test]
 fn duration_expiry_and_open_arrivals_run_user_teardown() {
-    for workload in [
-        "{flow: main, users: 1, duration: 20ms}",
-        "{flow: main, rate: 100/s, duration: 30ms, maxUsers: 10}",
+    // The test's duration is the hard stop of both models.
+    for (duration, workload) in [
+        ("20ms", "{flow: main}"),
+        ("30ms", "{flow: main, model: open, stages: [{rate: 100}], maxUsers: 10}"),
     ] {
         let (dir, p, seen) = fixture(&format!(
             r#"
@@ -296,7 +300,7 @@ flows:
     setup: [{{request: {{path: /setup}}}}]
     teardown: [{{request: {{path: /cleanup}}}}]
     steps: [{{request: {{path: /body}}}}, {{think: 40ms}}]
-tests: {{test: {{workloads: [{workload}]}}}}
+tests: {{test: {{duration: {duration}, flows: [{workload}]}}}}
 "#
         ));
         let s = run(&p);
@@ -305,7 +309,8 @@ tests: {{test: {{workloads: [{workload}]}}}}
         let count = |name: &str| log.iter().filter(|s| s.as_str() == name).count();
         assert!(count("/setup") > 0);
         assert_eq!(count("/setup"), count("/cleanup"));
-        assert_eq!(count("/setup"), count("/body"));
+        // A user whose setup ends at the hard stop does not start the body any more.
+        assert!(count("/body") > 0 && count("/body") <= count("/setup"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
@@ -317,7 +322,7 @@ flows:
   before: {steps: [{dummy: {name: setup-failed, status: 500}}]}
   after: {steps: [{request: {path: /cleanup}}]}
   main: {steps: [{request: {path: /never}}]}
-tests: {test: {setup: [before], teardown: [after], workloads: [{flow: main, users: 1, iterations: 1}]}}
+tests: {test: {setup: [before], teardown: [after], duration: 30s, flows: [{flow: main, loops: 1}]}}
 "#,
     );
     assert_eq!(run(&p).errors(), 1);
@@ -333,7 +338,7 @@ flows:
     steps:
       - timeBox: {for: 5ms, steps: [{repeat: {count: 1000000000, steps: [{set: {x: y}}]}}]}
       - request: {path: /after}
-tests: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}
+tests: {test: {duration: 30s, flows: [{flow: main, loops: 1}]}}
 "#,
     );
     let start = std::time::Instant::now();
@@ -361,7 +366,7 @@ flows:
           condition: 'true'
           steps: [{request: {path: /while}}, {stop: loop}, {request: {path: /never}}]
       - request: {path: /after}
-tests: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}
+tests: {test: {duration: 30s, flows: [{flow: main, loops: 1}]}}
 "#,
     );
     assert_eq!(run(&p).errors(), 0);
@@ -387,7 +392,7 @@ flows:
                   - {when: first, steps: [{request: {path: /first}}]}
                   - {when: named, steps: [{request: {path: /named}}]}
                   - {when: default, default: true, steps: [{request: {path: /fallback}}]}
-tests: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}
+tests: {test: {duration: 30s, flows: [{flow: main, loops: 1}]}}
 "#,
     );
     assert_eq!(run(&p).errors(), 0);
@@ -406,10 +411,10 @@ flows:
   before: {steps: [{request: {path: /setup-h2}}]}
   after: {steps: [{request: {path: /cleanup-h2}}]}
   main: {steps: [{request: {path: /body-h2}}]}
-tests: {test: {setup: [before], teardown: [after], workloads: [{flow: main, users: 1, iterations: 1}]}}
+tests: {test: {setup: [before], teardown: [after], duration: 30s, flows: [{flow: main, loops: 1}]}}
 "#,
     );
-    p.plan.as_mut().unwrap().defaults.http.version = Some(bt_plan::model::HttpVersion::Http2);
+    p.plan.as_mut().unwrap().profiles["local"].http.version = Some(bt_plan::model::HttpVersion::Http2);
     assert_eq!(run(&p).errors(), 0);
     assert_eq!(
         *seen.lock().unwrap(),

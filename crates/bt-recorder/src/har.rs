@@ -3,7 +3,7 @@
 //! The rules follow BreakTest's HAR import: requests are filtered by host, grouped into
 //! transactions (the recorder's own markers when the HAR has them, otherwise a new transaction
 //! after an idle gap), requests that overlapped in time become a parallel step, headers every
-//! request shares move to the plan defaults, and the pause between transactions is kept in
+//! request shares move to shared header sets, and the pause between transactions is kept in
 //! the chosen form. Correlation rules (`correlate`) turn values a response hands out into
 //! extractors and variables.
 
@@ -59,7 +59,7 @@ pub struct Har {
     pub connection: Connection,
 }
 
-/// Plan-wide connection settings, written under `defaults.http`.
+/// Connection settings, written under the profile's `http`.
 #[derive(Debug, Clone, Default)]
 pub struct Connection {
     pub follow_redirects: bool,
@@ -296,11 +296,13 @@ pub struct Options {
     pub correlation: crate::correlate::Choice,
     /// Keep the browser's `Sec-Fetch-*` request headers; when off they are dropped.
     pub include_sec_fetch: bool,
+    /// Give every request a `rec` id that names its recorded request and response.
+    pub record_ids: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { name: "Recorded".into(), hosts: None, ignore_errors: true, add_index: false, idle_seconds: 4, delay: Delay::AsRecorded { percent: 50 }, uploads: Uploads::SaveFiles, correlation: Default::default(), include_sec_fetch: true }
+        Options { name: "Recorded".into(), hosts: None, ignore_errors: true, add_index: false, idle_seconds: 4, delay: Delay::AsRecorded { percent: 50 }, uploads: Uploads::SaveFiles, correlation: Default::default(), include_sec_fetch: true, record_ids: true }
     }
 }
 
@@ -314,6 +316,22 @@ pub struct Converted {
     pub transactions: usize,
     /// The correlations applied, with their variables.
     pub correlations: Vec<crate::correlate::AppliedCorrelation>,
+    /// The `rec` id written on each request, with the index of its entry in the recording.
+    pub recorded: Vec<(String, usize)>,
+}
+
+/// A short id for a recorded exchange: hex of a hash of what was recorded, made longer until
+/// it is not in `taken`.
+fn record_id(entry: &Entry, taken: &mut std::collections::HashSet<String>) -> String {
+    // FNV-1a: the same recording gives the same ids on every import.
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in entry.method.bytes().chain([b' ']).chain(entry.url.bytes()).chain([b'#']).chain(entry.index.to_string().bytes()) {
+        hash = (hash ^ byte as u64).wrapping_mul(0x100000001b3);
+    }
+    let hex = format!("{hash:016x}");
+    let id = (4..=16).map(|length| &hex[..length]).find(|id| !taken.contains(*id)).map(str::to_owned).unwrap_or_else(|| format!("{hex}{}", taken.len()));
+    taken.insert(id.clone());
+    id
 }
 
 struct Transaction<'a> {
@@ -646,18 +664,25 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
 
     let mut out = String::new();
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
-    let _ = writeln!(out, "# Imported from a HAR recording.\nversion: 2\nname: {}\n", scalar(&options.name));
-    let _ = writeln!(out, "defaults:\n  http:\n    baseUrl: ${{baseUrl}}\n    followRedirects: {}", connection.follow_redirects);
+    // The written order: the test and the profile first, the flow last.
+    let _ = writeln!(out, "# Imported from a HAR recording.\nversion: 3\nname: {}\n", scalar(&options.name));
+    let _ = writeln!(out, "tests:\n  recorded:\n    duration: 1h\n    flows:\n      - flow: recorded\n        loops: 1\n");
+    let _ = writeln!(out, "profiles:\n  recorded:\n    default: true\n    http:\n      baseUrl: {}", scalar(&base));
+    // Redirects are not followed unless asked: the recording holds each hop as a request.
+    if connection.follow_redirects {
+        let _ = writeln!(out, "      followRedirects: true");
+    }
     write_connection(&mut out, connection);
     if !groups.is_empty() {
-        let _ = writeln!(out, "\nheaderProfiles:");
+        let _ = writeln!(out, "\nshared:\n  headers:");
         for (name, headers) in &groups {
-            let _ = writeln!(out, "  {name}:");
-            for (key, value) in headers { let _ = writeln!(out, "    {}: {}", scalar(key), scalar(value)); }
+            let _ = writeln!(out, "    {name}:");
+            for (key, value) in headers { let _ = writeln!(out, "      {}: {}", scalar(key), scalar(value)); }
         }
     }
-    let _ = writeln!(out, "\nprofiles:\n  recorded:\n    default: true\n    variables:\n      baseUrl: {}\n", scalar(&base));
-    let _ = writeln!(out, "flows:\n  recorded:\n    name: {}\n    steps:", scalar(&options.name));
+    let _ = writeln!(out, "\nflows:\n  recorded:\n    name: {}\n    steps:", scalar(&options.name));
+    let mut recorded: Vec<(String, usize)> = Vec::new();
+    let mut taken = std::collections::HashSet::new();
 
     let mut counter = 0;
     for (number, transaction) in transactions.iter().enumerate() {
@@ -688,62 +713,64 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
             }
             for entry in wave {
                 counter += 1;
-                request(&mut out, indent, entry, counter, options, connection, &correlated, &base, &groups, &mut files, &mut notes);
+                let rec = options.record_ids.then(|| record_id(entry, &mut taken));
+                request(&mut out, indent, entry, counter, options, connection, &correlated, &base, &groups, rec.as_deref(), &mut files, &mut notes);
+                recorded.extend(rec.map(|id| (id, entry.index)));
             }
         }
     }
-    let _ = writeln!(out, "\ntests:\n  recorded:\n    workloads:\n      - flow: recorded\n        users: 1\n        iterations: 1");
-    Converted { yaml: out, files, notes, requests: counter, transactions: transactions.len(), correlations: correlated.applied.correlations }
+    Converted { yaml: out, files, notes, requests: counter, transactions: transactions.len(), correlations: correlated.applied.correlations, recorded }
 }
 
-/// The `defaults.http` lines beyond the base URL and redirects.
+/// The profile's `http` lines beyond the base URL and redirects.
 fn write_connection(out: &mut String, c: &Connection) {
     if let Some(ms) = c.connect_timeout_ms {
-        let _ = writeln!(out, "    connectTimeout: {ms}ms");
+        let _ = writeln!(out, "      connectTimeout: {ms}ms");
     }
     if let Some(ms) = c.response_timeout_ms {
-        let _ = writeln!(out, "    responseTimeout: {ms}ms");
+        let _ = writeln!(out, "      responseTimeout: {ms}ms");
     }
-    if let Some(version) = &c.version {
-        let _ = writeln!(out, "    version: \"{version}\"");
+    // `auto` is the default and is left out.
+    if let Some(version) = c.version.as_ref().filter(|v| v.as_str() != "auto") {
+        let _ = writeln!(out, "      version: \"{version}\"");
     }
     if let Some(proxy) = &c.proxy {
-        let _ = writeln!(out, "    proxy:\n      url: {}", scalar(&proxy.url));
+        let _ = writeln!(out, "      proxy:\n        url: {}", scalar(&proxy.url));
         if let Some(user) = &proxy.username {
-            let _ = writeln!(out, "      username: {}", scalar(user));
+            let _ = writeln!(out, "        username: {}", scalar(user));
         }
         if let Some(password) = &proxy.password {
-            let _ = writeln!(out, "      password: {}", scalar(password));
+            let _ = writeln!(out, "        password: {}", scalar(password));
         }
         if !proxy.exclude.is_empty() {
-            let _ = writeln!(out, "      exclude:");
+            let _ = writeln!(out, "        exclude:");
             for host in &proxy.exclude {
-                let _ = writeln!(out, "        - {}", scalar(host));
+                let _ = writeln!(out, "          - {}", scalar(host));
             }
         }
     }
     if !c.hosts.is_empty() {
-        let _ = writeln!(out, "    hosts:");
+        let _ = writeln!(out, "      hosts:");
         for (host, address) in &c.hosts {
-            let _ = writeln!(out, "      {}: {}", scalar(host), scalar(address));
+            let _ = writeln!(out, "        {}: {}", scalar(host), scalar(address));
         }
     }
     if !c.auth.is_empty() {
-        let _ = writeln!(out, "    auth:");
+        let _ = writeln!(out, "      auth:");
         for auth in &c.auth {
-            let _ = writeln!(out, "      - url: {}\n        username: {}\n        password: {}", scalar(&auth.url), scalar(&auth.username), scalar(&auth.password));
+            let _ = writeln!(out, "        - url: {}\n          username: {}\n          password: {}", scalar(&auth.url), scalar(&auth.username), scalar(&auth.password));
             if auth.digest {
-                let _ = writeln!(out, "        mechanism: digest");
+                let _ = writeln!(out, "          mechanism: digest");
             }
         }
     }
     if let Some((cert, key)) = &c.client_certificate {
-        let _ = writeln!(out, "    clientCertificate:\n      cert: {}\n      key: {}", scalar(cert), scalar(key));
+        let _ = writeln!(out, "      clientCertificate:\n        cert: {}\n        key: {}", scalar(cert), scalar(key));
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn request(out: &mut String, indent: &str, entry: &Entry, counter: usize, options: &Options, connection: &Connection, correlated: &Correlated, base: &str, groups: &[(String, Vec<(String, String)>)], files: &mut Vec<(String, Vec<u8>)>, notes: &mut Vec<String>) {
+fn request(out: &mut String, indent: &str, entry: &Entry, counter: usize, options: &Options, connection: &Connection, correlated: &Correlated, base: &str, groups: &[(String, Vec<(String, String)>)], rec: Option<&str>, files: &mut Vec<(String, Vec<u8>)>, notes: &mut Vec<String>) {
     use crate::correlate::Context::{Decoded, Raw};
     let (origin, rest) = split_url(&entry.url);
     let rest = rest.split('#').next().unwrap_or(rest);
@@ -754,7 +781,11 @@ fn request(out: &mut String, indent: &str, entry: &Entry, counter: usize, option
         name.push_str("_preflight");
     }
     let inner = format!("{indent}    ");
-    let _ = writeln!(out, "{indent}- request:\n{inner}name: {}", scalar(&name));
+    let _ = writeln!(out, "{indent}- request:");
+    // A request is named after its path; a name is written only when it says more.
+    if name != path {
+        let _ = writeln!(out, "{inner}name: {}", scalar(&name));
+    }
     if entry.method != "GET" {
         let _ = writeln!(out, "{inner}method: {}", entry.method);
     }
@@ -768,6 +799,10 @@ fn request(out: &mut String, indent: &str, entry: &Entry, counter: usize, option
         let _ = writeln!(out, "{inner}path: {}", template_scalar(&correlated.text(entry, &target, Raw)));
     } else {
         let _ = writeln!(out, "{inner}url: {}", template_scalar(&correlated.text(entry, &format!("{origin}{target}"), Raw)));
+    }
+    if let Some(rec) = rec {
+        // Quoted when YAML would read it as a number, such as `7724` or `12e4`.
+        let _ = writeln!(out, "{inner}rec: {}", scalar(rec));
     }
     if as_table {
         let _ = writeln!(out, "{inner}query:");
@@ -791,8 +826,7 @@ fn request(out: &mut String, indent: &str, entry: &Entry, counter: usize, option
             && entry.headers.iter().any(|(n, v)| n.eq_ignore_ascii_case(name) && v == value)
     })).collect();
     if !used.is_empty() {
-        let _ = writeln!(out, "{inner}useHeaders:");
-        for (name, _) in &used { let _ = writeln!(out, "{inner}  - {name}"); }
+        let _ = writeln!(out, "{inner}useHeaders: [{}]", used.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", "));
     }
     let headers: Vec<&(String, String)> = entry
         .headers

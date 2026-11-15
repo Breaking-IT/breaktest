@@ -18,10 +18,15 @@ markup, decoded entities, multiple tickets and leading zeroes.
 
 Transaction delays occur before transaction timing. `think: '${pause}ms'` resolves
 at runtime; invalid durations fail execution. Validate evaluates but skips waits.
-The converted workload uses one iteration/user when absent from the source, resets
-cookies between iterations, and stops on errors to match source validation intent.
-It does not translate JMeter listeners or recreate a live recording session.
-Review workload settings before using this fixture for a load run.
+The plan is format version 3: one test per thread group (`bt run --test flow-1`; a
+run always names its test), header groups under `shared.headers`, and requests named
+after their path unless the source name differs. A test's flow uses one loop per user
+when the source gives none and resets cookies between iterations; `duration: 1h` is
+only the hard stop. A failed step ends the iteration (the flow default
+`onError: stop`); the source stopped the whole test. A disabled thread group is kept
+as a test that runs only when named. It does not translate JMeter listeners or
+recreate a live recording session. Review the test settings before using this fixture
+for a load run.
 
 `replay_converted_jmx.py SOURCE OUTPUT_DIRECTORY --binary /path/to/bt` plays the
 embedded responses through a loopback HTTP server and validates a temporary plan.
@@ -34,9 +39,9 @@ against the current server. Treat replay files as sensitive recorded test data.
 
 Header grouping factors shared subsets instead of creating one group for each
 complete header combination. Common browser/resource headers share small opt-in
-profiles; request-specific values remain inline. Header names are compared without
+header sets (`shared.headers`); request-specific values remain inline. Header names are compared without
 case, and ordered overrides are resolved before factoring. Each request's effective
-headers (including defaults) are checked for exact equivalence. Duplicate backup
+headers (including the default profile's) are checked for exact equivalence. Duplicate backup
 flows do not inflate the number of groups. The current sample reduces from 79 to
 15 groups. This is a deterministic greedy compaction, not a guarantee of the
 mathematically smallest grouping.

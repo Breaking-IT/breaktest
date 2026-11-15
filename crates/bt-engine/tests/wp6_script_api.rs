@@ -55,7 +55,7 @@ fn fixture(body: &str) -> Fixture {
     fixture_with("", body)
 }
 
-/// `defaults` holds more than the base URL, for example `scripts: {timeout: 1s}, `.
+/// `defaults` holds more of the profile than the base URL, for example `scripts: {timeout: 1s}, `.
 fn fixture_with(defaults: &str, body: &str) -> Fixture {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = seen.clone();
@@ -85,7 +85,9 @@ fn fixture_with(defaults: &str, body: &str) -> Fixture {
     });
     let dir = std::env::temp_dir().join(format!("bt-wp6-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     std::fs::create_dir_all(&dir).unwrap();
-    let yaml = format!("version: 2\nname: Script API\ndefaults: {{{defaults}http: {{baseUrl: 'http://{}'}}}}\n{body}", rx.recv().unwrap());
+    // These plans go on after a failed step, as the checks in their scripts expect.
+    let body = body.replace("  main:\n", "  main:\n    onError: continue\n");
+    let yaml = format!("version: 3\nname: Script API\nprofiles: {{local: {{{defaults}http: {{baseUrl: 'http://{}'}}}}}}\n{body}", rx.recv().unwrap());
     let path = dir.join("plan.yaml");
     std::fs::write(&path, &yaml).unwrap();
     let loaded = bt_plan::check(&path);
@@ -94,7 +96,7 @@ fn fixture_with(defaults: &str, body: &str) -> Fixture {
 }
 
 fn run(f: &Fixture) -> Summary {
-    let options = Options { test: None, profile: None, workers: Some(1), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None };
+    let options = Options { test: Some("test".into()), workers: Some(1), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None };
     bt_engine::run(Arc::new(bt_engine::compile(&f.loaded).unwrap()), &options).unwrap()
 }
 
@@ -119,7 +121,7 @@ fn script_step(code: &str) -> String {
 fn script_then(code: &str, path: &str) -> String {
     let code = format!("{CHECK}\n{code}").replace('\n', "\n            ");
     format!(
-        "flows:\n  main:\n    steps:\n      - script:\n          inline: |\n            {code}\n      - request: {{path: '{path}'}}\ntests: {{test: {{workloads: [{{flow: main, users: 1, iterations: 1}}]}}}}\n"
+        "flows:\n  main:\n    steps:\n      - script:\n          inline: |\n            {code}\n      - request: {{path: '{path}'}}\ntests: {{test: {{duration: 1m, flows: [{{flow: main, loops: 1}}]}}}}\n"
     )
 }
 
@@ -152,7 +154,7 @@ flows:
       - sample:
           name: wrong-place
           script: {{inline: 'response.status'}}
-tests: {{test: {{workloads: [{{flow: main, users: 1, iterations: 2}}]}}}}
+tests: {{test: {{duration: 1m, flows: [{{flow: main, loops: 2}}]}}}}
 "##
     ));
     let s = run(&f);
@@ -200,7 +202,7 @@ flows:
           assert: [{{status: 200}}]
           after: [{{script: {{inline: 'if (!response.ok && response.status === 404) response.ok = true;'}}}}]
       - request: {{path: '/order/${{order}}'}}
-tests: {{test: {{workloads: [{{flow: main, users: 1, iterations: 1}}]}}}}
+tests: {{test: {{duration: 1m, flows: [{{flow: main, loops: 1}}]}}}}
 "##
     ));
     let s = run(&f);
@@ -322,7 +324,8 @@ flows:
 tests:
   test:
     teardown: [last]
-    workloads: [{{flow: main, users: 3, iterations: 2}}]
+    duration: 1m
+    flows: [{{flow: main, stages: [{{users: 3}}], loops: 2}}]
 "##
     ));
     std::fs::create_dir_all(f.dir.join("data")).unwrap();
@@ -352,7 +355,7 @@ flows:
             check(vu.startedAt instanceof Date && Date.now() - vu.startedAt.getTime() < 60000, "startedAt");
             check(vu.id === vu.number, "id is number");
       - request: {{path: '/${{= vu.workload}}/${{= vu.number}}/${{= vu.iteration}}'}}
-tests: {{test: {{workloads: [{{name: shoppers, flow: main, users: 2, iterations: 2}}]}}}}
+tests: {{test: {{duration: 1m, flows: [{{name: shoppers, flow: main, stages: [{{users: 2}}], loops: 2}}]}}}}
 "##
     ));
     assert_clean(&run(&f));
@@ -380,7 +383,7 @@ flows:
       - request: {{path: /with}}
       - script: {{inline: 'cookies.clear();'}}
       - request: {{path: /without}}
-tests: {{test: {{workloads: [{{flow: main, users: 1, iterations: 1}}]}}}}
+tests: {{test: {{duration: 1m, flows: [{{flow: main, loops: 1}}]}}}}
 "##
     ));
     assert_clean(&run(&f));
@@ -415,7 +418,7 @@ flows:
                   check(threw.includes("not well-formed"), "malformed: " + threw);
                   vars.set("second", doc.find("/shop/item")[1].attr("id"));
       - request: {{path: '/item/${{second}}'}}
-tests: {{test: {{workloads: [{{flow: main, users: 1, iterations: 1}}]}}}}
+tests: {{test: {{duration: 1m, flows: [{{flow: main, loops: 1}}]}}}}
 "##
     ));
     assert_clean(&run(&f));
@@ -436,10 +439,11 @@ flows:
 tests:
   test:
     setup: [prepare]
-    workloads: [{flow: main, users: 4, iterations: 1}]
+    duration: 1m
+    flows: [{flow: main, stages: [{users: 4}], loops: 1}]
 "##,
     );
-    let options = Options { test: None, profile: None, workers: Some(2), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None };
+    let options = Options { test: Some("test".into()), workers: Some(2), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None };
     let s = bt_engine::run(Arc::new(bt_engine::compile(&f.loaded).unwrap()), &options).unwrap();
     assert_clean(&s);
     assert_eq!(paths(&f), vec!["/use/abc/true"; 4]);
@@ -457,7 +461,7 @@ flows:
       - request: {{path: /body}}
       - script: {{inline: 'try {{ stop.{action}(); }} catch (e) {{}} vars.set("after", "ran");'}}
       - request: {{path: /never}}
-tests: {{test: {{workloads: [{{flow: main, users: 1, iterations: 3}}]}}}}
+tests: {{test: {{duration: 1m, flows: [{{flow: main, loops: 3}}]}}}}
 "##
         ));
         let s = run(&f);
@@ -474,7 +478,7 @@ flows:
   main:
     steps:
       - request: {path: /skipped, before: [{script: {inline: 'if (vu.iteration === 1) stop.iteration();'}}]}
-tests: {test: {workloads: [{flow: main, users: 1, iterations: 3}]}}
+tests: {test: {duration: 1m, flows: [{flow: main, loops: 3}]}}
 "##,
     );
     assert_clean(&run(&f));
@@ -498,7 +502,7 @@ flows:
             - script: {inline: 'vars.put("late", "x"); request.url = request.url + "?seen=" + (request.url.includes("4111") ? "yes" : "no");'}
             - script: {inline: 'vars.put("card", "changed-too-late");'}
       - request: {path: '/next/${late}/${card}'}
-tests: {test: {workloads: [{flow: main, users: 1, iterations: 2}]}}
+tests: {test: {duration: 1m, flows: [{flow: main, loops: 2}]}}
 "##,
     );
     assert_clean(&run(&f));
@@ -516,7 +520,7 @@ flows:
       - script: {inline: 'try { while (true) {} } catch (e) {} '}
       - script: {inline: 'vars.set("next", "fine");'}
       - request: {path: '/after/${next}'}
-tests: {test: {workloads: [{flow: main, users: 1, iterations: 2}]}}
+tests: {test: {duration: 1m, flows: [{flow: main, loops: 2}]}}
 "##,
     );
     let started = std::time::Instant::now();
@@ -532,7 +536,7 @@ fn bt_check_refuses_a_zero_time_limit() {
     let dir = std::env::temp_dir().join(format!("bt-wp6-check-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("plan.yaml");
-    std::fs::write(&path, "version: 2\nname: x\ndefaults: {scripts: {timeout: 0s}}\nflows: {main: {steps: [{script: {inline: '1'}}]}}\ntests: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}\n").unwrap();
+    std::fs::write(&path, "version: 3\nname: x\nprofiles: {local: {scripts: {timeout: 0s}}}\nflows: {main: {steps: [{script: {inline: '1'}}]}}\ntests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}\n").unwrap();
     let loaded = bt_plan::check(&path);
     assert!(loaded.diagnostics.iter().any(|d| format!("{d:?}").contains("script-timeout")), "{:?}", loaded.diagnostics);
     std::fs::remove_dir_all(dir).unwrap();
