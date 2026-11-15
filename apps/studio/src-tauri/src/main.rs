@@ -65,9 +65,10 @@ fn open_plan(path: String) -> Result<Opened, String> {
     Ok(Opened { path, text, checked })
 }
 
-/// Checks the plan with the editor's text for any of its files, saved or not.
+/// Checks the plan with the editor's text for any of its files, saved or not. Async, so it runs
+/// on a worker thread rather than the main thread, which also handles the window's events.
 #[tauri::command]
-fn check_files(plan: String, buffers: std::collections::HashMap<String, String>) -> Checked {
+async fn check_files(plan: String, buffers: std::collections::HashMap<String, String>) -> Checked {
     checked(bt_plan::check_buffers(Path::new(&plan), buffers.into_iter().map(|(p, t)| (PathBuf::from(p), t)).collect()))
 }
 
@@ -85,6 +86,8 @@ struct FileEntry {
     path: String,
     dir: bool,
     size: u64,
+    /// When the file last changed, in milliseconds since 1970, when the system says.
+    modified: Option<u64>,
     children: Vec<FileEntry>,
 }
 
@@ -101,7 +104,8 @@ fn list_dir(root: &Path, dir: &Path, depth: usize, budget: &mut usize) -> Vec<Fi
         *budget -= 1;
         let relative = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
         let children = if meta.is_dir() && depth < 8 { list_dir(root, &path, depth + 1, budget) } else { Vec::new() };
-        out.push(FileEntry { name, path: relative, dir: meta.is_dir(), size: meta.len(), children });
+        let modified = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64);
+        out.push(FileEntry { name, path: relative, dir: meta.is_dir(), size: meta.len(), modified, children });
     }
     out.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
     out
@@ -404,7 +408,7 @@ mod project_tests {
         assert_eq!(browse.file, "flows/browse.yaml");
         let file = shop.join("flows/browse.yaml").to_string_lossy().into_owned();
         let buffers = [(file, "name: Browse\nsteps: []\n".to_owned())].into_iter().collect();
-        let checked = check_files(opened.path, buffers);
+        let checked = tauri::async_runtime::block_on(check_files(opened.path, buffers));
         assert!(checked.diagnostics.iter().any(|d| d.code == "empty-steps" && d.file.ends_with("flows/browse.yaml")), "{:?}", checked.diagnostics);
     }
 }

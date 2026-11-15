@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { isMap, parseDocument } from 'yaml';
+  import { isMap } from 'yaml';
+  import { parsed } from './yaml-cache.ts';
   import { editHeader, type HeaderEdit } from './header-edit';
   let {text, path, title = 'Headers', onEdit}: {text:string; path:(string|number)[]; title?:string; onEdit:(text:string)=>void} = $props();
   const rows = $derived.by(() => {
-    const map = parseDocument(text).getIn(path, true);
+    const map = parsed(text).getIn(path, true);
     return isMap(map) ? map.items.map(p => [String(p.key), String(p.value ?? '')]) : [];
   });
   let error = $state('');
