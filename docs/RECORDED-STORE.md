@@ -108,6 +108,10 @@ Requests and recordings are matched by id only.
 - Importing over an existing plan file does not clear the store; the old recordings become
   orphans.
 
+- A file counts as a recording only when it reads as one: it has this format's `version` and an
+  `id` equal to its file name. Any other file in the folder is never listed or deleted. An
+  import never replaces a file that is already there; new ids avoid every name in the folder.
+
 ## What the engine reports
 
 In a validation run that prints events (`bt validate --events`, what Studio starts), each
