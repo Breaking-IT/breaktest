@@ -546,7 +546,8 @@ fn main() -> ExitCode {
                     UploadMode::Reference => recorder::Uploads::ReferenceOnly,
                     UploadMode::Body => recorder::Uploads::RecordedBody,
                 },
-                correlation: bt_recorder::correlate::Choice { no_rules: no_correlate, generic: correlate_generic, skip, include, rule_files },
+                correlation: bt_recorder::correlate::Choice { no_rules: no_correlate, generic: correlate_generic, skip, include, rule_files, ..Default::default() },
+                ..Default::default()
             };
             if correlations {
                 let listed = std::fs::read_to_string(&har).map_err(|e| format!("cannot read {}: {e}", har.display())).and_then(|json| recorder::parse(&json)).and_then(|parsed| recorder::proposals(&parsed, &options));
