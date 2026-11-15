@@ -49,6 +49,13 @@ export function variantLabel(s: FormSchema): string {
   if(s.const !== undefined)return String(s.const);
   return (s.required?.length ? s.required.map(fieldLabel).join(' + ') : s.enum?.join(' / ') ?? [s.type].flat().filter(t=>t !== 'null').join(' / ')) || 'Value';
 }
+/** Defaults the engine applies that the schema only describes in prose. */
+const documentedDefaults: Record<string, unknown> = {'parallel.maxConcurrency': 6, 'while.maxIterations': 1000};
+/** What applies when the field is not written: shown grey in the form, and never written to YAML. */
+export function formDefault(path: FormPath, s: FormSchema): unknown {
+  if (s.default !== undefined && s.default !== null) return s.default;
+  return documentedDefaults[path.slice(-2).join('.')];
+}
 export function initialValue(s: FormSchema, depth = 0): unknown {
   s = schemaVariants(s)[0] ?? {};
   if (s.default !== undefined && s.default !== null) return structuredClone(s.default);
