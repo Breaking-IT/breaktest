@@ -2,9 +2,13 @@
   // YAML-mode: the plan as text, with the engine's own checks shown in place.
   import { onMount } from "svelte";
   import { EditorView, basicSetup } from "codemirror";
-  import { EditorState, Compartment } from "@codemirror/state";
+  import { EditorState, Compartment, Prec } from "@codemirror/state";
   import { keymap } from "@codemirror/view";
   import { autocompletion } from "@codemirror/autocomplete";
+  import { indentUnit } from "@codemirror/language";
+  import { indexCache, yamlNavigation } from "./yaml-navigate";
+  import { indentWidth, yamlIndentKeys } from "./yaml-indent";
+  import { namesOf, type EditorProject, type ProjectIndex } from "./yaml-refs";
   import { openSearchPanel } from "@codemirror/search";
   import { breaktestVariables } from "./yaml-variables";
   import { planCompletion } from "./yaml-complete";
@@ -15,11 +19,23 @@
   import { collapseNamed, namedYamlFolding, revealLine } from "./yaml-fold";
   import type { Diagnostic } from "./backend";
 
-  let { text, diagnostics, onChange }: { text: string; diagnostics: Diagnostic[]; onChange: (text: string) => void } = $props();
+  // `project` (optional) lets hover, go-to-definition and completion see the other files of a
+  // project and open them; without it the editor works on its own text only.
+  let { text, diagnostics, onChange, project }: { text: string; diagnostics: Diagnostic[]; onChange: (text: string) => void; project?: EditorProject } = $props();
 
   let host: HTMLDivElement;
   let view: EditorView | undefined;
   const readOnly = new Compartment();
+  const indentation = new Compartment();
+  const unitFor = (doc: string) => indentUnit.of(" ".repeat(indentWidth(doc)));
+  // Names from the other files of the project, refreshed in the background for completion.
+  const projectIndex = indexCache(() => project);
+  let known: ProjectIndex | null = null;
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  function refreshKnown(doc: string) {
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => projectIndex(doc).then((index) => (known = index), () => {}), 600);
+  }
 
   const theme = EditorView.theme({
     "&": { height: "100%", fontSize: "13px", backgroundColor: "var(--panel)", color: "var(--text)" },
@@ -66,7 +82,14 @@
           basicSetup,
           yaml(),
           breaktestVariables,
-          autocompletion({override:[planCompletion]}),
+          autocompletion({ override: [planCompletion(() => ({
+            file: project?.file,
+            names: (kind) => kind === "file" ? (project?.files ?? []) : known ? namesOf(known, kind) : [],
+            variables: () => known ? namesOf(known, "variable") : [],
+          }))] }),
+          yamlNavigation(() => project),
+          indentation.of(unitFor(text)),
+          Prec.high(keymap.of(yamlIndentKeys)),
           namedYamlFolding,
           theme,
           syntaxHighlighting(colours),
@@ -75,20 +98,23 @@
           keymap.of([{ key: "Mod-Enter", run: () => true }]),
           EditorView.updateListener.of((update) => {
             if (update.docChanged) onChange(update.state.doc.toString());
+            if (update.docChanged && project) refreshKnown(update.state.doc.toString());
           }),
         ],
       }),
     });
-    return () => view?.destroy();
+    return () => { clearTimeout(refreshTimer); view?.destroy(); };
   });
 
   // Text changed from outside (UI-mode edit, file opened): replace it, keeping the cursor.
   $effect(() => {
     if (view && text !== view.state.doc.toString()) {
       const cursor = Math.min(view.state.selection.main.head, text.length);
-      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: cursor } });
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: cursor }, effects: indentation.reconfigure(unitFor(text)) });
     }
   });
+
+  $effect(() => { if (view && project) refreshKnown(view.state.doc.toString()); });
 
   $effect(() => {
     if (!view) return;
