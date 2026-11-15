@@ -1,9 +1,10 @@
 <script lang="ts">
   import {parseDocument} from 'yaml';
+  import { parsed } from './yaml-cache.ts';
   import { writeYaml } from "./yaml-write.ts";
   import type {Backend} from './backend';
   let {text,path,planPath,api,onEdit}:{text:string;path:(string|number)[];planPath:string;api:Backend;onEdit:(text:string)=>void}=$props();
-  const spec=$derived(parseDocument(text).getIn(path));
+  const spec=$derived(parsed(text).getIn(path));
   const reference=$derived(String((spec as any)?.get?.('file')??''));
   const inline=$derived(String((spec as any)?.get?.('inline')??''));
   let saving=$state(false);

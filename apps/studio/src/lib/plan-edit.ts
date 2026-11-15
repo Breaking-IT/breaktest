@@ -1,4 +1,5 @@
-import { isMap, isSeq, parseDocument, type Node } from "yaml";
+import { isMap, isSeq, parseDocument, type Document, type Node } from "yaml";
+import { editable, hasAliases } from "./yaml-cache.ts";
 import { writeYaml } from "./yaml-write.ts";
 import { dropRec } from "./recorded.ts";
 
@@ -26,11 +27,13 @@ export function accepts(source: TreeNode, target: TreeNode, placement: Placement
 /** Move existing YAML nodes, including their comments, without converting them to plain JS. */
 export function moveNode(text: string, source: TreeNode, target: TreeNode, placement: Placement): { text: string; path: string[] } {
   if (!accepts(source, target, placement)) throw new Error("That item cannot be moved there.");
-  const doc = parseDocument(text);
+  const doc = editable(text);
   if (doc.errors.length) throw new Error("Fix the YAML errors before moving items.");
+  // Only a plan with aliases can be broken by a move: read the result again just then.
+  const aliases = hasAliases(doc);
   function serialize() {
     const next = writeYaml(doc);
-    try { parseDocument(next).toJS(); } catch { throw new Error("This move would put a YAML alias before its anchor."); }
+    if (aliases) try { parseDocument(next).toJS(); } catch { throw new Error("This move would put a YAML alias before its anchor."); }
     return next;
   }
   const mapped = named.includes(source.kind);
@@ -114,7 +117,7 @@ export const elements = [
 /** The order writers keep for the keys of a plan file. */
 const topOrder = ["version", "name", "description", "seed", "tests", "profiles", "shared", "flows"];
 /** Adds a missing top-level mapping at its place in that order. */
-function topLevel(doc: ReturnType<typeof parseDocument>, key: string) {
+function topLevel(doc: Document.Parsed, key: string) {
   if (doc.has(key) || !isMap(doc.contents)) return;
   const items = doc.contents.items;
   const rank = topOrder.indexOf(key);
@@ -162,7 +165,7 @@ export function canInsert(target: TreeNode | null): boolean {
 }
 /** `flow` is the flow a new test starts with (in a project flows are files, not in this text). */
 export function insertNode(text: string, target: TreeNode | null, kind: string, placement: Placement = "inside", flow?: string): { text: string; path: string[] } {
-  const doc = parseDocument(text);
+  const doc = editable(text);
   if (doc.errors.length) throw new Error("Fix the YAML syntax before adding elements.");
   const item = insertKinds[kind];
   if (item) {
@@ -211,7 +214,7 @@ export function canDisable(node: TreeNode | null): boolean {
 }
 export function toggleEnabled(text: string, node: TreeNode): string {
   if (!canDisable(node)) throw new Error('Select a step to enable or disable.');
-  const doc = parseDocument(text);
+  const doc = editable(text);
   if (doc.errors.length) throw new Error('Fix the YAML syntax before disabling elements.');
   const path = node.path.slice(0, -1);
   const target = doc.getIn(path, true);
@@ -231,7 +234,7 @@ export function canRemove(node: TreeNode | null): boolean {
 /** Removes a node and its comments; a collection left empty is removed with it. */
 export function removeNode(text: string, node: TreeNode): string {
   if (!canRemove(node)) throw new Error("This item cannot be removed.");
-  const doc = parseDocument(text);
+  const doc = editable(text);
   if (doc.errors.length) throw new Error("Fix the YAML syntax before removing elements.");
   const path = node.kind === "workload" || named.includes(node.kind) ? node.path : node.path.slice(0, -1);
   if (!doc.hasIn(path)) throw new Error("The outline changed. Select the item again.");
@@ -252,7 +255,7 @@ export function canDuplicate(node: TreeNode | null): boolean {
  * belongs to the request it was made from. */
 export function duplicateNode(text: string, node: TreeNode): { text: string; path: string[] } {
   if (!canDuplicate(node)) throw new Error("Only steps can be duplicated.");
-  const doc = parseDocument(text);
+  const doc = editable(text);
   if (doc.errors.length) throw new Error("Fix the YAML syntax before duplicating elements.");
   const list = doc.getIn(node.path.slice(0, -2), true), index = Number(node.path.at(-2));
   if (!isSeq(list) || !isMap(list.items[index])) throw new Error("The outline changed. Select the item again.");
@@ -263,7 +266,7 @@ export function duplicateNode(text: string, node: TreeNode): { text: string; pat
 }
 /** Marks one profile `default: true` and takes the mark off the others. */
 export function setDefaultProfile(text: string, id: string): string {
-  const doc = parseDocument(text);
+  const doc = editable(text);
   if (doc.errors.length) throw new Error("Fix the YAML syntax before editing profiles.");
   const profiles = doc.get("profiles", true);
   if (!isMap(profiles) || !profiles.has(id)) throw new Error(`Profile ${id} is not in this file.`);
@@ -278,7 +281,7 @@ export function setDefaultProfile(text: string, id: string): string {
 /** Copies a profile under a new id, after the original. Profiles stand alone, so the copy
  * holds every setting itself; it is never the default one. */
 export function duplicateProfile(text: string, id: string): { text: string; path: string[] } {
-  const doc = parseDocument(text);
+  const doc = editable(text);
   if (doc.errors.length) throw new Error("Fix the YAML syntax before editing profiles.");
   const profiles = doc.get("profiles", true);
   if (!isMap(profiles)) throw new Error(`Profile ${id} is not in this file.`);

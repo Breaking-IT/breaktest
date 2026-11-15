@@ -1,9 +1,10 @@
 <script lang="ts">
   import {parseDocument} from 'yaml';
+  import { parsed } from './yaml-cache.ts';
   import { writeYaml } from "./yaml-write.ts";
   import Dropdown from './Dropdown.svelte';
   let {text,path,label,onEdit,optional=false}:{text:string;path:(string|number)[];label:string;onEdit:(text:string)=>void;optional?:boolean}=$props();
-  const value=$derived(parseDocument(text).getIn(path));
+  const value=$derived(parsed(text).getIn(path));
   const plain=$derived(value&&typeof value==='object'&&'toJSON' in value?(value as any).toJSON():value);
   const mode=$derived(plain==null?'none':typeof plain==='string'?'fixed':plain.random?'random':plain.gaussian?'gaussian':'fixed');
   function change(next:unknown){const doc=parseDocument(text);if(next==null)doc.deleteIn(path);else doc.setIn(path,doc.createNode(next));onEdit(writeYaml(doc));}

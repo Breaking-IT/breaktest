@@ -2,6 +2,7 @@
   // The test screen: how long the test runs, with which profile, and the load of each flow
   // entry (closed: users over stages; open: arrivals per second), with a chart of the result.
   import { parseDocument, isSeq } from 'yaml';
+  import { parsed } from './yaml-cache.ts';
   import { writeYaml } from "./yaml-write.ts";
   import SchemaForm from './SchemaForm.svelte';
   import LoadChart from './LoadChart.svelte';
@@ -12,7 +13,7 @@
   let { text, path, onEdit, flows, profiles, focus = null, confirm = async (message: string) => window.confirm(message) }: { text: string; path: Path; onEdit: (text: string) => void; flows: { id: string; name: string }[]; profiles: { id: string; isDefault: boolean }[]; focus?: number | null; confirm?: (message: string) => Promise<boolean> } = $props();
 
   const COLORS = ['#4e9af1', '#f0a04b', '#4fc28a', '#b48cf2', '#ef6f8e', '#45c4d6', '#c9b458', '#8f9bb3'];
-  const doc = $derived(parseDocument(text));
+  const doc = $derived(parsed(text));
   const test: any = $derived((doc.getIn(path, true) as any)?.toJSON?.() ?? {});
   const entries: any[] = $derived(Array.isArray(test.flows) ? test.flows : []);
   const flowName = (id: string) => flows.find(f => f.id === id)?.name ?? id;

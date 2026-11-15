@@ -1,12 +1,13 @@
 <script lang="ts">
   import {parseDocument, type Document} from 'yaml';
+  import { parsed as sharedParse } from './yaml-cache.ts';
   import { writeYaml } from "./yaml-write.ts";
   import SchemaForm from './SchemaForm.svelte';
   import Dropdown from './Dropdown.svelte';
   import {arrayItemSeed, schemaAt, schemaVariants, formVariants, formDefault, variantIndex, variantLabel, initialValue, fieldLabel, fieldValue, editFormValue, addFormItem, renameFormKey, type FormSchema, type FormPath} from './form-schema';
   let {text, path, onEdit, definition, label = '', required = false, only, exclude = [], depth = 0, document, bare = false, inDetails = false, inherited}: {inherited?:any; text:string; path:FormPath; onEdit:(text:string)=>void; definition?:FormSchema; label?:string; required?:boolean; only?:string[]; exclude?:string[]; depth?:number; document?:Document; bare?:boolean; inDetails?:boolean} = $props();
   const spec = $derived(definition ?? schemaAt(path));
-  const parsed = $derived(document ?? parseDocument(text));
+  const parsed = $derived(document ?? sharedParse(text));
   const value = $derived.by(()=>{
     const found=parsed.getIn(path);
     if(found!==undefined || !path.includes('extract'))return found;

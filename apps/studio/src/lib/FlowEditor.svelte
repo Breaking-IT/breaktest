@@ -2,6 +2,7 @@
   // The flow screen: its name, what a user does after a failure, the profile its validation
   // runs use, and the profile settings this flow overrides whichever profile runs it.
   import { parseDocument } from 'yaml';
+  import { parsed } from './yaml-cache.ts';
   import { writeYaml } from "./yaml-write.ts";
   import SchemaForm from './SchemaForm.svelte';
   import Dropdown from './Dropdown.svelte';
@@ -10,7 +11,7 @@
 
   let { text, path, onEdit, id, profiles }: { text: string; path: (string | number)[]; onEdit: (text: string) => void; id: string; profiles: { id: string; isDefault: boolean; data: any }[] } = $props();
 
-  const doc = $derived(parseDocument(text));
+  const doc = $derived(parsed(text));
   const flow: any = $derived((path.length ? (doc.getIn(path, true) as any)?.toJSON?.() : doc.toJS()) ?? {});
   const defaultProfile = $derived(profiles.find(p => p.isDefault) ?? (profiles.length === 1 ? profiles[0] : undefined));
   const chosen = $derived(profiles.find(p => p.id === flow.profile) ?? (flow.profile ? undefined : defaultProfile));
