@@ -172,10 +172,15 @@ const sameNode = (a: N, b: N) => a.kind === b.kind && a.label === b.label && a.d
 /** The checked tree `next`, with every node equal to the one shown at its place (`prev`)
  * replaced by that one, so the explorer redraws only what changed. Nodes keep a `uid` from
  * check to check: the explorer's rows (and whether they are expanded) follow it. */
-export function reconcile(prev: N[], next: N[]): N[] {
+export function reconcile(prev: N[], next: N[], remembered: N[] = []): N[] {
   const shown = new Map<string, N>();
   const index = (nodes: N[]) => { for (const node of nodes) { shown.set(nodeKey(node), node); index(node.children); } };
   index(prev);
+  // A check that could not read a file shows none of its items: when they come back they get
+  // the uids they had before (`remembered`, see `outlineMemory`), so their rows stay expanded
+  // across a passing YAML error.
+  const present = itemFiles(prev);
+  index(remembered.filter((node) => !present.has(node.file ?? "")));
   const visit = (node: N): N => {
     const old = shown.get(nodeKey(node));
     const children = node.children.map(visit);
@@ -184,6 +189,26 @@ export function reconcile(prev: N[], next: N[]): N[] {
   };
   const out = next.map(visit);
   return out.length === prev.length && out.every((node, i) => node === prev[i]) ? prev : out;
+}
+
+/** Whether an outline has items of the plan (not only the files beside it). */
+export const hasItems = (nodes: N[]) => nodes.some((node) => node.kind !== "file" && node.kind !== "folder");
+/** The files that have items in an outline (top-level nodes; '' is the plan file). */
+const itemFiles = (nodes: N[]) => new Set(nodes.filter((node) => node.kind !== "file" && node.kind !== "folder").map((node) => node.file ?? ""));
+
+/** The top-level items last shown per file: those of `outline`, and for a file that has none in
+ * it (a check could not read it) those remembered before. For `reconcile`. */
+export function outlineMemory(remembered: N[], outline: N[]): N[] {
+  const present = itemFiles(outline);
+  return [...outline.filter((node) => node.kind !== "file" && node.kind !== "folder"), ...remembered.filter((node) => !present.has(node.file ?? ""))];
+}
+
+/** The uids of every node in the trees. */
+export function uidsOf(...trees: N[][]): Set<number> {
+  const out = new Set<number>();
+  const visit = (nodes: N[]) => { for (const node of nodes) { if (node.uid !== undefined) out.add(node.uid); visit(node.children); } };
+  for (const tree of trees) visit(tree);
+  return out;
 }
 
 /** Whether two trees hold the same items at the same places in the same order (labels and

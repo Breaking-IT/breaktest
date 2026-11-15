@@ -3,6 +3,7 @@
   // flow (or other top-level item) and element, previews the replacement on the matching line,
   // and replaces one match, the checked ones or all. A side panel, so the plan stays in view
   // while jumping from match to match. Flagging elements is a separate tool (FlagPanel).
+  import { untrack } from "svelte";
   import type { OutlineNode } from "./backend";
   import Dropdown from "./Dropdown.svelte";
   import { searchFiles, groupHits, hitLine, hitFileLine, replaceInFiles, removeInFiles, cleanupEmptyControllers, searchAreas, areaLabels, pathKey, type SearchOptions, type SearchHit, type PlanFile } from "./search-plan";
@@ -20,7 +21,10 @@
   let areas = $state<string[]>([]), rowField = $state<"both" | "names" | "values">("both"), scope = $state("all");
   let hits = $state<SearchHit[]>([]), errors = $state<string[]>([]), error = $state(""), status = $state("");
   let searched = $state<PlanFile[]>([]), options = $state<SearchOptions | null>(null);
-  let unchecked = $state<string[]>([]), collapsed = $state<string[]>([]), active = $state(-1);
+  let unchecked = $state<string[]>([]), collapsed = $state<string[]>([]);
+  // The match last gone to, by id: a search again (the plan changed, or going to the match
+  // selected its element) keeps it, so the next match is the one after it.
+  let activeId = $state<string | null>(null);
   let undo = $state<{ before: Record<string, string>; after: Record<string, string>; label: string } | null>(null);
   let busy = $state(false);
   let findInput = $state<HTMLInputElement>();
@@ -35,6 +39,20 @@
     : `${plural(hits.length, "match", "matches")} in ${plural(groups.reduce((n, g) => n + g.elements.length, 0), "element")}${project ? `, ${plural(fileCount, "file")}` : ""}`);
   // The replacement shows on each line once there is one to show.
   const previewing = $derived(showReplace && replacement !== "");
+  const active = $derived(activeId === null ? -1 : ordered.findIndex((h) => hitId(h) === activeId));
+  const keyOf = (node: OutlineNode) => `${node.file ?? ""}|${pathKey(node.path)}`;
+  // The element "Selected flow" and "Selected element" search in: the selection, but not one
+  // this panel made by going to a match (that would narrow the scope to the match's element).
+  let navigated: string | null = null;
+  let scopeNode = $state.raw<OutlineNode | null>(untrack(() => selected));
+  $effect(() => {
+    const node = selected, key = node ? keyOf(node) : null;
+    untrack(() => {
+      if (key !== null && key === navigated) return;
+      navigated = null;
+      if ((scopeNode ? keyOf(scopeNode) : null) !== key) scopeNode = node;
+    });
+  });
   const flowOf = (node: OutlineNode | null) => {
     if (!node) return null;
     if (node.file && project) return nodes.some((n) => n.file === node.file && n.path.length === 0 && n.kind === "flow") ? { file: node.file, path: [] as string[] } : null;
@@ -43,15 +61,15 @@
   const scopes = $derived([
     { value: "all", label: project ? "Whole project" : "Whole plan" },
     ...(project ? [{ value: "file", label: "File in the editor", hint: activeFile || "breaktest.yaml" }] : []),
-    { value: "flow", label: "Selected flow", disabled: !flowOf(selected) },
-    { value: "selected", label: "Selected element and inside it", hint: selected?.label, disabled: !selected },
+    { value: "flow", label: "Selected flow", disabled: !flowOf(scopeNode) },
+    { value: "selected", label: "Selected element and inside it", hint: scopeNode?.label, disabled: !scopeNode },
   ]);
 
   function currentOptions(): { options: SearchOptions; file: string | null } {
     const base: SearchOptions = { query, regex, caseSensitive, wholeWord, scope: [], areas, rowField, types: [], byType: false };
     if (scope === "file") return { options: base, file: activeFile };
-    if (scope === "flow") { const flow = flowOf(selected); if (flow) return { options: { ...base, scope: flow.path }, file: flow.file }; }
-    if (scope === "selected" && selected) return { options: { ...base, scope: selected.path }, file: selected.file ?? "" };
+    if (scope === "flow") { const flow = flowOf(scopeNode); if (flow) return { options: { ...base, scope: flow.path }, file: flow.file }; }
+    if (scope === "selected" && scopeNode) return { options: { ...base, scope: scopeNode.path }, file: scopeNode.file ?? "" };
     return { options: base, file: null };
   }
 
@@ -64,15 +82,18 @@
       const files = await loadFiles();
       if (mine !== round) return;
       const result = searchFiles(files, nodes, opts, file);
-      searched = files; options = opts; hits = result.hits; errors = result.errors; error = ""; active = -1;
+      searched = files; options = opts; hits = result.hits; errors = result.errors; error = "";
     } catch (e) {
       if (mine !== round) return;
       hits = []; options = null; error = e instanceof Error ? e.message : String(e);
     }
   }
+  // What the scope searches in: the selection or the file in the editor only when the scope
+  // depends on it.
+  const scopeKey = $derived(scope === "flow" ? JSON.stringify(flowOf(scopeNode)) : scope === "selected" ? (scopeNode ? keyOf(scopeNode) : "") : scope === "file" ? activeFile : "");
   // Searches as the criteria change, and again when the plan changes.
   $effect(() => {
-    [query, regex, caseSensitive, wholeWord, areas.length, ...areas, rowField, scope, revision, selected, activeFile];
+    [query, regex, caseSensitive, wholeWord, areas.length, ...areas, rowField, scope, revision, scopeKey];
     const timer = setTimeout(search, 150);
     return () => clearTimeout(timer);
   });
@@ -118,7 +139,8 @@
   }
 
   function go(hit: SearchHit) {
-    active = ordered.indexOf(hit);
+    activeId = hitId(hit);
+    navigated = `${hit.file}|${pathKey(hit.owner.path)}`;
     const { offset } = hitLine(hit.value, options ?? currentOptions().options);
     onGo(hit, hitFileLine(hit, offset));
   }
@@ -204,7 +226,7 @@
             {/if}
             {#each element.hits as hit (hitId(hit))}
               {@const line = hitLine(hit.value, options!, previewing ? replacement : null)}
-              <div class="hit" class:active={ordered[active] === hit} data-hit={hitId(hit)}>
+              <div class="hit" class:active={hitId(hit) === activeId} data-hit={hitId(hit)}>
                 <input type="checkbox" aria-label="Include this match" checked={!unchecked.includes(hitId(hit))} onchange={() => (unchecked = toggle(unchecked, hitId(hit)))} />
                 <button class="ghost text" onclick={() => go(hit)} title={`${areaLabels[hit.area]}${hit.key ? " name" : ""} · ${hit.path.join(" / ")} · line ${hitFileLine(hit, line.offset)}`}>
                   <span class="where">{hit.key ? (hit.area === "headers" ? "header name" : "name") : hit.path.at(-1)}</span>

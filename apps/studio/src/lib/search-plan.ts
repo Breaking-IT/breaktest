@@ -16,26 +16,77 @@ const within=(p:string[],prefix:string[])=>prefix.every((s,i)=>p[i]===s);
 
 /** The search as a global regular expression; throws on an invalid regular expression. */
 export function pattern(options:Pick<SearchOptions,'query'|'regex'|'caseSensitive'|'wholeWord'>):RegExp {
-  let source=options.regex?options.query:options.query.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
-  // A whole word has no letter, digit or underscore right before or after it.
-  if(options.wholeWord)source=`(?<![\\p{L}\\p{N}_])(?:${source})(?![\\p{L}\\p{N}_])`;
-  return new RegExp(source,(options.caseSensitive?'g':'gi')+(options.wholeWord?'u':''));
+  const source=options.regex?options.query:options.query.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+  const flags=options.caseSensitive?'g':'gi';
+  if(!options.wholeWord)return new RegExp(source,flags);
+  // A whole word has no letter, digit or underscore right before or after it. Letters of every
+  // script need the `u` flag, which rejects escapes a plain expression allows (`\-`, `\:`):
+  // such an expression gets word edges by the letters of the Latin, Greek and Cyrillic scripts.
+  try { return new RegExp(`(?<![\\p{L}\\p{N}_])(?:${source})(?![\\p{L}\\p{N}_])`,flags+'u'); }
+  catch(error){
+    new RegExp(source,flags); // invalid either way: the expression's own error
+    const word='[A-Za-z0-9_\\u00C0-\\u024F\\u0370-\\u03FF\\u0400-\\u04FF]';
+    return new RegExp(`(?<!${word})(?:${source})(?!${word})`,flags);
+  }
+}
+
+/** Whether `re` (global) matches some text of `value`: an empty match (`x*`, `^`) is no match. */
+export function matchesText(re:RegExp,value:string):boolean {
+  re.lastIndex=0;
+  for(let m=re.exec(value);m;m=re.exec(value)){
+    if(m[0]!==''){re.lastIndex=0;return true;}
+    re.lastIndex++;
+  }
+  re.lastIndex=0;return false;
+}
+
+/** The elements of the outline by place, per file: the owner of a value is the deepest element
+ * whose path starts its path. Built once per outline (the array), not per value. */
+type OwnerIndex={own:OutlineNode[]; flat:OutlineNode[]; byPath:Map<string,OutlineNode>};
+const ownerIndexes=new WeakMap<OutlineNode[],Map<string,OwnerIndex>>();
+function ownerIndex(nodes:OutlineNode[],file:string,filtered:boolean):OwnerIndex {
+  let perFile=ownerIndexes.get(nodes);
+  if(!perFile){perFile=new Map();ownerIndexes.set(nodes,perFile);}
+  const id=(filtered?'f:':'a:')+file;
+  let index=perFile.get(id);
+  if(!index){
+    const own=filtered?nodes.filter(n=>(n.file??'')===file&&n.kind!=='file'):nodes;
+    const flat:OutlineNode[]=[];const byPath=new Map<string,OutlineNode>();
+    const visit=(items:OutlineNode[])=>{for(const n of items){flat.push(n);const key=pathKey(n.path);if(!byPath.has(key))byPath.set(key,n);visit(n.children);}};
+    visit(own);
+    index={own,flat,byPath};perFile.set(id,index);
+  }
+  return index;
+}
+function ownerOf(index:OwnerIndex,path:string[]):OutlineNode|undefined {
+  for(let length=path.length;length>=0;length--){const found=index.byPath.get(pathKey(path.slice(0,length)));if(found)return found;}
 }
 
 /** Searches one file of the plan. `file` names it within a project, which tells a shared
  * header set file (its top-level keys are header names) from the others. */
 export function searchPlan(text:string,nodes:OutlineNode[],options:SearchOptions,file=''):SearchHit[] {
+  return searchIndexed(text,ownerIndex(nodes,file,false),options,file);
+}
+function searchIndexed(text:string,index:OwnerIndex,options:SearchOptions,file:string):SearchHit[] {
   if(!options.byType&&!options.query)return [];
   const headerFile=isHeaderFile(file);
   const re=pattern(options);const doc=parseDocument(text);if(doc.errors.length)throw new Error('Fix YAML syntax before searching plan fields.');
-  const flat:OutlineNode[]=[];const flatten=(items:OutlineNode[])=>{for(const n of items){flat.push(n);flatten(n.children);}};flatten(nodes);
+  const flat=index.flat;
+  // Line numbers by offset: the line starts once, then a binary search per hit.
+  let starts:number[]|null=null;
+  const lineAt=(offset:number)=>{
+    if(!starts){starts=[0];for(let i=text.indexOf('\n');i>=0;i=text.indexOf('\n',i+1))starts.push(i+1);}
+    let low=0,high=starts.length-1;
+    while(low<high){const mid=(low+high+1)>>1;if(starts[mid]<=offset)low=mid;else high=mid-1;}
+    return low+1;
+  };
   const hits:SearchHit[]=[];
   function visit(value:unknown,path:string[],key=false){
     if(isScalar(value)&&value.value!==null){
       if(!within(path,options.scope))return;
       const sharedHeaders=headerFile||path[0]==='shared'&&path[1]==='headers';
       const depth=headerFile?0:sharedHeaders?3:2;
-      const owner=flat.filter(n=>within(path,n.path)).sort((a,b)=>b.path.length-a.path.length)[0] ?? {kind:sharedHeaders?'headerProfile':'plan',path:path.slice(0,depth),label:headerFile?file.replace(/^.*\/|\.ya?ml$/gi,''):path.slice(0,depth).join(' / ')||file||'plan',detail:'',line:1,children:[],...(file?{file}:{})};
+      const owner=ownerOf(index,path) ?? {kind:sharedHeaders?'headerProfile':'plan',path:path.slice(0,depth),label:headerFile?file.replace(/^.*\/|\.ya?ml$/gi,''):path.slice(0,depth).join(' / ')||file||'plan',detail:'',line:1,children:[],...(file?{file}:{})};
       const rel=path.slice(owner.path.length);let area='other';
       // In a shared header set every key is a header name, also one called "name" or "url".
       if(sharedHeaders)area='headers';
@@ -52,8 +103,8 @@ export function searchPlan(text:string,nodes:OutlineNode[],options:SearchOptions
       if(options.areas.length&&!options.areas.includes(area))return;
       if(row&&(options.rowField==='names'&&!key||options.rowField==='values'&&key))return;
       if(options.byType&&!options.types.includes(type))return;
-      const string=String(value.value);re.lastIndex=0;if(!options.byType&&!re.test(string))return;
-      const line=text.slice(0,value.range?.[0]??0).split('\n').length;
+      const string=String(value.value);if(!options.byType&&!matchesText(re,string))return;
+      const line=lineAt(value.range?.[0]??0);
       hits.push({path,key,value:string,line,owner,area,type,row,element,scalar:value,file});return;
     }
     if(isMap(value))for(const pair of value.items){const name=String(pair.key);const child=[...path,name];
@@ -80,8 +131,7 @@ export function searchFiles(files:PlanFile[],nodes:OutlineNode[],options:SearchO
   const hits:SearchHit[]=[];const errors:string[]=[];
   for(const {file,text} of files){
     if(scopeFile!==null&&file!==scopeFile)continue;
-    const own=nodes.filter(n=>(n.file??'')===file&&n.kind!=='file');
-    try{hits.push(...searchPlan(text,own,scopeFile===null?{...options,scope:[]}:options,file));}
+    try{hits.push(...searchIndexed(text,ownerIndex(nodes,file,true),scopeFile===null?{...options,scope:[]}:options,file));}
     catch(error){errors.push(`${file||'plan file'}: ${error instanceof Error?error.message:String(error)}`);}
   }
   return {hits,errors};
@@ -92,15 +142,15 @@ export function searchFiles(files:PlanFile[],nodes:OutlineNode[],options:SearchO
 export type HitElement={key:string; owner:OutlineNode; hits:SearchHit[]};
 export type HitGroup={key:string; file:string; label:string; kind:string; elements:HitElement[]; count:number};
 export function groupHits(hits:SearchHit[],nodes:OutlineNode[]):HitGroup[] {
-  const groups=new Map<string,HitGroup>();
+  const groups=new Map<string,HitGroup>();const elements=new Map<string,HitElement>();
   for(const hit of hits){
     const top=nodes.find(n=>(n.file??'')===hit.file&&n.kind!=='file'&&within(hit.owner.path,n.path)&&(n.path.length>0||hit.file!==''));
     const key=`${hit.file}:${top?top.path.join('/'):hit.owner.path.slice(0,2).join('/')}`;
     let group=groups.get(key);
     if(!group){group={key,file:hit.file,label:top?.label??(hit.owner.path.slice(0,2).join(' / ')||hit.file||'Plan'),kind:top?.kind??hit.owner.kind,elements:[],count:0};groups.set(key,group);}
     const elementKey=`${hit.file}:${hit.owner.path.join('/')}`;
-    let element=group.elements.find(e=>e.key===elementKey);
-    if(!element){element={key:elementKey,owner:hit.owner,hits:[]};group.elements.push(element);}
+    let element=elements.get(`${key}\0${elementKey}`);
+    if(!element){element={key:elementKey,owner:hit.owner,hits:[]};group.elements.push(element);elements.set(`${key}\0${elementKey}`,element);}
     element.hits.push(hit);group.count++;
   }
   return [...groups.values()];
@@ -112,7 +162,7 @@ export type Part={text:string; kind:'text'|'match'|'insert'};
 export function hitLine(value:string,options:SearchOptions,replacement:string|null=null,width=90):{parts:Part[];offset:number;more:number} {
   const re=pattern(options);
   const lines=value.split('\n');
-  let offset=lines.findIndex(line=>{re.lastIndex=0;return re.test(line);});
+  let offset=lines.findIndex(line=>matchesText(re,line));
   if(offset<0)offset=0;
   const line=lines[offset];
   const single=new RegExp(re.source,re.flags.replace('g',''));
@@ -131,7 +181,7 @@ export function hitLine(value:string,options:SearchOptions,replacement:string|nu
   const last=parts.at(-1)!;if(last.text.length>width)parts[parts.length-1]={text:last.text.slice(0,width)+'…',kind:'text'};
   if(parts[0].kind==='text')parts[0]={text:parts[0].text.replace(/^\s+/,''),kind:'text'};
   re.lastIndex=0;
-  const total=(value.match(re)??[]).length;
+  const total=(value.match(re)??[]).filter(m=>m!=='').length;
   return {parts:parts.filter(p=>p.text!==''||p.kind!=='text'),offset,more:Math.max(0,total-count)};
 }
 
@@ -143,7 +193,16 @@ export function hitFileLine(hit:SearchHit,offset:number):number {
 
 export function replacementPreview(value:string,options:SearchOptions,replacement:string):string {
   const re=pattern(options);
-  return options.regex?value.replace(re,replacement):value.replace(re,()=>replacement);
+  // Empty matches (`x*` between letters, `^`) are not matches: nothing is inserted there.
+  const one=new RegExp(re.source,re.flags.replace('g','')+'y');
+  return value.replace(re,(...args)=>{
+    const match=args[0] as string;if(match==='')return '';
+    if(!options.regex)return replacement;
+    // `$1`, `$&` and lookarounds as the expression reads them at this place in the value.
+    const at=args[typeof args.at(-1)==='object'?args.length-3:args.length-2] as number;
+    one.lastIndex=at;const whole=value.replace(one,replacement);
+    return whole.slice(at,whole.length-(value.length-at-match.length));
+  });
 }
 export function replaceHits(text:string,hits:SearchHit[],options:SearchOptions,replacement:string):string {
   if(options.byType)throw new Error('Use text search to replace values.');
