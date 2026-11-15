@@ -122,6 +122,7 @@ fn extract_sources() {
       - request:
           name: Sources
           path: /redirect
+          followRedirects: true
           extract:
             token: {header: X-Token}
             fromHeaders: {regex: 'x-token: (\S+)', from: headers}
@@ -349,6 +350,7 @@ fn assertions_pass() {
       - request:
           name: Page
           path: /redirect
+          followRedirects: true
           headers: {X-Sent: hello}
           assert:
             - status: [200, 201]
@@ -529,4 +531,27 @@ fn review_fixes_conditions_and_time_box() {
         passed(&summary, name);
     }
     assert!(!summary.entries.keys().any(|(_, n)| n == "Never" || n == "Quoted compared as number"));
+}
+
+#[test]
+fn redirects_are_followed_only_when_asked() {
+    let summary = run("redirects", &plan(r#"
+      - request:
+          name: Not followed
+          path: /redirect
+          extract: {next: {header: Location}}
+          assert: [{status: 302}, {header: {name: Location, equals: /page}}, {equals: /page, in: {variable: next}}]
+      - request:
+          name: Followed
+          path: /redirect
+          followRedirects: true
+          assert: [{status: 200}]
+    "#));
+    passed(&summary, "Not followed");
+    passed(&summary, "Followed");
+
+    let by_default = plan("      - request: {name: Followed, path: /redirect, assert: [{status: 200}]}\n      - request: {name: Not followed, path: /redirect, followRedirects: false, assert: [{status: 302}]}\n").replace("http: {", "http: {followRedirects: true, ");
+    let summary = run("redirects-default", &by_default);
+    passed(&summary, "Followed");
+    passed(&summary, "Not followed");
 }

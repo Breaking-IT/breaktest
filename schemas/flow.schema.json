@@ -535,6 +535,7 @@
           ]
         },
         "followRedirects": {
+          "description": "Follow redirects for this request; without it `defaults.http.followRedirects`\ndecides, which is off unless set.",
           "type": [
             "boolean",
             "null"

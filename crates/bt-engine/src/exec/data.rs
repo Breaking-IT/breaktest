@@ -18,6 +18,13 @@ impl User<'_> {
             }
         }
     }
+    /// The next row of every CSV file of the user's profile, as a `csv` step would read it.
+    pub fn profile_rows(&self) -> Result<(), Abort> {
+        for source in self.profile_data {
+            self.csv(source)?;
+        }
+        Ok(())
+    }
     pub(super) fn csv(&self, s: &CsvSource) -> Result<(), Abort> {
         let n = self.next(&s.cursor);
         if n >= s.rows.len() {

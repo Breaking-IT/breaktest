@@ -367,6 +367,11 @@ impl Server {
                 refs.check("certificate", &c.cert);
                 refs.check("certificate key", &c.key);
             }
+            for profile in plan.profiles.values() {
+                for file in &profile.files {
+                    refs.check("profile", file.path());
+                }
+            }
             for f in plan.flows.values() {
                 refs.steps(&f.setup, seen)?;
                 refs.steps(&f.steps, seen)?;

@@ -139,18 +139,48 @@ impl Checker<'_> {
             let names = defaults.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
             self.error(0, &at(&[], &["profiles", defaults[1], "default"]), "several-default-profiles", format!("only one profile can be the default; {names} all are"));
         }
-        let mut all = BTreeSet::new();
+        // What each profile sets, through its variables and its files.
+        let mut sets = Vec::new();
         for (name, profile) in &plan.profiles {
-            for (variable, value) in &profile.variables {
-                self.define(0, &at(&[], &["profiles", name, "variables", variable]), variable);
-                self.scalar(0, &at(&[], &["profiles", name, "variables", variable]), value);
-                all.insert(variable.clone());
+            let others = std::mem::take(&mut self.defined);
+            for (i, entry) in profile.files.iter().enumerate() {
+                let here = at(&[], &["profiles", name, "files", &i.to_string()]);
+                self.profile_file(&here, entry);
             }
+            for variable in profile.variables.keys() {
+                self.define(0, &at(&[], &["profiles", name, "variables", variable]), variable);
+            }
+            let own = std::mem::replace(&mut self.defined, others);
+            self.defined.extend(own.iter().cloned());
+            sets.push(own);
         }
-        for (name, profile) in &plan.profiles {
-            let missing: Vec<String> = all.iter().filter(|v| !profile.variables.contains_key(*v)).map(|v| format!("`{v}`")).collect();
+        let all: BTreeSet<&String> = sets.iter().flatten().collect();
+        for (name, own) in plan.profiles.keys().zip(&sets) {
+            let missing: Vec<String> = all.iter().filter(|v| !own.contains(**v)).map(|v| format!("`{v}`")).collect();
             if !missing.is_empty() {
                 self.warning(0, &at(&[], &["profiles", name]), "profile-missing-variable", format!("profile `{name}` does not set {}, which other profiles do", missing.join(", ")));
+            }
+        }
+    }
+
+    /// A file of a profile: a value file defines the variables it holds, a CSV file its columns.
+    fn profile_file(&mut self, here: &[String], entry: &ProfileFile) {
+        if let Some(csv) = entry.csv() {
+            let file_at = if matches!(entry, ProfileFile::Csv(_)) { at(here, &["file"]) } else { here.to_vec() };
+            return self.csv_at(0, here, &file_at, &csv);
+        }
+        let relative = entry.path();
+        if crate::values::kind(relative).is_none() {
+            return self.error(0, here, "profile-file", format!("profile file `{relative}` is not a `.yaml`, `.yml`, `.json`, `.xml` or `.csv` file; for a CSV file with another extension write `{{file: {relative}}}`"));
+        }
+        if let Some(path) = self.file_exists(0, here, relative, "profile file") {
+            match crate::values::read(&path) {
+                Ok(values) => {
+                    for (variable, _) in values {
+                        self.define(0, here, &variable);
+                    }
+                }
+                Err(reason) => self.error(0, here, "profile-file", format!("profile file `{relative}` {reason}")),
             }
         }
     }
