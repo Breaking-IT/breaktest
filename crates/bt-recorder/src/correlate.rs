@@ -111,6 +111,13 @@ struct RawRule {
     max_matches: Option<usize>,
     #[serde(default)]
     group: Option<String>,
+    /// A rule switched off in a user's or project's rule file is not used.
+    #[serde(default = "yes")]
+    enabled: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn regex_type() -> String {
@@ -135,7 +142,8 @@ pub fn builtin_rules() -> Vec<Rule> {
 /// Reads a rule file: `{"groups": [{"name", "rules": [...]}]}` (BreakTest's format), or
 /// `{"rules": [...]}`, or a plain list of rules. A rule has `id`, `name`, `variableName`,
 /// `extractorType` (`REGEX` or `JSON_PATH`), `responseField` (`BODY` or `HEADERS`),
-/// `expression`, and optionally `template` (default `$1$`) and `maxMatches` (default 1).
+/// `expression`, and optionally `template` (default `$1$`), `maxMatches` (default 1) and
+/// `enabled` (default true; a rule switched off is left out).
 pub fn parse_rules(text: &str) -> Result<Vec<Rule>, String> {
     let root: Value = serde_json::from_str(text).map_err(|e| format!("not a correlation rule file: {e}"))?;
     let mut raw: Vec<(String, RawRule)> = Vec::new();
@@ -154,6 +162,9 @@ pub fn parse_rules(text: &str) -> Result<Vec<Rule>, String> {
     for (group, r) in raw {
         if !seen.insert(r.id.clone()) {
             return Err(format!("rule `{}` appears twice", r.id));
+        }
+        if !r.enabled {
+            continue;
         }
         if !is_identifier(&r.variable_name) {
             return Err(format!("rule `{}`: `{}` is not a variable name", r.id, r.variable_name));
@@ -189,11 +200,21 @@ pub fn fast_rules(rules: &[Rule]) -> usize {
     rules.iter().filter(|r| r.tag.is_some()).count()
 }
 
+/// Rule ids a rule file switches off: its top-level `disabledRules` list (built-in rules the
+/// user or project does not want).
+pub fn disabled_rules(text: &str) -> Vec<String> {
+    let root: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+    root["disabledRules"].as_array().map(|ids| ids.iter().filter_map(|id| id.as_str().map(str::to_owned)).collect()).unwrap_or_default()
+}
+
 /// The built-in rules followed by those of each file, a later rule replacing one with the same id.
+/// A file's `disabledRules` removes those rules from what came before it.
 pub fn load_rules(files: &[std::path::PathBuf]) -> Result<Vec<Rule>, String> {
     let mut rules = builtin_rules();
     for file in files {
         let text = std::fs::read_to_string(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        let disabled = disabled_rules(&text);
+        rules.retain(|r| !disabled.contains(&r.id));
         for rule in parse_rules(&text).map_err(|e| format!("{}: {e}", file.display()))? {
             rules.retain(|r| r.id != rule.id);
             rules.push(rule);
@@ -331,6 +352,14 @@ fn rule_values(rule: &Rule, exchange: &Exchange, headers: &str, json: Option<&Va
     }
     out.truncate(rule.max_matches);
     out
+}
+
+/// The values a rule takes from a sample response text: the body, or for a `HEADERS` rule
+/// the headers as `Name: value` lines. For trying a rule out before using it.
+pub fn sample_values(rule: &Rule, sample: &str) -> Vec<String> {
+    let exchange = Exchange { response_body: Some(sample.to_owned()), ..Default::default() };
+    let json = if rule.field == Field::Body { json_document(&exchange) } else { None };
+    rule_values(rule, &exchange, sample, json.as_ref())
 }
 
 pub fn url_decode(value: &str) -> String {
