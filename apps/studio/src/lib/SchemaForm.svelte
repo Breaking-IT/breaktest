@@ -1,5 +1,6 @@
 <script lang="ts">
   import {parseDocument, type Document} from 'yaml';
+  import { writeYaml } from "./yaml-write.ts";
   import SchemaForm from './SchemaForm.svelte';
   import {arrayItemSeed, schemaAt, schemaVariants, formVariants, formDefault, variantIndex, variantLabel, initialValue, fieldLabel, fieldValue, editFormValue, addFormItem, renameFormKey, type FormSchema, type FormPath} from './form-schema';
   let {text, path, onEdit, definition, label = '', required = false, only, exclude = [], depth = 0, document, bare = false, inDetails = false, inherited}: {inherited?:any; text:string; path:FormPath; onEdit:(text:string)=>void; definition?:FormSchema; label?:string; required?:boolean; only?:string[]; exclude?:string[]; depth?:number; document?:Document; bare?:boolean; inDetails?:boolean} = $props();
@@ -49,7 +50,7 @@
     for(const key of extractorKinds.filter(k=>k!=='whole'))next.deleteIn([...path,key]);
     if(kind==='whole')next.setIn([...path,'from'],next.getIn([...path,'from']) ?? 'body');
     else next.setIn([...path,kind],kind==='boundary'?next.createNode({left:'',right:''}):'');
-    return next.toString({lineWidth:0,flowCollectionPadding:false});
+    return writeYaml(next);
   });}
   function addCheck(key:string){if(!key)return;act(()=>editFormValue(text,[...path,key],key==='not'?{status:500}:key==='status'?200:initialValue(active.properties[key])));}
   function change(raw:string) {act(()=>editFormValue(text,path,fieldValue(raw,active)));}

@@ -2,6 +2,7 @@
   // The shared header sets a request pulls in with `useHeaders`, in order. The sets themselves
   // live under Shared › Headers in the explorer (`shared.headers`, or shared/headers/*.yaml).
   import {isSeq, parseDocument} from 'yaml';
+  import { writeYaml } from "./yaml-write.ts";
   let {text, requestPath, available, onEdit}: {text:string; requestPath:(string|number)[]; available:string[]; onEdit:(text:string)=>void} = $props();
   const doc=$derived(parseDocument(text));
   const used=$derived.by(()=>{const seq=doc.getIn([...requestPath,'useHeaders'],true);return isSeq(seq)?seq.items.map(String):[];});
@@ -9,7 +10,7 @@
     const d=parseDocument(text);
     // Written on one line: `useHeaders: [api, json]`.
     if(next.length)d.setIn([...requestPath,'useHeaders'],d.createNode(next,{flow:true}));else d.deleteIn([...requestPath,'useHeaders']);
-    onEdit(d.toString({lineWidth:0,flowCollectionPadding:false}));
+    onEdit(writeYaml(d));
   }
   function move(index:number,delta:number) {const next=[...used];[next[index],next[index+delta]]=[next[index+delta],next[index]];setUsed(next);}
 </script>

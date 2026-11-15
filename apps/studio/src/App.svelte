@@ -3,7 +3,7 @@
   import { backend, isPreview, nodeKey, fileNodes, type FileEntry, type Backend, type Checked, type ImportNote, type JmxImported, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
   import { groupNotes, noteTarget } from "./lib/jmx-report";
   import { newProjectFiles } from "./lib/new-project";
-  import { moveNode, insertNode, toggleEnabled, canDisable, removeNode, duplicateNode, setDefaultProfile, newItemFile, type Placement } from "./lib/plan-edit";
+  import { moveNode, insertNode, insertFileOf, planLevel, toggleEnabled, canDisable, removeNode, duplicateNode, setDefaultProfile, newItemFile, type Placement } from "./lib/plan-edit";
   import Recordings from "./lib/Recordings.svelte";
   import PlanSearch from "./lib/PlanSearch.svelte";
   import Workspace from "./lib/Workspace.svelte";
@@ -14,7 +14,8 @@
   let agentRun = $state(false);
   let lastAgentEdit = $state<{before:string;after:string}|null>(null);
   import { listen } from "@tauri-apps/api/event";
-  import {applyAgentEdit, type AgentEdit} from "./lib/agent-chat";
+  import {applyAgentEdit, reloadSaved, type AgentEdit} from "./lib/agent-chat";
+  import { menuMove, runBlockedMessage } from "./lib/run-menu";
   import Editor from "./lib/Editor.svelte";
   import Outline from "./lib/Outline.svelte";
   import Inspector from "./lib/Inspector.svelte";
@@ -116,9 +117,11 @@
       }
     }).then(keep);
     // The agent saved project files that are not in the editor: show them as they are now.
-    void listen<{path:string;files:string[]}>("bt-agent-files", ({payload}) => {
-      if (payload.path !== plan) return;
-      for (const file of payload.files) if (others[file] && others[file].text === others[file].saved) delete others[file];
+    void listen<{path:string;files:string[]}>("bt-agent-files", async ({payload}) => {
+      if (payload.path !== plan || !api) return;
+      // Read the saved files again rather than dropping their buffers: the plan's buffer is
+      // what a flow file's screen reads its profiles and tests from.
+      await reloadSaved(others, payload.files, (file) => api!.readFile(file));
       clearTimeout(checkTimer); void recheck(); void refreshFiles();
     }).then(keep);
     void listen<{path:string;result:{state:string;events:any[];exit:string|null}}>("bt-agent-validation", ({payload}) => {
@@ -415,8 +418,29 @@
     if (running) return;
     const tests = checked.tests.map(([id]) => id);
     if (tests.length === 1) void start(false, tests[0]);
-    else if (tests.length) runMenuOpen = !runMenuOpen;
-    else message = "Add a test to run: Tests › +";
+    else if (tests.length) { if (runMenuOpen) closeRunMenu(); else runMenuOpen = true; }
+    // A plan that cannot be read lists no tests: that is not a plan without tests.
+    else message = runBlockedMessage(errors.length);
+  }
+
+  // The list of tests takes the keyboard while it is open: the first test has the focus,
+  // arrows move, Enter starts the test, Escape closes the list and gives the focus back to Run.
+  let runButton = $state<HTMLButtonElement>();
+  let runMenuElement = $state<HTMLDivElement>();
+  const runMenuItems = () => [...(runMenuElement?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [])];
+  $effect(() => { if (runMenuOpen && runMenuElement) runMenuItems()[0]?.focus(); });
+  function closeRunMenu(focusRun = true) {
+    runMenuOpen = false;
+    if (focusRun) queueMicrotask(() => runButton?.focus());
+  }
+  function runMenuKey(event: KeyboardEvent) {
+    const items = runMenuItems();
+    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeRunMenu(); return; }
+    if (event.key === "Tab") { closeRunMenu(false); return; }
+    if (event.key === "Enter" || event.key === " ") { event.preventDefault(); items[current]?.click(); return; }
+    const next = menuMove(current, event.key, items.length);
+    if (next !== null) { event.preventDefault(); items[next].focus(); }
   }
 
   /** Validate runs every flow once; a load run runs `test`. */
@@ -503,10 +527,12 @@
   async function add(target: OutlineNode | null, kind: string, placement: Placement) {
     if (root && (kind === "flow" || kind === "fragment" || kind === "headers")) return addFile(kind);
     try {
-      // Tests, profiles and a single-file plan's flows are written in the plan file.
-      if ((target?.file ?? "") !== activeFile) await switchFile(target?.file ?? "");
+      // Tests, profiles and a single-file plan's flows are written in the plan file, also when
+      // they are added from a node in another file of the project.
+      const file = insertFileOf(target, kind);
+      if (file !== activeFile) await switchFile(file);
       if (text !== checkedText) throw new Error("Wait for the outline to finish updating.");
-      const result = insertNode(text, target, kind, placement, checked.outline.find((n) => n.kind === "flow")?.detail);
+      const result = insertNode(text, planLevel(kind) ? null : target, kind, placement, checked.outline.find((n) => n.kind === "flow")?.detail);
       changed(result.text);
       await selectPath(result.path);
       message = `Added ${kind}`;
@@ -772,7 +798,7 @@
       help = true;
     } else if (event.key === "Escape") {
       help = false;
-      runMenuOpen = false;
+      if (runMenuOpen) closeRunMenu();
     }
   }
 
@@ -832,11 +858,12 @@
         <button onclick={stop} disabled={stopping}>{stopping ? "Finishing…" : "Stop"} <kbd>{mod}.</kbd></button>
       {:else}
         <div class="run-picker">
-          <button class="primary" onclick={runPressed} aria-haspopup={checked.tests.length > 1 ? "menu" : undefined} aria-expanded={checked.tests.length > 1 ? runMenuOpen : undefined} title={checked.tests.length === 1 ? `Run test ${checked.tests[0][0]}` : checked.tests.length ? "Choose the test to run" : "The plan has no test yet"}>Run{checked.tests.length > 1 ? " ▾" : ""} <kbd>{mod}R</kbd></button>
+          <button class="primary" bind:this={runButton} onclick={runPressed} aria-haspopup={checked.tests.length > 1 ? "menu" : undefined} aria-expanded={checked.tests.length > 1 ? runMenuOpen : undefined} title={checked.tests.length === 1 ? `Run test ${checked.tests[0][0]}` : checked.tests.length ? "Choose the test to run" : "The plan has no test yet"}>Run{checked.tests.length > 1 ? " ▾" : ""} <kbd>{mod}R</kbd></button>
           {#if runMenuOpen}
-            <button class="menu-backdrop" aria-label="Close the list of tests" onclick={() => runMenuOpen = false}></button>
-            <div class="run-menu" role="menu" aria-label="Test to run">
-              {#each checked.tests as [id] (id)}<button role="menuitem" onclick={() => start(false, id)}>{id}<span class="dim">{checked.outline.find((n) => n.kind === "test" && n.label === id)?.detail ?? ""}</span></button>{/each}
+            <!-- Clicking beside the list closes it; Escape does the same from the keyboard. -->
+            <div class="menu-backdrop" role="presentation" onclick={() => closeRunMenu()}></div>
+            <div class="run-menu" role="menu" aria-label="Test to run" tabindex="-1" bind:this={runMenuElement} onkeydown={runMenuKey}>
+              {#each checked.tests as [id] (id)}<button role="menuitem" tabindex="-1" onclick={() => start(false, id)}>{id}<span class="dim">{checked.outline.find((n) => n.kind === "test" && n.label === id)?.detail ?? ""}</span></button>{/each}
             </div>
           {/if}
         </div>
@@ -1068,7 +1095,7 @@
   .run-error { display: flex; align-items: center; gap: 6px; color: var(--dim); }
   .joined { display: flex; }
   .run-picker { position: relative; }
-  .run-picker .menu-backdrop { position: fixed; inset: 0; z-index: 199; background: transparent; border: 0; border-radius: 0; }
+  .run-picker .menu-backdrop { position: fixed; inset: 0; z-index: 199; background: transparent; }
   .run-menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 200; display: flex; flex-direction: column; min-width: 200px; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 30px #0006; }
   .run-menu button { justify-content: space-between; gap: 16px; border: 0; padding: 6px 10px; }
   .run-menu .dim { color: var(--dim); font-size: 11px; }

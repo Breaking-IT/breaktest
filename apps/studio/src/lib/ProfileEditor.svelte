@@ -2,6 +2,7 @@
   // The profile screen: an environment's HTTP settings, headers, variables and files. Profiles
   // stand alone, so a copy holds every setting itself.
   import { parseDocument } from 'yaml';
+  import { writeYaml } from "./yaml-write.ts";
   import SchemaForm from './SchemaForm.svelte';
   import HeaderTable from './HeaderTable.svelte';
   import { setDefaultProfile, duplicateProfile } from './plan-edit';
@@ -83,7 +84,7 @@
     <SchemaForm {text} document={doc} path={[...path, 'http']} {onEdit} definition={{ $ref: '#/$defs/HttpSettings' }} />
     <div class="row">
       <span>Cookies</span>
-      <select class:unset={profile.cookies == null} value={show(profile.cookies)} onchange={e => act(() => { const d = parseDocument(text); const v = e.currentTarget.value; if (!v) d.deleteIn([...path, 'cookies']); else placeKey(d, path, 'cookies', v === 'true'); return d.toString({ lineWidth: 0, flowCollectionPadding: false }); })}>
+      <select class:unset={profile.cookies == null} value={show(profile.cookies)} onchange={e => act(() => { const d = parseDocument(text); const v = e.currentTarget.value; if (!v) d.deleteIn([...path, 'cookies']); else placeKey(d, path, 'cookies', v === 'true'); return writeYaml(d); })}>
         <option value="">Default (a cookie jar per user)</option><option value="true">A cookie jar per user</option><option value="false">No cookies</option>
       </select>
     </div>

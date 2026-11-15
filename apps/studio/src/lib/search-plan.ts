@@ -1,4 +1,5 @@
 import {isMap,isSeq,isScalar,parseDocument,type Scalar} from 'yaml';
+import { writeYaml } from "./yaml-write.ts";
 import type {OutlineNode} from './backend';
 export type SearchOptions={query:string; regex:boolean; caseSensitive:boolean; scope:string[]; areas:string[]; rowField:'both'|'names'|'values'; types:string[]; byType:boolean};
 export type SearchHit={path:string[]; key:boolean; value:string; line:number; owner:OutlineNode; area:string; type:string; row:string[]|null; element:string[]; scalar:Scalar};
@@ -74,14 +75,14 @@ export function replaceHits(text:string,hits:SearchHit[],options:SearchOptions,r
     else scalar.value=next;
   }
   for(const {map,area} of changes)if(isMap(map)){const keys=map.items.map(p=>area==='headers'?String(p.key).toLowerCase():String(p.key));if(new Set(keys).size!==keys.length)throw new Error('Replacement creates duplicate row names.');}
-  const next=doc.toString({lineWidth:0,flowCollectionPadding:false});const parsed=parseDocument(next);if(parsed.errors.length)throw new Error('Replacement creates invalid YAML.');parsed.toJS();return next;
+  const next=writeYaml(doc);const parsed=parseDocument(next);if(parsed.errors.length)throw new Error('Replacement creates invalid YAML.');parsed.toJS();return next;
 }
 export function removeHits(text:string,hits:SearchHit[],rows:boolean):string {
   const doc=parseDocument(text);const paths=hits.map(h=>rows?h.row:h.element).filter((p):p is string[]=>!!p&&p.length>0);
   const unique=[...new Map(paths.map(p=>[pathKey(p),p])).values()].filter((p,_,all)=>!all.some(other=>other.length<p.length&&within(p,other)));
   unique.sort((a,b)=>b.length-a.length||Number(b.at(-1))-Number(a.at(-1)));
   for(const path of unique)doc.deleteIn(path);
-  return doc.toString({lineWidth:0,flowCollectionPadding:false});
+  return writeYaml(doc);
 }
 
 /** Remove only empty step controllers; never inspect arbitrary request body data. */
@@ -103,5 +104,5 @@ export function cleanupEmptyControllers(text:string):string {
   }
   for(const owner of [doc.get('flows',true),doc.getIn(['shared','transactions'],true)])
     if(isMap(owner))for(const pair of owner.items)if(isMap(pair.value))clean(pair.value.get('steps',true));
-  return doc.toString({lineWidth:0,flowCollectionPadding:false});
+  return writeYaml(doc);
 }

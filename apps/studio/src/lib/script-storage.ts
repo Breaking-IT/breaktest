@@ -1,4 +1,5 @@
 import {isMap,isSeq,parseDocument} from 'yaml';
+import { writeYaml } from "./yaml-write.ts";
 /** Inline executable script references only; request JSON fields are data. */
 export async function inlineScriptFiles(text:string,read:(reference:string)=>Promise<string>):Promise<string> {
   const doc=parseDocument(text);if(doc.errors.length)throw new Error('Fix YAML syntax before inlining scripts.');
@@ -14,5 +15,5 @@ export async function inlineScriptFiles(text:string,read:(reference:string)=>Pro
   const cache=new Map<string,Promise<string>>();
   const sources=await Promise.all(refs.map(({file})=>{if(!cache.has(file))cache.set(file,read(file));return cache.get(file)!;}));
   refs.forEach(({node},index)=>{node.delete('file');node.set('inline',sources[index]);});
-  return doc.toString({lineWidth:0,flowCollectionPadding:false});
+  return writeYaml(doc);
 }

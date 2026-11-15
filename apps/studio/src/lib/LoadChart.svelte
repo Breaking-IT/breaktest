@@ -5,8 +5,8 @@
   let { series, duration, unit, colors }: { series: Series[]; duration: number; unit: string; colors: string[] } = $props();
   const W = 640, H = 170, left = 44, right = 12, top = 10, bottom = 24;
   const bands = $derived(stack(series));
-  const end = $derived(duration || Math.max(60, ...series.flatMap(s => s.points.map(([t]) => t))));
-  const peak = $derived(Math.max(0, ...bands.flatMap(b => b.top.map(([, v]) => v))));
+  const end = $derived(duration || Math.max(60, ...series.flatMap(s => [...s.points, ...s.tail].map(([t]) => t))));
+  const peak = $derived(Math.max(0, ...bands.flatMap(b => b.top.map(([, v]) => v)), ...series.flatMap(s => s.tail.map(([, v]) => v))));
   // A round top for the axis: 1, 2 or 5 times a power of ten.
   const ceiling = $derived.by(() => {
     if (peak <= 0) return 1;
@@ -36,12 +36,16 @@
     {#each valueTicks as v}<line class="grid" x1={left} x2={W - right} y1={y(v)} y2={y(v)} /><text class="tick" x={left - 6} y={y(v) + 3} text-anchor="end">{number(v)}</text>{/each}
     {#each timeTicks as t}<text class="tick" x={x(t)} y={H - 8} text-anchor={t === 0 ? 'start' : t >= end ? 'end' : 'middle'}>{formatDuration(t)}</text>{/each}
     {#each bands as band, i}
-      <path d={area(band)} fill={colors[i % colors.length]} fill-opacity=".28" />
-      <path d={line(band.top)} fill="none" stroke={colors[i % colors.length]} stroke-width="1.5" />
+      <path d={area(band)} fill={colors[i % colors.length]} fill-opacity={series[i].uncertain ? '.14' : '.28'} />
+      <path d={line(band.top)} fill="none" stroke={colors[i % colors.length]} stroke-width="1.5" stroke-dasharray={series[i].uncertain ? '4 3' : undefined} />
+    {/each}
+    <!-- What an entry whose users end after their loops can still run at most: not stacked. -->
+    {#each series as s, i}
+      {#if s.tail.length > 1}<path class="tail" d={line(s.tail)} fill="none" stroke={colors[i % colors.length]} stroke-width="1.5" stroke-dasharray="2 3" />{/if}
     {/each}
     <line class="axis" x1={left} x2={W - right} y1={H - bottom} y2={H - bottom} />
   </svg>
-  <ul class="legend">{#each series as s, i}<li><span class="swatch" style:background={colors[i % colors.length]}></span>{s.name}</li>{/each}</ul>
+  <ul class="legend">{#each series as s, i}<li><span class="swatch" style:background={colors[i % colors.length]}></span>{s.name}{#if s.note}<span class="note"> · {s.note}</span>{/if}</li>{/each}</ul>
 </figure>
 
 <style>
@@ -53,5 +57,6 @@
   .tick { fill: var(--dim); font-size: 10px; }
   .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; list-style: none; margin: 4px 0 0; padding: 0; font-size: 11px; color: var(--dim); }
   .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+  .note { font-style: italic; margin-left: 4px; }
   .dim { color: var(--dim); }
 </style>
