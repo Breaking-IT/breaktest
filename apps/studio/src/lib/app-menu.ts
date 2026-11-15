@@ -1,17 +1,18 @@
 // The application menu's link to the window: the same action can arrive from the menu and from
-// the keyboard shortcut the menu shows. Some platforms deliver both for one key press; a repeat
-// of an action within a moment is dropped.
+// the keyboard shortcut the menu shows. Some platforms deliver both for one key press; the
+// second delivery of an action within a moment, from the other source, is dropped. Repeats from
+// the same source are deliberate and run.
 
 import type { RecentPlan } from "./recent-plans";
 
 export function menuDispatcher(actions: Record<string, () => unknown>, now: () => number = () => Date.now(), window = 300) {
-  let last = { id: "", at: -Infinity };
-  return (id: string): boolean => {
+  let last = { id: "", source: "", at: -Infinity };
+  return (id: string, source: "menu" | "keyboard" = "keyboard"): boolean => {
     const action = actions[id];
     if (!action) return false;
     const at = now();
-    if (last.id === id && at - last.at < window) return false;
-    last = { id, at };
+    if (last.id === id && last.source !== source && at - last.at < window) return false;
+    last = { id, source, at };
     void action();
     return true;
   };
