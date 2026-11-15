@@ -62,7 +62,7 @@ export type HarAnalysis = { requests: number; hosts: [string, number][]; uploads
 export type HarDelay = { mode: "asRecorded"; percent: number } | { mode: "fixed"; ms: number } | { mode: "random" | "gaussian"; minMs: number; maxMs: number } | { mode: "none" };
 /** Which correlations a HAR import applies: rules unless `noRules`, generic candidates when `generic`, and the ids switched by hand. */
 export type CorrelationChoice = { noRules: boolean; generic: boolean; skip: string[]; include: string[]; ruleFiles: string[] };
-export type HarOptions = { name: string; hosts: string[] | null; ignoreErrors: boolean; addIndex: boolean; idleSeconds: number; delay: HarDelay; uploads: "saveFiles" | "referenceOnly" | "recordedBody"; correlation?: CorrelationChoice; includeSecFetch?: boolean };
+export type HarOptions = { name: string; hosts: string[] | null; ignoreErrors: boolean; addIndex: boolean; idleSeconds: number; delay: HarDelay; uploads: "saveFiles" | "referenceOnly" | "recordedBody"; correlation?: CorrelationChoice; includeSecFetch?: boolean; recordIds?: boolean };
 /** A value from a response that later requests send, and the extractor that takes it. */
 export type CorrelationProposal = { id: string; rule: string; group: string; name: string; variable: string; value: string; source: number; sourceLabel: string; targets: number[]; targetLabels: string[]; generic: boolean; enabled: boolean; extract: Record<string, unknown> };
 export type HarImported = { path: string; requests: number; transactions: number; notes: string[] };

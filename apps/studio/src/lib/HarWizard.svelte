@@ -25,6 +25,7 @@
   let target = $state<"project" | "file">("file");
   let flowId = $state("");
   let includeSecFetch = $state(true);
+  let recordIds = $state(true);
 
   let expanded = $state<Record<string, boolean>>({});
   let step = $state(1);
@@ -64,6 +65,7 @@
       uploads,
       correlation: correlationChoice(proposals, chosenCorrelations, ruleFiles),
       includeSecFetch,
+      recordIds,
     };
   }
 
@@ -352,6 +354,7 @@
         <label class="check"><input type="checkbox" bind:checked={ignoreErrors} /> Ignore requests with recorded 4xx or 5xx responses</label>
         <label class="check"><input type="checkbox" bind:checked={addIndex} /> Add index number -### to requests</label>
         <label class="check" title="Sec-Fetch-Site, Sec-Fetch-Mode, Sec-Fetch-Dest and Sec-Fetch-User, as the browser sent them"><input type="checkbox" bind:checked={includeSecFetch} /> Include sec-fetch headers</label>
+        <label class="check" title="Each request gets a short `rec` id that names the recorded request and response it was made from"><input type="checkbox" bind:checked={recordIds} /> Add recording ids (rec) to requests</label>
         <label class="row">
           <span>New transaction after idle (seconds)</span>
           <input type="number" min="1" bind:value={idleSeconds} disabled={analysis.explicitTransactions} />
