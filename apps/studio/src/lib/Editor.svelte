@@ -151,11 +151,13 @@
     view.dispatch(setDiagnostics(view.state, marks));
   });
 
-  export function goToLine(line: number) {
+  /** Puts the cursor on `line` and scrolls to it; `focus` false leaves the keyboard where it is
+   * (stepping through matches from a panel, where Enter goes to the next one). */
+  export function goToLine(line: number, focus = true) {
     if (!view || line < 1) return;
     const target = view.state.doc.line(Math.min(line, view.state.doc.lines));
     view.dispatch({ selection: { anchor: target.from }, effects: [...revealLine(view.state, target.from), EditorView.scrollIntoView(target.from, { y: "center" })] });
-    view.focus();
+    if (focus) view.focus();
   }
 
   export function focus() {

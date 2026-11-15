@@ -89,3 +89,35 @@ test('parameter filters do not mistake nested JSON form data for request form fi
   const bodyHits=searchPlan(source,nodes,{...options,areas:['body']});
   assert.ok(bodyHits.some(h=>h.path.includes('form')));
 });
+test('whole word with a regular expression accepts escapes the u flag rejects',()=>{
+  const plan='flows:\n  main:\n    steps:\n      - request: {name: a-b, path: /x-y}\n      - request: {name: ab-bc, path: /z}\n';
+  const opts={...options,regex:true,wholeWord:true,query:'a\\-b'};
+  const hits=searchPlan(plan,nodes,opts);
+  assert.deepEqual(hits.map(h=>h.value),['a-b']);
+  assert.throws(()=>searchPlan(plan,nodes,{...opts,query:'('}),'a broken expression is still an error');
+});
+test('a pattern that matches empty text finds no values and replaces nothing',()=>{
+  const plan='flows:\n  main:\n    steps:\n      - think: 5\n      - request: {name: Ax, path: /p, timeout: 30}\n';
+  for(const query of ['x*','^','(?:)']){
+    const opts={...options,regex:true,query};
+    const hits=searchPlan(plan,nodes,opts);
+    assert.deepEqual(hits.map(h=>h.value),query==='x*'?['Ax']:[],query);
+    assert.doesNotThrow(()=>replaceHits(plan,hits,opts,'y'));
+  }
+  const opts={...options,regex:true,query:'x*'};
+  assert.match(replaceHits(plan,searchPlan(plan,nodes,opts),opts,'Y'),/name: AY,/);
+  const look={...options,regex:true,query:'(?<=A)(x)'};
+  assert.match(replaceHits(plan,searchPlan(plan,nodes,look),look,'[$1]'),/name: "A\[x\]",/,'groups and lookbehind as at that place');
+});
+test('the owner of each value is found without scanning the outline per value',()=>{
+  const count=3000;
+  const steps=Array.from({length:count},(_,i)=>`      - request: {name: R${i}, path: /p/${i}, headers: {X-A: v${i}}}`).join('\n');
+  const plan=`flows:\n  main:\n    steps:\n${steps}\n`;
+  const outline=[make('flow',['flows','main'],'Main',Array.from({length:count},(_,i)=>make('request',['flows','main','steps',String(i),'request'],`R${i}`)))];
+  const start=performance.now();
+  const hits=searchPlan(plan,outline,{...options,query:'p'});
+  const took=performance.now()-start;
+  assert.equal(hits.length,count);
+  assert.equal(hits[count-1].owner.label,`R${count-1}`);
+  assert.ok(took<1500,`took ${took} ms`);
+});

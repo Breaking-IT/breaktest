@@ -1,14 +1,15 @@
 <script lang="ts">
   // The plan as a tree, in sections: tests, flows, shared (header sets and transactions),
   // profiles, files.
-  import { tick } from "svelte";
+  import { tick, untrack } from "svelte";
+  import { uidsOf } from "./outline-edit";
   import { nodeKey, type OutlineNode } from "./backend";
   import Dropdown from "./Dropdown.svelte";
   import type { FlagMark } from "./plan-flags";
   import { accepts, movable, planLevel, canInsert, canDisable, canRemove, canDuplicate, elements, elementGroups, type Placement } from "./plan-edit";
 
 
-  let { nodes, selected, onSelect, onMove, onAdd, onNew, flags = {}, onToggleFlag, onToggleEnabled, onRemove, onDefaultProfile, onDuplicate, current = true }: { onDuplicate?: (node: OutlineNode) => void; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onNew: () => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onToggleEnabled: (node: OutlineNode) => void; onRemove: (node: OutlineNode) => void; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
+  let { nodes, selected, onSelect, onMove, onAdd, onNew, flags = {}, onToggleFlag, onToggleEnabled, onRemove, onDefaultProfile, onDuplicate, current = true, remembered = [] }: { remembered?: OutlineNode[]; onDuplicate?: (node: OutlineNode) => void; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onNew: () => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onToggleEnabled: (node: OutlineNode) => void; onRemove: (node: OutlineNode) => void; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
   const SECTIONS: { id: string; label: string; add?: string }[] = [
     { id: "tests", label: "Tests", add: "test" },
     { id: "flows", label: "Flows", add: "flow" },
@@ -107,14 +108,35 @@
     function visit(items: OutlineNode[]) { for (const node of items) { next[openKey(node)] = open; visit(node.children); } }
     visit(nodes); for (const section of SECTIONS) next[`section:${section.id}`] = open; expanded = next;
   }
-  // Palette navigation reveals the selected node, including through collapsed ancestors.
+  // Going to an element (palette, flags, search) reveals it, through collapsed ancestors, its
+  // collapsed section and its group under Shared. Once per selection: collapsing the branch of
+  // the selected element afterwards stays collapsed.
+  let revealed = "";
   $effect(() => {
-    const reveal = (items: OutlineNode[]): boolean => items.some(node => {
-      if (key(node) === selected) return true;
+    const target = selected, items = nodes;
+    if (!target || target === revealed) return;
+    const reveal = (list: OutlineNode[]): boolean => list.some(node => {
+      if (key(node) === target) return true;
       if (reveal(node.children)) { expanded[openKey(node)] = true; return true; }
       return false;
     });
-    reveal(nodes);
+    const top = items.find(node => reveal([node]));
+    if (!top) return;
+    revealed = target;
+    const section = sectionOf(top);
+    expanded[`section:${section}`] = true;
+    if (section === "shared" && (top.kind === "headerProfile" || top.kind === "fragment")) {
+      const shared = group(top.kind === "headerProfile" ? "headers" : "transactions", "", top.kind);
+      expanded[openKey(shared)] = true;
+    }
+  });
+  // Rows are kept open by uid: forget those of rows that are gone, but not of the items of a file
+  // a check could not read (`remembered`): they come back with their uids.
+  $effect(() => {
+    const live = uidsOf(nodes, remembered);
+    const current = untrack(() => expanded);
+    const dead = Object.keys(current).filter(name => name.startsWith("#") && !live.has(Number(name.slice(1))));
+    if (dead.length) untrack(() => { for (const name of dead) delete expanded[name]; });
   });
   function navigate(event: KeyboardEvent, node: OutlineNode, depth: number) {
     const row = event.currentTarget as HTMLElement;

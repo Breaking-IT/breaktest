@@ -205,13 +205,13 @@ export function valueFile(path: string, data: string): [string, string][] {
  * without `variables`, and script files. */
 export function contentFiles(yaml: Record<string, string>): string[] {
   const wanted = new Set<string>();
-  for (const source of Object.values(yaml)) for (const file of wantedBy(source)) wanted.add(file);
+  for (const [file, source] of Object.entries(yaml)) for (const name of wantedBy(file, source)) wanted.add(name);
   return [...wanted];
 }
 
 /** The content files one YAML text names (see `contentFiles`). */
-function wantedBy(source: string): string[] {
-  const cached = wanted.get(source);
+function wantedBy(file: string, source: string): string[] {
+  const cached = wanted.get(file, source);
   if (cached) return cached;
   const found = new Set<string>();
   const walk = (node: unknown, key = '') => {
@@ -230,34 +230,59 @@ function wantedBy(source: string): string[] {
     }
   } catch { /* unreadable file */ }
   const list = [...found];
-  remember(wanted, source, list);
+  wanted.set(file, source, list);
   return list;
 }
 
-// What the index learnt from each file's text, kept while the text stays the same: re-indexing
-// after an edit reads only the edited file again. Keyed by the text itself (and the file it is
-// in), so the same text in another project gives the same answer.
-const KEEP_FILES = 500;
-const wanted = new Map<string, string[]>();
-type FileIndex = {definitions: Definition[]; unreadCsv: Definition[]; uses: [string, string | undefined][]};
-const indexed = new Map<string, FileIndex>();
-function remember<V>(cache: Map<string, V>, key: string, value: V) {
-  cache.delete(key);
-  if (cache.size >= KEEP_FILES) cache.delete(cache.keys().next().value!);
-  cache.set(key, value);
+/** What was learnt from each file, for its latest text only: an edit replaces what the file's
+ * previous text gave rather than adding to it. The texts kept stay under `limit` characters
+ * (the least recently used files go first). */
+export class LatestByFile<V> {
+  private entries = new Map<string, {source: string; value: V; size: number}>();
+  private total = 0;
+  private limit: number;
+  private sizeOf: (source: string, value: V) => number;
+  constructor(limit: number, sizeOf: (source: string, value: V) => number = (source) => source.length) { this.limit = limit; this.sizeOf = sizeOf; }
+  get(file: string, source: string): V | undefined {
+    const entry = this.entries.get(file);
+    if (!entry || entry.source !== source) return undefined;
+    this.entries.delete(file); this.entries.set(file, entry);
+    return entry.value;
+  }
+  set(file: string, source: string, value: V): void {
+    this.drop(file);
+    const size = this.sizeOf(source, value);
+    this.entries.set(file, {source, value, size});
+    this.total += size;
+    while (this.total > this.limit && this.entries.size > 1) this.drop(this.entries.keys().next().value!);
+  }
+  private drop(file: string) {
+    const entry = this.entries.get(file);
+    if (entry) { this.total -= entry.size; this.entries.delete(file); }
+  }
+  clear(): void { this.entries.clear(); this.total = 0; }
+  get size(): number { return this.entries.size; }
+  /** Characters of text held. */
+  get chars(): number { return this.total; }
 }
+
+// What the index learnt from each file's text, kept while the text stays the same: re-indexing
+// after an edit reads only the edited file again.
+const KEEP_CHARS = 48_000_000;
+const wanted = new LatestByFile<string[]>(KEEP_CHARS);
+type FileIndex = {definitions: Definition[]; unreadCsv: Definition[]; uses: [string, string | undefined][]};
+const indexed = new LatestByFile<FileIndex>(KEEP_CHARS);
 
 /** All definitions in a project: `yaml` maps each YAML file (relative path; '' is the plan or
  * manifest) to its text, `contents` other files (CSV, scripts) that could be read. */
 export function buildIndex(yaml: Record<string, string>, contents: Record<string, string> = {}): ProjectIndex {
   const definitions: Definition[] = [], unreadCsv: Definition[] = [];
   for (const [file, source] of Object.entries(yaml)) {
-    const key = `${file}\0${source}`;
-    let found = indexed.get(key);
+    let found = indexed.get(file, source);
     // A file's definitions also depend on the CSV and script files it names.
     if (!found || found.uses.some(([path, data]) => contents[path] !== data)) {
       found = indexFile(file, source, contents);
-      remember(indexed, key, found);
+      indexed.set(file, source, found);
     }
     definitions.push(...found.definitions);
     unreadCsv.push(...found.unreadCsv);
@@ -416,16 +441,26 @@ function includes(yaml: Record<string, string>): string[] {
   return [...found];
 }
 
-/** Files read from disk, by stamp. */
-const reads = new Map<string, string>();
+/** Files read from disk: the text of each file at its latest stamp. */
+const reads = new LatestByFile<string>(KEEP_CHARS, (_stamp, text) => text.length);
 async function readStamped(project: EditorProject, file: string): Promise<string> {
   const stamp = project.stamp?.(file);
   if (stamp === undefined) return project.read(file);
-  const known = reads.get(stamp);
+  const known = reads.get(file, stamp);
   if (known !== undefined) return known;
   const text = await project.read(file);
-  remember(reads, stamp, text);
+  reads.set(file, stamp, text);
   return text;
+}
+
+/** Forgets what the index learnt from files: when a plan closes or another opens. */
+export function clearProjectIndex(): void {
+  wanted.clear(); indexed.clear(); reads.clear();
+}
+
+/** How much the index keeps (tests). */
+export function projectIndexSize(): {files: number; chars: number} {
+  return {files: wanted.size + indexed.size + reads.size, chars: wanted.chars + indexed.chars + reads.chars};
 }
 
 /** Reads what the index needs: the plan's YAML files and what they include, then the CSV,

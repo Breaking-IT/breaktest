@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildIndex, loadIndex, namesOf, type EditorProject } from '../src/lib/yaml-refs.ts';
+import { buildIndex, contentFiles, loadIndex, namesOf, clearProjectIndex, projectIndexSize, LatestByFile, type EditorProject } from '../src/lib/yaml-refs.ts';
 import { parsed, editable, clearParsed, hasAliases } from '../src/lib/yaml-cache.ts';
 import { textChange } from '../src/lib/text-change.ts';
+import { moveNode } from '../src/lib/plan-edit.ts';
 
 const flow = (n: number) => `name: Flow ${n}\nsteps:\n  - csv: {file: data/users.csv}\n  - request: {name: R${n}, path: /r, extract: {token${n}: {jsonpath: $.t}}}\n`;
 
@@ -41,13 +42,16 @@ test('loading the index again reads only files whose stamp changed', async () =>
   assert.ok(namesOf(index, 'variable').includes('token3'));
 });
 
-test('one parse per text: shared documents, handed over once for an edit', () => {
+test('one parse per text: shared documents, and an edit works on a copy', () => {
   clearParsed();
   const text = 'a: 1\n';
   const doc = parsed(text);
   assert.equal(parsed(text), doc);
-  assert.equal(editable(text), doc, 'an edit takes the shared document');
-  assert.notEqual(parsed(text), doc, 'and the cache reads the text again afterwards');
+  const copy = editable(text);
+  assert.notEqual(copy, doc, 'an edit never changes the document readers hold');
+  copy.set('a', 2);
+  assert.equal(parsed(text), doc, 'the shared document stays cached');
+  assert.equal(doc.get('a'), 1);
   assert.equal(hasAliases(parsed('a: &x 1\nb: *x\n')), true);
   assert.equal(hasAliases(parsed('a: 1\n')), false);
 });
@@ -65,4 +69,38 @@ test('the editor replaces only the part of the text that changed', () => {
     const c = textChange(a, b);
     assert.equal(a.slice(0, c.from) + c.insert + a.slice(c.to), b);
   }
+});
+
+test('a failed edit leaves the shared document as its text says', () => {
+  clearParsed();
+  const text = 'flows:\n  main:\n    steps:\n      - request: &r {name: A, path: /a}\n      - request: {name: B, path: /b}\n      - request: *r\n';
+  const doc = parsed(text);
+  const alias = { kind: 'request', path: ['flows', 'main', 'steps', '2', 'request'] };
+  const first = { kind: 'request', path: ['flows', 'main', 'steps', '0', 'request'] };
+  assert.throws(() => moveNode(text, alias, first, 'before'), /alias/);
+  assert.equal(parsed(text), doc, 'readers keep the same document');
+  assert.equal(doc.getIn(['flows', 'main', 'steps', 1, 'request', 'name']), 'B');
+  assert.equal(doc.getIn(['flows', 'main', 'steps', 0, 'request', 'name']), 'A');
+});
+
+test('the project index keeps one text per file, however often the file is edited', () => {
+  clearProjectIndex();
+  const plan = 'version: 3\nname: P\n';
+  for (let version = 0; version < 120; version++) { const yaml = { '': plan, 'flows/a.yaml': flow(version) }; contentFiles(yaml); buildIndex(yaml, {}); }
+  const size = projectIndexSize();
+  assert.equal(size.files, 4, 'two files, each in the content-file and definition caches');
+  assert.equal(size.chars, 2 * (plan.length + flow(119).length));
+  clearProjectIndex();
+  assert.deepEqual(projectIndexSize(), { files: 0, chars: 0 });
+});
+
+test('the per-file cache stays under its size, dropping the least recently used file', () => {
+  const cache = new LatestByFile<number>(10);
+  cache.set('a', '12345', 1); cache.set('b', '1234', 2);
+  assert.equal(cache.get('a', '12345'), 1);
+  cache.set('c', '123', 3);
+  assert.equal(cache.get('b', '1234'), undefined, 'b was used least recently');
+  assert.equal(cache.get('a', '12345'), 1);
+  assert.equal(cache.get('a', 'other'), undefined, 'another text of a file is not answered');
+  assert.ok(cache.chars <= 10);
 });

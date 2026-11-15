@@ -125,6 +125,9 @@
   }
 </script>
 
+<!-- The list is in the button's place in the document (shown in the top layer): inside a
+     <label>, a click on it would activate the label, which clicks the button and opens the list
+     again. The list's click handler cancels that (preventDefault: no label activation). -->
 <button
   bind:this={button}
   type="button"
@@ -154,6 +157,7 @@
 </button>
 
 {#if open}
+  <!-- svelte-ignore a11y_click_events_have_key_events (the keyboard stays on the button) -->
   <div
     bind:this={list}
     use:layer
@@ -165,6 +169,7 @@
     tabindex="-1"
     aria-label={ariaLabel}
     onmousedown={(event) => event.preventDefault()}
+    onclick={(event) => event.preventDefault()}
   >
     {#each options as option, i}
       <div

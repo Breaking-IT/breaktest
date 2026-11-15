@@ -61,6 +61,15 @@ export function easeTop(current: number, target: number, elapsedMs: number): num
   return current + (target - current) * (1 - Math.exp(-elapsedMs / 250));
 }
 
+/** Whether the next frame would draw anything new: the line has not reached the newest report,
+ * or the y axis is still easing toward its top. Otherwise the chart waits for the next report
+ * instead of drawing the same line every frame. */
+export function moving(points: Point[], time: number, top: number, target: number): boolean {
+  const last = points.at(-1);
+  if (last && time < last.t) return true;
+  return Math.abs(top - target) > Math.max(target, 1) * 0.002;
+}
+
 /** The SVG polyline points of `line` in a `width` × `height` box. */
 export function polyline(line: Point[], [from, to]: [number, number], top: number, width: number, height: number): string {
   const span = Math.max(to - from, 0.001);
