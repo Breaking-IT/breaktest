@@ -177,3 +177,34 @@ fn header_groups_preserve_each_recorded_request_including_preflights() {
         assert_eq!(merged,expected,"request {i}");
     }
 }
+
+#[test]
+fn sec_fetch_headers_are_kept_unless_switched_off() {
+    let fetch = json!({"request": {"headers": [
+        {"name": "Accept", "value": "*/*"},
+        {"name": "Sec-Fetch-Mode", "value": "navigate"},
+        {"name": "sec-fetch-site", "value": "same-origin"},
+        {"name": "Sec-Fetch-Dest", "value": "document"},
+        {"name": "sec-ch-ua-mobile", "value": "?0"}
+    ]}});
+    let recording = json!({"log": {"entries": [
+        entry("2026-11-10T10:00:00.000Z", 50.0, "GET", "https://shop.example.com/", 200, fetch.clone()),
+        entry("2026-11-10T10:00:01.000Z", 50.0, "GET", "https://shop.example.com/next", 200, fetch),
+    ]}}).to_string();
+    let parsed = har::parse(&recording).unwrap();
+    assert!(Options::default().include_sec_fetch);
+    let kept = har::convert(&parsed, &Options::default());
+    for header in ["Sec-Fetch-Mode", "sec-fetch-site", "Sec-Fetch-Dest"] {
+        assert!(kept.yaml.to_ascii_lowercase().contains(&header.to_ascii_lowercase()), "{header}: {}", kept.yaml);
+    }
+    let dropped = har::convert(&parsed, &Options { include_sec_fetch: false, ..Options::default() });
+    assert!(!dropped.yaml.to_ascii_lowercase().contains("sec-fetch"), "{}", dropped.yaml);
+    // Only sec-fetch-* goes; other client hints and the rest stay.
+    assert!(dropped.yaml.contains("sec-ch-ua-mobile") && dropped.yaml.contains("Accept"), "{}", dropped.yaml);
+    assert_eq!(check(&dropped.yaml, &dropped.files), Vec::<String>::new());
+    // The option arrives from the wizard as `includeSecFetch`, and is on when absent.
+    let from_wizard: Options = serde_json::from_value(json!({"includeSecFetch": false})).unwrap();
+    assert!(!from_wizard.include_sec_fetch);
+    let absent: Options = serde_json::from_value(json!({})).unwrap();
+    assert!(absent.include_sec_fetch);
+}

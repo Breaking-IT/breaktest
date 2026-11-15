@@ -140,3 +140,36 @@ fn values_are_found_encoded_and_decoded() {
     assert_eq!(applied.substitute(1, "a b/c==", Decoded), "${urlDecode(${v})}");
     assert_eq!(applied.substitute(2, "a+b/c==", Raw), "a+b/c==", "only targets change");
 }
+
+#[test]
+fn rule_files_switch_rules_off_and_rules_can_be_tried_on_sample_text() {
+    let dir = std::env::temp_dir().join(format!("bt-rules-off-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let user = dir.join("user.json");
+    let project = dir.join("project.json");
+    // The user switches a built-in rule off and keeps one of their own rules switched off.
+    std::fs::write(&user, r#"{"format": "breaktest-predefined-correlations-v1", "disabledRules": ["aspnet-viewstate"], "groups": [{"name": "Shop", "rules": [
+        {"id": "shop-cart", "name": "Cart id", "variableName": "cart_id", "responseField": "HEADERS", "expression": "(?i)x-cart: (\\w+)"},
+        {"id": "shop-off", "name": "Off", "variableName": "off", "expression": "off=(\\w+)", "enabled": false}]}]}"#).unwrap();
+    let rules = correlate::load_rules(std::slice::from_ref(&user)).unwrap();
+    assert!(!rules.iter().any(|r| r.id == "aspnet-viewstate" || r.id == "shop-off"));
+    assert!(rules.iter().any(|r| r.id == "shop-cart" && r.group == "Shop"));
+    assert_eq!(rules.len(), 81);
+    // A later (project) file can switch the user's rule off too.
+    std::fs::write(&project, r#"{"disabledRules": ["shop-cart"], "groups": []}"#).unwrap();
+    let rules = correlate::load_rules(&[user.clone(), project]).unwrap();
+    assert!(!rules.iter().any(|r| r.id == "shop-cart"));
+
+    // The proposals of an import follow the files.
+    let parsed = har::parse(&recording()).unwrap();
+    let options = har::Options { correlation: correlate::Choice { rule_files: vec![user], ..Default::default() }, ..Default::default() };
+    let found: Vec<String> = har::proposals(&parsed, &options).unwrap().into_iter().filter(|p| !p.generic).map(|p| p.rule).collect();
+    assert!(!found.contains(&"aspnet-viewstate".to_owned()) && found.contains(&"aspnet-event-validation".to_owned()), "{found:?}");
+
+    // Trying rules on sample text: a header rule reads `Name: value` lines, a JSON path a body.
+    let custom = correlate::parse_rules(r#"{"rules": [{"id": "t", "variableName": "cart", "responseField": "HEADERS", "expression": "(?i)x-cart: (\\w+)", "maxMatches": 2}]}"#).unwrap();
+    assert_eq!(correlate::sample_values(&custom[0], "Content-Type: text/html\nX-Cart: C123456\nx-cart: C999999\nx-cart: C777777\n"), vec!["C123456", "C999999"]);
+    let token = correlate::builtin_rules().into_iter().find(|r| r.id == "oauth-access-token").unwrap();
+    assert_eq!(correlate::sample_values(&token, r#"{"access_token": "abc.def.ghi"}"#), vec!["abc.def.ghi"]);
+    assert!(correlate::sample_values(&token, "not json").is_empty());
+}

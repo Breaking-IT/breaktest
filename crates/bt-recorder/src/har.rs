@@ -294,11 +294,13 @@ pub struct Options {
     pub uploads: Uploads,
     /// Which correlations to apply: rules by default, generic candidates when asked.
     pub correlation: crate::correlate::Choice,
+    /// Keep the browser's `Sec-Fetch-*` request headers; when off they are dropped.
+    pub include_sec_fetch: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { name: "Recorded".into(), hosts: None, ignore_errors: true, add_index: false, idle_seconds: 4, delay: Delay::AsRecorded { percent: 50 }, uploads: Uploads::SaveFiles, correlation: Default::default() }
+        Options { name: "Recorded".into(), hosts: None, ignore_errors: true, add_index: false, idle_seconds: 4, delay: Delay::AsRecorded { percent: 50 }, uploads: Uploads::SaveFiles, correlation: Default::default(), include_sec_fetch: true }
     }
 }
 
@@ -514,6 +516,8 @@ fn exchanges(kept: &[&Entry], connection: &Connection) -> Vec<crate::correlate::
 
 /// The correlations proposed for a recording with these options (hosts decide what is kept).
 pub fn proposals(har: &Har, options: &Options) -> Result<Vec<crate::correlate::Proposal>, String> {
+    let stripped;
+    let har = if options.include_sec_fetch { har } else { stripped = without_sec_fetch(har); &stripped };
     let rules = crate::correlate::load_rules(&options.correlation.rule_files)?;
     let (kept, _) = kept(har, options);
     Ok(crate::correlate::propose(&exchanges(&kept, &har.connection), &rules))
@@ -547,7 +551,18 @@ impl Correlated {
     }
 }
 
+/// The recording without `Sec-Fetch-*` request headers (any case).
+fn without_sec_fetch(har: &Har) -> Har {
+    let entries = har.entries.iter().cloned().map(|mut entry| {
+        entry.headers.retain(|(name, _)| !name.to_ascii_lowercase().starts_with("sec-fetch-"));
+        entry
+    });
+    Har { entries: entries.collect(), connection: har.connection.clone() }
+}
+
 pub fn convert(har: &Har, options: &Options) -> Converted {
+    let stripped;
+    let har = if options.include_sec_fetch { har } else { stripped = without_sec_fetch(har); &stripped };
     let (kept, mut notes) = kept(har, options);
     let connection = &har.connection;
     let mut correlated = Correlated { position: kept.iter().enumerate().map(|(p, e)| (e.index, p)).collect(), ..Default::default() };
