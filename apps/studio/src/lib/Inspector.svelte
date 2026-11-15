@@ -316,7 +316,7 @@
       <SchemaForm {text} path={base} {onEdit} only={["name"]}/>
       <ScriptEditor {text} path={[...base,"script"]} {api} {planPath} {onEdit}/>
     {:else}
-      <SchemaForm {text} path={base} {onEdit} label={node.label}/>
+      <SchemaForm {text} path={base} {onEdit} label={node.label} exclude={node.kind === "parallel" ? ["steps"] : []}/>
     {/if}
   {/if}
 </div>
