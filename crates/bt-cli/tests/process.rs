@@ -597,5 +597,55 @@ fn record_proxies_marks_transactions_from_stdin_and_writes_the_plan() {
     // The recorded plan replays: the token is taken from the form each time.
     let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(dir.join("plan.yaml")).output().unwrap();
     assert!(output.status.success(), "{}\n{plan}", String::from_utf8_lossy(&output.stdout));
+    // What was recorded is kept beside the plan, and a validation run for the Studio names
+    // the recording of each request.
+    let store = dir.join("plan.recorded");
+    let stored: Vec<String> = std::fs::read_dir(&store).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".json")).collect();
+    assert_eq!(stored.len(), 2, "{stored:?}");
+    let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(dir.join("plan.yaml")).arg("--events").output().unwrap();
+    let events: Vec<serde_json::Value> = String::from_utf8(output.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let requests: Vec<_> = events.iter().filter(|e| e["type"] == "sample" && e["kind"] == "request").collect();
+    assert_eq!(requests.len(), 2);
+    for request in &requests {
+        let recording: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(store.join(format!("{}.json", request["rec"].as_str().expect("rec")))).unwrap()).unwrap();
+        assert_eq!(recording["request"]["url"].as_str().unwrap().split('?').next(), request["url"].as_str().unwrap().split('?').next());
+    }
+    let form: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(store.join(format!("{}.json", requests[0]["rec"].as_str().unwrap()))).unwrap()).unwrap();
+    assert!(form["response"]["body"]["text"].as_str().unwrap().contains("live-token-"), "{form}");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn validation_events_carry_the_variables_after_each_request_and_what_it_changed() {
+    let (plan, _) = fixture();
+    let yaml = std::fs::read_to_string(&plan).unwrap().replace(
+        "            - request: {name: Home, path: /}",
+        "            - set: {tenant: acme}\n            - request: {name: Home, path: /, rec: ka1, extract: {word: {regex: '(o.)'}}}\n            - request: {name: Next, path: '/${word}'}\n            - script: {inline: 'vars.set(\"fromScript\", \"é\".repeat(3000))'}\n            - request: {name: Last, path: /}",
+    );
+    std::fs::write(&plan, yaml).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).arg("--events").output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+    let events: Vec<serde_json::Value> = String::from_utf8(output.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let requests: Vec<_> = events.iter().filter(|e| e["type"] == "sample" && e["kind"] == "request").collect();
+    assert_eq!(requests.len(), 3);
+    // By name: the value, and whether this request set or changed it.
+    let variables = |event: &serde_json::Value| -> Vec<(String, String, bool)> {
+        event["variables"].as_array().expect("variables").iter().map(|v| (v["name"].as_str().unwrap().to_owned(), v["value"].as_str().unwrap().to_owned(), v["changed"].as_bool().unwrap())).collect()
+    };
+    assert_eq!(requests[0]["rec"], "ka1");
+    assert_eq!(variables(requests[0]), [("tenant".into(), "acme".into(), false), ("word".into(), "ok".into(), true)]);
+    // The same value extracted again is not a change; a request without `rec` names none.
+    assert!(requests[1].get("rec").is_none());
+    assert_eq!(requests[1]["url"].as_str().unwrap().rsplit('/').next(), Some("ok"));
+    assert_eq!(variables(requests[1]), [("tenant".into(), "acme".into(), false), ("word".into(), "ok".into(), false)]);
+    // What a script set between two requests is there, unchanged by the request; a long value is cut.
+    let last = variables(requests[2]);
+    assert_eq!(last.iter().map(|(name, _, changed)| (name.as_str(), *changed)).collect::<Vec<_>>(), [("fromScript", false), ("tenant", false), ("word", false)]);
+    assert_eq!(last[0].1, "é".repeat(2048));
+    assert_eq!(requests[2]["variables"][0]["truncated"], true);
+    assert!(requests[0]["variables"][0].get("truncated").is_none());
+    // Transactions carry no variables, and neither does a run that is not for the Studio.
+    let transaction = events.iter().find(|e| e["type"] == "sample" && e["kind"] == "transaction").unwrap();
+    assert!(transaction.get("variables").is_none() && transaction.get("rec").is_none());
+    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }

@@ -133,7 +133,15 @@ pub fn host_of(url: &str) -> String {
 }
 
 pub fn parse(json: &str) -> Result<Har, String> {
-    let root: Value = serde_json::from_str(json).map_err(|e| format!("not a HAR file: {e}"))?;
+    from_root(&root(json)?)
+}
+
+/// The HAR file as JSON: what [`from_root`] reads and the store of recordings is made from.
+pub fn root(json: &str) -> Result<Value, String> {
+    serde_json::from_str(json).map_err(|e| format!("not a HAR file: {e}"))
+}
+
+pub fn from_root(root: &Value) -> Result<Har, String> {
     let list = root["log"]["entries"].as_array().ok_or("not a HAR file: it has no log.entries")?;
     let mut entries = Vec::with_capacity(list.len());
     for (index, node) in list.iter().enumerate() {
@@ -455,11 +463,16 @@ fn split_url(url: &str) -> (&str, &str) {
     (&url[..end], if end == url.len() { "/" } else { &url[end..] })
 }
 
-/// Reads a HAR file, converts it and writes the plan and any upload files next to it.
+/// Reads a HAR file, converts it and writes the plan and any upload files next to it, and
+/// what was recorded for each request into the plan's store of recordings.
 pub fn import(har_path: &std::path::Path, out: &std::path::Path, options: &Options) -> Result<Converted, String> {
     let json = std::fs::read_to_string(har_path).map_err(|e| format!("cannot read {}: {e}", har_path.display()))?;
-    let converted = convert(&parse(&json)?, options);
+    let root = root(&json)?;
+    drop(json);
+    let converted = convert(&from_root(&root)?, options);
     write(out, &converted)?;
+    let source = har_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    crate::recorded::save(&crate::recorded::dir_for(out), &crate::recorded::from_har(&root, &converted.recorded, &source))?;
     Ok(converted)
 }
 

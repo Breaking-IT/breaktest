@@ -4,3 +4,4 @@ pub mod correlate;
 pub mod curl;
 pub mod har;
 pub mod proxy;
+pub mod recorded;

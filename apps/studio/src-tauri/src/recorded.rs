@@ -1,0 +1,139 @@
+//! The store of recordings as Studio uses it: showing what was recorded for a request, and
+//! keeping the store in step with the plan (see `docs/RECORDED-STORE.md`).
+
+use bt_recorder::recorded::{self, Body};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+/// The longest body text handed to the interface; a longer one is cut and marked.
+const SHOWN_LIMIT: usize = 2 * 1024 * 1024;
+
+/// A body for the interface: its text when it is text, otherwise what is known about it.
+fn shown(body: &Body) -> Value {
+    let mut out = json!({ "mimeType": body.mime_type, "size": body.size });
+    match body.as_text() {
+        Some(text) if text.len() > SHOWN_LIMIT => {
+            let mut end = SHOWN_LIMIT;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            out["text"] = text[..end].into();
+            out["truncated"] = true.into();
+        }
+        Some(text) => out["text"] = text.into(),
+        None if body.bytes.is_some() => out["binary"] = true.into(),
+        None => out["omitted"] = body.omitted.clone().unwrap_or_else(|| "not stored".into()).into(),
+    }
+    out
+}
+
+/// What was recorded for the request with this `rec` id, for the plan at `plan`.
+#[tauri::command]
+pub fn recorded_read(plan: String, id: String) -> Result<Value, String> {
+    let recording = recorded::load(&recorded::dir_for(Path::new(&plan)), &id)?;
+    let mut out = serde_json::to_value(&recording).map_err(|e| e.to_string())?;
+    out["request"]["body"] = recording.request.body.as_ref().map(shown).unwrap_or(Value::Null);
+    out["response"]["body"] = recording.response.body.as_ref().map(shown).unwrap_or(Value::Null);
+    Ok(out)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+    #[serde(flatten)]
+    store: recorded::Status,
+    /// The plan has errors, so which recordings it uses is not known for sure: nothing is
+    /// removed until they are fixed.
+    plan_errors: bool,
+}
+
+fn status(plan: &str, buffers: HashMap<String, String>) -> Status {
+    let loaded = bt_plan::check_buffers(Path::new(plan), buffers.into_iter().map(|(p, t)| (PathBuf::from(p), t)).collect());
+    Status { store: recorded::status(&recorded::dir_for(Path::new(plan)), &loaded.rec_uses()), plan_errors: loaded.plan.is_none() || loaded.has_errors() }
+}
+
+/// How the store fits the plan as it is in the editor (`buffers`: unsaved text by file).
+#[tauri::command]
+pub fn recorded_status(plan: String, buffers: HashMap<String, String>) -> Status {
+    status(&plan, buffers)
+}
+
+/// Removes the recordings no request of the plan names; returns their ids.
+#[tauri::command]
+pub fn recorded_clean(plan: String, buffers: HashMap<String, String>) -> Result<Vec<String>, String> {
+    let status = status(&plan, buffers);
+    if status.plan_errors {
+        return Err("The plan has errors, so the recordings it uses are not known for sure. Fix them first.".into());
+    }
+    recorded::remove(Path::new(&status.store.dir), &status.store.orphaned)?;
+    Ok(status.store.orphaned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store(name: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("bt-studio-recorded-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let plan = dir.join("shop.yaml");
+        std::fs::write(&plan, "version: 3\nname: Shop\nflows:\n  main:\n    steps:\n      - request: {url: 'http://localhost/a', rec: ka1}\n      - request: {url: 'http://localhost/b', rec: kb2}\n").unwrap();
+        let recording = |id: &str, body: Body| recorded::Recording {
+            version: recorded::VERSION,
+            id: id.into(),
+            request: recorded::Request { method: "GET".into(), url: format!("http://localhost/{id}"), ..Default::default() },
+            response: recorded::Response { status: 200, headers: vec!["Content-Type: application/json".into()], body: Some(body), ..Default::default() },
+            ..Default::default()
+        };
+        recorded::save(&dir.join("shop.recorded"), &[
+            recording("ka1", Body::new("application/json", b"{\"a\":1}".to_vec())),
+            recording("kb2", Body::new("image/png", vec![0x89, 0, 1])),
+            recording("kc3", Body::new("text/plain", vec![b'x'; SHOWN_LIMIT + 10])),
+        ]).unwrap();
+        (dir, plan)
+    }
+
+    #[test]
+    fn a_recording_is_shown_with_its_body_as_text_or_as_what_is_known() {
+        let (dir, plan) = store("read");
+        let plan = plan.to_string_lossy().into_owned();
+        let text = recorded_read(plan.clone(), "ka1".into()).unwrap();
+        assert_eq!(text["response"]["status"], 200);
+        assert_eq!(text["response"]["body"], json!({"mimeType": "application/json", "size": 7, "text": "{\"a\":1}"}));
+        assert_eq!(text["request"]["body"], Value::Null);
+        let binary = recorded_read(plan.clone(), "kb2".into()).unwrap();
+        assert_eq!(binary["response"]["body"], json!({"mimeType": "image/png", "size": 3, "binary": true}));
+        // A long text from its own file is cut for the interface.
+        let long = recorded_read(plan.clone(), "kc3".into()).unwrap();
+        assert_eq!(long["response"]["body"]["truncated"], true);
+        assert_eq!(long["response"]["body"]["text"].as_str().unwrap().len(), SHOWN_LIMIT);
+        assert_eq!(long["response"]["body"]["size"], SHOWN_LIMIT + 10);
+        assert!(recorded_read(plan, "nope".into()).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn orphans_follow_the_editor_text_and_are_not_removed_from_a_plan_with_errors() {
+        let (dir, plan) = store("clean");
+        let path = plan.to_string_lossy().into_owned();
+        let saved = recorded_status(path.clone(), HashMap::new());
+        assert_eq!((saved.store.orphaned.clone(), saved.plan_errors), (vec!["kc3".to_owned()], false));
+        // Unsaved: the second request is deleted and the first one copied with its id.
+        let edited = "version: 3\nname: Shop\nflows:\n  main:\n    steps:\n      - request: {url: 'http://localhost/a', rec: ka1}\n      - request: {url: 'http://localhost/c', rec: ka1}\n      - request: {url: 'http://localhost/d', rec: kd4}\n";
+        let unsaved = recorded_status(path.clone(), HashMap::from([(path.clone(), edited.to_owned())]));
+        assert_eq!(unsaved.store.orphaned, ["kb2", "kc3"]);
+        assert_eq!(unsaved.store.shared, ["ka1"]);
+        assert_eq!(unsaved.store.missing, ["kd4"]);
+        // A plan that cannot be read names no recording: nothing may be removed then.
+        let broken = HashMap::from([(path.clone(), "version: 3\nname: [".to_owned())]);
+        assert!(recorded_status(path.clone(), broken.clone()).plan_errors);
+        assert!(recorded_clean(path.clone(), broken).is_err());
+        assert_eq!(recorded::stored(&dir.join("shop.recorded")).len(), 3);
+        assert_eq!(recorded_clean(path.clone(), HashMap::new()).unwrap(), ["kc3"]);
+        assert_eq!(recorded::stored(&dir.join("shop.recorded")).keys().collect::<Vec<_>>(), ["ka1", "kb2"]);
+        assert!(recorded_clean(path, HashMap::new()).unwrap().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
