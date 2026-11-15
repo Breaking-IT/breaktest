@@ -41,7 +41,6 @@
     visit(nodes); return result;
   });
   const selectedNode = $derived(flattened.find(node => key(node) === selected));
-  const outer = $derived(selectedNode && flattened.find(node => (node.file ?? "") === (selectedNode.file ?? "") && node.path.join("/") === selectedNode.path.slice(0, -3).join("/") && node.kind !== "flow"));
   function begin(event: PointerEvent, node: OutlineNode) {
     movedPointer = false;
     if (event.button !== 0 || !current || !movable(node)) return;
@@ -144,8 +143,7 @@
 
 <svelte:window onpointermove={movePointer} onpointerup={release} onpointercancel={cancel} onblur={cancel} onkeydown={(event) => { if (event.key === "Escape") { cancel(); menu = null; } }} />
 
-<div class="tree-tools"><button class="ghost" onclick={(event) => context(event, selectedNode ?? null)}>Add…</button><button class="ghost" onclick={() => all(true)}>Expand all</button><button class="ghost" onclick={() => all(false)}>Collapse all</button><button class="ghost" disabled={!outer || !selectedNode || !current} title="Move the selected step before its enclosing controller" onclick={() => { if (selectedNode && outer) onMove(selectedNode, outer, "before"); }}>Move out ↑</button></div>
-<p class="drag-hint">Drop above/below a row to reorder · middle to nest</p>
+<div class="tree-tools"><button class="ghost" onclick={(event) => context(event, selectedNode ?? null)}>Add…</button><button class="ghost" onclick={() => all(true)}>Expand all</button><button class="ghost" onclick={() => all(false)}>Collapse all</button></div>
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="outline-tree" oncontextmenu={(event) => context(event, null)}>
   {#each sections as section (section.id)}
@@ -273,7 +271,6 @@
     text-overflow: ellipsis;
   }
 
-  .drag-hint { margin: 0 10px 6px; color: var(--dim); font-size: 10px; }
   .dragging { opacity: .45; }
   .drop-before { box-shadow: inset 0 2px var(--accent); }
   .drop-after { box-shadow: inset 0 -2px var(--accent); }
