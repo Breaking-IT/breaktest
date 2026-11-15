@@ -3,7 +3,7 @@
   import { backend, isPreview, nodeKey, fileNodes, type FileEntry, type Backend, type Checked, type ImportNote, type JmxImported, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
   import { groupNotes, noteTarget } from "./lib/jmx-report";
   import { newProjectFiles } from "./lib/new-project";
-  import { moveNode, insertNode, toggleEnabled, canDisable, removeNode, setDefaultProfile, type Placement } from "./lib/plan-edit";
+  import { moveNode, insertNode, toggleEnabled, canDisable, removeNode, setDefaultProfile, newItemFile, type Placement } from "./lib/plan-edit";
   import PlanSearch from "./lib/PlanSearch.svelte";
   import Workspace from "./lib/Workspace.svelte";
   import Assistant from "./lib/Assistant.svelte";
@@ -74,7 +74,8 @@
   let summary = $state<Summary | null>(null);
   let logs = $state<string[]>([]);
   let exitCode = $state<number | null | undefined>(undefined);
-  let test = $state<string | null>(null);
+  // The list of tests that Run drops down when the plan has more than one.
+  let runMenuOpen = $state(false);
 
   async function syncAgent() {
     if (isPreview || !path) return;
@@ -239,7 +240,6 @@
     checkedText = snapshot;
     // Keep the selection on the same item when the text around it changed.
     if (selected) selected = findNode(tree, nodeKey(selected));
-    if (test && !result.tests.some(([id]) => id === test)) test = null;
   }
 
   async function openPath(target: string) {
@@ -261,7 +261,6 @@
       }
       selected = null;
       flags = [];
-      test = null;
       message = "";
       files = [];
       await refreshFiles();
@@ -379,7 +378,7 @@
     plan = path = null;
     activeFile = ""; others = {}; text = savedText = checkedText = "";
     checked = { name: null, diagnostics: [], outline: [], tests: [] };
-    selected = null; flags = []; test = null; jmx = null; jmxOpen = false; files = []; message = "";
+    selected = null; flags = []; jmx = null; jmxOpen = false; files = []; message = "";
   }
 
   // The application menu (and its shortcuts) run the same actions as the buttons.
@@ -389,7 +388,7 @@
     "find-replace": () => { if (path) searchOpen = true; }, palette: () => (palette = true),
     "toggle-mode": () => (view = view === "yaml" ? "ui" : "yaml"), "toggle-chat": () => (assistantOpen = !assistantOpen), "next-problem": nextProblem,
     "theme-system": () => (theme = "system"), "theme-light": () => (theme = "light"), "theme-dark": () => (theme = "dark"),
-    validate: () => start(true), run: () => start(false), stop, "csv-results": chooseCsv,
+    validate: () => start(true), run: runPressed, stop, "csv-results": chooseCsv,
     "correlation-rules": () => (rulesOpen = true), "inline-scripts": inlineAllScripts, "jmx-report": () => { if (jmx) jmxOpen = true; },
     shortcuts: () => (help = true),
     "recent-clear": () => { recentPlans = []; storeRecentPlans(recentPlans); },
@@ -408,8 +407,21 @@
     void invoke("menu_state", { hasPlan: path !== null, running, hasJmx: !!jmx }).catch(() => {});
   });
 
-  async function start(validate: boolean) {
+  /** Run: there is no default test. With one test Run starts it; with more, it drops down the
+   * list of tests to pick one. */
+  function runPressed() {
+    if (running) return;
+    const tests = checked.tests.map(([id]) => id);
+    if (tests.length === 1) void start(false, tests[0]);
+    else if (tests.length) runMenuOpen = !runMenuOpen;
+    else message = "Add a test to run: Tests › +";
+  }
+
+  /** Validate runs every flow once; a load run runs `test`. */
+  async function start(validate: boolean, test: string | null = null) {
+    runMenuOpen = false;
     if (!api || path === null || running) return;
+    if (!validate && !test) { runPressed(); return; }
     if (errors.length) {
       message = `Fix ${errors.length} error${errors.length > 1 ? "s" : ""} first`;
       return;
@@ -429,7 +441,7 @@
     stopping = false;
     engineInfo = "";
     try {
-      await api.start(plan!, test, validate, csv, validate ? (validateOnError === "stop" ? "stopTest" : "continue") : onError==="plan"?null:onError);
+      await api.start(plan!, validate ? null : test, validate, csv, validate ? (validateOnError === "stop" ? "stopTest" : "continue") : onError==="plan"?null:onError);
     } catch (error) {
       running = false;
       logs = [String(error)];
@@ -487,27 +499,26 @@
   }
 
   async function add(target: OutlineNode | null, kind: string, placement: Placement) {
-    if (root && (kind === "flow" || kind === "fragment")) return addFile(kind);
+    if (root && (kind === "flow" || kind === "fragment" || kind === "headers")) return addFile(kind);
     try {
       // Tests, profiles and a single-file plan's flows are written in the plan file.
       if ((target?.file ?? "") !== activeFile) await switchFile(target?.file ?? "");
       if (text !== checkedText) throw new Error("Wait for the outline to finish updating.");
       const result = insertNode(text, target, kind, placement, checked.outline.find((n) => n.kind === "flow")?.detail);
-      changed(result.text); clearTimeout(checkTimer); await recheck();
-      const node = findNode(checked.outline, nodeKey({ file: activeFile, path: result.path }));
-      if (node) select(node);
+      changed(result.text);
+      await selectPath(result.path);
       message = `Added ${kind}`;
     } catch (error) { message = String(error); }
   }
 
-  /** In a project a new flow or shared block is a new file in flows/ or shared/. */
+  /** In a project a new flow, shared transaction or shared header set is a new file in
+   * flows/, shared/transactions/ or shared/headers/. */
   async function addFile(kind: string) {
     if (!api || !root) return;
-    const folder = kind === "flow" ? "flows" : "shared";
-    const taken = new Set(checked.outline.filter((n) => n.file?.startsWith(`${folder}/`)).map((n) => n.file));
-    let id = kind === "flow" ? "flow" : "block", number = 1;
-    while (taken.has(`${folder}/${id}.yaml`)) id = `${kind === "flow" ? "flow" : "block"}${++number}`;
-    const body = kind === "flow" ? `name: New flow\nsteps: []\n` : `steps: []\n`;
+    const { folder, stem, body } = newItemFile(kind);
+    const taken = new Set([...checked.outline.map((n) => n.file), ...(function all(list: FileEntry[]): string[] { return list.flatMap((f) => [f.path, ...all(f.children)]); })(files)]);
+    let id = stem, number = 1;
+    while (taken.has(`${folder}/${id}.yaml`)) id = `${stem}${++number}`;
     try {
       await api.save(`${root}/${folder}/${id}.yaml`, body);
       clearTimeout(checkTimer); await recheck(); await refreshFiles();
@@ -594,7 +605,7 @@
   }
 
   async function select(node: OutlineNode) {
-    if (node.kind === "folder") return;
+    if (node.kind === "folder" || node.kind === "sharedGroup") return;
     // A file opens as text, like in an IDE; the plan file itself is the plan.
     if (node.kind === "file") {
       if (Number(node.detail) > 2_000_000) { message = `${node.file} is too large to edit here`; return; }
@@ -627,12 +638,28 @@
     if(node)void select(node);
   }
 
-  /** The node key of a place in the plan as the engine names it (`flows.<id>.steps…`), which
-   * in a project may be in the flow's or shared block's own file. */
+  /** The node key of a place in the plan as the engine names it (`flows.<id>.steps…`,
+   * `shared.transactions.<id>.steps…`), which in a project may be in the item's own file. */
   function planKey(target: string[]): string {
-    const [collection, id, ...rest] = target;
-    const owner = root && checked.outline.find((n) => n.file && ((collection === "flows" && n.kind === "flow" && n.detail === id) || (collection === "fragments" && n.kind === "fragment" && n.label === id)));
+    const shared = target[0] === "shared";
+    const [id, ...rest] = target.slice(shared ? 2 : 1);
+    const owner = root && checked.outline.find((n) => n.file && ((target[0] === "flows" && n.kind === "flow" && n.detail === id) || (shared && target[1] === "transactions" && n.kind === "fragment" && n.label === id)));
     return owner ? nodeKey({ file: owner.file, path: rest }) : target.join("/");
+  }
+
+  /** Opens a file beside the plan in the editor, as picking it in the file tree does. */
+  async function openFile(file: string) {
+    await refreshFiles();
+    const node = (function find(list: OutlineNode[]): OutlineNode | undefined { for (const n of list) { if (n.kind === "file" && n.file === file) return n; const inside = find(n.children); if (inside) return inside; } })(fileNodes(files));
+    await select(node ?? { kind: "file", label: file.split("/").pop() ?? file, detail: "0", path: ["@file"], file, section: "files", line: 1, children: [] });
+  }
+
+  /** Selects the item at a path of the file in the editor once the outline has caught up. */
+  async function selectPath(target: string[]) {
+    // A check already on its way may answer for older text: check until the outline is current.
+    for (let tries = 0; tries < 5 && checkedText !== text; tries++) { clearTimeout(checkTimer); await recheck(); }
+    const node = findNode(checked.outline, nodeKey({ file: activeFile || undefined, path: target }));
+    if (node) await select(node);
   }
 
   function nextFlag() {
@@ -660,7 +687,7 @@
     { id: "inline-scripts", title: "Store all JavaScript inline in YAML", run: inlineAllScripts },
     { id: "search-plan", title: "Search, flags and replace", keys: `${mod}⇧F`, run: () => (searchOpen = true) },
     { id: "validate", title: "Validate", hint: "run every flow once and show each request", keys: `${mod}↵`, run: () => start(true) },
-    { id: "run", title: "Run", hint: "start the load", keys: `${mod}R`, run: () => start(false) },
+    { id: "run", title: "Run", hint: "start the load of a test", keys: `${mod}R`, run: runPressed },
     { id: "stop", title: "Stop", keys: `${mod}.`, run: stop },
     { id: "save", title: "Save", hint: "the file in the editor", keys: `${mod}S`, run: saveCurrent },
     { id: "open", title: "Open plan…", keys: `${mod}O`, run: open },
@@ -677,7 +704,7 @@
     { id: "theme-light", title: "Appearance: light", run: () => (theme = "light") },
     { id: "theme-dark", title: "Appearance: dark", run: () => (theme = "dark") },
     { id: "theme-system", title: "Appearance: follow the system", run: () => (theme = "system") },
-    ...checked.tests.map(([id]) => ({ id: `test-${id}`, title: `Use test: ${id}`, run: () => (test = id) })),
+    ...checked.tests.map(([id]) => ({ id: `test-${id}`, title: `Run test: ${id}`, run: () => start(false, id) })),
     ...flatten(checked.outline).map(({ node, trail }) => ({ id: `go-${nodeKey(node)}`, title: node.label, hint: `${node.kind}${trail ? ` · ${trail}` : ""}${node.file ? ` · ${node.file}` : ""} · line ${node.line}`, run: () => void select(node) })),
   ]);
 
@@ -701,6 +728,7 @@
       help = true;
     } else if (event.key === "Escape") {
       help = false;
+      runMenuOpen = false;
     }
   }
 
@@ -750,10 +778,6 @@
         <button class:on={view === "ui"} onclick={() => (view = "ui")} role="tab" aria-selected={view === "ui"}>UI</button>
         <button class:on={view === "yaml"} onclick={() => (view = "yaml")} role="tab" aria-selected={view === "yaml"}>YAML</button>
       </div>
-      <select bind:value={test} title="Test to run">
-        <option value={null}>Enabled test</option>
-        {#each checked.tests as [id] (id)}<option value={id}>{id}</option>{/each}
-      </select>
       <div class="joined" title="Validate runs every flow once. Choose whether it carries on after a failed request or stops at the first one.">
         <button onclick={() => start(true)} disabled={running}>Validate <kbd>{mod}↵</kbd></button>
         <select aria-label="When a request fails during validation" bind:value={validateOnError} disabled={running}>
@@ -763,7 +787,15 @@
       {#if running}
         <button onclick={stop} disabled={stopping}>{stopping ? "Finishing…" : "Stop"} <kbd>{mod}.</kbd></button>
       {:else}
-        <button class="primary" onclick={() => start(false)}>Run <kbd>{mod}R</kbd></button>
+        <div class="run-picker">
+          <button class="primary" onclick={runPressed} aria-haspopup={checked.tests.length > 1 ? "menu" : undefined} aria-expanded={checked.tests.length > 1 ? runMenuOpen : undefined} title={checked.tests.length === 1 ? `Run test ${checked.tests[0][0]}` : checked.tests.length ? "Choose the test to run" : "The plan has no test yet"}>Run{checked.tests.length > 1 ? " ▾" : ""} <kbd>{mod}R</kbd></button>
+          {#if runMenuOpen}
+            <button class="menu-backdrop" aria-label="Close the list of tests" onclick={() => runMenuOpen = false}></button>
+            <div class="run-menu" role="menu" aria-label="Test to run">
+              {#each checked.tests as [id] (id)}<button role="menuitem" onclick={() => start(false, id)}>{id}<span class="dim">{checked.outline.find((n) => n.kind === "test" && n.label === id)?.detail ?? ""}</span></button>{/each}
+            </div>
+          {/if}
+        </div>
       {/if}
     {/if}
     <button class="ghost theme" onclick={nextTheme} title="Appearance: {theme === "system" ? "follows the system" : theme}. Click to change.">{theme === "light" ? "☀" : theme === "dark" ? "☾" : "◐"}</button>
@@ -778,7 +810,7 @@
       <span title={engineInfo || "Validate and Run launch the standalone bt process"}>{isPreview ? "Preview engine (simulated)" : engineInfo || "Standalone bt engine"}</span>
       <span class="spacer"></span>
       <label class="run-error">Run on error <select aria-label="On error during a load run" bind:value={onError} disabled={running} title="What a user does after a failed request in a load run">
-        <option value="plan">as the plan says</option><option value="continue">continue</option><option value="nextIteration">next iteration</option><option value="stopUser">stop user</option><option value="stopTest">stop test</option>
+        <option value="plan">as each flow says</option><option value="continue">continue</option><option value="stop">end the iteration</option><option value="stopUser">stop the user</option><option value="stopTest">stop the test</option>
       </select></label>
       {#if summary?.csv?.error}<span class="bad" title={summary.csv.error}>CSV incomplete: {summary.csv.error}</span>{:else if summary?.csv?.rows !== undefined}<span>{summary.csv.rows} CSV rows saved</span>{/if}
       <button onclick={chooseCsv} disabled={running}>CSV results…</button>
@@ -832,7 +864,7 @@
         <div class="pane" class:hidden={!textView}>
           <Editor bind:this={yamlEditor} {text} diagnostics={activeDiagnostics} onChange={changed} project={editorProject} />
         </div>
-        {#if !textView}<div class="pane"><Inspector node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} api={api!} planPath={plan!} onEdit={changed} /></div>{/if}
+        {#if !textView}<div class="pane"><Inspector node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} api={api!} planPath={plan!} onEdit={changed} outline={checked.outline} planText={activeFile === "" ? text : others[plan!]?.text ?? ""} folder={base} files={(function all(list: FileEntry[]): string[] { return list.flatMap((f) => f.dir ? all(f.children) : [f.path]); })(files)} onOpenFile={(file) => void openFile(file)} onSelectPath={(target) => void selectPath(target)} onFilesChanged={() => void refreshFiles()} /></div>{/if}
       {/snippet}
       {#snippet chat()}<Assistant path={plan!} preview={isPreview} sync={syncAgent} onClose={()=>assistantOpen=false} onUndo={lastAgentEdit?.after===text ? ()=>{changed(lastAgentEdit!.before);lastAgentEdit=null;} : undefined} />{/snippet}
       {#snippet results()}<Results onNavigate={navigateSample} mode={runMode} {pending} {phase} {running} {samples} {ticks} {summary} {logs} {exitCode} />{/snippet}
@@ -990,6 +1022,11 @@
   .run-settings button, .run-settings select { font-size: 11px; padding: 2px 6px; }
   .run-error { display: flex; align-items: center; gap: 6px; color: var(--dim); }
   .joined { display: flex; }
+  .run-picker { position: relative; }
+  .run-picker .menu-backdrop { position: fixed; inset: 0; z-index: 199; background: transparent; border: 0; border-radius: 0; }
+  .run-menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 200; display: flex; flex-direction: column; min-width: 200px; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 30px #0006; }
+  .run-menu button { justify-content: space-between; gap: 16px; border: 0; padding: 6px 10px; }
+  .run-menu .dim { color: var(--dim); font-size: 11px; }
   .joined button { border-radius: 6px 0 0 6px; }
   .joined select { border-radius: 0 6px 6px 0; border-left: 0; background: var(--raised); color: var(--dim); font-size: 12px; }
 

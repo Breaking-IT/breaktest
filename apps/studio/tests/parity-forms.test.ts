@@ -65,7 +65,7 @@ test('once blocks and fragments insert and move steps with their actual sequence
   assert.equal(parseDocument(request.text).toJS().flows.browse.steps[0].once[0].request.path,'/');
   const fragment=insertNode(request.text,null,'fragment');
   const moved=moveNode(fragment.text,{kind:'request',path:request.path},{kind:'fragment',path:fragment.path},'inside');
-  assert.equal(parseDocument(moved.text).toJS().fragments.fragment.steps[0].request.path,'/');
+  assert.equal(parseDocument(moved.text).toJS().shared.transactions.transaction.steps[0].request.path,'/');
   assert.deepEqual(parseDocument(moved.text).toJS().flows.browse.steps[0].once,[]);
   const seeded=arrayItemSeed(['flows','browse','setup'],schemaAt(['flows','browse','setup',0]));
   assert.deepEqual(seeded,{request:{path:'/'}});
@@ -117,18 +117,29 @@ test('browser outline exposes parity nodes at native document paths',async()=>{
       - once:
           - choose: {by: random, options: [{steps: [{dummy: {name: A}}]}]}
     teardown: [{stop: user}]
-fragments:
-  reusable: {steps: []}
+shared:
+  headers:
+    api: {Accept: application/json}
+  transactions:
+    reusable: {steps: []}
 tests:
-  load: {workloads: [{flow: main, users: 1}]}
+  load: {duration: 1m, flows: [{flow: main, name: Main users, stages: [{users: 3}]}]}
+profiles:
+  local: {default: true}
 `);
   const outline=previewOutline(doc);
-  assert.equal(outline[0].kind,'defaults');
+  assert.deepEqual(outline.map(n=>[n.kind,n.section]),[['flow','flows'],['fragment','shared'],['test','tests'],['headerProfile','shared'],['profile','profiles']]);
+  assert.ok(!outline.some(n=>n.kind==='defaults'));
   const flow=outline.find(n=>n.kind==='flow')!;
   assert.deepEqual(flow.children.map(n=>n.kind),['counter','once','stop']);
   assert.deepEqual(flow.children[1].children[0].children[0].path,['flows','main','steps','0','once','0','choose','options','0','steps','0','dummy']);
-  assert.deepEqual(outline.find(n=>n.kind==='test')!.children[0].path,['tests','load','workloads','0']);
-  assert.ok(outline.some(n=>n.kind==='fragment'));
+  const test=outline.find(n=>n.kind==='test')!;
+  assert.deepEqual(test.children[0].path,['tests','load','flows','0']);
+  assert.equal(test.children[0].label,'Main users');
+  assert.equal(test.children[0].detail,'3 users');
+  assert.equal(test.detail,'1m');
+  assert.deepEqual(outline.find(n=>n.kind==='fragment')!.path,['shared','transactions','reusable']);
+  assert.deepEqual(outline.find(n=>n.kind==='headerProfile')!.path,['shared','headers','api']);
 });
 
 test('const-based enums choose the existing value and complete all choices',()=>{

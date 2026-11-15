@@ -30,10 +30,8 @@ test('disable preserves scalar and controller nodes, comments, order and drag/dr
   assert.equal(parse(controller).flows.main.steps[0].enabled, false);
 });
 
-test('new elements omit optional defaults and test enabling removes the flag', ()=>{
-  let text = 'flows: {main: {steps: []}}\ntests: {load: {enabled: false, workloads: []}}\n';
+test('new elements omit optional defaults', ()=>{
+  let text = 'flows: {main: {steps: []}}\ntests: {load: {duration: 1m, flows: []}}\n';
   for(const kind of ['request','parallel','while','if']) text=insertNode(text,{kind:'flow',path:['flows','main']},kind).text;
-  for(const unnecessary of ['method:', 'maxConcurrency:', 'maxIterations:', 'else:']) assert(!text.includes(unnecessary));
-  text=toggleEnabled(text,{kind:'test',path:['tests','load']});
-  assert(!text.includes('enabled:'));
+  for(const unnecessary of ['method:', 'maxConcurrency:', 'maxIterations:', 'else:', 'enabled:']) assert(!text.includes(unnecessary));
 });

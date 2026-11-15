@@ -2,15 +2,20 @@ import { isMap, isSeq, parseDocument, type Node } from "yaml";
 
 export type Placement = "before" | "inside" | "after";
 export type TreeNode = { kind: string; path: string[] };
+/** Named items of a plan: a key in a mapping rather than an entry in a list. A shared
+ * transaction (`fragment`) and a shared header set (`headerProfile`) sit under `shared`. */
+const named = ["flow", "fragment", "headerProfile", "profile", "test"];
+/** Where a named item of each kind is written in a plan file. */
+export const collectionOf: Record<string, string[]> = { flow: ["flows"], fragment: ["shared", "transactions"], headerProfile: ["shared", "headers"], profile: ["profiles"], test: ["tests"] };
 const containers = new Set(["flow", "fragment", "transaction", "parallel", "background", "retry", "repeat", "while", "forEach", "group", "once", "percent", "timeBox"]);
 export function movable(node: TreeNode): boolean {
   // A flow or shared block that is a whole file of a project has nowhere to move to.
   if (!node.path.length) return false;
-  return ["flow", "fragment", "profile", "test", "workload"].includes(node.kind) || /^\d+$/.test(node.path.at(-2) ?? "");
+  return [...named, "workload"].includes(node.kind) || /^\d+$/.test(node.path.at(-2) ?? "");
 }
 export function accepts(source: TreeNode, target: TreeNode, placement: Placement): boolean {
   if (!movable(source) || source.path.every((s, i) => target.path[i] === s)) return false;
-  if (["flow", "fragment", "profile", "test"].includes(source.kind)) return placement !== "inside" && source.kind === target.kind;
+  if (named.includes(source.kind)) return placement !== "inside" && source.kind === target.kind;
   if (source.kind === "workload") return placement === "inside" ? target.kind === "test" : target.kind === "workload";
   if (placement === "inside") return containers.has(target.kind) || target.kind === "if";
   return /^\d+$/.test(target.path.at(-2) ?? "") && target.kind !== "workload";
@@ -22,11 +27,11 @@ export function moveNode(text: string, source: TreeNode, target: TreeNode, place
   const doc = parseDocument(text);
   if (doc.errors.length) throw new Error("Fix the YAML errors before moving items.");
   function serialize() {
-    const next = doc.toString({ lineWidth: 0 });
+    const next = doc.toString({ lineWidth: 0, flowCollectionPadding: false });
     try { parseDocument(next).toJS(); } catch { throw new Error("This move would put a YAML alias before its anchor."); }
     return next;
   }
-  const mapped = ["flow", "fragment", "profile", "test"].includes(source.kind);
+  const mapped = named.includes(source.kind);
   const sourcePath = mapped || source.kind === "workload" ? source.path : source.path.slice(0, -1);
   const parent = doc.getIn(sourcePath.slice(0, -1), true);
   let moved: unknown;
@@ -50,7 +55,7 @@ export function moveNode(text: string, source: TreeNode, target: TreeNode, place
   selected = source.kind === "workload" ? moved : isMap(moved) ? moved.get(source.kind, true) : undefined;
   if (!selected) throw new Error("The outline changed. Select the item again.");
   const targetPath = placement === "inside"
-    ? target.kind === "once" ? target.path : [...target.path, target.kind === "test" ? "workloads" : target.kind === "if" ? "then" : "steps"]
+    ? target.kind === "once" ? target.path : [...target.path, target.kind === "test" ? "flows" : target.kind === "if" ? "then" : "steps"]
     : (target.kind === "workload" ? target.path.slice(0, -1) : target.path.slice(0, -2));
   let destination = doc.getIn(targetPath, true);
   if (destination === undefined && placement === "inside") {
@@ -92,7 +97,7 @@ export const elements = [
   { kind: "choose", label: "Choose a branch", value: { by: "random", options: [{ steps: [] }, { steps: [] }] } },
   { kind: "timeBox", label: "Time box", value: { for: "10s", steps: [] } },
   { kind: "stop", label: "Stop / loop action", value: "iteration" },
-  { kind: "call", label: "Call fragment", value: "fragment" },
+  { kind: "call", label: "Call shared transaction", value: "transaction" },
   { kind: "dummy", label: "Synthetic sample", value: { name: "New sample", status: 200 } },
   { kind: "sample", label: "Timed script sample", value: { name: "New script sample", script: { inline: "// Add your JavaScript here\n" } } },
   { kind: "counter", label: "Counter variable", value: { variable: "counter", start: 1 } },
@@ -104,6 +109,35 @@ export const elements = [
   { kind: "csv", label: "CSV data source", value: { file: "data.csv" } },
   { kind: "include", label: "Include file", value: "steps.yaml" },
 ];
+/** The order writers keep for the keys of a plan file. */
+const topOrder = ["version", "name", "description", "seed", "tests", "profiles", "shared", "flows"];
+/** Adds a missing top-level mapping at its place in that order. */
+function topLevel(doc: ReturnType<typeof parseDocument>, key: string) {
+  if (doc.has(key) || !isMap(doc.contents)) return;
+  const items = doc.contents.items;
+  const rank = topOrder.indexOf(key);
+  let index = items.findIndex(pair => { const other = topOrder.indexOf(String(pair.key)); return other > rank; });
+  if (index < 0) index = items.length;
+  items.splice(index, 0, doc.createPair(key, doc.createNode({})));
+}
+/** Named items the explorer adds, by the kind asked for. */
+const insertKinds: Record<string, string> = { test: "test", profile: "profile", flow: "flow", fragment: "fragment", headers: "headerProfile", headerProfile: "headerProfile" };
+/** What a new named item starts as. A test runs the first flow once, for a minute; the first
+ * profile is the default one. */
+function seedOf(kind: string, flow: string, first: boolean): unknown {
+  if (kind === "test") return { duration: "1m", flows: [{ flow, loops: 1 }] };
+  if (kind === "profile") return first ? { default: true } : {};
+  if (kind === "flow") return { name: "New flow", steps: [] };
+  if (kind === "fragment") return { steps: [] };
+  return {};
+}
+/** The text of a new file in a project for a named item: flows/<id>.yaml,
+ * shared/transactions/<id>.yaml or shared/headers/<id>.yaml. */
+export function newItemFile(kind: string): { folder: string; stem: string; body: string } {
+  if (kind === "flow") return { folder: "flows", stem: "flow", body: "name: New flow\nsteps: []\n" };
+  if (kind === "headers" || kind === "headerProfile") return { folder: "shared/headers", stem: "headers", body: "{}\n" };
+  return { folder: "shared/transactions", stem: "transaction", body: "steps: []\n" };
+}
 export function canInsert(target: TreeNode | null): boolean {
   return !!target && (containers.has(target.kind) || target.kind === "if" || /^\d+$/.test(target.path.at(-2) ?? ""));
 }
@@ -111,28 +145,19 @@ export function canInsert(target: TreeNode | null): boolean {
 export function insertNode(text: string, target: TreeNode | null, kind: string, placement: Placement = "inside", flow?: string): { text: string; path: string[] } {
   const doc = parseDocument(text);
   if (doc.errors.length) throw new Error("Fix the YAML syntax before adding elements.");
-  if (kind === "test" || kind === "profile") {
-    const collection = kind === "test" ? "tests" : "profiles";
-    if (!isMap(doc.get(collection, true))) doc.set(collection, doc.createNode({}));
-    const entries = doc.get(collection, true);
-    if (!isMap(entries)) throw new Error(`${collection} must be a mapping.`);
-    let id = kind, number = 1;
-    while (entries.has(id)) id = `${kind}${++number}`;
+  const item = insertKinds[kind];
+  if (item) {
+    const collection = collectionOf[item];
+    if (!isMap(doc.getIn(collection, true))) { topLevel(doc, collection[0]); doc.setIn(collection, doc.createNode({})); }
+    const entries = doc.getIn(collection, true);
+    if (!isMap(entries)) throw new Error(`${collection.join(".")} must be a mapping.`);
+    const stem = { flow: "flow", fragment: "transaction", headerProfile: "headers", profile: "profile", test: "test" }[item]!;
+    let id = stem, number = 1;
+    while (entries.has(id)) id = `${stem}${++number}`;
     const flows = doc.get("flows", true);
     const firstFlow = flow ?? (isMap(flows) && flows.items.length ? String(flows.items[0].key) : "main");
-    // The first profile is the default one: validation and workloads that name none use it.
-    entries.set(id, doc.createNode(kind === "test" ? { workloads: [{ flow: firstFlow, users: 1, iterations: 1 }] } : entries.items.length ? { variables: {} } : { default: true, variables: {} }));
-    return { text: doc.toString({ lineWidth: 0 }), path: [collection, id] };
-  }
-  if (kind === "flow" || kind === "fragment") {
-    const collection = kind === "flow" ? "flows" : "fragments";
-    if (!doc.has(collection)) doc.set(collection, doc.createNode({}));
-    const flows = doc.get(collection, true);
-    if (!isMap(flows)) throw new Error(`${collection} must be a mapping.`);
-    let id = kind, number = 1;
-    while (flows.has(id)) id = `${kind}${++number}`;
-    flows.set(id, doc.createNode(kind === "flow" ? { name: "New flow", steps: [] } : { steps: [] }));
-    return { text: doc.toString({ lineWidth: 0 }), path: [collection, id] };
+    entries.set(id, doc.createNode(seedOf(item, firstFlow, entries.items.length === 0)));
+    return { text: doc.toString({ lineWidth: 0, flowCollectionPadding: false }), path: [...collection, id] };
   }
   const element = elements.find(e => e.kind === kind);
   if (!element || !canInsert(target) || !target) throw new Error("Select a flow, controller or step first.");
@@ -141,10 +166,12 @@ export function insertNode(text: string, target: TreeNode | null, kind: string, 
   let list = doc.getIn(path, true);
   if (list === undefined && nested) { doc.setIn(path, doc.createNode([])); list = doc.getIn(path, true); }
   if (!isSeq(list)) throw new Error("The destination is not an editable step list.");
+  // Steps are written as a block list, also when the list was an empty `steps: []`.
+  if (!list.items.length) list.flow = false;
   const index = nested ? list.items.length : Number(target.path.at(-2)) + (placement === "before" ? 0 : 1);
   if (!Number.isInteger(index) || index < 0 || index > list.items.length) throw new Error("Select the destination again.");
   list.items.splice(index, 0, doc.createNode({ [kind]: element.value }));
-  return { text: doc.toString({ lineWidth: 0 }), path: [...path, String(index), kind] };
+  return { text: doc.toString({ lineWidth: 0, flowCollectionPadding: false }), path: [...path, String(index), kind] };
 }
 
 export const elementGroups = [
@@ -154,26 +181,25 @@ export const elementGroups = [
   {label: 'Data and configuration', kinds: ['csv', 'set', 'counter', 'random', 'include', 'call']},
 ];
 export function canDisable(node: TreeNode | null): boolean {
-  return !!node && (node.kind === 'test' || /^\d+$/.test(node.path.at(-2) ?? '')) && node.kind !== 'workload';
+  return !!node && /^\d+$/.test(node.path.at(-2) ?? '') && node.kind !== 'workload';
 }
 export function toggleEnabled(text: string, node: TreeNode): string {
-  if (!canDisable(node)) throw new Error('Select a step or test to enable or disable.');
+  if (!canDisable(node)) throw new Error('Select a step to enable or disable.');
   const doc = parseDocument(text);
   if (doc.errors.length) throw new Error('Fix the YAML syntax before disabling elements.');
-  const path = node.kind === 'test' ? node.path : node.path.slice(0, -1);
+  const path = node.path.slice(0, -1);
   const target = doc.getIn(path, true);
   if (!isMap(target)) throw new Error('The element changed. Select it again.');
   if (target.get('enabled') === false) target.delete('enabled');
   else target.set('enabled', false);
-  return doc.toString({lineWidth: 0});
+  return doc.toString({lineWidth: 0, flowCollectionPadding: false});
 }
 
-const mapped = ["flow", "fragment", "test", "profile", "headerProfile"];
-/** Whether a node can be taken out of its file: steps, workloads and named top-level items. */
+/** Whether a node can be taken out of its file: steps, workloads and named items. */
 export function canRemove(node: TreeNode | null): boolean {
   if (!node || !node.path.length) return false;
   if (node.kind === "workload") return true;
-  if (mapped.includes(node.kind)) return node.path.length === 2;
+  if (named.includes(node.kind)) return node.path.length === collectionOf[node.kind].length + 1;
   return /^\d+$/.test(node.path.at(-2) ?? "");
 }
 /** Removes a node and its comments; a collection left empty is removed with it. */
@@ -181,12 +207,16 @@ export function removeNode(text: string, node: TreeNode): string {
   if (!canRemove(node)) throw new Error("This item cannot be removed.");
   const doc = parseDocument(text);
   if (doc.errors.length) throw new Error("Fix the YAML syntax before removing elements.");
-  const path = node.kind === "workload" || mapped.includes(node.kind) ? node.path : node.path.slice(0, -1);
+  const path = node.kind === "workload" || named.includes(node.kind) ? node.path : node.path.slice(0, -1);
   if (!doc.hasIn(path)) throw new Error("The outline changed. Select the item again.");
   doc.deleteIn(path);
-  const parent = doc.getIn(path.slice(0, -1), true);
-  if (mapped.includes(node.kind) && isMap(parent) && parent.items.length === 0) doc.deleteIn(path.slice(0, -1));
-  return doc.toString({ lineWidth: 0 });
+  // An emptied collection goes too, and `shared` when nothing is left in it.
+  for (let up = path.slice(0, -1); named.includes(node.kind) && up.length; up = up.slice(0, -1)) {
+    const parent = doc.getIn(up, true);
+    if (!isMap(parent) || parent.items.length) break;
+    doc.deleteIn(up);
+  }
+  return doc.toString({ lineWidth: 0, flowCollectionPadding: false });
 }
 /** Marks one profile `default: true` and takes the mark off the others. */
 export function setDefaultProfile(text: string, id: string): string {
@@ -196,8 +226,26 @@ export function setDefaultProfile(text: string, id: string): string {
   if (!isMap(profiles) || !profiles.has(id)) throw new Error(`Profile ${id} is not in this file.`);
   for (const pair of profiles.items) {
     const name = String(pair.key);
-    if (name === id) { if (isMap(pair.value)) pair.value.set("default", true); else doc.setIn(["profiles", name], doc.createNode({ default: true })); }
+    // `default: true` is the first key of a profile.
+    if (name === id) { if (isMap(pair.value)) { if (!pair.value.has("default")) pair.value.items.unshift(doc.createPair("default", true)); else pair.value.set("default", true); } else doc.setIn(["profiles", name], doc.createNode({ default: true })); }
     else if (isMap(pair.value)) pair.value.delete("default");
   }
-  return doc.toString({ lineWidth: 0 });
+  return doc.toString({ lineWidth: 0, flowCollectionPadding: false });
+}
+/** Copies a profile under a new id, after the original. Profiles stand alone, so the copy
+ * holds every setting itself; it is never the default one. */
+export function duplicateProfile(text: string, id: string): { text: string; path: string[] } {
+  const doc = parseDocument(text);
+  if (doc.errors.length) throw new Error("Fix the YAML syntax before editing profiles.");
+  const profiles = doc.get("profiles", true);
+  if (!isMap(profiles)) throw new Error(`Profile ${id} is not in this file.`);
+  const index = profiles.items.findIndex(pair => String(pair.key) === id);
+  if (index < 0) throw new Error(`Profile ${id} is not in this file.`);
+  let copy = `${id}-copy`, number = 1;
+  while (profiles.has(copy)) copy = `${id}-copy${++number}`;
+  const original = profiles.items[index].value;
+  const clone = isMap(original) ? original.clone() : doc.createNode({});
+  if (isMap(clone)) clone.delete("default");
+  profiles.items.splice(index + 1, 0, doc.createPair(copy, clone));
+  return { text: doc.toString({ lineWidth: 0, flowCollectionPadding: false }), path: ["profiles", copy] };
 }

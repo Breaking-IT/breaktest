@@ -1,5 +1,6 @@
 <script lang="ts">
-  // The plan as a tree, in sections: settings, tests, flows, shared blocks, profiles, files.
+  // The plan as a tree, in sections: tests, flows, shared (header sets and transactions),
+  // profiles, files.
   import { tick } from "svelte";
   import { nodeKey, type OutlineNode } from "./backend";
   import { accepts, movable, canInsert, canDisable, canRemove, elements, elementGroups, type Placement } from "./plan-edit";
@@ -7,24 +8,28 @@
 
   let { nodes, selected, onSelect, onMove, onAdd, onNew, flags = [], onToggleFlag, onToggleEnabled, onRemove, onDefaultProfile, current = true }: { nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onNew: () => void; flags?: string[]; onToggleFlag: (node: OutlineNode) => void; onToggleEnabled: (node: OutlineNode) => void; onRemove: (node: OutlineNode) => void; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
   const SECTIONS: { id: string; label: string; add?: string }[] = [
-    { id: "settings", label: "Settings" },
     { id: "tests", label: "Tests", add: "test" },
     { id: "flows", label: "Flows", add: "flow" },
-    { id: "shared", label: "Shared", add: "fragment" },
+    { id: "shared", label: "Shared" },
     { id: "profiles", label: "Profiles", add: "profile" },
     { id: "files", label: "Files" },
   ];
-  const fallback: Record<string, string> = { defaults: "settings", test: "tests", flow: "flows", fragment: "shared", headerProfile: "shared", profile: "profiles" };
+  const fallback: Record<string, string> = { test: "tests", flow: "flows", fragment: "shared", headerProfile: "shared", profile: "profiles" };
   const sectionOf = (node: OutlineNode) => node.section ?? fallback[node.kind] ?? "files";
-  // Settings is one row; the other sections show with a heading, Tests, Flows and Profiles even when empty.
-  const sections = $derived(SECTIONS.map(section => ({ ...section, nodes: nodes.filter(node => sectionOf(node) === section.id) }))
-    .filter(section => section.nodes.length || (nodes.length && ["tests", "flows", "profiles"].includes(section.id))));
+  /** Shared is organised in two groups: the reusable header sets and the shared transactions. */
+  const group = (id: string, label: string, kind: string): OutlineNode => ({ kind: "sharedGroup", label, detail: id, path: ["@shared", id], section: "shared", line: 0, children: nodes.filter(node => node.kind === kind) });
+  const addKind: Record<string, string> = { headers: "headers", transactions: "fragment" };
+  // Every section shows with a heading, Tests, Flows, Shared and Profiles even when empty.
+  const sections = $derived(SECTIONS.map(section => {
+    const items = section.id === "shared" ? [group("headers", "Headers", "headerProfile"), group("transactions", "Transactions", "fragment")] : nodes.filter(node => sectionOf(node) === section.id);
+    return { ...section, nodes: items, count: section.id === "shared" ? items.reduce((n, g) => n + g.children.length, 0) : items.length };
+  }).filter(section => section.count || (nodes.length && section.id !== "files")));
   let menu = $state<{x: number; y: number; node: OutlineNode | null} | null>(null);
   let menuElement = $state<HTMLDivElement>();
   let insertion = $state<Placement>("inside");
   function context(event: MouseEvent, node: OutlineNode | null) {
     event.preventDefault(); event.stopPropagation(); cancel();
-    if (node) onSelect(node);
+    if (node && node.kind !== "sharedGroup") onSelect(node);
     insertion = "inside";
     menu = {x: Math.max(0, Math.min(event.clientX, window.innerWidth - 250)), y: Math.max(0, Math.min(event.clientY, window.innerHeight - 510)), node};
     void tick().then(() => menuElement?.querySelector<HTMLButtonElement>("button")?.focus());
@@ -121,7 +126,7 @@
   }
 
   const icons: Record<string, string> = {
-    defaults: "⚙",
+    sharedGroup: "◫",
     fragment: "◈",
     headerProfile: "≡",
     file: "▫",
@@ -152,15 +157,12 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="outline-tree" oncontextmenu={(event) => context(event, null)}>
   {#each sections as section (section.id)}
-    {#if section.id === "settings"}{@render branch(section.nodes, 0)}
-    {:else}
-      {@const open = expanded[`section:${section.id}`] ?? true}
-      <div class="section">
-        <button class="section-head ghost" aria-expanded={open} onclick={() => expanded[`section:${section.id}`] = !open}><span class="caret">{open ? "▾" : "▸"}</span>{section.label}<span class="count">{section.nodes.length}</span></button>
-        {#if section.add}<button class="section-add ghost" disabled={!current} title="Add to {section.label}" aria-label="Add to {section.label}" onclick={() => onAdd(null, section.add!, "inside")}>+</button>{/if}
-      </div>
-      {#if open}{#if section.nodes.length}{@render branch(section.nodes, 0)}{:else}<p class="section-empty">None yet</p>{/if}{/if}
-    {/if}
+    {@const open = expanded[`section:${section.id}`] ?? true}
+    <div class="section">
+      <button class="section-head ghost" aria-expanded={open} onclick={() => expanded[`section:${section.id}`] = !open}><span class="caret">{open ? "▾" : "▸"}</span>{section.label}<span class="count">{section.count}</span></button>
+      {#if section.add}<button class="section-add ghost" disabled={!current} title="Add to {section.label}" aria-label="Add to {section.label}" onclick={() => onAdd(null, section.add!, "inside")}>+</button>{/if}
+    </div>
+    {#if open}{#if section.count || section.id === "shared"}{@render branch(section.nodes, 0)}{:else}<p class="section-empty">None yet</p>{/if}{/if}
   {/each}
 </div>
 {#snippet branch(items: OutlineNode[], depth: number)}
@@ -172,11 +174,12 @@
           {#if node.children.length}
             <button class="disclosure ghost" style:margin-left="{4 + depth * 14}px" aria-label="{isOpen(node, depth) ? 'Collapse' : 'Expand'} {node.label}" aria-expanded={isOpen(node, depth)} onclick={() => expanded[key(node)] = !isOpen(node, depth)}>{isOpen(node, depth) ? "▾" : "▸"}</button>
           {:else}<span class="spacer" style:margin-left="{4 + depth * 14}px"></span>{/if}
-          <button draggable={false} onpointerdown={(event) => begin(event, node)} class="row ghost" class:top={depth === 0} aria-current={selected === key(node) ? "true" : undefined} onclick={(event) => { if (movedPointer && event.detail !== 0) return; if (node.kind === "folder") expanded[key(node)] = !isOpen(node, depth); else onSelect(node); }} onkeydown={(event) => navigate(event, node, depth)} ondblclick={() => { if (node.children.length && node.kind !== "folder") expanded[key(node)] = !isOpen(node, depth); }} title={`${labelOf(node)}${node.detail ? ' · ' + node.detail : ''}`}>
+          <button draggable={false} onpointerdown={(event) => begin(event, node)} class="row ghost" class:top={depth === 0} aria-current={selected === key(node) ? "true" : undefined} onclick={(event) => { if (movedPointer && event.detail !== 0) return; if (node.kind === "folder" || node.kind === "sharedGroup") expanded[key(node)] = !isOpen(node, depth); else onSelect(node); }} onkeydown={(event) => navigate(event, node, depth)} ondblclick={() => { if (node.children.length && node.kind !== "folder") expanded[key(node)] = !isOpen(node, depth); }} title={`${labelOf(node)}${node.detail ? ' · ' + node.detail : ''}`}>
             <span class="icon {node.kind}">{#if node.kind === "flow"}<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="4.6" r="3"/><path d="M2.2 14.5c0-3.3 2.6-5.4 5.8-5.4s5.8 2.1 5.8 5.4z"/></svg>{:else if node.kind === "test"}<svg viewBox="0 0 22 16" class="people" aria-hidden="true"><circle cx="4.6" cy="5.6" r="2.2"/><path d="M.6 14.5c0-2.6 1.7-4.2 4-4.2 1 0 1.9.3 2.6.9-.9 1-1.4 2.1-1.5 3.3z"/><circle cx="17.4" cy="5.6" r="2.2"/><path d="M21.4 14.5c0-2.6-1.7-4.2-4-4.2-1 0-1.9.3-2.6.9.9 1 1.4 2.1 1.5 3.3z"/><circle cx="11" cy="4.4" r="2.8"/><path d="M6.4 14.5c0-3 2-5 4.6-5s4.6 2 4.6 5z"/></svg>{:else}{icons[node.kind] ?? "·"}{/if}</span>
-            <span class="label">{labelOf(node)}</span>{#if node.kind === "profile" && node.detail === "default"}<span class="default-mark" title="Used by validation and by workloads that name no profile">default</span>{/if}{#if node.disabled}<span class="disabled-label">disabled</span>{/if}{#if flags.includes(key(node))}<span class="flag" aria-label="Flagged">⚑</span>{/if}
+            <span class="label">{labelOf(node)}</span>{#if node.kind === "profile" && node.detail === "default"}<span class="default-mark" title="Used by validation and by tests and flows that name no profile">default</span>{/if}{#if node.disabled}<span class="disabled-label">disabled</span>{/if}{#if flags.includes(key(node))}<span class="flag" aria-label="Flagged">⚑</span>{/if}
             {#if node.children.length}<span class="count">{node.children.length}</span>{/if}
           </button>
+          {#if node.kind === "sharedGroup"}<button class="group-add ghost" disabled={!current} title="Add a shared {node.detail === 'headers' ? 'header set' : 'transaction'}" aria-label="Add a shared {node.detail === 'headers' ? 'header set' : 'transaction'}" onclick={() => onAdd(null, addKind[node.detail], "inside")}>+</button>{/if}
         </div>
         {#if node.children.length && isOpen(node, depth)}{@render branch(node.children, depth + 1)}{/if}
       </li>
@@ -192,7 +195,8 @@
     <strong>{menu.node?.label ?? "Plan"}</strong>
     <button onclick={() => { menu = null; onNew(); }}>New project…</button>
     <button disabled={!current} onclick={() => add("flow")}>Add flow</button>
-    <button disabled={!current} onclick={() => add("fragment")}>Add reusable fragment</button>
+    <button disabled={!current} onclick={() => add("fragment")}>Add shared transaction</button>
+    <button disabled={!current} onclick={() => add("headers")}>Add shared header set</button>
     <button disabled={!current} onclick={() => add("test")}>Add test</button>
     <button disabled={!current} onclick={() => add("profile")}>Add profile</button>
     {#if menu.node?.kind === "profile" && menu.node.detail !== "default"}<button disabled={!current} onclick={()=>{if(menu?.node)onDefaultProfile(menu.node);menu=null;}}>Set as default profile</button>{/if}
@@ -303,5 +307,6 @@
   .section-head { flex: 1; justify-content: flex-start; gap: 6px; padding: 4px 8px; font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); border-radius: 0; }
   .section-head .caret { width: 12px; text-align: center; }
   .section-add { flex: none; width: 24px; height: 22px; padding: 0; justify-content: center; margin-right: 6px; color: var(--dim); }
+  .group-add { flex: none; width: 22px; height: 22px; padding: 0; justify-content: center; margin-right: 6px; color: var(--dim); }
   .section-empty { margin: 2px 0 4px 34px; color: var(--dim); font-size: 11px; }
 </style>

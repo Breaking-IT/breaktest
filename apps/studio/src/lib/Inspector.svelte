@@ -3,7 +3,9 @@
   // through the document model, so comments and layout elsewhere stay as they are.
   import { parseDocument, isMap, isSeq, type Document } from "yaml";
   import { inputCompletions } from "./input-complete";
-  import WorkloadStages from "./WorkloadStages.svelte";
+  import TestEditor from "./TestEditor.svelte";
+  import FlowEditor from "./FlowEditor.svelte";
+  import ProfileEditor from "./ProfileEditor.svelte";
   import SchemaForm from "./SchemaForm.svelte";
   import ScriptEditor from "./ScriptEditor.svelte";
   import type { Backend } from "./backend";
@@ -11,10 +13,30 @@
   import HeaderTable from "./HeaderTable.svelte";
   import HeaderGroups from "./HeaderGroups.svelte";
   import type { OutlineNode } from "./backend";
-  import { setDefaultProfile } from "./plan-edit";
-  import { schemaAt } from "./form-schema";
 
-  let { node, text, onEdit, api, planPath }: {api:Backend;planPath:string; node: OutlineNode | null; text: string; onEdit: (text: string) => void } = $props();
+  let { node, text, onEdit, api, planPath, outline = [], planText = text, folder = "", files = [], onOpenFile = () => {}, onSelectPath = () => {}, onFilesChanged }: {
+    api: Backend; planPath: string; node: OutlineNode | null; text: string; onEdit: (text: string) => void;
+    /** The explorer's nodes: flows, header sets and profiles of the whole project. */
+    outline?: OutlineNode[];
+    /** The plan file's text (with the profiles), also while another file of a project is open. */
+    planText?: string;
+    /** The folder the plan's file paths are relative to, and the files in it. */
+    folder?: string; files?: string[];
+    onOpenFile?: (file: string) => void;
+    /** Selects the item at a path of the open file. */
+    onSelectPath?: (path: string[]) => void;
+    onFilesChanged?: () => void;
+  } = $props();
+  // A newly picked item starts at the top of its screen.
+  let pane = $state<HTMLDivElement>();
+  let shownKey = "";
+  $effect(() => { const key = node ? `${node.file ?? ""}:${node.path.join("/")}` : ""; if (key !== shownKey) { shownKey = key; if (pane) pane.scrollTop = 0; } });
+  const flows = $derived(outline.filter((n) => n.kind === "flow").map((n) => ({ id: n.detail, name: n.label })));
+  const headerSets = $derived(outline.filter((n) => n.kind === "headerProfile").map((n) => n.label));
+  const profiles = $derived.by(() => {
+    const map = parseDocument(planText).get("profiles", true);
+    return isMap(map) ? map.items.map((pair) => { const data = (pair.value as { toJSON?: () => any } | null)?.toJSON?.() ?? {}; return { id: String(pair.key), isDefault: data?.default === true, data }; }) : [];
+  });
 
   type Key = string | number;
   const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
@@ -78,7 +100,7 @@
     const next = parseDocument(text);
     change(next);
     // No re-wrapping of long lines: only the edited value should change in the file.
-    onEdit(next.toString({ lineWidth: 0 }));
+    onEdit(next.toString({ lineWidth: 0, flowCollectionPadding: false }));
   }
 
   function set(raw: string, ...more: Key[]) {
@@ -86,9 +108,6 @@
       const defaults: Record<string, unknown> = {
         'request:method': 'GET', 'parallel:maxConcurrency': 100, 'while:maxIterations': 1000,
         'csv:delimiter': ',', 'csv:sharing': 'shared',
-        'defaults:http.connectTimeout': '10s', 'defaults:http.responseTimeout': '60s',
-        'defaults:http.followRedirects': false, 'defaults:http.keepAlive': true,
-        'defaults:cookies.enabled': true,
       };
       const key = `${node?.kind}:${more.join('.')}`;
       if ((raw.trim() === "" && more.length) || (key in defaults && typed(raw) === defaults[key])) next.deleteIn([...base, ...more]);
@@ -161,12 +180,14 @@
     }
   }
 
-  // A profile's CSV file takes the options of the `csv` step.
-  const csvOptions = schemaAt(["flows", "_", "steps", 0, "csv"]);
-  const fileName = (entry: unknown) => show(entry && typeof entry === "object" ? (entry as { file?: unknown }).file : entry);
-  function act(change: () => string) { try { onEdit(change()); } catch (error) { jsonError = String(error); } }
 
   const target_kind = $derived(get("url") !== undefined ? "url" : "path");
+  /** A request's name in the results when it has none: its path as written, without the query
+   * string; with a URL, the part after the host. */
+  const defaultName = $derived.by(() => {
+    const target = show(get(target_kind)).split("?")[0];
+    return target_kind === "url" ? target.replace(/^[a-z][a-z0-9+.-]*:[/][/][^/]*/i, "") || "/" : target;
+  });
 </script>
 
 {#snippet pairs(title: string, at: Key[], newKey: string, keyHint: string)}
@@ -182,7 +203,7 @@
   </section>
 {/snippet}
 
-<div class="inspector" use:inputCompletions={{text,path:node?.path}}>
+<div class="inspector" bind:this={pane} use:inputCompletions={{text,path:node?.path}}>
   {#if !node}
     <p class="dim">Select an item in the outline to edit it.</p>
   {:else}
@@ -215,7 +236,7 @@
         </select>
         <input class="grow mono" value={show(get(target_kind))} placeholder={target_kind === "path" ? "/api/…" : "https://…"} onchange={(e) => set(e.currentTarget.value, target_kind)} />
       </div>
-      <label><span>Name</span><input value={show(get("name"))} placeholder="shown in the results" onchange={(e) => set(e.currentTarget.value, "name")} /></label>
+      <label><span>Name</span><input value={show(get("name"))} placeholder={defaultName || "shown in the results"} title="Name in the results; the path when empty" onchange={(e) => set(e.currentTarget.value === defaultName ? "" : e.currentTarget.value, "name")} /></label>
 
       <div class="request-tabs" role="tablist" aria-label="Request settings">
         {#each requestTabs as tab}
@@ -227,7 +248,7 @@
         {#if !entries("query").length}<p class="empty-hint">Add parameters to append to the request URL. Use the Body tab for form fields or JSON.</p>{/if}
       </div>
       <div class="tab-panel" role="tabpanel" id="request-panel-Headers" aria-labelledby="request-tab-Headers" hidden={requestTab !== "Headers"}>
-      <HeaderGroups {text} requestPath={base} onEdit={onEdit}/>
+      <HeaderGroups {text} requestPath={base} available={headerSets} onEdit={onEdit}/>
       <HeaderTable {text} path={[...base,"headers"]} title="Request headers" onEdit={onEdit}/>
 
       </div>
@@ -301,38 +322,16 @@
 
       </div>
     {:else if node.kind === "headerProfile"}
+      <p class="dim note">A shared header set. Requests add it with <code>useHeaders: [{node.label}]</code>, after the profile's headers and before their own.</p>
       <HeaderTable {text} path={base} title={node.label} onEdit={onEdit}/>
-    {:else if node.kind === "defaults"}
-      <SchemaForm {text} path={[...base,"http"]} {onEdit}/>
-      <HeaderTable {text} path={[...base,"headers"]} title="Default headers" onEdit={onEdit}/>
-      <HeaderGroups {text} onEdit={onEdit}/>
-      <SchemaForm {text} path={[...base,"cookies"]} {onEdit} label="Cookies"/>
+    {:else if node.kind === "fragment"}
+      <p class="dim note">A shared transaction. A flow runs its steps with <code>call: {node.label}</code>. Add steps to it in the explorer.</p>
     {:else if node.kind === "profile"}
-      <div class="default-profile">
-        {#if get("default") === true}<span class="chip">Default profile</span><span class="dim">Validation uses it, and so does every workload that names no profile.</span>
-        {:else}<button onclick={() => act(() => setDefaultProfile(text, node.path[1]))}>Set as default profile</button><span class="dim">The default profile is used by validation and by workloads that name none.</span>{/if}
-      </div>
-      <section>
-        <h4>Variables</h4>
-        <SchemaForm {text} path={[...base,"variables"]} {onEdit} label="variable"/>
-      </section>
-      <section>
-        <h4>Value files <button class="ghost add" onclick={() => addItem("", "files")}>+ Add file</button></h4>
-        <p class="empty-note dim">Paths next to the plan. A .yaml, .json or .xml file sets a variable per value. A .csv file gives every user its next row at each iteration, a variable per column; with CSV options any text file can be read that way.</p>
-        {#each { length: count("files") } as _, i (i)}
-          {@const entry = get("files", i)}
-          {@const detailed = !!entry && typeof entry === "object"}
-          <div class="pair file">
-            <input class="mono" aria-label={`Value file ${i + 1}`} value={fileName(entry)} placeholder="data/users.csv" onchange={(e) => edit((next) => next.setIn(detailed ? [...base, "files", i, "file"] : [...base, "files", i], e.currentTarget.value))} />
-            {#if detailed}<button class="ghost" title="Keep only the file name" onclick={() => edit((next) => next.setIn([...base, "files", i], fileName(entry)))}>No options</button>
-            {:else if !/\.(ya?ml|json|xml)$/i.test(fileName(entry))}<button class="ghost" title="Delimiter, sharing between users, what happens at the last row" onclick={() => edit((next) => next.setIn([...base, "files", i], next.createNode({ file: fileName(entry) })))}>CSV options…</button>
-            {:else}<span></span>{/if}
-            <button class="ghost" title="Remove" onclick={() => remove("files", i)}>✕</button>
-          </div>
-          {#if detailed}<div class="file-options"><SchemaForm {text} path={[...base,"files",i]} {onEdit} definition={csvOptions} exclude={["file"]}/></div>{/if}
-        {/each}
-      </section>
-      {#if jsonError}<small class="bad">{jsonError}</small>{/if}
+      <ProfileEditor {text} path={base} {onEdit} {api} {folder} {files} {onOpenFile} onSelect={onSelectPath} {onFilesChanged}/>
+    {:else if node.kind === "flow"}
+      <FlowEditor {text} path={base} {onEdit} id={node.detail} {profiles}/>
+    {:else if node.kind === "test" || node.kind === "workload"}
+      <TestEditor {text} path={base.slice(0, 2)} {onEdit} {flows} {profiles} focus={node.kind === "workload" ? Number(node.path[3]) : null}/>
     {:else if node.kind === "script"}
       <ScriptEditor {text} path={base} {api} {planPath} {onEdit}/>
     {:else if node.kind === "transaction"}
@@ -342,9 +341,6 @@
       <small class="dim">Delay precedes timing. Pacing sets the minimum full cycle duration, including delay and execution.</small>
     {:else if node.kind === "think"}
       <DelayEditor {text} path={base} label="Think time" {onEdit}/>
-    {:else if node.kind === "workload"}
-      <SchemaForm {text} path={base} {onEdit} exclude={get("stages") !== undefined ? ["stages","users","rampUp","duration","rate"] : ["stages"]}/>
-      <WorkloadStages {text} path={base} {onEdit}/>
     {:else if node.kind === "sample"}
       <SchemaForm {text} path={base} {onEdit} only={["name"]}/>
       <ScriptEditor {text} path={[...base,"script"]} {api} {planPath} {onEdit}/>
@@ -490,11 +486,7 @@
     color: var(--bad);
   }
 
-  .default-profile { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; font-size: 12px; }
-  .chip { color: var(--accent); border: 1px solid var(--accent); border-radius: 10px; padding: 1px 9px; font-weight: 600; }
-  .pair.file { grid-template-columns: minmax(0, 1fr) auto 28px; }
-  .file-options { margin: 0 0 10px 12px; padding-left: 12px; border-left: 2px solid var(--line); }
-  .empty-note { font-size: 11px; margin: 0 0 8px; }
+  .note { font-size: 12px; margin: 0 0 8px; }
   .request-tabs { display: flex; gap: 3px; border-bottom: 1px solid var(--line); margin: 18px -4px 0; overflow-x: auto; }
   .request-tabs button { border: 0; border-radius: 5px 5px 0 0; padding: 9px 12px; background: transparent; color: var(--dim); border-bottom: 2px solid transparent; }
   .request-tabs button.active { color: var(--accent); background: var(--raised); border-bottom-color: var(--accent); }
