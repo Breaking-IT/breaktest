@@ -5,6 +5,7 @@
   import { writeYaml } from "./yaml-write.ts";
   import SchemaForm from './SchemaForm.svelte';
   import LoadChart from './LoadChart.svelte';
+  import Dropdown from './Dropdown.svelte';
   import { addEntry, addStage, limitOf, loadSeries, modelOf, modelSwitchLoses, pacingOf, parseDuration, parseRate, removeStage, setLimit, setModel, setPacing, setStageField, setValue, stagesOf, type Limit, type PacingMode, type Path } from './load-model';
   import { editFormValue } from './form-schema';
 
@@ -81,17 +82,15 @@
       <small class="dim">The hard stop of the run; the load is cut here.</small>
     </label>
     <label><span>Profile</span>
-      <select class:unset={test.profile == null} value={show(test.profile)} onchange={e => act(() => setValue(text, [...path, 'profile'], e.currentTarget.value))}>
-        <option value="">{defaultProfile ? `Default profile (${defaultProfile})` : 'Default profile (none marked)'}</option>
-        {#each profiles as p (p.id)}<option value={p.id}>{p.id}</option>{/each}
-        {#if test.profile && !profiles.some(p => p.id === test.profile)}<option value={test.profile}>{test.profile} (missing)</option>{/if}
-      </select>
+      <Dropdown unset={test.profile == null} value={show(test.profile)} onchange={v => act(() => setValue(text, [...path, 'profile'], v))} options={[
+        { value: '', label: defaultProfile ? `Default profile (${defaultProfile})` : 'Default profile (none marked)' },
+        ...profiles.map(p => ({ value: p.id, label: p.id })),
+        ...(test.profile && !profiles.some(p => p.id === test.profile) ? [{ value: String(test.profile), label: `${test.profile} (missing)` }] : []),
+      ]} />
       <small class="dim">Every flow of this test runs with it.</small>
     </label>
     <label><span>Flow entries start</span>
-      <select class:unset={test.order == null} value={show(test.order)} onchange={e => act(() => setValue(text, [...path, 'order'], e.currentTarget.value))}>
-        <option value="">Together (default)</option><option value="together">Together</option><option value="sequence">One after the other</option>
-      </select>
+      <Dropdown unset={test.order == null} value={show(test.order)} onchange={v => act(() => setValue(text, [...path, 'order'], v))} options={[{ value: '', label: 'Together (default)' }, { value: 'together', label: 'Together' }, { value: 'sequence', label: 'One after the other' }]} />
     </label>
   </div>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
@@ -109,10 +108,10 @@
     <section class="entry" class:focused={focus === i} bind:this={cards[i]}>
       <header>
         <span class="swatch" style:background={COLORS[i % COLORS.length]}></span>
-        <select class="flow" aria-label="Flow" value={show(entry.flow)} onchange={e => act(() => setValue(text, [...at, 'flow'], e.currentTarget.value), i)}>
-          {#each flows as f (f.id)}<option value={f.id}>{f.name}{f.name !== f.id ? ` (${f.id})` : ''}</option>{/each}
-          {#if !flows.some(f => f.id === entry.flow)}<option value={show(entry.flow)}>{entry.flow ?? 'choose a flow'} (missing)</option>{/if}
-        </select>
+        <Dropdown class="flow" aria-label="Flow" value={show(entry.flow)} onchange={v => act(() => setValue(text, [...at, 'flow'], v), i)} options={[
+          ...flows.map(f => ({ value: f.id, label: f.name, hint: f.name !== f.id ? f.id : undefined })),
+          ...(!flows.some(f => f.id === entry.flow) ? [{ value: show(entry.flow), label: `${entry.flow ?? 'choose a flow'} (missing)` }] : []),
+        ]} />
         <input class="name" aria-label="Name in the results" value={show(entry.name)} placeholder={flowName(String(entry.flow ?? ''))} title="Name in the results; the flow's name when empty" onchange={e => act(() => setValue(text, [...at, 'name'], e.currentTarget.value.trim()), i)} />
         <span class="tools">
           <button class="ghost" aria-label="Move up" disabled={i === 0} onclick={() => moveEntry(i, -1)}>↑</button>
@@ -152,9 +151,7 @@
       {#if model === 'closed'}
         <div class="grid">
           <label><span>Each user</span>
-            <select class:unset={limit === 'none'} value={limit} onchange={e => act(() => setLimit(text, at, e.currentTarget.value as Limit), i)}>
-              <option value="none">No limit (default)</option><option value="loops">Loop count</option><option value="duration">Duration</option><option value="both">Loop count or duration, first reached</option>
-            </select>
+            <Dropdown unset={limit === 'none'} value={limit} onchange={v => act(() => setLimit(text, at, v as Limit), i)} options={[{ value: 'none', label: 'No limit (default)' }, { value: 'loops', label: 'Loop count' }, { value: 'duration', label: 'Duration' }, { value: 'both', label: 'Loop count or duration, first reached' }]} />
           </label>
           {#if limit === 'loops' || limit === 'both'}
             <label><span>Loops</span><input class="short" inputmode="numeric" value={show(entry.loops)} onchange={e => act(() => { const v = e.currentTarget.value.trim(); if (!/^\d+$/.test(v)) throw new Error('Enter a whole number of loops.'); return setValue(text, [...at, 'loops'], Number(v)); }, i)} /></label>
@@ -163,9 +160,7 @@
             <label><span>User duration</span><input class="short" value={show(entry.duration)} placeholder="5m" title="A user starts no new iteration once it has run this long" onchange={e => act(() => { const v = e.currentTarget.value.trim(); if (parseDuration(v) === null) throw new Error('Enter a time, for example 5m.'); return setValue(text, [...at, 'duration'], v); }, i)} /></label>
           {/if}
           <label><span>Pacing</span>
-            <select class:unset={pacing.mode === 'none'} value={pacing.mode} onchange={e => act(() => setPacing(text, at, e.currentTarget.value as PacingMode), i)}>
-              <option value="none">None (default)</option><option value="fixed">Fixed</option><option value="random">Random</option><option value="gaussian">Gaussian</option>
-            </select>
+            <Dropdown unset={pacing.mode === 'none'} value={pacing.mode} onchange={v => act(() => setPacing(text, at, v as PacingMode), i)} options={[{ value: 'none', label: 'None (default)' }, { value: 'fixed', label: 'Fixed' }, { value: 'random', label: 'Random' }, { value: 'gaussian', label: 'Gaussian' }]} />
           </label>
           {#if pacing.mode !== 'none'}
             <label><span>{pacing.mode === 'fixed' ? 'Pacing time' : 'Minimum'}</span><input class="short" value={pacing.min} placeholder="10s" title="Time from the start of one iteration to the start of the next" onchange={e => act(() => setPacing(text, at, pacing.mode, e.currentTarget.value), i)} /></label>
@@ -175,9 +170,7 @@
       {:else}
         <div class="grid">
           <label><span>Arrivals</span>
-            <select class:unset={entry.arrivals == null} value={show(entry.arrivals)} onchange={e => act(() => setValue(text, [...at, 'arrivals'], e.currentTarget.value), i)}>
-              <option value="">Even (default)</option><option value="even">Even</option><option value="random">Random</option>
-            </select>
+            <Dropdown unset={entry.arrivals == null} value={show(entry.arrivals)} onchange={v => act(() => setValue(text, [...at, 'arrivals'], v), i)} options={[{ value: '', label: 'Even (default)' }, { value: 'even', label: 'Even' }, { value: 'random', label: 'Random' }]} />
           </label>
           <label><span>Max users</span><input class="short" inputmode="numeric" value={show(entry.maxUsers)} placeholder="no limit" title="Most users alive at once; arrivals beyond it are dropped and counted" onchange={e => act(() => { const v = e.currentTarget.value.trim(); if (v && !/^[1-9]\d*$/.test(v)) throw new Error('Max users is a whole number of at least 1.'); return setValue(text, [...at, 'maxUsers'], v ? Number(v) : ''); }, i)} /></label>
         </div>
@@ -190,10 +183,7 @@
     </section>
   {/each}
   {#if !entries.length}<p class="dim">No flows yet: add the flows this test runs.</p>{/if}
-  <select class="add-flow" aria-label="Add a flow to this test" value="" onchange={e => { const id = e.currentTarget.value; e.currentTarget.value = ''; if (id) act(() => addEntry(text, path, id, flowName(id)).text); }}>
-    <option value="">+ Add flow…</option>
-    {#each flows as f (f.id)}<option value={f.id}>{f.name}</option>{/each}
-  </select>
+  <div class="add-flow"><Dropdown aria-label="Add a flow to this test" value="" placeholder="+ Add flow…" disabled={!flows.length} onchange={id => { if (id) act(() => addEntry(text, path, id, flowName(id)).text); }} options={flows.map(f => ({ value: f.id, label: f.name }))} /></div>
 
   <details class="hooks">
     <summary>Setup and teardown flows</summary>
@@ -213,7 +203,7 @@
   .entry.focused { border-color: var(--accent); }
   .entry header { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
   .swatch { width: 10px; height: 10px; border-radius: 2px; flex: none; }
-  .flow { font-weight: 600; min-width: 0; max-width: 260px; }
+  .entry header :global(.dropdown.flow) { font-weight: 600; min-width: 0; max-width: 260px; }
   .name { flex: 1; min-width: 0; }
   .tools { display: flex; gap: 2px; }
   .tools button { padding: 2px 6px; }
@@ -235,6 +225,7 @@
   details { margin-top: 8px; font-size: 12px; }
   summary { cursor: pointer; color: var(--dim); }
   .add-flow { max-width: 260px; margin-bottom: 8px; }
+  .add-flow :global(.dropdown) { width: 100%; }
   .hooks { border-top: 1px solid var(--line); padding-top: 8px; }
   .error { color: var(--bad); font-size: 12px; margin: 4px 0; }
   .dim { color: var(--dim); }

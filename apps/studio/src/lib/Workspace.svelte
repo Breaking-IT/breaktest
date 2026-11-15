@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import { onMount } from "svelte";
+  import Dropdown from "./Dropdown.svelte";
   let { outline, editor, results, chat, showChat = false }: { outline: Snippet; editor: Snippet; results: Snippet; chat?: Snippet; showChat?: boolean } = $props();
   let chatWidth = $state(360);
   type Dock = "bottom" | "right" | "floating" | "hidden";
@@ -70,7 +71,7 @@
   <button class="divider vertical" aria-label="Resize plan explorer" title="Drag to resize; arrow keys adjust width" onpointerdown={resizeSidebar} onkeydown={(e) => { if (["ArrowLeft", "ArrowRight"].includes(e.key)) { e.preventDefault(); sidebar = Math.max(200, Math.min(host.clientWidth * .45, sidebar + (e.key === "ArrowRight" ? 20 : -20))); } }}></button>
   <div class="work" class:right={dock === "right"} class:bottom={dock === "bottom"}>
     <main class="editor">
-      <div class="title"><strong>Editor</strong><span></span><label>Results <select aria-label="Results layout" bind:value={dock}><option value="bottom">Below editor</option><option value="right">Beside editor</option><option value="floating">Floating window</option><option value="hidden">Hidden</option></select></label><button class="ghost" onclick={reset} title="Restore default layout">Reset layout</button></div>
+      <div class="title"><strong>Editor</strong><span></span><label>Results <Dropdown aria-label="Results layout" value={dock} onchange={(v) => (dock = v as Dock)} options={[{ value: "bottom", label: "Below editor" }, { value: "right", label: "Beside editor" }, { value: "floating", label: "Floating window" }, { value: "hidden", label: "Hidden" }]} /></label><button class="ghost" onclick={reset} title="Restore default layout">Reset layout</button></div>
       <div class="content">{@render editor()}</div>
     </main>
     {#if dock === "bottom" || dock === "right"}
@@ -100,7 +101,7 @@
   .title { height: 37px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 10px; background: var(--raised); border-bottom: 1px solid var(--line); }
   .title strong { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim); }
   .title span, .outline .title strong { flex: 1; }
-  .title button, .title select { font-size: 11px; padding: 2px 5px; }
+  .title button, .title :global(.dropdown) { font-size: 11px; padding: 2px 5px; }
   label { display: flex; align-items: center; gap: 6px; color: var(--dim); font-size: 11px; }
   .divider { padding: 0; height: 6px; flex: none; border: 0; border-radius: 0; background: var(--bg); cursor: row-resize; touch-action: none; }
   .divider.vertical { width: 6px; height: auto; cursor: col-resize; }

@@ -439,7 +439,8 @@ function previewBackend(): Backend {
   const project = new Map<string, string>([
     [`${PREVIEW_PROJECT}/breaktest.yaml`, SAMPLE.replace(/\nflows:\n[\s\S]*$/, "\n")],
     [`${PREVIEW_PROJECT}/flows/browse.yaml`, "name: Browse\nsteps:\n  - request: {name: Homepage, path: /api/home}\n  - think: 2s\n"],
-    [`${PREVIEW_PROJECT}/flows/checkout.yaml`, "name: Purchase\nsteps:\n  - request: {name: Pay, method: POST, path: /api/checkout}\n"],
+    [`${PREVIEW_PROJECT}/flows/checkout.yaml`, "name: Purchase\nsteps:\n  - request: {name: Pay, method: POST, path: /api/checkout, useHeaders: [client]}\n"],
+    [`${PREVIEW_PROJECT}/shared/headers/client.yaml`, "Accept: application/json\nX-Api-Version: \"2\"\nContent-Type: application/json\n"],
   ]);
   const manifest = `${PREVIEW_PROJECT}/breaktest.yaml`;
   const checkProject = (buffers: Record<string, string>): Checked => {
@@ -452,6 +453,13 @@ function previewBackend(): Backend {
       if (doc.errors.length) continue;
       const [flow] = previewOutline(new Document({ flows: { [id]: doc.toJS() } }));
       if (flow) checked.outline.unshift({ ...relocate(flow, file.slice(PREVIEW_PROJECT.length + 1)), section: "flows" });
+    }
+    // A shared header set file is the whole set: its keys are the header names.
+    for (const file of [...project.keys()].filter((f) => f.startsWith(`${PREVIEW_PROJECT}/shared/headers/`))) {
+      const doc = parseDocument(text(file));
+      if (doc.errors.length) continue;
+      const count = isMap(doc.contents) ? doc.contents.items.length : 0;
+      checked.outline.push({ kind: "headerProfile", section: "shared", label: file.replace(/^.*\/|\.yaml$/g, ""), detail: `${count} headers`, path: [], file: file.slice(PREVIEW_PROJECT.length + 1), line: 1, children: [] });
     }
     return { ...checked, root: PREVIEW_PROJECT };
   };
@@ -526,7 +534,7 @@ function previewBackend(): Backend {
       if (text === undefined) throw new Error(`${path} does not exist in the browser preview`);
       return text;
     },
-    listFiles: async (folder) => folder === PREVIEW_PROJECT ? [{ name: "flows", path: "flows", dir: true, size: 0, children: [...project.keys()].filter((f) => f.includes("/flows/")).map((f) => ({ name: f.split("/").pop()!, path: f.slice(PREVIEW_PROJECT.length + 1), dir: false, size: project.get(f)!.length, children: [] })) }, { name: "breaktest.yaml", path: "breaktest.yaml", dir: false, size: project.get(manifest)!.length, children: [] }] : listed(),
+    listFiles: async (folder) => folder === PREVIEW_PROJECT ? [{ name: "flows", path: "flows", dir: true, size: 0, children: [...project.keys()].filter((f) => f.includes("/flows/")).map((f) => ({ name: f.split("/").pop()!, path: f.slice(PREVIEW_PROJECT.length + 1), dir: false, size: project.get(f)!.length, children: [] })) }, { name: "shared", path: "shared", dir: true, size: 0, children: [{ name: "headers", path: "shared/headers", dir: true, size: 0, children: [...project.keys()].filter((f) => f.includes("/shared/headers/")).map((f) => ({ name: f.split("/").pop()!, path: f.slice(PREVIEW_PROJECT.length + 1), dir: false, size: project.get(f)!.length, children: [] })) }] }, { name: "breaktest.yaml", path: "breaktest.yaml", dir: false, size: project.get(manifest)!.length, children: [] }] : listed(),
     deleteFile: async (path) => { files.delete(path.replace(/^\.?\//, "")); },
     confirm: async (message) => window.confirm(message),
     save: async (path, text) => { if (path.startsWith(`${PREVIEW_PROJECT}/`)) { project.set(path, text); return; } if (path !== "preview.yaml") files.set(path.replace(/^\.?\//, ""), text); },
