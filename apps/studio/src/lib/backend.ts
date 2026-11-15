@@ -79,7 +79,8 @@ export type JmxImported = { path: string; summary: string; report: ImportReport 
 export interface Backend {
   readScript(plan:string,reference:string):Promise<string>;
   writeScript(plan:string,reference:string,text:string,expected:string|null):Promise<string>;
-  pickSaveScript():Promise<string|null>;
+  /** Asks for a script file name; the dialog opens in the `scripts` folder next to the plan. */
+  pickSaveScript(plan:string):Promise<string|null>;
   pickCsv(): Promise<string | null>;
   pickHar(): Promise<string | null>;
   pickJmx(): Promise<string | null>;
@@ -137,7 +138,7 @@ async function tauriBackend(): Promise<Backend> {
   return {
     readScript:(plan,reference)=>invoke("read_script",{plan,reference}),
     writeScript:(plan,reference,text,expected)=>invoke("write_script",{plan,reference,text,expected}),
-    pickSaveScript:()=>dialog.save({defaultPath:"script.js",filters:[{name:"JavaScript",extensions:["js"]}]}),
+    pickSaveScript:plan=>dialog.save({defaultPath:`${plan.replace(/[\\/][^\\/]*$/,"")}/scripts/script.js`,filters:[{name:"JavaScript",extensions:["js"]}]}),
     pickCsv: () => dialog.save({ defaultPath: `results-${Date.now()}.csv`, filters: [{ name: "CSV results", extensions: ["csv"] }] }),
     initialPath: () => invoke("initial_path"),
     pickPlan: async () => {
@@ -334,7 +335,7 @@ function previewBackend(): Backend {
   return {
     readScript:async (_plan,reference)=>{if(!scripts.has(reference))throw new Error("Script file not found in browser preview");return scripts.get(reference)!;},
     writeScript:async (_plan,reference,text,expected)=>{if(expected===null&&scripts.has(reference))throw new Error("File exists");if(expected!==null&&scripts.get(reference)!==expected)throw new Error("File changed");scripts.set(reference,text);return reference;},
-    pickSaveScript:async()=>`scripts/preview-${scripts.size+1}.js`,
+    pickSaveScript:async(_plan)=>`scripts/preview-${scripts.size+1}.js`,
     pickCsv: async () => "preview-results.csv",
     initialPath: async () => "preview.yaml",
     pickPlan: async () => "preview.yaml",

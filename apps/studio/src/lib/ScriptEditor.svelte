@@ -23,7 +23,9 @@
   });
   function setSpec(next:{inline:string}|{file:string}) {const doc=parseDocument(text);doc.setIn(path,doc.createNode(next));onEdit(doc.toString({lineWidth:0}));}
   async function save(){if(saving)return;saving=true;try{if(reference){await api.writeScript(planPath,reference,code,original);original=code;status='Script file saved';}else setSpec({inline:code});error='';}catch(e){error=String(e);}finally{saving=false;}}
-  async function asFile(){try{const file=await api.pickSaveScript();if(file){const ref=await api.writeScript(planPath,file,code,null);setSpec({file:ref});}error='';}catch(e){error=String(e);}}
+  /** Script files always live in `scripts/` next to the plan, whichever folder the dialog ended in. */
+  const scriptsPath=(picked:string)=>`scripts/${picked.split(/[\\/]/).pop()}`;
+  async function asFile(){try{const picked=await api.pickSaveScript(planPath);if(picked){const ref=await api.writeScript(planPath,scriptsPath(picked),code,null);setSpec({file:ref});}error='';}catch(e){error=String(e);}}
 </script>
 <section class="script-editor">
   <div class="storage"><strong>{reference?'Referenced JavaScript':'Inline JavaScript'}</strong><span class="dim">{reference||'Stored inside this YAML plan'}</span></div>

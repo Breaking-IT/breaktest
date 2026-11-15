@@ -2,7 +2,8 @@
   import { onMount } from "svelte";
   import { backend, isPreview, nodeKey, fileNodes, type FileEntry, type Backend, type Checked, type ImportNote, type JmxImported, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
   import { groupNotes, noteTarget } from "./lib/jmx-report";
-  import { moveNode, insertNode, toggleEnabled, removeNode, setDefaultProfile, type Placement } from "./lib/plan-edit";
+  import { newProjectFiles } from "./lib/new-project";
+  import { moveNode, insertNode, toggleEnabled, canDisable, removeNode, setDefaultProfile, type Placement } from "./lib/plan-edit";
   import PlanSearch from "./lib/PlanSearch.svelte";
   import Workspace from "./lib/Workspace.svelte";
   import Assistant from "./lib/Assistant.svelte";
@@ -400,8 +401,9 @@
       if (!folder) return;
       const manifest = `${folder}/breaktest.yaml`;
       try { await api.readFile(manifest); await openPath(manifest); return; } catch { /* not a project yet */ }
-      await api.save(`${folder}/flows/main.yaml`, "name: Main\nsteps: []\n");
-      await api.save(manifest, `version: 2\nname: ${folder.split(/[\\/]/).pop() || "New test"}\n\n# Environments. A test picks one; validation uses the default one.\nprofiles:\n  local:\n    default: true\n    variables:\n      baseUrl: http://localhost\n\ndefaults:\n  http:\n    baseUrl: \${baseUrl}\n\n# Tests: how many users run which flow (flows/*.yaml).\ntests:\n  load:\n    workloads:\n      - {flow: main, users: 1, iterations: 1}\n`);
+      const files = newProjectFiles(folder.split(/[\\/]/).pop() || "New test");
+      await api.save(`${folder}/flows/main.yaml`, files.flow);
+      await api.save(manifest, files.manifest);
       await openPath(manifest);
     } catch (error) { message = String(error); }
   }
@@ -631,6 +633,7 @@
         p: () => (palette = true),
         e: () => (view = view === "yaml" ? "ui" : "yaml"),
         r: () => start(false),
+        t: () => { if (selected && canDisable(selected)) void toggleNode(selected); },
         ".": stop,
         Enter: () => start(true),
       };
@@ -683,7 +686,7 @@
     <strong class="product">BreakTest Studio</strong>
     {#if path}
       <span class="plan">{checked.name ?? fileName}</span>{#if root}<span class="dim project" title={root}>project</span>{/if}
-      <span class="dim file">{fileName}{dirty ? " •" : ""}</span>
+      <span class="dim file" title={fileName}>{checked.outline.find((n) => n.kind === "flow" && activeFile !== "" && (n.file ?? "") === activeFile)?.label ?? fileName}{dirty ? " •" : ""}</span>
     {/if}
     <span class="spacer"></span>
     {#if path}
@@ -898,7 +901,7 @@
     <div class="sheet">
       <h3>Keyboard shortcuts</h3>
       <dl>
-        {#each [["Command palette, go to any step", `${mod}K`], ["Validate", `${mod}↵`], ["Run", `${mod}R`], ["Stop", `${mod}.`], ["Switch UI / YAML", `${mod}E`], ["Save", `${mod}S`], ["Open plan", `${mod}O`], ["Import HAR", `${mod}I`], ["Open JMX", `${mod}⇧I`], ["Find in YAML", `${mod}F`], ["This list", "?"]] as [what, keys]}
+        {#each [["Command palette, go to any step", `${mod}K`], ["Validate", `${mod}↵`], ["Run", `${mod}R`], ["Stop", `${mod}.`], ["Enable or disable selected element", `${mod}T`], ["Switch UI / YAML", `${mod}E`], ["Save", `${mod}S`], ["Open plan", `${mod}O`], ["Import HAR", `${mod}I`], ["Open JMX", `${mod}⇧I`], ["Find in YAML", `${mod}F`], ["This list", "?"]] as [what, keys]}
           <dt>{what}</dt>
           <dd><kbd>{keys}</kbd></dd>
         {/each}

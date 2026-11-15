@@ -144,6 +144,7 @@ fn write_script(plan: String, reference: String, text: String, expected: Option<
             std::fs::write(&path,text).map_err(|e| e.to_string())?;
         },
         None => {
+            if let Some(dir)=path.parent() { std::fs::create_dir_all(dir).map_err(|e| e.to_string())?; }
             let mut file=std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| format!("Choose a new script file: {e}"))?;
             file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
         }

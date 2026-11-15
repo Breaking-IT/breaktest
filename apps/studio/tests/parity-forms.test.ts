@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {parseDocument} from 'yaml';
-import {schemaAt, schemaVariants, variantIndex, fieldValue, editFormValue, addFormItem, renameFormKey, arrayItemSeed} from '../src/lib/form-schema.ts';
+import {schemaAt, schemaVariants, formVariants, variantIndex, fieldValue, editFormValue, addFormItem, renameFormKey, arrayItemSeed} from '../src/lib/form-schema.ts';
 import {insertNode, moveNode} from '../src/lib/plan-edit.ts';
 import {yamlSuggestions, variableNames} from '../src/lib/yaml-complete.ts';
 import {variableInputSuggestions} from '../src/lib/input-complete.ts';
@@ -137,4 +137,35 @@ test('const-based enums choose the existing value and complete all choices',()=>
   assert.equal(variants[variantIndex(scope,'workload')].const,'workload');
   const source='tests:\n  load:\n    workloads:\n      - flow: main\n        rateScope: ';
   assert.deepEqual(yamlSuggestions(source,source.length)?.options.map(o=>o.label),['workload','user']);
+});
+
+test('a throttle form does not offer a bare string as its type',()=>{
+  const at=['flows','browse','steps',0,'throttle'];
+  const spec=schemaAt(at);
+  assert.equal(schemaVariants(spec).length,2);
+  assert.equal(formVariants(spec,at,undefined).length,1);
+  assert.equal(formVariants(spec,at,{rate:'1/s'}).length,1);
+  assert.equal(formVariants(spec,at,'1/s').length,2);
+});
+
+test('a new project starts with one GET / request, default headers and a baseUrl variable',async()=>{
+  const {newProjectFiles}=await import('../src/lib/new-project.ts');
+  const files=newProjectFiles('shop');
+  const flow=parseDocument(files.flow).toJS(),manifest=parseDocument(files.manifest).toJS();
+  assert.deepEqual(flow.steps,[{request:{name:'Home',path:'/'}}]);
+  assert.equal(manifest.profiles.local.variables.baseUrl,'http://localhost');
+  assert.deepEqual(Object.keys(manifest.defaults.headers),['User-Agent','Accept','Accept-Encoding']);
+  assert.equal(manifest.name,'shop');
+  assert.equal(manifest.tests.load.workloads[0].flow,'main');
+});
+
+test('the parallel limit shows the engine default and is written only when set',async()=>{
+  const {formDefault}=await import('../src/lib/form-schema.ts');
+  const at=['flows','browse','steps',0,'parallel','maxConcurrency'];
+  assert.equal(formDefault(at,schemaAt(at)),100);
+  const source='flows:\n  browse:\n    steps:\n      - parallel:\n          steps: []\n';
+  assert.doesNotMatch(source,/maxConcurrency/);
+  const set=editFormValue(source,at,4);
+  assert.equal(parseDocument(set).toJS().flows.browse.steps[0].parallel.maxConcurrency,4);
+  assert.doesNotMatch(editFormValue(set,at,undefined,true),/maxConcurrency/);
 });
