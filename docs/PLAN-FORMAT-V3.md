@@ -147,8 +147,10 @@ profiles:
     variables: {tenant: acc}
 ```
 
-`http.version` defaults to `auto`. `cookies` is now a plain true/false. A plan without
-profiles runs with the built-in settings.
+`http.version` defaults to `auto`; `http.followRedirects` to false. `cookies` is now a plain
+true/false. A profile's `files` (value files and CSV files) are unchanged. A plan without
+profiles runs with the built-in settings; a request with a `path` then has no base URL, which
+is an error.
 
 A flow can override profile settings. The overrides apply on top of whichever profile runs.
 A flow can also name the `profile` its validation runs use (default: the default profile);
