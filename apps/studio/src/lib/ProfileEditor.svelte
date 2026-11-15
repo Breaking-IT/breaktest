@@ -5,6 +5,7 @@
   import { writeYaml } from "./yaml-write.ts";
   import SchemaForm from './SchemaForm.svelte';
   import HeaderTable from './HeaderTable.svelte';
+  import Dropdown from './Dropdown.svelte';
   import { setDefaultProfile, duplicateProfile } from './plan-edit';
   import { placeKey } from './key-order';
   import { addProfileFile, removeProfileFile, setCsvOption, setFilePath, fileOf, isValueFile, freeName, previewRows, type CsvKey } from './profile-edit';
@@ -84,9 +85,7 @@
     <SchemaForm {text} document={doc} path={[...path, 'http']} {onEdit} definition={{ $ref: '#/$defs/HttpSettings' }} />
     <div class="row">
       <span>Cookies</span>
-      <select class:unset={profile.cookies == null} value={show(profile.cookies)} onchange={e => act(() => { const d = parseDocument(text); const v = e.currentTarget.value; if (!v) d.deleteIn([...path, 'cookies']); else placeKey(d, path, 'cookies', v === 'true'); return writeYaml(d); })}>
-        <option value="">Default (a cookie jar per user)</option><option value="true">A cookie jar per user</option><option value="false">No cookies</option>
-      </select>
+      <Dropdown unset={profile.cookies == null} value={show(profile.cookies)} onchange={v => act(() => { const d = parseDocument(text); if (!v) d.deleteIn([...path, 'cookies']); else placeKey(d, path, 'cookies', v === 'true'); return writeYaml(d); })} options={[{ value: '', label: 'Default (a cookie jar per user)' }, { value: 'true', label: 'A cookie jar per user' }, { value: 'false', label: 'No cookies' }]} />
     </div>
     <SchemaForm {text} document={doc} path={[...path, 'scripts', 'timeout']} {onEdit} label="Script timeout" definition={{ anyOf: [{ $ref: '#/$defs/Duration' }, { type: 'null' }] }} />
   </section>
@@ -122,28 +121,17 @@
           <div class="csv">
             <label><span>Variable names</span><input value={Array.isArray(options.variables) ? options.variables.join(', ') : ''} placeholder="from the first line" title="Comma separated; empty: the first line names the columns" onchange={e => option(i, 'variables', e.currentTarget.value)} /></label>
             <label><span>First line</span>
-              <select class:unset={options.header == null} value={show(options.header)} onchange={e => option(i, 'header', e.currentTarget.value === '' ? undefined : e.currentTarget.value === 'true')}>
-                <option value="">Default ({Array.isArray(options.variables) && options.variables.length ? 'a row of data' : 'column names'})</option><option value="true">Column names (skipped as data)</option><option value="false">A row of data</option>
-              </select></label>
+              <Dropdown unset={options.header == null} value={show(options.header)} onchange={v => option(i, 'header', v === '' ? undefined : v === 'true')} options={[{ value: '', label: `Default (${Array.isArray(options.variables) && options.variables.length ? 'a row of data' : 'column names'})` }, { value: 'true', label: 'Column names (skipped as data)' }, { value: 'false', label: 'A row of data' }]} /></label>
             <label><span>Delimiter</span><input class="short" value={show(options.delimiter)} placeholder="," title="Use \t for a tab" onchange={e => option(i, 'delimiter', e.currentTarget.value)} /></label>
             <label><span>Quoted data</span>
-              <select class:unset={options.quoted == null} value={show(options.quoted)} onchange={e => option(i, 'quoted', e.currentTarget.value === '' ? undefined : e.currentTarget.value === 'true')}>
-                <option value="">Default (allowed)</option><option value="true">Allowed</option><option value="false">Not parsed</option>
-              </select></label>
+              <Dropdown unset={options.quoted == null} value={show(options.quoted)} onchange={v => option(i, 'quoted', v === '' ? undefined : v === 'true')} options={[{ value: '', label: 'Default (allowed)' }, { value: 'true', label: 'Allowed' }, { value: 'false', label: 'Not parsed' }]} /></label>
             <label><span>Order</span>
-              <select class:unset={options.order == null} value={show(options.order)} onchange={e => option(i, 'order', e.currentTarget.value)}>
-                <option value="">Default (sequential)</option><option value="sequential">Sequential</option><option value="random">Random</option>
-              </select></label>
+              <Dropdown unset={options.order == null} value={show(options.order)} onchange={v => option(i, 'order', v)} options={[{ value: '', label: 'Default (sequential)' }, { value: 'sequential', label: 'Sequential' }, { value: 'random', label: 'Random' }]} /></label>
             {#if options.order === 'random'}<label><span>Seed</span><input class="short" value={show(options.seed)} placeholder="random each run" onchange={e => option(i, 'seed', e.currentTarget.value)} /></label>{/if}
             <label><span>At the end of the file</span>
-              <select class:unset={options.onEnd == null} value={show(options.onEnd)} onchange={e => option(i, 'onEnd', e.currentTarget.value)}>
-                <option value="">Default (start again)</option><option value="recycle">Start again</option><option value="stopUser">Stop the user</option><option value="stopTest">Stop the test</option>
-              </select></label>
+              <Dropdown unset={options.onEnd == null} value={show(options.onEnd)} onchange={v => option(i, 'onEnd', v)} options={[{ value: '', label: 'Default (start again)' }, { value: 'recycle', label: 'Start again' }, { value: 'stopUser', label: 'Stop the user' }, { value: 'stopTest', label: 'Stop the test' }]} /></label>
             <label><span>Sharing</span>
-              <select class:unset={options.sharing == null} value={show(options.sharing)} onchange={e => option(i, 'sharing', e.currentTarget.value)}>
-                <option value="">Default (all users)</option><option value="all">All users</option><option value="workload">Each flow entry</option><option value="user">Each user</option>
-                {#if options.sharing === 'shared' || options.sharing === 'perUser'}<option value={options.sharing}>{options.sharing}</option>{/if}
-              </select></label>
+              <Dropdown unset={options.sharing == null} value={show(options.sharing)} onchange={v => option(i, 'sharing', v)} options={[{ value: '', label: 'Default (all users)' }, { value: 'all', label: 'All users' }, { value: 'workload', label: 'Each flow entry' }, { value: 'user', label: 'Each user' }, ...(options.sharing === 'shared' || options.sharing === 'perUser' ? [{ value: options.sharing, label: options.sharing }] : [])]} /></label>
           </div>
           </details>
           {#if typeof previews[file] === 'string'}<p class="error">{previews[file]}</p>
@@ -159,10 +147,7 @@
       {#if creating === null}<button onclick={() => creating = freeName(files, 'data', 'users.csv')}>Create file…</button>
       {:else}<input class="mono" aria-label="New file name" bind:value={creating} onkeydown={e => { if (e.key === 'Enter') createFile(); if (e.key === 'Escape') creating = null; }} /><button class="primary" onclick={createFile}>Create</button><button class="ghost" onclick={() => creating = null}>Cancel</button>{/if}
       {#if files.filter(f => !profileFiles.some(p => fileOf(p) === f) && /\.(csv|txt|tsv|ya?ml|json|xml)$/i.test(f) && !/^(flows|shared)\//.test(f) && f !== 'breaktest.yaml').length}
-        <select aria-label="Add a file of the project" value="" onchange={e => { const f = e.currentTarget.value; e.currentTarget.value = ''; if (f) act(() => addProfileFile(text, path, f)); }}>
-          <option value="">Add an existing file…</option>
-          {#each files.filter(f => !profileFiles.some(p => fileOf(p) === f) && /\.(csv|txt|tsv|ya?ml|json|xml)$/i.test(f) && !/^(flows|shared)\//.test(f) && f !== 'breaktest.yaml') as f (f)}<option value={f}>{f}</option>{/each}
-        </select>
+        <Dropdown aria-label="Add a file of the project" value="" placeholder="Add an existing file…" onchange={f => { if (f) act(() => addProfileFile(text, path, f)); }} options={files.filter(f => !profileFiles.some(p => fileOf(p) === f) && /\.(csv|txt|tsv|ya?ml|json|xml)$/i.test(f) && !/^(flows|shared)\//.test(f) && f !== 'breaktest.yaml').map(f => ({ value: f, label: f }))} />
       {/if}
     </div>
   </section>
@@ -175,7 +160,7 @@
   h4 { margin: 0 0 8px; font-size: 13px; }
   .hint { color: var(--dim); font-size: 11px; margin: 0 0 8px; }
   .row, .csv label { display: grid; grid-template-columns: minmax(110px, 190px) minmax(0, 1fr); align-items: center; gap: 12px; margin: 6px 0; font-size: 12px; }
-  .row select, .csv select, .csv input { max-width: 440px; width: 100%; }
+  .row :global(.dropdown), .csv :global(.dropdown), .csv input { max-width: 440px; width: 100%; }
   .csv input.short { max-width: 120px; }
   .file { border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; }
   .file-head { display: flex; gap: 6px; align-items: center; }

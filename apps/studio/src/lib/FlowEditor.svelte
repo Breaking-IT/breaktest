@@ -4,6 +4,7 @@
   import { parseDocument } from 'yaml';
   import { writeYaml } from "./yaml-write.ts";
   import SchemaForm from './SchemaForm.svelte';
+  import Dropdown from './Dropdown.svelte';
   import HeaderTable from './HeaderTable.svelte';
   import { placeKey } from './key-order';
 
@@ -41,11 +42,11 @@
   </div>
   <p class="hint">{flow.onError === 'continue' ? 'After a failed request, sample or script step the user goes on with the next step.' : 'A failed request, sample or script step ends the iteration; the user starts its next one.'}</p>
   <label class="row"><span>Profile for validation</span>
-    <select class:unset={flow.profile == null} value={flow.profile ?? ''} onchange={e => set(['profile'], e.currentTarget.value)}>
-      <option value="">{defaultProfile ? `Default profile (${defaultProfile.id})` : 'Default profile (none marked)'}</option>
-      {#each profiles as p (p.id)}<option value={p.id}>{p.id}</option>{/each}
-      {#if flow.profile && !profiles.some(p => p.id === flow.profile)}<option value={flow.profile}>{flow.profile} (missing)</option>{/if}
-    </select>
+    <Dropdown unset={flow.profile == null} value={flow.profile ?? ''} onchange={v => set(['profile'], v)} options={[
+      { value: '', label: defaultProfile ? `Default profile (${defaultProfile.id})` : 'Default profile (none marked)' },
+      ...profiles.map(p => ({ value: p.id, label: p.id })),
+      ...(flow.profile && !profiles.some(p => p.id === flow.profile) ? [{ value: flow.profile, label: `${flow.profile} (missing)` }] : []),
+    ]} />
   </label>
   <p class="hint">Validation runs of this flow use it. Load tests ignore it: there the test's profile decides.</p>
   {#if error}<p class="error" role="alert">{error}</p>{/if}

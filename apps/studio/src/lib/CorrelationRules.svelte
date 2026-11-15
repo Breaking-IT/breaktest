@@ -3,6 +3,7 @@
   // the open project's own (added, edited, deleted, tried on sample text). A HAR import uses the
   // built-in rules, then the user's, then the project's.
   import type { Backend, StoredRules } from "./backend";
+  import Dropdown from "./Dropdown.svelte";
   import { blankRule, deleteRule, filterList, putRule, readRuleFile, ruleFileData, ruleList, ruleProblems, setEnabled, variableName, type RuleDef, type RuleFile, type RuleRow } from "./correlation-rules";
 
   let { api, project = null, onClose }: { api: Backend; project?: string | null; onClose: () => void } = $props();
@@ -225,8 +226,8 @@
             <label><span>Name</span><input bind:value={draft.name} oninput={() => { if (!draftOf && draft) draft.variableName = variableName(draft.name); }} /></label>
             <label><span>Id</span><input class="mono" bind:value={draft.id} /></label>
             <label><span>Variable</span><input class="mono" bind:value={draft.variableName} /></label>
-            <label><span>Extractor</span><select bind:value={draft.extractorType}><option value="REGEX">Regular expression</option><option value="JSON_PATH">JSON path</option></select></label>
-            <label><span>Look in</span><select bind:value={draft.responseField}><option value="BODY">Response body</option><option value="HEADERS">Response headers</option></select></label>
+            <label><span>Extractor</span><Dropdown aria-label="Extractor" value={draft.extractorType ?? "REGEX"} onchange={(v) => { if (draft) draft.extractorType = v as RuleDef["extractorType"]; }} options={[{ value: "REGEX", label: "Regular expression" }, { value: "JSON_PATH", label: "JSON path" }]} /></label>
+            <label><span>Look in</span><Dropdown aria-label="Look in" value={draft.responseField ?? "BODY"} onchange={(v) => { if (draft) draft.responseField = v as RuleDef["responseField"]; }} options={[{ value: "BODY", label: "Response body" }, { value: "HEADERS", label: "Response headers" }]} /></label>
             <label class="wide"><span>{draft.extractorType === "JSON_PATH" ? "JSON path" : "Expression"}</span><textarea class="mono" rows="3" spellcheck="false" bind:value={draft.expression} placeholder={draft.extractorType === "JSON_PATH" ? "$.access_token" : "(?i)name=\"token\" value=\"([^\"]+)\""}></textarea></label>
             {#if draft.extractorType !== "JSON_PATH"}<label><span>Template</span><input class="mono" bind:value={draft.template} placeholder="$1$" /></label>{/if}
             <label><span>Maximum matches</span><input type="number" min="1" bind:value={draft.maxMatches} placeholder="1" /></label>
@@ -306,7 +307,7 @@
   .form { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
   .form label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--dim); }
   .form label.wide { grid-column: 1 / -1; }
-  .form input, .form select, .form textarea { color: var(--text); }
+  .form input, .form textarea { color: var(--text); }
   textarea { width: 100%; box-sizing: border-box; resize: vertical; font-size: 12px; }
   dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 0 0 8px; font-size: 13px; }
   dt { color: var(--dim); }

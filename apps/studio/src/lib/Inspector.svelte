@@ -8,6 +8,7 @@
   import FlowEditor from "./FlowEditor.svelte";
   import ProfileEditor from "./ProfileEditor.svelte";
   import SchemaForm from "./SchemaForm.svelte";
+  import Dropdown from "./Dropdown.svelte";
   import ScriptEditor from "./ScriptEditor.svelte";
   import type { Backend } from "./backend";
   import DelayEditor from "./DelayEditor.svelte";
@@ -216,25 +217,21 @@
 
     {#if node.kind === "request"}
       <div class="line">
-        <select class="method" value={show(get("method")) || "GET"} onchange={(e) => set(e.currentTarget.value === "GET" ? "" : e.currentTarget.value, "method")}>
-          {#each METHODS as method}<option value={method}>{method}</option>{/each}
-        </select>
-        <select
+        <Dropdown class="method" aria-label="Method" value={show(get("method")) || "GET"} unset={!show(get("method"))} onchange={(v) => set(v === "GET" ? "" : v, "method")} options={METHODS.map((method) => ({ value: method, label: method }))} />
+        <Dropdown
           class="target"
+          aria-label="Target"
           value={target_kind}
           title="A path is appended to the base URL; a URL stands on its own"
-          onchange={(e) => {
-            const kind = e.currentTarget.value;
+          options={[{ value: "path", label: "Path", hint: "after the base URL" }, { value: "url", label: "URL", hint: "on its own" }]}
+          onchange={(kind) => {
             const current = show(get(target_kind));
             edit((next) => {
               next.deleteIn([...base, target_kind]);
               next.setIn([...base, kind], current);
             });
           }}
-        >
-          <option value="path">Path</option>
-          <option value="url">URL</option>
-        </select>
+        />
         <input class="grow mono" value={show(get(target_kind))} placeholder={target_kind === "path" ? "/api/…" : "https://…"} onchange={(e) => set(e.currentTarget.value, target_kind)} />
       </div>
       <label><span>Name</span><input value={show(get("name"))} placeholder={defaultName || "shown in the results"} title="Name in the results; the path when empty" onchange={(e) => set(e.currentTarget.value === defaultName ? "" : e.currentTarget.value, "name")} /></label>
@@ -257,14 +254,7 @@
       <section>
         <h4>
           Body
-          <select value={bodyKind} onchange={(e) => setBodyKind(e.currentTarget.value)}>
-            <option value="none">None</option>
-            <option value="text">Text</option>
-            <option value="json">JSON</option>
-            <option value="form">Form fields</option>
-            <option value="multipart">Multipart (file upload)</option>
-            <option value="file">File</option>
-          </select>
+          <Dropdown aria-label="Body kind" value={bodyKind} unset={bodyKind === "none"} onchange={(v) => setBodyKind(v)} options={[{ value: "none", label: "None" }, { value: "text", label: "Text" }, { value: "json", label: "JSON" }, { value: "form", label: "Form fields" }, { value: "multipart", label: "Multipart (file upload)" }, { value: "file", label: "File" }]} />
         </h4>
         {#if bodyKind === "text"}
           <textarea class="mono" rows="5" value={show(get("body"))} onchange={(e) => edit((next) => next.setIn([...base, "body"], e.currentTarget.value))}></textarea>
@@ -291,9 +281,7 @@
           {/each}
           <label class="inline">
             <span>Part headers</span>
-            <select value={show(get("body", "multipart", "browserCompatible"))} onchange={(e) => set(e.currentTarget.value, "body", "multipart", "browserCompatible")}>
-              <option value="">as a browser sends them</option><option value="false">with Content-Type and transfer encoding on every part</option>
-            </select>
+            <Dropdown unset={!show(get("body", "multipart", "browserCompatible"))} value={show(get("body", "multipart", "browserCompatible"))} onchange={(v) => set(v, "body", "multipart", "browserCompatible")} options={[{ value: "", label: "as a browser sends them" }, { value: "false", label: "with Content-Type and transfer encoding on every part" }]} />
           </label>
         </section>
       {/if}
@@ -393,13 +381,15 @@
     margin-bottom: 8px;
   }
 
-  .method {
+  .line :global(.dropdown.method) {
     font-weight: 600;
     width: 104px;
+    flex: none;
   }
 
-  .target {
+  .line :global(.dropdown.target) {
     width: 76px;
+    flex: none;
   }
 
   .grow {
