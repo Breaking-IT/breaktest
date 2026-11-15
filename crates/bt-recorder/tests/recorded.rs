@@ -191,6 +191,107 @@ fn a_har_import_writes_a_recording_for_every_request_of_the_plan() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+fn listing(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir).unwrap().flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read(e.path()).unwrap())).collect();
+    files.sort();
+    files
+}
+
+#[test]
+fn an_import_never_replaces_a_recording_already_in_the_store() {
+    let dir = scratch("again");
+    let har_file = dir.join("shop.har");
+    std::fs::write(&har_file, recording().to_string()).unwrap();
+    let out = dir.join("shop.yaml");
+    let first = har::import(&har_file, &out, &Options::default()).unwrap();
+    let store = recorded::dir_for(&out);
+    let before = listing(&store);
+    // The plan no longer names them (replaced, or a flow that does not load): the same
+    // recording imported again still gets ids of its own.
+    std::fs::write(&out, "version: 3\nname: Empty\n").unwrap();
+    let second = har::import(&har_file, &out, &Options::default()).unwrap();
+    let firsts: Vec<&String> = first.recorded.iter().map(|(id, _)| id).collect();
+    assert!(second.recorded.iter().all(|(id, _)| !firsts.contains(&id)), "{:?} / {:?}", first.recorded, second.recorded);
+    assert_eq!(recorded::stored(&store).len(), 8);
+    let after = listing(&store);
+    for file in &before {
+        assert!(after.contains(file), "{} was changed", file.0);
+    }
+    // Writing a file that is there already is refused, before anything is written.
+    let made = recorded::from_har(&recording(), &[("new1".into(), 0), (second.recorded[0].0.clone(), 1)], "other.har");
+    assert!(recorded::add(&store, &made).unwrap_err().contains("already exists"));
+    assert!(!store.join("new1.json").exists());
+    assert_eq!(listing(&store), after);
+    // A user's own file with a recording's name is not replaced either.
+    std::fs::write(store.join("mine.json"), "{\"mine\": true}").unwrap();
+    assert!(recorded::add(&store, &recorded::from_har(&recording(), &[("mine".into(), 0)], "x.har")).is_err());
+    assert_eq!(std::fs::read_to_string(store.join("mine.json")).unwrap(), "{\"mine\": true}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_failed_import_leaves_no_recordings_behind() {
+    let dir = scratch("failed");
+    let har_file = dir.join("shop.har");
+    std::fs::write(&har_file, recording().to_string()).unwrap();
+    // The plan cannot be written: a folder is in the way.
+    let out = dir.join("shop.yaml");
+    std::fs::create_dir_all(&out).unwrap();
+    assert!(har::import(&har_file, &out, &Options::default()).is_err());
+    assert!(!dir.join("shop.recorded").exists(), "the store it made is gone");
+    // Into a store that was there: what it had stays, what the import added goes.
+    let other = dir.join("other.yaml");
+    har::import(&har_file, &other, &Options::default()).unwrap();
+    let store = recorded::dir_for(&other);
+    let before = listing(&store);
+    std::fs::remove_file(&other).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    assert!(har::import(&har_file, &other, &Options::default()).is_err());
+    assert_eq!(listing(&store), before);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn saving_a_recording_again_replaces_it_whole() {
+    let dir = scratch("resave").join("recorded");
+    let mut made = recorded::from_har(&recording(), &[("kc3".into(), 2)], "shop.har");
+    recorded::save(&dir, &made).unwrap();
+    assert!(dir.join("kc3.response.body").is_file());
+    // Its body is small enough to be inline now: the body file it used goes.
+    made[0].response.body = Some(Body::new("text/html", b"<p>short</p>".to_vec()));
+    recorded::save(&dir, &made).unwrap();
+    let names: Vec<String> = listing(&dir).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(names, ["kc3.json"], "no body file and no temporary file left");
+    assert_eq!(recorded::load(&dir, "kc3").unwrap().response.body.unwrap().text.as_deref(), Some("<p>short</p>"));
+    std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn only_recordings_count_as_recordings() {
+    let dir = scratch("own-files").join("recorded");
+    recorded::save(&dir, &recorded::from_har(&recording(), &[("ka1".into(), 0), ("kb2".into(), 1)], "shop.har")).unwrap();
+    // A user's own files, named as recordings are.
+    std::fs::write(dir.join("notes.json"), "{\"todo\": [1, 2]}").unwrap();
+    std::fs::write(dir.join("broken.json"), "{ not json").unwrap();
+    let mut renamed: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("ka1.json")).unwrap()).unwrap();
+    std::fs::write(dir.join("copy.json"), renamed.to_string()).unwrap();
+    std::fs::write(dir.join("copy.response.body"), "bytes").unwrap();
+    renamed["id"] = json!("future");
+    renamed["version"] = json!(recorded::VERSION + 1);
+    std::fs::write(dir.join("future.json"), renamed.to_string()).unwrap();
+    std::fs::write(dir.join("loose.response.body"), "no recording").unwrap();
+
+    let status = recorded::status(&dir, &[]);
+    assert_eq!(status.stored.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["ka1", "kb2"]);
+    assert_eq!(status.orphaned, ["ka1", "kb2"]);
+    let mine = ["notes", "broken", "copy", "future", "loose"].map(String::from);
+    assert_eq!(recorded::remove(&dir, &mine).unwrap(), 0);
+    assert_eq!(recorded::remove(&dir, &status.orphaned).unwrap(), 2);
+    let left: Vec<String> = listing(&dir).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(left, ["broken.json", "copy.json", "copy.response.body", "future.json", "loose.response.body", "notes.json"]);
+    std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+}
+
 /// The engine never reads the store, so `bt pack` leaves it out; `--include` can add it.
 #[test]
 fn pack_leaves_the_recordings_out_unless_asked() {

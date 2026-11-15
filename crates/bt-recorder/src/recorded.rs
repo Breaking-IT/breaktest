@@ -216,18 +216,113 @@ pub fn files(recordings: &[Recording]) -> Result<Vec<(String, Vec<u8>)>, String>
     Ok(out)
 }
 
-/// Writes recordings into the store folder `dir`, creating it.
+/// Writes `bytes` to `target` whole or not at all: to a temporary name beside it first, then
+/// renamed over it.
+pub fn write_file(target: &Path, bytes: &[u8]) -> Result<(), String> {
+    let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let temporary = target.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    let written = std::fs::write(&temporary, bytes).and_then(|()| std::fs::rename(&temporary, target));
+    written.map_err(|e| {
+        let _ = std::fs::remove_file(&temporary);
+        format!("cannot write {}: {e}", target.display())
+    })
+}
+
+/// The body files a recording of `id` can have.
+fn side_files(id: &str) -> [String; 2] {
+    [format!("{id}.request.body"), format!("{id}.response.body")]
+}
+
+/// Writes recordings into the store folder `dir`, creating it, replacing recordings with the
+/// same ids. A body file the new recording no longer uses (its body is inline now) is removed.
 pub fn save(dir: &Path, recordings: &[Recording]) -> Result<(), String> {
     if recordings.is_empty() {
         return Ok(());
     }
     let files = files(recordings)?;
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    for (name, bytes) in files {
-        let target = dir.join(name);
-        std::fs::write(&target, bytes).map_err(|e| format!("cannot write {}: {e}", target.display()))?;
+    for (name, bytes) in &files {
+        write_file(&dir.join(name), bytes)?;
+    }
+    for recording in recordings {
+        for side in side_files(&recording.id) {
+            if !files.iter().any(|(name, _)| *name == side) {
+                let stale = dir.join(&side);
+                if stale.is_file() {
+                    std::fs::remove_file(&stale).map_err(|e| format!("cannot remove {}: {e}", stale.display()))?;
+                }
+            }
+        }
     }
     Ok(())
+}
+
+/// What [`add`] wrote, so a caller whose next step fails can take it back.
+#[derive(Debug, Default)]
+pub struct Added {
+    dir: PathBuf,
+    files: Vec<PathBuf>,
+    made_dir: bool,
+}
+
+impl Added {
+    /// Removes the files that were added, and the store folder when the add made it and it is
+    /// empty again. Nothing that was there before is touched.
+    pub fn undo(self) {
+        for file in self.files.iter().rev() {
+            let _ = std::fs::remove_file(file);
+        }
+        if self.made_dir {
+            let _ = std::fs::remove_dir(&self.dir);
+        }
+    }
+}
+
+/// Adds new recordings to the store folder `dir`, creating it. Refuses, before writing
+/// anything, when a file it would write is already there: an import never replaces a
+/// recording. When a write fails, what was written so far is removed again.
+pub fn add(dir: &Path, recordings: &[Recording]) -> Result<Added, String> {
+    let mut added = Added { dir: dir.to_path_buf(), ..Default::default() };
+    if recordings.is_empty() {
+        return Ok(added);
+    }
+    let files = files(recordings)?;
+    for recording in recordings {
+        for name in std::iter::once(format!("{}.json", recording.id)).chain(side_files(&recording.id)) {
+            let target = dir.join(&name);
+            if target.exists() {
+                return Err(format!("{} already exists; the import would overwrite it", target.display()));
+            }
+        }
+    }
+    added.made_dir = !dir.exists();
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    for (name, bytes) in &files {
+        let target = dir.join(name);
+        if let Err(error) = write_file(&target, bytes) {
+            added.undo();
+            return Err(error);
+        }
+        added.files.push(target);
+    }
+    Ok(added)
+}
+
+/// Every id the store folder `dir` has a file for, a recording or not: ids a new recording must
+/// not take.
+pub fn taken(dir: &Path) -> BTreeSet<String> {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().filter_map(|entry| {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let id = name.strip_suffix(".json").or_else(|| name.strip_suffix(".request.body")).or_else(|| name.strip_suffix(".response.body"))?;
+        Some(id.to_owned())
+    }).collect()
+}
+
+/// Whether `<id>.json` in `dir` is a recording of this store: it reads as one, in this
+/// version of the format, under its own id. Other JSON files in the folder are not.
+fn is_recording(dir: &Path, id: &str) -> bool {
+    valid_id(id)
+        && std::fs::read(dir.join(format!("{id}.json"))).ok().and_then(|json| serde_json::from_slice::<Recording>(&json).ok()).is_some_and(|r| r.version == VERSION && r.id == id)
 }
 
 /// Reads the recording `id` with the bodies it keeps in files of their own.
@@ -256,14 +351,15 @@ pub fn load(dir: &Path, id: &str) -> Result<Recording, String> {
     Ok(recording)
 }
 
-/// The ids of the recordings in `dir` with the bytes each takes on disk, by id.
+/// The ids of the recordings in `dir` with the bytes each takes on disk, by id. Only files
+/// that are recordings count (see `is_recording`), and a body file only with its recording.
 pub fn stored(dir: &Path) -> BTreeMap<String, u64> {
     let mut out: BTreeMap<String, u64> = BTreeMap::new();
     let mut sides: Vec<(String, u64)> = Vec::new();
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-        if let Some(id) = name.strip_suffix(".json").filter(|id| valid_id(id)) {
+        if let Some(id) = name.strip_suffix(".json").filter(|id| is_recording(dir, id)) {
             *out.entry(id.to_owned()).or_default() += size;
         } else if let Some(id) = name.strip_suffix(".request.body").or_else(|| name.strip_suffix(".response.body")) {
             sides.push((id.to_owned(), size));
@@ -277,21 +373,21 @@ pub fn stored(dir: &Path) -> BTreeMap<String, u64> {
     out
 }
 
-/// Removes recordings and their body files; the folder goes with its last file. Returns how
-/// many recordings were removed.
+/// Removes recordings and their body files; the folder goes with its last file. A file named
+/// like a recording that is not one is left alone. Returns how many recordings were removed.
 pub fn remove(dir: &Path, ids: &[String]) -> Result<usize, String> {
     let mut removed = 0;
     for id in ids {
         if !valid_id(id) {
             return Err(format!("`{id}` cannot name a recording"));
         }
-        let file = dir.join(format!("{id}.json"));
-        if !file.is_file() {
+        if !is_recording(dir, id) {
             continue;
         }
+        let file = dir.join(format!("{id}.json"));
         std::fs::remove_file(&file).map_err(|e| format!("cannot remove {}: {e}", file.display()))?;
-        for side in ["request", "response"] {
-            let _ = std::fs::remove_file(dir.join(format!("{id}.{side}.body")));
+        for side in side_files(id) {
+            let _ = std::fs::remove_file(dir.join(side));
         }
         removed += 1;
     }
