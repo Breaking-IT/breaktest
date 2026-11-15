@@ -93,9 +93,15 @@ fn move_files(value: &mut Value, moved: &[(String, String)]) {
     }
 }
 
-/// Writes the files in order, creating folders as needed. When one write fails, the files and
-/// folders created so far are removed again and the error is returned.
+/// Writes new files in order, creating folders as needed. Every file must be new: when one is
+/// already there nothing is written. When one write fails, the files and folders created so
+/// far are removed again and the error is returned; a file that was there before is never
+/// written or removed.
 fn write_all(files: &[(PathBuf, Vec<u8>)]) -> Result<(), String> {
+    use std::io::Write;
+    if let Some((file, _)) = files.iter().find(|(file, _)| file.exists()) {
+        return Err(format!("{} already exists; the import would overwrite it", file.display()));
+    }
     let mut written: Vec<&Path> = Vec::new();
     let mut made: Vec<PathBuf> = Vec::new();
     let result = (|| {
@@ -106,8 +112,11 @@ fn write_all(files: &[(PathBuf, Vec<u8>)]) -> Result<(), String> {
                 missing.reverse();
                 made.extend(missing);
             }
-            std::fs::write(file, bytes).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+            // `create_new`: a file that appeared since the check above is not overwritten, and
+            // not counted as written, so a rollback leaves it alone.
+            let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(file).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
             written.push(file);
+            out.write_all(bytes).and_then(|()| out.sync_all()).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
         }
         Ok(())
     })();
@@ -143,8 +152,12 @@ pub fn har_import_project(path: String, manifest: String, flow: String, mut opti
     }
 
     let json = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {path}: {e}"))?;
-    // New `rec` ids must differ from the ones the project's requests already carry.
+    // New `rec` ids must differ from the ones the project's requests already carry, and from
+    // every recording in the store: a flow that does not load (or unsaved editor text) can
+    // still name one.
+    let store = bt_recorder::recorded::dir_for(manifest_path);
     options.used_ids.extend(bt_plan::load::load(manifest_path).rec_ids());
+    options.used_ids.extend(bt_recorder::recorded::taken(&store));
     let har = bt_recorder::har::root(&json)?;
     drop(json);
     let converted = bt_recorder::har::convert(&bt_recorder::har::from_root(&har)?, &options);
@@ -235,8 +248,8 @@ pub fn har_import_project(path: String, manifest: String, flow: String, mut opti
         let list: Vec<String> = sets.iter().map(|(id, _)| format!("`{id}`")).collect();
         notes.push(format!("header sets {} added in shared/headers/", list.join(", ")));
     }
-    // What was recorded, by `rec` id: the ids are new to the project, so nothing is replaced.
-    let store = bt_recorder::recorded::dir_for(manifest_path);
+    // What was recorded, by `rec` id: the ids are new to the project and its store, and
+    // `write_all` refuses to replace a file, so no recording is replaced.
     for (name, bytes) in bt_recorder::recorded::files(&bt_recorder::recorded::from_har(&har, &converted.recorded, &source))? {
         writes.push((store.join(name), bytes));
     }
@@ -353,6 +366,49 @@ mod tests {
         let single = dir.join("single.yaml");
         std::fs::write(&single, &before).unwrap();
         assert!(har_import_project(har.to_string_lossy().into(), single.to_string_lossy().into(), "other".into(), options).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_write_never_touches_a_file_that_was_there() {
+        let dir = std::env::temp_dir().join(format!("bt-studio-har-existing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("recorded")).unwrap();
+        std::fs::write(dir.join("recorded/ka1.json"), "mine").unwrap();
+        let files = vec![(dir.join("flows/new.yaml"), b"f".to_vec()), (dir.join("recorded/ka1.json"), b"theirs".to_vec())];
+        let error = write_all(&files).unwrap_err();
+        assert!(error.contains("already exists"), "{error}");
+        assert_eq!(std::fs::read_to_string(dir.join("recorded/ka1.json")).unwrap(), "mine", "neither replaced nor removed");
+        assert!(!dir.join("flows").exists(), "nothing was written");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn recordings_a_flow_that_does_not_load_still_names_are_kept() {
+        let dir = project("unloaded");
+        let har = dir.join("shop.har");
+        std::fs::write(&har, recording("https://shop.recorded.example")).unwrap();
+        let manifest = dir.join("breaktest.yaml");
+        let first = har_import_project(har.to_string_lossy().into(), manifest.to_string_lossy().into(), "first".into(), Default::default()).unwrap();
+        let store = dir.join("recorded");
+        let snapshot = || {
+            let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(&store).unwrap().flatten().map(|e| (e.file_name().to_string_lossy().into_owned(), std::fs::read(e.path()).unwrap())).collect();
+            files.sort();
+            files
+        };
+        let before = snapshot();
+        assert_eq!(before.len(), 2);
+        // The flow gets a YAML error: it loads empty, so the plan names none of its ids.
+        let text = std::fs::read_to_string(&first.path).unwrap();
+        std::fs::write(&first.path, format!("{text}\n  : [unclosed\n")).unwrap();
+        let named = bt_plan::load::load(&manifest).rec_ids();
+        assert!(before.iter().all(|(name, _)| !named.contains(name.trim_end_matches(".json"))), "{named:?}");
+        har_import_project(har.to_string_lossy().into(), manifest.to_string_lossy().into(), "second".into(), Default::default()).unwrap();
+        let after = snapshot();
+        assert_eq!(after.len(), 4, "{:?}", after.iter().map(|(n, _)| n).collect::<Vec<_>>());
+        for file in &before {
+            assert!(after.contains(file), "{} was overwritten", file.0);
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
