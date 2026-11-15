@@ -29,6 +29,8 @@ struct Checker<'a> {
     has_script: bool,
     /// Prefixes of variables written at run time (`ids_` for `ids_1`, `ids_2`, …).
     dynamic_prefixes: Vec<String>,
+    /// Why a `path` has no base URL in the steps being checked; `None` when it has one.
+    no_base_url: Option<String>,
 }
 
 fn at(base: &[String], more: &[&str]) -> Vec<String> {
@@ -38,17 +40,28 @@ fn at(base: &[String], more: &[&str]) -> Vec<String> {
 pub fn validate(loaded: &mut Loaded) {
     let Some(plan) = loaded.plan.clone() else { return };
     let fragments: Vec<(usize, Fragment)> = loaded.fragments.values().cloned().collect();
-    let mut c = Checker { loaded, plan: &plan, defined: BTreeSet::new(), used: Vec::new(), has_script: false, dynamic_prefixes: Vec::new() };
+    let mut c = Checker { loaded, plan: &plan, defined: BTreeSet::new(), used: Vec::new(), has_script: false, dynamic_prefixes: Vec::new(), no_base_url: None };
 
-    if plan.version != 2 {
-        c.error(0, &at(&[], &["version"]), "unsupported-version", format!("this is plan format version 2; found version {}", plan.version));
+    if plan.version != 3 {
+        c.error(0, &at(&[], &["version"]), "unsupported-version", format!("this is plan format version 3; found version {} (see docs/PLAN-FORMAT-V3.md for what changed)", plan.version));
     }
     if plan.flows.is_empty() {
         c.error(0, &at(&[], &["flows"]), "no-flows", "a plan needs at least one flow");
     }
-    c.defaults();
+    c.settings();
     c.profiles();
+    // A `path` needs a base URL from the flow itself or from every profile that can run it.
+    let without: Vec<&String> = plan.profiles.iter().filter(|(_, p)| p.http.base_url.is_none()).map(|(name, _)| name).collect();
+    let from_profiles = if plan.profiles.is_empty() {
+        Some("`path` needs `http.baseUrl` on a profile, and the plan has no profile; add one, or give a full `url`".to_owned())
+    } else if !without.is_empty() {
+        Some(format!("`path` needs `http.baseUrl`, and profile {} sets none; set it there, or give a full `url`", without.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")))
+    } else {
+        None
+    };
+    let overridden = |flow: &Flow| flow.overrides.as_ref().is_some_and(|o| o.http.base_url.is_some());
     for (id, flow) in &plan.flows {
+        c.no_base_url = if overridden(flow) { None } else { from_profiles.clone() };
         let base = at(&[], &["flows", id, "steps"]);
         if flow.steps.is_empty() && !c.loaded.unreadable.contains(id) {
             c.warning(0, &base, "empty-steps", format!("flow `{id}` has no steps"));
@@ -57,10 +70,12 @@ pub fn validate(loaded: &mut Loaded) {
         c.steps(0, &at(&[], &["flows", id, "setup"]), &flow.setup);
         c.steps(0, &at(&[], &["flows", id, "teardown"]), &flow.teardown);
     }
+    // Shared steps run inside any flow: only a plan where no flow could give a base URL is wrong.
+    c.no_base_url = if plan.flows.values().any(overridden) || plan.profiles.values().any(|p| p.http.base_url.is_some()) { None } else { from_profiles.clone() };
     for (file, fragment) in &fragments {
         c.steps(*file, &at(&[], &["steps"]), &fragment.steps);
     }
-    for (id, fragment) in &plan.fragments { c.steps(0, &at(&[], &["fragments",id,"steps"]), &fragment.steps); }
+    for (id, fragment) in &plan.shared.transactions { c.steps(0, &at(&[], &["shared", "transactions", id, "steps"]), &fragment.steps); }
     c.flow_graph();
     c.end_if_failed_graph();
     c.tests();
@@ -126,8 +141,9 @@ impl Checker<'_> {
         }
         let mut all = BTreeSet::new();
         for (name, profile) in &plan.profiles {
-            for variable in profile.variables.keys() {
+            for (variable, value) in &profile.variables {
                 self.define(0, &at(&[], &["profiles", name, "variables", variable]), variable);
+                self.scalar(0, &at(&[], &["profiles", name, "variables", variable]), value);
                 all.insert(variable.clone());
             }
         }

@@ -46,7 +46,7 @@ impl Checker<'_> {
                 self.error(file, &here, "end-if-failed-background", "`endIfFailed` cannot be used inside a `background`: its failures follow the background's `onError` (use `onError: endIteration` there)");
             }
             let target = match step {
-                Step::Call(id) => self.plan.fragments.get(id).map(|f| (format!("fragment:{id}"), 0, f.steps.clone(), at(&[], &["fragments", id, "steps"]))),
+                Step::Call(id) => self.plan.shared.transactions.get(id).map(|f| (format!("fragment:{id}"), 0, f.steps.clone(), at(&[], &["shared", "transactions", id, "steps"]))),
                 Step::Include(relative) => {
                     let target = crate::load::normalise(&self.loaded.dir_of(file).join(relative));
                     self.loaded.fragments.get(&target).map(|(i, f)| (format!("file:{}", target.display()), *i, f.steps.clone(), vec!["steps".into()]))
