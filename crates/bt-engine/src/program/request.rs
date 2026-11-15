@@ -176,9 +176,12 @@ impl Compiler<'_> {
         } else { None };
         let base = &self.contexts[0].settings.http;
         let flow_auth = (own && settings.http.auth != base.auth).then(|| settings.http.auth.clone());
-        let flow_connect = if own && settings.http.connect_timeout != base.connect_timeout { settings.http.connect_timeout } else { None };
-        let flow_timeout = if own && settings.http.response_timeout != base.response_timeout { settings.http.response_timeout } else { None };
-        let flow_version = if own && settings.http.version != base.version { settings.http.version } else { None };
+        // Where the flow's settings differ from the run's, the request carries the flow's
+        // value. A value the flow's profile leaves unset is the built-in default, not what
+        // the run's profile says: profiles stand alone.
+        let flow_connect = (own && settings.http.connect_timeout != base.connect_timeout).then(|| settings.http.connect_timeout.map_or(CONNECT_TIMEOUT, |d| d.0));
+        let flow_timeout = (own && settings.http.response_timeout != base.response_timeout).then(|| settings.http.response_timeout.map_or(RESPONSE_TIMEOUT, |d| d.0));
+        let flow_version = (own && settings.http.version != base.version).then(|| settings.http.version.unwrap_or(m::HttpVersion::Auto));
         let auth = r.auth.clone().or(flow_auth).map(|rules| self.auth(&rules));
         Some(Request {
             auth,
@@ -195,13 +198,13 @@ impl Compiler<'_> {
             body,
             extract,
             checks,
-            timeout: r.timeout.or(flow_timeout).map(|d| d.0),
+            timeout: r.timeout.map(|d| d.0).or(flow_timeout),
             follow_redirects: r.follow_redirects.or(settings.http.follow_redirects).unwrap_or(false),
             needs_body: needs_body || !after.is_empty(),
             needs_wire,
             charset: r.encoding.clone(),
             keep_alive: r.keep_alive.or(settings.http.keep_alive).unwrap_or(true),
-            connect_timeout: r.connect_timeout.or(flow_connect).map(|d| d.0),
+            connect_timeout: r.connect_timeout.map(|d| d.0).or(flow_connect),
             version: r.version.or(flow_version),
             encoding: r.encoding.as_deref().and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes())).filter(|e| *e != encoding_rs::UTF_8),
             before,

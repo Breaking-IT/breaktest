@@ -117,6 +117,10 @@ pub fn parse_rate(text: &str) -> Result<f64, String> {
     let help = || format!("`{text}` is not a rate; write for example 6/min or 20/s");
     let (count, unit) = text.split_once('/').ok_or_else(help)?;
     let count: f64 = count.trim().parse().map_err(|_| help())?;
+    // `inf` and `nan` parse as numbers and are not rates.
+    if !count.is_finite() {
+        return Err(help());
+    }
     if count <= 0.0 {
         return Err(format!("the rate must be above zero; found `{text}`"));
     }

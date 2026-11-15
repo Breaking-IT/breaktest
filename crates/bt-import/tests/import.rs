@@ -362,3 +362,26 @@ fn a_request_is_named_only_when_the_name_differs_from_its_path() {
         assert!(!imported.yaml.contains(unwanted), "unexpected `{unwanted}` in {}", imported.yaml);
     }
 }
+
+#[test]
+fn stop_thread_and_stop_test_get_a_note_that_can_be_followed() {
+    // The flow keeps the default `onError: stop`. Under it an `endIfFailed` step is never
+    // reached, so the note must not offer that step alone: it names `--on-error`, or
+    // `onError: continue` together with the step.
+    for (action, level, option) in [("stopthread", "user", "--on-error stopUser"), ("stoptest", "test", "--on-error stopTest"), ("stoptestnow", "test", "--on-error stopTest")] {
+        let xml = format!(r#"<jmeterTestPlan><hashTree><TestPlan testclass="TestPlan" testname="Stop"/><hashTree>
+<ThreadGroup testclass="ThreadGroup" testname="Users"><stringProp name="ThreadGroup.num_threads">1</stringProp><stringProp name="ThreadGroup.on_sample_error">{action}</stringProp></ThreadGroup><hashTree>
+<HTTPSamplerProxy testclass="HTTPSamplerProxy" testname="Home"><stringProp name="HTTPSampler.domain">shop.test</stringProp><stringProp name="HTTPSampler.protocol">https</stringProp><stringProp name="HTTPSampler.path">/</stringProp></HTTPSamplerProxy><hashTree/>
+</hashTree></hashTree></hashTree></jmeterTestPlan>"#);
+        let imported = bt_import::convert(&bt_import::jmx::read_bytes(xml.as_bytes()).unwrap(), None, "stop");
+        assert!(!imported.yaml.contains("onError") && !imported.yaml.contains("endIfFailed"), "the import itself is unchanged: {}", imported.yaml);
+        let notes: Vec<&str> = imported.report.review.iter().map(|note| note.reason.as_str()).filter(|reason| reason.contains("sampler error")).collect();
+        assert_eq!(notes.len(), 1, "{:?}", imported.report.review);
+        let note = notes[0];
+        assert!(note.contains("not reached under `onError: stop`") && note.contains(option), "{note}");
+        assert!(note.contains(&format!("set `onError: continue` on the flow and put `endIfFailed: {level}`")), "{note}");
+        // What the note says is what `bt check` says about such a flow.
+        let loaded = bt_plan::check_text(Path::new("/tmp/stop-import.yaml"), &imported.yaml);
+        assert!(!loaded.has_errors() && !loaded.diagnostics.iter().any(|d| d.code == "end-if-failed-unreached"), "{:?}", loaded.diagnostics);
+    }
+}

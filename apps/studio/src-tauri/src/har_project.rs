@@ -124,7 +124,7 @@ fn write_all(files: &[(PathBuf, Vec<u8>)]) -> Result<(), String> {
 /// Converts a HAR recording and adds it to the project whose manifest is `manifest` as the flow
 /// `flow`.
 #[tauri::command]
-pub fn har_import_project(path: String, manifest: String, flow: String, options: bt_recorder::har::Options) -> Result<ProjectImported, String> {
+pub fn har_import_project(path: String, manifest: String, flow: String, mut options: bt_recorder::har::Options) -> Result<ProjectImported, String> {
     let flow = flow.trim().to_owned();
     if !valid_id(&flow) {
         return Err(format!("`{flow}` cannot be a flow id: use letters, digits, - and _"));
@@ -142,6 +142,8 @@ pub fn har_import_project(path: String, manifest: String, flow: String, options:
     }
 
     let json = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {path}: {e}"))?;
+    // New `rec` ids must differ from the ones the project's requests already carry.
+    options.used_ids.extend(bt_plan::load::load(manifest_path).rec_ids());
     let converted = bt_recorder::har::convert(&bt_recorder::har::parse(&json)?, &options);
     let plan = parse(&converted.yaml, "the converted recording")?;
     let mut notes = converted.notes.clone();

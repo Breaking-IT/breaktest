@@ -87,7 +87,10 @@ that can run it sets none.
 
 Which profile runs: for a load test `--profile`, else the test's `profile`, else the default
 profile; for a validation run `--profile`, else the flow's `profile`, else the default
-profile. The default profile is the one with `default: true`, or the only one. Script time
+profile. The default profile is the one with `default: true`, or the only one; with several
+profiles and none marked, a test or flow without `profile` is an error (`no-default-profile`)
+and nothing is run without a profile. A flow validated under its own profile takes what that
+profile leaves unset from the built-in settings, not from the default profile. Script time
 limit and client certificate are taken once per run, from the run's profile (for a
 validation run without `--profile`: the default profile).
 
@@ -304,12 +307,15 @@ use this name, so the same request with different ids stays one line. Importers 
 ### Recording id
 JMeter: none (the fork keeps a recorded exchange id on a sampler)
 ```yaml
-- request: {path: /api/cart, rec: a1f3}
+- request: {path: /api/cart, rec: k1f3}
 ```
 `rec` is the short id of the recorded request and response this request was made from:
 letters, digits, `-` and `_`, at most 32 (`rec` otherwise). The engine ignores it; the model,
-schema and writers keep it. HAR import and the recording proxy write one per request, the
-same ids for the same recording; curl import writes none. The store of recordings is not
+schema and writers keep it. HAR import and the recording proxy write one per request, after
+the target, `query` and `useHeaders`: a letter from `g` to `v` and hex digits, so it is
+written without quotes, the same ids for the same recording, and never one of the ids
+already in use that the import is given (`Options.used_ids`, from `Loaded::rec_ids` of the
+plan or project it goes into). Curl import writes none. The store of recordings is not
 built yet.
 
 ### Scoped connection and manager settings
@@ -452,8 +458,9 @@ flows:
 What a user does after a failed request, `sample`, `dummy` or `script` step. `stop` (the
 default) ends the iteration there; the user starts its next iteration. `continue` goes on
 with the next step. It is set on the flow, not on the test. Stopping the user or the test
-after a failure is done with `endIfFailed: user` or `endIfFailed: test` (below), with a
-`stop` step, or from a script. `bt run --on-error continue|stop|nextIteration|stopUser|stopTest`
+after a failure is done with `endIfFailed: user` or `endIfFailed: test` (below; only in a
+flow with `onError: continue`, under `stop` the step is never reached and `bt check` warns
+`end-if-failed-unreached`), with a `stop` step, or from a script. `bt run --on-error continue|stop|nextIteration|stopUser|stopTest`
 overrides every flow for one execution (`stop` and `nextIteration` are the same). JMX
 import writes `onError: continue` for JMeter's "Continue" (its default), nothing for "Start
 Next Thread Loop", and a review note for "Stop Thread" and "Stop Test".
@@ -651,7 +658,8 @@ both, whichever comes first. `pacing` is the time from the start of one iteratio
 start of the next: `pacing: 15s` is fixed; the mapping form picks per iteration, with
 `distribution` `fixed` (uses `min`), `random` (even between `min` and `max`; the default
 when `max` is given) or `gaussian` (around the middle, never outside). An iteration that
-takes longer than its pacing is followed at once by the next.
+takes longer than its pacing is followed at once by the next. After its last iteration a
+user leaves at once, without waiting for the pacing.
 
 ### Open model: stages
 JMeter: Open Model Thread Group, Arrivals Thread Group / Free-Form Arrivals schedule
@@ -669,8 +677,11 @@ Users arrive at a rate and each runs the flow once. A stage starts at `rate` new
 second (default: where the stage before ended, 0 for the first), changes evenly to `rampTo`
 (default: `rate`, a constant stage) over `ramp`, and may `hold` the end rate before the next
 stage. A rate is a number per second, or text with a unit: `6/min`, `2/s`, `90/h`. After the
-last stage its end rate goes on until the test's `duration`. `maxUsers` is the most users
-alive at once; arrivals beyond it are dropped and counted. `loops`, `duration` and `pacing`
+last stage its end rate goes on until the test's `duration`; stages that end on a rate of 0
+(a last stage `{rate: 0}`) end there, and the entry is done when its users have finished. A
+rate that is not a finite number (`inf`, `nan`) is an error. `maxUsers` is the most users
+alive at once, at least 1, counted over all workers together; arrivals beyond it are dropped
+and counted. `loops`, `duration` and `pacing`
 belong to the closed model and are errors here; `users` in an open stage, or `rate` in a
 closed one, are errors too.
 
@@ -687,6 +698,10 @@ tests:
 ```
 Each entry starts when every user of the one before it has finished. `together` (default)
 starts them all with the run. The test's `duration` is still the hard stop of the whole run.
+Every entry but the last has to end on its own, or the entries after it never start: a
+closed one through `loops`, a per-user `duration` or a last stage of `users: 0`, an open one
+through stages that end on a rate of 0. `bt check` reports an entry that does not as an
+error (`sequence-never-ends`).
 
 ### Start delay
 JMeter: Thread Group "Startup delay"
@@ -725,7 +740,9 @@ bt run plan.yaml --test load --profile acceptance
 `--test` is required. `--profile` replaces the test's profile. `--duration` replaces the
 test's duration. `--users` and `--ramp-up` replace a closed entry's stages by one stage;
 `--rate` replaces an open entry's stages by one constant rate. `--workload` limits
-`--users`, `--ramp-up` and `--rate` to the entry with that name.
+`--users`, `--ramp-up` and `--rate` to the entry with that name. They change the test named
+by `--test` only; a `--workload` that is not an entry of that test, `--users` without a closed
+entry in it and `--rate` without an open one are errors.
 
 ## Extract and assert (WP4)
 
@@ -1140,8 +1157,11 @@ Known differences:
   at the controller's start with the rate divided by the number of samplers (review note).
   "All active threads" (calcMode 1 and 3) is shared per flow entry, not across thread groups.
 - "Stop Thread" and "Stop Test" on a sampler error have no flow setting: the flow gets the
-  default `onError: stop` (the iteration ends) and a review note; add `endIfFailed: user` or
-  `endIfFailed: test` where needed. A scenario that was disabled is written as a test like
+  default `onError: stop` (the iteration ends, the user goes on with its next one) and a
+  review note. Nothing in the written plan stops the user or the test: an `endIfFailed`
+  step would not be reached under `onError: stop`. Until that is decided, run with
+  `bt run --on-error stopUser` or `--on-error stopTest`, or set `onError: continue` on the
+  flow and put `endIfFailed: user` or `endIfFailed: test` where it must stop. A scenario that was disabled is written as a test like
   any other, with a note: a plan has no disabled tests.
 - A bzm Parallel Controller or the fork's Parallel Controller with a limit of 100 writes no
   `maxConcurrency` (100 is the default).

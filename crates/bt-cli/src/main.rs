@@ -712,7 +712,10 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
                 let policy = match policy.as_str() { "continue" => OnError::Continue, "stop" | "nextIteration" => OnError::NextIteration, "stopUser" => OnError::StopUser, _ => OnError::StopTest };
                 for flow in program.flows.values_mut() { flow.on_error = policy; }
             }
-            if let Err(message) = program.apply(&overrides) {
+            // Without --test the run itself says which tests there are.
+            if let Some(test) = &target.test
+                && let Err(message) = program.apply(test, &overrides)
+            {
                 eprintln!("error: {message}");
                 return ExitCode::FAILURE;
             }

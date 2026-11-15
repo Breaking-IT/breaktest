@@ -298,11 +298,14 @@ pub struct Options {
     pub include_sec_fetch: bool,
     /// Give every request a `rec` id that names its recorded request and response.
     pub record_ids: bool,
+    /// `rec` ids already in use where the import goes (the project or plan it is added to,
+    /// see `bt_plan::load::Loaded::rec_ids`); the new ids avoid them.
+    pub used_ids: std::collections::BTreeSet<String>,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { name: "Recorded".into(), hosts: None, ignore_errors: true, add_index: false, idle_seconds: 4, delay: Delay::AsRecorded { percent: 50 }, uploads: Uploads::SaveFiles, correlation: Default::default(), include_sec_fetch: true, record_ids: true }
+        Options { name: "Recorded".into(), hosts: None, ignore_errors: true, add_index: false, idle_seconds: 4, delay: Delay::AsRecorded { percent: 50 }, uploads: Uploads::SaveFiles, correlation: Default::default(), include_sec_fetch: true, record_ids: true, used_ids: Default::default() }
     }
 }
 
@@ -320,16 +323,18 @@ pub struct Converted {
     pub recorded: Vec<(String, usize)>,
 }
 
-/// A short id for a recorded exchange: hex of a hash of what was recorded, made longer until
-/// it is not in `taken`.
-fn record_id(entry: &Entry, taken: &mut std::collections::HashSet<String>) -> String {
-    // FNV-1a: the same recording gives the same ids on every import.
+/// A short id for a recorded exchange: a letter from `g` to `v` and hex digits, from a hash
+/// of what was recorded, made longer until it is not in `taken`. The letter in front keeps
+/// YAML from reading an id as a number (`7724`, `12e4`), so every writer leaves it unquoted.
+fn record_id(entry: &Entry, taken: &mut std::collections::BTreeSet<String>) -> String {
+    // FNV-1a: the same recording gives the same ids on every import into an empty plan.
     let mut hash = 0xcbf29ce484222325u64;
     for byte in entry.method.bytes().chain([b' ']).chain(entry.url.bytes()).chain([b'#']).chain(entry.index.to_string().bytes()) {
         hash = (hash ^ byte as u64).wrapping_mul(0x100000001b3);
     }
-    let hex = format!("{hash:016x}");
-    let id = (4..=16).map(|length| &hex[..length]).find(|id| !taken.contains(*id)).map(str::to_owned).unwrap_or_else(|| format!("{hex}{}", taken.len()));
+    let first = (b'g' + (hash >> 60) as u8) as char;
+    let hex = format!("{first}{:015x}", hash & 0x0fff_ffff_ffff_ffff);
+    let id = (4..=16).map(|length| hex[..length].to_owned()).chain((1u64..).map(|n| format!("{hex}{n}"))).find(|id| !taken.contains(id)).expect("an endless series");
     taken.insert(id.clone());
     id
 }
@@ -682,7 +687,7 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
     }
     let _ = writeln!(out, "\nflows:\n  recorded:\n    name: {}\n    steps:", scalar(&options.name));
     let mut recorded: Vec<(String, usize)> = Vec::new();
-    let mut taken = std::collections::HashSet::new();
+    let mut taken = options.used_ids.clone();
 
     let mut counter = 0;
     for (number, transaction) in transactions.iter().enumerate() {
@@ -800,10 +805,6 @@ fn request(out: &mut String, indent: &str, entry: &Entry, counter: usize, option
     } else {
         let _ = writeln!(out, "{inner}url: {}", template_scalar(&correlated.text(entry, &format!("{origin}{target}"), Raw)));
     }
-    if let Some(rec) = rec {
-        // Quoted when YAML would read it as a number, such as `7724` or `12e4`.
-        let _ = writeln!(out, "{inner}rec: {}", scalar(rec));
-    }
     if as_table {
         let _ = writeln!(out, "{inner}query:");
         for (key, value) in &pairs {
@@ -827,6 +828,10 @@ fn request(out: &mut String, indent: &str, entry: &Entry, counter: usize, option
     })).collect();
     if !used.is_empty() {
         let _ = writeln!(out, "{inner}useHeaders: [{}]", used.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", "));
+    }
+    // After the target and the header sets, as docs/PLAN-FORMAT-V3.md writes a request.
+    if let Some(rec) = rec {
+        let _ = writeln!(out, "{inner}rec: {}", scalar(rec));
     }
     let headers: Vec<&(String, String)> = entry
         .headers

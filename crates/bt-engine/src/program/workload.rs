@@ -142,7 +142,8 @@ impl RateSchedule {
 
     /// Open-model stages: each goes from `rate` (default: where the one before ended) to
     /// `rampTo` (default: `rate`) over `ramp`, then stays there for `hold`. After the last
-    /// stage its end rate goes on until `total`, the test's duration.
+    /// stage its end rate goes on until `total`, the test's duration; stages that end on a
+    /// rate of 0 end there, so the entry finishes (and the next one of a sequence starts).
     pub fn stages(stages: &[m::Stage], total: Duration) -> RateSchedule {
         let mut schedule = RateSchedule::default();
         for (index, stage) in stages.iter().enumerate() {
@@ -157,10 +158,11 @@ impl RateSchedule {
         schedule
     }
 
-    /// Keeps the last rate until `total` from the start.
+    /// Keeps the last rate until `total` from the start. A schedule that ended on 0 stays
+    /// as long as it is: no arrival would come in the added time.
     pub fn extend_to(&mut self, total: Duration) {
         let left = total.as_secs_f64() - self.length().as_secs_f64();
-        if left > 0.0 {
+        if left > 0.0 && self.last > 0.0 {
             self.push(left, self.last, self.last);
         }
     }
@@ -251,60 +253,65 @@ impl Overrides {
 }
 
 impl Program {
-    /// Applies `--users`, `--ramp-up`, `--duration` and `--rate`. `--duration` replaces the
-    /// duration of every test. A closed workload given users or ramp-up gets one stage of
-    /// that many users; an open one given a rate gets that constant rate.
-    pub fn apply(&mut self, overrides: &Overrides) -> Result<(), String> {
-        if overrides.is_empty() {
+    /// Applies `--users`, `--ramp-up`, `--duration` and `--rate` to `test`, the test that will
+    /// run; other tests stay as they are. `--duration` replaces the test's duration. A closed
+    /// workload given users or ramp-up gets one stage of that many users; an open one given a
+    /// rate gets that constant rate. `--workload` limits users, ramp-up and rate to the entry
+    /// of the test with that name.
+    pub fn apply(&mut self, test: &str, overrides: &Overrides) -> Result<(), String> {
+        if overrides.is_empty() && overrides.workload.is_none() {
             return Ok(());
         }
-        let (mut closed, mut open, mut named) = (false, false, false);
-        for test in self.tests.values_mut() {
-            if let Some(d) = overrides.duration {
-                test.duration = d;
-            }
-            let duration = test.duration;
-            for workload in &mut test.workloads {
-                if overrides.workload.as_ref().is_some_and(|name| *name != workload.name) {
-                    // Arrivals still go on until the new end of the test.
-                    if let Shape::Open { rate, .. } = &mut workload.shape {
-                        rate.extend_to(duration);
-                    }
-                    continue;
+        let known = self.tests.keys().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", ");
+        let Some(selected) = self.tests.get_mut(test) else { return Err(format!("test `{test}` does not exist; defined: {known}")) };
+        if let Some(name) = &overrides.workload
+            && !selected.workloads.iter().any(|workload| workload.name == *name)
+        {
+            let names = selected.workloads.iter().map(|w| format!("`{}`", w.name)).collect::<Vec<_>>().join(", ");
+            return Err(format!("--workload: test `{test}` has no flow called `{name}`; it has: {names}"));
+        }
+        if let Some(d) = overrides.duration {
+            selected.duration = d;
+        }
+        let duration = selected.duration;
+        let (mut closed, mut open) = (false, false);
+        for workload in &mut selected.workloads {
+            if overrides.workload.as_ref().is_some_and(|name| *name != workload.name) {
+                // Arrivals still go on until the new end of the test.
+                if let Shape::Open { rate, .. } = &mut workload.shape {
+                    rate.extend_to(duration);
                 }
-                named = true;
-                match &mut workload.shape {
-                    Shape::Closed { users, .. } => {
-                        closed = true;
-                        if overrides.users.is_none() && overrides.ramp_up.is_none() {
-                            continue;
-                        }
-                        let ramp_up = overrides.ramp_up.unwrap_or_else(|| match users.as_slice() {
-                            // The old ramp, if the users were a plain ramp.
-                            [.., last] if users.iter().all(|s| s.stop.is_none()) && users.len() > 1 => last.start.mul_f64(users.len() as f64 / (users.len() - 1) as f64),
-                            _ => Duration::ZERO,
-                        });
-                        let count = overrides.users.unwrap_or_else(|| peak(users)).max(1);
-                        *users = ramp(count, ramp_up);
+                continue;
+            }
+            match &mut workload.shape {
+                Shape::Closed { users, .. } => {
+                    closed = true;
+                    if overrides.users.is_none() && overrides.ramp_up.is_none() {
+                        continue;
                     }
-                    Shape::Open { rate, .. } => {
-                        open = true;
-                        match overrides.rate {
-                            Some(per_second) => *rate = RateSchedule::constant(per_second, duration),
-                            None => rate.extend_to(duration),
-                        }
+                    let ramp_up = overrides.ramp_up.unwrap_or_else(|| match users.as_slice() {
+                        // The old ramp, if the users were a plain ramp.
+                        [.., last] if users.iter().all(|s| s.stop.is_none()) && users.len() > 1 => last.start.mul_f64(users.len() as f64 / (users.len() - 1) as f64),
+                        _ => Duration::ZERO,
+                    });
+                    let count = overrides.users.unwrap_or_else(|| peak(users)).max(1);
+                    *users = ramp(count, ramp_up);
+                }
+                Shape::Open { rate, .. } => {
+                    open = true;
+                    match overrides.rate {
+                        Some(per_second) => *rate = RateSchedule::constant(per_second, duration),
+                        None => rate.extend_to(duration),
                     }
                 }
             }
         }
-        if let Some(name) = overrides.workload.as_ref().filter(|_| !named) {
-            return Err(format!("no flow of a test is called `{name}`"));
-        }
+        let which = if overrides.workload.is_some() { "the flow --workload names is not one".to_owned() } else { format!("test `{test}` has none") };
         if (overrides.users.is_some() || overrides.ramp_up.is_some()) && !closed {
-            return Err("--users and --ramp-up apply to closed flows, and none was selected".into());
+            return Err(format!("--users and --ramp-up apply to closed flows, and {which}"));
         }
         if overrides.rate.is_some() && !open {
-            return Err("--rate applies to open flows, and none was selected".into());
+            return Err(format!("--rate applies to open flows, and {which}"));
         }
         Ok(())
     }
@@ -396,6 +403,15 @@ mod tests {
         let mut cursor = 0;
         assert!((schedule.time_of(2.0, &mut cursor).unwrap() - 1.0).abs() < 1e-9);
         assert_eq!(schedule.peak(), 4.0);
+        // Stages that end on 0 are not stretched to the test's duration: the entry ends with
+        // them, also when `--duration` moves the end of the test.
+        for stages in [vec![rate(Some(5.0), None, 2.0, 0.0), rate(Some(0.0), None, 0.0, 0.0)], vec![rate(Some(5.0), Some(0.0), 2.0, 0.0)]] {
+            let mut schedule = RateSchedule::stages(&stages, Duration::from_secs(60));
+            assert_eq!(schedule.length(), Duration::from_secs(2));
+            schedule.extend_to(Duration::from_secs(120));
+            assert_eq!(schedule.length(), Duration::from_secs(2));
+        }
+        assert_eq!(RateSchedule::stages(&[rate(Some(5.0), None, 2.0, 0.0)], Duration::from_secs(60)).length(), Duration::from_secs(60));
     }
 
     #[test]

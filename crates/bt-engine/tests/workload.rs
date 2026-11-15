@@ -288,7 +288,7 @@ tests:
 "#;
     // 3 users for 500 ms at one request per 100 ms; arrivals at 40/s for 500 ms.
     let mut program = compile("overrides", yaml);
-    program.apply(&Overrides { users: Some(3), duration: Some(Duration::from_millis(500)), rate: Some(40.0), ..Default::default() }).unwrap();
+    program.apply("load", &Overrides { users: Some(3), duration: Some(Duration::from_millis(500)), rate: Some(40.0), ..Default::default() }).unwrap();
     let summary = bt_engine::run(Arc::new(program), &options()).unwrap();
     let (closed, open) = (requests(&summary, "Closed"), requests(&summary, "Open"));
     assert!((12..=18).contains(&closed), "closed {closed}\n{summary}");
@@ -296,15 +296,219 @@ tests:
 
     // `--duration` alone: the open flow keeps its rate until the new end.
     let mut program = compile("overrides-duration", yaml);
-    program.apply(&Overrides { duration: Some(Duration::from_secs(1)), ..Default::default() }).unwrap();
+    program.apply("load", &Overrides { duration: Some(Duration::from_secs(1)), ..Default::default() }).unwrap();
     let summary = bt_engine::run(Arc::new(program), &options()).unwrap();
     assert!((4..=6).contains(&requests(&summary, "Open")), "{summary}");
 
     let mut program = compile("overrides-wrong", yaml);
-    let error = program.apply(&Overrides { users: Some(2), workload: Some("open".into()), ..Default::default() }).err().unwrap();
+    let error = program.apply("load", &Overrides { users: Some(2), workload: Some("open".into()), ..Default::default() }).err().unwrap();
     assert!(error.contains("closed flows"), "{error}");
-    let error = program.apply(&Overrides { rate: Some(2.0), workload: Some("nope".into()), ..Default::default() }).err().unwrap();
-    assert!(error.contains("no flow of a test is called `nope`"), "{error}");
+    let error = program.apply("load", &Overrides { rate: Some(2.0), workload: Some("nope".into()), ..Default::default() }).err().unwrap();
+    assert!(error.contains("test `load` has no flow called `nope`; it has: `closed`, `open`"), "{error}");
+}
+
+#[test]
+fn overrides_apply_to_the_test_that_runs_only() {
+    let yaml = r#"
+version: 3
+name: Overrides
+profiles: {local: {http: {baseUrl: BASE}}}
+flows:
+  closed: {steps: [{request: {name: Closed, path: /api/home}}, {think: 100ms}]}
+  open: {steps: [{request: {name: Open, path: /api/home}}]}
+tests:
+  load:
+    duration: 300ms
+    flows:
+      - {flow: open, model: open, stages: [{rate: 5/s}]}
+  other:
+    duration: 7s
+    flows:
+      - {flow: closed, name: Elsewhere, stages: [{users: 2}]}
+      - {flow: open, name: Arrivals, model: open, stages: [{rate: 5/s}]}
+"#;
+    let users_of = |program: &Program, test: &str, index: usize| match &program.tests[test].workloads[index].shape {
+        bt_engine::program::Shape::Closed { users, .. } => users.len(),
+        bt_engine::program::Shape::Open { .. } => 0,
+    };
+    // An entry of another test is not one `--workload` can name.
+    let mut program = compile("overrides-selected", yaml);
+    let error = program.apply("load", &Overrides { users: Some(4), workload: Some("Elsewhere".into()), ..Default::default() }).err().unwrap();
+    assert!(error.contains("test `load` has no flow called `Elsewhere`; it has: `open`"), "{error}");
+    // `--users` needs a closed flow in the test that runs: one in another test does not count.
+    let error = program.apply("load", &Overrides { users: Some(4), ..Default::default() }).err().unwrap();
+    assert!(error.contains("--users and --ramp-up apply to closed flows, and test `load` has none"), "{error}");
+    assert_eq!((users_of(&program, "other", 0), program.tests["other"].duration), (2, Duration::from_secs(7)), "the other test is untouched");
+    // Applied to `other`, they change `other` and leave `load` alone.
+    program.apply("other", &Overrides { users: Some(4), duration: Some(Duration::from_secs(1)), workload: Some("Elsewhere".into()), ..Default::default() }).unwrap();
+    assert_eq!((users_of(&program, "other", 0), program.tests["other"].duration), (4, Duration::from_secs(1)));
+    assert_eq!(program.tests["load"].duration, Duration::from_millis(300));
+    let error = program.apply("nope", &Overrides { users: Some(4), ..Default::default() }).err().unwrap();
+    assert!(error.contains("test `nope` does not exist"), "{error}");
+}
+
+#[test]
+fn a_sequence_goes_on_after_an_open_entry_whose_stages_end_on_zero() {
+    // 20 arrivals a second for 300 ms, then none: the entry is done, and the next one starts
+    // long before the test's duration.
+    let summary = run(
+        "sequence-open",
+        r#"
+version: 3
+name: Order
+profiles: {local: {http: {baseUrl: BASE}}}
+flows:
+  a: {steps: [{request: {name: A, path: /api/home}}]}
+  b: {steps: [{request: {name: B, path: /api/home}}]}
+tests:
+  load:
+    duration: 30s
+    order: sequence
+    flows:
+      - {flow: a, model: open, stages: [{rate: 20, ramp: 300ms}, {rate: 0}]}
+      - {flow: b, loops: 1}
+"#,
+    );
+    assert!((4..=7).contains(&requests(&summary, "A")), "{summary}");
+    assert_eq!(requests(&summary, "B"), 1, "{summary}");
+    assert!(summary.elapsed < Duration::from_secs(5), "{:?}", summary.elapsed);
+}
+
+#[test]
+fn max_users_holds_for_the_workload_whatever_the_number_of_workers() {
+    // About 50 arrivals in 250 ms, spread over 8 workers; every user lives for a second, so
+    // exactly `maxUsers` of them get in and the rest is dropped and counted.
+    for max_users in [5u64, 20] {
+        let yaml = r#"
+version: 3
+name: Max users
+profiles: {local: {http: {baseUrl: BASE}}}
+flows:
+  arrive: {steps: [{think: 1s}, {request: {name: Arrive, path: /api/home}}]}
+tests:
+  load:
+    duration: 30s
+    flows:
+      - {flow: arrive, model: open, stages: [{rate: 200, ramp: 250ms}, {rate: 0}], maxUsers: MAX}
+"#
+        .replace("MAX", &max_users.to_string());
+        let program = compile(&format!("max-users-{max_users}"), &yaml);
+        let summary = bt_engine::run(Arc::new(program), &Options { workers: Some(8), ..options() }).unwrap();
+        assert_eq!(requests(&summary, "Arrive"), max_users, "{summary}");
+        // About 50 arrivals; the exact number depends on timing, so the bounds are wide.
+        assert!((15..=60).contains(&summary.dropped_arrivals), "dropped {}\n{summary}", summary.dropped_arrivals);
+    }
+}
+
+#[test]
+fn pacing_is_not_waited_after_the_last_iteration() {
+    // Two iterations start one second apart; after the second the user is done at once.
+    let summary = run(
+        "pacing-last",
+        r#"
+version: 3
+name: Pacing
+profiles: {local: {http: {baseUrl: BASE}}}
+flows:
+  main: {steps: [{request: {name: Ping, path: /api/home}}]}
+tests:
+  load:
+    duration: 30s
+    flows:
+      - {flow: main, loops: 2, pacing: 1s}
+"#,
+    );
+    assert_eq!(requests(&summary, "Ping"), 2, "{summary}");
+    assert!(summary.elapsed >= Duration::from_millis(1000) && summary.elapsed < Duration::from_millis(1700), "{:?}", summary.elapsed);
+}
+
+fn loaded(name: &str, yaml: &str) -> bt_plan::load::Loaded {
+    let dir = std::env::temp_dir().join(format!("bt-workload-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("plan.yaml");
+    std::fs::write(&path, yaml).unwrap();
+    bt_plan::check(&path)
+}
+
+#[test]
+fn a_flows_own_profile_does_not_inherit_from_the_default_profile() {
+    // Validation: `own` runs under `bare`, which sets no timeouts and no version. Those are
+    // the built-in ones, not the default profile's.
+    let loaded = loaded(
+        "own-profile",
+        r#"
+version: 3
+name: Own profile
+profiles:
+  strict:
+    default: true
+    http: {baseUrl: http://localhost:1, responseTimeout: 5s, connectTimeout: 2s, version: "2"}
+  bare:
+    http: {baseUrl: http://localhost:2}
+  same:
+    http: {baseUrl: http://localhost:3, responseTimeout: 5s, connectTimeout: 2s, version: "2"}
+flows:
+  plain: {steps: [{request: {path: /}}]}
+  own: {profile: bare, steps: [{request: {path: /}}, {request: {path: /set, timeout: 1s, connectTimeout: 3s, version: "1.1"}}]}
+  over: {profile: bare, overrides: {http: {responseTimeout: 7s}}, steps: [{request: {path: /}}]}
+  same: {profile: same, steps: [{request: {path: /}}]}
+tests: {load: {duration: 1m, flows: [{flow: own, loops: 1}]}}
+"#,
+    );
+    assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
+    use bt_plan::model::HttpVersion;
+    let settings = |program: &Program, flow: &str, index: usize| match &program.flows[flow].steps[index] {
+        bt_engine::program::Node::Request(request) => (request.timeout, request.connect_timeout, request.version),
+        _ => panic!("not a request"),
+    };
+    let secs = |n| Some(Duration::from_secs(n));
+    let program = bt_engine::compile_for(&loaded, &bt_engine::Target { validate: true, ..Default::default() }).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
+    assert_eq!((program.response_timeout, program.connect_timeout, program.http_version), (Duration::from_secs(5), Duration::from_secs(2), HttpVersion::Http2));
+    // The default profile's flow takes the run's values.
+    assert_eq!(settings(&program, "plain", 0), (None, None, None));
+    assert_eq!(settings(&program, "own", 0), (secs(60), secs(10), Some(HttpVersion::Auto)));
+    // What the request sets itself still wins, and a flow override goes on top of `bare`.
+    assert_eq!(settings(&program, "own", 1), (secs(1), secs(3), Some(HttpVersion::Http11)));
+    assert_eq!(settings(&program, "over", 0), (secs(7), secs(10), Some(HttpVersion::Auto)));
+    // Another profile with the same values needs nothing of its own.
+    assert_eq!(settings(&program, "same", 0), (None, None, None));
+    // A load test decides the profile: every flow runs under the test's (here the default).
+    let program = bt_engine::compile_for(&loaded, &bt_engine::Target { test: Some("load"), ..Default::default() }).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
+    assert_eq!(settings(&program, "own", 0), (None, None, None));
+}
+
+#[test]
+fn several_profiles_without_a_default_do_not_run_without_a_profile() {
+    let loaded = loaded(
+        "no-default",
+        r#"
+version: 3
+name: No default
+profiles:
+  local: {http: {baseUrl: http://localhost:1}}
+  acceptance: {http: {baseUrl: http://localhost:2}}
+flows:
+  named: {profile: local, steps: [{request: {path: /}}]}
+  plain: {steps: [{request: {path: /}}]}
+tests:
+  chosen: {duration: 1m, profile: acceptance, flows: [{flow: plain, loops: 1}]}
+  open: {duration: 1m, flows: [{flow: plain, loops: 1}]}
+"#,
+    );
+    // `bt check` says so for the test and for the flow.
+    let found: Vec<(&str, &str)> = loaded.diagnostics.iter().filter(|d| d.severity == bt_plan::Severity::Error).map(|d| (d.code, d.path.as_str())).collect();
+    assert_eq!(found, [("no-default-profile", "flows.plain"), ("no-default-profile", "tests.open")], "{:?}", loaded.diagnostics);
+    // And the compiler refuses rather than run with the built-in settings.
+    let compile = |target: bt_engine::Target| bt_engine::compile_for(&loaded, &target).map(|_| ()).map_err(|errors| errors.join("\n"));
+    let error = compile(bt_engine::Target { validate: true, ..Default::default() }).unwrap_err();
+    assert!(error.contains("flow `plain` has no profile") && error.contains("`default: true`"), "{error}");
+    let error = compile(bt_engine::Target { test: Some("open"), ..Default::default() }).unwrap_err();
+    assert!(error.contains("test `open` has no profile"), "{error}");
+    assert!(compile(Default::default()).unwrap_err().contains("the run has no profile"));
+    // A profile from the test or from `--profile` is a choice.
+    compile(bt_engine::Target { test: Some("chosen"), ..Default::default() }).unwrap();
+    compile(bt_engine::Target { test: Some("open"), profile: Some("local"), ..Default::default() }).unwrap();
+    compile(bt_engine::Target { profile: Some("local"), validate: true, ..Default::default() }).unwrap();
 }
 
 #[test]
@@ -393,6 +597,9 @@ flows:
     // A program compiled without knowing the test would use the wrong profile: refused.
     let error = bt_engine::run(compile(Default::default()), &options()).err().unwrap();
     assert!(error.contains("profile `other`"), "{error}");
+    // Compiled for `load`, the flows hold profile `other`: `plain` runs with the default one.
+    let error = bt_engine::run(compile(bt_engine::Target { test: Some("load"), ..Default::default() }), &Options { test: Some("plain".into()), ..options() }).err().unwrap();
+    assert!(error.contains("test `plain` runs with profile `local`, and the plan was compiled for profile `other`"), "{error}");
     // A test without profile runs with the default one; a flow's overrides go on top, also
     // inside the shared transaction it calls.
     let summary = bt_engine::run(compile(bt_engine::Target { test: Some("plain"), ..Default::default() }), &Options { test: Some("plain".into()), ..options() }).unwrap();

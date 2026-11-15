@@ -76,7 +76,7 @@
           ]
         },
         "order": {
-          "description": "`together` (default): every flow entry starts with the run. `sequence`: each starts\nwhen the one before it has finished (JMeter: \"Run Thread Groups consecutively\").",
+          "description": "`together` (default): every flow entry starts with the run. `sequence`: each starts\nwhen the one before it has finished (JMeter: \"Run Thread Groups consecutively\"), so\nevery entry but the last must end on its own: `loops`, a per-user `duration`, or\nstages that end on 0.",
           "anyOf": [
             {
               "$ref": "#/$defs/Order"
@@ -153,7 +153,7 @@
           ]
         },
         "stages": {
-          "description": "The load over time. Closed: `{users: 50, ramp: 1m, hold: 5m}`. Open:\n`{rate: 1, rampTo: 5, ramp: 2m}`. A stage starts when the one before it finished its\nramp and `hold`; the last stage holds until the test's `duration` ends. Closed model\ndefault: one user.",
+          "description": "The load over time. Closed: `{users: 50, ramp: 1m, hold: 5m}`. Open:\n`{rate: 1, rampTo: 5, ramp: 2m}`. A stage starts when the one before it finished its\nramp and `hold`; the last stage holds until the test's `duration` ends, unless it ends\non 0 users or a rate of 0: then the entry is done. Closed model default: one user.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/Stage"
@@ -202,13 +202,13 @@
           ]
         },
         "maxUsers": {
-          "description": "Open model: most users alive at once; arrivals beyond it are dropped and counted.",
+          "description": "Open model: most users alive at once, at least 1; arrivals beyond it are dropped and\ncounted.",
           "type": [
             "integer",
             "null"
           ],
           "format": "uint32",
-          "minimum": 0
+          "minimum": 1
         },
         "newUserEachIteration": {
           "description": "Start every iteration as a new user: no cookies, connections or TLS sessions kept.",

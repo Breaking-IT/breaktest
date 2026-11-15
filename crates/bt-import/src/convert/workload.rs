@@ -304,11 +304,11 @@ impl Converter<'_> {
             "" | "continue" => "continue",
             "startnextloop" => "stop",
             "stopthread" => {
-                notes.push("stop the thread on a sampler error: the flow's `onError: stop` ends the iteration only; put `endIfFailed: user` where the user must stop".into());
+                notes.push("stop the thread on a sampler error: the flow's `onError: stop` ends the iteration only, and the user goes on with its next one. An `endIfFailed` step is not reached under `onError: stop`; run with `--on-error stopUser`, or set `onError: continue` on the flow and put `endIfFailed: user` where the user must stop".into());
                 "stop"
             }
             "stoptest" | "stoptestnow" => {
-                notes.push("stop the test on a sampler error: the flow's `onError: stop` ends the iteration only; put `endIfFailed: test` where the test must stop".into());
+                notes.push("stop the test on a sampler error: the flow's `onError: stop` ends the iteration only, and the test goes on. An `endIfFailed` step is not reached under `onError: stop`; run with `--on-error stopTest`, or set `onError: continue` on the flow and put `endIfFailed: test` where the test must stop".into());
                 "stop"
             }
             other => {
