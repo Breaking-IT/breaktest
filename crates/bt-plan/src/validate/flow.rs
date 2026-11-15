@@ -41,12 +41,12 @@ impl Checker<'_> {
             match step {
                 Step::Disabled(_) => {}
                 Step::Call(id) => {
-                    if !self.plan.fragments.contains_key(id) {
+                    if !self.plan.shared.transactions.contains_key(id) {
                         self.error(
                             file,
                             &here,
                             "unknown-fragment",
-                            format!("fragment `{id}` does not exist"),
+                            format!("shared transaction `{id}` does not exist"),
                         );
                     }
                 }
