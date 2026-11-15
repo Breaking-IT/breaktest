@@ -2,23 +2,23 @@
   // The plan as a tree, in sections: settings, tests, flows, shared blocks, profiles, files.
   import { tick } from "svelte";
   import { nodeKey, type OutlineNode } from "./backend";
-  import { accepts, movable, canInsert, canDisable, elements, elementGroups, type Placement } from "./plan-edit";
+  import { accepts, movable, canInsert, canDisable, canRemove, elements, elementGroups, type Placement } from "./plan-edit";
 
 
-  let { nodes, selected, onSelect, onMove, onAdd, onNew, flags = [], onToggleFlag, onToggleEnabled, current = true }: { nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onNew: () => void; flags?: string[]; onToggleFlag: (node: OutlineNode) => void; onToggleEnabled: (node: OutlineNode) => void; current?: boolean } = $props();
+  let { nodes, selected, onSelect, onMove, onAdd, onNew, flags = [], onToggleFlag, onToggleEnabled, onRemove, onDefaultProfile, current = true }: { nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onNew: () => void; flags?: string[]; onToggleFlag: (node: OutlineNode) => void; onToggleEnabled: (node: OutlineNode) => void; onRemove: (node: OutlineNode) => void; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
   const SECTIONS: { id: string; label: string; add?: string }[] = [
     { id: "settings", label: "Settings" },
-    { id: "tests", label: "Tests" },
+    { id: "tests", label: "Tests", add: "test" },
     { id: "flows", label: "Flows", add: "flow" },
     { id: "shared", label: "Shared", add: "fragment" },
-    { id: "profiles", label: "Profiles" },
+    { id: "profiles", label: "Profiles", add: "profile" },
     { id: "files", label: "Files" },
   ];
   const fallback: Record<string, string> = { defaults: "settings", test: "tests", flow: "flows", fragment: "shared", headerProfile: "shared", profile: "profiles" };
   const sectionOf = (node: OutlineNode) => node.section ?? fallback[node.kind] ?? "files";
-  // Settings is one row; the other sections show with a heading, Tests and Flows even when empty.
+  // Settings is one row; the other sections show with a heading, Tests, Flows and Profiles even when empty.
   const sections = $derived(SECTIONS.map(section => ({ ...section, nodes: nodes.filter(node => sectionOf(node) === section.id) }))
-    .filter(section => section.nodes.length || (nodes.length && ["tests", "flows"].includes(section.id))));
+    .filter(section => section.nodes.length || (nodes.length && ["tests", "flows", "profiles"].includes(section.id))));
   let menu = $state<{x: number; y: number; node: OutlineNode | null} | null>(null);
   let menuElement = $state<HTMLDivElement>();
   let insertion = $state<Placement>("inside");
@@ -29,6 +29,7 @@
     menu = {x: Math.max(0, Math.min(event.clientX, window.innerWidth - 250)), y: Math.max(0, Math.min(event.clientY, window.innerHeight - 510)), node};
     void tick().then(() => menuElement?.querySelector<HTMLButtonElement>("button")?.focus());
   }
+  const removable = (node: OutlineNode | null) => !!node && (canRemove(node) || (!!node.file && (node.kind === "file" || !node.path.length)));
   function add(kind: string) { if (menu) onAdd(menu.node, kind, insertion); menu = null; }
   let dragging = $state<OutlineNode | null>(null);
   let drop = $state<{ key: string; placement: Placement } | null>(null);
@@ -82,7 +83,7 @@
   function cancel() { pending = null; dragging = null; drop = null; }
   let expanded = $state<Record<string, boolean>>({});
   const key = (node: OutlineNode) => nodeKey(node);
-  const isOpen = (node: OutlineNode, depth: number) => expanded[key(node)] ?? depth === 0;
+  const isOpen = (node: OutlineNode, depth: number) => expanded[key(node)] ?? (depth === 0 && node.kind !== "folder");
   function all(open: boolean) {
     const next: Record<string, boolean> = {};
     function visit(items: OutlineNode[]) { for (const node of items) { next[key(node)] = open; visit(node.children); } }
@@ -100,6 +101,7 @@
   });
   function navigate(event: KeyboardEvent, node: OutlineNode, depth: number) {
     const row = event.currentTarget as HTMLElement;
+    if ((event.key === "Delete" || event.key === "Backspace") && current && removable(node)) { event.preventDefault(); onRemove(node); return; }
     if (event.key === "ArrowRight" && node.children.length) { event.preventDefault(); expanded[key(node)] = true; }
     if (event.key === "ArrowLeft") {
       event.preventDefault();
@@ -120,8 +122,7 @@
     fragment: "◈",
     headerProfile: "≡",
     file: "▫",
-    flow: "◆",
-    test: "▶",
+    folder: "▸",
     workload: "◇",
     profile: "●",
     request: "→",
@@ -145,7 +146,7 @@
 <svelte:window onpointermove={movePointer} onpointerup={release} onpointercancel={cancel} onblur={cancel} onkeydown={(event) => { if (event.key === "Escape") { cancel(); menu = null; } }} />
 
 <div class="tree-tools"><button class="ghost" onclick={(event) => context(event, selectedNode ?? null)}>Add…</button><button class="ghost" onclick={() => all(true)}>Expand all</button><button class="ghost" onclick={() => all(false)}>Collapse all</button><button class="ghost" disabled={!outer || !selectedNode || !current} title="Move the selected step before its enclosing controller" onclick={() => { if (selectedNode && outer) onMove(selectedNode, outer, "before"); }}>Move out ↑</button></div>
-<p class="drag-hint">Drop above/below a row to reorder · middle to nest</p>
+<p class="drag-hint">Drag to reorder or nest · right-click to add · ⌫ deletes</p>
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="outline-tree" oncontextmenu={(event) => context(event, null)}>
   {#each sections as section (section.id)}
@@ -169,9 +170,9 @@
           {#if node.children.length}
             <button class="disclosure ghost" style:margin-left="{4 + depth * 14}px" aria-label="{isOpen(node, depth) ? 'Collapse' : 'Expand'} {node.label}" aria-expanded={isOpen(node, depth)} onclick={() => expanded[key(node)] = !isOpen(node, depth)}>{isOpen(node, depth) ? "▾" : "▸"}</button>
           {:else}<span class="spacer" style:margin-left="{4 + depth * 14}px"></span>{/if}
-          <button draggable={false} onpointerdown={(event) => begin(event, node)} class="row ghost" class:top={depth === 0} aria-current={selected === key(node) ? "true" : undefined} onclick={(event) => { if (!movedPointer || event.detail === 0) onSelect(node); }} onkeydown={(event) => navigate(event, node, depth)} ondblclick={() => { if (node.children.length) expanded[key(node)] = !isOpen(node, depth); }} title={`${node.label}${node.detail ? ' · ' + node.detail : ''}`}>
-            <span class="icon {node.kind}">{icons[node.kind] ?? "·"}</span>
-            <span class="label">{node.label}</span>{#if node.disabled}<span class="disabled-label">disabled</span>{/if}{#if flags.includes(key(node))}<span class="flag" aria-label="Flagged">⚑</span>{/if}
+          <button draggable={false} onpointerdown={(event) => begin(event, node)} class="row ghost" class:top={depth === 0} aria-current={selected === key(node) ? "true" : undefined} onclick={(event) => { if (movedPointer && event.detail !== 0) return; if (node.kind === "folder") expanded[key(node)] = !isOpen(node, depth); else onSelect(node); }} onkeydown={(event) => navigate(event, node, depth)} ondblclick={() => { if (node.children.length && node.kind !== "folder") expanded[key(node)] = !isOpen(node, depth); }} title={`${node.label}${node.detail ? ' · ' + node.detail : ''}`}>
+            <span class="icon {node.kind}">{#if node.kind === "flow"}<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="4.6" r="3"/><path d="M2.2 14.5c0-3.3 2.6-5.4 5.8-5.4s5.8 2.1 5.8 5.4z"/></svg>{:else if node.kind === "test"}<svg viewBox="0 0 22 16" class="people" aria-hidden="true"><circle cx="4.6" cy="5.6" r="2.2"/><path d="M.6 14.5c0-2.6 1.7-4.2 4-4.2 1 0 1.9.3 2.6.9-.9 1-1.4 2.1-1.5 3.3z"/><circle cx="17.4" cy="5.6" r="2.2"/><path d="M21.4 14.5c0-2.6-1.7-4.2-4-4.2-1 0-1.9.3-2.6.9.9 1 1.4 2.1 1.5 3.3z"/><circle cx="11" cy="4.4" r="2.8"/><path d="M6.4 14.5c0-3 2-5 4.6-5s4.6 2 4.6 5z"/></svg>{:else}{icons[node.kind] ?? "·"}{/if}</span>
+            <span class="label">{node.label}</span>{#if node.kind === "profile" && node.detail === "default"}<span class="default-mark" title="Used by validation and by workloads that name no profile">default</span>{/if}{#if node.disabled}<span class="disabled-label">disabled</span>{/if}{#if flags.includes(key(node))}<span class="flag" aria-label="Flagged">⚑</span>{/if}
             {#if node.children.length}<span class="count">{node.children.length}</span>{/if}
           </button>
         </div>
@@ -190,6 +191,10 @@
     <button onclick={() => { menu = null; onNew(); }}>New project…</button>
     <button disabled={!current} onclick={() => add("flow")}>Add flow</button>
     <button disabled={!current} onclick={() => add("fragment")}>Add reusable fragment</button>
+    <button disabled={!current} onclick={() => add("test")}>Add test</button>
+    <button disabled={!current} onclick={() => add("profile")}>Add profile</button>
+    {#if menu.node?.kind === "profile" && menu.node.detail !== "default"}<button disabled={!current} onclick={()=>{if(menu?.node)onDefaultProfile(menu.node);menu=null;}}>Set as default profile</button>{/if}
+    {#if removable(menu.node)}<button class="danger" disabled={!current} onclick={()=>{if(menu?.node)onRemove(menu.node);menu=null;}}>{menu.node?.kind === "file" || !menu.node?.path.length ? "Delete file…" : "Delete"}<kbd>⌫</kbd></button>{/if}
     {#if menu.node}<button onclick={()=>{if(menu?.node)onToggleFlag(menu.node);menu=null;}}>Toggle flag</button>{/if}
     {#if canDisable(menu.node)}<button disabled={!current} onclick={()=>{if(menu?.node)onToggleEnabled(menu.node);menu=null;}}>{menu.node?.disabled || menu.node?.detail === 'off' ? 'Enable' : 'Disable'}</button>{/if}
     {#if canInsert(menu.node)}
@@ -199,7 +204,7 @@
           <details><summary>{group.label}</summary><div class="submenu">{#each elements.filter(element=>group.kinds.includes(element.kind)) as element}<button disabled={!current} onclick={() => add(element.kind)}>{element.label}</button>{/each}</div></details>
         {/each}
       </div>
-    {:else}<span class="dim">Select a flow or step to add elements.</span>{/if}
+    {:else if !menu.node}<span class="dim">Right-click a flow or step to add elements to it.</span>{/if}
   </div>
 {/if}
 
@@ -266,7 +271,14 @@
 
   .icon.test {
     color: var(--ok);
+    width: 19px;
   }
+
+  .icon svg { display: block; width: 13px; height: 13px; margin: 0 auto; fill: currentColor; }
+  .icon svg.people { width: 19px; height: 14px; }
+  .default-mark { font-size: 10px; color: var(--accent); border: 1px solid var(--line); border-radius: 8px; padding: 0 5px; font-weight: 400; }
+  .add-menu .danger { color: var(--bad); }
+  .add-menu kbd { margin-left: auto; }
 
   .label {
     overflow: hidden;

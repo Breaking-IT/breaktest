@@ -19,6 +19,8 @@ pub struct HttpDefaults {
     pub connect_timeout: Option<Dur>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_timeout: Option<Dur>,
+    /// Follow redirects (301, 302, 303, 307, 308) for every request. Off by default: a
+    /// redirect is then the response.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow_redirects: Option<bool>,
     /// `auto` negotiates: HTTP/2 when the server offers it, HTTP/3 when it advertises it.
