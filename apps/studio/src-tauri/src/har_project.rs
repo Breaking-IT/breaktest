@@ -1,8 +1,8 @@
 //! A HAR recording added to an open project: its flow becomes `flows/<id>.yaml`, its shared
-//! header groups are added to the project's `headerProfiles` (renamed `<id>-…` so they cannot
-//! clash), and upload files go to `files/<id>/`. The project's settings, profiles and tests are
-//! left as they are; the import works on the converted plan as data, so it follows whatever the
-//! recorder writes.
+//! header sets become `shared/headers/<id>-….yaml` (renamed so they cannot clash), and upload
+//! files go to `files/<id>/`. The project's files (breaktest.yaml with its tests and profiles,
+//! the other flows and header sets) are left as they are, comments and all; the import works on
+//! the converted plan as data, so it follows whatever the recorder writes.
 
 use serde_json::{Map, Value};
 use std::path::Path;
@@ -25,14 +25,33 @@ fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') && !id.starts_with('-')
 }
 
-/// The base URL a project's requests go to: `defaults.http.baseUrl`, with a `${name}` taken
-/// from the default profile (or the first).
+/// The default profile of a plan: the one with `default: true`, or the only one.
+fn default_profile(plan: &Value) -> Option<&Value> {
+    let profiles = plan["profiles"].as_object()?;
+    profiles.values().find(|p| p["default"] == Value::Bool(true)).or_else(|| (profiles.len() == 1).then(|| profiles.values().next()).flatten())
+}
+
+/// The base URL a project's requests go to: the default profile's `http.baseUrl`, with a
+/// `${name}` taken from that profile's variables.
 fn project_base(manifest: &Value) -> Option<String> {
-    let base = manifest["defaults"]["http"]["baseUrl"].as_str()?;
+    let profile = default_profile(manifest)?;
+    let base = profile["http"]["baseUrl"].as_str()?;
     let Some(name) = base.strip_prefix("${").and_then(|b| b.strip_suffix('}')) else { return Some(base.to_owned()) };
-    let profiles = manifest["profiles"].as_object()?;
-    let profile = profiles.values().find(|p| p["default"] == Value::Bool(true)).or_else(|| profiles.values().next())?;
     profile["variables"][name].as_str().map(str::to_owned)
+}
+
+/// Whether the default profile follows redirects (`http.followRedirects`, default false).
+fn follows_redirects(plan: &Value) -> bool {
+    default_profile(plan).and_then(|p| p["http"]["followRedirects"].as_bool()).unwrap_or(false)
+}
+
+/// The ids of the files in a folder with a YAML extension.
+fn yaml_ids(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir).into_iter().flatten().flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
+        .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+        .collect()
 }
 
 /// Every request mapping in a list of steps, however deeply nested.
@@ -73,54 +92,6 @@ fn move_files(value: &mut Value, moved: &[(String, String)]) {
     }
 }
 
-/// The manifest text with header profiles added under `headerProfiles:`, keeping everything
-/// else (comments too) as written.
-pub fn add_header_profiles(text: &str, profiles: &Map<String, Value>) -> Result<String, String> {
-    if profiles.is_empty() {
-        return Ok(text.to_owned());
-    }
-    let block = |indent: usize| -> String {
-        bt_plan::write::yaml(&Value::Object(profiles.clone())).lines().map(|line| format!("{}{line}\n", " ".repeat(indent))).collect()
-    };
-    let lines: Vec<&str> = text.lines().collect();
-    let header = lines.iter().position(|l| l.starts_with("headerProfiles:"));
-    let mut out = String::new();
-    match header {
-        None => {
-            out.push_str(text);
-            if !text.ends_with('\n') && !text.is_empty() {
-                out.push('\n');
-            }
-            out.push_str("\nheaderProfiles:\n");
-            out.push_str(&block(2));
-        }
-        Some(at) => {
-            let rest = lines[at]["headerProfiles:".len()..].split(" #").next().unwrap_or("").trim();
-            if !(rest.is_empty() || rest == "{}") {
-                return Err("the project's headerProfiles are written inline; write them as a block to add the recording's".into());
-            }
-            // The indentation of the existing entries, when there are any.
-            let indent = lines[at + 1..].iter().find(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')).map(|l| l.len() - l.trim_start().len()).filter(|n| *n > 0).unwrap_or(2);
-            for line in &lines[..at] {
-                out.push_str(line);
-                out.push('\n');
-            }
-            out.push_str(if rest.is_empty() { lines[at] } else { "headerProfiles:" });
-            out.push('\n');
-            out.push_str(&block(indent));
-            for line in &lines[at + 1..] {
-                out.push_str(line);
-                out.push('\n');
-            }
-        }
-    }
-    let check = parse(&out, "the changed project file")?;
-    if profiles.keys().any(|name| check["headerProfiles"].get(name).is_none()) {
-        return Err("the header profiles could not be added to the project file".into());
-    }
-    Ok(out)
-}
-
 /// Converts a HAR recording and adds it to the project whose manifest is `manifest` as the flow
 /// `flow`.
 #[tauri::command]
@@ -130,11 +101,14 @@ pub fn har_import_project(path: String, manifest: String, flow: String, options:
         return Err(format!("`{flow}` cannot be a flow id: use letters, digits, - and _"));
     }
     let manifest_path = Path::new(&manifest);
+    if !bt_plan::load::is_manifest(manifest_path) {
+        return Err(format!("{manifest} is not the {} of a project folder", bt_plan::load::MANIFEST));
+    }
     let root = manifest_path.parent().ok_or("the project has no folder")?;
     let flow_file = root.join("flows").join(format!("{flow}.yaml"));
     let manifest_text = std::fs::read_to_string(manifest_path).map_err(|e| format!("cannot read {manifest}: {e}"))?;
     let project = parse(&manifest_text, "breaktest.yaml")?;
-    if flow_file.exists() || project["flows"].get(&flow).is_some() {
+    if project["flows"].get(&flow).is_some() || yaml_ids(&root.join("flows")).contains(&flow) {
         return Err(format!("the project already has a flow `{flow}`; choose another id"));
     }
 
@@ -143,18 +117,22 @@ pub fn har_import_project(path: String, manifest: String, flow: String, options:
     let plan = parse(&converted.yaml, "the converted recording")?;
     let mut notes = converted.notes.clone();
 
-    // Header profiles, renamed so they cannot clash with the project's.
-    let taken = project["headerProfiles"].as_object().cloned().unwrap_or_default();
+    // Shared header sets, renamed so they cannot clash with the project's, in the manifest's
+    // `shared.headers` or in `shared/headers/`.
+    let headers_dir = root.join("shared").join("headers");
+    let mut taken: Vec<String> = project["shared"]["headers"].as_object().map(|m| m.keys().cloned().collect()).unwrap_or_default();
+    taken.extend(yaml_ids(&headers_dir));
     let mut renamed: Vec<(String, String)> = Vec::new();
-    let mut profiles = Map::new();
-    for (name, headers) in plan["headerProfiles"].as_object().into_iter().flatten() {
+    let mut sets: Vec<(String, Value)> = Vec::new();
+    for (name, headers) in plan["shared"]["headers"].as_object().into_iter().flatten() {
         let mut new = format!("{flow}-{name}");
         let mut n = 2;
-        while taken.contains_key(&new) || profiles.contains_key(&new) {
+        while taken.contains(&new) {
             new = format!("{flow}-{name}-{n}");
             n += 1;
         }
-        profiles.insert(new.clone(), headers.clone());
+        taken.push(new.clone());
+        sets.push((new.clone(), headers.clone()));
         renamed.push((name.clone(), new));
     }
 
@@ -164,10 +142,10 @@ pub fn har_import_project(path: String, manifest: String, flow: String, options:
 
     // Requests to the recorded base URL keep a path when the project goes to the same place;
     // otherwise they keep the recorded address.
-    let recorded_base = plan["profiles"].as_object().and_then(|p| p.values().find_map(|p| p["variables"]["baseUrl"].as_str().map(str::to_owned))).unwrap_or_default();
+    let recorded_base = default_profile(&plan).and_then(|p| p["http"]["baseUrl"].as_str()).unwrap_or_default().to_owned();
     let same_base = project_base(&project).is_some_and(|b| b.trim_end_matches('/') == recorded_base.trim_end_matches('/'));
-    let recorded_redirects = plan["defaults"]["http"]["followRedirects"].as_bool().unwrap_or(false);
-    let project_redirects = project["defaults"]["http"]["followRedirects"].as_bool().unwrap_or(false);
+    let recorded_redirects = follows_redirects(&plan);
+    let project_redirects = follows_redirects(&project);
     each_request(&mut body, &mut |request| {
         if let Some(Value::Array(used)) = request.get_mut("useHeaders") {
             for name in used.iter_mut() {
@@ -211,17 +189,21 @@ pub fn har_import_project(path: String, manifest: String, flow: String, options:
     }
     move_files(&mut body, &moved);
 
-    let new_manifest = add_header_profiles(&manifest_text, &profiles)?;
     let source = Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if !sets.is_empty() {
+        std::fs::create_dir_all(&headers_dir).map_err(|e| format!("cannot create {}: {e}", headers_dir.display()))?;
+        for (id, headers) in &sets {
+            let file = headers_dir.join(format!("{id}.yaml"));
+            let text = format!("# Headers from the HAR recording {source}: requests add them with `useHeaders: [{id}]`.\n{}", bt_plan::write::yaml(headers));
+            std::fs::write(&file, text).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+        }
+        let list: Vec<String> = sets.iter().map(|(id, _)| format!("`{id}`")).collect();
+        notes.push(format!("header sets {} added in shared/headers/", list.join(", ")));
+    }
     let text = format!("# Imported from the HAR recording {source}.\n{}", bt_plan::write::yaml(&body));
     std::fs::create_dir_all(root.join("flows")).map_err(|e| format!("cannot create the flows folder: {e}"))?;
     std::fs::write(&flow_file, text).map_err(|e| format!("cannot write {}: {e}", flow_file.display()))?;
-    if new_manifest != manifest_text {
-        std::fs::write(manifest_path, new_manifest).map_err(|e| format!("cannot write {manifest}: {e}"))?;
-        let list: Vec<String> = profiles.keys().map(|k| format!("`{k}`")).collect();
-        notes.push(format!("header profiles {} added to breaktest.yaml", list.join(", ")));
-    }
-    notes.push(format!("added as flow `{flow}` (flows/{flow}.yaml); Validate runs it once, and a test's workloads can name it to run it under load"));
+    notes.push(format!("added as flow `{flow}` (flows/{flow}.yaml); Validate runs it once, and a test's flows can name it to run it under load"));
     Ok(ProjectImported { path: flow_file.to_string_lossy().into_owned(), flow, requests: converted.requests, transactions: converted.transactions, notes })
 }
 
@@ -266,6 +248,7 @@ mod tests {
         std::fs::write(&har, recording("https://shop.recorded.example")).unwrap();
         let manifest = dir.join("breaktest.yaml");
         let before = std::fs::read_to_string(&manifest).unwrap();
+        let api_before = std::fs::read_to_string(dir.join("shared/headers/api.yaml")).unwrap();
         let options = bt_recorder::har::Options { include_sec_fetch: false, ..Default::default() };
         let imported = har_import_project(har.to_string_lossy().into(), manifest.to_string_lossy().into(), "recorded-shop".into(), options.clone()).unwrap();
         assert_eq!(Path::new(&imported.path), dir.join("flows/recorded-shop.yaml"));
@@ -273,47 +256,68 @@ mod tests {
         let flow = std::fs::read_to_string(&imported.path).unwrap();
         // The project's base URL differs: the requests keep their address.
         assert!(flow.contains("url: https://shop.recorded.example/api/home"), "{flow}");
+        assert!(!flow.contains("path:"), "{flow}");
+        assert!(flow.contains("rec: "), "{flow}");
+        assert!(!flow.contains("followRedirects"), "{flow}");
         assert!(!flow.to_ascii_lowercase().contains("sec-fetch"), "{flow}");
-        assert!(flow.contains("- recorded-shop-recorded-common"), "{flow}");
-        let after = std::fs::read_to_string(&manifest).unwrap();
-        assert!(after.starts_with(&before[..before.find("headerProfiles:").unwrap()]), "the text before is kept");
-        assert!(after.contains("  recorded-shop-recorded-common:\n    Accept: application/json"), "{after}");
-        assert!(after.contains("# Tests: how many users run which flow"), "comments are kept");
+        assert!(flow.contains("useHeaders: [recorded-shop-recorded-common]"), "{flow}");
+        let set = std::fs::read_to_string(dir.join("shared/headers/recorded-shop-recorded-common.yaml")).unwrap();
+        assert!(set.starts_with("# ") && set.contains("\nAccept: application/json\n"), "{set}");
+        // The project's own files are left as they were, comments and all.
+        assert_eq!(std::fs::read_to_string(&manifest).unwrap(), before);
+        assert_eq!(std::fs::read_to_string(dir.join("shared/headers/api.yaml")).unwrap(), api_before);
         assert_eq!(errors(&manifest), Vec::<String>::new());
-        let loaded = bt_plan::check(&manifest);
-        assert!(loaded.plan.unwrap().flows.contains_key("recorded-shop"));
+        let plan = bt_plan::check(&manifest).plan.unwrap();
+        assert!(plan.flows.contains_key("recorded-shop"));
+        assert!(plan.shared.headers.contains_key("recorded-shop-recorded-common"));
         // The id is taken now.
         assert!(har_import_project(har.to_string_lossy().into(), manifest.to_string_lossy().into(), "recorded-shop".into(), options.clone()).is_err());
-        assert!(har_import_project(har.to_string_lossy().into(), manifest.to_string_lossy().into(), "bad id".into(), options).is_err());
+        assert!(har_import_project(har.to_string_lossy().into(), manifest.to_string_lossy().into(), "bad id".into(), options.clone()).is_err());
+        // Only a project folder's manifest takes a new flow file.
+        let single = dir.join("single.yaml");
+        std::fs::write(&single, &before).unwrap();
+        assert!(har_import_project(har.to_string_lossy().into(), single.to_string_lossy().into(), "other".into(), options).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn requests_use_paths_when_the_project_goes_to_the_recorded_host() {
-        // A new project, as Studio creates it: no header profiles yet, so the section is added.
+        // A new project, as Studio creates it, with a header set id already used inline and one
+        // as a file.
         let dir = std::env::temp_dir().join(format!("bt-studio-har-project-same-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("flows")).unwrap();
-        std::fs::write(dir.join("flows/main.yaml"), "name: Main\nsteps:\n  - request: {name: Home, path: /}\n").unwrap();
+        std::fs::create_dir_all(dir.join("shared/headers")).unwrap();
+        std::fs::write(dir.join("flows/main.yaml"), "name: Main\nsteps:\n  - request: {path: /, useHeaders: [local-recorded-common]}\n").unwrap();
+        std::fs::write(dir.join("shared/headers/local-recorded-common-2.yaml"), "# Mine\nX-Mine: \"1\"\n").unwrap();
         let manifest = dir.join("breaktest.yaml");
-        std::fs::write(&manifest, "version: 2\nname: New\n\nprofiles:\n  local:\n    default: true\n    variables:\n      baseUrl: http://localhost\n\ndefaults:\n  http:\n    baseUrl: ${baseUrl}\n\ntests:\n  load:\n    workloads:\n      - {flow: main, users: 1, iterations: 1}").unwrap();
+        let text = "version: 3\nname: New\n\ntests:\n  load:\n    duration: 1m\n    flows:\n      - {flow: main, loops: 1}\n\nprofiles:\n  local:\n    default: true\n    http:\n      baseUrl: ${host}\n      followRedirects: true\n    variables:\n      host: http://localhost\n\nshared:\n  headers:\n    local-recorded-common: {X-Old: \"1\"}\n";
+        std::fs::write(&manifest, text).unwrap();
         let har = dir.join("local.har");
         std::fs::write(&har, recording("http://localhost")).unwrap();
         let imported = har_import_project(har.to_string_lossy().into(), manifest.to_string_lossy().into(), "local".into(), Default::default()).unwrap();
         let flow = std::fs::read_to_string(&imported.path).unwrap();
         assert!(flow.contains("path: /api/home") && !flow.contains("url:"), "{flow}");
-        assert!(std::fs::read_to_string(&manifest).unwrap().contains("\nheaderProfiles:\n  local-recorded-common:\n"));
+        // The project follows redirects and the recording does not.
+        assert!(flow.contains("followRedirects: false"), "{flow}");
+        assert!(flow.contains("useHeaders: [local-recorded-common-3]"), "{flow}");
+        assert!(dir.join("shared/headers/local-recorded-common-3.yaml").is_file());
+        assert_eq!(std::fs::read_to_string(&manifest).unwrap(), text);
+        assert_eq!(std::fs::read_to_string(dir.join("shared/headers/local-recorded-common-2.yaml")).unwrap(), "# Mine\nX-Mine: \"1\"\n");
         assert_eq!(errors(&manifest), Vec::<String>::new());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
-    fn header_profiles_go_under_an_existing_block_with_its_indentation() {
-        let profiles = json!({"rec-common": {"Accept": "*/*"}}).as_object().unwrap().clone();
-        let text = "version: 2\nheaderProfiles:   # shared\n    api:\n        Accept: application/json\nflows: {}\n";
-        let out = add_header_profiles(text, &profiles).unwrap();
-        assert_eq!(out, "version: 2\nheaderProfiles:   # shared\n    rec-common:\n      Accept: \"*/*\"\n    api:\n        Accept: application/json\nflows: {}\n");
-        assert!(add_header_profiles("headerProfiles: {a: {X: y}}\n", &profiles).is_err());
-        assert_eq!(add_header_profiles("headerProfiles: {}\n", &profiles).unwrap(), "headerProfiles:\n  rec-common:\n    Accept: \"*/*\"\n");
+    fn the_project_base_url_is_that_of_its_default_profile() {
+        let plan = json!({"profiles": {
+            "a": {"http": {"baseUrl": "https://a.example"}},
+            "b": {"default": true, "http": {"baseUrl": "${host}"}, "variables": {"host": "https://b.example"}},
+        }});
+        assert_eq!(project_base(&plan).as_deref(), Some("https://b.example"));
+        assert_eq!(project_base(&json!({"profiles": {"only": {"http": {"baseUrl": "https://only.example"}}}})).as_deref(), Some("https://only.example"));
+        // Several profiles and none is the default: there is no project base URL.
+        assert_eq!(project_base(&json!({"profiles": {"a": {"http": {"baseUrl": "x"}}, "b": {}}})), None);
+        assert_eq!(project_base(&json!({"version": 3})), None);
     }
 }
