@@ -51,7 +51,12 @@ pub fn flow_schema() -> serde_json::Value {
     serde_json::to_value(schemars::schema_for!(model::Flow)).expect("schema")
 }
 
-/// The JSON Schema of an included file.
+/// The JSON Schema of a header set file in a project's `shared/headers/` folder.
+pub fn headers_schema() -> serde_json::Value {
+    serde_json::to_value(schemars::schema_for!(model::Map<String>)).expect("schema")
+}
+
+/// The JSON Schema of a shared transaction file, or an included file.
 pub fn fragment_schema() -> serde_json::Value {
     serde_json::to_value(schemars::schema_for!(model::Fragment)).expect("schema")
 }

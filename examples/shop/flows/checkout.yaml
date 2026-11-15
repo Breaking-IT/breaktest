@@ -1,5 +1,6 @@
 # yaml-language-server: $schema=../../../schemas/flow.schema.json
 name: Purchase
+onError: continue            # default `stop`: a failed step ends the iteration
 steps:
   - csv:
       file: data/customers.csv   # paths are relative to the project folder

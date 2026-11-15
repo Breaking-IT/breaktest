@@ -24,7 +24,7 @@ struct Checked {
     name: Option<String>,
     diagnostics: Vec<bt_plan::Diagnostic>,
     outline: Vec<bt_plan::outline::Node>,
-    /// Test ids, with whether each is enabled.
+    /// Test ids. The flag is always true: format version 3 has no enabled or default test.
     tests: Vec<(String, bool)>,
     /// The project folder when the plan is a project's manifest; outline `file`s are relative
     /// to it.
@@ -36,7 +36,7 @@ fn checked(loaded: bt_plan::Loaded) -> Checked {
         root: loaded.root.as_ref().map(|r| r.to_string_lossy().into_owned()),
         name: loaded.plan.as_ref().map(|p| p.name.clone()),
         outline: bt_plan::outline::outline(&loaded),
-        tests: loaded.plan.as_ref().map(|p| p.tests.iter().map(|(id, s)| (id.clone(), s.enabled)).collect()).unwrap_or_default(),
+        tests: loaded.plan.as_ref().map(|p| p.tests.iter().map(|(id, _)| (id.clone(), true)).collect()).unwrap_or_default(),
         diagnostics: loaded.diagnostics,
     }
 }

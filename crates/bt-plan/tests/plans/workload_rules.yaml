@@ -1,6 +1,6 @@
-version: 2
+version: 3
 name: Workload rules
-defaults: {http: {baseUrl: http://localhost}}
+profiles: {local: {http: {baseUrl: http://localhost}}}
 flows:
   main:
     steps:
@@ -9,48 +9,58 @@ flows:
       - throttle: {rate: 10/s, scope: user}
 tests:
   wrong:
+    duration: 5m
     order: sequence
-    workloads:
-      - flow: main
-        name: both
-        users: 5
-        stages:
-          - {rampTo: 5, hold: 1m}
-          - {hold: 1m, for: 1m}
+    flows:
       - flow: main
         name: mixed
         stages:
-          - {rampTo: 5, over: 1m}
-          - {rate: 5/s, for: 1m}
+          - {users: 5, ramp: 1m}
+          - {rate: 5, ramp: 1m}
       - flow: main
         name: none
         stages:
-          - {hold: 1m}
+          - {users: 0, hold: 1m}
+          - {ramp: 1m}
       - flow: main
         name: scope
-        users: 1
-        duration: 1m
         rateScope: user
       - flow: main
         name: max
-        users: 1
-        duration: 1m
         maxRate: lots
       - flow: main
         name: open
+        model: open
         stages:
-          - {rate: 5/s}
-          - {rampRate: 0/s, over: 1m}
-        duration: 1m
+          - {users: 5}
+          - {ramp: 1m}
+          - {rate: 0, rampTo: 0, ramp: 1m}
+      - flow: main
+        name: quiet
+        model: open
+        stages:
+          - {rate: 0, ramp: 1m}
+      - flow: main
+        name: limits
+        loops: 0
+        duration: 0s
+        pacing: {min: 5s, max: 1s}
+        stages:
+          - {users: 2, ramp: 3m}
+          - {users: 4, ramp: 3m}
+          - {users: 1, hold: 1m}
+      - flow: main
+        name: gaussian
+        pacing: {min: 5s, distribution: gaussian}
   single:
-    enabled: false
+    duration: 10m
     order: sequence
-    workloads:
+    flows:
       - flow: main
         startAfter: 10s
         stages:
-          - {rampTo: 2, over: 10s}
-          - {hold: 1m}
-          - {rampTo: 0, over: 10s}
+          - {users: 2, ramp: 10s, hold: 1m}
+          - {users: 0, ramp: 10s}
+        pacing: {min: 1s, max: 3s, distribution: gaussian}
         maxRate: 600/min
         rateScope: workload

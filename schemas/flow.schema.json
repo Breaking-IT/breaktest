@@ -3,6 +3,42 @@
   "title": "Flow",
   "type": "object",
   "properties": {
+    "name": {
+      "description": "Display name; the id is used when absent.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "profile": {
+      "description": "Profile for validation runs of this flow (default: the default profile). Load tests\nignore it: there the test decides.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "onError": {
+      "description": "After a failed request, sample or script step: `stop` (default) ends the iteration,\n`continue` goes on with the next step.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/OnError"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "overrides": {
+      "description": "Profile settings this flow replaces, whichever profile runs.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Overrides"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "setup": {
       "description": "Once per virtual user, before the first iteration.",
       "type": "array",
@@ -17,13 +53,6 @@
         "$ref": "#/$defs/Step"
       }
     },
-    "name": {
-      "description": "Display name; the id is used when absent.",
-      "type": [
-        "string",
-        "null"
-      ]
-    },
     "steps": {
       "type": "array",
       "items": {
@@ -36,6 +65,305 @@
     "steps"
   ],
   "$defs": {
+    "OnError": {
+      "description": "What a user does after a failed request, sample or script step.",
+      "oneOf": [
+        {
+          "description": "End the iteration; the user starts its next one.",
+          "type": "string",
+          "const": "stop"
+        },
+        {
+          "description": "Go on with the next step.",
+          "type": "string",
+          "const": "continue"
+        }
+      ]
+    },
+    "Overrides": {
+      "description": "Profile settings a flow replaces, whichever profile runs.",
+      "type": "object",
+      "properties": {
+        "http": {
+          "$ref": "#/$defs/HttpSettings"
+        },
+        "headers": {
+          "description": "Headers added to, or replacing, the profile's.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "variables": {
+          "description": "Variables added to, or replacing, the profile's.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Scalar"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "HttpSettings": {
+      "type": "object",
+      "properties": {
+        "maxConnectionsPerHost": {
+          "description": "HTTP/1.1 connections per user and origin during parallel requests (default 6).\nTime waiting for a slot is excluded from response timing and response timeout.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "response": {
+          "description": "Default response body retention. Omitted: keep only for analysis/validation.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResponsePolicy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "baseUrl": {
+          "description": "Prefix for requests that give a `path`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "connectTimeout": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "responseTimeout": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "followRedirects": {
+          "description": "Follow redirects (301, 302, 303, 307, 308) for every request. Off by default: a\nredirect is then the response.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "version": {
+          "description": "`auto` negotiates: HTTP/2 when the server offers it, HTTP/3 when it advertises it.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HttpVersion"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "keepAlive": {
+          "description": "Keep connections open between requests. Default true.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "sourceAddress": {
+          "description": "Local IP address to send from, on a machine that has several.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "proxy": {
+          "description": "Send requests through a proxy.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Proxy"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hosts": {
+          "description": "Host names resolved to a fixed address instead of through DNS.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "auth": {
+          "description": "Credentials sent to servers that ask for them.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Auth"
+          }
+        },
+        "cache": {
+          "description": "Give every user a browser-like cache: unchanged resources are not fetched again.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "cacheExpires": {
+          "description": "Honor cache freshness headers (default true); false always revalidates.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "clientCertificate": {
+          "description": "Certificate this client presents to servers that ask for one (mutual TLS).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ClientCertificate"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "ResponsePolicy": {
+      "description": "Retain response bodies after assertions, extractors and hooks have read them.",
+      "type": "string",
+      "enum": [
+        "discard",
+        "keep",
+        "keepOnError"
+      ]
+    },
+    "Duration": {
+      "description": "A duration: 500ms, 10s, 1m, 2h, or combined as 1m30s.",
+      "type": "string",
+      "pattern": "^(0|([0-9]+(\\.[0-9]+)?(ms|s|m|min|h))+)$"
+    },
+    "HttpVersion": {
+      "type": "string",
+      "enum": [
+        "auto",
+        "1.1",
+        "2",
+        "3"
+      ]
+    },
+    "Proxy": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "description": "For example `http://proxy.example.com:3128`.",
+          "type": "string"
+        },
+        "username": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "password": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "exclude": {
+          "description": "Hosts reached directly: a name, or a suffix starting with a dot such as `.internal`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "url"
+      ]
+    },
+    "Auth": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "description": "Requests whose URL starts with this get the credentials.",
+          "type": "string"
+        },
+        "username": {
+          "type": "string"
+        },
+        "password": {
+          "type": "string"
+        },
+        "mechanism": {
+          "description": "`basic` (default) sends the credentials with every request; `digest` answers the server's challenge.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AuthMechanism"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "url",
+        "username",
+        "password"
+      ]
+    },
+    "AuthMechanism": {
+      "type": "string",
+      "enum": [
+        "basic",
+        "digest"
+      ]
+    },
+    "ClientCertificate": {
+      "description": "Certificate chain and private key in PEM form, relative to the plan file.",
+      "type": "object",
+      "properties": {
+        "cert": {
+          "type": "string"
+        },
+        "key": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "cert",
+        "key"
+      ]
+    },
+    "Scalar": {
+      "description": "A plain value: text, number or true/false.",
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "Step": {
       "description": "One thing a user does. Written as a single-key mapping, for example `- request: {...}`.",
       "type": "object",
@@ -370,7 +698,7 @@
       "type": "object",
       "properties": {
         "auth": {
-          "description": "Scoped credentials, overriding plan credentials when present.",
+          "description": "Scoped credentials, overriding the profile's credentials when present.",
           "type": [
             "array",
             "null"
@@ -380,14 +708,14 @@
           }
         },
         "hosts": {
-          "description": "Scoped fixed host addresses, merged over defaults.http.hosts.",
+          "description": "Scoped fixed host addresses, merged over the profile's.",
           "type": "object",
           "additionalProperties": {
             "type": "string"
           }
         },
         "cache": {
-          "description": "Override the plan's browser-cache setting for this request.",
+          "description": "Override the profile's browser-cache setting for this request.",
           "type": [
             "boolean",
             "null"
@@ -423,7 +751,7 @@
           ]
         },
         "proxy": {
-          "description": "Proxy for this request, overriding defaults.http.proxy.",
+          "description": "Proxy for this request, overriding the profile's.",
           "anyOf": [
             {
               "$ref": "#/$defs/Proxy"
@@ -434,14 +762,14 @@
           ]
         },
         "sourceAddress": {
-          "description": "Local IP address for this request, overriding defaults.http.sourceAddress.",
+          "description": "Local IP address for this request, overriding the profile's.",
           "type": [
             "string",
             "null"
           ]
         },
         "name": {
-          "description": "Name in the results. Defaults to method and path.",
+          "description": "Name in the results. Defaults to the path as written: `${variables}` unresolved, no\nquery string, no method.",
           "type": [
             "string",
             "null"
@@ -461,7 +789,7 @@
           ]
         },
         "path": {
-          "description": "Path appended to `defaults.http.baseUrl`. Give this or `url`.",
+          "description": "Path appended to the profile's `http.baseUrl`. Give this or `url`.",
           "type": [
             "string",
             "null"
@@ -480,7 +808,7 @@
           }
         },
         "useHeaders": {
-          "description": "Header profiles to add, in order.",
+          "description": "Header sets from `shared.headers` to add, in order.",
           "type": "array",
           "items": {
             "type": "string"
@@ -535,7 +863,7 @@
           ]
         },
         "followRedirects": {
-          "description": "Follow redirects for this request; without it `defaults.http.followRedirects`\ndecides, which is off unless set.",
+          "description": "Follow redirects for this request; without it the profile's `http.followRedirects`\ndecides, which is off unless set.",
           "type": [
             "boolean",
             "null"
@@ -549,7 +877,7 @@
           ]
         },
         "keepAlive": {
-          "description": "Close the connection after this request (`false`), overriding the plan default.",
+          "description": "Close the connection after this request (`false`), overriding the profile.",
           "type": [
             "boolean",
             "null"
@@ -567,7 +895,7 @@
           ]
         },
         "version": {
-          "description": "HTTP version for this request, overriding the plan default.",
+          "description": "HTTP version for this request, overriding the profile.",
           "anyOf": [
             {
               "$ref": "#/$defs/HttpVersion"
@@ -576,57 +904,16 @@
               "type": "null"
             }
           ]
-        }
-      },
-      "additionalProperties": false
-    },
-    "Auth": {
-      "type": "object",
-      "properties": {
-        "url": {
-          "description": "Requests whose URL starts with this get the credentials.",
-          "type": "string"
         },
-        "username": {
-          "type": "string"
-        },
-        "password": {
-          "type": "string"
-        },
-        "mechanism": {
-          "description": "`basic` (default) sends the credentials with every request; `digest` answers the server's challenge.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/AuthMechanism"
-            },
-            {
-              "type": "null"
-            }
+        "rec": {
+          "description": "Short id of the recorded request and response this request was made from, for example\n`a1f3`. The engine ignores it.",
+          "type": [
+            "string",
+            "null"
           ]
         }
       },
-      "additionalProperties": false,
-      "required": [
-        "url",
-        "username",
-        "password"
-      ]
-    },
-    "AuthMechanism": {
-      "type": "string",
-      "enum": [
-        "basic",
-        "digest"
-      ]
-    },
-    "ResponsePolicy": {
-      "description": "Retain response bodies after assertions, extractors and hooks have read them.",
-      "type": "string",
-      "enum": [
-        "discard",
-        "keep",
-        "keepOnError"
-      ]
+      "additionalProperties": false
     },
     "ReportPolicy": {
       "type": "string",
@@ -634,52 +921,6 @@
         "always",
         "onError",
         "never"
-      ]
-    },
-    "Proxy": {
-      "type": "object",
-      "properties": {
-        "url": {
-          "description": "For example `http://proxy.example.com:3128`.",
-          "type": "string"
-        },
-        "username": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "password": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "exclude": {
-          "description": "Hosts reached directly: a name, or a suffix starting with a dot such as `.internal`.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "url"
-      ]
-    },
-    "Scalar": {
-      "description": "A plain value: text, number or true/false.",
-      "anyOf": [
-        {
-          "type": "boolean"
-        },
-        {
-          "type": "number"
-        },
-        {
-          "type": "string"
-        }
       ]
     },
     "Body": {
@@ -1314,20 +1555,6 @@
       },
       "additionalProperties": false
     },
-    "Duration": {
-      "description": "A duration: 500ms, 10s, 1m, 2h, or combined as 1m30s.",
-      "type": "string",
-      "pattern": "^(0|([0-9]+(\\.[0-9]+)?(ms|s|m|min|h))+)$"
-    },
-    "HttpVersion": {
-      "type": "string",
-      "enum": [
-        "auto",
-        "1.1",
-        "2",
-        "3"
-      ]
-    },
     "Transaction": {
       "type": "object",
       "properties": {
@@ -1493,7 +1720,7 @@
       "type": "object",
       "properties": {
         "maxConcurrency": {
-          "description": "Most steps in flight at once. Default 6, like a browser per host.",
+          "description": "Most steps in flight at once. Default 100.",
           "type": [
             "integer",
             "null"

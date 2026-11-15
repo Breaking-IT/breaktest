@@ -1,21 +1,24 @@
-version: 2
+version: 3
 name: Broken on purpose
-defaults:
-  http:
-    responseTimeout: 60s
 profiles:
   a:
     default: true
+    http:
+      responseTimeout: 60s
     variables: {host: one}
   b:
     default: true
 flows:
   main:
+    profile: nowhere
+    overrides:
+      http: {maxConnectionsPerHost: 2}
     steps:
       - request:
           path: /without-base-url
           method: post
           useHeaders: [nope]
+          rec: not an id
           extract:
             token: {regex: '(', jsonpath: $.x}
             2bad: {header: X-Id}
@@ -33,9 +36,11 @@ flows:
           steps: []
 tests:
   one:
-    workloads:
-      - {flow: ghost, users: 1, duration: 1m}
-      - {flow: main, duration: 1m}
-      - {flow: main, users: 5, rampUp: 2m, duration: 1m, rate: 5/min}
-      - {flow: main, name: Open, rate: lots, users: 3}
-      - {flow: main, name: Open, rate: 2/s, duration: 1m, profile: zzz}
+    duration: 0s
+    profile: zzz
+    flows:
+      - {flow: ghost}
+      - {flow: main}
+      - {flow: main, stages: [{users: 5, ramp: 2m}], arrivals: random}
+      - {flow: main, name: Open, model: open, stages: [{rate: lots}], loops: 3}
+      - {flow: main, name: Open, model: open, stages: [{rate: 2, ramp: 1m}]}

@@ -64,7 +64,7 @@ pub struct Request {
     pub assert: Vec<Assert>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<Dur>,
-    /// Follow redirects for this request; without it `defaults.http.followRedirects`
+    /// Follow redirects for this request; without it the profile's `http.followRedirects`
     /// decides, which is off unless set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow_redirects: Option<bool>,

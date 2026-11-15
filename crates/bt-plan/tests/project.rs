@@ -15,9 +15,10 @@ fn folder_loads_flows_and_shared_blocks_from_their_files() {
         assert!(text.is_empty(), "{}", text.join("\n"));
         let plan = loaded.plan.as_ref().unwrap();
         assert_eq!(plan.flows.keys().collect::<Vec<_>>(), ["browse", "buy"]);
-        assert_eq!(plan.fragments.keys().collect::<Vec<_>>(), ["home"]);
+        assert_eq!(plan.shared.transactions.keys().collect::<Vec<_>>(), ["home"]);
+        assert_eq!(plan.shared.headers["api"]["Accept"], "application/json");
         assert_eq!(loaded.root.as_deref(), Some(project().as_path()));
-        // `include: shared/home.yaml` finds the shared block read with the project.
+        // `include: shared/transactions/home.yaml` finds the shared block read with the project.
         assert_eq!(loaded.fragments.len(), 1);
     }
 }
@@ -50,15 +51,15 @@ fn outline_groups_nodes_by_section_with_their_file() {
     let outline = bt_plan::outline::outline(&loaded);
     let top: Vec<(&str, &str, &str)> = outline.iter().map(|n| (n.section.as_str(), n.kind.as_str(), n.file.as_str())).collect();
     assert_eq!(top, [
-        ("settings", "defaults", ""),
         ("tests", "test", ""),
         ("flows", "flow", "flows/browse.yaml"),
         ("flows", "flow", "flows/buy.yaml"),
-        ("shared", "fragment", "shared/home.yaml"),
+        ("shared", "fragment", "shared/transactions/home.yaml"),
+        ("shared", "headerProfile", "shared/headers/api.yaml"),
         ("profiles", "profile", ""),
         ("files", "file", "data/customers.csv"),
     ]);
-    let browse = &outline[2];
+    let browse = &outline[1];
     assert!(browse.path.is_empty());
     let products = &browse.children[1];
     assert_eq!(products.path, ["steps", "1", "request"]);

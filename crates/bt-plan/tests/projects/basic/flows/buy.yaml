@@ -2,7 +2,7 @@ name: Buy
 steps:
   - csv:
       file: data/customers.csv
-  - include: shared/home.yaml
+  - include: shared/transactions/home.yaml
   - request:
       name: Pay
       method: POST

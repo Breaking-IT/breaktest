@@ -66,9 +66,12 @@ pub enum Json {
 impl Compiler<'_> {
     pub(super) fn request(&mut self, file: usize, r: &m::Request) -> Option<Request> {
         let plan = self.plan;
+        // The settings of the flow this request is compiled in, and whether they are the run's.
+        let settings = self.contexts[self.context].settings.clone();
+        let own = self.context != 0;
         let target = match (&r.url, &r.path) {
             (Some(url), _) => url.clone(),
-            (None, Some(path)) => format!("{}{path}", plan.defaults.http.base_url.as_deref().unwrap_or("").trim_end_matches('/')),
+            (None, Some(path)) => format!("{}{path}", settings.http.base_url.as_deref().unwrap_or("").trim_end_matches('/')),
             (None, None) => return None,
         };
         let method_text = r.method.as_deref().unwrap_or("GET");
@@ -78,13 +81,15 @@ impl Compiler<'_> {
         };
         let name = match &r.name {
             Some(name) => self.tpl(name),
-            None => self.tpl(&format!("{method_text} {}", r.path.as_deref().or(r.url.as_deref()).unwrap_or(""))),
+            // The path as written: a `${variable}` in it stays as it is in the results.
+            None => Tpl::literal(&r.default_name()),
         };
 
-        // Later sources replace earlier ones: defaults, then header profiles in order, then the request.
+        // Later sources replace earlier ones: the profile with the flow's overrides, then
+        // header sets in order, then the request.
         let mut merged: IndexMap<String, (HeaderName, String, String)> = IndexMap::new();
-        let profile_headers = r.use_headers.iter().filter_map(|p| plan.header_profiles.get(p)).flat_map(|h| h.iter());
-        for (key, value) in plan.defaults.headers.iter().chain(profile_headers).chain(r.headers.iter()) {
+        let profile_headers = r.use_headers.iter().filter_map(|p| plan.shared.headers.get(p)).flat_map(|h| h.iter());
+        for (key, value) in settings.headers.iter().chain(profile_headers).chain(r.headers.iter()) {
             match HeaderName::from_bytes(key.as_bytes()) {
                 Ok(header) => {
                     merged.insert(key.to_ascii_lowercase(), (header, key.clone(), value.clone()));
@@ -151,8 +156,9 @@ impl Compiler<'_> {
         let checks: Vec<Check> = r.assert.iter().map(|a| self.check(a)).collect();
         let needs_body = extract.iter().any(Extractor::needs_body) || checks.iter().any(Check::needs_body);
         let needs_wire = extract.iter().any(Extractor::needs_wire) || checks.iter().any(Check::needs_wire);
+        let flow_route = self.contexts[self.context].route.clone();
         let route = if r.proxy.is_some() || r.source_address.is_some() || !r.hosts.is_empty() || r.cache.is_some() || r.cache_expires.is_some() {
-            let mut settings = self.http_settings();
+            let mut settings = (*flow_route).clone();
             if let Some(proxy) = &r.proxy {
                 match crate::settings::ProxySetting::parse(&proxy.url, proxy.username.as_deref(), proxy.password.as_deref(), &proxy.exclude) {
                     Ok(proxy) => settings.proxy = Some(proxy), Err(e) => self.errors.push(e),
@@ -164,11 +170,19 @@ impl Compiler<'_> {
             if let Some(expires) = r.cache_expires { settings.cache_expires = expires; }
             let route = self.routes.iter().find(|known| ***known == settings).cloned().unwrap_or_else(|| { let route = Arc::new(settings); self.routes.push(route.clone()); route });
             Some(route)
+        } else if !Arc::ptr_eq(&flow_route, &self.contexts[0].route) {
+            // The flow overrides connection settings of the run's profile.
+            Some(flow_route)
         } else { None };
-        let auth = r.auth.as_ref().map(|rules| rules.iter().map(|a| AuthRule { prefix: self.tpl(&a.url), username: self.tpl(&a.username), password: self.tpl(&a.password), digest: a.mechanism == Some(m::AuthMechanism::Digest) }).collect());
+        let base = &self.contexts[0].settings.http;
+        let flow_auth = (own && settings.http.auth != base.auth).then(|| settings.http.auth.clone());
+        let flow_connect = if own && settings.http.connect_timeout != base.connect_timeout { settings.http.connect_timeout } else { None };
+        let flow_timeout = if own && settings.http.response_timeout != base.response_timeout { settings.http.response_timeout } else { None };
+        let flow_version = if own && settings.http.version != base.version { settings.http.version } else { None };
+        let auth = r.auth.clone().or(flow_auth).map(|rules| self.auth(&rules));
         Some(Request {
             auth,
-            response: r.response.or(plan.defaults.http.response),
+            response: r.response.or(settings.http.response),
             report: r.report.unwrap_or(m::ReportPolicy::Always),
             route,
             header_names,
@@ -181,14 +195,14 @@ impl Compiler<'_> {
             body,
             extract,
             checks,
-            timeout: r.timeout.map(|d| d.0),
-            follow_redirects: r.follow_redirects.or(plan.defaults.http.follow_redirects).unwrap_or(false),
+            timeout: r.timeout.or(flow_timeout).map(|d| d.0),
+            follow_redirects: r.follow_redirects.or(settings.http.follow_redirects).unwrap_or(false),
             needs_body: needs_body || !after.is_empty(),
             needs_wire,
             charset: r.encoding.clone(),
-            keep_alive: r.keep_alive.or(plan.defaults.http.keep_alive).unwrap_or(true),
-            connect_timeout: r.connect_timeout.map(|d| d.0),
-            version: r.version,
+            keep_alive: r.keep_alive.or(settings.http.keep_alive).unwrap_or(true),
+            connect_timeout: r.connect_timeout.or(flow_connect).map(|d| d.0),
+            version: r.version.or(flow_version),
             encoding: r.encoding.as_deref().and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes())).filter(|e| *e != encoding_rs::UTF_8),
             before,
             fill_after,
@@ -207,23 +221,13 @@ impl Compiler<'_> {
 }
 
 impl Compiler<'_> {
-    pub(super) fn http_settings(&mut self) -> crate::settings::HttpSettings {
-        fn parallel(steps: &[m::Step]) -> bool {
-            steps.iter().any(|s| match s {
-                m::Step::Parallel(_) => true,
-                other => bt_plan::load::child_blocks(other).iter().any(|(_, steps)| parallel(steps)),
-            })
-        }
-        let http = &self.plan.defaults.http;
-        let concurrent = self.plan.flows.values().any(|f| parallel(&f.setup) || parallel(&f.steps) || parallel(&f.teardown))
-            || self.plan.fragments.values().any(|f| parallel(&f.steps))
-            || self.loaded.fragments.values().any(|(_,f)| parallel(&f.steps));
+    pub(super) fn http_settings(&mut self, http: &m::HttpSettings) -> crate::settings::HttpSettings {
         let proxy = http.proxy.as_ref().and_then(|p| match crate::settings::ProxySetting::parse(&p.url, p.username.as_deref(), p.password.as_deref(), &p.exclude) {
             Ok(p) => Some(p), Err(e) => { self.errors.push(e); None }
         });
         crate::settings::HttpSettings {
             keep_alive: http.keep_alive.unwrap_or(true),
-            max_connections_per_host: http.max_connections_per_host.map(|n| n as usize).or(concurrent.then_some(6)),
+            max_connections_per_host: http.max_connections_per_host.map(|n| n as usize).or(self.concurrent.then_some(6)),
             source: http.source_address.as_deref().and_then(|a| a.parse().ok()),
             proxy,
             hosts: http.hosts.iter().filter_map(|(name,address)| address.parse().ok().map(|ip| (name.clone(),ip))).collect(),

@@ -5,20 +5,22 @@ use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub struct LoadTest {
+    /// The hard stop, counted from the start of the load (after the test's setup flows).
+    pub duration: Duration,
+    /// The profile the test names.
+    pub profile: Option<String>,
     pub setup: Vec<String>,
     pub teardown: Vec<String>,
-    pub enabled: bool,
     /// Each workload starts when the one before it has finished.
     pub sequence: bool,
     pub workloads: Vec<Workload>,
 }
 
+/// One flow of a test with its load.
 pub struct Workload {
     pub name: String,
     pub flow: String,
     pub shape: Shape,
-    pub profile: Option<String>,
-    pub on_error: m::OnError,
     pub new_user_each_iteration: bool,
     /// Delay from the run start, or from the end of the workload before it in a sequence.
     pub start_after: Duration,
@@ -26,10 +28,19 @@ pub struct Workload {
     pub max_rate: Option<Throttle>,
 }
 
+/// What a failed request, sample or script step does to the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnError {
+    Continue,
+    NextIteration,
+    StopUser,
+    StopTest,
+}
+
 pub enum Shape {
-    /// `duration` is the hard end, counted from the workload's start; users still running then
-    /// stop where they are.
-    Closed { users: Vec<Slot>, duration: Option<Duration>, iterations: Option<u64>, pacing: Option<Delay> },
+    /// `loops`: iterations per user. `user_duration`: a user starts no new iteration once it
+    /// has run this long.
+    Closed { users: Vec<Slot>, loops: Option<u64>, user_duration: Option<Duration>, pacing: Option<Delay> },
     Open { rate: RateSchedule, random: bool, max_users: u32 },
 }
 
@@ -58,42 +69,39 @@ pub fn peak(users: &[Slot]) -> u32 {
     most as u32
 }
 
-/// Closed-model stages to user slots and the hard end. Ramping down stops the latest-started
-/// users first. The hard end is the end of the stages, unless they end with no users: then
-/// the last ones finish their iteration.
-pub fn closed_stages(stages: &[m::Stage]) -> (Vec<Slot>, Option<Duration>) {
+/// Closed-model stages to user slots: each stage changes the number of users to `users`
+/// evenly over `ramp`, the next starts after its `hold`, the last holds for good. Ramping down
+/// stops the latest-started users first, at the end of their iteration. No stages: one user.
+pub fn closed_stages(stages: &[m::Stage]) -> Vec<Slot> {
+    if stages.is_empty() {
+        return ramp(1, Duration::ZERO);
+    }
     let mut done = Vec::new();
     let mut active: Vec<Duration> = Vec::new();
     let mut at = Duration::ZERO;
     for stage in stages {
-        if let Some(to) = stage.ramp_to {
-            let over = stage.over.map(|d| d.0).unwrap_or_default();
-            let from = active.len() as u32;
-            if to > from {
-                let added = to - from;
-                for j in 0..added {
-                    active.push(at + over.mul_f64(j as f64 / added as f64));
-                }
-            } else if to < from {
-                let removed = from - to;
-                for j in 0..removed {
-                    let stop = at + over.mul_f64((j + 1) as f64 / removed as f64);
-                    let start = active.pop().expect("counted");
-                    if stop > start {
-                        done.push(Slot { start, stop: Some(stop) });
-                    }
+        let over = stage.ramp.map(|d| d.0).unwrap_or_default();
+        let (from, to) = (active.len() as u32, stage.users.unwrap_or(0));
+        if to > from {
+            let added = to - from;
+            for j in 0..added {
+                active.push(at + over.mul_f64(j as f64 / added as f64));
+            }
+        } else if to < from {
+            let removed = from - to;
+            for j in 0..removed {
+                let stop = at + over.mul_f64((j + 1) as f64 / removed as f64);
+                let start = active.pop().expect("counted");
+                if stop > start {
+                    done.push(Slot { start, stop: Some(stop) });
                 }
             }
-            at += over;
         }
-        if let Some(hold) = stage.hold {
-            at += hold.0;
-        }
+        at += stage.length();
     }
-    let end = if active.is_empty() { None } else { Some(at) };
     done.extend(active.into_iter().map(|start| Slot { start, stop: None }));
     done.sort_by_key(|slot| slot.start);
-    (done, end)
+    done
 }
 
 /// Arrivals per second over time, as straight pieces.
@@ -101,6 +109,8 @@ pub fn closed_stages(stages: &[m::Stage]) -> (Vec<Slot>, Option<Duration>) {
 pub struct RateSchedule {
     pieces: Vec<Piece>,
     peak: f64,
+    /// The rate the last piece ends on.
+    last: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -124,29 +134,35 @@ impl RateSchedule {
     fn push(&mut self, length: f64, from: f64, to: f64) {
         let (start, before) = self.pieces.last().map_or((0.0, 0.0), |p| (p.start + p.length, p.before + (p.from + p.to) / 2.0 * p.length));
         self.peak = self.peak.max(from).max(to);
+        self.last = to;
         if length > 0.0 {
             self.pieces.push(Piece { start, length, from, to, before });
         }
     }
 
-    pub fn stages(stages: &[m::Stage]) -> RateSchedule {
+    /// Open-model stages: each goes from `rate` (default: where the one before ended) to
+    /// `rampTo` (default: `rate`) over `ramp`, then stays there for `hold`. After the last
+    /// stage its end rate goes on until `total`, the test's duration.
+    pub fn stages(stages: &[m::Stage], total: Duration) -> RateSchedule {
         let mut schedule = RateSchedule::default();
-        let mut rate = 0.0;
-        for stage in stages {
-            if let Some(next) = stage.rate.as_deref().and_then(|r| m::stage_rate(r).ok()) {
-                schedule.push(stage.for_.map(|d| d.0.as_secs_f64()).unwrap_or(0.0), next, next);
-                rate = next;
-            }
-            if let Some(next) = stage.ramp_rate.as_deref().and_then(|r| m::stage_rate(r).ok()) {
-                let over = stage.over.map(|d| d.0.as_secs_f64()).unwrap_or(0.0);
-                schedule.push(over, rate, next);
-                rate = next;
-            }
-            if let Some(hold) = stage.hold {
-                schedule.push(hold.0.as_secs_f64(), rate, rate);
+        for (index, stage) in stages.iter().enumerate() {
+            let from = stage.rate.as_ref().and_then(|r| r.per_second().ok()).unwrap_or(schedule.last);
+            let to = stage.ramp_to.as_ref().and_then(|r| r.per_second().ok()).unwrap_or(from);
+            schedule.push(stage.ramp.map(|d| d.0.as_secs_f64()).unwrap_or(0.0), from, to);
+            if let Some(hold) = stage.hold.filter(|_| index + 1 < stages.len()) {
+                schedule.push(hold.0.as_secs_f64(), to, to);
             }
         }
+        schedule.extend_to(total);
         schedule
+    }
+
+    /// Keeps the last rate until `total` from the start.
+    pub fn extend_to(&mut self, total: Duration) {
+        let left = total.as_secs_f64() - self.length().as_secs_f64();
+        if left > 0.0 {
+            self.push(left, self.last, self.last);
+        }
     }
 
     /// Highest rate anywhere, arrivals per second.
@@ -235,24 +251,32 @@ impl Overrides {
 }
 
 impl Program {
-    /// Applies `--users`, `--ramp-up`, `--duration` and `--rate`. A closed workload given
-    /// users, ramp-up or duration becomes a plain `users`/`rampUp`/`duration` one (stages are
-    /// dropped); an open one given rate or duration gets a constant rate.
+    /// Applies `--users`, `--ramp-up`, `--duration` and `--rate`. `--duration` replaces the
+    /// duration of every test. A closed workload given users or ramp-up gets one stage of
+    /// that many users; an open one given a rate gets that constant rate.
     pub fn apply(&mut self, overrides: &Overrides) -> Result<(), String> {
         if overrides.is_empty() {
             return Ok(());
         }
         let (mut closed, mut open, mut named) = (false, false, false);
         for test in self.tests.values_mut() {
+            if let Some(d) = overrides.duration {
+                test.duration = d;
+            }
+            let duration = test.duration;
             for workload in &mut test.workloads {
                 if overrides.workload.as_ref().is_some_and(|name| *name != workload.name) {
+                    // Arrivals still go on until the new end of the test.
+                    if let Shape::Open { rate, .. } = &mut workload.shape {
+                        rate.extend_to(duration);
+                    }
                     continue;
                 }
                 named = true;
                 match &mut workload.shape {
-                    Shape::Closed { users, duration, .. } => {
+                    Shape::Closed { users, .. } => {
                         closed = true;
-                        if overrides.users.is_none() && overrides.ramp_up.is_none() && overrides.duration.is_none() {
+                        if overrides.users.is_none() && overrides.ramp_up.is_none() {
                             continue;
                         }
                         let ramp_up = overrides.ramp_up.unwrap_or_else(|| match users.as_slice() {
@@ -262,50 +286,36 @@ impl Program {
                         });
                         let count = overrides.users.unwrap_or_else(|| peak(users)).max(1);
                         *users = ramp(count, ramp_up);
-                        if let Some(d) = overrides.duration {
-                            *duration = Some(d);
-                        }
                     }
                     Shape::Open { rate, .. } => {
                         open = true;
-                        if overrides.rate.is_none() && overrides.duration.is_none() {
-                            continue;
+                        match overrides.rate {
+                            Some(per_second) => *rate = RateSchedule::constant(per_second, duration),
+                            None => rate.extend_to(duration),
                         }
-                        let per_second = overrides.rate.unwrap_or(rate.peak());
-                        *rate = RateSchedule::constant(per_second, overrides.duration.unwrap_or(rate.length()));
                     }
                 }
             }
         }
         if let Some(name) = overrides.workload.as_ref().filter(|_| !named) {
-            return Err(format!("no workload is called `{name}`"));
+            return Err(format!("no flow of a test is called `{name}`"));
         }
         if (overrides.users.is_some() || overrides.ramp_up.is_some()) && !closed {
-            return Err("--users and --ramp-up apply to closed workloads, and none was selected".into());
+            return Err("--users and --ramp-up apply to closed flows, and none was selected".into());
         }
         if overrides.rate.is_some() && !open {
-            return Err("--rate applies to open workloads, and none was selected".into());
+            return Err("--rate applies to open flows, and none was selected".into());
         }
         Ok(())
     }
 }
 
 impl Compiler<'_> {
-    pub(super) fn workload(&mut self, w: &m::Workload) -> Workload {
-        let open_stages = w.stages.as_ref().is_some_and(|stages| stages.iter().any(m::Stage::is_open));
-        let open = w.model == Some(m::WorkloadModel::Open) || (w.model.is_none() && (w.rate.is_some() || open_stages));
-        let shape = if open {
-            let rate = match &w.stages {
-                Some(stages) => RateSchedule::stages(stages),
-                None => RateSchedule::constant(w.rate.as_deref().and_then(|r| bt_plan::duration::parse_rate(r).ok()).unwrap_or(1.0), w.duration.map(|d| d.0).unwrap_or_default()),
-            };
-            Shape::Open { rate, random: w.arrivals == Some(m::Arrivals::Random), max_users: w.max_users.unwrap_or(u32::MAX) }
+    pub(super) fn workload(&mut self, w: &m::Workload, test_duration: Duration) -> Workload {
+        let shape = if w.is_open() {
+            Shape::Open { rate: RateSchedule::stages(&w.stages, test_duration), random: w.arrivals == Some(m::Arrivals::Random), max_users: w.max_users.unwrap_or(u32::MAX) }
         } else {
-            let (users, duration) = match &w.stages {
-                Some(stages) => closed_stages(stages),
-                None => (ramp(w.users.unwrap_or(1), w.ramp_up.map(|d| d.0).unwrap_or_default()), w.duration.map(|d| d.0)),
-            };
-            Shape::Closed { users, duration, iterations: w.iterations, pacing: w.pacing.as_ref().map(delay) }
+            Shape::Closed { users: closed_stages(&w.stages), loops: w.loops, user_duration: w.duration.map(|d| d.0), pacing: w.pacing.as_ref().map(|p| delay(&p.shape())) }
         };
         let flow_name = self.plan.flows.get(&w.flow).and_then(|f| f.name.clone()).unwrap_or_else(|| w.flow.clone());
         let max_rate = w.max_rate.as_deref().and_then(|r| bt_plan::duration::parse_rate(r).ok()).map(|per_second| self.throttle(per_second, w.rate_scope == Some(m::RateScope::User)));
@@ -313,8 +323,6 @@ impl Compiler<'_> {
             name: w.name.clone().unwrap_or(flow_name),
             flow: w.flow.clone(),
             shape,
-            profile: w.profile.clone(),
-            on_error: w.on_error.unwrap_or(m::OnError::Continue),
             new_user_each_iteration: w.new_user_each_iteration.unwrap_or(false),
             start_after: w.start_after.map(|d| d.0).unwrap_or_default(),
             max_rate,
@@ -341,46 +349,53 @@ mod tests {
     fn secs(n: f64) -> Option<Dur> {
         Some(Dur(Duration::from_secs_f64(n)))
     }
-    fn ramp_to(users: u32, over: f64) -> m::Stage {
-        m::Stage { ramp_to: Some(users), over: secs(over), ..Default::default() }
+    fn users(users: u32, ramp: f64, hold: f64) -> m::Stage {
+        m::Stage { users: Some(users), ramp: secs(ramp).filter(|_| ramp > 0.0), hold: secs(hold).filter(|_| hold > 0.0), ..Default::default() }
     }
-    fn hold(length: f64) -> m::Stage {
-        m::Stage { hold: secs(length), ..Default::default() }
-    }
-    fn rate(rate: &str, length: f64) -> m::Stage {
-        m::Stage { rate: Some(rate.into()), for_: secs(length), ..Default::default() }
-    }
-    fn ramp_rate(rate: &str, over: f64) -> m::Stage {
-        m::Stage { ramp_rate: Some(rate.into()), over: secs(over), ..Default::default() }
+    fn rate(from: Option<f64>, to: Option<f64>, ramp: f64, hold: f64) -> m::Stage {
+        m::Stage { rate: from.map(m::Rate::PerSecond), ramp_to: to.map(m::Rate::PerSecond), ramp: secs(ramp).filter(|_| ramp > 0.0), hold: secs(hold).filter(|_| hold > 0.0), ..Default::default() }
     }
 
     #[test]
     fn closed_stages_ramp_hold_and_ramp_down() {
         let secs = Duration::from_secs;
-        let (slots, end) = closed_stages(&[ramp_to(4, 4.0), hold(10.0), ramp_to(2, 2.0), ramp_to(3, 0.0), hold(1.0)]);
+        // 4 users over 4s, held 10s; down to 2 over 2s; at once to 3, which holds for good.
+        let slots = closed_stages(&[users(4, 4.0, 10.0), users(2, 2.0, 0.0), users(3, 0.0, 0.0)]);
         let starts: Vec<_> = slots.iter().map(|s| s.start).collect();
         assert_eq!(starts, [secs(0), secs(1), secs(2), secs(3), secs(16)]);
         // The two latest users leave first, one a second over the ramp down.
         assert_eq!(slots[3].stop, Some(secs(15)));
         assert_eq!(slots[2].stop, Some(secs(16)));
         assert_eq!(slots[0].stop, None);
-        assert_eq!(end, Some(secs(17)));
-        let (_, end) = closed_stages(&[ramp_to(2, 0.0), hold(1.0), ramp_to(0, 0.0)]);
-        assert_eq!(end, None, "no users left: the last ones finish their iteration");
-        let (slots, _) = closed_stages(&[ramp_to(3, 1.0), ramp_to(0, 1.0), ramp_to(2, 1.0), hold(1.0)]);
+        assert_eq!(slots[4].stop, None, "the last stage holds until the test ends");
+        // A stage without `hold` hands over as soon as its ramp is done.
+        let slots = closed_stages(&[users(3, 1.0, 0.0), users(0, 1.0, 0.0), users(2, 1.0, 0.0)]);
         assert_eq!((slots.len(), peak(&slots)), (5, 3));
+        assert_eq!(slots[3].start, secs(2));
+        // Down to nobody: every user gets a stop time, so the run can end before its duration.
+        let slots = closed_stages(&[users(2, 0.0, 1.0), users(0, 0.0, 0.0)]);
+        assert!(slots.iter().all(|s| s.stop == Some(secs(1))));
+        assert_eq!(closed_stages(&[]), ramp(1, Duration::ZERO), "no stages: one user");
     }
 
     #[test]
-    fn rate_schedule_inverts_ramps() {
-        let schedule = RateSchedule::stages(&[ramp_rate("10/s", 2.0), hold(1.0), rate("0/s", 1.0), ramp_rate("0/s", 1.0)]);
+    fn rate_schedule_inverts_ramps_and_holds_the_last_rate() {
+        // 0 to 10/s over 2s, held 1s; a pause of 1s; then 4/s, which goes on to the end at 10s.
+        let schedule = RateSchedule::stages(&[rate(Some(0.0), Some(10.0), 2.0, 1.0), rate(Some(0.0), None, 1.0, 0.0), rate(Some(4.0), None, 0.0, 0.0)], Duration::from_secs(10));
         assert_eq!(schedule.peak(), 10.0);
-        assert_eq!(schedule.length(), Duration::from_secs(5));
+        assert_eq!(schedule.length(), Duration::from_secs(10));
         let mut cursor = 0;
-        // Ramp 0→10/s over 2s brings 10 arrivals; the 5th is due at √2 s.
+        // Ramp 0 to 10/s over 2s brings 10 arrivals; the 5th is due at the square root of 2.
         assert!((schedule.time_of(5.0, &mut cursor).unwrap() - 2f64.sqrt()).abs() < 1e-9);
         assert!((schedule.time_of(15.0, &mut cursor).unwrap() - 2.5).abs() < 1e-9);
-        assert_eq!(schedule.time_of(20.0, &mut cursor), None);
+        // 20 arrivals by 3s, none during the pause, then 4 a second from 4s.
+        assert!((schedule.time_of(24.0, &mut cursor).unwrap() - 5.0).abs() < 1e-9);
+        assert_eq!(schedule.time_of(44.0, &mut cursor), None, "past the test's duration");
+        // A stage without `rate` starts where the one before ended.
+        let schedule = RateSchedule::stages(&[rate(Some(2.0), None, 1.0, 0.0), rate(None, Some(4.0), 2.0, 0.0)], Duration::from_secs(3));
+        let mut cursor = 0;
+        assert!((schedule.time_of(2.0, &mut cursor).unwrap() - 1.0).abs() < 1e-9);
+        assert_eq!(schedule.peak(), 4.0);
     }
 
     #[test]

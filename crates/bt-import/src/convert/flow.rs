@@ -530,7 +530,10 @@ impl Converter<'_> {
                     Some(limit) if element.flag("LIMIT_MAX_THREAD_NUMBER", false) => limit,
                     _ => steps.len().max(1) as u32,
                 };
-                parallel.insert("maxConcurrency".into(), json!(max));
+                // 100 is the default and is left out.
+                if max != 100 {
+                    parallel.insert("maxConcurrency".into(), json!(max));
+                }
                 parallel.insert("steps".into(), Value::Array(steps));
                 let parallel = json!({ "parallel": parallel });
                 Some(if element.flag("PARENT_SAMPLE", false) {
@@ -546,6 +549,7 @@ impl Converter<'_> {
                     .trim()
                     .parse::<u32>()
                     && limit > 0
+                    && limit != 100
                 {
                     parallel.insert("maxConcurrency".into(), json!(limit));
                 }

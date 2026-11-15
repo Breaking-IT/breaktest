@@ -15,7 +15,8 @@ fn example_plan_is_clean() {
     let loaded = check(&example);
     let text: Vec<String> = loaded.diagnostics.iter().map(|d| d.to_string()).collect();
     assert!(text.is_empty(), "{}", text.join("\n"));
-    assert_eq!(loaded.plan.as_ref().unwrap().fragments.len(), 1);
+    assert_eq!(loaded.plan.as_ref().unwrap().shared.transactions.len(), 1);
+    assert_eq!(loaded.plan.as_ref().unwrap().shared.headers.keys().collect::<Vec<_>>(), ["api", "json"]);
     assert_eq!(loaded.plan.unwrap().flows.len(), 2);
 }
 
@@ -23,21 +24,28 @@ fn example_plan_is_clean() {
 fn broken_plan_reports_every_problem_with_its_place() {
     let found = codes("broken.yaml");
     for (code, line) in [
-        ("several-default-profiles", 11),
-        ("no-base-url", 16),
-        ("method", 17),
-        ("unknown-header-profile", 18),
-        ("extract-source", 20),
-        ("regex", 20),
-        ("variable-name", 21),
-        ("empty-assert", 23),
-        ("request-target", 25),
-        ("missing-file", 28),
-        ("template", 30),
-        ("unknown-flow", 37),
-        ("duplicate-workload-name", 39),
-        ("rate", 40),
-        ("unknown-profile", 41),
+        ("several-default-profiles", 10),
+        ("unknown-profile", 13),
+        ("flow-override", 15),
+        ("no-base-url", 18),
+        ("method", 19),
+        ("unknown-header-profile", 20),
+        ("rec", 21),
+        ("extract-source", 23),
+        ("regex", 23),
+        ("variable-name", 24),
+        ("empty-assert", 26),
+        ("request-target", 28),
+        ("missing-file", 31),
+        ("template", 33),
+        ("out-of-range", 39),
+        ("unknown-profile", 40),
+        ("unknown-flow", 42),
+        ("duplicate-workload-name", 44),
+        ("workload", 44),
+        ("rate", 45),
+        ("workload", 45),
+        ("duplicate-workload-name", 46),
     ] {
         assert!(found.iter().any(|(c, l, _)| *c == code && *l == line), "missing {code} at line {line}: {found:?}");
     }
@@ -91,7 +99,7 @@ fn unknown_variable_is_a_warning() {
 fn schema_describes_the_plan() {
     let schema = bt_plan::schema();
     let text = schema.to_string();
-    for key in ["flows", "tests", "headerProfiles", "useHeaders", "rampUp", "forEach"] {
+    for key in ["flows", "tests", "shared", "transactions", "useHeaders", "rampTo", "overrides", "onError", "rec", "forEach"] {
         assert!(text.contains(key), "schema lacks {key}");
     }
 }
@@ -100,7 +108,7 @@ fn schema_describes_the_plan() {
 #[test]
 fn committed_schemas_are_current() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
-    for (file, schema) in [("plan.schema.json", bt_plan::schema()), ("fragment.schema.json", bt_plan::fragment_schema()), ("flow.schema.json", bt_plan::flow_schema())] {
+    for (file, schema) in [("plan.schema.json", bt_plan::schema()), ("fragment.schema.json", bt_plan::fragment_schema()), ("flow.schema.json", bt_plan::flow_schema()), ("headers.schema.json", bt_plan::headers_schema())] {
         let committed: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root.join(file)).unwrap()).unwrap();
         assert_eq!(committed, schema, "schemas/{file} is out of date");
     }
@@ -109,7 +117,7 @@ fn committed_schemas_are_current() {
 #[test]
 fn disabled_steps_round_trip_and_keep_editor_paths() {
     use bt_plan::model::Step;
-    let text = "version: 2\nname: Disabled\nflows:\n  main:\n    steps:\n      - enabled: false\n        transaction:\n          name: Paused\n          steps:\n            - include: missing.yaml\n      - think: 1s\n        enabled: true\ntests:\n  run:\n    workloads: [{flow: main, users: 1, iterations: 1}]\n";
+    let text = "version: 3\nname: Disabled\nflows:\n  main:\n    steps:\n      - enabled: false\n        transaction:\n          name: Paused\n          steps:\n            - include: missing.yaml\n      - think: 1s\n        enabled: true\ntests:\n  run:\n    duration: 1m\n    flows: [{flow: main, loops: 1}]\n";
     let loaded = bt_plan::check_text(std::path::Path::new("/tmp/disabled-plan.yaml"), text);
     assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
     let outline = bt_plan::outline::outline(&loaded);
@@ -148,12 +156,12 @@ fn folder(name: &str, files: &[(&str, &str)]) -> PathBuf {
     dir.join("plan.yaml")
 }
 
-const PROFILE_FLOW: &str = "flows:\n  main:\n    steps:\n      - request: {path: '/${db.host}/${region}/${name}/${order}', headers: {X-Key: '${key}'}}\ntests:\n  run:\n    workloads: [{flow: main, users: 1, iterations: 1}]\n";
+const PROFILE_FLOW: &str = "flows:\n  main:\n    steps:\n      - request: {path: '/${db.host}/${region}/${name}/${order}', headers: {X-Key: '${key}'}}\ntests:\n  run:\n    duration: 1m\n    flows: [{flow: main, loops: 1}]\n";
 
 #[test]
 fn profile_files_define_their_variables() {
     let plan = folder("profile-files", &[
-        ("plan.yaml", &format!("version: 2\nname: Files\ndefaults: {{http: {{baseUrl: '${{baseUrl}}'}}}}\nprofiles:\n  acceptance:\n    default: true\n    variables: {{key: 'k-${{region}}'}}\n    files:\n      - env/acceptance.yaml\n      - env/more.json\n      - env/region.xml\n      - data/users.csv\n      - {{file: data/orders.txt, sharing: user, onEnd: stopUser}}\n{PROFILE_FLOW}")),
+        ("plan.yaml", &format!("version: 3\nname: Files\nprofiles:\n  acceptance:\n    default: true\n    http: {{baseUrl: '${{baseUrl}}'}}\n    variables: {{key: 'k-${{region}}'}}\n    files:\n      - env/acceptance.yaml\n      - env/more.json\n      - env/region.xml\n      - data/users.csv\n      - {{file: data/orders.txt, sharing: user, onEnd: stopUser}}\n{PROFILE_FLOW}")),
         ("env/acceptance.yaml", "baseUrl: https://acc.example.com\ndb:\n  host: db1\n"),
         ("env/more.json", r#"{"timeout": 30}"#),
         ("env/region.xml", "<env><region>eu</region></env>"),
@@ -172,7 +180,7 @@ fn profile_files_define_their_variables() {
 #[test]
 fn profile_file_problems_point_at_the_entry() {
     let plan = folder("profile-file-problems", &[
-        ("plan.yaml", &format!("version: 2\nname: Files\ndefaults: {{http: {{baseUrl: 'http://localhost'}}}}\nprofiles:\n  acceptance:\n    default: true\n    files:\n      - env/missing.yaml\n      - env/broken.yaml\n      - env/list.json\n      - env/broken.xml\n      - env/notes.txt\n      - {{file: data/missing.csv, sharing: user}}\n      - env/good.yaml\n      - data/users.csv\n  production:\n    variables: {{region: us}}\n{PROFILE_FLOW}")),
+        ("plan.yaml", &format!("version: 3\nname: Files\nprofiles:\n  acceptance:\n    default: true\n    http: {{baseUrl: 'http://localhost'}}\n    files:\n      - env/missing.yaml\n      - env/broken.yaml\n      - env/list.json\n      - env/broken.xml\n      - env/notes.txt\n      - {{file: data/missing.csv, sharing: user}}\n      - env/good.yaml\n      - data/users.csv\n  production:\n    http: {{baseUrl: 'http://localhost'}}\n    variables: {{region: us}}\n{PROFILE_FLOW}")),
         ("env/broken.yaml", "a: [\n"),
         ("env/list.json", r#"{"hosts": ["a", "b"]}"#),
         ("env/broken.xml", "<env><a></env>"),
