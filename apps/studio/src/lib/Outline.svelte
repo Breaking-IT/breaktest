@@ -40,6 +40,9 @@
     const visit = (items: OutlineNode[]) => { for (const node of items) { result.push(node); visit(node.children); } };
     visit(nodes); return result;
   });
+  // A workload without a name of its own is labelled with its flow's id; show the flow's real name.
+  const flowNames = $derived(new Map(flattened.filter(node => node.kind === "flow").map(node => [node.detail, node.label])));
+  const labelOf = (node: OutlineNode) => node.kind === "workload" ? flowNames.get(node.label) ?? node.label : node.label;
   const selectedNode = $derived(flattened.find(node => key(node) === selected));
   function begin(event: PointerEvent, node: OutlineNode) {
     movedPointer = false;
@@ -167,9 +170,9 @@
           {#if node.children.length}
             <button class="disclosure ghost" style:margin-left="{4 + depth * 14}px" aria-label="{isOpen(node, depth) ? 'Collapse' : 'Expand'} {node.label}" aria-expanded={isOpen(node, depth)} onclick={() => expanded[key(node)] = !isOpen(node, depth)}>{isOpen(node, depth) ? "▾" : "▸"}</button>
           {:else}<span class="spacer" style:margin-left="{4 + depth * 14}px"></span>{/if}
-          <button draggable={false} onpointerdown={(event) => begin(event, node)} class="row ghost" class:top={depth === 0} aria-current={selected === key(node) ? "true" : undefined} onclick={(event) => { if (!movedPointer || event.detail === 0) onSelect(node); }} onkeydown={(event) => navigate(event, node, depth)} ondblclick={() => { if (node.children.length) expanded[key(node)] = !isOpen(node, depth); }} title={`${node.label}${node.detail ? ' · ' + node.detail : ''}`}>
+          <button draggable={false} onpointerdown={(event) => begin(event, node)} class="row ghost" class:top={depth === 0} aria-current={selected === key(node) ? "true" : undefined} onclick={(event) => { if (!movedPointer || event.detail === 0) onSelect(node); }} onkeydown={(event) => navigate(event, node, depth)} ondblclick={() => { if (node.children.length) expanded[key(node)] = !isOpen(node, depth); }} title={`${labelOf(node)}${node.detail ? ' · ' + node.detail : ''}`}>
             <span class="icon {node.kind}">{icons[node.kind] ?? "·"}</span>
-            <span class="label">{node.label}</span>{#if node.disabled}<span class="disabled-label">disabled</span>{/if}{#if flags.includes(key(node))}<span class="flag" aria-label="Flagged">⚑</span>{/if}
+            <span class="label">{labelOf(node)}</span>{#if node.disabled}<span class="disabled-label">disabled</span>{/if}{#if flags.includes(key(node))}<span class="flag" aria-label="Flagged">⚑</span>{/if}
             {#if node.children.length}<span class="count">{node.children.length}</span>{/if}
           </button>
         </div>
