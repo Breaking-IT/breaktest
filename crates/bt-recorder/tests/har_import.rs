@@ -95,7 +95,7 @@ fn a_recording_becomes_a_valid_plan() {
     assert_eq!(keys, ["version", "name", "tests", "profiles", "shared", "flows"], "{yaml}");
     assert!(yaml.contains("version: 3\n") && yaml.contains("tests:\n  recorded:\n    duration: 1h\n    flows:\n      - flow: recorded\n        loops: 1\n"), "{yaml}");
     let loaded = bt_plan::check_text(std::path::Path::new("/tmp/har-timing.yaml"), yaml);
-    let plan = loaded.plan.unwrap();
+    let plan = loaded.plan.clone().unwrap();
     // A request is named after its path, so no name is written; each carries the id of its
     // recorded exchange, and the ids lead back to the entries of the recording.
     fn requests<'a>(steps: &'a [bt_plan::model::Step], out: &mut Vec<&'a bt_plan::model::Request>) {
@@ -108,7 +108,21 @@ fn a_recording_becomes_a_valid_plan() {
     assert!(all.iter().all(|r| r.name.is_none()), "{yaml}");
     assert!(!yaml.contains("name: /"), "{yaml}");
     let ids: Vec<&str> = all.iter().map(|r| r.rec.as_deref().expect("rec")).collect();
-    assert!(ids.iter().all(|id| id.len() >= 4 && id.bytes().all(|b| b.is_ascii_hexdigit())), "{ids:?}");
+    // An id starts with a letter that is no hex digit, so no YAML writer takes it for a number
+    // and quotes it: not the importer, and not `bt_plan::write::yaml` (the Studio's writer).
+    assert!(ids.iter().all(|id| id.len() == 4 && matches!(id.as_bytes()[0], b'g'..=b'v') && id[1..].bytes().all(|b| b.is_ascii_hexdigit())), "{ids:?}");
+    for id in &ids {
+        assert!(yaml.contains(&format!("    rec: {id}\n")), "{id} is not written bare: {yaml}");
+        assert_eq!(bt_plan::write::yaml(&serde_json::json!({ "rec": id })).trim_end(), format!("rec: {id}"));
+    }
+    // `rec` comes after the target, the query and the header sets, before everything else.
+    let lines: Vec<&str> = yaml.lines().map(str::trim_start).collect();
+    for (at, _) in lines.iter().enumerate().filter(|(_, line)| line.starts_with("rec: ")) {
+        assert_eq!(lines[at - 1], "useHeaders: [recorded-common]", "{yaml}");
+        let rest = lines[at + 1..].iter().take_while(|line| !line.starts_with("- "));
+        assert!(rest.clone().all(|line| !["query:", "path:", "url:", "method:", "name:"].iter().any(|key| line.starts_with(key))), "{yaml}");
+    }
+    assert!(yaml.contains("query:\n                        category: shoes\n                        page: \"1\"\n                      useHeaders: [recorded-common]\n                      rec: "), "the query comes before `rec`: {yaml}");
     assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), 8, "{ids:?}");
     assert_eq!(converted.recorded.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ids);
     for ((_, index), request) in converted.recorded.iter().zip(&all) {
@@ -118,6 +132,15 @@ fn a_recording_becomes_a_valid_plan() {
     }
     // The same recording gives the same ids again.
     assert_eq!(har::convert(&har, &Options { name: "Again".into(), ..Options::default() }).recorded, converted.recorded);
+    // Imported once more into the plan that already holds these requests, every id is new:
+    // the ids in use are read from the plan and handed to the conversion.
+    let in_use = loaded.rec_ids();
+    assert_eq!(in_use, ids.iter().map(|id| id.to_string()).collect());
+    let again = har::convert(&har, &Options { used_ids: in_use.clone(), ..Options::default() });
+    assert_eq!(again.recorded.len(), 8);
+    assert!(again.recorded.iter().all(|(id, _)| !in_use.contains(id) && matches!(id.as_bytes()[0], b'g'..=b'v')), "{:?}", again.recorded);
+    assert_eq!(again.recorded.iter().map(|(id, _)| id).collect::<std::collections::HashSet<_>>().len(), 8);
+    assert_eq!(again.recorded.iter().map(|(_, index)| index).collect::<Vec<_>>(), converted.recorded.iter().map(|(_, index)| index).collect::<Vec<_>>());
     let transactions = &plan.flows["recorded"].steps;
     assert!(matches!(&transactions[0], bt_plan::model::Step::Transaction(t) if t.delay.is_none()));
     assert!(matches!(&transactions[1], bt_plan::model::Step::Transaction(t) if t.delay.is_some()));

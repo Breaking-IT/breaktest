@@ -79,6 +79,7 @@ pub fn validate(loaded: &mut Loaded) {
     for (id, fragment) in &plan.shared.transactions { c.steps(0, &at(&[], &["shared", "transactions", id, "steps"]), &fragment.steps); }
     c.flow_graph();
     c.end_if_failed_graph();
+    c.flow_profiles();
     c.tests();
     c.unknown_variables();
 }

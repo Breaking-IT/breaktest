@@ -43,6 +43,8 @@ pub struct Program {
     pub profiles: IndexMap<String, Profile>,
     /// The profile of the run: the one asked for, the test's, or the default one.
     pub profile: Option<String>,
+    /// The plan's default profile: what a test that names none runs with.
+    pub default_profile: Option<String>,
     /// What the program was compiled for: a test's profile is only right for that test.
     pub compiled_for: Option<String>,
     pub tests: IndexMap<String, LoadTest>,
@@ -115,6 +117,10 @@ pub struct Target<'a> {
     /// A validation run: every flow runs under its own `profile`, or the default one.
     pub validate: bool,
 }
+
+/// What a profile that sets no timeout gets.
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Settings of one flow, as requests are compiled with them.
 pub(crate) struct Context {
@@ -242,6 +248,17 @@ pub fn compile_for(loaded: &Loaded, target: &Target) -> Result<Program, Vec<Stri
     let of_test = if target.validate { None } else { target.test.and_then(|name| plan.tests.get(name)).and_then(|test| test.profile.as_deref()) };
     let run_profile = target.profile.or(of_test).or(plan.default_profile());
     if let Some(profile) = run_profile { known(profile)?; }
+    // A plan with profiles never runs without one: the built-in settings have no base URL,
+    // and nobody chose them.
+    let none_chosen = |what: &str| vec![format!("{what} has no profile: the plan has several and none is marked `default: true`; mark one, name a `profile`, or pass --profile")];
+    if !plan.profiles.is_empty() && run_profile.is_none() {
+        if !target.validate {
+            return Err(none_chosen(&target.test.map_or("the run".to_owned(), |test| format!("test `{test}`"))));
+        }
+        if let Some((id, _)) = plan.flows.iter().find(|(_, flow)| flow.profile.is_none()) {
+            return Err(none_chosen(&format!("flow `{id}`")));
+        }
+    }
     fn parallel(steps: &[m::Step]) -> bool {
         steps.iter().any(|s| match s {
             m::Step::Parallel(_) => true,
@@ -325,10 +342,11 @@ pub fn compile_for(loaded: &Loaded, target: &Target) -> Result<Program, Vec<Stri
         seed: plan.seed,
         profiles,
         profile: run_profile.map(str::to_owned),
+        default_profile: plan.default_profile().map(str::to_owned),
         compiled_for: if target.profile.is_some() || target.validate { None } else { Some(target.test.unwrap_or_default().to_owned()) },
         tests,
-        connect_timeout: http.connect_timeout.map(|d| d.0).unwrap_or(Duration::from_secs(10)),
-        response_timeout: http.response_timeout.map(|d| d.0).unwrap_or(Duration::from_secs(60)),
+        connect_timeout: http.connect_timeout.map(|d| d.0).unwrap_or(CONNECT_TIMEOUT),
+        response_timeout: http.response_timeout.map(|d| d.0).unwrap_or(RESPONSE_TIMEOUT),
         http_version: http.version.unwrap_or(m::HttpVersion::Auto),
         params: Default::default(),
         csv_sources: if c.csv_sources == 0 { 0 } else { c.csv_sources + 1 },

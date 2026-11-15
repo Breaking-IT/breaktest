@@ -13,7 +13,9 @@ pub struct LoadTest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
     /// `together` (default): every flow entry starts with the run. `sequence`: each starts
-    /// when the one before it has finished (JMeter: "Run Thread Groups consecutively").
+    /// when the one before it has finished (JMeter: "Run Thread Groups consecutively"), so
+    /// every entry but the last must end on its own: `loops`, a per-user `duration`, or
+    /// stages that end on 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<Order>,
     /// Flows run sequentially with one user before the load starts.
@@ -48,8 +50,8 @@ pub struct Workload {
     pub model: Option<WorkloadModel>,
     /// The load over time. Closed: `{users: 50, ramp: 1m, hold: 5m}`. Open:
     /// `{rate: 1, rampTo: 5, ramp: 2m}`. A stage starts when the one before it finished its
-    /// ramp and `hold`; the last stage holds until the test's `duration` ends. Closed model
-    /// default: one user.
+    /// ramp and `hold`; the last stage holds until the test's `duration` ends, unless it ends
+    /// on 0 users or a rate of 0: then the entry is done. Closed model default: one user.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stages: Vec<Stage>,
     /// Closed model: a user leaves after this many iterations. Default: no limit.
@@ -66,8 +68,10 @@ pub struct Workload {
     /// Open model: `even` spacing (default) or `random` arrivals.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arrivals: Option<Arrivals>,
-    /// Open model: most users alive at once; arrivals beyond it are dropped and counted.
+    /// Open model: most users alive at once, at least 1; arrivals beyond it are dropped and
+    /// counted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
     pub max_users: Option<u32>,
     /// Start every iteration as a new user: no cookies, connections or TLS sessions kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -135,14 +139,14 @@ impl Rate {
     pub fn per_second(&self) -> Result<f64, String> {
         match self {
             Rate::PerSecond(n) if *n >= 0.0 && n.is_finite() => Ok(*n),
-            Rate::PerSecond(n) => Err(format!("`{n}` is not a rate; it cannot be negative")),
+            Rate::PerSecond(n) => Err(format!("`{n}` is not a rate; write a number of users per second that is not negative")),
             Rate::Text(text) => {
                 let count = text.split_once('/').map_or(text.as_str(), |(count, _)| count).trim();
                 if count.parse::<f64>().is_ok_and(|n| n == 0.0) {
                     return Ok(0.0);
                 }
                 if let Ok(n) = text.trim().parse::<f64>() {
-                    return if n >= 0.0 { Ok(n) } else { Err(format!("`{text}` is not a rate; it cannot be negative")) };
+                    return if n >= 0.0 && n.is_finite() { Ok(n) } else { Err(format!("`{text}` is not a rate; write a number of users per second that is not negative, or for example 6/min")) };
                 }
                 crate::duration::parse_rate(text)
             }

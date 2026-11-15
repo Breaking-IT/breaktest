@@ -9,7 +9,7 @@ use bt_plan::model::HttpVersion;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 pub struct Options {
@@ -40,7 +40,7 @@ enum Task {
     /// A closed-model user, starting `after`, leaving at the end of its iteration from `until`.
     User { workload: usize, after: Duration, until: Option<Duration> },
     /// This worker's share of an open workload's arrivals: one in every `share`.
-    Arrivals { workload: usize, share: u32, max_users: u32 },
+    Arrivals { workload: usize, share: u32 },
 }
 
 /// In a sequence: the next workload starts when every task of this one has ended.
@@ -70,15 +70,14 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
         None if program.tests.is_empty() => return Err("the plan has no tests; add one under `tests`, or validate its flows".into()),
         None => return Err(format!("pass --test to say which test to run; this plan has: {}", known())),
     };
-    // A test's profile is compiled in: a program compiled without knowing the test would
-    // run it under the default profile.
-    if !options.validate
-        && let Some(compiled_for) = &program.compiled_for
-        && compiled_for != test_name
-        && test.profile.is_some()
-        && test.profile != program.profile
-    {
-        return Err(format!("test `{test_name}` runs with profile `{}`, and the plan was compiled for another; compile it for this test", test.profile.as_deref().unwrap_or_default()));
+    // A test's profile is compiled in: a program compiled for another test, or without
+    // knowing the test, may hold another profile than this test's (its own, or the default).
+    if !options.validate && program.compiled_for.is_some() {
+        let profile = test.profile.as_ref().or(program.default_profile.as_ref());
+        if profile != program.profile.as_ref() {
+            let name = |profile: Option<&String>| profile.map_or("no profile".to_owned(), |name| format!("profile `{name}`"));
+            return Err(format!("test `{test_name}` runs with {}, and the plan was compiled for {}; compile it for this test", name(profile), name(program.profile.as_ref())));
+        }
     }
 
     let workers = if options.validate { 1 } else { options.workers.unwrap_or_else(|| std::thread::available_parallelism().map(usize::from).unwrap_or(1)).max(1) };
@@ -102,17 +101,20 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
                 }
                 tasks_of[index] = users.len();
             }
-            Shape::Open { rate, max_users, .. } => {
+            Shape::Open { rate, .. } => {
                 // Low rates run on one worker; higher ones are split evenly.
                 let share = if rate.peak() < workers as f64 { 1 } else { workers };
                 for worker in 0..share {
-                    plans[(next + worker) % workers].push(Task::Arrivals { workload: index, share: share as u32, max_users: (*max_users / share as u32).max(1) });
+                    plans[(next + worker) % workers].push(Task::Arrivals { workload: index, share: share as u32 });
                 }
                 next += share;
                 tasks_of[index] = share;
             }
         }
     }
+    // Users alive per workload, for `maxUsers`: one count shared by the workers, touched when
+    // a user of an open workload starts or ends.
+    let alive: Arc<[AtomicU32]> = test.workloads.iter().map(|_| AtomicU32::new(0)).collect();
     let gates: Option<Arc<[Gate]>> = (test.sequence && !options.validate).then(|| tasks_of.iter().map(|&tasks| Gate { tasks, left: tasks.into(), ended: Default::default(), notify: Default::default() }).collect());
 
     let versions = match program.http_version {
@@ -175,7 +177,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
         recorder.borrow_mut().csv = csv.as_ref().map(|w| w.sender());
         if let Some((_, config)) = &writer { recorder.borrow_mut().rows = Some(bt_writer_db::Rows::new(config)); }
         let scripts = checked.take().map(|engine| Rc::new(RefCell::new(engine)));
-        let worker = Worker { program: program.clone(), tls: tls.clone(), dns: Dns::default(), recorder: recorder.clone(), stop: stop.clone(), started, validate: options.validate, test: test_name.clone(), validation_test: validation_test.clone(), scripts, users: next_user.clone(), gates: None };
+        let worker = Worker { program: program.clone(), tls: tls.clone(), dns: Dns::default(), recorder: recorder.clone(), stop: stop.clone(), started, validate: options.validate, test: test_name.clone(), validation_test: validation_test.clone(), scripts, users: next_user.clone(), gates: None, alive: alive.clone() };
         let local = tokio::task::LocalSet::new();
         local.block_on(&runtime, worker.lifecycle(&test.setup, false));
         Some((runtime, local, worker, recorder, plans.len()))
@@ -191,7 +193,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
             let sink = writer.as_ref().map(|(writer, config)| (writer.sender(), bt_writer_db::Rows::new(config)));
             let (events, live_to) = (options.events, live_sender.clone());
             let (program, tls, progress, stop, test_name) = (program.clone(), tls.clone(), progress.clone(), stop.clone(), test_name.clone());
-            let (validate, next_user, gates) = (options.validate, next_user.clone(), gates.clone());
+            let (validate, next_user, gates, alive) = (options.validate, next_user.clone(), gates.clone(), alive.clone());
             let validation_test = validation_test.clone();
             let script_runtime = script_runtime.clone();
             std::thread::spawn(move || {
@@ -206,7 +208,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
                 });
                 // Compiled once here, shared by every user of this thread.
                 let scripts = script_runtime.map(|runtime| Rc::new(RefCell::new(crate::script::Engine::new(&program.scripts, &runtime).expect("scripts were checked before the run"))));
-                let worker = Rc::new(Worker { program, tls, dns: Dns::default(), recorder: recorder.clone(), stop, started, validate, test: test_name, validation_test, scripts, users: next_user, gates });
+                let worker = Rc::new(Worker { program, tls, dns: Dns::default(), recorder: recorder.clone(), stop, started, validate, test: test_name, validation_test, scripts, users: next_user, gates, alive });
                 if events {
                     let mut recorder = recorder.borrow_mut();
                     recorder.json = true;
@@ -249,8 +251,8 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
                                     worker.closed_user(workload, after, until).await;
                                     workload
                                 }
-                                Task::Arrivals { workload, share, max_users } => {
-                                    worker.arrivals(workload, share, max_users).await;
+                                Task::Arrivals { workload, share } => {
+                                    worker.arrivals(workload, share).await;
                                     workload
                                 }
                             };
@@ -429,6 +431,8 @@ struct Worker {
     users: Arc<std::sync::atomic::AtomicU64>,
     /// Per workload, when the test runs them in sequence.
     gates: Option<Arc<[Gate]>>,
+    /// Per workload: its users alive on all workers together, counted for open workloads.
+    alive: Arc<[AtomicU32]>,
 }
 
 impl Worker {
@@ -631,6 +635,8 @@ impl Worker {
                 }
                 Ok(()) | Err(Abort::NextIteration | Abort::FailedAttempt) => {}
             }
+            // Pacing is the time to the start of the next iteration: none after the last.
+            if iterations.is_some_and(|n| done >= n) { break; }
             if let Some(pacing) = pacing {
                 let next = began + pacing.pick(&mut user.rng.borrow_mut());
                 let next = deadline.map_or(next, |d| next.min(d));
@@ -646,12 +652,12 @@ impl Worker {
     }
 
     /// Open model: users arrive at a rate, each runs the flow once.
-    async fn arrivals(self: &Rc<Self>, index: usize, share: u32, max_users: u32) {
+    async fn arrivals(self: &Rc<Self>, index: usize, share: u32) {
         let workload = self.workload(index);
-        let Shape::Open { rate, random, .. } = &workload.shape else { return };
+        let Shape::Open { rate, random, max_users } = &workload.shape else { return };
+        let max_users = *max_users;
         let Some(base) = self.start_of(index).await else { return };
         let deadline = self.deadline();
-        let alive = Rc::new(std::cell::Cell::new(0u32));
         let mut rng = fastrand::Rng::new();
         // Arrivals are counted over the whole workload; this worker takes one in `share`.
         let share = share as f64;
@@ -666,12 +672,12 @@ impl Worker {
             if !self.wait_until(arrival).await { break; }
             due += gap(&mut rng);
             let progress = self.recorder.borrow().progress.clone();
-            if alive.get() >= max_users {
+            // `maxUsers` holds for the workload as a whole, whatever worker a user runs on.
+            if self.alive[index].fetch_update(Ordering::Relaxed, Ordering::Relaxed, |alive| (alive < max_users).then_some(alive + 1)).is_err() {
                 progress.dropped_arrivals.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
-            alive.set(alive.get() + 1);
-            let (worker, alive) = (self.clone(), alive.clone());
+            let worker = self.clone();
             running.push(tokio::task::spawn_local(async move {
                 let workload = worker.workload(index);
                 let steps = &worker.program.flows[&workload.flow].steps;
@@ -694,7 +700,7 @@ impl Worker {
                 if matches!(result, Err(Abort::StopTest)) || matches!(cleanup, Err(Abort::StopTest)) { worker.stop.store(true, Ordering::Relaxed); }
                 progress.users.fetch_sub(1, Ordering::Relaxed);
                 progress.users_finished.fetch_add(1, Ordering::Relaxed);
-                alive.set(alive.get() - 1);
+                worker.alive[index].fetch_sub(1, Ordering::Relaxed);
             }));
             running.retain(|task| !task.is_finished());
         }

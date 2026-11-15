@@ -377,6 +377,41 @@ tests: {test: {duration: 1m, flows: [{flow: main, stages: [{users: 2}], loops: 3
 }
 
 #[test]
+fn end_if_failed_acts_under_on_error_continue_and_is_never_reached_under_stop() {
+    // The same steps in two flows (named so the fixture leaves their `onError` alone).
+    // `goes-on` continues after the failed request, reaches `endIfFailed: user` and leaves
+    // for good after its first iteration. `halts` has the default `onError: stop`: the
+    // failure ends the iteration at the request, `endIfFailed` never acts, and the user runs
+    // all three iterations.
+    let (dir, p, seen) = fixture(
+        r#"
+flows:
+  goes-on:
+    onError: continue
+    steps:
+      - request: {path: /fail-continue}
+      - request: {path: /between-continue}
+      - endIfFailed: user
+      - request: {path: /after-continue}
+  halts:
+    steps:
+      - request: {path: /fail-stop}
+      - request: {path: /between-stop}
+      - endIfFailed: user
+      - request: {path: /after-stop}
+tests: {test: {duration: 1m, flows: [{flow: goes-on, loops: 3}, {flow: halts, loops: 3}]}}
+"#,
+    );
+    // `bt check` warns about the one that can never act, and only about that one.
+    let unreached: Vec<&str> = p.diagnostics.iter().filter(|d| d.code == "end-if-failed-unreached").map(|d| d.path.as_str()).collect();
+    assert_eq!(unreached, ["flows.halts.steps[2].endIfFailed"], "{:?}", p.diagnostics);
+    run(&p);
+    assert_eq!((count(&seen, "/fail-continue"), count(&seen, "/between-continue"), count(&seen, "/after-continue")), (1, 1, 0));
+    assert_eq!((count(&seen, "/fail-stop"), count(&seen, "/between-stop"), count(&seen, "/after-stop")), (3, 0, 0));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn end_if_failed_test_stops_the_test() {
     let (dir, p, seen) = fixture(
         r#"

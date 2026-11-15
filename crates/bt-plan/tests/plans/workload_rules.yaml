@@ -10,7 +10,7 @@ flows:
 tests:
   wrong:
     duration: 5m
-    order: sequence
+    order: together
     flows:
       - flow: main
         name: mixed

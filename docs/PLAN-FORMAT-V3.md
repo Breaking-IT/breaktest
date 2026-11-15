@@ -36,7 +36,10 @@ flows: {}
 
 A test has a required `duration`, the hard stop of the whole run, an optional `profile` used
 by all its flows (default: the default profile), and `flows`: the list of flow entries.
-`setup`, `teardown` and `order` are unchanged.
+`setup`, `teardown` and `order` are unchanged. With `order: sequence` an entry starts when the
+one before it has finished, so every entry but the last must end on its own: a closed one
+through `loops`, a per-user `duration` or a last stage of `users: 0`, an open one through
+stages that end on a rate of 0 (`sequence-never-ends`, an error, otherwise).
 
 ```yaml
 tests:
@@ -92,8 +95,8 @@ Per user, on the flow entry:
 - `loops: 5`: a user leaves after this many iterations;
 - `duration: 5m`: a user starts no new iteration once it has run this long, counted from its
   own start. `loops` and `duration` together: whichever comes first;
-- `pacing`: time from the start of one iteration to the start of the next. `pacing: 15s` is
-  fixed; `pacing: {min: 10s, max: 20s, distribution: random}` picks per iteration.
+- `pacing`: time from the start of one iteration to the start of the next; a user that has
+  done its last iteration leaves without waiting for it. `pacing: 15s` is fixed; `pacing: {min: 10s, max: 20s, distribution: random}` picks per iteration.
   `distribution` is `fixed` (uses `min`), `random` (even between `min` and `max`, the default
   when `max` is given) or `gaussian` (around the middle, never outside).
 
@@ -107,8 +110,11 @@ Users arrive at a rate and each runs the flow once. `stages` is a list; each sta
 - `ramp`: the time the change takes;
 - `hold` (optional): time to stay at the end rate before the next stage starts.
 
-After the last stage its end rate goes on until the test's `duration`. `arrivals: random`
-and `maxUsers` are unchanged. `loops`, `duration` and `pacing` do not apply.
+After the last stage its end rate goes on until the test's `duration`. Stages that end on a
+rate of 0 end there: `stages: [{rate: 5, ramp: 2m}, {rate: 0}]` brings users for two minutes
+and is done when they have finished. A rate is a finite number, 0 or more. `arrivals: random`
+and `maxUsers` are unchanged; `maxUsers` is at least 1 and counts the users of the entry on
+all workers together. `loops`, `duration` and `pacing` do not apply.
 
 ### Unchanged on a flow entry
 
@@ -120,7 +126,8 @@ and `maxUsers` are unchanged. `loops`, `duration` and `pacing` do not apply.
 replaces the test's duration. `--users` and `--ramp-up` replace a closed entry's stages by one
 stage; `--rate` replaces an open entry's stages by one constant stage. `--workload <name>`
 limits `--users`, `--ramp-up` and `--rate` to one flow entry, by its name; `--duration` is the
-test's. `--on-error continue|stop|nextIteration|stopUser|stopTest` overrides every flow's
+test's. All of them apply to the test named by `--test` only: `--workload` must name one of
+its entries, `--users` needs a closed entry in it and `--rate` an open one. `--on-error continue|stop|nextIteration|stopUser|stopTest` overrides every flow's
 `onError` for one execution.
 
 ## Profiles and settings
@@ -183,7 +190,11 @@ Which profile is chosen:
 - a load test: `--profile`, else the test's `profile`, else the default profile;
 - a validation run: `--profile`, else the flow's `profile`, else the default profile.
 
-The default profile is the one with `default: true`, or the only one. Script timeout and
+The default profile is the one with `default: true`, or the only one. A plan with several
+profiles and none marked has no default: a test or a flow that names no `profile` is then an
+error (`no-default-profile`), and nothing runs without a profile. A value the chosen profile
+leaves unset is the built-in one (connect timeout 10s, response timeout 60s, version `auto`),
+also when a validation run uses a flow's own profile next to the default one. Script timeout and
 client certificate are taken once per run, from the run's profile (for a validation run
 without `--profile`: the default profile).
 
@@ -194,8 +205,12 @@ What a user does after a failed request, sample or script step:
 - `stop` (default): the iteration ends there; the user starts its next iteration.
 - `continue`: the user goes on with the next step.
 
-This replaces the workload's `onError`. Stopping the user or the test after a failure is done
-with an `endIfFailed: user` or `endIfFailed: test` step.
+This replaces the workload's `onError`; a flow has no setting that stops the user or the test
+on a failure. An `endIfFailed: user` or `endIfFailed: test` step does that, but only in a flow
+with `onError: continue`: there the user goes on after a failure and reaches the step. Under
+the default `onError: stop` the iteration has already ended at the failed step, so
+`endIfFailed` never acts; `bt check` warns (`end-if-failed-unreached`). For one execution,
+`bt run --on-error stopUser|stopTest` stops the user or the test at the first failure.
 
 ## Shared
 
@@ -235,15 +250,18 @@ Items may also be written in `breaktest.yaml` under `shared`; an id is used once
   string, no method. With `url` it is the part after the host. Results use this name.
   Importers write `name` only when it differs from that.
 - `rec`: optional short id of the recorded request and response this request was made from,
-  for example `rec: a1f3`. Letters, digits, `-` and `_`, at most 32. The engine ignores it;
-  HAR import writes one per request. The store of recordings is a later package.
+  for example `rec: k1f3`. Letters, digits, `-` and `_`, at most 32. The engine ignores it;
+  HAR import writes one per request, after the target, `query` and `useHeaders`. An id it
+  makes starts with a letter from `g` to `v`, followed by hex digits, so it is never read as
+  a number and is written without quotes, and it differs from every id already in the plan
+  or project it is imported into. The store of recordings is a later package.
 - `useHeaders` is written on one line: `useHeaders: [api, json]`.
 
 ```yaml
 - request:
     path: /api/orders/${orderId}     # name in the results: /api/orders/${orderId}
     useHeaders: [api, json]
-    rec: a1f3
+    rec: k1f3
 ```
 
 ## Other defaults

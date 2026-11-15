@@ -44,6 +44,11 @@ impl Checker<'_> {
                     self.error(0, &here, "duplicate-workload-name", format!("two flows in test `{id}` are called `{name}`; give one a `name` so their results stay apart"));
                 }
                 self.workload(&here, w, test.duration.0);
+                // In a sequence the next entry waits for this one, so this one has to end.
+                if test.order == Some(Order::Sequence) && i + 1 < test.flows.len() && !ends_on_its_own(w) {
+                    let how = if w.is_open() { "end its `stages` on a rate of 0, for example with a last stage `{rate: 0}`" } else { "give it `loops`, a `duration`, or a last stage with `users: 0`" };
+                    self.error(0, &here, "sequence-never-ends", format!("with `order: sequence` the next flow starts when this one has finished, and `{name}` only ends when the test stops; {how}"));
+                }
             }
         }
     }
@@ -74,6 +79,9 @@ impl Checker<'_> {
                 if set {
                     self.error(0, &at(here, &[key]), "workload", format!("`{key}` belongs to the closed model: an open flow's users each run the flow once; remove it, or remove `model: open`"));
                 }
+            }
+            if w.max_users == Some(0) {
+                self.error(0, &at(here, &["maxUsers"]), "out-of-range", "`maxUsers` must be at least 1: with 0 every arrival is dropped; leave it out for no limit");
             }
             if w.stages.is_empty() {
                 self.error(0, here, "stages", "an open flow needs `stages`, for example `stages: [{rate: 2, ramp: 5m}]` for two new users a second");
@@ -152,6 +160,19 @@ impl Checker<'_> {
         }
     }
 
+    /// A flow of the plan that names no `profile` needs a default one for its validation runs.
+    pub(super) fn flow_profiles(&mut self) {
+        let plan = self.plan;
+        if plan.profiles.is_empty() || plan.default_profile().is_some() {
+            return;
+        }
+        for (id, flow) in &plan.flows {
+            if flow.profile.is_none() {
+                self.error(0, &at(&[], &["flows", id]), "no-default-profile", format!("flow `{id}` names no `profile` and no profile is marked `default: true`, so a validation run has no profile for it; mark one profile `default: true`, or give the flow a `profile`"));
+            }
+        }
+    }
+
     fn pacing(&mut self, here: &[String], pacing: &Pacing) {
         let Pacing::Spec(spec) = pacing else { return };
         let distribution = spec.distribution.unwrap_or(if spec.max.is_some() { Distribution::Random } else { Distribution::Fixed });
@@ -170,4 +191,21 @@ impl Checker<'_> {
             self.error(file, &path, "rate", message);
         }
     }
+}
+
+/// Whether the users of a flow entry all finish without the test's hard stop: a closed entry
+/// through `loops`, a per-user `duration` or a last stage of 0 users, an open one when its
+/// stages end on a rate of 0. Stages that are wrong in themselves are reported elsewhere.
+fn ends_on_its_own(w: &Workload) -> bool {
+    if !w.is_open() {
+        return w.loops.is_some() || w.duration.is_some() || w.stages.last().is_some_and(|stage| stage.users == Some(0));
+    }
+    let mut rate = 0.0;
+    for stage in &w.stages {
+        let value = |given: &Option<Rate>, otherwise: f64| given.as_ref().map_or(Ok(otherwise), Rate::per_second);
+        let (Ok(from), true) = (value(&stage.rate, rate), stage.users.is_none()) else { return true };
+        let Ok(to) = value(&stage.ramp_to, from) else { return true };
+        rate = to;
+    }
+    rate == 0.0
 }

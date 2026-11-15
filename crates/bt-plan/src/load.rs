@@ -225,6 +225,36 @@ pub fn includes(steps: &[Step], path: &mut Vec<String>, out: &mut Vec<(String, V
 }
 
 /// The nested steps of a container step that keeps them under `steps`.
+impl Loaded {
+    /// Every `rec` id the plan's requests carry: in its flows, shared transactions and
+    /// included files. An import into this plan passes them on, so new ids differ.
+    pub fn rec_ids(&self) -> std::collections::BTreeSet<String> {
+        fn collect(steps: &[Step], out: &mut std::collections::BTreeSet<String>) {
+            for step in steps {
+                if let Step::Request(request) = step {
+                    out.extend(request.rec.clone());
+                }
+                for (_, children) in child_blocks(step) {
+                    collect(children, out);
+                }
+            }
+        }
+        let mut out = std::collections::BTreeSet::new();
+        for flow in self.plan.iter().flat_map(|plan| plan.flows.values()) {
+            for steps in [&flow.setup, &flow.steps, &flow.teardown] {
+                collect(steps, &mut out);
+            }
+        }
+        for shared in self.plan.iter().flat_map(|plan| plan.shared.transactions.values()) {
+            collect(&shared.steps, &mut out);
+        }
+        for (_, fragment) in self.fragments.values() {
+            collect(&fragment.steps, &mut out);
+        }
+        out
+    }
+}
+
 pub fn children(step: &Step) -> Option<&[Step]> {
     match step {
         Step::Group(s) => Some(&s.steps),
