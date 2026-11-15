@@ -19,6 +19,30 @@ pub(super) fn quote(text: &str) -> String {
     text.replace('"', "%22").replace('\r', "%0D").replace('\n', "%0A")
 }
 
+/// How much of a body the results keep: 64 KiB.
+const SHOWN_BODY: usize = 64 * 1024;
+
+/// The character set a `Content-Type` value names (`text/html; charset=ISO-8859-1`), when it
+/// names one this build knows.
+pub(super) fn charset_of(content_type: &str) -> Option<&'static encoding_rs::Encoding> {
+    content_type.split(';').skip(1).find_map(|param| {
+        let (name, value) = param.split_once('=')?;
+        name.trim().eq_ignore_ascii_case("charset").then(|| value.trim().trim_matches(|c| c == '"' || c == '\'')).and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()))
+    })
+}
+
+/// At most the first `limit` bytes of `bytes` as text in `encoding` (a byte order mark wins);
+/// a character the cut would split is left out rather than shown as U+FFFD.
+pub(super) fn decode_text(bytes: &[u8], encoding: &'static encoding_rs::Encoding, limit: usize) -> String {
+    let whole = bytes.len() <= limit;
+    let part = &bytes[..bytes.len().min(limit)];
+    let mut decoder = encoding.new_decoder();
+    let mut out = String::with_capacity(decoder.max_utf8_buffer_length(part.len()).unwrap_or(part.len() * 3));
+    // Not the last part when the body goes on: an incomplete character at the end is held back.
+    let _ = decoder.decode_to_string(part, &mut out, whole);
+    out
+}
+
 pub(super) fn render_json(user: &User<'_>, json: &Json) -> serde_json::Value {
     match json {
         Json::Literal(value) => value.clone(),
@@ -233,8 +257,20 @@ impl<'p> User<'p> {
                     received_headers.push_str(&format!("{header}: {}\n", value.to_str().unwrap_or("")));
                 }
             }
-            let body = response.as_ref().filter(|r| !r.body.is_empty()).map(|r| String::from_utf8_lossy(&r.body[..r.body.len().min(64 * 1024)]).into_owned());
-            let sent_body = prepared.as_ref().filter(|p| !p.body.is_empty()).map(|p| String::from_utf8_lossy(&p.body[..p.body.len().min(64 * 1024)]).into_owned());
+            let (body, sent_body) = if inspect {
+                // The Studio compares the body with the recording: read it in its own character
+                // set, and never cut a character in two.
+                let charset = response.as_ref().and_then(|r| r.headers.get(http::header::CONTENT_TYPE)).and_then(|v| v.to_str().ok()).and_then(charset_of);
+                (
+                    response.as_ref().filter(|r| !r.body.is_empty()).map(|r| decode_text(&r.body, charset.unwrap_or(encoding_rs::UTF_8), SHOWN_BODY)),
+                    prepared.as_ref().filter(|p| !p.body.is_empty()).map(|p| decode_text(&p.body, request.encoding.unwrap_or(encoding_rs::UTF_8), SHOWN_BODY)),
+                )
+            } else {
+                (
+                    response.as_ref().filter(|r| !r.body.is_empty()).map(|r| String::from_utf8_lossy(&r.body[..r.body.len().min(SHOWN_BODY)]).into_owned()),
+                    prepared.as_ref().filter(|p| !p.body.is_empty()).map(|p| String::from_utf8_lossy(&p.body[..p.body.len().min(SHOWN_BODY)]).into_owned()),
+                )
+            };
             let protocol = wire.map(|w| w.protocol).unwrap_or("");
             Some((url, sent_headers, received_headers, body, sent_body, protocol))
         } else {
@@ -280,5 +316,33 @@ impl<'p> User<'p> {
             return Ok(());
         }
         self.error_abort()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{charset_of, decode_text};
+
+    #[test]
+    fn a_body_is_shown_in_the_character_set_it_was_sent_in() {
+        // "café crème" in ISO-8859-1 / windows-1252.
+        let latin = b"caf\xe9 cr\xe8me";
+        assert_eq!(decode_text(latin, charset_of("text/html; charset=ISO-8859-1").unwrap(), 64), "café crème");
+        assert_eq!(decode_text(latin, charset_of("text/html;charset=\"windows-1252\"").unwrap(), 64), "café crème");
+        assert_eq!(decode_text(latin, charset_of("text/plain; Charset=latin1").unwrap(), 64), "café crème");
+        // Without a charset it is UTF-8, as before.
+        assert_eq!(charset_of("text/html"), None);
+        assert_eq!(charset_of("text/html; charset=no-such-thing"), None);
+        assert_eq!(decode_text("café".as_bytes(), encoding_rs::UTF_8, 64), "café");
+    }
+
+    #[test]
+    fn the_cut_never_splits_a_character() {
+        let text = "aé€😀".as_bytes(); // 1 + 2 + 3 + 4 bytes
+        for (limit, shown) in [(1, "a"), (2, "a"), (3, "aé"), (4, "aé"), (5, "aé"), (6, "aé€"), (9, "aé€"), (10, "aé€😀"), (64, "aé€😀")] {
+            assert_eq!(decode_text(text, encoding_rs::UTF_8, limit), shown, "limit {limit}");
+        }
+        // Bytes that are not UTF-8 inside the cut still show as U+FFFD.
+        assert_eq!(decode_text(b"a\xffb", encoding_rs::UTF_8, 64), "a\u{fffd}b");
     }
 }
