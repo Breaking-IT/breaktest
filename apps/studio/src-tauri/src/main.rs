@@ -12,6 +12,7 @@ mod record;
 mod translate;
 mod bridge;
 mod har_project;
+mod recorded;
 mod menu;
 mod rules;
 
@@ -320,7 +321,7 @@ fn main() {
         .manage(menu::MenuState::default())
         .setup(|app| { app.state::<bridge::Bridge>().start(app.handle().clone()).map_err(std::io::Error::other)?; menu::install(app.handle())?; Ok(()) })
         .on_page_load(|webview, payload| eprintln!("[page] {:?} {}", payload.event(), webview.url().map(|u| u.to_string()).unwrap_or_default()))
-        .invoke_handler(tauri::generate_handler![bridge::bridge_publish, bridge::bridge_proposals, bridge::bridge_resolve, bridge::chat::agent_list, bridge::chat::agent_send, bridge::chat::agent_chat_state, bridge::chat::agent_new_chat, bridge::chat::agent_stop, open_plan, check_files, read_file, list_files, delete_file, save_plan, read_script, write_script, initial_path, start, stop, note, har_analyze, har_import, curl_import, har_correlations, record::record_start, record::record_mark, record::record_status, record::record_stop, record::record_cancel, jmx_import, translate::translate_script, har_project::har_import_project, rules::rules_load, rules::rules_save, rules::rules_test, rules::rules_files, menu::menu_recent, menu::menu_state])
+        .invoke_handler(tauri::generate_handler![bridge::bridge_publish, bridge::bridge_proposals, bridge::bridge_resolve, bridge::chat::agent_list, bridge::chat::agent_send, bridge::chat::agent_chat_state, bridge::chat::agent_new_chat, bridge::chat::agent_stop, open_plan, check_files, read_file, list_files, delete_file, save_plan, read_script, write_script, initial_path, start, stop, note, har_analyze, har_import, curl_import, har_correlations, record::record_start, record::record_mark, record::record_status, record::record_stop, record::record_cancel, jmx_import, translate::translate_script, har_project::har_import_project, recorded::recorded_read, recorded::recorded_status, recorded::recorded_clean, rules::rules_load, rules::rules_save, rules::rules_test, rules::rules_files, menu::menu_recent, menu::menu_state])
         .build(tauri::generate_context!())
         .expect("the Studio could not start")
         .run(|app, event| {

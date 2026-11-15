@@ -118,6 +118,8 @@ pub struct Recorder {
     pub window: Option<std::collections::HashMap<(Kind, String), Window>>,
     /// The plan has a `retry`: results carry their attempt, and `report: last` holds them.
     pub retry: bool,
+    /// Variables per request, for a validation run that prints events; empty otherwise.
+    pub(crate) inspect: crate::exec::Inspect,
 }
 
 /// A short stretch of results for one name.
@@ -131,7 +133,7 @@ pub struct Window {
 
 impl Recorder {
     pub fn new(progress: std::sync::Arc<Progress>, trace: bool) -> Recorder {
-        Recorder { origin: std::time::Instant::now(), entries: IndexMap::new(), progress, trace, rows: None, csv: None, json: false, window: None, retry: false }
+        Recorder { origin: std::time::Instant::now(), entries: IndexMap::new(), progress, trace, rows: None, csv: None, json: false, window: None, retry: false, inspect: Default::default() }
     }
 
     pub fn record(&mut self, sample: &Sample) {
@@ -244,6 +246,14 @@ impl Recorder {
                 });
         if let Some(attempt) = attempt {
             event["attempt"] = attempt.into();
+        }
+        // The variables and `rec` id of the request that just finished.
+        if let Some(shown) = self.inspect.take()
+            && sample.kind == Kind::Request
+            && sample.detail.is_some()
+            && let Some(fields) = event.as_object_mut()
+        {
+            fields.extend(shown);
         }
         event
     }

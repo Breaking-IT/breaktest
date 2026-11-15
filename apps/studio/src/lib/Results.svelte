@@ -3,7 +3,9 @@
   import TimingBar from "./TimingBar.svelte";
   import MessageBody from "./MessageBody.svelte";
   import { phases, waterfalls } from "./result-timing";
-  import type { Sample, Summary, Tick } from "./backend";
+  import RecordedView from "./RecordedView.svelte";
+  import VariablesTable from "./VariablesTable.svelte";
+  import type { Backend, Sample, Summary, Tick } from "./backend";
 
   let {
     onNavigate,
@@ -16,15 +18,20 @@
     summary,
     logs,
     exitCode,
-  }: { onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } = $props();
+    api = null,
+    plan = null,
+  }: { api?: Backend | null; plan?: string | null; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } = $props();
 
   let picked = $state<Sample | null>(null);
-  let tab = $state<'request' | 'response' | 'metadata'>('response');
+  let tab = $state<'request' | 'response' | 'variables' | 'metadata'>('response');
+  // The recording of the picked request, shown over the results: compared with the run, or on its own.
+  let recordedView = $state<'diff' | 'response' | null>(null);
+  const tabNames = { request: 'Request', response: 'Response', variables: 'Variables', metadata: 'Metadata' };
   const groups = $derived(waterfalls(samples));
-  const tabs = ['request', 'response', 'metadata'] as const;
+  const tabs = ['request', 'response', 'variables', 'metadata'] as const;
   function tabKey(event: KeyboardEvent) {
     const index = tabs.indexOf(tab);
-    const next = event.key === 'ArrowRight' ? (index + 1) % 3 : event.key === 'ArrowLeft' ? (index + 2) % 3 : event.key === 'Home' ? 0 : event.key === 'End' ? 2 : -1;
+    const next = event.key === 'ArrowRight' ? (index + 1) % tabs.length : event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : -1;
     if (next < 0) return;
     event.preventDefault(); tab = tabs[next];
     (event.currentTarget as HTMLElement).parentElement?.querySelectorAll<HTMLButtonElement>('[role=tab]')[next]?.focus();
@@ -35,7 +42,7 @@
 
   // A new run starts with nothing picked.
   $effect(() => {
-    if (samples.length === 0) picked = null;
+    if (samples.length === 0) { picked = null; recordedView = null; }
   });
 
   const ms = (value: number) => (value >= 1000 ? `${(value / 1000).toFixed(2)} s` : value >= 10 ? `${value.toFixed(0)} ms` : `${value.toFixed(1)} ms`);
@@ -107,8 +114,15 @@
         {#if picked}
           <h4>{picked.name} <span class="dim">{picked.url ?? ""}</span></h4>
           {#if picked.error}<pre class="error">{picked.error}</pre>{/if}
+          {#if picked.kind === 'request' && picked.rec && api && plan}
+            <div class="recorded-actions">
+              <button onclick={() => (recordedView = 'diff')} title="Status, headers and body of the recorded response beside this run's">Compare with recording</button>
+              <button class="ghost" onclick={() => (recordedView = 'response')} title="The request and response as they were recorded">View recording</button>
+              <span class="dim">rec <span class="rec-id">{picked.rec}</span></span>
+            </div>
+          {/if}
           <div class="inspector-tabs" role="tablist" aria-label="Request inspector">
-            {#each tabs as name}<button class="ghost" role="tab" id={`inspector-${name}`} aria-controls="inspector-panel" aria-selected={tab === name} tabindex={tab === name ? 0 : -1} onclick={() => tab = name} onkeydown={tabKey}>{name === 'metadata' ? 'Metadata' : name === 'request' ? 'Request' : 'Response'}</button>{/each}
+            {#each tabs as name}<button class="ghost" role="tab" id={`inspector-${name}`} aria-controls="inspector-panel" aria-selected={tab === name} tabindex={tab === name ? 0 : -1} onclick={() => tab = name} onkeydown={tabKey}>{tabNames[name]}{#if name === 'variables' && picked.variables?.some((v) => v.changed)}<span class="changed-count" title="Variables this request set or changed">{picked.variables.filter((v) => v.changed).length}</span>{/if}</button>{/each}
           </div>
           <div id="inspector-panel" role="tabpanel" aria-labelledby={`inspector-${tab}`} tabindex="0">
             {#key picked}
@@ -134,6 +148,9 @@
                 <div><dt>TLS version</dt><dd>{tlsLabel(stats.tlsVersion)}</dd></div>
               </dl>
                 {:else}<p class="dim">Detailed network timings are not available for this sample.</p>{/if}
+              {:else if tab === 'variables'}
+                {#if picked.kind === 'transaction'}<p class="dim">Variables are shown per request: select one of the transaction's requests.</p>
+                {:else}<VariablesTable variables={picked.variables} />{/if}
               {:else}
                 {#key tab}
                   <h5>{picked.protocol ?? 'HTTP'} · {tab === 'request' ? picked.sent : picked.received} bytes</h5>
@@ -190,15 +207,20 @@
     </div>
   {/if}
 </div>
+{#if recordedView && picked?.rec && api && plan}<RecordedView {api} {plan} sample={picked} initial={recordedView} onClose={() => (recordedView = null)} />{/if}
 
 <style>
+  .recorded-actions { display:flex; align-items:center; gap:8px; margin:0 0 8px; font-size:12px; }
+  .recorded-actions button { font-size:12px; }
+  .rec-id { font-family:var(--mono); }
+  .changed-count { margin-left:6px; padding:0 5px; border-radius:999px; font-size:10px; background:color-mix(in srgb,var(--warn) 30%,transparent); }
   .sample, .group-heading { -webkit-user-select: text; user-select: text; }
   .waterfall-group { padding-bottom:4px; border-bottom:1px solid var(--line); }
   .group-heading { display:flex; justify-content:space-between; width:100%; gap:12px; padding:3px 12px; text-align:left; border-radius:0; }
   .group-heading:disabled { opacity:1; color:var(--text); }
   .group-heading span { font-size:11px; }
   .waterfall-cell { min-width:0; }
-  .inspector-tabs { display:flex; gap:4px; border-bottom:1px solid var(--line); position:sticky; top:-10px; z-index:1; background:var(--panel); margin-bottom:12px; padding-top:6px; }
+  .inspector-tabs { display:flex; flex-wrap:wrap; gap:4px; border-bottom:1px solid var(--line); position:sticky; top:-10px; z-index:1; background:var(--panel); margin-bottom:12px; padding-top:6px; }
   .inspector-tabs button { border-radius:4px 4px 0 0; padding:9px 14px; }
   .inspector-tabs [aria-selected=true] { color:var(--accent); border-bottom:2px solid var(--accent); background:var(--raised); }
   .timing-legend { display:flex; flex-wrap:wrap; gap:10px 16px; margin-top:12px; font-size:11px; }

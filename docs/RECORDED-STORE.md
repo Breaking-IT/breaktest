@@ -1,0 +1,120 @@
+# The store of recordings
+
+A HAR import (`bt import-har`, `bt record`, Studio's import into a new plan or an open
+project) gives every request a short `rec` id and keeps what was recorded for it: the request
+as the browser sent it and the response it got. Studio uses this after a validation run to
+compare the recorded response with the one the run got. The engine never reads the store.
+
+Code: `crates/bt-recorder/src/recorded.rs`.
+
+## Where
+
+| Plan | Store |
+| --- | --- |
+| Project folder (`breaktest.yaml`) | `recorded/` in the project folder |
+| Single plan file `shop.yaml` | `shop.recorded/` beside it |
+
+A single-file plan gets a folder named after the file, not a shared `recorded/`: two plan
+files in one folder each number their ids on their own, so a shared folder would mix them up.
+
+## Files
+
+One recording per id, so that a request and its recording are found, moved, reviewed and
+deleted one by one, and an import never rewrites what an earlier import wrote:
+
+```
+recorded/
+  k1f3.json             the recording
+  k1f3.response.body    its response body, only when that is not kept in the JSON
+  k1f3.request.body     its request body, likewise
+```
+
+`<id>.json` is pretty-printed JSON, UTF-8, one header per line:
+
+```json
+{
+  "version": 1,
+  "id": "k1f3",
+  "source": "shop.har",
+  "startedAt": "2026-11-10T10:00:00.000Z",
+  "request": {
+    "method": "POST",
+    "url": "https://shop.example.com/api/login",
+    "httpVersion": "HTTP/2",
+    "headers": [
+      "Accept: application/json",
+      "Cookie: session=abc"
+    ],
+    "body": { "mimeType": "application/json", "size": 15, "text": "{\"user\":\"anna\"}" }
+  },
+  "response": {
+    "status": 200,
+    "statusText": "OK",
+    "httpVersion": "HTTP/2",
+    "headers": [
+      "Content-Type: application/json"
+    ],
+    "body": { "mimeType": "application/json", "size": 16, "text": "{\"token\":\"abc\"}\n" }
+  },
+  "timings": { "connect": 10.5, "dns": 2.0, "receive": 8.5, "send": 0.5, "total": 51.5, "wait": 30.0 }
+}
+```
+
+- `version`: 1. A reader refuses a newer version.
+- `source`: the name of the HAR file; `startedAt`: as the HAR has it.
+- `headers`: `Name: value`, in the recorded order, repeats included.
+- `timings`: milliseconds, from the HAR's `time` (`total`) and `timings`; a phase the HAR
+  does not have is left out.
+- `body` is absent when there was none. It is always the decoded body (not compressed), with
+  its `mimeType` and its `size` in bytes, and exactly one of:
+  - `text`: the body, when it is UTF-8 text of at most 64 KiB;
+  - `file`: the name of the file beside the JSON that holds the bytes as they are. Used for
+    binary bodies and for text over 64 KiB, so the JSON stays small and readable and the
+    body can be opened with any tool;
+  - `omitted`: why it is not stored: it is larger than 8 MiB, or the recording did not have
+    it (browsers drop bodies; then `size` is what the HAR says).
+- A form the HAR kept only as parameters is stored as text, one `name=value` a line; an
+  uploaded file as `name=@filename`.
+
+The 64 KiB line is also what a validation run keeps of a response body, so a body in the
+JSON can always be compared in full.
+
+## In git
+
+The files are text where the content is text, change only when a recording is imported or
+removed, and are named by id, so moving or renaming a request changes nothing here. Commit
+the folder to share recordings with the team, or ignore it (`recorded/`, `*.recorded/`):
+the plan runs the same without it. **Recordings hold what was really sent**, cookies,
+tokens and passwords included: look before committing them.
+
+## `bt pack`
+
+Leaves the store out. A run never needs it, it can be large, and it holds recorded
+credentials. `bt pack --include 'recorded/*'` adds it for whoever wants it in the archive.
+
+## Staying in step with the plan
+
+Requests and recordings are matched by id only.
+
+- Moving or renaming a request: nothing to do.
+- Duplicating a step in Studio: the copy's requests get no `rec`.
+- Text copied in the YAML editor keeps its `rec`. Studio's *Recordings…* lists ids that more
+  than one request carries and takes them off the copies.
+- Deleting a request (or a flow file) leaves its recording. Studio says so when it happens;
+  *Remove orphaned recordings* deletes every recording no request names, after a question.
+  It counts unsaved edits and refuses while the plan has errors, since a plan that cannot be
+  read names no recordings at all.
+- An id in the plan without a recording is harmless: there is nothing to compare with.
+- Importing over an existing plan file does not clear the store; the old recordings become
+  orphans.
+
+## What the engine reports
+
+In a validation run that prints events (`bt validate --events`, what Studio starts), each
+request's `sample` event carries `rec` (when the request has one) and `variables`: the
+user's variables after the request, sorted by name, as
+`{"name": …, "value": …, "changed": true|false}`. `changed` compares with just before the
+request, so it covers its `before` scripts, extractors and `after` scripts. A value is cut
+at 4096 bytes (`"truncated": true`). Load runs take no such snapshots: the two places that
+take them are only reached by a validation run that prints events
+(`crates/bt-engine/src/exec/inspect.rs`, checked by `crates/bt-engine/tests/inspect.rs`).

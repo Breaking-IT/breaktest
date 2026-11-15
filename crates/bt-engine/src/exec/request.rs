@@ -139,8 +139,12 @@ impl<'p> User<'p> {
 
     pub(super) async fn request(&self, request: &Request, tx: Option<&Tx>) -> Result<(), Abort> {
         let name = self.render(&request.name);
-        if self.verbose && self.recorder.borrow().json && request.report == bt_plan::model::ReportPolicy::Always {
-            println!("{}", serde_json::json!({"type": "requestStart", "name": name}));
+        if self.verbose && self.recorder.borrow().json {
+            if request.report == bt_plan::model::ReportPolicy::Always {
+                println!("{}", serde_json::json!({"type": "requestStart", "name": name}));
+            }
+            // The Studio shows which variables the request changed.
+            self.inspect_before(request);
         }
         let started = Instant::now();
         // A validation run for the Studio keeps every response, to show it.
@@ -204,7 +208,12 @@ impl<'p> User<'p> {
         let (sent, received) = response.as_ref().map(|r| (r.sent, r.received)).unwrap_or((0, 0));
         // The results store keeps what was sent and received for every failed request.
         let inspect = self.verbose && self.recorder.borrow().json;
+        let report = request.report == bt_plan::model::ReportPolicy::Always || (!ok && request.report == bt_plan::model::ReportPolicy::OnError);
         let texts = if (!ok && self.recorder.borrow().rows.is_some()) || inspect {
+            // A validation run for the Studio: the variables as this request left them.
+            if inspect && report {
+                self.inspect_after(request);
+            }
             let url = prepared.as_ref().map(|p| p.url.to_string()).unwrap_or_default();
             // What really went over the wire when the client kept it; otherwise put together
             // from what was prepared.
@@ -242,7 +251,6 @@ impl<'p> User<'p> {
             request_body: sent_body.as_deref(),
             protocol,
         });
-        let report = request.report == bt_plan::model::ReportPolicy::Always || (!ok && request.report == bt_plan::model::ReportPolicy::OnError);
         if report {
         self.recorder.borrow_mut().record(&Sample { transaction_id: tx.map(|t| t.id.as_str()), transaction_started: tx.map(|t| t.started),
             response_stats: response.as_ref().and_then(|r| r.stats.as_ref()),
