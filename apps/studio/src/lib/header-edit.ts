@@ -20,5 +20,5 @@ export function editHeader(text: string, path: (string | number)[], action: Head
     pair.key = doc.createNode(value);
   } else if (action.type === 'remove') map.delete(action.name);
   else map.set(action.name, action.value);
-  return doc.toString({lineWidth:0});
+  return doc.toString({lineWidth:0,flowCollectionPadding:false});
 }
