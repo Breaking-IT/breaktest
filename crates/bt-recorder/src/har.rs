@@ -464,15 +464,24 @@ fn split_url(url: &str) -> (&str, &str) {
 }
 
 /// Reads a HAR file, converts it and writes the plan and any upload files next to it, and
-/// what was recorded for each request into the plan's store of recordings.
+/// what was recorded for each request into the plan's store of recordings. The new `rec` ids
+/// avoid every id the store already has a file for, and no recording in it is replaced; when
+/// the import fails, the recordings it added are removed again.
 pub fn import(har_path: &std::path::Path, out: &std::path::Path, options: &Options) -> Result<Converted, String> {
     let json = std::fs::read_to_string(har_path).map_err(|e| format!("cannot read {}: {e}", har_path.display()))?;
     let root = root(&json)?;
     drop(json);
-    let converted = convert(&from_root(&root)?, options);
-    write(out, &converted)?;
+    let store = crate::recorded::dir_for(out);
+    let mut options = options.clone();
+    options.used_ids.extend(crate::recorded::taken(&store));
+    let converted = convert(&from_root(&root)?, &options);
     let source = har_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    crate::recorded::save(&crate::recorded::dir_for(out), &crate::recorded::from_har(&root, &converted.recorded, &source))?;
+    // The recordings first: a plan is never left naming recordings that were not written.
+    let added = crate::recorded::add(&store, &crate::recorded::from_har(&root, &converted.recorded, &source))?;
+    if let Err(error) = write(out, &converted) {
+        added.undo();
+        return Err(error);
+    }
     Ok(converted)
 }
 
