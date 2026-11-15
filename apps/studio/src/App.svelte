@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import { timed, measure } from "./lib/perf";
-  import { reconcile, moveInOutline, removeFromOutline, duplicateInOutline, insertInOutline, toggleInOutline } from "./lib/outline-edit";
+  import { reconcile, outlineMemory, moveInOutline, removeFromOutline, duplicateInOutline, insertInOutline, toggleInOutline } from "./lib/outline-edit";
   import { backend, isPreview, nodeKey, fileNodes, type FileEntry, type Backend, type Checked, type ImportNote, type JmxImported, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
   import { groupNotes, noteTarget } from "./lib/jmx-report";
   import { newProjectFiles } from "./lib/new-project";
@@ -9,7 +9,8 @@
   import Recordings from "./lib/Recordings.svelte";
   import PlanSearch from "./lib/PlanSearch.svelte";
   import FlagPanel from "./lib/FlagPanel.svelte";
-  import { flagKeys, flagMarks, flagColor, newFlag, stepFlag, explorerOrder, type FlagSet } from "./lib/plan-flags";
+  import { flagKeys, flagMarks, flagColor, newFlag, stepFlag, explorerOrder, elementKinds, type FlagSet } from "./lib/plan-flags";
+  import { clearProjectIndex } from "./lib/yaml-refs";
   import type { PlanFile, SearchHit } from "./lib/search-plan";
   import Workspace from "./lib/Workspace.svelte";
   import Assistant from "./lib/Assistant.svelte";
@@ -57,10 +58,16 @@
   let others = $state<Record<string, { text: string; saved: string }>>({});
   let text = $state("");
   let savedText = $state("");
-  let checkedText = $state("");
+  // The text of the file in the editor that the explorer's tree was checked from; null when the
+  // tree is not that of a text in the editor (another file just came in, or an explorer edit
+  // changed the tree before its check).
+  let checkedText = $state<string | null>("");
   // The text the explorer's tree shows: the checked text, or the text of an explorer edit whose
   // check is on its way.
-  let outlineText = $state("");
+  let outlineText = $state<string | null>("");
+  // The items last shown of each file: a check that cannot read a file shows none of its items,
+  // and those of the check after it get their uids (and so their expanded state) from these.
+  let lastShown = $state.raw<OutlineNode[]>([]);
   // Not deeply reactive: a check replaces it whole, and its tree can be large.
   let checked = $state.raw<Checked>({ name: null, diagnostics: [], outline: [], tests: [] });
   let view = $state<"yaml" | "ui">("yaml");
@@ -284,8 +291,15 @@
     if (round !== checkRound || path !== file) return; // the text changed: its own check follows
     start = performance.now();
     // Only nodes that changed are new objects: the explorer redraws those rows only.
-    checked = { ...result, outline: timed("reconcile", () => reconcile(checked.outline, result.outline)) };
+    checked = { ...result, outline: timed("reconcile", () => reconcile(checked.outline, result.outline, lastShown)) };
+    lastShown = outlineMemory(lastShown, checked.outline);
     checkedText = outlineText = snapshot;
+    // A scroll to an element waited for the lines of this text.
+    if (pendingLine && view === "yaml") {
+      const node = findNode(checked.outline, pendingLine.key), focus = pendingLine.focus;
+      pendingLine = null;
+      if (node) queueMicrotask(() => yamlEditor?.goToLine(node.line, focus));
+    }
     // Keep the selection on the same item when the text around it changed.
     if (selected) selected = findNode(tree, nodeKey(selected));
     await tick();
@@ -313,13 +327,20 @@
    * that is painted) the new text in the editor and forms; the check of the text follows and
    * corrects what the tree here could not know (lines, labels). */
   async function showEdit(next: string, outline: OutlineNode[] | null, select?: { file?: string; path: string[] } | null) {
+    // A check of the text before this edit, still on its way, must not put its tree back.
+    checkRound++;
     if (outline) {
       checked = { ...checked, outline };
+      // The tree is now that of `next`, no longer that of the checked text (undo goes back to
+      // that text before this edit's check returns: the tree is not its tree).
+      checkedText = null;
       outlineText = next;
       if (select !== undefined) outlineSelected = select ? nodeKey(select) : "";
       await painted();
     }
     const start = performance.now();
+    // An edit that leaves the text as it was schedules no check; the tree still needs one.
+    if (next === text) { clearTimeout(checkTimer); checkTimer = setTimeout(recheck, 0); }
     changed(next);
     if (select) selected = findNode(tree, nodeKey(select)) ?? selected;
     else if (select === null) selected = null;
@@ -341,7 +362,10 @@
       others = {};
       revision++; lastAgentEdit = null;
       text = savedText = checkedText = opened.text;
+      clearProjectIndex();
       checked = { ...opened.checked, outline: reconcile([], opened.checked.outline) };
+      lastShown = outlineMemory([], checked.outline);
+      pendingLine = null;
       outlineText = opened.text;
       if (!isPreview) {
         const item = { path: opened.path, name: opened.checked.name?.trim() || opened.path.split(/[\\/]/).pop() || opened.path };
@@ -465,7 +489,8 @@
     if (running) { message = "Stop the run before closing"; return; }
     if (dirty && !(await api.confirm("Close without saving your changes?"))) return;
     plan = path = null;
-    activeFile = ""; others = {}; text = savedText = checkedText = "";
+    activeFile = ""; others = {}; text = savedText = checkedText = outlineText = "";
+    lastShown = []; pendingLine = null; clearProjectIndex();
     checked = { name: null, diagnostics: [], outline: [], tests: [] };
     selected = null; flags = []; flagSets = []; flagsOpen = false; searchOpen = false; jmx = null; jmxOpen = false; files = []; message = "";
   }
@@ -613,9 +638,7 @@
     try {
       // Tests, profiles and a single-file plan's flows are written in the plan file, also when
       // they are added from a node in another file of the project.
-      const file = insertFileOf(target, kind);
-      if (file !== activeFile) await switchFile(file);
-      if (!outlineCurrent()) throw new Error("Wait for the outline to finish updating.");
+      await editIn(insertFileOf(target, kind), target);
       const result = timed("insertNode", () => insertNode(text, planLevel(kind) ? null : target, kind, placement, checked.outline.find((n) => n.kind === "flow")?.detail));
       // A step shows in the tree at once; a test or profile once the check names it.
       const value = elements.find((e) => e.kind === kind)?.value as { name?: string } | undefined;
@@ -655,9 +678,30 @@
     path = target;
     activeFile = file;
     savedText = kept ? kept.saved : next;
-    text = checkedText = next;
+    text = next;
+    // The tree is of the texts the last check read, which need not be this one (its check may
+    // have been dropped when the other file left the editor, or the file changed on disk): check
+    // the plan again, and until then explorer edits wait for it (editIn).
+    checkedText = outlineText = null;
     lastAgentEdit = null;
     revision++;
+    checkRound++;
+    clearTimeout(checkTimer);
+    checkTimer = setTimeout(recheck, 0);
+  }
+
+  /** Before an explorer edit on `nodes` of `file`: that file in the editor, and the tree that of
+   * its text. After another file came into the editor this waits for its check; the nodes must
+   * then be unchanged by it (a check keeps unchanged nodes as the same objects). */
+  async function editIn(file: string, ...nodes: (OutlineNode | null)[]) {
+    if (file !== activeFile) await switchFile(file);
+    // Only a file that just came into the editor is waited for: after typing, the nodes the
+    // explorer handed over may be at other places in the text.
+    if (!outlineCurrent() && checkedText === null && outlineText === null) {
+      for (let tries = 0; tries < 5 && !outlineCurrent(); tries++) { clearTimeout(checkTimer); await recheck(); }
+      if (outlineCurrent() && nodes.some((node) => node && node.kind !== "file" && findNode(checked.outline, nodeKey(node)) !== node)) throw new Error("The outline changed. Select the item again.");
+    }
+    if (!outlineCurrent()) throw new Error("Wait for the outline to finish updating.");
   }
 
   /** The tree changed by an explorer edit, or null (then the check shows it). */
@@ -669,8 +713,7 @@
     return queued(async () => {
       try {
         if ((source.file ?? "") !== (target.file ?? "")) throw new Error("Items move within their own file.");
-        if ((source.file ?? "") !== activeFile) await switchFile(source.file ?? "");
-        if (!outlineCurrent()) throw new Error("Wait for the outline to finish updating.");
+        await editIn(source.file ?? "", source, target);
         const result = timed("moveNode", () => moveNode(text, source, target, placement));
         await showEdit(result.text, quickOutline(() => moveInOutline(checked.outline, source, target, placement, result.path)), { file: source.file, path: result.path });
         message = `Moved ${source.label}`;
@@ -710,8 +753,7 @@
   function duplicateItem(node: OutlineNode) {
     return queued(async () => {
       try {
-        if ((node.file ?? "") !== activeFile) await switchFile(node.file ?? "");
-        if (!outlineCurrent()) throw new Error("Wait for the outline to finish updating.");
+        await editIn(node.file ?? "", node);
         const result = timed("duplicateNode", () => duplicateNode(text, node));
         const outline = quickOutline(() => duplicateInOutline(checked.outline, node, result.path));
         await showEdit(result.text, outline, outline ? { file: node.file, path: result.path } : undefined);
@@ -726,8 +768,7 @@
   function toggleNode(node: OutlineNode) {
     return queued(async () => {
       try {
-        if ((node.file ?? "") !== activeFile) await switchFile(node.file ?? "");
-        if (!outlineCurrent()) throw new Error("Wait for the outline to finish updating.");
+        await editIn(node.file ?? "", node);
         const next = timed("toggleEnabled", () => toggleEnabled(text, node));
         const outline = quickOutline(() => toggleInOutline(checked.outline, node));
         await showEdit(next, outline, outline ? node : undefined);
@@ -755,8 +796,7 @@
         message = `Deleted ${node.file}${await orphanNote()}`;
         return;
       }
-      if ((node.file ?? "") !== activeFile) await switchFile(node.file ?? "");
-      if (!outlineCurrent()) throw new Error("Wait for the outline to finish updating.");
+      await editIn(node.file ?? "", node);
       const next = timed("removeNode", () => removeNode(text, node));
       const outline = quickOutline(() => removeFromOutline(checked.outline, node));
       await showEdit(next, outline, null);
@@ -767,14 +807,23 @@
 
   async function makeDefaultProfile(node: OutlineNode) {
     try {
-      if ((node.file ?? "") !== activeFile) await switchFile(node.file ?? "");
-      if (!outlineCurrent()) throw new Error("Wait for the outline to finish updating.");
+      await editIn(node.file ?? "", node);
       changed(setDefaultProfile(text, node.path[1])); clearTimeout(checkTimer); await recheck();
       message = `${node.label} is the default profile`;
     } catch (error) { message = String(error); }
   }
 
-  async function select(node: OutlineNode) {
+  /** Scrolls the YAML editor to `node`, once its line is known: an explorer edit's tree has the
+   * lines of before the edit until its check returns. `focus` puts the cursor in the editor. */
+  let pendingLine: { key: string; focus: boolean } | null = null;
+  function revealNode(node: OutlineNode, focus = true) {
+    if (checkedText === text) { pendingLine = null; queueMicrotask(() => yamlEditor?.goToLine(node.line, focus)); }
+    else { pendingLine = { key: nodeKey(node), focus }; clearTimeout(checkTimer); checkTimer = setTimeout(recheck, 0); }
+  }
+
+  /** `reveal`: in YAML-mode scroll the editor to it, with the cursor (`"focus"`) or without
+   * (`"scroll"`: stepping from a panel keeps the keyboard there), or not at all (`"none"`). */
+  async function select(node: OutlineNode, reveal: "focus" | "scroll" | "none" = "focus") {
     if (node.kind === "folder" || node.kind === "sharedGroup") return;
     // A file opens as text, like in an IDE; the plan file itself is the plan.
     if (node.kind === "file") {
@@ -787,7 +836,7 @@
       try { await switchFile(node.file ?? ""); } catch (error) { message = String(error); return; }
     }
     selected = node;
-    if (view === "yaml") queueMicrotask(() => yamlEditor?.goToLine(node.line));
+    if (view === "yaml" && reveal !== "none") revealNode(node, reveal === "focus");
   }
 
   async function inlineAllScripts() {
@@ -852,11 +901,14 @@
     }
     clearTimeout(checkTimer); await recheck();
   }
+  /** Shows a search match: its element selected, and in YAML-mode its line. The keyboard stays
+   * in the search panel, so Enter goes on to the next match. */
   async function goToHit(hit: SearchHit, line: number) {
     const node = findNode(checked.outline, nodeKey({ file: hit.file || undefined, path: hit.owner.path }));
-    if (node) await select(node);
+    // The match's line is that of the text searched, which is the text in the editor.
+    if (node) await select(node, "none");
     else if (hit.file !== activeFile) { try { await switchFile(hit.file); } catch (error) { message = String(error); return; } }
-    if (view === "yaml" || !node) { view = "yaml"; queueMicrotask(() => yamlEditor?.goToLine(line)); }
+    if (view === "yaml" || !node) { view = "yaml"; pendingLine = null; await tick(); yamlEditor?.goToLine(line, false); }
   }
   // The elements each pattern flag matches, again whenever the plan's outline changes.
   let flagRound = 0;
@@ -881,6 +933,8 @@
     ...flagSets.filter((set) => set.query.trim()).map((set) => ({ color: flagColor(set.color), keys: flagResults[set.id]?.keys ?? [] })),
     { color: "var(--accent)", keys: flags },
   ]));
+  /** The kinds of element in the plan, for the flag panel: once per outline. */
+  const flagKinds = $derived(flagsOpen ? elementKinds(checked.outline) : []);
   const flagCount = $derived(Object.values(flagMarksByKey).filter((mark) => mark.colors.length).length);
   function openFlags() {
     if (!flagSets.length) flagSets = [newFlag([])];
@@ -890,7 +944,7 @@
   function stepToFlag(keys: string[], delta: 1 | -1) {
     const key = stepFlag(explorerOrder(tree), keys, selected ? nodeKey(selected) : null, delta);
     const node = key ? findNode(tree, key) : null;
-    if (node) void select(node);
+    if (node) void select(node, "scroll");
   }
 
   async function nextProblem() {
@@ -1080,13 +1134,13 @@
   {:else}
     <Workspace bind:this={workspace} showChat={assistantOpen}>
       {#snippet outline()}
-        {#if flagsOpen}<FlagPanel bind:sets={flagSets} results={flagResults} selectedKey={selected ? nodeKey(selected) : null} kinds={[...new Set(explorerOrder(checked.outline).map((key) => findNode(checked.outline, key)?.kind ?? ""))].filter((kind) => kind && kind !== "file").sort()} manual={flags.length} onStep={stepToFlag} onClearManual={() => (flags = [])} onClose={() => (flagsOpen = false)} />{/if}
-        {#key plan}<Outline nodes={tree} onRemove={removeItem} onDuplicate={duplicateItem} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={select} onMove={move} onAdd={add} onNew={newPlan} onToggleEnabled={toggleNode} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
+        {#if flagsOpen}<FlagPanel bind:sets={flagSets} results={flagResults} selectedKey={selected ? nodeKey(selected) : null} kinds={flagKinds} manual={flags.length} onStep={stepToFlag} onClearManual={() => (flags = [])} onClose={() => (flagsOpen = false)} />{/if}
+        {#key plan}<Outline nodes={tree} onRemove={removeItem} onDuplicate={duplicateItem} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={select} onMove={move} onAdd={add} onNew={newPlan} onToggleEnabled={toggleNode} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
       {/snippet}
       {#snippet editor()}
         <div class="pane" class:hidden={!textView}>
-          <Editor bind:this={yamlEditor} {text} diagnostics={activeDiagnostics} onChange={changed} project={editorProject} />
+          <Editor bind:this={yamlEditor} {text} diagnostics={activeDiagnostics} onChange={(next) => { pendingLine = null; changed(next); }} project={editorProject} />
         </div>
         {#if !textView}<div class="pane"><Inspector node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} api={api!} planPath={plan!} onEdit={changed} outline={checked.outline} planText={activeFile === "" ? text : others[plan!]?.text ?? ""} folder={base} files={(function all(list: FileEntry[]): string[] { return list.flatMap((f) => f.dir ? all(f.children) : [f.path]); })(files)} onOpenFile={(file) => void openFile(file)} onSelectPath={(target) => void selectPath(target)} onFilesChanged={() => void refreshFiles()} /></div>{/if}
       {/snippet}

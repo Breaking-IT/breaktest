@@ -75,5 +75,13 @@ export function stepFlag(order: string[], flagged: string[], current: string | n
   return flagged[i < 0 ? flagged.length - 1 : i];
 }
 
+/** The kinds of element in an outline, sorted, for the "types" flag: one pass over the tree. */
+export function elementKinds(nodes: OutlineNode[]): string[] {
+  const kinds = new Set<string>();
+  const visit = (items: OutlineNode[]) => { for (const node of items) { if (node.kind && node.kind !== "file") kinds.add(node.kind); visit(node.children); } };
+  visit(nodes);
+  return [...kinds].sort();
+}
+
 /** The explorer order of every node key. */
 export const explorerOrder = (nodes: OutlineNode[]) => flatten(nodes).map(nodeKey);

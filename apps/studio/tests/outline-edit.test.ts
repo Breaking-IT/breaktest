@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseDocument } from 'yaml';
 import { moveNode, accepts, removeNode, canRemove, duplicateNode, canDuplicate, toggleEnabled, canDisable, insertNode, canInsert, type Placement } from '../src/lib/plan-edit.ts';
-import { moveInOutline, removeFromOutline, duplicateInOutline, toggleInOutline, insertInOutline, reconcile, sameShape, findInOutline } from '../src/lib/outline-edit.ts';
+import { moveInOutline, removeFromOutline, duplicateInOutline, toggleInOutline, insertInOutline, reconcile, sameShape, findInOutline, outlineMemory, uidsOf } from '../src/lib/outline-edit.ts';
 import { clearParsed } from '../src/lib/yaml-cache.ts';
 import type { OutlineNode } from '../src/lib/backend.ts';
 
@@ -149,4 +149,26 @@ test('reconcile keeps the nodes that did not change, and row identities across c
   assert.equal(findInOutline(checked, 'flows/a/steps/1/request')!.uid, source.uid);
   const uids = flat(checked).map((n) => n.uid);
   assert.equal(new Set(uids).size, uids.length, 'row identities are unique');
+});
+
+test('a check that cannot read the plan does not cost the rows their identities', () => {
+  const first = reconcile([], outline(plan));
+  let memory = outlineMemory([], first);
+  const broken = reconcile(first, [], memory);
+  assert.deepEqual(broken, []);
+  memory = outlineMemory(memory, broken);
+  const recovered = reconcile(broken, outline(plan), memory);
+  assert.deepEqual(flat(recovered).map((n) => n.uid), flat(first).map((n) => n.uid), 'the rows of before the error');
+  // In a project only the file that cannot be read loses its items; the others stay.
+  const other = { kind: 'flow', label: 'B', detail: 'b', path: [], file: 'flows/b.yaml', line: 1, children: [{ kind: 'request', label: 'R', detail: '', path: ['steps', '0', 'request'], file: 'flows/b.yaml', line: 2, children: [] }] };
+  const project = reconcile([], [...outline(plan), other]);
+  memory = outlineMemory([], project);
+  const partial = reconcile(project, [other], memory);
+  assert.equal(partial[0], project.at(-1), 'the readable file keeps its nodes');
+  memory = outlineMemory(memory, partial);
+  assert.deepEqual([...uidsOf(memory)].sort(), [...uidsOf(project)].sort(), 'the unreadable file is remembered');
+  const back = reconcile(partial, [...outline(plan), other], memory);
+  assert.deepEqual(flat(back).map((n) => n.uid), flat(project).map((n) => n.uid));
+  const uids = flat(back).map((n) => n.uid);
+  assert.equal(new Set(uids).size, uids.length, 'row identities stay unique');
 });
