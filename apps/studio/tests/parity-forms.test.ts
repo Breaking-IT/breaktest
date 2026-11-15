@@ -147,3 +147,14 @@ test('a throttle form does not offer a bare string as its type',()=>{
   assert.equal(formVariants(spec,at,{rate:'1/s'}).length,1);
   assert.equal(formVariants(spec,at,'1/s').length,2);
 });
+
+test('a new project starts with one GET / request, default headers and a baseUrl variable',async()=>{
+  const {newProjectFiles}=await import('../src/lib/new-project.ts');
+  const files=newProjectFiles('shop');
+  const flow=parseDocument(files.flow).toJS(),manifest=parseDocument(files.manifest).toJS();
+  assert.deepEqual(flow.steps,[{request:{name:'Home',path:'/'}}]);
+  assert.equal(manifest.profiles.local.variables.baseUrl,'http://localhost');
+  assert.deepEqual(Object.keys(manifest.defaults.headers),['User-Agent','Accept','Accept-Encoding']);
+  assert.equal(manifest.name,'shop');
+  assert.equal(manifest.tests.load.workloads[0].flow,'main');
+});
