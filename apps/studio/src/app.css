@@ -125,12 +125,27 @@ select:focus-visible {
 input,
 select {
   font: inherit;
-  color: inherit;
+  /* Entered values are always full text colour; grey is only for a default shown while nothing is set. */
+  color: var(--text);
   background: var(--bg);
   border: 1px solid var(--line);
   border-radius: 6px;
   padding: 5px 8px;
   min-width: 0;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--dim);
+  opacity: 1;
+}
+
+select.unset {
+  color: var(--dim);
+}
+
+select.unset option {
+  color: var(--text);
 }
 
 kbd {

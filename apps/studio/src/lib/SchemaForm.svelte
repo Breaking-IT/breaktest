@@ -97,7 +97,7 @@
     {/each}
     <button class="ghost add" onclick={()=>{itemsExpanded[Array.isArray(plain) ? plain.length : 0]=true; act(()=>addFormItem(text,path,arrayItemSeed(path, active.items ?? {})));}}>+ Add {label || 'item'}</button>
   {:else if choices.length}
-    <select aria-label={label || 'Value'} value={plain === undefined ? '' : String(plain)} onchange={e=>e.currentTarget.value === '' ? act(()=>editFormValue(text,path,undefined,true)) : change(e.currentTarget.value)}>
+    <select class:unset={plain === undefined} aria-label={label || 'Value'} value={plain === undefined ? '' : String(plain)} onchange={e=>e.currentTarget.value === '' ? act(()=>editFormValue(text,path,undefined,true)) : change(e.currentTarget.value)}>
       <option value="">{required ? 'Choose…' : 'Default'}</option>{#each choices as choice}<option value={String(choice)}>{String(choice)}</option>{/each}
     </select>
   {:else}
