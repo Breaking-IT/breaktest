@@ -2,10 +2,10 @@
   // The plan as a tree, in sections: settings, tests, flows, shared blocks, profiles, files.
   import { tick } from "svelte";
   import { nodeKey, type OutlineNode } from "./backend";
-  import { accepts, movable, canInsert, canDisable, canRemove, elements, elementGroups, type Placement } from "./plan-edit";
+  import { accepts, movable, canInsert, canDisable, canRemove, canDuplicate, elements, elementGroups, type Placement } from "./plan-edit";
 
 
-  let { nodes, selected, onSelect, onMove, onAdd, onNew, flags = [], onToggleFlag, onToggleEnabled, onRemove, onDefaultProfile, current = true }: { nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onNew: () => void; flags?: string[]; onToggleFlag: (node: OutlineNode) => void; onToggleEnabled: (node: OutlineNode) => void; onRemove: (node: OutlineNode) => void; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
+  let { nodes, selected, onSelect, onMove, onAdd, onNew, flags = [], onToggleFlag, onToggleEnabled, onRemove, onDefaultProfile, onDuplicate, current = true }: { onDuplicate?: (node: OutlineNode) => void; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onNew: () => void; flags?: string[]; onToggleFlag: (node: OutlineNode) => void; onToggleEnabled: (node: OutlineNode) => void; onRemove: (node: OutlineNode) => void; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
   const SECTIONS: { id: string; label: string; add?: string }[] = [
     { id: "settings", label: "Settings" },
     { id: "tests", label: "Tests", add: "test" },
@@ -197,6 +197,7 @@
     <button disabled={!current} onclick={() => add("profile")}>Add profile</button>
     {#if menu.node?.kind === "profile" && menu.node.detail !== "default"}<button disabled={!current} onclick={()=>{if(menu?.node)onDefaultProfile(menu.node);menu=null;}}>Set as default profile</button>{/if}
     {#if removable(menu.node)}<button class="danger" disabled={!current} onclick={()=>{if(menu?.node)onRemove(menu.node);menu=null;}}>{menu.node?.kind === "file" || !menu.node?.path.length ? "Delete file…" : "Delete"}<kbd>⌫</kbd></button>{/if}
+    {#if onDuplicate && canDuplicate(menu.node)}<button disabled={!current} onclick={()=>{if(menu?.node)onDuplicate(menu.node);menu=null;}}>Duplicate</button>{/if}
     {#if menu.node}<button onclick={()=>{if(menu?.node)onToggleFlag(menu.node);menu=null;}}>Toggle flag</button>{/if}
     {#if canDisable(menu.node)}<button disabled={!current} onclick={()=>{if(menu?.node)onToggleEnabled(menu.node);menu=null;}}>{menu.node?.disabled || menu.node?.detail === 'off' ? 'Enable' : 'Disable'}</button>{/if}
     {#if canInsert(menu.node)}

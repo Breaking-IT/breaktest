@@ -254,7 +254,8 @@ Items may also be written in `breaktest.yaml` under `shared`; an id is used once
   HAR import writes one per request, after the target, `query` and `useHeaders`. An id it
   makes starts with a letter from `g` to `v`, followed by hex digits, so it is never read as
   a number and is written without quotes, and it differs from every id already in the plan
-  or project it is imported into. The store of recordings is a later package.
+  or project it is imported into. What was recorded is kept beside the plan, by this id:
+  see [RECORDED-STORE.md](RECORDED-STORE.md).
 - `useHeaders` is written on one line: `useHeaders: [api, json]`.
 
 ```yaml

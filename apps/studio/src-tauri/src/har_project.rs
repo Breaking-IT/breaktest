@@ -1,6 +1,7 @@
 //! A HAR recording added to an open project: its flow becomes `flows/<id>.yaml`, its shared
 //! header sets become `shared/headers/<id>-….yaml` (renamed so they cannot clash), and upload
-//! files go to `files/<id>/`. The project's files (breaktest.yaml with its tests and profiles,
+//! files go to `files/<id>/`, and what was recorded for each request goes to `recorded/`, by the
+//! request's `rec` id. The project's files (breaktest.yaml with its tests and profiles,
 //! the other flows and header sets) are left as they are, comments and all; the import works on
 //! the converted plan as data, so it follows whatever the recorder writes.
 
@@ -144,7 +145,9 @@ pub fn har_import_project(path: String, manifest: String, flow: String, mut opti
     let json = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {path}: {e}"))?;
     // New `rec` ids must differ from the ones the project's requests already carry.
     options.used_ids.extend(bt_plan::load::load(manifest_path).rec_ids());
-    let converted = bt_recorder::har::convert(&bt_recorder::har::parse(&json)?, &options);
+    let har = bt_recorder::har::root(&json)?;
+    drop(json);
+    let converted = bt_recorder::har::convert(&bt_recorder::har::from_root(&har)?, &options);
     let plan = parse(&converted.yaml, "the converted recording")?;
     let mut notes = converted.notes.clone();
 
@@ -232,6 +235,11 @@ pub fn har_import_project(path: String, manifest: String, flow: String, mut opti
         let list: Vec<String> = sets.iter().map(|(id, _)| format!("`{id}`")).collect();
         notes.push(format!("header sets {} added in shared/headers/", list.join(", ")));
     }
+    // What was recorded, by `rec` id: the ids are new to the project, so nothing is replaced.
+    let store = bt_recorder::recorded::dir_for(manifest_path);
+    for (name, bytes) in bt_recorder::recorded::files(&bt_recorder::recorded::from_har(&har, &converted.recorded, &source))? {
+        writes.push((store.join(name), bytes));
+    }
     let text = format!("# Imported from the HAR recording {source}.\n{}", bt_plan::write::yaml(&body));
     writes.push((flow_file.clone(), text.into_bytes()));
     write_all(&writes)?;
@@ -248,7 +256,7 @@ mod tests {
         let entry = |second: u32, url: &str| json!({
             "startedDateTime": format!("2026-11-10T10:00:{second:02}.000Z"), "time": 50.0, "serverIPAddress": "10.0.0.1",
             "request": {"method": "GET", "url": url, "headers": [{"name": "Accept", "value": "application/json"}, {"name": "X-Shop", "value": "1"}, {"name": "Sec-Fetch-Mode", "value": "cors"}]},
-            "response": {"status": 200, "headers": [], "content": {"mimeType": "application/json"}},
+            "response": {"status": 200, "headers": [{"name": "Content-Type", "value": "application/json"}], "content": {"mimeType": "application/json", "text": format!("{{\"at\":{second}}}")}},
         });
         json!({"log": {"entries": [entry(0, &format!("{base}/api/home")), entry(1, &format!("{base}/api/products?page=1"))]}}).to_string()
     }
@@ -322,6 +330,22 @@ mod tests {
         let plan = bt_plan::check(&manifest).plan.unwrap();
         assert!(plan.flows.contains_key("recorded-shop"));
         assert!(plan.shared.headers.contains_key("recorded-shop-recorded-common"));
+        // What was recorded is in the project's store, one recording per request of the flow.
+        let store = dir.join("recorded");
+        let loaded = bt_plan::load::load(&manifest);
+        let status = bt_recorder::recorded::status(&store, &loaded.rec_uses());
+        assert_eq!(status.stored.len(), 2);
+        assert!(status.orphaned.is_empty() && status.missing.is_empty() && status.shared.is_empty(), "{status:?}");
+        let first = bt_recorder::recorded::load(&store, &status.stored[0].0).unwrap();
+        assert_eq!(first.source, "shop.har");
+        assert!(first.request.url.starts_with("https://shop.recorded.example/api/"), "{}", first.request.url);
+        assert!(first.response.body.unwrap().text.unwrap().starts_with("{\"at\":"));
+        // A second import of the same recording gets ids of its own: nothing is overwritten.
+        let again = har_import_project(har.to_string_lossy().into(), manifest.to_string_lossy().into(), "recorded-again".into(), options.clone()).unwrap();
+        assert_eq!(again.requests, 2);
+        let status = bt_recorder::recorded::status(&store, &bt_plan::load::load(&manifest).rec_uses());
+        assert_eq!(status.stored.len(), 4);
+        assert!(status.orphaned.is_empty() && status.missing.is_empty() && status.shared.is_empty(), "{status:?}");
         // The id is taken now.
         assert!(har_import_project(har.to_string_lossy().into(), manifest.to_string_lossy().into(), "recorded-shop".into(), options.clone()).is_err());
         assert!(har_import_project(har.to_string_lossy().into(), manifest.to_string_lossy().into(), "bad id".into(), options.clone()).is_err());

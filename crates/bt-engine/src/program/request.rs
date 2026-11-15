@@ -9,6 +9,8 @@ pub struct Request {
     pub route: Option<Arc<crate::settings::HttpSettings>>,
     pub header_names: Option<Arc<std::collections::HashMap<HeaderName, String>>>,
     pub source_path: Vec<String>,
+    /// The id of the recording the request was made from; only a validation run shows it.
+    pub rec: Option<Box<str>>,
     pub name: Tpl,
     pub method: Method,
     pub url: Tpl,
@@ -190,6 +192,7 @@ impl Compiler<'_> {
             route,
             header_names,
             source_path: Vec::new(),
+            rec: r.rec.as_deref().map(Into::into),
             name,
             method,
             url: self.tpl(&target),
