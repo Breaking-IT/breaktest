@@ -20,8 +20,15 @@ export function schemaAt(path: FormPath): FormSchema {
   for (const key of path) candidates = candidates.flatMap(schemaVariants).flatMap(s => s.properties?.[key] ? [s.properties[key]] : /^\d+$/.test(String(key)) && s.items ? [s.items] : s.additionalProperties && typeof s.additionalProperties === 'object' ? [s.additionalProperties] : []);
   return candidates.length === 1 ? candidates[0] : {anyOf: candidates};
 }
-export function variantIndex(s: FormSchema, value: unknown): number {
+/** The variants a form offers. A bare string is only the shorthand spelling of a throttle, so
+ * it is not offered as a type to choose, though an existing string value still shows. */
+export function formVariants(s: FormSchema, path: FormPath, value: unknown): FormSchema[] {
   const variants = schemaVariants(s);
+  if (path.at(-1) !== 'throttle' || typeof value === 'string') return variants;
+  const objects = variants.filter(v => v.type !== 'string' || v.enum || v.const !== undefined);
+  return objects.length ? objects : variants;
+}
+export function variantIndex(s: FormSchema, value: unknown, variants: FormSchema[] = schemaVariants(s)): number {
   const matches = (v: FormSchema) => {
     const types = [v.type].flat();
     if (value === undefined || value === null) return false;
