@@ -119,7 +119,9 @@ and `maxUsers` are unchanged. `loops`, `duration` and `pacing` do not apply.
 `bt run --test <name>` is required. `--profile` replaces the test's profile. `--duration`
 replaces the test's duration. `--users` and `--ramp-up` replace a closed entry's stages by one
 stage; `--rate` replaces an open entry's stages by one constant stage. `--workload <name>`
-limits these to one flow entry, by its name.
+limits `--users`, `--ramp-up` and `--rate` to one flow entry, by its name; `--duration` is the
+test's. `--on-error continue|stop|nextIteration|stopUser|stopTest` overrides every flow's
+`onError` for one execution.
 
 ## Profiles and settings
 

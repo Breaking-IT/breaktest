@@ -50,7 +50,7 @@ fn write(dir: &Path, name: &str, contents: impl AsRef<[u8]>) {
 }
 
 fn options() -> Options {
-    Options { test: None, profile: None, workers: Some(1), insecure: false, validate: true, quiet: true, writer: None, events: false, csv: None, stop: None }
+    Options { test: None, workers: Some(1), insecure: false, validate: true, quiet: true, writer: None, events: false, csv: None, stop: None }
 }
 
 fn pack(plan: &Path, output: &Path, configure: impl FnOnce(&mut bt_plan::pack::Options)) -> Result<bt_plan::pack::Packed, bt_plan::pack::Refused> {
@@ -76,12 +76,13 @@ fn every_kind(base: &str) -> PathBuf {
         &dir,
         "plan.yaml",
         format!(
-            r#"version: 2
+            r#"version: 3
 name: Every kind
-defaults:
-  http:
-    baseUrl: '{base}'
-    clientCertificate: {{cert: certs/client.pem, key: certs/client.key}}
+profiles:
+  local:
+    http:
+      baseUrl: '{base}'
+      clientCertificate: {{cert: certs/client.pem, key: certs/client.key}}
 flows:
   main:
     steps:
@@ -94,7 +95,7 @@ flows:
           path: /upload
           body: {{multipart: {{files: [{{name: avatar, file: uploads/avatar.png}}]}}}}
 tests:
-  smoke: {{workloads: [{{flow: main, users: 1, iterations: 1}}]}}
+  smoke: {{duration: 30s, flows: [{{flow: main, loops: 1}}]}}
 "#
         ),
     );
@@ -172,14 +173,14 @@ fn keys_and_certificates_need_include_secrets() {
 fn files_outside_the_plan_folder_are_refused() {
     let dir = folder("outside");
     write(&dir, "shared/users.csv", "name\nann\n");
-    write(&dir, "plan/plan.yaml", "version: 2\nname: Outside\nflows:\n  main:\n    steps:\n      - csv: {file: ../shared/users.csv}\n      - dummy: {name: d}\n");
+    write(&dir, "plan/plan.yaml", "version: 3\nname: Outside\nflows:\n  main:\n    steps:\n      - csv: {file: ../shared/users.csv}\n      - dummy: {name: d}\n");
     let refused = pack(&dir.join("plan/plan.yaml"), &dir.join("a.btz"), |_| {}).unwrap_err();
     assert!(refused.errors[0].contains("outside the plan folder") && refused.errors[0].contains("plan.yaml:6"), "{:?}", refused.errors);
     // A link inside the folder that leads out of it is refused the same way.
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(dir.join("shared/users.csv"), dir.join("plan/users.csv")).unwrap();
-        write(&dir, "plan/plan.yaml", "version: 2\nname: Outside\nflows:\n  main:\n    steps:\n      - csv: {file: users.csv}\n      - dummy: {name: d}\n");
+        write(&dir, "plan/plan.yaml", "version: 3\nname: Outside\nflows:\n  main:\n    steps:\n      - csv: {file: users.csv}\n      - dummy: {name: d}\n");
         let refused = pack(&dir.join("plan/plan.yaml"), &dir.join("a.btz"), |_| {}).unwrap_err();
         assert!(refused.errors[0].contains("leads outside the plan folder"), "{:?}", refused.errors);
     }
@@ -199,7 +200,7 @@ fn paths_built_at_run_time_are_reported_and_added_with_include() {
         &dir,
         "plan.yaml",
         format!(
-            "version: 2\nname: Dynamic\ndefaults: {{http: {{baseUrl: '{base}'}}}}\nflows:\n  main:\n    steps:\n      - set: {{lang: en}}\n      - csv: {{file: data/users-en.csv}}\n      - script: {{file: scripts/pick.js}}\n      - request: {{name: Hi, path: '/hi/${{greeting}}/${{name}}'}}\ntests:\n  smoke: {{workloads: [{{flow: main, users: 1, iterations: 1}}]}}\n"
+            "version: 3\nname: Dynamic\nprofiles: {{local: {{http: {{baseUrl: '{base}'}}}}}}\nflows:\n  main:\n    steps:\n      - set: {{lang: en}}\n      - csv: {{file: data/users-en.csv}}\n      - script: {{file: scripts/pick.js}}\n      - request: {{name: Hi, path: '/hi/${{greeting}}/${{name}}'}}\ntests:\n  smoke: {{duration: 30s, flows: [{{flow: main, loops: 1}}]}}\n"
         ),
     );
     let out = folder("dynamic-out");
@@ -213,7 +214,7 @@ fn paths_built_at_run_time_are_reported_and_added_with_include() {
     assert_eq!(packed.files, ["plan.yaml", "data/en.txt", "data/users-en.csv", "scripts/pick.js"]);
     assert!(packed.warnings.iter().any(|w| w.contains("`nothing/*` matches no file")), "{:?}", packed.warnings);
     // A file name built from variables in the plan itself is reported the same way.
-    write(&dir, "computed.yaml", "version: 2\nname: C\nflows:\n  main:\n    steps:\n      - set: {lang: en}\n      - request: {name: R, url: 'http://127.0.0.1:9/', method: POST, body: {file: 'data/${lang}.txt'}}\n");
+    write(&dir, "computed.yaml", "version: 3\nname: C\nflows:\n  main:\n    steps:\n      - set: {lang: en}\n      - request: {name: R, url: 'http://127.0.0.1:9/', method: POST, body: {file: 'data/${lang}.txt'}}\n");
     let computed = pack(&dir.join("computed.yaml"), &out.join("c.btz"), |_| {}).unwrap();
     assert!(computed.warnings.iter().any(|w| w.contains("computed.yaml:7: body file `data/${lang}.txt` is built at run time")), "{:?}", computed.warnings);
     std::fs::remove_dir_all(&dir).unwrap();
@@ -228,7 +229,7 @@ fn paths_built_at_run_time_are_reported_and_added_with_include() {
 #[test]
 fn check_reports_a_damaged_archive_and_a_plan_with_errors_is_not_packed() {
     let dir = folder("damaged");
-    write(&dir, "plan.yaml", "version: 2\nname: D\nflows:\n  main:\n    steps:\n      - dummy: {name: d}\n");
+    write(&dir, "plan.yaml", "version: 3\nname: D\nflows:\n  main:\n    steps:\n      - dummy: {name: d}\n");
     let archive = dir.join("d.btz");
     pack(&dir.join("plan.yaml"), &archive, |_| {}).unwrap();
     let mut bytes = std::fs::read(&archive).unwrap();
@@ -240,7 +241,7 @@ fn check_reports_a_damaged_archive_and_a_plan_with_errors_is_not_packed() {
     assert!(loaded.has_errors());
     assert_eq!(loaded.diagnostics[0].code, "archive", "{:?}", loaded.diagnostics);
 
-    write(&dir, "broken.yaml", "version: 2\nname: B\nflows:\n  main:\n    steps:\n      - csv: {file: missing.csv}\n");
+    write(&dir, "broken.yaml", "version: 3\nname: B\nflows:\n  main:\n    steps:\n      - csv: {file: missing.csv}\n");
     let refused = pack(&dir.join("broken.yaml"), &dir.join("b.btz"), |_| {}).unwrap_err();
     assert!(refused.errors[0].contains("missing-file"), "{:?}", refused.errors);
     assert!(!dir.join("b.btz").exists());
@@ -253,13 +254,14 @@ fn check_reports_a_damaged_archive_and_a_plan_with_errors_is_not_packed() {
 fn project_folder_packs_and_runs_from_the_archive() {
     let (base, seen) = server();
     let dir = folder("project");
-    write(&dir, "breaktest.yaml", format!("version: 2\nname: Project\ndefaults: {{http: {{baseUrl: '{base}'}}}}\ntests:\n  smoke: {{workloads: [{{flow: main, users: 1, iterations: 1}}]}}\n"));
+    write(&dir, "breaktest.yaml", format!("version: 3\nname: Project\nprofiles: {{local: {{http: {{baseUrl: '{base}'}}}}}}\ntests:\n  smoke: {{duration: 30s, flows: [{{flow: main, loops: 1}}]}}\n"));
     write(&dir, "flows/main.yaml", "steps:\n  - csv: {file: data/users.csv}\n  - call: home\n");
-    write(&dir, "shared/home.yaml", "steps:\n  - request: {name: Home, path: '/home/${name}'}\n");
+    write(&dir, "shared/headers/id.yaml", "X-Shared: yes\n");
+    write(&dir, "shared/transactions/home.yaml", "steps:\n  - request: {name: Home, path: '/home/${name}', useHeaders: [id]}\n");
     write(&dir, "data/users.csv", "name\nann\n");
     let archive = folder("out").join("project.btz");
     let packed = pack(&dir, &archive, |_| {}).unwrap_or_else(|r| panic!("{r:?}"));
-    assert_eq!(packed.files, ["breaktest.yaml", "data/users.csv", "flows/main.yaml", "shared/home.yaml"]);
+    assert_eq!(packed.files, ["breaktest.yaml", "data/users.csv", "flows/main.yaml", "shared/headers/id.yaml", "shared/transactions/home.yaml"]);
     std::fs::remove_dir_all(&dir).unwrap();
 
     let loaded = bt_plan::check(&archive);

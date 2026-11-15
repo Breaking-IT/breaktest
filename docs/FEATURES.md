@@ -4,6 +4,9 @@ One entry per feature: the YAML, what it does, and the JMeter element or functio
 replaces. Each work package of [PLAN-PARITY.md](PLAN-PARITY.md) adds to its own section, so
 that this file is the reference for people, for the importer and for coding agents.
 
+The YAML here is plan format version 3; [PLAN-FORMAT-V3.md](PLAN-FORMAT-V3.md) lists what
+changed from version 2.
+
 Entry format:
 
 ```
@@ -19,19 +22,110 @@ JMeter: <element or function>
 JMeter: one .jmx with its CSV files and scripts beside it
 ```
 shop/
-  breaktest.yaml        # settings, header profiles, profiles and tests
-  flows/checkout.yaml   # one flow per file: name, setup, steps, teardown; id = file name
-  shared/home.yaml      # one shared block per file: steps; run with `call: home`
+  breaktest.yaml                  # version, name, tests and profiles
+  flows/checkout.yaml             # one flow per file: name, setup, steps, teardown; id = file name
+  shared/headers/api.yaml         # one header set per file: header name to value; `useHeaders: [api]`
+  shared/transactions/home.yaml   # one shared transaction per file: steps; run with `call: home`
   data/  scripts/  recordings/  responses/
 ```
-A folder with a `breaktest.yaml` is a project. `bt check shop`, `bt run shop` and Studio's
-Open folder take the folder or its `breaktest.yaml`. Flows and shared blocks are found in
-`flows/` and `shared/`, so adding one never touches the manifest; they can still be written
-inline in `breaktest.yaml`, but an id is used once. Every relative path in a project (CSV
+A folder with a `breaktest.yaml` is a project. `bt check shop`, `bt run shop --test load` and
+Studio's Open folder take the folder or its `breaktest.yaml`. Flows, shared header sets and
+shared transactions are found in `flows/`, `shared/headers/` and `shared/transactions/`, so
+adding one never touches the manifest; they can still be written inline in `breaktest.yaml`
+(under `flows` and `shared`), but an id is used once. A YAML file directly in `shared/` is
+not read and is reported (`shared-layout`). Every relative path in a project (CSV
 files, scripts, uploads, `include`) is resolved from the project folder, whichever file it is
 written in. Diagnostics point at the file and line where the problem is. A single YAML file
 plan still works as before. Editor schemas: `bt schema`, `bt schema --flow`,
-`bt schema --fragment`.
+`bt schema --fragment` (a shared transaction or an included file), `bt schema --headers`
+(a header set file); they are kept in `schemas/`.
+
+### Order of a plan file
+```yaml
+version: 3
+name: Shop
+tests: {}          # how many users run which flows, for how long
+profiles: {}       # where requests go and with what
+shared: {}         # header sets and transactions flows share
+flows: {}          # what a user does
+```
+Any order is read. Writers (importers, Studio) use this one, so the short parts come first
+and flows last. They leave out every value that equals its default (`method: GET`,
+`model: closed`, `version: auto`, `maxConcurrency: 100`, `onError: stop`, a request `name`
+that equals its path) and write header sets on one line: `useHeaders: [api, json]`.
+
+## Profiles and settings
+
+### Profiles
+JMeter: User Defined Variables, HTTP Request Defaults, Header Manager and Cookie Manager at
+the top of the plan; the BreakTest fork's profiles
+```yaml
+profiles:
+  local:
+    default: true
+    http:
+      baseUrl: http://localhost:8080
+      connectTimeout: 10s
+      responseTimeout: 60s
+    headers: {User-Agent: BreakTest}
+    cookies: true                  # default true
+    scripts: {timeout: 5s}
+    variables: {tenant: demo}
+  acceptance:
+    http: {baseUrl: 'https://shop.acceptance.example'}
+    headers: {User-Agent: BreakTest}
+    variables: {tenant: acc}
+```
+A profile is an environment: the HTTP settings (`http`), the headers every request starts
+with, cookies on or off, the script time limit, variables and [files](#profile-files). There
+is no plan-wide `defaults`: what used to be there is on each profile. Profiles stand alone;
+one does not inherit from another. Built-in settings apply where a profile sets nothing:
+`http.version: auto` (negotiated), `followRedirects: false`, `keepAlive: true`, connect
+timeout 10s, response timeout 60s, cookies on. A plan without profiles runs on the built-in
+settings; a request with a `path` then has no base URL (`no-base-url`), as when a profile
+that can run it sets none.
+
+Which profile runs: for a load test `--profile`, else the test's `profile`, else the default
+profile; for a validation run `--profile`, else the flow's `profile`, else the default
+profile. The default profile is the one with `default: true`, or the only one. Script time
+limit and client certificate are taken once per run, from the run's profile (for a
+validation run without `--profile`: the default profile).
+
+### Flow overrides
+JMeter: a Header Manager, HTTP Request Defaults or User Defined Variables inside one thread group
+```yaml
+flows:
+  checkout:
+    profile: acceptance            # validation runs of this flow; load tests ignore it
+    overrides:
+      http: {responseTimeout: 120s}
+      headers: {X-Channel: web}
+      variables: {basket: large}
+    steps:
+      - request: {path: /api/checkout}
+```
+`overrides` takes `http`, `headers` and `variables` and applies them on top of whichever
+profile runs, also inside the shared transactions and includes the flow uses. Maps
+(`headers`, `variables`, `http.hosts`) merge key by key, header names ignoring case; other
+settings replace. `http.maxConnectionsPerHost` and `http.clientCertificate` are per profile
+only (`flow-override`). Precedence, highest first: request > flow `overrides` > the chosen
+profile > built-in. For headers: request `headers` > `useHeaders` sets, in order > flow
+overrides > profile.
+
+### Shared header sets
+JMeter: HTTP Header Manager shared by several samplers
+```yaml
+shared:
+  headers:
+    api: {Accept: application/json}
+    json: {Content-Type: application/json}
+flows:
+  main:
+    steps:
+      - request: {method: POST, path: /api/orders, useHeaders: [api, json]}
+```
+`useHeaders` names sets in `shared.headers`; later sets win from earlier ones, the request's
+own `headers` from all. An unknown name is `unknown-header-profile`.
 
 ## Templates and functions (WP0, WP5)
 
@@ -137,9 +231,10 @@ Other expressions keep the JavaScript path. A native-only plan starts no V8 engi
 
 ### Connection limits and wire headers
 ```yaml
-defaults:
-  http:
-    maxConnectionsPerHost: 6
+profiles:
+  local:
+    http:
+      maxConnectionsPerHost: 6
 ```
 Parallel HTTP/1.1 requests share a per-user, per-origin connection limit (default six).
 Waiting for a slot is excluded from response time and response timeout. HTTP/2 and
@@ -149,37 +244,40 @@ separate pools; equivalent scoped settings reuse their pool.
 
 HTTP/1.1 sends user header names with their original spelling, including the first request
 on a negotiated HTTPS connection and headers changed by JavaScript. Case-insensitive
-header merging still applies: request headers override profiles and defaults. HTTP/2 and
+header merging still applies: request headers override header sets and the profile. HTTP/2 and
 HTTP/3 send lowercase names as required by those protocols.
 
 ### Redirects
 JMeter: HTTP Request "Follow Redirects" / "Redirect Automatically"
 ```yaml
-defaults:
-  http: {followRedirects: true}      # every request
+profiles:
+  local:
+    http: {baseUrl: 'http://localhost:8080', followRedirects: true}   # every request
 flows:
   main:
     steps:
       - request: {path: /login, followRedirects: false}   # this one sees the 302 itself
 ```
 Redirects are not followed unless asked: without `followRedirects: true` on the request or
-in `defaults.http`, a 301, 302, 303, 307 or 308 is the response the assertions and
+in the profile's `http`, a 301, 302, 303, 307 or 308 is the response the assertions and
 extractors see. When followed (at most 10), the sample sums the exchanges and `url` is the
 URL that answered. JMX import writes `followRedirects: true` on every sampler that follows
-or automatically redirects; HAR and curl imports write the setting in `defaults.http`.
+or automatically redirects; HAR and curl imports write the setting in the profile's `http`
+when the recording followed redirects.
 
 ### Response retention and reporting
 JMeter: HTTPSampler response processing mode and `Sampler.ignore_policy`.
 ```yaml
-defaults:
-  http: {response: keepOnError}
+profiles:
+  local:
+    http: {baseUrl: 'http://localhost:8080', response: keepOnError}
 flows:
   main:
     steps:
       - request: {path: /health, response: discard, report: onError}
       - request: {path: /download, response: keep, report: never}
 ```
-`response` accepts `discard`, `keep`, or `keepOnError`, on a request or in HTTP defaults.
+`response` accepts `discard`, `keep`, or `keepOnError`, on a request or in a profile's `http`.
 When omitted, the engine buffers bodies only for extractors, assertions, scripts, or
 validation inspection. Analysis always receives the body it needs; explicit `discard`
 then removes it before result storage/inspection. `keepOnError` keeps HTTP failures and
@@ -190,7 +288,29 @@ result details capped at 64 KiB. Successful bodies are not added to the results 
 `report` defaults to `always`; `onError` omits successful requests and `never` omits all
 requests from metrics, CSV/database rows and sample events. The request, its extractors,
 assertions and hooks still execute. Ignored failures do not mark a parent transaction as
-failed or contribute bytes, matching the fork, but still obey workload `onError` actions.
+failed or contribute bytes, matching the fork, but still obey the flow's `onError`.
+
+### Request name
+JMeter: the sampler's name
+```yaml
+- request: {path: '/api/orders/${orderId}?expand=lines'}   # in the results: /api/orders/${orderId}
+- request: {name: Pay, method: POST, path: /api/checkout}
+```
+Without `name` a request is named after its path as written in the plan: `${variables}`
+unresolved, no query string, no method. With `url` it is the part after the host. Results
+use this name, so the same request with different ids stays one line. Importers write
+`name` only when it differs from that.
+
+### Recording id
+JMeter: none (the fork keeps a recorded exchange id on a sampler)
+```yaml
+- request: {path: /api/cart, rec: a1f3}
+```
+`rec` is the short id of the recorded request and response this request was made from:
+letters, digits, `-` and `_`, at most 32 (`rec` otherwise). The engine ignores it; the model,
+schema and writers keep it. HAR import and the recording proxy write one per request, the
+same ids for the same recording; curl import writes none. The store of recordings is not
+built yet.
 
 ### Scoped connection and manager settings
 ```yaml
@@ -205,7 +325,7 @@ failed or contribute bytes, matching the fork, but still obey workload `onError`
 ```
 Requests can override proxy, source address, fixed host addresses, authentication and
 cache settings. Auth URL prefixes and credentials accept variables; an empty prefix matches every URL. An empty auth list
-clears inherited authentication. Fixed hosts merge with defaults. Proxy and source-address
+clears inherited authentication. Fixed hosts merge with the profile's. Proxy and source-address
 settings must be literal; HTTP proxies support Basic proxy authentication and HTTPS
 CONNECT. `cacheExpires: false` keeps conditional revalidation but disables fresh-cache
 shortcuts. Cache defaults to disabled, and expires handling defaults to enabled.
@@ -225,10 +345,11 @@ fetching remains a review item.
 
 ```yaml
 seed: 42                         # optional reproducible per-user random stream
-fragments:
-  login:
-    steps:
-      - request: {path: /login}
+shared:
+  transactions:
+    login:
+      steps:
+        - request: {path: /login}
 flows:
   prepare: {steps: [{request: {path: /prepare}}]}
   cleanup: {steps: [{request: {path: /cleanup}}]}
@@ -262,12 +383,14 @@ tests:
   load:
     setup: [prepare]              # named flows, one user each, sequentially
     teardown: [cleanup]
-    workloads: [{flow: shop, users: 10, iterations: 5}]
+    duration: 10m
+    flows: [{flow: shop, stages: [{users: 10}], loops: 5}]
 ```
 
 | Step/setting | Behavior | JMeter counterpart |
 |---|---|---|
-| `fragments` / `call` | Shared compiled steps with caller variables; checks reject missing targets and recursive call/include chains | Test Fragment / Module Controller |
+| `shared.transactions` / `call` | Shared compiled steps with the caller's variables and settings; checks reject missing targets and recursive call/include chains | Test Fragment / Module Controller |
+| `parallel` | Run the steps at the same time, at most `maxConcurrency` at once (default 100) | Parallel Controller |
 | `group` | Named untimed container; emits no sample | Simple Controller |
 | `once` | At most once per user, only during its first iteration, even if nested in a loop | Once Only Controller (nested-loop reset differences are reviewed on import) |
 | `percent` | Independent probability on each visit, 0–100 | Percentage Throughput Controller; exact-count distribution differs |
@@ -279,16 +402,16 @@ tests:
 | `timeBox` | Repeat until the deadline; cancel the current async step on expiry | Runtime Controller (cancellation difference is reviewed) |
 | `repeat.index` | Set a zero-based index variable before each pass | Loop Controller index |
 | `stop` | `iteration`, `user`, `test`, `loop` (break), `next` (continue nearest loop) | Flow Control Action |
-| `sample` | Time a script and record exactly one request-like success/failure; `fail()` propagates workload error policy | JSR223 Sampler; script translation remains WP7 |
-| `dummy` | Synthetic status/body/delay sample, no HTTP; status >=400 fails and applies workload error policy | Dummy Sampler (plugin-specific success/time settings need review) |
-| Flow `setup` / `teardown` | Same user/session/variables, once before iterations and after completion or graceful stop/duration expiry | User lifecycle |
-| Test `setup` / `teardown` | Separate users, before workloads and after they drain; test setup failure stops load but still runs teardown | setUp / tearDown Thread Groups |
+| `sample` | Time a script and record exactly one request-like success/failure; `fail()` follows the flow's `onError` | JSR223 Sampler; script translation remains WP7 |
+| `dummy` | Synthetic status/body/delay sample, no HTTP; status >=400 fails and follows the flow's `onError` | Dummy Sampler (plugin-specific success/time settings need review) |
+| Flow `setup` / `teardown` | Same user/session/variables, once before iterations and after completion, a graceful stop or the end of the test | User lifecycle |
+| Test `setup` / `teardown` | Separate users, before the test's flows start and after they drain; test setup failure stops load but still runs teardown | setUp / tearDown Thread Groups |
 
 Lifecycle requests use the ordinary engine, CSV/DB writers and validation events. Test
-setup does not consume workload duration. Teardown runs after graceful stops, not process
-kill/crash. Per-user setup uses the workload error policy; test lifecycle uses stop-test
-on error. Setup variables are local to their user; test setup does not implicitly
-export variables to workload users. `newUserEachIteration` retains its existing connection-
+setup does not consume the test's `duration`. Teardown runs after graceful stops and after
+the end of the test, not process kill/crash. Per-user setup uses the flow's `onError`; test
+lifecycle uses stop-test on error. Setup variables are local to their user; test setup does
+not implicitly export variables to the users of the test's flows. `newUserEachIteration` retains its existing connection-
 reset behavior; lifecycle steps still run once per scheduled user.
 
 `stop loop/next` is validated through calls/includes against the nearest enclosing repeat,
@@ -317,6 +440,24 @@ Missing/ambiguous module paths emit unresolved calls that fail `bt check`. Loop 
 names are encoded injectively (UTF-8 hex) to preserve spaces, punctuation and case without
 creating invalid YAML variable names. References inside untranslated scripts still need WP7.
 
+### On error
+JMeter: Thread Group "Action to be taken after a Sampler error"
+```yaml
+flows:
+  checkout:
+    onError: continue            # stop (default) | continue
+    steps:
+      - request: {path: /api/checkout}
+```
+What a user does after a failed request, `sample`, `dummy` or `script` step. `stop` (the
+default) ends the iteration there; the user starts its next iteration. `continue` goes on
+with the next step. It is set on the flow, not on the test. Stopping the user or the test
+after a failure is done with `endIfFailed: user` or `endIfFailed: test` (below), with a
+`stop` step, or from a script. `bt run --on-error continue|stop|nextIteration|stopUser|stopTest`
+overrides every flow for one execution (`stop` and `nextIteration` are the same). JMX
+import writes `onError: continue` for JMeter's "Continue" (its default), nothing for "Start
+Next Thread Loop", and a review note for "Stop Thread" and "Stop Test".
+
 Plugin-specific weighted-switch/ForEach mappings, random-order-all-children, critical
 sections and wait-for-value remain reported as pending; no substitutes are silently emitted.
 
@@ -344,11 +485,11 @@ cookies and connections, as the fork's worker shares the thread's variables. `st
 request in flight finish and be recorded, then ends before the next step at any depth, and
 ends a pause at once; `cancel` drops the request in flight unrecorded. `wait` holds the
 iteration's end until the background is done. `keep` lets it run on into the user's next
-iterations, also during pacing waits, unless the workload has `newUserEachIteration` (then it
+iterations, also during pacing waits, unless the flow entry has `newUserEachIteration` (then it
 ends as `onTestEnd` says). `ifRunning` applies when the step is reached while its earlier start
 still runs, such as in a loop or with `keep`.
 
-A failure in the background follows its own `onError`, never the workload's `onError`:
+A failure in the background follows its own `onError`, never the flow's `onError`:
 `endIteration` ends the user's iteration before the main flow's next step, `endIterationNow`
 at once. Script `stop.*()` and `stop` steps end the background only; `stop: loop`/`next` must
 have a loop inside the background (`bt check`). Background requests are recorded without an
@@ -382,12 +523,12 @@ JMeter: none (plugin retry controllers; none in the corpus, so the importer maps
       - request: {path: /pay}
 ```
 The steps run again when one of them fails, up to `times` more. **A failure** is anything
-the workload's `onError` reacts to: a request (whatever its `report`), `sample`, `dummy` or
+the flow's `onError` reacts to: a request (whatever its `report`), `sample`, `dummy` or
 `script` step that fails, including in a transaction, loop, `if`, call or `parallel` branch
 inside the retry. Template function errors are recorded but, as outside a retry, are not
 failures. Inside a retry the first failure ends the attempt at once, whatever `onError`
 says: the rest of the attempt does not run (running `parallel` branches drain first). When
-the last attempt fails, the workload's `onError` applies at the retry, as for one failed
+the last attempt fails, the flow's `onError` applies at the retry, as for one failed
 request; in an enclosing retry that fails its attempt, in a `background` its own `onError`.
 
 Variables set by a failed attempt stay. `stop` steps and script `stop.*()` inside a retry
@@ -433,9 +574,10 @@ Ends the iteration (`iteration`), the user after its teardown (`user`), or the t
 user's current iteration so far, setup and teardown counting as iterations of their own. A
 retry that ended in a passing attempt is not a failure; one whose attempts all failed is.
 Failures in a `background` do not count (they have their own `onError`); `endIfFailed`
-inside a background, also through a call or include, is a `bt check` error. With
-`onError: continue` this lets a flow go on after a failed optional request and still stop
-before the steps that need an earlier one.
+inside a background, also through a call or include, is a `bt check` error. It needs
+`onError: continue` on the flow (with the default `stop` the iteration has ended already):
+the flow then goes on after a failed optional request and still stops before the steps that
+need an earlier one, or ends the user or the test where `onError` cannot.
 
 State: a plan without `retry` or `endIfFailed` pays nothing per request; the recorder looks
 for an attempt only when the plan has a `retry`. `retry` keeps its attempt on the stack of
@@ -444,52 +586,124 @@ results until the attempt ends. `endIfFailed` notes failures in one byte per use
 when the plan has one; it fits in the user's existing padding (the per-user struct stays at
 608 bytes).
 
-## Workload (WP3)
+## Tests and load (WP3)
 
-### Stages, closed model
-JMeter: Ultimate Thread Group, Concurrency Thread Group, stepping thread groups
+### Tests
+JMeter: Thread Groups of a test plan; the BreakTest fork's scenarios
+```yaml
+tests:
+  load:
+    duration: 10m                # required: the hard stop
+    profile: acceptance          # every flow of the test runs with it; default: the default profile
+    flows:
+      - flow: browse
+        name: Browsers           # name in the results; default: the flow's name
+        stages: [{users: 20, ramp: 1m}]
+      - flow: checkout
+        model: open
+        stages: [{rate: 6/min}]
+  smoke:
+    duration: 1m
+    flows:
+      - {flow: browse, loops: 1}
+      - {flow: checkout, loops: 1}
+```
+A test is a `duration`, an optional `profile` and the list of `flows` to run, each entry
+with its own load model: `closed` (the default) or `open`. The run ends at `duration`:
+users still busy stop where they are, then teardowns run. It ends earlier when every user
+has finished (through `loops`, a per-user `duration`, or stages that end at 0 users). There
+is no default test and no `enabled` key: `bt run plan.yaml --test load` always names the
+test, and without `--test` the error lists the names. `bt validate` without `--test` runs
+every flow of the plan once; with it, the flows of that test. Two entries of a test with the
+same name need a `name` each (`duplicate-workload-name`).
+
+### Closed model: stages
+JMeter: Thread Group (users, ramp-up), Ultimate Thread Group, Concurrency Thread Group, stepping thread groups
 ```yaml
 - flow: shop
-  stages: [{ rampTo: 50, over: 1m }, { hold: 5m }, { rampTo: 0, over: 30s }]
+  stages:
+    - {users: 20, ramp: 1m}
+    - {users: 50, ramp: 2m, hold: 5m}
+    - {users: 10, ramp: 30s}
 ```
-Replaces `users`/`rampUp`/`duration`. `rampTo` changes the number of users evenly over `over`
-(0 by default: at once); `hold` keeps it. Users leaving on a ramp down, latest-started first,
-finish their iteration. The run ends with the stages; if they end at 0 users, the last ones
-finish their iteration first. The schedule is worked out at plan compile.
+Each stage changes the number of users to `users`, evenly over `ramp` (0 by default: at
+once), and may `hold` it before the next stage starts. A stage starts when the one before it
+has finished its ramp and its `hold`. The last stage holds until the test's `duration` ends,
+so a `hold` there changes nothing (`last-stage-hold`); stages before the last that take
+longer than the test are reported (`stages-beyond-duration`). Users leaving on a ramp down,
+latest-started first, finish their iteration. A last stage of `{users: 0}` ends the entry
+before the test does. Without `stages` the flow runs with one user. The schedule is worked
+out at plan compile.
 
-### Stages, open model
-JMeter: Arrivals Thread Group / Free-Form Arrivals schedule
+### Closed model: limits per user and pacing
+JMeter: Thread Group "Loop Count", "Duration"; the fork's thread group pacing
+```yaml
+- flow: shop
+  stages: [{users: 10}]
+  loops: 5                       # a user leaves after 5 iterations
+  duration: 5m                   # and starts no new iteration once it has run 5m
+  pacing: {min: 10s, max: 20s, distribution: random}
+```
+No limit is the default: a user iterates until the test ends or a stage removes it. `loops`
+is the number of iterations per user. `duration` counts from the user's own start: once it
+has run this long it starts no new iteration and leaves when the current one is done. With
+both, whichever comes first. `pacing` is the time from the start of one iteration to the
+start of the next: `pacing: 15s` is fixed; the mapping form picks per iteration, with
+`distribution` `fixed` (uses `min`), `random` (even between `min` and `max`; the default
+when `max` is given) or `gaussian` (around the middle, never outside). An iteration that
+takes longer than its pacing is followed at once by the next.
+
+### Open model: stages
+JMeter: Open Model Thread Group, Arrivals Thread Group / Free-Form Arrivals schedule
 ```yaml
 - flow: browse
-  stages: [{ rampRate: 50/s, over: 2m }, { rate: 50/s, for: 10m }, { rampRate: 0/s, over: 1m }]
+  model: open
+  stages:
+    - {rate: 0, rampTo: 50, ramp: 2m}
+    - {rate: 50, ramp: 10m}
+    - {rate: 6/min}
+  arrivals: random               # even (default) | random
+  maxUsers: 200
 ```
-Replaces `rate`/`duration`. `rate` holds a rate `for` a time, `rampRate` changes it evenly
-(from 0 at the start), `hold` keeps the current one. `arrivals` and `maxUsers` still apply.
+Users arrive at a rate and each runs the flow once. A stage starts at `rate` new users per
+second (default: where the stage before ended, 0 for the first), changes evenly to `rampTo`
+(default: `rate`, a constant stage) over `ramp`, and may `hold` the end rate before the next
+stage. A rate is a number per second, or text with a unit: `6/min`, `2/s`, `90/h`. After the
+last stage its end rate goes on until the test's `duration`. `maxUsers` is the most users
+alive at once; arrivals beyond it are dropped and counted. `loops`, `duration` and `pacing`
+belong to the closed model and are errors here; `users` in an open stage, or `rate` in a
+closed one, are errors too.
 
-### Workloads one after another
+### Flows one after another
 JMeter: Test Plan "Run Thread Groups consecutively"
 ```yaml
 tests:
-  load: { order: sequence, workloads: [...] }
+  load:
+    duration: 30m
+    order: sequence
+    flows:
+      - {flow: prepare, loops: 1}
+      - {flow: shop, stages: [{users: 10}], loops: 20}
 ```
-Each workload starts when every user of the one before it has finished. `together` (default)
-starts them all with the run.
+Each entry starts when every user of the one before it has finished. `together` (default)
+starts them all with the run. The test's `duration` is still the hard stop of the whole run.
 
 ### Start delay
 JMeter: Thread Group "Startup delay"
 ```yaml
-- { flow: shop, users: 10, duration: 5m, startAfter: 30s }
+- { flow: shop, stages: [{ users: 10 }], startAfter: 30s }
 ```
-Waits before the workload starts: from the run start, or in a sequence from the end of the
-workload before. `duration` and `stages` count from the delayed start.
+Waits before the entry starts: from the run start, or in a sequence from the end of the
+entry before. Its `stages` and a user's own `duration` count from the delayed start; the
+test's `duration` does not move.
 
-### Target rate for a workload
+### Target rate for a flow
 JMeter: Constant Throughput Timer, Precise Throughput Timer (at thread group level)
 ```yaml
-- { flow: shop, users: 20, duration: 10m, maxRate: 600/min, rateScope: workload }
+- { flow: shop, stages: [{ users: 20 }], maxRate: 600/min, rateScope: workload }
 ```
 At most this many requests per time; each request waits for its turn. `rateScope: workload`
-(default) shares the rate between all users of the workload, like the timer's "all active
+(default) shares the rate between all users of the entry, like the timer's "all active
 threads in current thread group (shared)"; `user` gives each user the rate, like "this
 thread only". Turns are evenly spaced, so this is the Precise Throughput Timer's behaviour.
 
@@ -499,17 +713,19 @@ JMeter: Constant Throughput Timer placed inside a controller
 - throttle: 120/min                       # or { rate: 120/min, scope: user }
 ```
 Users pass this step at most at the rate, so the steps after it in the same loop run at most
-that often. Shared by every user that runs the step (across workloads) unless `scope: user`.
-Validation runs do not wait.
+that often. Shared by every user that runs the step (across the flows of a test) unless
+`scope: user`. Validation runs do not wait.
 
 ### Load from the command line
 JMeter: `-J` properties read by the thread group (`${__P(users)}`)
 ```bash
-bt run plan.yaml --users 50 --ramp-up 1m --duration 10m --rate 20/s --workload checkout
+bt run plan.yaml --test load --users 50 --ramp-up 1m --duration 10m --rate 20/s --workload checkout
+bt run plan.yaml --test load --profile acceptance
 ```
-`--users`/`--ramp-up` apply to closed workloads and turn `stages` into a plain ramp;
-`--rate` applies to open workloads and makes the rate constant; `--duration` to both.
-`--workload` limits the change to the workload with that name.
+`--test` is required. `--profile` replaces the test's profile. `--duration` replaces the
+test's duration. `--users` and `--ramp-up` replace a closed entry's stages by one stage;
+`--rate` replaces an open entry's stages by one constant rate. `--workload` limits
+`--users`, `--ramp-up` and `--rate` to the entry with that name.
 
 ## Extract and assert (WP4)
 
@@ -666,7 +882,7 @@ uses one more 8-byte cursor per user, only in plans that use it.
 
 Both write a variable whenever the step executes. Counters wrap at the inclusive maximum;
 without a maximum overflow fails the test. Counter increments must be positive. `perUser`
-defaults true; false shares a cursor across users/workloads executing that source. Formats
+defaults true; false shares a cursor across the users and flow entries executing that source. Formats
 are 1–64 zeroes. Seeded random streams repeat for the same user/draw indices, not the Java
 RNG's exact sequence. Shared-stream assignment to users depends on scheduling.
 
@@ -682,7 +898,7 @@ JMeter: CSVDataSet; random-order CSV plugin (review ordering on import).
     seed: 42
     onEnd: stopUser
 ```
-Sharing is `all` (alias `shared`, default), `workload`, or `user` (alias `perUser`).
+Sharing is `all` (alias `shared`, default), `workload` (one flow entry of a test), or `user` (alias `perUser`).
 `header` defaults true when variable names are omitted; with explicit `variables`, true
 skips the first record. `header: false` requires explicit names. Quoting defaults true,
 including doubled quotes and multiline fields; false treats quotes literally. Delimiters
@@ -705,7 +921,8 @@ a thread group.
 profiles:
   acceptance:
     default: true
-    variables: {baseUrl: 'https://${host}'}
+    http: {baseUrl: 'https://${host}'}
+    variables: {region: eu}
     files:
       - env/acceptance.yaml            # .yaml / .yml / .json / .xml: values become variables
       - data/users.csv                 # .csv: the first row names the columns
@@ -721,7 +938,8 @@ error; an empty value is empty text. In an XML file the elements under the root 
 variables, nested elements by their path, the trimmed text as value; attributes are
 ignored. Values are plain text (`${...}` in a file is not filled in), set when a user
 starts, files in order, then the profile's own `variables`, which win on a clash and can
-use file values. A name set twice in one file is an error.
+use file values, then the flow's `overrides.variables`. Settings such as `http.baseUrl` can
+use them too. A name set twice in one file is an error.
 
 CSV files: a user under the profile reads the next row of each file when it starts (so a
 flow's `setup` sees it) and again at the start of every later iteration, as a `csv` step
@@ -809,7 +1027,7 @@ JMeter: `ctx.getThreadNum()`, `vars.getIteration()`, `ctx.getThreadGroup().getNa
 vu.number; vu.iteration; vu.workload; vu.startedAt
 ```
 `vu.number` (alias `vu.id`) counts from 1 across the run; `vu.iteration` from 0.
-`vu.workload` is empty in test setup and teardown.
+`vu.workload` is the name of the user's flow entry in the test; empty in test setup and teardown.
 
 ### Cookies
 JMeter: `CookieManager` from a script (`ctx.getCurrentSampler().getCookieManager()`).
@@ -854,17 +1072,19 @@ encoding; `TextDecoder` takes any WHATWG encoding label; `console` writes to `lo
 ### Time limit
 JMeter: none (a hung JSR223 element hangs the thread).
 ```yaml
-defaults: {scripts: {timeout: 2s}}
+profiles:
+  local: {scripts: {timeout: 2s}}
 ```
-Each script call may run this long (default 5s). One watchdog thread per run stops a call
-that runs over, which counts as a failed step; the user goes on as `onError` says.
+Each script call may run this long (default 5s), set on the profile of the run. One watchdog
+thread per run stops a call that runs over, which counts as a failed step; the user goes on
+as the flow's `onError` says.
 
 Start-up: the scripts are compiled once, for the up-front check. That engine runs test
 setup and teardown; the worker threads start from V8's code cache of it rather than
 compiling again.
 
 Memory: plans without a script start no V8 and add one 8-byte `None` pointer per user. With
-a script, each user has one 48-byte allocation plus a copy of its workload's name (`vu`,
+a script, each user has one 48-byte allocation plus a copy of its flow entry's name (`vu.workload`,
 `stop`). Each worker thread has one V8 isolate, shared by its users; the run has one
 watchdog thread and, once a script appends to a file, one writer thread.
 
@@ -889,18 +1109,18 @@ What is converted today:
 
 | JMeter | Plan |
 |---|---|
-| Test plan, user defined variables | plan name, variables of the default profile |
-| HTTP Request Defaults (server, timeouts, protocol version) | `defaults.http`; the most used server becomes `baseUrl` |
-| HTTP Header Manager at any level, headers on a sampler | request `headers`; headers every request shares move to `defaults.headers` |
-| HTTP Cookie Manager | cookies on; without one, `defaults.cookies.enabled: false` |
-| Thread group, Open Model Thread Group, plugin thread groups with the standard settings; BreakTest tests and workloads | `flows`, `tests` with users, ramp-up, duration, iterations, pacing, error action, new user each iteration; start delay as `startAfter`; BreakTest `threadsPhase(users, seconds)` and open model schedules (`rate`, `random_arrivals`, `even_arrivals`, `pause`) as `stages`; "Run Thread Groups consecutively" as `order: sequence`; `${__P(name,default)}` as its default |
-| HTTP request | `request`: method, `path` or `url`, `query`, `form`, raw `body`, `multipart`, file body, `followRedirects: true` when the sampler follows redirects, keep-alive, timeouts, encoding, version |
+| Test plan, user defined variables | plan name, variables of the one profile an import writes (`default`) |
+| HTTP Request Defaults (server, timeouts, protocol version) | the profile's `http`; the most used server becomes `baseUrl`; `version` only when it is not `auto` |
+| HTTP Header Manager at any level, headers on a sampler | request `headers`; headers every request shares move to the profile's `headers` |
+| HTTP Cookie Manager | cookies on; without one, `cookies: false` on the profile |
+| Thread group, Open Model Thread Group, plugin thread groups with the standard settings; BreakTest tests and workloads | `flows`, and `tests` with one entry per thread group: users and ramp-up as one stage, loop count as `loops`, pacing, new user each iteration; the error action as the flow's `onError`; start delay as `startAfter`; BreakTest `threadsPhase(users, seconds)` and open model schedules (`rate`, `random_arrivals`, `even_arrivals`, `pause`) as `stages`; "Run Thread Groups consecutively" as `order: sequence`; `${__P(name,default)}` as its default. The test's `duration` is when its last thread group ends (1h when one does not say); a thread group that ends earlier gets a last stage of `{users: 0}` (open: `{rate: 0}`) |
+| HTTP request | `request`: `name` when it differs from the path, method, `path` or `url`, `query`, `form`, raw `body`, `multipart`, file body, `followRedirects: true` when the sampler follows redirects, keep-alive, timeouts, encoding, version |
 | Transaction (with BreakTest delay and pacing), Parallel, Loop, If, While, ForEach, Simple controller | `transaction`, `parallel`, `repeat`, `if`, `while`, `forEach`, `group`; simple Groovy and JEXL conditions (`${__groovy("${x}" != "0")}`, `vars.get`, `Math.random() < p`) and the fork's structured conditions become native conditions |
 | Fork Controller (BreakTest fork), bzm Parallel Controller | `background` with its options; `parallel` (in a transaction with `PARENT_SAMPLE`) |
-| Module, Include, Test Fragment, Switch, Random, Interleave, Weighted Switch, Throughput, Runtime, Once Only controller | `call` with `fragments`, `choose`, `percent`, `timeBox`, `once`; Random Order and Critical Section become a `group` with a review note |
+| Module, Include, Test Fragment, Switch, Random, Interleave, Weighted Switch, Throughput, Runtime, Once Only controller | `call` with `shared.transactions`, `choose`, `percent`, `timeBox`, `once`; Random Order and Critical Section become a `group` with a review note |
 | `__jm__<loop>__idx` | the loop's `index` (Loop controller, thread group) or a counter set in the loop (While, ForEach) |
 | Constant, Uniform Random, Gaussian Random, Poisson timer, also with `${variables}`; Flow Control Action pause | `think` before every sampler in the timer's scope |
-| Constant Throughput Timer, Precise Throughput Timer | at the top of a thread group or the plan: the workload's `maxRate` (`rateScope: user` for "this thread only"); in a controller or sampler: a `throttle` step there |
+| Constant Throughput Timer, Precise Throughput Timer | at the top of a thread group or the plan: the flow entry's `maxRate` (`rateScope: user` for "this thread only"); in a controller or sampler: a `throttle` step there |
 | Regex (also templates and "Apply to: variable"), JSON, Boundary, CSS, XPath and XPath2 extractors (namespaces, fragments) | `extract` with `from`, `template`, `which`, `required`, `compat: jmeterNames` |
 | Response assertion on body, code, headers, URL, request headers or a variable, with NOT, OR and Ignore Status; Size, XPath, XPath2, JSONPath (also inverted) and Duration assertions | `assert` with `in`, `not`, `status`, `size`, `duration`; an XPath assertion is an XPath extractor with `required: true` |
 | Counter (also reset each iteration), Random Variable, User Parameters (one value set) | `counter`, `random`, `set` |
@@ -918,7 +1138,13 @@ Known differences:
   functions map to WP5 native calls; unknown calls remain visible and fail `bt check`.
 - A Constant Throughput Timer inside a controller with several samplers becomes one `throttle`
   at the controller's start with the rate divided by the number of samplers (review note).
-  "All active threads" (calcMode 1 and 3) is shared per workload, not across thread groups.
+  "All active threads" (calcMode 1 and 3) is shared per flow entry, not across thread groups.
+- "Stop Thread" and "Stop Test" on a sampler error have no flow setting: the flow gets the
+  default `onError: stop` (the iteration ends) and a review note; add `endIfFailed: user` or
+  `endIfFailed: test` where needed. A scenario that was disabled is written as a test like
+  any other, with a note: a plan has no disabled tests.
+- A bzm Parallel Controller or the fork's Parallel Controller with a limit of 100 writes no
+  `maxConcurrency` (100 is the default).
 - Groovy conditions comparing quoted text with `<` or `>` are left for review: Groovy compares
   text, a plan compares numbers. Response Assertion "not" together with "or", the response
   message field, and boolean or negated XPath assertions are left for review.
@@ -932,7 +1158,7 @@ convert it in the matching file of `crates/bt-import/src/convert/`, add it to
 `crates/bt-import/tests/fixtures/make_classic.py` with an assertion in `tests/import.rs`,
 and add a row above.
 
-WP5 import notes: CSV headers, quoting and workload sharing are mapped; counters and random
+WP5 import notes: CSV headers, quoting and thread-group sharing are mapped; counters and random
 variables use native steps at their enclosing controller entry. Nonliteral generator bounds,
 reset-on-thread-group-iteration and non-zero-padding formats are explicitly reported for
 review rather than guessed. Random CSV plugins are marked for ordering review. Missing
@@ -945,7 +1171,10 @@ effects, literal JSONPath dollar signs and scoped data settings.
 ## Recording, curl import and correlation (WP8)
 
 None of these add to the plan format: they write plans with the requests, `extract` and
-`${variables}` described above.
+`${variables}` described above, in the written order (test, profile, shared header sets,
+flow): one profile `recorded` with the base URL in its `http`, one test `recorded` that runs
+the flow once (`duration: 1h`, `loops: 1`), a `rec` id on every request of a HAR import or a
+recording, and a request `name` only where it differs from the path.
 
 ### curl import
 JMeter: none (the fork's "Import from cURL")
@@ -960,12 +1189,12 @@ printed. Taken over: `-X`, `-H` (also `@file`), `-d`/`--data`/`--data-ascii`/`--
 `--data-binary`/`--data-urlencode` (all forms, joined with `&`, `@file` read beside the plan;
 form bodies become `form:`), `--json`, `-G`, `-I`, `-F`/`--form-string` (fields, `@file` uploads
 saved to `files/`, `<file` contents, `;type=`, `;filename=`), `-T`, `-u` (with `--digest`) as
-`defaults.http.auth`, `--oauth2-bearer`, `-b name=value` as a `Cookie` header (a cookie file is
+the profile's `http.auth`, `--oauth2-bearer`, `-b name=value` as a `Cookie` header (a cookie file is
 reported), `-A`, `-e`, `-x` with credentials and `--proxy-user`/`--noproxy` as
-`defaults.http.proxy`, `--resolve` as `defaults.http.hosts`, `--connect-timeout` and `--max-time`
+the profile's `http.proxy`, `--resolve` as `http.hosts`, `--connect-timeout` and `--max-time`
 as `connectTimeout`/`responseTimeout`, `-L` as `followRedirects: true`, `--http1.1`/`--http2`/
 `--http3` as `version`, `--cert`/`--key` as `clientCertificate`, `--url`, `--url-query`.
-`-k` is reported (run with `bt run --insecure`); `--compressed` is what the engine does anyway;
+`-k` is reported (run with `--insecure`); `--compressed` is what the engine does anyway;
 output and progress options are ignored; anything else is listed as left out. In the Studio:
 Import HAR… (⌘I) → **Paste curl**.
 
@@ -973,7 +1202,6 @@ Import HAR… (⌘I) → **Paste curl**.
 JMeter: none built in (the fork's predefined correlations; Correlation Recorder plugin)
 ```yaml
 - request:
-    name: /login.aspx
     path: /login.aspx
     extract:
       aspnet_viewstate:
@@ -1040,7 +1268,7 @@ signed by that authority; the browser can speak HTTP/1.1 or HTTP/2, and so can t
 outside `--host` are forwarded but not recorded; `--exclude-host` hosts are not recorded and
 their HTTPS is passed through unopened. Type a transaction name and Enter to start a transaction;
 `stop`, Ctrl+D, Ctrl+C or `http://bt.recorder/stop` ends the recording. The recording is kept as
-`plan.har` and imported like a HAR file, so transactions, parallel waves, header profiles,
+`plan.har` and imported like a HAR file, so transactions, parallel waves, shared header sets,
 correlation and the pauses between transactions (as recorded) are the same. `--insecure` accepts
 self-signed servers. In the Studio: Import HAR… → **Record**, with a field to start transactions
 and **Stop and import**, which continues with the HAR steps. Markers can also come from any tool:
@@ -1052,8 +1280,8 @@ bodies that are not text.
 UI mode edits the same YAML used by the CLI. Request tabs include typed extractor and
 assertion controls, including `which: all`, alternate sources and nested `not` checks.
 Advanced settings expose response retention/reporting and scoped transport options.
-Workload forms edit `startAfter`, `maxRate`, `rateScope` and ramp/hold `stages`; tests
-expose sequential order and lifecycle flows. The add menu includes the native flow and
+Test forms edit `startAfter`, `maxRate`, `rateScope` and `stages`; tests
+expose sequential order and lifecycle flows. (The forms are being moved to format version 3.) The add menu includes the native flow and
 data steps, and both editors suggest native template functions and scoped variables.
 
 Edits preserve unrelated YAML nodes and comments. Recursive sections are expanded on
@@ -1093,12 +1321,13 @@ even when rows have different numbers of extras. This also applies when
 `header: true` skips the header. Rows missing selected columns remain errors.
 When variables are inferred from the header, the existing exact-width check remains.
 
-### Validation without tests
+### Validation without a test
 
-`bt validate plan.yaml` (including Studio’s Validate action) runs each flow once with
-one user when the plan has no tests. It uses the default profile, or `--profile`,
-and does not add a test to the YAML. Load runs still require a test; an
-explicit `--test` must name an existing test.
+`bt validate plan.yaml` (including Studio’s Validate action) runs each flow of the plan
+once with one user, whether the plan has tests or not; `--test` limits it to the flows of
+that test. Each flow runs under its own `profile`, or the default one; `--profile` replaces
+both. It does not add a test to the YAML. Load runs always need `--test`, which must name
+an existing test.
 
 ## Pack a plan (WP16)
 
@@ -1108,7 +1337,7 @@ JMeter: none (k6 `archive`).
 bt pack plan.yaml                     # writes plan.btz next to it
 bt pack shop/                         # a project folder: writes shop.btz beside it
 bt pack plan.yaml -o out/shop.btz --include 'data/extra/*.json' --params staging.yaml
-bt run shop.btz                       # also bt check, bt validate and bt mcp (plan_open)
+bt run shop.btz --test load           # also bt check, bt validate and bt mcp (plan_open)
 ```
 Packs the plan and every file it names into one `.btz`: included files, CSV data, script
 files, request body files, uploads, the client certificate and key, and files that scripts

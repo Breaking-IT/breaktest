@@ -31,12 +31,18 @@ fn run(name: &str, yaml: &str, options: Options) -> Summary {
     let loaded = bt_plan::check(&path);
     let problems: Vec<String> = loaded.diagnostics.iter().filter(|d| d.severity == bt_plan::Severity::Error).map(|d| d.to_string()).collect();
     assert!(problems.is_empty(), "{}", problems.join("\n"));
-    let program = bt_engine::compile(&loaded).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
+    // A load run names its test: the plan's first one unless the options say otherwise.
+    let mut options = options;
+    if options.test.is_none() && !options.validate {
+        options.test = loaded.plan.as_ref().and_then(|plan| plan.tests.keys().next().cloned());
+    }
+    let target = bt_engine::Target { test: options.test.as_deref(), profile: None, validate: options.validate };
+    let program = bt_engine::compile_for(&loaded, &target).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
     bt_engine::run(Arc::new(program), &options).unwrap()
 }
 
 fn options() -> Options {
-    Options { test: None, profile: None, workers: Some(2), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None }
+    Options { test: None, workers: Some(2), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None }
 }
 
 fn count(summary: &Summary, kind: Kind, name: &str) -> (u64, u64) {
@@ -44,13 +50,15 @@ fn count(summary: &Summary, kind: Kind, name: &str) -> (u64, u64) {
 }
 
 const SHOP: &str = r#"
-version: 2
+version: 3
 name: Shop
-defaults:
-  http:
-    baseUrl: BASE
-headerProfiles:
-  api: {Accept: application/json}
+profiles:
+  local:
+    http:
+      baseUrl: BASE
+shared:
+  headers:
+    api: {Accept: application/json}
 flows:
   buy:
     steps:
@@ -90,8 +98,9 @@ flows:
       - request: {name: Compressed, path: /gzip, extract: {token: {jsonpath: $.token}}, assert: [{contains: abc123}]}
 tests:
   load:
-    workloads:
-      - {flow: buy, users: 4, iterations: 5}
+    duration: 30s
+    flows:
+      - {flow: buy, loops: 5, stages: [{users: 4}]}
 "#;
 
 #[test]
@@ -111,9 +120,9 @@ fn new_user_each_iteration_loses_the_session() {
     // The order belongs to the session cookie set by Pay. A new user per iteration must not
     // carry it over, so asking for the previous order in the next iteration is refused.
     let yaml = r#"
-version: 2
+version: 3
 name: Sessions
-defaults: {http: {baseUrl: BASE}}
+profiles: {local: {http: {baseUrl: BASE}}}
 flows:
   main:
     steps:
@@ -121,8 +130,8 @@ flows:
       - request: {name: 'Seen ${seen}', path: /api/home}
       - request: {name: Pay, method: POST, path: /api/checkout, body: {json: {email: a@b.c}}, extract: {orderId: {jsonpath: $.id}}}
 tests:
-  keep: {workloads: [{flow: main, users: 1, iterations: 3}]}
-  fresh: {enabled: false, workloads: [{flow: main, users: 1, iterations: 3, newUserEachIteration: true}]}
+  keep: {duration: 30s, flows: [{flow: main, loops: 3}]}
+  fresh: {duration: 30s, flows: [{flow: main, loops: 3, newUserEachIteration: true}]}
 "#
     .replace("BASE", &server());
     let keep = run("keep", &yaml, options());
@@ -135,11 +144,12 @@ tests:
 #[test]
 fn failures_are_counted_with_their_reason() {
     let yaml = r#"
-version: 2
+version: 3
 name: Failing
-defaults: {http: {baseUrl: BASE, responseTimeout: 100ms}}
+profiles: {local: {http: {baseUrl: BASE, responseTimeout: 100ms}}}
 flows:
   main:
+    onError: continue
     steps:
       - transaction:
           name: Broken
@@ -150,7 +160,7 @@ flows:
             - request: {name: Too slow, path: /slow}
       - request: {name: Refused, url: 'http://127.0.0.1:1/'}
 tests:
-  one: {workloads: [{flow: main, users: 1, iterations: 1}]}
+  one: {duration: 30s, flows: [{flow: main, loops: 1}]}
 "#
     .replace("BASE", &server());
     let summary = run("failing", &yaml, options());
@@ -167,17 +177,18 @@ tests:
 #[test]
 fn duration_pacing_and_open_model_hold_their_rate() {
     let yaml = r#"
-version: 2
+version: 3
 name: Rates
-defaults: {http: {baseUrl: BASE}}
+profiles: {local: {http: {baseUrl: BASE}}}
 flows:
   ping: {steps: [{request: {name: Ping, path: /api/home}}]}
   arrive: {steps: [{request: {name: Arrive, path: /api/home}}]}
 tests:
   timed:
-    workloads:
-      - {flow: ping, users: 5, duration: 2s, pacing: {fixed: 100ms}}
-      - {flow: arrive, rate: 20/s, duration: 2s}
+    duration: 2s
+    flows:
+      - {flow: ping, pacing: 100ms, stages: [{users: 5}]}
+      - {flow: arrive, model: open, stages: [{rate: 20/s}]}
 "#
     .replace("BASE", &server());
     let summary = run("rates", &yaml, options());
@@ -193,11 +204,12 @@ tests:
 #[test]
 fn scripts_hooks_and_conditions_run_per_user() {
     let yaml = r#"
-version: 2
+version: 3
 name: Scripted
-defaults: {http: {baseUrl: BASE}}
+profiles: {local: {http: {baseUrl: BASE}}}
 flows:
   main:
+    onError: continue
     steps:
       - script:
           inline: |
@@ -237,7 +249,7 @@ flows:
             - script: {inline: 'fail("title was " + response.json().title)'}
       - script: {inline: 'undefinedFunction()'}
 tests:
-  one: {workloads: [{flow: main, users: 3, iterations: 2}]}
+  one: {duration: 30s, flows: [{flow: main, loops: 2, stages: [{users: 3}]}]}
 "#
     .replace("BASE", &server());
     let dir = std::env::temp_dir().join(format!("bt-e2e-{}-scripted", std::process::id()));
@@ -262,9 +274,9 @@ fn uploads_and_character_sets_go_out_as_a_browser_sends_them() {
     // Bytes that look like multipart framing must pass through untouched.
     std::fs::write(dir.join("photo.bin"), b"ab\r\n--cd\0").unwrap();
     let yaml = r#"
-version: 2
+version: 3
 name: Uploads
-defaults: {http: {baseUrl: BASE}}
+profiles: {local: {http: {baseUrl: BASE}}}
 flows:
   main:
     steps:
@@ -323,7 +335,7 @@ flows:
           body: 'café'
           assert: [{jsonpath: $.hex, equals: '636166c3a9'}]
 tests:
-  one: {workloads: [{flow: main, users: 1, iterations: 1}]}
+  one: {duration: 30s, flows: [{flow: main, loops: 1}]}
 "#
     .replace("BASE", &server());
     let summary = run("uploads", &yaml, options());
@@ -388,13 +400,14 @@ fn proxy_fixed_hosts_keep_alive_and_connect_timeout() {
     // `direct.test` does not exist in DNS: the plan gives it an address, and it bypasses the proxy.
     let yaml = format!(
         r#"
-version: 2
+version: 3
 name: Connections
-defaults:
-  http:
-    baseUrl: http://127.0.0.1:{port}
-    hosts: {{direct.test: 127.0.0.1}}
-    proxy: {{url: 'http://127.0.0.1:{proxy_port}', username: proxyuser, password: proxypass, exclude: [direct.test]}}
+profiles:
+  local:
+    http:
+      baseUrl: http://127.0.0.1:{port}
+      hosts: {{direct.test: 127.0.0.1}}
+      proxy: {{url: 'http://127.0.0.1:{proxy_port}', username: proxyuser, password: proxypass, exclude: [direct.test]}}
 flows:
   main:
     steps:
@@ -404,7 +417,7 @@ flows:
       - request: {{name: Kept, path: /headers, assert: [{{status: 200}}]}}
       - request: {{name: Unreachable, url: 'http://10.255.255.1:81/', connectTimeout: 300ms}}
 tests:
-  one: {{workloads: [{{flow: main, users: 1, iterations: 2}}]}}
+  one: {{duration: 30s, flows: [{{flow: main, loops: 2}}]}}
 "#
     );
     let summary = run("connections", &yaml, options());
@@ -420,15 +433,16 @@ tests:
 #[test]
 fn authorization_and_cache_work_per_user() {
     let yaml = r#"
-version: 2
+version: 3
 name: Managers
-defaults:
-  http:
-    baseUrl: BASE
-    cache: true
-    auth:
-      - {url: BASE/auth/basic, username: '${user}', password: secret}
-      - {url: BASE/auth/digest, username: anna, password: secret, mechanism: digest}
+profiles:
+  local:
+    http:
+      baseUrl: BASE
+      cache: true
+      auth:
+        - {url: BASE/auth/basic, username: '${user}', password: secret}
+        - {url: BASE/auth/digest, username: anna, password: secret, mechanism: digest}
 flows:
   main:
     steps:
@@ -442,7 +456,7 @@ flows:
       - request: {name: Fresh again, path: /cached/fresh, assert: [{status: 304}]}
       - request: {name: No credentials here, path: /api/home, assert: [{status: 200}]}
 tests:
-  one: {workloads: [{flow: main, users: 1, iterations: 1}]}
+  one: {duration: 30s, flows: [{flow: main, loops: 1}]}
 "#
     .replace("BASE", &server());
     let summary = run("managers", &yaml, options());
@@ -467,14 +481,16 @@ fn csv_contains_every_request_and_transaction() {
 
 #[test]
 fn header_groups_merge_in_order_case_insensitively_before_request_headers() {
-    let yaml=r#"version: 2
+    let yaml=r#"version: 3
 name: Header precedence
-defaults:
-  http: {baseUrl: BASE}
-  headers: {X-Shared: default, X-Default: retained}
-headerProfiles:
-  first: {x-shared: first, X-First: retained}
-  last: {X-SHARED: last}
+profiles:
+  local:
+    http: {baseUrl: BASE}
+    headers: {X-Shared: default, X-Default: retained}
+shared:
+  headers:
+    first: {x-shared: first, X-First: retained}
+    last: {X-SHARED: last}
 flows:
   main:
     steps:
@@ -491,7 +507,8 @@ flows:
           assert: [{jsonpath: '$["x-shared"]', equals: request}]
 tests:
   smoke:
-    workloads: [{flow: main, users: 1, iterations: 1}]
+    duration: 30s
+    flows: [{flow: main, loops: 1}]
 "#;
     let summary=run("header-order",&yaml.replace("BASE",&server()),options());
     assert_eq!(summary.requests(),2);
@@ -501,7 +518,7 @@ tests:
 #[test]
 fn runtime_think_time_waits_in_runs_but_not_validation() {
     let yaml = format!(r#"
-version: 2
+version: 3
 name: Dynamic delay
 flows:
   main:
@@ -511,7 +528,8 @@ flows:
       - request: {{name: After pause, url: '{}/api/home'}}
 tests:
   test:
-    workloads: [{{flow: main, users: 1, iterations: 1}}]
+    duration: 30s
+    flows: [{{flow: main, loops: 1}}]
 "#, server());
     let summary = run("dynamic-delay", &yaml, options());
     assert_eq!(count(&summary, Kind::Request, "After pause"), (1, 0));
@@ -529,7 +547,7 @@ tests:
 
 #[test]
 fn native_extractors_and_brotli_need_no_javascript() {
-    let yaml=r#"version: 2
+    let yaml=r#"version: 3
 name: Native extraction
 flows:
   main:
@@ -553,7 +571,7 @@ flows:
             - {jsonpath: '$["x-hidden"]', equals: 'html&value'}
             - {jsonpath: '$["x-token"]', equals: brotli-decoded}
 tests:
-  test: {workloads: [{flow: main, users: 1, iterations: 1}]}
+  test: {duration: 30s, flows: [{flow: main, loops: 1}]}
 "#;
     let summary=run("native-extraction",&yaml.replace("BASE",&server()),options());
     assert_eq!(summary.requests(),3);assert_eq!(summary.errors(),0);
@@ -561,7 +579,7 @@ tests:
 
 #[test]
 fn native_transaction_delay_and_pacing_exclude_waits_from_transaction_sample() {
-    let yaml=r#"version: 2
+    let yaml=r#"version: 3
 name: Native timing
 flows:
   main:
@@ -574,7 +592,7 @@ flows:
           pacing: 300ms
           steps: [{request: {url: BASE/api/home}}]
 tests:
-  test: {workloads: [{flow: main, users: 1, iterations: 1}]}
+  test: {duration: 30s, flows: [{flow: main, loops: 1}]}
 "#;
     let summary=run("native-transaction-timing",&yaml.replace("BASE",&server()),options());
     assert_eq!(summary.errors(),0);assert!(summary.elapsed.as_millis()>=400);
@@ -586,10 +604,11 @@ tests:
 
 #[test]
 fn templates_call_functions_and_evaluate_expressions() {
-    let yaml = r#"version: 2
+    let yaml = r#"version: 3
 name: Template functions
-defaults:
-  http: {baseUrl: BASE}
+profiles:
+  local:
+    http: {baseUrl: BASE}
 flows:
   main:
     steps:
@@ -607,7 +626,8 @@ flows:
             - {jsonpath: '$["x-sum"]', equals: "n=3"}
 tests:
   smoke:
-    workloads: [{flow: main, users: 2, iterations: 2}]
+    duration: 30s
+    flows: [{flow: main, loops: 2, stages: [{users: 2}]}]
 "#;
     let summary = run("template-functions", &yaml.replace("BASE", &server()), options());
     assert_eq!((summary.requests(), summary.errors()), (4, 0));

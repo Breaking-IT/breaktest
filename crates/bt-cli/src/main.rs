@@ -50,13 +50,13 @@ enum Command {
         #[arg(long)]
         strict: bool,
     },
-    /// Run test flows (or all flows when no tests exist) once and show each request.
+    /// Run every flow once (with `--test`, the flows of that test) and show each request.
     Validate {
         plan: PathBuf,
         #[command(flatten)]
         target: Target,
     },
-    /// Run a test and print the results.
+    /// Run the test named by `--test` and print the results.
     Run {
         plan: PathBuf,
         #[command(flatten)]
@@ -223,7 +223,7 @@ enum Command {
     },
     /// Print the JSON Schema of the plan format, for editors.
     Schema {
-        /// Schema of an included file (a list of steps) instead of a whole plan.
+        /// Schema of a shared transaction file (`shared/transactions/`) or an included file: a list of steps.
         #[arg(long, conflicts_with = "flow")]
         fragment: bool,
         /// Schema of a flow file in a project's `flows/` folder.

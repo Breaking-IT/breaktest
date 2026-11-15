@@ -526,11 +526,12 @@ impl Converter<'_> {
             "ParallelSampler" => {
                 let mut parallel = Map::new();
                 let limit = element.text("MAX_THREAD_NUMBER").trim().parse::<u32>().ok().filter(|n| *n > 0);
+                // Without a limit every child runs at once: the default of 100 covers that
+                // unless there are more children. 100 itself is the default and is left out.
                 let max = match limit {
                     Some(limit) if element.flag("LIMIT_MAX_THREAD_NUMBER", false) => limit,
-                    _ => steps.len().max(1) as u32,
+                    _ => (steps.len() as u32).max(100),
                 };
-                // 100 is the default and is left out.
                 if max != 100 {
                     parallel.insert("maxConcurrency".into(), json!(max));
                 }

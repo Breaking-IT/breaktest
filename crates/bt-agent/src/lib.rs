@@ -18,15 +18,26 @@ pub const GUIDE: &str = r#"# BreakTest agent guide
 Start with plan_open, plan_outline and plan_check. Node paths are arrays such as
 ["flows","shop","steps","0","request","path"]. Read node_get before editing.
 Every edit requires expectedText equal to the latest document text returned by plan_open.
-Projects: a folder with breaktest.yaml (settings, headerProfiles, profiles, tests). Each flow is
-a file flows/<id>.yaml (name, setup, steps, teardown) and each shared block shared/<id>.yaml
-(steps, run with `call: <id>`). Pass `file` (for example "flows/checkout.yaml") to plan_open and
-the node/patch tools to work on one; paths are then inside that file, e.g. ["steps","0","request"].
-Outline nodes and diagnostics name their file. Every relative path (CSV, scripts, include) is
-relative to the project folder. Add or remove flows and shared blocks with file_create and
-file_delete instead of writing them into breaktest.yaml. Run events carry sourceFile and
-sourceFilePath for steps written in flow and shared files. Tests (`tests:`) say how many users
-run which flow; validate and run_start take `test` to pick one.
+Plans are format version 3 (`version: 3`), written in the order tests, profiles, shared, flows.
+A profile holds the settings requests start from (`http` with baseUrl and timeouts, `headers`,
+`cookies`, `scripts`, `variables`, `files`); there is no top-level `defaults`. A flow can replace
+profile settings under `overrides` (http, headers, variables), name the `profile` its validation
+runs use, and set `onError: continue` (default `stop`: a failed step ends the iteration).
+`shared.headers.<id>` are header sets a request adds with `useHeaders: [id]`;
+`shared.transactions.<id>` are steps run with `call: <id>`. A request's name defaults to its path.
+A test has a required `duration` (the hard stop), an optional `profile` and `flows`, a list of
+`{flow, stages, loops, duration, pacing}` entries: closed stages are `{users, ramp, hold}`, with
+`model: open` they are `{rate, rampTo, ramp}`; the last stage holds until the test ends.
+Projects: a folder with breaktest.yaml (tests, profiles). Each flow is a file flows/<id>.yaml
+(name, profile, onError, overrides, setup, steps, teardown), each shared transaction
+shared/transactions/<id>.yaml (steps, run with `call: <id>`) and each header set
+shared/headers/<id>.yaml (a mapping of header name to value). Pass `file` (for example
+"flows/checkout.yaml") to plan_open and the node/patch tools to work on one; paths are then
+inside that file, e.g. ["steps","0","request"]. Outline nodes and diagnostics name their file.
+Every relative path (CSV, scripts, include) is relative to the project folder. Add or remove
+flows, shared transactions and header sets with file_create and file_delete instead of writing
+them into breaktest.yaml. Run events carry sourceFile and sourceFilePath for steps written in
+flow and shared files. validate without `test` runs every flow once; run_start needs `test`.
 Use node_set for scalar fields, node_add for mapping/list entries, node_remove or node_move
 for block nodes. plan_patch replaces one unique exact text passage and preserves all other bytes.
 With Studio open, edits apply directly to the live YAML buffer and refresh its UI; then reopen.
@@ -532,11 +543,12 @@ impl Server {
         let Some(whole) = &loaded.plan else { return Ok(Vec::new()) };
         self.file_problems(&plan, &bt_plan::write::yaml(&serde_json::to_value(whole).map_err(err)?))
     }
-    /// The YAML files of the open project: the manifest, flows and shared blocks.
+    /// The YAML files of the open project: the manifest, flows, shared transactions and
+    /// header sets.
     fn project_files(&self) -> Vec<Value> {
         let Some(root) = &self.project else { return Vec::new() };
         let mut out = vec![json!({"file":bt_plan::load::MANIFEST,"kind":"manifest"})];
-        for (folder, kind) in [("flows", "flow"), ("shared", "shared")] {
+        for (folder, kind) in [("flows", "flow"), ("shared/transactions", "shared"), ("shared/headers", "headers")] {
             let mut names: Vec<String> = fs::read_dir(root.join(folder)).into_iter().flatten().flatten()
                 .filter_map(|e| e.file_name().to_str().map(str::to_owned))
                 .filter(|n| n.ends_with(".yaml") || n.ends_with(".yml"))
@@ -584,15 +596,17 @@ impl Server {
         self.notify_studio(&[&path]);
         Ok(json!({"status":"saved","path":path,"file":self.relative(&path),"text":next}))
     }
-    /// A new flow (`flows/<id>.yaml`) or shared block (`shared/<id>.yaml`) in a project.
+    /// A new flow (`flows/<id>.yaml`), shared transaction (`shared/transactions/<id>.yaml`) or
+    /// header set (`shared/headers/<id>.yaml`) in a project.
     fn file_create(&self, args: &Value) -> Result<Value> {
+        const WHERE: &str = "file is flows/<id>.yaml, shared/transactions/<id>.yaml or shared/headers/<id>.yaml";
         let root = self.project.clone().ok_or("file_create adds a file to a project; open a project folder first")?;
         let file = string(args, "file")?;
         let text = string(args, "text")?;
-        let (folder, name) = file.split_once('/').ok_or("file is flows/<id>.yaml or shared/<id>.yaml")?;
-        let id = name.strip_suffix(".yaml").ok_or("file is flows/<id>.yaml or shared/<id>.yaml")?;
-        if !matches!(folder, "flows" | "shared") || id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
-            return Err("file is flows/<id>.yaml or shared/<id>.yaml; the id uses letters, digits, `_` and `-`".into());
+        let (folder, name) = file.rsplit_once('/').ok_or(WHERE)?;
+        let id = name.strip_suffix(".yaml").ok_or(WHERE)?;
+        if !matches!(folder, "flows" | "shared/transactions" | "shared/headers") || id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+            return Err(format!("{WHERE}; the id uses letters, digits, `_` and `-`"));
         }
         let dir = root.join(folder);
         fs::create_dir_all(&dir).map_err(err)?;
@@ -613,13 +627,13 @@ impl Server {
         let diagnostics: Vec<_> = loaded.diagnostics.iter().filter(|d| d.file == path).collect();
         Ok(json!({"status":"created","file":file,"diagnostics":diagnostics}))
     }
-    /// Removes a flow or shared block file of a project.
+    /// Removes a flow, shared transaction or header set file of a project.
     fn file_delete(&self, args: &Value) -> Result<Value> {
         let root = self.project.clone().ok_or("file_delete removes a file of a project; open a project folder first")?;
         let path = self.target(args)?;
         let relative = self.relative(&path);
         if !(path.starts_with(root.join("flows")) || path.starts_with(root.join("shared"))) {
-            return Err("Only flow and shared block files (flows/, shared/) can be deleted".into());
+            return Err("Only flow, shared transaction and header set files (flows/, shared/transactions/, shared/headers/) can be deleted".into());
         }
         let (text, doc) = self.read_doc(&path)?;
         if doc != Doc::Disk {
@@ -1141,7 +1155,7 @@ impl Server {
         }
         steps.drain(..index);
         value["tests"] =
-            json!({"agent":{"workloads":[{"flow":selected[1],"users":1,"iterations":1}]}});
+            json!({"agent":{"duration":"1h","flows":[{"flow":selected[1],"loops":1}]}});
         remove_stale_temporaries(path.parent().unwrap());
         let temporary = path.parent().unwrap().join(format!(
             ".bt-validate-{}-{}.yaml",
@@ -1153,8 +1167,9 @@ impl Server {
         ));
         let yaml = bt_plan::write::yaml(&value);
         atomic_write(&temporary, &yaml)?;
+        // Validation without a test runs every flow: name the temporary single-flow test.
         let mut params = args.clone();
-        params.as_object_mut().unwrap().remove("test");
+        params.as_object_mut().unwrap().insert("test".into(), json!("agent"));
         let result = self.start_plan(&params, false, temporary.clone(), yaml, false);
         match result {
             Ok(v) if v["started"] == true => {
@@ -1194,8 +1209,8 @@ impl Server {
         };
         // Validation of a project without tests runs every flow once.
         if !load && whole["tests"].as_object().is_none_or(|t| t.is_empty()) {
-            let workloads: Vec<Value> = whole["flows"].as_object().into_iter().flatten().map(|(flow, _)| json!({"flow":flow,"users":1,"iterations":1})).collect();
-            whole["tests"] = json!({"agent":{"workloads":workloads}});
+            let flows: Vec<Value> = whole["flows"].as_object().into_iter().flatten().map(|(flow, _)| json!({"flow":flow,"loops":1})).collect();
+            whole["tests"] = json!({"agent":{"duration":"1h","flows":flows}});
         }
         remove_stale_temporaries(&root);
         let temporary = root.join(format!(
@@ -1274,15 +1289,15 @@ impl Server {
                 let mut value = bt_plan::source::Source::parse(&text)
                     .map_err(|e| e.message)?
                     .value;
-                let workloads = checked
+                let flows = checked
                     .plan
                     .as_ref()
                     .unwrap()
                     .flows
                     .keys()
-                    .map(|flow| json!({"flow":flow,"users":1,"iterations":1}))
+                    .map(|flow| json!({"flow":flow,"loops":1}))
                     .collect::<Vec<_>>();
-                value["tests"] = json!({"agent":{"workloads":workloads}});
+                value["tests"] = json!({"agent":{"duration":"1h","flows":flows}});
                 bt_plan::write::yaml(&value)
             } else {
                 text
@@ -1576,13 +1591,13 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         ),
         tool(
             "file_create",
-            "Project only: create a flow (flows/<id>.yaml: name, steps, setup, teardown) or a shared block (shared/<id>.yaml: steps, run with `call: <id>`). The id is the file name. Returns the new file's diagnostics.",
+            "Project only: create a flow (flows/<id>.yaml: name, steps, setup, teardown), a shared transaction (shared/transactions/<id>.yaml: steps, run with `call: <id>`) or a header set (shared/headers/<id>.yaml: header names and values, added with `useHeaders: [<id>]`). The id is the file name. Returns the new file's diagnostics.",
             json!({"file":s,"text":s}),
             &["file", "text"],
         ),
         tool(
             "file_delete",
-            "Project only: delete a flow or shared block file. expectedText is its current text. Workloads or calls that still name it show up in the returned diagnostics.",
+            "Project only: delete a flow, shared transaction or header set file. expectedText is its current text. Tests, calls or requests that still name it show up in the returned diagnostics.",
             json!({"file":s,"expectedText":s}),
             &["file", "expectedText"],
         ),
@@ -1600,7 +1615,7 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         ),
         tool(
             "validate",
-            "Run one user/iteration, returns immediately. Poll run_status for request/response data, which can contain credentials.",
+            "Run every flow once with one user, or with `test` the flows of that test; returns immediately. Each flow runs under its own `profile` or the default one unless `profile` is given. Poll run_status for request/response data, which can contain credentials.",
             json!({"test":s,"profile":s,"timeoutSeconds":{"type":"integer","minimum":1,"maximum":120}}),
             &[],
         ),
@@ -1703,7 +1718,7 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         ),
     ];
     if allow_load {
-        out.push(tool("run_start","Start a load run, explicitly enabled at server startup; bounded by timeoutSeconds.",json!({"test":s,"profile":s,"timeoutSeconds":{"type":"integer","minimum":1,"maximum":120}}),&[]))
+        out.push(tool("run_start","Start a load run of the test named by `test` (required; the error lists the tests otherwise), explicitly enabled at server startup; bounded by timeoutSeconds.",json!({"test":s,"profile":s,"timeoutSeconds":{"type":"integer","minimum":1,"maximum":120}}),&[]))
     }
     out
 }

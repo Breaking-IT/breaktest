@@ -47,7 +47,7 @@ for protocol in $PROTOCOLS; do
     sed -e "s|URL|$url|" -e "s|VERSION|$version|" -e "s|USERS|$USERS|" -e "s|DURATION|$DURATION|" -e "s|PACING|$PACING|" "$PLAN" >"$WORK/plan.yaml"
     cp "$HERE"/*.js "$WORK"/
 
-    timer "$BT" run "$WORK/plan.yaml" --insecure --quiet >"$WORK/bt.out" 2>"$WORK/bt.time"
+    timer "$BT" run "$WORK/plan.yaml" --test keepalive --insecure --quiet >"$WORK/bt.out" 2>"$WORK/bt.time"
     requests=$(awk '/ requests in /{print $1}' "$WORK/bt.out")
     failed=$(awk '/ requests in /{print $7}' "$WORK/bt.out")
     set -- $(usage "$WORK/bt.time")

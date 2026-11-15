@@ -35,7 +35,7 @@ fn fixture(steps: &str, workloads: &str, csv: &str) -> (PathBuf, bt_plan::load::
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("data.csv"), csv).unwrap();
     let yaml = format!(
-        "version: 2\nname: Native data\ndefaults: {{http: {{baseUrl: '{}'}}}}\nprofiles:\n  local:\n    variables: {{greeting: '${{upper(hello)}}'}}\nflows:\n  main:\n    steps:\n{steps}\ntests:\n  run:\n    workloads:\n{workloads}\n",
+        "version: 3\nname: Native data\nprofiles:\n  local:\n    http: {{baseUrl: '{}'}}\n    variables: {{greeting: '${{upper(hello)}}'}}\nflows:\n  main:\n    steps:\n{steps}\ntests:\n  run:\n    duration: 30s\n    flows:\n{workloads}\n",
         server()
     );
     let path = dir.join("plan.yaml");
@@ -46,8 +46,7 @@ fn fixture(steps: &str, workloads: &str, csv: &str) -> (PathBuf, bt_plan::load::
 }
 fn options() -> Options {
     Options {
-        test: None,
-        profile: None,
+        test: Some("run".into()),
         workers: Some(2),
         insecure: false,
         validate: false,
@@ -97,7 +96,7 @@ fn functions_profiles_parameters_conditions_and_store_execute_without_v8() {
             - set: {number: '${sum(${number},1)}'}
             - request: {name: 'loop-${number}', path: /headers}
 "#,
-        "      - {flow: main, users: 1, iterations: 1}",
+        "      - {flow: main, loops: 1}",
         "",
     );
     let mut p = bt_engine::compile(&loaded).unwrap();
@@ -114,7 +113,7 @@ fn functions_profiles_parameters_conditions_and_store_execute_without_v8() {
 fn counters_have_user_and_global_scope_and_wrap() {
     let (dir, loaded) = fixture(
         "      - counter: {variable: local, start: 1, step: 1, max: 2, format: '000'}\n      - counter: {variable: shared, perUser: false, start: 10, step: 2}\n      - request: {name: '${local}/${shared}', path: /headers}",
-        "      - {flow: main, users: 2, iterations: 3}",
+        "      - {flow: main, loops: 3, stages: [{users: 2}]}",
         "",
     );
     let s = run(&loaded);
@@ -139,7 +138,7 @@ fn counters_have_user_and_global_scope_and_wrap() {
 fn seeded_random_variables_repeat_and_stay_in_range() {
     let (dir, loaded) = fixture(
         "      - random: {variable: n, min: 1, max: 10, perUser: true, seed: 42, format: '00'}\n      - request: {name: '${iteration()}/${n}', path: /headers}",
-        "      - {flow: main, users: 1, iterations: 10}",
+        "      - {flow: main, loops: 10}",
         "",
     );
     let a = run(&loaded);
@@ -156,7 +155,7 @@ fn seeded_random_variables_repeat_and_stay_in_range() {
 fn csv_header_quoting_multiline_and_eof_are_native() {
     let (dir, loaded) = fixture(
         "      - csv: {file: data.csv, header: true, quoted: true, sharing: user, onEnd: stopUser}\n      - request: {name: '${name}/${length(${value})}', path: /headers}",
-        "      - {flow: main, users: 2, iterations: 4}",
+        "      - {flow: main, loops: 4, stages: [{users: 2}]}",
         "name,value\nfirst,\"a\nb\"\nsecond,\"x, y\"\n",
     );
     assert_eq!(
@@ -168,11 +167,11 @@ fn csv_header_quoting_multiline_and_eof_are_native() {
 #[test]
 fn csv_cursor_scopes_and_random_permutation() {
     for (sharing, workloads, expected) in [
-        ("all", "      - {flow: main, users: 2, iterations: 4}", 3),
-        ("user", "      - {flow: main, users: 2, iterations: 4}", 6),
+        ("all", "      - {flow: main, loops: 4, stages: [{users: 2}]}", 3),
+        ("user", "      - {flow: main, loops: 4, stages: [{users: 2}]}", 6),
         (
             "workload",
-            "      - {flow: main, name: a, users: 2, iterations: 4}\n      - {flow: main, name: b, users: 2, iterations: 4}",
+            "      - {flow: main, name: a, loops: 4, stages: [{users: 2}]}\n      - {flow: main, name: b, loops: 4, stages: [{users: 2}]}",
             6,
         ),
     ] {
@@ -195,7 +194,7 @@ fn csv_cursor_scopes_and_random_permutation() {
 fn csv_explicit_names_header_skip_unquoted_and_stop_test() {
     let (dir, loaded) = fixture(
         "      - csv: {file: data.csv, variables: [value], header: true, quoted: false, onEnd: stopTest}\n      - request: {name: '${value}', path: /headers}",
-        "      - {flow: main, users: 1, iterations: 9}",
+        "      - {flow: main, loops: 9}",
         "skip\n\"literal\"\n",
     );
     assert_eq!(names(&run(&loaded)), [("\"literal\"".into(), 1)].into());
@@ -203,7 +202,7 @@ fn csv_explicit_names_header_skip_unquoted_and_stop_test() {
 }
 #[test]
 fn invalid_native_configuration_has_clear_checks() {
-    let yaml = "version: 2\nname: invalid\nflows:\n  main:\n    steps:\n      - counter: {variable: n, step: 0, start: 10, max: 1, format: abc}\n      - random: {variable: r, min: 10, max: 1}\n      - if: {condition: '${n} matches \"[\"', then: []}\ntests: {}\n";
+    let yaml = "version: 3\nname: invalid\nflows:\n  main:\n    steps:\n      - counter: {variable: n, step: 0, start: 10, max: 1, format: abc}\n      - random: {variable: r, min: 10, max: 1}\n      - if: {condition: '${n} matches \"[\"', then: []}\ntests: {}\n";
     let loaded = bt_plan::check_text(std::path::Path::new("/tmp/wp5-invalid.yaml"), yaml);
     for code in [
         "counter-step",
@@ -224,12 +223,12 @@ fn counters_reset_each_iteration_per_user() {
     // JMeter: a per-user counter in a loop with "Reset counter on each Thread Group Iteration".
     let (dir, loaded) = fixture(
         "      - repeat:\n          count: 2\n          steps:\n            - counter: {variable: n, start: 5, resetEachIteration: true}\n            - request: {name: 'n${n}', path: /headers}",
-        "      - {flow: main, users: 1, iterations: 3}",
+        "      - {flow: main, loops: 3}",
         "",
     );
     assert_eq!(names(&run(&loaded)), [("n5".into(), 3), ("n6".into(), 3)].into());
     std::fs::remove_dir_all(dir).unwrap();
-    let yaml = "version: 2\nname: invalid\nflows:\n  main:\n    steps:\n      - counter: {variable: n, perUser: false, resetEachIteration: true}\ntests: {}\n";
+    let yaml = "version: 3\nname: invalid\nflows:\n  main:\n    steps:\n      - counter: {variable: n, perUser: false, resetEachIteration: true}\ntests: {}\n";
     let loaded = bt_plan::check_text(std::path::Path::new("/tmp/wp7-counter.yaml"), yaml);
     assert!(loaded.diagnostics.iter().any(|d| d.code == "counter-reset"), "{:?}", loaded.diagnostics);
 }
@@ -239,11 +238,11 @@ fn csv_explicit_names_ignore_surplus_columns_but_reject_missing_fields() {
     for (header,csv) in [(false,"alice,one,ignored\nbob,two,extra,ignored\n"),(true,"a,b,c\nalice,one,ignored\nbob,two,extra,ignored\n")] {
         let (dir,loaded)=fixture(
             &format!("      - csv: {{file: data.csv, variables: [name, value], header: {header}, onEnd: stopUser}}\n      - request: {{name: '${{name}}/${{value}}', path: /headers}}"),
-            "      - {flow: main, users: 1, iterations: 3}",csv);
+            "      - {flow: main, loops: 3}",csv);
         assert_eq!(names(&run(&loaded)),[("alice/one".into(),1),("bob/two".into(),1)].into());
         std::fs::remove_dir_all(dir).unwrap();
     }
-    let (dir,loaded)=fixture("      - csv: {file: data.csv, variables: [a,b], header: false}","      - {flow: main, users: 1, iterations: 1}","only-one\n");
+    let (dir,loaded)=fixture("      - csv: {file: data.csv, variables: [a,b], header: false}","      - {flow: main, loops: 1}","only-one\n");
     let error=bt_engine::compile(&loaded).err().expect("missing selected field must fail");
     assert!(error.iter().any(|e|e.contains("at least 2 fields")),"{error:?}");
     std::fs::remove_dir_all(dir).unwrap();
@@ -256,7 +255,7 @@ fn imported_str_replace_evaluates_nested_uuid_and_optional_store() {
           trace: "${__strReplace('${uuid()}', '-', '', '')}"
           replaced: "${__strReplace('a.b.a', '.', '-', 'stored')}"
       - request: {name: '${length(${trace})}/${replaced}/${stored}', path: /headers}"#,
-        "      - {flow: main, users: 1, iterations: 1}","");
+        "      - {flow: main, loops: 1}","");
     assert_eq!(names(&run(&loaded)),[("32/a-b-a/a-b-a".into(),1)].into());
     std::fs::remove_dir_all(dir).unwrap();
 }

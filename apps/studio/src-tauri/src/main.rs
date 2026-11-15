@@ -376,7 +376,7 @@ mod project_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("data")).unwrap();
         std::fs::create_dir_all(dir.join(".git")).unwrap();
-        std::fs::write(dir.join("breaktest.yaml"), "version: 2\n").unwrap();
+        std::fs::write(dir.join("breaktest.yaml"), "version: 3\n").unwrap();
         std::fs::write(dir.join("data/users.csv"), "name\nanna\n").unwrap();
         let listed = list_files(dir.to_string_lossy().into_owned());
         assert_eq!(listed.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["data", "breaktest.yaml"]);

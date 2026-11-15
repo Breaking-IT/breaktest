@@ -24,13 +24,16 @@ fn server(delay: Duration, body: &'static str, status: u16) -> Server {
     }));
     Server{url:format!("http://{}",rx.recv().unwrap()),heads,peak,connections}
 }
-fn run(yaml:&str)->Summary {
+fn run(yaml:&str)->Summary { run_with(yaml,|_|{}) }
+/// Runs the plan's test `test`; `change` adjusts the compiled program first.
+fn run_with(yaml:&str,change:impl FnOnce(&mut bt_engine::Program))->Summary {
     let loaded=bt_plan::check_text(std::path::Path::new("/tmp/wp1-plan.yaml"),yaml);
     assert!(!loaded.has_errors(),"{:?}",loaded.diagnostics);
-    let program=bt_engine::compile(&loaded).unwrap_or_else(|e|panic!("{e:?}"));
-    bt_engine::run(Arc::new(program),&Options{test:None,profile:None,workers:Some(1),insecure:true,validate:false,quiet:true,writer:None,events:false,csv:None,stop:None}).unwrap()
+    let mut program=bt_engine::compile(&loaded).unwrap_or_else(|e|panic!("{e:?}"));
+    change(&mut program);
+    bt_engine::run(Arc::new(program),&Options{test:Some("test".into()),workers:Some(1),insecure:true,validate:false,quiet:true,writer:None,events:false,csv:None,stop:None}).unwrap()
 }
-fn plan(url:&str,extra:&str,steps:&str)->String {format!("version: 2\nname: WP1\ndefaults:\n  http: {{baseUrl: '{url}'{extra}}}\nflows:\n  main:\n    steps:\n{steps}\ntests:\n  test:\n    workloads: [{{flow: main, users: 1, iterations: 1}}]\n")}
+fn plan(url:&str,extra:&str,steps:&str)->String {format!("version: 3\nname: WP1\nprofiles:\n  local:\n    http: {{baseUrl: '{url}'{extra}}}\nflows:\n  main:\n    onError: continue\n    steps:\n{steps}\ntests:\n  test:\n    duration: 30s\n    flows: [{{flow: main, loops: 1}}]\n")}
 #[test]
 fn h1_connection_limit_excludes_queue_from_timeout_and_timing() {
     let s=server(Duration::from_millis(40),"ok",200);
@@ -43,7 +46,7 @@ fn h1_connection_limit_excludes_queue_from_timeout_and_timing() {
 #[test]
 fn header_names_are_preserved_and_last_spelling_wins() {
     let s=server(Duration::ZERO,"ok",200);
-    let yaml=plan(&s.url,"","      - request: {path: /, headers: {X-Custom-Case: value, x-MiXeD: original}}\n      - request: {path: /, headers: {X-Custom-Case: second}, before: [{script: {inline: 'request.setHeader(\"x-Script-Case\", \"script\");'}}]}\n").replace("defaults:\n", "defaults:\n  headers: {x-custom-case: default}\n");
+    let yaml=plan(&s.url,"","      - request: {path: /, headers: {X-Custom-Case: value, x-MiXeD: original}}\n      - request: {path: /, headers: {X-Custom-Case: second}, before: [{script: {inline: 'request.setHeader(\"x-Script-Case\", \"script\");'}}]}\n").replace("  local:\n", "  local:\n    headers: {x-custom-case: default}\n");
     assert_eq!(run(&yaml).errors(),0);
     let h=s.heads.lock().unwrap();assert!(h[0].contains("X-Custom-Case: value\r\n"));assert!(h[0].contains("x-MiXeD: original\r\n"));assert!(!h[0].contains("x-custom-case: default"));assert!(h[1].contains("x-Script-Case: script\r\n"));assert_eq!(s.connections.load(Ordering::Relaxed),1);
 }
@@ -148,14 +151,15 @@ fn scoped_auth_and_fixed_hosts_override_defaults_without_changing_other_requests
           url: http://alias.test:{port}/
           hosts: {{alias.test: 127.0.0.1}}
           auth: [{{url: '', username: two, password: pass}}]
-"#)).replace("name: WP1", "name: WP1\nprofiles:\n  local: {default: true, variables: {host: alias.test}}");
+"#)).replace("  local:\n", "  local:\n    variables: {host: alias.test}\n");
     assert_eq!(run(&yaml).errors(),0);let heads=s.heads.lock().unwrap();assert!(heads[0].contains("authorization: Basic b25lOnBhc3M="));assert!(heads[1].contains("authorization: Basic dHdvOnBhc3M="));assert_eq!(s.connections.load(Ordering::Relaxed),1);
 }
 #[test]
 fn ignored_failure_still_stops_the_user_when_requested() {
     let s=server(Duration::ZERO,"ok",200);
-    let yaml=plan(&s.url,"","      - request: {name: ignored, path: /, report: never, assert: [{contains: missing}]}\n      - request: {name: never-reached, path: /}\n").replace("users: 1, iterations: 1","users: 1, iterations: 2, onError: stopUser");
-    let result=run(&yaml);assert_eq!(result.requests(),0);assert_eq!(s.heads.lock().unwrap().len(),1);
+    let yaml=plan(&s.url,"","      - request: {name: ignored, path: /, report: never, assert: [{contains: missing}]}\n      - request: {name: never-reached, path: /}\n").replace("loops: 1","loops: 2");
+    // Stopping the user is not a flow setting any more; the engine still does it when told.
+    let result=run_with(&yaml,|program|program.flows["main"].on_error=bt_engine::program::OnError::StopUser);assert_eq!(result.requests(),0);assert_eq!(s.heads.lock().unwrap().len(),1);
 }
 
 #[test]
@@ -169,14 +173,14 @@ fn implicit_connection_gate_covers_flow_containers_fragments_and_lifecycle() {
     for field in ["steps", "setup", "teardown"] {
         for steps in &wrappers {
             let empty_steps = if field == "steps" { "" } else { "    steps: []\n" };
-            let yaml = format!("version: 2\nname: nested\ndefaults: {{http: {{baseUrl: 'http://localhost'}}}}\nflows:\n  main:\n{empty_steps}    {field}:\n      {steps}\n");
+            let yaml = format!("version: 3\nname: nested\nprofiles: {{local: {{http: {{baseUrl: 'http://localhost'}}}}}}\nflows:\n  main:\n{empty_steps}    {field}:\n      {steps}\n");
             let loaded = bt_plan::check_text(std::path::Path::new("/tmp/gate.yaml"), &yaml);
             assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
             assert_eq!(bt_engine::compile(&loaded).unwrap().http.max_connections_per_host, Some(6), "{field}: {steps}");
         }
     }
-    for (fragment, expected) in [(format!("fragments:\n  shared:\n    steps: [{parallel}]\n"), Some(6)), (String::new(), None)] {
-        let yaml = format!("version: 2\nname: fragments\ndefaults: {{http: {{baseUrl: 'http://localhost'}}}}\n{fragment}flows:\n  main:\n    steps: [{{request: {{path: /}}}}]\n");
+    for (fragment, expected) in [(format!("shared:\n  transactions:\n    shared:\n      steps: [{parallel}]\n"), Some(6)), (String::new(), None)] {
+        let yaml = format!("version: 3\nname: fragments\nprofiles: {{local: {{http: {{baseUrl: 'http://localhost'}}}}}}\n{fragment}flows:\n  main:\n    steps: [{{request: {{path: /}}}}]\n");
         let loaded = bt_plan::check_text(std::path::Path::new("/tmp/gate.yaml"), &yaml);
         assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
         assert_eq!(bt_engine::compile(&loaded).unwrap().http.max_connections_per_host, expected);

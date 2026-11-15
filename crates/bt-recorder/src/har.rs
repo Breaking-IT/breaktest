@@ -786,7 +786,8 @@ fn request(out: &mut String, indent: &str, entry: &Entry, counter: usize, option
         let _ = writeln!(out, "{inner}url: {}", template_scalar(&correlated.text(entry, &format!("{origin}{target}"), Raw)));
     }
     if let Some(rec) = rec {
-        let _ = writeln!(out, "{inner}rec: {rec}");
+        // Quoted when YAML would read it as a number, such as `7724` or `12e4`.
+        let _ = writeln!(out, "{inner}rec: {}", scalar(rec));
     }
     if as_table {
         let _ = writeln!(out, "{inner}query:");

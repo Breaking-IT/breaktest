@@ -10,6 +10,7 @@ Open `benchmark.yaml` in Studio, or run:
 ```sh
 cargo run -p bt-cli -- check examples/benchmark-rust/benchmark.yaml
 cargo run -p bt-cli -- validate examples/benchmark-rust/benchmark.yaml
+cargo run -p bt-cli -- run examples/benchmark-rust/benchmark.yaml --test purchase
 ```
 
 `benchmark.yaml` negotiates the protocol automatically. `http1.yaml`, `http2.yaml`, and
@@ -24,16 +25,16 @@ including its simulated payment and order endpoints.
 |---|---|
 | 97 HTTP samplers, including assets | 97 request steps; method, path, query, body and headers retained |
 | 11 transactions | Same names and order; think time included in transaction duration |
-| 20 parallel controllers | Same groups and limits (6 or 100) |
+| 20 parallel controllers | Same groups and limits (6, or 100: the default, not written) |
 | Random transaction delay | `think` at the start of each transaction, 2500–7500 ms |
-| Common request headers | `defaults.headers` |
+| Common request headers | the profile's `headers` |
 | Request-specific headers | `request.headers`, including dynamic CSRF headers |
 | Four CSRF regex extractors over headers | Native `header: x-csrf-token` extractors |
 | Payment token and order number | JSONPath and regex extraction; missing values fail the request |
 | 11 substring assertions | Native `contains` assertions with the original patterns |
 | Card-number Groovy preprocessor | `scripts/card.js`, Luhn-valid 16-digit numbers and generated expiry/CVV variables |
 | Previous-response logging preprocessor | Preceding quote response saved to `previousResponse`; logged before checkout validation |
-| Next iteration on failure | `onError: nextIteration` |
+| Next iteration on failure | the flow's `onError: stop`, the default |
 | Cookies | Per-user cookie jar; the reference workload runs one iteration |
 
 The card script explicitly updates the prepared request body, because native `before`
@@ -43,8 +44,8 @@ values are not logged.
 
 The think-time bounds are resolved from the source's `thinkTimeMin`/`thinkTimeMax` at
 translation time. To change delays, edit the `think` steps in `purchase.yaml`; changing
-those profile variables alone does not change them. Native profiles currently contain
-variables, so protocol defaults live in separate entry-point files.
+those profile variables alone does not change them. The protocol is a profile setting
+(`http.version`); each entry-point file has one profile with its own.
 
 This is a native equivalent of this reference test, not a general JMX importer or
 proof of every JMeter feature. Multi-iteration cookie-reset policy and arbitrary Groovy

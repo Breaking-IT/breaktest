@@ -43,7 +43,11 @@ fn a_browser_copy_becomes_a_valid_plan() {
     assert!(yaml.contains("Cookie: session=abc123; theme=dark"), "the cookie is sent as given: {yaml}");
     assert!(yaml.contains("User-Agent: Mozilla/5.0 Test") && yaml.contains("Referer: https://shop.example.com/cart"), "{yaml}");
     assert!(yaml.contains(r#"body: "{\"item\":7,\"note\":\"$${not_a_var}\"}""#), "{yaml}");
-    assert!(yaml.contains("followRedirects: false"));
+    // Redirects are not followed unless asked, so curl without -L writes nothing.
+    assert!(!yaml.contains("followRedirects"), "{yaml}");
+    // A curl command is not a recording: no `rec` ids, and no name beside the path.
+    assert!(!yaml.contains("rec:") && converted.recorded.is_empty(), "{yaml}");
+    assert!(!yaml.contains("name: /") && yaml.contains("version: 3\nname: Order\n\ntests:\n  recorded:\n    duration: 1h\n    flows:\n      - flow: recorded\n        loops: 1\n\nprofiles:\n  recorded:\n    default: true\n    http:\n      baseUrl: https://shop.example.com\n"), "{yaml}");
     assert!(converted.notes.is_empty(), "{:?}", converted.notes);
 }
 
@@ -83,7 +87,7 @@ fn multipart_forms_upload_files() {
 }
 
 #[test]
-fn connection_options_become_plan_defaults() {
+fn connection_options_become_profile_settings() {
     let dir = temp("connection");
     let command = "curl -sSLk -X PUT -u alice:s3cret --digest -x http://bob:pw@proxy.local:3128 --noproxy internal,.corp \
         --resolve api.example.com:443:127.0.0.1 --connect-timeout 2.5 --max-time 30 --http2 \
@@ -93,7 +97,7 @@ fn connection_options_become_plan_defaults() {
     assert!(yaml.contains("followRedirects: true"), "{yaml}");
     assert!(yaml.contains("connectTimeout: 2500ms") && yaml.contains("responseTimeout: 30000ms"), "{yaml}");
     assert!(yaml.contains("version: \"2\""), "{yaml}");
-    assert!(yaml.contains("proxy:\n      url: \"http://proxy.local:3128\"") || yaml.contains("proxy:\n      url: http://proxy.local:3128"), "{yaml}");
+    assert!(yaml.contains("proxy:\n        url: \"http://proxy.local:3128\"") || yaml.contains("proxy:\n        url: http://proxy.local:3128"), "{yaml}");
     assert!(yaml.contains("username: bob") && yaml.contains("- internal") && yaml.contains("- .corp"), "{yaml}");
     assert!(yaml.contains("api.example.com: 127.0.0.1"), "{yaml}");
     assert!(yaml.contains("username: alice") && yaml.contains("password: s3cret") && yaml.contains("mechanism: digest"), "{yaml}");
