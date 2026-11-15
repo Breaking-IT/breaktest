@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { backend, isPreview, nodeKey, type Backend, type Checked, type ImportNote, type JmxImported, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
   import { groupNotes, noteTarget } from "./lib/jmx-report";
+  import { newProjectFiles } from "./lib/new-project";
   import { moveNode, insertNode, toggleEnabled, canDisable, type Placement } from "./lib/plan-edit";
   import PlanSearch from "./lib/PlanSearch.svelte";
   import Workspace from "./lib/Workspace.svelte";
@@ -382,8 +383,9 @@
       if (!folder) return;
       const manifest = `${folder}/breaktest.yaml`;
       try { await api.readFile(manifest); await openPath(manifest); return; } catch { /* not a project yet */ }
-      await api.save(`${folder}/flows/main.yaml`, "name: Main\nsteps: []\n");
-      await api.save(manifest, `version: 2\nname: ${folder.split(/[\\/]/).pop() || "New test"}\n\n# Environments. A test picks one; validation uses the default one.\nprofiles:\n  local:\n    default: true\n    variables:\n      baseUrl: http://localhost\n\ndefaults:\n  http:\n    baseUrl: \${baseUrl}\n\n# Tests: how many users run which flow (flows/*.yaml).\ntests:\n  load:\n    workloads:\n      - {flow: main, users: 1, iterations: 1}\n`);
+      const files = newProjectFiles(folder.split(/[\\/]/).pop() || "New test");
+      await api.save(`${folder}/flows/main.yaml`, files.flow);
+      await api.save(manifest, files.manifest);
       await openPath(manifest);
     } catch (error) { message = String(error); }
   }
