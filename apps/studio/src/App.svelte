@@ -21,6 +21,8 @@
   import Palette, { type Command } from "./lib/Palette.svelte";
   import {inlineScriptFiles} from "./lib/script-storage";
   import HarWizard from "./lib/HarWizard.svelte";
+  import CorrelationRules from "./lib/CorrelationRules.svelte";
+  import { menuDispatcher, recentTarget } from "./lib/app-menu";
   import Backdrop from "./lib/Backdrop.svelte";
   import { readRecentPlans, storeRecentPlans, type RecentPlan } from "./lib/recent-plans";
   import type { EditorProject } from "./lib/yaml-refs";
@@ -129,6 +131,7 @@
       if (!running) exitCode = result.exit?.includes("status: 0") ? 0 : 1;
       pending = []; ticks = [];
     }).then(keep);
+    void listen<string>("menu", ({ payload }) => menuAction(payload)).then(keep);
     void listen<{path:string;running:boolean}>("bt-agent-chat", ({payload}) => {
       if (payload.path === plan && !payload.running && agentRun && running) {
         running = false; phase = "Agent finished; last validation output shown"; exitCode = undefined;
@@ -151,6 +154,7 @@
 
   let palette = $state(false);
   let importing = $state(false);
+  let rulesOpen = $state(false);
   // A recording to start the import with: one given on the command line.
   let importFrom = $state<string | null>(null);
   let notes = $state<string[]>([]);
@@ -355,6 +359,54 @@
       message = String(error);
     }
   }
+
+  /** Saves the file in the editor only; Save All (and a run) saves every changed file. */
+  async function saveCurrent() {
+    if (!api || path === null) return;
+    try {
+      await api.save(path, text);
+      savedText = text;
+      message = `Saved ${fileName}`;
+      void refreshFiles();
+    } catch (error) { message = String(error); }
+  }
+
+  /** Back to the start screen. Unsaved changes are lost, after a question. */
+  async function closeProject() {
+    if (!api || plan === null) return;
+    if (running) { message = "Stop the run before closing"; return; }
+    if (dirty && !(await api.confirm("Close without saving your changes?"))) return;
+    plan = path = null;
+    activeFile = ""; others = {}; text = savedText = checkedText = "";
+    checked = { name: null, diagnostics: [], outline: [], tests: [] };
+    selected = null; flags = []; test = null; jmx = null; jmxOpen = false; files = []; message = "";
+  }
+
+  // The application menu (and its shortcuts) run the same actions as the buttons.
+  const runMenu = menuDispatcher({
+    "new-project": newPlan, "new-single-file": newSingleFilePlan, "open-project": openFolder, "open-plan": open, "close-project": closeProject,
+    "import-har": () => (importing = true), "import-jmx": importJmx, save: saveCurrent, "save-all": save,
+    "find-replace": () => { if (path) searchOpen = true; }, palette: () => (palette = true),
+    "toggle-mode": () => (view = view === "yaml" ? "ui" : "yaml"), "toggle-chat": () => (assistantOpen = !assistantOpen), "next-problem": nextProblem,
+    "theme-system": () => (theme = "system"), "theme-light": () => (theme = "light"), "theme-dark": () => (theme = "dark"),
+    validate: () => start(true), run: () => start(false), stop, "csv-results": chooseCsv,
+    "correlation-rules": () => (rulesOpen = true), "inline-scripts": inlineAllScripts, "jmx-report": () => { if (jmx) jmxOpen = true; },
+    shortcuts: () => (help = true),
+    "recent-clear": () => { recentPlans = []; storeRecentPlans(recentPlans); },
+  });
+  function menuAction(id: string) {
+    const recent = recentTarget(id, recentPlans);
+    if (recent) void openPath(recent);
+    else runMenu(id);
+  }
+  $effect(() => {
+    if (isPreview) return;
+    void invoke("menu_recent", { items: recentPlans.map(({ name, path }) => ({ name, path })) }).catch(() => {});
+  });
+  $effect(() => {
+    if (isPreview) return;
+    void invoke("menu_state", { hasPlan: path !== null, running, hasJmx: !!jmx }).catch(() => {});
+  });
 
   async function start(validate: boolean) {
     if (!api || path === null || running) return;
@@ -610,13 +662,15 @@
     { id: "validate", title: "Validate", hint: "run every flow once and show each request", keys: `${mod}↵`, run: () => start(true) },
     { id: "run", title: "Run", hint: "start the load", keys: `${mod}R`, run: () => start(false) },
     { id: "stop", title: "Stop", keys: `${mod}.`, run: stop },
-    { id: "save", title: "Save", keys: `${mod}S`, run: async () => { await save(); } },
+    { id: "save", title: "Save", hint: "the file in the editor", keys: `${mod}S`, run: saveCurrent },
     { id: "open", title: "Open plan…", keys: `${mod}O`, run: open },
     { id: "open-folder", title: "Open project folder…", hint: "a folder with breaktest.yaml", run: openFolder },
     { id: "new-project", title: "New project…", hint: "a folder with breaktest.yaml and flows/", run: newPlan },
     { id: "new-single-file", title: "New single-file plan…", run: newSingleFilePlan },
     { id: "import-har", title: "Import HAR…", hint: "create a plan from a recording", keys: `${mod}I`, run: () => (importing = true) },
     { id: "import-jmx", title: "Open JMeter plan (JMX)…", hint: "convert it to a plan beside the JMX", keys: `${mod}⇧I`, run: importJmx },
+    { id: "correlation-rules", title: "Correlation rules…", hint: "built-in, your own and the project's", run: () => (rulesOpen = true) },
+    ...(path ? [{ id: "save-all", title: "Save all", keys: `${mod}⌥S`, run: async () => { await save(); } }, { id: "close-project", title: "Close project", run: closeProject }] : []),
     ...(jmx ? [{ id: "jmx-report", title: "Show JMX import report", hint: jmx.summary, run: () => (jmxOpen = true) }] : []),
     { id: "toggle", title: view === "yaml" ? "Switch to UI-mode" : "Switch to YAML-mode", keys: `${mod}E`, run: () => (view = view === "yaml" ? "ui" : "yaml") },
     { id: "help", title: "Keyboard shortcuts", keys: "?", run: () => (help = true) },
@@ -632,24 +686,16 @@
     const command = event.metaKey || event.ctrlKey;
     const typing = (event.target as HTMLElement)?.closest("input, select, textarea, .cm-editor") !== null;
     if (command) {
-      if(event.shiftKey && event.key.toLowerCase() === "f") { event.preventDefault(); searchOpen=true; return; }
-      if(event.shiftKey && event.key.toLowerCase() === "i") { event.preventDefault(); importJmx(); return; }
-      const actions: Record<string, () => void> = {
-        s: save,
-        o: open,
-        i: () => (importing = true),
-        k: () => (palette = true),
-        p: () => (palette = true),
-        e: () => (view = view === "yaml" ? "ui" : "yaml"),
-        r: () => start(false),
-        t: () => { if (selected && canDisable(selected)) void toggleNode(selected); },
-        ".": stop,
-        Enter: () => start(true),
-      };
+      // The same ids as the application menu, which shows these shortcuts.
+      if (event.shiftKey && event.key.toLowerCase() === "f") { event.preventDefault(); runMenu("find-replace"); return; }
+      if (event.shiftKey && event.key.toLowerCase() === "i") { event.preventDefault(); runMenu("import-jmx"); return; }
+      if (event.altKey && event.code === "KeyS") { event.preventDefault(); runMenu("save-all"); return; }
+      const actions: Record<string, string> = { s: "save", o: "open-plan", i: "import-har", k: "palette", p: "palette", e: "toggle-mode", r: "run", ".": "stop", Enter: "validate" };
+      if (event.key.toLowerCase() === "t" && !event.shiftKey && !event.altKey) { event.preventDefault(); if (selected && canDisable(selected)) void toggleNode(selected); return; }
       const action = actions[event.key];
       if (action) {
         event.preventDefault();
-        action();
+        runMenu(action);
       }
     } else if (event.key === "?" && !typing) {
       help = true;
@@ -813,15 +859,26 @@
   <HarWizard
     {api}
     initial={importFrom}
+    project={root ? plan : null}
+    flows={checked.outline.filter((n) => n.kind === "flow").map((n) => n.detail)}
+    beforeImport={async () => !dirty || !!(await save())}
     onClose={() => ((importing = false), (importFrom = null))}
     onImported={async (imported, importNotes) => {
       importing = false;
       importFrom = null;
-      await openPath(imported);
+      // A new flow of the open project: read the project again and show the flow.
+      const file = root ? fileOf(imported) : null;
+      if (file && plan) {
+        await openPath(plan);
+        const node = checked.outline.find((n) => n.file === file);
+        if (node) await select(node);
+      } else await openPath(imported);
       notes = importNotes;
     }}
   />
 {/if}
+
+{#if rulesOpen && ready && api}<CorrelationRules {api} project={root} onClose={() => (rulesOpen = false)} />{/if}
 
 {#if jmx && jmxOpen}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
@@ -910,7 +967,7 @@
     <div class="sheet">
       <h3>Keyboard shortcuts</h3>
       <dl>
-        {#each [["Command palette, go to any step", `${mod}K`], ["Validate", `${mod}↵`], ["Run", `${mod}R`], ["Stop", `${mod}.`], ["Enable or disable selected element", `${mod}T`], ["Switch UI / YAML", `${mod}E`], ["Save", `${mod}S`], ["Open plan", `${mod}O`], ["Import HAR", `${mod}I`], ["Open JMX", `${mod}⇧I`], ["Find in YAML", `${mod}F`], ["This list", "?"]] as [what, keys]}
+        {#each [["Command palette, go to any step", `${mod}K`], ["Validate", `${mod}↵`], ["Run", `${mod}R`], ["Stop", `${mod}.`], ["Enable or disable selected element", `${mod}T`], ["Switch UI / YAML", `${mod}E`], ["Save", `${mod}S`], ["Save all", `${mod}⌥S`], ["Open plan", `${mod}O`], ["Import HAR", `${mod}I`], ["Open JMX", `${mod}⇧I`], ["Find in YAML", `${mod}F`], ["This list", "?"]] as [what, keys]}
           <dt>{what}</dt>
           <dd><kbd>{keys}</kbd></dd>
         {/each}

@@ -1,12 +1,30 @@
 <script lang="ts">
-  // Import a HAR recording as a new plan: choose the file, the hosts, and how to shape it.
-  // Or paste curl commands ("Copy as cURL"), which become a plan in one step.
+  // Import a HAR recording as a new plan, or as a new flow of the open project: choose the
+  // file, the hosts, and how to shape it. Or paste curl commands ("Copy as cURL"), which become
+  // a plan in one step.
   import { groupHosts, groupSelection } from "./host-groups";
   import { countCurl, curlPlanName, looksLikeCurl } from "./curl-paste";
   import type { Backend, CorrelationProposal, HarAnalysis, HarOptions } from "./backend";
-  import { correlationChoice, groupProposals } from "./correlation-review";
+  import { correlationChoice, groupProposals, groupState, setGroup } from "./correlation-review";
+  import { flowIdFor } from "./app-menu";
 
-  let { api, initial = null, onClose, onImported }: { api: Backend; initial?: string | null; onClose: () => void; onImported: (path: string, notes: string[]) => void } = $props();
+  let { api, initial = null, project = null, flows = [], beforeImport, onClose, onImported }: {
+    api: Backend;
+    initial?: string | null;
+    /** The open project's breaktest.yaml: the recording can become a new flow of it. */
+    project?: string | null;
+    /** The project's flow ids, which a new flow cannot take. */
+    flows?: string[];
+    /** Saves the open project before the import changes its files; false stops the import. */
+    beforeImport?: () => Promise<boolean>;
+    onClose: () => void;
+    onImported: (path: string, notes: string[]) => void;
+  } = $props();
+  const projectRoot = $derived(project ? project.replace(/[\\/][^\\/]*$/, "") : null);
+  // Into the open project (a new flow) or a new plan file.
+  let target = $state<"project" | "file">("file");
+  let flowId = $state("");
+  let includeSecFetch = $state(true);
 
   let expanded = $state<Record<string, boolean>>({});
   let step = $state(1);
@@ -45,6 +63,7 @@
       delay: delay === "asRecorded" ? { mode: delay, percent } : delay === "fixed" ? { mode: delay, ms: fixedMs } : delay === "none" ? { mode: delay } : { mode: delay, minMs, maxMs },
       uploads,
       correlation: correlationChoice(proposals, chosenCorrelations, ruleFiles),
+      includeSecFetch,
     };
   }
 
@@ -183,6 +202,7 @@
       analysis = await api.harAnalyze(picked);
       hosts = Object.fromEntries(analysis.hosts.map(([host]) => [host, true]));
       out = picked.replace(/\.har$/i, "") + ".yaml";
+      flowId = flowIdFor(picked.split(/[\\/]/).pop() ?? "", flows);
     } catch (error) {
       analysis = null;
       problem = String(error);
@@ -192,6 +212,15 @@
 
   $effect(() => {
     if (initial && !harPath) void load(initial);
+  });
+
+  // The user's and the project's own correlation rules count from the start.
+  let rulesRead = false;
+  $effect(() => {
+    if (rulesRead) return;
+    rulesRead = true;
+    if (project) target = "project";
+    void api.ruleFiles(projectRoot).then((files) => (ruleFiles = [...new Set([...files, ...ruleFiles])])).catch(() => {});
   });
 
   async function browse() {
@@ -206,6 +235,19 @@
   async function finish() {
     if (!harPath || !analysis) return;
     const options = baseOptions();
+    if (target === "project" && project) {
+      if (beforeImport && !(await beforeImport())) return;
+      busy = true;
+      problem = "";
+      try {
+        const result = await api.harImportProject(harPath, project, flowId.trim(), options);
+        onImported(result.path, [`Imported ${result.requests} requests in ${result.transactions} transactions`, ...result.notes]);
+      } catch (error) {
+        problem = String(error);
+      }
+      busy = false;
+      return;
+    }
     busy = true;
     problem = "";
     try {
@@ -309,6 +351,7 @@
       {:else if step === 3 && analysis}
         <label class="check"><input type="checkbox" bind:checked={ignoreErrors} /> Ignore requests with recorded 4xx or 5xx responses</label>
         <label class="check"><input type="checkbox" bind:checked={addIndex} /> Add index number -### to requests</label>
+        <label class="check" title="Sec-Fetch-Site, Sec-Fetch-Mode, Sec-Fetch-Dest and Sec-Fetch-User, as the browser sent them"><input type="checkbox" bind:checked={includeSecFetch} /> Include sec-fetch headers</label>
         <label class="row">
           <span>New transaction after idle (seconds)</span>
           <input type="number" min="1" bind:value={idleSeconds} disabled={analysis.explicitTransactions} />
@@ -352,7 +395,12 @@
         {:else}
           <div class="correlations">
             {#each proposalGroups as group (group.title)}
-              <h4>{group.title} <span class="dim">({group.items.length})</span>{#if group.generic}<span class="dim small"> · off unless checked; review before use</span>{/if}</h4>
+              {@const state = groupState(chosenCorrelations, group)}
+              <h4>
+                <input type="checkbox" aria-label={`All of ${group.title}`} checked={state === "all"} indeterminate={state === "some"} onchange={(e) => (chosenCorrelations = setGroup(chosenCorrelations, group, e.currentTarget.checked))} />
+                {group.title} <span class="dim">({group.items.length})</span>{#if group.generic}<span class="dim small"> · off unless checked; review before use</span>{/if}
+                <span class="group-bulk"><button class="ghost" onclick={() => (chosenCorrelations = setGroup(chosenCorrelations, group, true))}>All</button><button class="ghost" onclick={() => (chosenCorrelations = setGroup(chosenCorrelations, group, false))}>None</button></span>
+              </h4>
               <ul>
                 {#each group.items as proposal (proposal.id)}
                   <li>
@@ -376,11 +424,23 @@
         </div>
       {/if}
       {#if step >= 3 && analysis}
-        <label class="row out">
-          <span>Save plan as</span>
-          <input class="mono" bind:value={out} />
-          <button onclick={browse}>Browse…</button>
-        </label>
+        {#if project}
+          <fieldset class="target">
+            <legend>Import into</legend>
+            <label class="check"><input type="radio" name="target" value="project" bind:group={target} /> The open project, as a new flow</label>
+            {#if target === "project"}
+              <label class="row out"><span>Flow id</span><input class="mono" bind:value={flowId} placeholder="recorded" /><span class="dim small">flows/{flowId || "…"}.yaml</span></label>
+            {/if}
+            <label class="check"><input type="radio" name="target" value="file" bind:group={target} /> A new plan file</label>
+          </fieldset>
+        {/if}
+        {#if !project || target === "file"}
+          <label class="row out">
+            <span>Save plan as</span>
+            <input class="mono" bind:value={out} />
+            <button onclick={browse}>Browse…</button>
+          </label>
+        {/if}
       {/if}
       {#if problem}<p class="bad">{problem}</p>{/if}
     </div>
@@ -400,7 +460,7 @@
       {:else if step < 4}
         <button class="primary" onclick={next} disabled={!analysis || busy || (step === 2 && chosen.length === 0) || (step === 3 && !!rangeProblem)}>Next</button>
       {:else}
-        <button class="primary" onclick={finish} disabled={busy || proposing || !!rangeProblem || !out.trim()}>{busy ? "Importing HAR…" : "Finish"}</button>
+        <button class="primary" onclick={finish} disabled={busy || proposing || !!rangeProblem || (target === "project" && project ? !flowId.trim() : !out.trim())}>{busy ? "Importing HAR…" : "Finish"}</button>
       {/if}
     </footer>
   </div>
@@ -550,6 +610,25 @@
 
   .correlations h4 {
     margin: 10px 0 4px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .group-bulk {
+    margin-left: auto;
+    display: flex;
+    gap: 2px;
+    font-weight: normal;
+  }
+
+  .group-bulk button {
+    font-size: 11px;
+    padding: 1px 6px;
+  }
+
+  .target .row.out {
+    margin: 4px 0 8px 24px;
   }
 
   .correlations ul {

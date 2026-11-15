@@ -62,10 +62,16 @@ export type HarAnalysis = { requests: number; hosts: [string, number][]; uploads
 export type HarDelay = { mode: "asRecorded"; percent: number } | { mode: "fixed"; ms: number } | { mode: "random" | "gaussian"; minMs: number; maxMs: number } | { mode: "none" };
 /** Which correlations a HAR import applies: rules unless `noRules`, generic candidates when `generic`, and the ids switched by hand. */
 export type CorrelationChoice = { noRules: boolean; generic: boolean; skip: string[]; include: string[]; ruleFiles: string[] };
-export type HarOptions = { name: string; hosts: string[] | null; ignoreErrors: boolean; addIndex: boolean; idleSeconds: number; delay: HarDelay; uploads: "saveFiles" | "referenceOnly" | "recordedBody"; correlation?: CorrelationChoice };
+export type HarOptions = { name: string; hosts: string[] | null; ignoreErrors: boolean; addIndex: boolean; idleSeconds: number; delay: HarDelay; uploads: "saveFiles" | "referenceOnly" | "recordedBody"; correlation?: CorrelationChoice; includeSecFetch?: boolean };
 /** A value from a response that later requests send, and the extractor that takes it. */
 export type CorrelationProposal = { id: string; rule: string; group: string; name: string; variable: string; value: string; source: number; sourceLabel: string; targets: number[]; targetLabels: string[]; generic: boolean; enabled: boolean; extract: Record<string, unknown> };
 export type HarImported = { path: string; requests: number; transactions: number; notes: string[] };
+/** A recording added to a project: `path` is the new flow file. */
+export type HarProjectImported = HarImported & { flow: string };
+/** A correlation rule file as stored: `data` is null while the file does not exist. */
+export type StoredRules = { path: string; data: unknown };
+/** The built-in rules and the user's and project's own. */
+export type RuleSet = { builtin: unknown; user: StoredRules; project: StoredRules | null };
 /** One element of a JMX import that needs a look: names from the test plan down to it. */
 export type ImportNote = { path: string; element: string; reason: string };
 export type ImportReport = { requests: number; flows: number; review: ImportNote[]; unsupported: ImportNote[]; scripts: ImportScript[]; correlations?: string[] };
@@ -96,6 +102,15 @@ export interface Backend {
   harCorrelations(path: string, options: HarOptions): Promise<CorrelationProposal[]>;
   /** A custom correlation rule file (JSON). */
   pickRules(): Promise<string | null>;
+  /** Adds a recording to the project of `manifest` as the flow `flow`. */
+  harImportProject(path: string, manifest: string, flow: string, options: HarOptions): Promise<HarProjectImported>;
+  /** The user's and the project's rule files that exist, read after the built-in rules. */
+  ruleFiles(project: string | null): Promise<string[]>;
+  rulesLoad(project: string | null): Promise<RuleSet>;
+  /** Checks and writes the user's or the project's rule file; returns its path. */
+  rulesSave(scope: "user" | "project", project: string | null, data: unknown): Promise<string>;
+  /** The values a rule finds in a sample response text. */
+  rulesTest(rule: unknown, sample: string): Promise<string[]>;
   /** Starts the recording proxy; `include` and `exclude` are host lists, comma separated. */
   recordStart(port: number, include: string, exclude: string): Promise<{ address: string; caPath: string }>;
   /** Starts a transaction in the recording. */
@@ -174,6 +189,11 @@ async function tauriBackend(): Promise<Backend> {
       const picked = await dialog.open({ multiple: false, filters: [{ name: "Correlation rules", extensions: ["json"] }] });
       return typeof picked === "string" ? picked : null;
     },
+    harImportProject: (path, manifest, flow, options) => invoke("har_import_project", { path, manifest, flow, options }),
+    ruleFiles: (project) => invoke("rules_files", { project }),
+    rulesLoad: (project) => invoke("rules_load", { project }),
+    rulesSave: (scope, project, data) => invoke("rules_save", { scope, project, data }),
+    rulesTest: (rule, sample) => invoke("rules_test", { rule, sample }),
     open: (path) => invoke("open_plan", { path }),
     check: (plan, buffers) => invoke("check_files", { plan, buffers }),
     readFile: (path) => invoke("read_file", { path }),
@@ -313,6 +333,8 @@ class LineIndex {
   }
 }
 
+let previewRules: unknown = null;
+
 function previewBackend(): Backend {
   const scripts=new Map<string,string>();
   let onEvent: (event: EngineEvent) => void = () => {};
@@ -364,6 +386,11 @@ function previewBackend(): Backend {
       { id: "generic-JSON:$.order.orderId@12", rule: "generic", group: "Generic", name: "JSON `orderId`", variable: "orderId", value: "ORD-778899", source: 12, sourceLabel: "POST /api/orders", targets: [13], targetLabels: ["GET /api/orders/ORD-778899"], generic: true, enabled: false, extract: { jsonpath: "$.order.orderId" } },
     ],
     pickRules: async () => "my-rules.json",
+    harImportProject: async (_path, manifest, flow) => ({ path: `${manifest.replace(/[^/]*$/, "")}flows/${flow}.yaml`, flow, requests: 39, transactions: 4, notes: [`added as flow \`${flow}\``] }),
+    ruleFiles: async () => [],
+    rulesLoad: async (project) => ({ builtin: { groups: [{ name: "OAuth", rules: [{ id: "oauth-access-token", name: "OAuth access token", variableName: "oauth_access_token", extractorType: "JSON_PATH", responseField: "BODY", expression: "$.access_token" }] }, { name: "ASP.NET", rules: [{ id: "aspnet-viewstate", name: "ASP.NET ViewState", variableName: "aspnet_viewstate", extractorType: "REGEX", responseField: "BODY", expression: "name=\"__VIEWSTATE\" value=\"([^\"]+)\"", template: "$1$" }] }] }, user: { path: "~/.bt/correlation-rules.json", data: previewRules }, project: project ? { path: `${project}/correlation-rules.json`, data: null } : null }),
+    rulesSave: async (scope, project, data) => { if (scope === "user") previewRules = data; return scope === "user" ? "~/.bt/correlation-rules.json" : `${project}/correlation-rules.json`; },
+    rulesTest: async (rule, sample) => { const r = rule as { expression: string }; try { return [...sample.matchAll(new RegExp(r.expression.replace(/^\(\?i\)/, ""), "g"))].map((m) => m[1] ?? m[0]).slice(0, 5); } catch (error) { throw String(error); } },
     recordStart: async (port) => ((recorded = 0), { address: `127.0.0.1:${port}`, caPath: "~/.bt/recorder-ca/ca.pem" }),
     recordMark: async () => {},
     recordStatus: async () => (recorded += 3),

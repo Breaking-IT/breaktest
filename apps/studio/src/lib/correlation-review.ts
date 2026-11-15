@@ -16,6 +16,17 @@ export function groupProposals(proposals: CorrelationProposal[]): ProposalGroup[
   return groups.sort((a, b) => Number(a.generic) - Number(b.generic));
 }
 
+/** Every proposal of a group switched on or off at once. */
+export function setGroup(chosen: Record<string, boolean>, group: ProposalGroup, on: boolean): Record<string, boolean> {
+  return { ...chosen, ...Object.fromEntries(group.items.map((p) => [p.id, on])) };
+}
+
+/** Whether all, none or some of a group's proposals are on. */
+export function groupState(chosen: Record<string, boolean>, group: ProposalGroup): "all" | "none" | "some" {
+  const on = group.items.filter((p) => chosen[p.id] ?? p.enabled).length;
+  return on === group.items.length ? "all" : on === 0 ? "none" : "some";
+}
+
 /** What the importer applies: the proposals' defaults, with every one switched by hand named by id. */
 export function correlationChoice(proposals: CorrelationProposal[], chosen: Record<string, boolean>, ruleFiles: string[]): CorrelationChoice {
   const skip: string[] = [];
