@@ -84,7 +84,7 @@
   function set(raw: string, ...more: Key[]) {
     edit((next) => {
       const defaults: Record<string, unknown> = {
-        'request:method': 'GET', 'parallel:maxConcurrency': 6, 'while:maxIterations': 1000,
+        'request:method': 'GET', 'parallel:maxConcurrency': 100, 'while:maxIterations': 1000,
         'csv:delimiter': ',', 'csv:sharing': 'shared',
         'defaults:http.connectTimeout': '10s', 'defaults:http.responseTimeout': '60s',
         'defaults:http.followRedirects': false, 'defaults:http.keepAlive': true,
@@ -349,7 +349,7 @@
       <SchemaForm {text} path={base} {onEdit} only={["name"]}/>
       <ScriptEditor {text} path={[...base,"script"]} {api} {planPath} {onEdit}/>
     {:else}
-      <SchemaForm {text} path={base} {onEdit} label={node.label}/>
+      <SchemaForm {text} path={base} {onEdit} label={node.label} exclude={node.kind === "parallel" ? ["steps"] : []}/>
     {/if}
   {/if}
 </div>
@@ -418,7 +418,7 @@
   }
 
   label > span {
-    color: var(--dim);
+    color: var(--text);
   }
 
 

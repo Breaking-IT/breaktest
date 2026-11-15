@@ -41,7 +41,10 @@
     const visit = (items: OutlineNode[]) => { for (const node of items) { result.push(node); visit(node.children); } };
     visit(nodes); return result;
   });
-  const selectedNode = $derived(flattened.find(node => key(node) === selected));
+  // A workload without a name of its own is labelled with its flow id; show the flow's real name.
+  const flowNames = $derived(new Map(flattened.filter(node => node.kind === "flow").map(node => [node.detail, node.label])));
+  const labelOf = (node: OutlineNode) => node.kind === "workload" ? flowNames.get(node.label) ?? node.label : node.label;
+  const selectedNode =$derived(flattened.find(node => key(node) === selected));
   const outer = $derived(selectedNode && flattened.find(node => (node.file ?? "") === (selectedNode.file ?? "") && node.path.join("/") === selectedNode.path.slice(0, -3).join("/") && node.kind !== "flow"));
   function begin(event: PointerEvent, node: OutlineNode) {
     movedPointer = false;
@@ -145,8 +148,7 @@
 
 <svelte:window onpointermove={movePointer} onpointerup={release} onpointercancel={cancel} onblur={cancel} onkeydown={(event) => { if (event.key === "Escape") { cancel(); menu = null; } }} />
 
-<div class="tree-tools"><button class="ghost" onclick={(event) => context(event, selectedNode ?? null)}>Add…</button><button class="ghost" onclick={() => all(true)}>Expand all</button><button class="ghost" onclick={() => all(false)}>Collapse all</button><button class="ghost" disabled={!outer || !selectedNode || !current} title="Move the selected step before its enclosing controller" onclick={() => { if (selectedNode && outer) onMove(selectedNode, outer, "before"); }}>Move out ↑</button></div>
-<p class="drag-hint">Drag to reorder or nest · right-click to add · ⌫ deletes</p>
+<div class="tree-tools"><button class="ghost" onclick={(event) => context(event, selectedNode ?? null)}>Add…</button><button class="ghost" onclick={() => all(true)}>Expand all</button><button class="ghost" onclick={() => all(false)}>Collapse all</button><button class="ghost" disabled={!outer || !selectedNode || !current} title="Move out: move the selected step before its enclosing controller" aria-label="Move out of the enclosing controller" onclick={() => { if (selectedNode && outer) onMove(selectedNode, outer, "before"); }}>↑</button></div>
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <div class="outline-tree" oncontextmenu={(event) => context(event, null)}>
   {#each sections as section (section.id)}
@@ -170,9 +172,9 @@
           {#if node.children.length}
             <button class="disclosure ghost" style:margin-left="{4 + depth * 14}px" aria-label="{isOpen(node, depth) ? 'Collapse' : 'Expand'} {node.label}" aria-expanded={isOpen(node, depth)} onclick={() => expanded[key(node)] = !isOpen(node, depth)}>{isOpen(node, depth) ? "▾" : "▸"}</button>
           {:else}<span class="spacer" style:margin-left="{4 + depth * 14}px"></span>{/if}
-          <button draggable={false} onpointerdown={(event) => begin(event, node)} class="row ghost" class:top={depth === 0} aria-current={selected === key(node) ? "true" : undefined} onclick={(event) => { if (movedPointer && event.detail !== 0) return; if (node.kind === "folder") expanded[key(node)] = !isOpen(node, depth); else onSelect(node); }} onkeydown={(event) => navigate(event, node, depth)} ondblclick={() => { if (node.children.length && node.kind !== "folder") expanded[key(node)] = !isOpen(node, depth); }} title={`${node.label}${node.detail ? ' · ' + node.detail : ''}`}>
+          <button draggable={false} onpointerdown={(event) => begin(event, node)} class="row ghost" class:top={depth === 0} aria-current={selected === key(node) ? "true" : undefined} onclick={(event) => { if (movedPointer && event.detail !== 0) return; if (node.kind === "folder") expanded[key(node)] = !isOpen(node, depth); else onSelect(node); }} onkeydown={(event) => navigate(event, node, depth)} ondblclick={() => { if (node.children.length && node.kind !== "folder") expanded[key(node)] = !isOpen(node, depth); }} title={`${labelOf(node)}${node.detail ? ' · ' + node.detail : ''}`}>
             <span class="icon {node.kind}">{#if node.kind === "flow"}<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="4.6" r="3"/><path d="M2.2 14.5c0-3.3 2.6-5.4 5.8-5.4s5.8 2.1 5.8 5.4z"/></svg>{:else if node.kind === "test"}<svg viewBox="0 0 22 16" class="people" aria-hidden="true"><circle cx="4.6" cy="5.6" r="2.2"/><path d="M.6 14.5c0-2.6 1.7-4.2 4-4.2 1 0 1.9.3 2.6.9-.9 1-1.4 2.1-1.5 3.3z"/><circle cx="17.4" cy="5.6" r="2.2"/><path d="M21.4 14.5c0-2.6-1.7-4.2-4-4.2-1 0-1.9.3-2.6.9.9 1 1.4 2.1 1.5 3.3z"/><circle cx="11" cy="4.4" r="2.8"/><path d="M6.4 14.5c0-3 2-5 4.6-5s4.6 2 4.6 5z"/></svg>{:else}{icons[node.kind] ?? "·"}{/if}</span>
-            <span class="label">{node.label}</span>{#if node.kind === "profile" && node.detail === "default"}<span class="default-mark" title="Used by validation and by workloads that name no profile">default</span>{/if}{#if node.disabled}<span class="disabled-label">disabled</span>{/if}{#if flags.includes(key(node))}<span class="flag" aria-label="Flagged">⚑</span>{/if}
+            <span class="label">{labelOf(node)}</span>{#if node.kind === "profile" && node.detail === "default"}<span class="default-mark" title="Used by validation and by workloads that name no profile">default</span>{/if}{#if node.disabled}<span class="disabled-label">disabled</span>{/if}{#if flags.includes(key(node))}<span class="flag" aria-label="Flagged">⚑</span>{/if}
             {#if node.children.length}<span class="count">{node.children.length}</span>{/if}
           </button>
         </div>
@@ -285,7 +287,6 @@
     text-overflow: ellipsis;
   }
 
-  .drag-hint { margin: 0 10px 6px; color: var(--dim); font-size: 10px; }
   .dragging { opacity: .45; }
   .drop-before { box-shadow: inset 0 2px var(--accent); }
   .drop-after { box-shadow: inset 0 -2px var(--accent); }

@@ -1,7 +1,7 @@
 <script lang="ts">
   import {parseDocument, type Document} from 'yaml';
   import SchemaForm from './SchemaForm.svelte';
-  import {arrayItemSeed, schemaAt, schemaVariants, variantIndex, variantLabel, initialValue, fieldLabel, fieldValue, editFormValue, addFormItem, renameFormKey, type FormSchema, type FormPath} from './form-schema';
+  import {arrayItemSeed, schemaAt, schemaVariants, formVariants, formDefault, variantIndex, variantLabel, initialValue, fieldLabel, fieldValue, editFormValue, addFormItem, renameFormKey, type FormSchema, type FormPath} from './form-schema';
   let {text, path, onEdit, definition, label = '', required = false, only, exclude = [], depth = 0, document, bare = false, inDetails = false}: {text:string; path:FormPath; onEdit:(text:string)=>void; definition?:FormSchema; label?:string; required?:boolean; only?:string[]; exclude?:string[]; depth?:number; document?:Document; bare?:boolean; inDetails?:boolean} = $props();
   const spec = $derived(definition ?? schemaAt(path));
   const parsed = $derived(document ?? parseDocument(text));
@@ -13,9 +13,10 @@
     return found;
   });
   const plain: any = $derived(value && typeof value === 'object' && 'toJSON' in value ? (value as {toJSON:()=>unknown}).toJSON() : value);
-  const variants = $derived(schemaVariants(spec));
-  const index = $derived(variantIndex(spec, plain));
+  const variants = $derived(formVariants(spec, path, plain));
+  const index = $derived(variantIndex(spec, plain, variants));
   const active = $derived(variants[index] ?? {});
+  const fallback = $derived(formDefault(path, active));
   const types = $derived([active.type].flat());
   const object = $derived(types.includes('object') || !!active.properties);
   const array = $derived(types.includes('array'));
@@ -54,11 +55,11 @@
 
 {#snippet control()}
   {#if choices.length}
-    <select aria-label={label || 'Value'} value={plain === undefined ? '' : String(plain)} onchange={e=>e.currentTarget.value === '' ? act(()=>editFormValue(text,path,undefined,true)) : change(e.currentTarget.value)}>
-      <option value="">{required ? 'Choose…' : active.default !== undefined && active.default !== null ? `Default (${active.default})` : 'Default'}</option>{#each choices as choice}<option value={String(choice)}>{String(choice)}</option>{/each}
+    <select class:unset={plain === undefined} aria-label={label || 'Value'} value={plain === undefined ? '' : String(plain)} onchange={e=>e.currentTarget.value === '' ? act(()=>editFormValue(text,path,undefined,true)) : change(e.currentTarget.value)}>
+      <option value="">{required ? 'Choose…' : fallback === undefined ? 'Default' : `Default (${fallback})`}</option>{#each choices as choice}<option value={String(choice)}>{String(choice)}</option>{/each}
     </select>
   {:else}
-    <input aria-label={label || 'Value'} value={plain === undefined || plain === null ? '' : String(plain)} placeholder={active.default !== undefined && active.default !== null ? String(active.default) : ''} onchange={e=>e.currentTarget.value === '' && !required && plain !== undefined ? act(()=>editFormValue(text,path,undefined,true)) : change(e.currentTarget.value)}/>
+    <input aria-label={label || 'Value'} value={plain === undefined || plain === null ? '' : String(plain)} placeholder={fallback === undefined ? '' : String(fallback)} onchange={e=>e.currentTarget.value === '' && !required && plain !== undefined ? act(()=>editFormValue(text,path,undefined,true)) : change(e.currentTarget.value)}/>
   {/if}
 {/snippet}
 {#if bare}
@@ -136,7 +137,7 @@
 <style>
   .schema-field{min-width:0;margin:6px 0}.nested{padding:2px 0}
   .row{display:grid;grid-template-columns:minmax(110px,190px) minmax(0,1fr);gap:4px 12px;align-items:start;margin:6px 0;min-width:0}
-  .name{padding-top:6px;font-size:12px;color:var(--dim);overflow-wrap:anywhere}.name.set{color:var(--text)}.name i{color:var(--warn);font-style:normal;margin-left:3px}
+  .name{padding-top:6px;font-size:12px;color:var(--text);overflow-wrap:anywhere}.name.set{color:var(--text)}.name i{color:var(--warn);font-style:normal;margin-left:3px}
   .control{min-width:0}.control.wide{grid-column:1 / -1}
   .control :global(input),.control :global(select){width:100%;max-width:440px;min-width:0}
   .heading{display:flex;gap:8px;align-items:baseline;margin-bottom:4px;font-size:12px}.heading button{margin-left:auto;font-size:11px;padding:1px 5px}
