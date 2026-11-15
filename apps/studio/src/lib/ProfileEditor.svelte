@@ -2,6 +2,7 @@
   // The profile screen: an environment's HTTP settings, headers, variables and files. Profiles
   // stand alone, so a copy holds every setting itself.
   import { parseDocument } from 'yaml';
+  import { parsed } from './yaml-cache.ts';
   import { writeYaml } from "./yaml-write.ts";
   import SchemaForm from './SchemaForm.svelte';
   import HeaderTable from './HeaderTable.svelte';
@@ -21,7 +22,7 @@
     onFilesChanged?: () => void;
   } = $props();
 
-  const doc = $derived(parseDocument(text));
+  const doc = $derived(parsed(text));
   const profile: any = $derived((doc.getIn(path, true) as any)?.toJSON?.() ?? {});
   const id = $derived(String(path.at(-1)));
   const profileFiles: unknown[] = $derived(Array.isArray(profile.files) ? profile.files : []);

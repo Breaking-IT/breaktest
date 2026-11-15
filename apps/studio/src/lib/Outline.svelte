@@ -85,36 +85,41 @@
     const target = flattened.find(node => key(node) === drop?.key);
     if (dragging && target && drop && current) {
       onMove(dragging, target, drop.placement);
-      if (drop.placement === "inside") expanded[key(target)] = true;
+      if (drop.placement === "inside") expanded[openKey(target)] = true;
     }
     pending = null; dragging = null; drop = null;
   }
   function cancel() { pending = null; dragging = null; drop = null; }
   let expanded = $state<Record<string, boolean>>({});
-  const key = (node: OutlineNode) => nodeKey(node);
-  const isOpen = (node: OutlineNode, depth: number) => expanded[key(node)] ?? (depth === 0 && node.kind !== "folder");
+  // Rows ask for their node's key many times per update: computed once per node object.
+  const keys = new WeakMap<OutlineNode, string>();
+  const key = (node: OutlineNode) => { let found = keys.get(node); if (found === undefined) { found = nodeKey(node); keys.set(node, found); } return found; };
+  /** What a row's expanded state is kept by: its row identity across checks (moves keep it),
+   * else its place. */
+  const openKey = (node: OutlineNode) => node.uid !== undefined ? `#${node.uid}` : key(node);
+  const isOpen = (node: OutlineNode, depth: number) => expanded[openKey(node)] ?? (depth === 0 && node.kind !== "folder");
   function all(open: boolean) {
     const next: Record<string, boolean> = {};
-    function visit(items: OutlineNode[]) { for (const node of items) { next[key(node)] = open; visit(node.children); } }
+    function visit(items: OutlineNode[]) { for (const node of items) { next[openKey(node)] = open; visit(node.children); } }
     visit(nodes); for (const section of SECTIONS) next[`section:${section.id}`] = open; expanded = next;
   }
   // Palette navigation reveals the selected node, including through collapsed ancestors.
   $effect(() => {
     const reveal = (items: OutlineNode[]): boolean => items.some(node => {
       if (key(node) === selected) return true;
-      if (reveal(node.children)) { expanded[key(node)] = true; return true; }
+      if (reveal(node.children)) { expanded[openKey(node)] = true; return true; }
       return false;
     });
     reveal(nodes);
-    for (const flag of flags) for (const node of flattened) if(flag.startsWith(key(node)+"/")) expanded[key(node)]=true;
+    for (const flag of flags) for (const node of flattened) if(flag.startsWith(key(node)+"/")) expanded[openKey(node)]=true;
   });
   function navigate(event: KeyboardEvent, node: OutlineNode, depth: number) {
     const row = event.currentTarget as HTMLElement;
     if ((event.key === "Delete" || event.key === "Backspace") && current && removable(node)) { event.preventDefault(); onRemove(node); return; }
-    if (event.key === "ArrowRight" && node.children.length) { event.preventDefault(); expanded[key(node)] = true; }
+    if (event.key === "ArrowRight" && node.children.length) { event.preventDefault(); expanded[openKey(node)] = true; }
     if (event.key === "ArrowLeft") {
       event.preventDefault();
-      if (node.children.length && isOpen(node, depth)) expanded[key(node)] = false;
+      if (node.children.length && isOpen(node, depth)) expanded[openKey(node)] = false;
       else (row.closest("li")?.parentElement?.closest("li")?.querySelector(".row") as HTMLElement | null)?.focus();
     }
     if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
@@ -168,14 +173,14 @@
 </div>
 {#snippet branch(items: OutlineNode[], depth: number)}
   <ul>
-    {#each items as node (key(node))}
+    {#each items as node (node.uid ?? key(node))}
       <li class:disabled-node={node.disabled}>
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div class="item" class:selected={selected === key(node)} class:dragging={dragging && key(dragging) === key(node)} class:drop-before={drop?.key === key(node) && drop.placement === "before"} class:drop-after={drop?.key === key(node) && drop.placement === "after"} class:drop-inside={drop?.key === key(node) && drop.placement === "inside"} data-outline-path={key(node)} oncontextmenu={(event) => context(event, node)}>
           {#if node.children.length}
-            <button class="disclosure ghost" style:margin-left="{4 + depth * 14}px" aria-label="{isOpen(node, depth) ? 'Collapse' : 'Expand'} {node.label}" aria-expanded={isOpen(node, depth)} onclick={() => expanded[key(node)] = !isOpen(node, depth)}>{isOpen(node, depth) ? "▾" : "▸"}</button>
+            <button class="disclosure ghost" style:margin-left="{4 + depth * 14}px" aria-label="{isOpen(node, depth) ? 'Collapse' : 'Expand'} {node.label}" aria-expanded={isOpen(node, depth)} onclick={() => expanded[openKey(node)] = !isOpen(node, depth)}>{isOpen(node, depth) ? "▾" : "▸"}</button>
           {:else}<span class="spacer" style:margin-left="{4 + depth * 14}px"></span>{/if}
-          <button draggable={false} onpointerdown={(event) => begin(event, node)} class="row ghost" class:top={depth === 0} aria-current={selected === key(node) ? "true" : undefined} onclick={(event) => { if (movedPointer && event.detail !== 0) return; if (node.kind === "folder" || node.kind === "sharedGroup") expanded[key(node)] = !isOpen(node, depth); else onSelect(node); }} onkeydown={(event) => navigate(event, node, depth)} ondblclick={() => { if (node.children.length && node.kind !== "folder") expanded[key(node)] = !isOpen(node, depth); }} title={`${labelOf(node)}${node.detail ? ' · ' + node.detail : ''}`}>
+          <button draggable={false} onpointerdown={(event) => begin(event, node)} class="row ghost" class:top={depth === 0} aria-current={selected === key(node) ? "true" : undefined} onclick={(event) => { if (movedPointer && event.detail !== 0) return; if (node.kind === "folder" || node.kind === "sharedGroup") expanded[openKey(node)] = !isOpen(node, depth); else onSelect(node); }} onkeydown={(event) => navigate(event, node, depth)} ondblclick={() => { if (node.children.length && node.kind !== "folder") expanded[openKey(node)] = !isOpen(node, depth); }} title={`${labelOf(node)}${node.detail ? ' · ' + node.detail : ''}`}>
             <span class="icon {node.kind}">{#if node.kind === "flow"}<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="4.6" r="3"/><path d="M2.2 14.5c0-3.3 2.6-5.4 5.8-5.4s5.8 2.1 5.8 5.4z"/></svg>{:else if node.kind === "test"}<svg viewBox="0 0 22 16" class="people" aria-hidden="true"><circle cx="4.6" cy="5.6" r="2.2"/><path d="M.6 14.5c0-2.6 1.7-4.2 4-4.2 1 0 1.9.3 2.6.9-.9 1-1.4 2.1-1.5 3.3z"/><circle cx="17.4" cy="5.6" r="2.2"/><path d="M21.4 14.5c0-2.6-1.7-4.2-4-4.2-1 0-1.9.3-2.6.9.9 1 1.4 2.1 1.5 3.3z"/><circle cx="11" cy="4.4" r="2.8"/><path d="M6.4 14.5c0-3 2-5 4.6-5s4.6 2 4.6 5z"/></svg>{:else}{icons[node.kind] ?? "·"}{/if}</span>
             <span class="label">{labelOf(node)}</span>{#if node.kind === "profile" && node.detail === "default"}<span class="default-mark" title="Used by validation and by tests and flows that name no profile">default</span>{/if}{#if node.disabled}<span class="disabled-label">disabled</span>{/if}{#if flags.includes(key(node))}<span class="flag" aria-label="Flagged">⚑</span>{/if}
             {#if node.children.length}<span class="count">{node.children.length}</span>{/if}

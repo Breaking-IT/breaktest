@@ -2,6 +2,7 @@
   // UI-mode: edit the selected item with a form. Every change is written into the YAML text
   // through the document model, so comments and layout elsewhere stay as they are.
   import { parseDocument, isMap, isSeq, type Document } from "yaml";
+  import { parsed } from './yaml-cache.ts';
   import { writeYaml } from "./yaml-write.ts";
   import { inputCompletions } from "./input-complete";
   import TestEditor from "./TestEditor.svelte";
@@ -35,7 +36,7 @@
   const flows = $derived(outline.filter((n) => n.kind === "flow").map((n) => ({ id: n.detail, name: n.label })));
   const headerSets = $derived(outline.filter((n) => n.kind === "headerProfile").map((n) => n.label));
   const profiles = $derived.by(() => {
-    const map = parseDocument(planText).get("profiles", true);
+    const map = parsed(planText).get("profiles", true);
     return isMap(map) ? map.items.map((pair) => { const data = (pair.value as { toJSON?: () => any } | null)?.toJSON?.() ?? {}; return { id: String(pair.key), isDefault: data?.default === true, data }; }) : [];
   });
 
@@ -44,7 +45,7 @@
 
   const segments = (path: string[]): Key[] => path.map((s) => (/^\d+$/.test(s) ? Number(s) : s));
 
-  const doc = $derived(parseDocument(text));
+  const doc = $derived(parsed(text));
   const base = $derived(node ? segments(node.path) : []);
   let jsonError = $state("");
   const requestTabs = ["Parameters", "Body", "Headers", "Assertions", "Extractors", "Scripts", "Advanced"];

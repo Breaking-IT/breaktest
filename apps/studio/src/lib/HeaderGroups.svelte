@@ -2,9 +2,10 @@
   // The shared header sets a request pulls in with `useHeaders`, in order. The sets themselves
   // live under Shared › Headers in the explorer (`shared.headers`, or shared/headers/*.yaml).
   import {isSeq, parseDocument} from 'yaml';
+  import { parsed } from './yaml-cache.ts';
   import { writeYaml } from "./yaml-write.ts";
   let {text, requestPath, available, onEdit}: {text:string; requestPath:(string|number)[]; available:string[]; onEdit:(text:string)=>void} = $props();
-  const doc=$derived(parseDocument(text));
+  const doc=$derived(parsed(text));
   const used=$derived.by(()=>{const seq=doc.getIn([...requestPath,'useHeaders'],true);return isSeq(seq)?seq.items.map(String):[];});
   function setUsed(next:string[]) {
     const d=parseDocument(text);

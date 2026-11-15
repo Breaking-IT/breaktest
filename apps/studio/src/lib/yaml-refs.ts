@@ -4,6 +4,7 @@
 // FOLDERS / REFERENCE_KEYS below; adjust those when the format changes and hover,
 // go-to-definition and completion follow.
 import {isMap, isScalar, isSeq, parseDocument, type Node as YamlNode} from 'yaml';
+import {parsed} from './yaml-cache.ts';
 
 /** Named things, as paths from a file's root (`*` is any key). */
 export const LOCATIONS = {
@@ -64,7 +65,7 @@ function scalarAt(node: unknown, pos: number, path: Path = []): Hit | null {
 }
 /** The scalar under `pos` and its path, or null; `key` when it is a mapping key. */
 export function nodeAt(text: string, pos: number): Hit | null {
-  try { return scalarAt(parseDocument(text).contents, pos); } catch { return null; }
+  try { return scalarAt(parsed(text).contents, pos); } catch { return null; }
 }
 
 /** The `${...}` template around `pos` on its line, innermost first; `$$` escapes are skipped. */
@@ -113,10 +114,15 @@ export function referenceAt(text: string, pos: number): Reference | null {
   return kind ? {kind, name: kind === 'file' ? normalizePath(String(hit.node.value)) : String(hit.node.value), from: hit.node.range[0], to: hit.node.range[1]} : null;
 }
 
-function lineOf(text: string, offset: number): number {
-  let line = 1;
-  for (let i = text.indexOf('\n'); i >= 0 && i < offset; i = text.indexOf('\n', i + 1)) line++;
-  return line;
+/** The 1-based line of an offset in `text`, by binary search over the line starts. */
+function lineFinder(text: string): (offset: number) => number {
+  let starts: number[] | null = null;
+  return (offset) => {
+    if (!starts) { starts = [0]; for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) starts.push(i + 1); }
+    let low = 0, high = starts.length - 1;
+    while (low < high) { const mid = (low + high + 1) >> 1; if (starts[mid] <= offset) low = mid; else high = mid - 1; }
+    return low + 1;
+  };
 }
 /** Nodes at a LOCATIONS path, with the keys `*` matched. */
 function nodesAt(node: unknown, pattern: readonly string[], matched: string[] = []): {node: unknown; matched: string[]}[] {
@@ -199,24 +205,46 @@ export function valueFile(path: string, data: string): [string, string][] {
  * without `variables`, and script files. */
 export function contentFiles(yaml: Record<string, string>): string[] {
   const wanted = new Set<string>();
+  for (const source of Object.values(yaml)) for (const file of wantedBy(source)) wanted.add(file);
+  return [...wanted];
+}
+
+/** The content files one YAML text names (see `contentFiles`). */
+function wantedBy(source: string): string[] {
+  const cached = wanted.get(source);
+  if (cached) return cached;
+  const found = new Set<string>();
   const walk = (node: unknown, key = '') => {
     if (isMap(node)) {
-      if (key === 'csv' && !node.get('variables', true) && text(node.get('file', true))) wanted.add(normalizePath(text(node.get('file', true))!));
-      if (key === 'script' && text(node.get('file', true))) wanted.add(normalizePath(text(node.get('file', true))!));
+      if (key === 'csv' && !node.get('variables', true) && text(node.get('file', true))) found.add(normalizePath(text(node.get('file', true))!));
+      if (key === 'script' && text(node.get('file', true))) found.add(normalizePath(text(node.get('file', true))!));
       for (const pair of node.items) walk(pair.value, isScalar(pair.key) ? String(pair.key.value) : '');
     } else if (isSeq(node)) node.items.forEach((item) => walk(item));
   };
-  for (const source of Object.values(yaml)) {
-    try {
-      const doc = parseDocument(source);
-      walk(doc.contents);
-      for (const pattern of LOCATIONS.valueFiles) for (const {node} of nodesAt(doc.contents, pattern)) if (isSeq(node)) for (const item of node.items) {
-        const path = text(item) ?? (isMap(item) ? text(item.get('file', true)) : undefined);
-        if (path) wanted.add(normalizePath(path));
-      }
-    } catch { /* unreadable file */ }
-  }
-  return [...wanted];
+  try {
+    const doc = parsed(source);
+    walk(doc.contents);
+    for (const pattern of LOCATIONS.valueFiles) for (const {node} of nodesAt(doc.contents, pattern)) if (isSeq(node)) for (const item of node.items) {
+      const path = text(item) ?? (isMap(item) ? text(item.get('file', true)) : undefined);
+      if (path) found.add(normalizePath(path));
+    }
+  } catch { /* unreadable file */ }
+  const list = [...found];
+  remember(wanted, source, list);
+  return list;
+}
+
+// What the index learnt from each file's text, kept while the text stays the same: re-indexing
+// after an edit reads only the edited file again. Keyed by the text itself (and the file it is
+// in), so the same text in another project gives the same answer.
+const KEEP_FILES = 500;
+const wanted = new Map<string, string[]>();
+type FileIndex = {definitions: Definition[]; unreadCsv: Definition[]; uses: [string, string | undefined][]};
+const indexed = new Map<string, FileIndex>();
+function remember<V>(cache: Map<string, V>, key: string, value: V) {
+  cache.delete(key);
+  if (cache.size >= KEEP_FILES) cache.delete(cache.keys().next().value!);
+  cache.set(key, value);
 }
 
 /** All definitions in a project: `yaml` maps each YAML file (relative path; '' is the plan or
@@ -224,16 +252,37 @@ export function contentFiles(yaml: Record<string, string>): string[] {
 export function buildIndex(yaml: Record<string, string>, contents: Record<string, string> = {}): ProjectIndex {
   const definitions: Definition[] = [], unreadCsv: Definition[] = [];
   for (const [file, source] of Object.entries(yaml)) {
+    const key = `${file}\0${source}`;
+    let found = indexed.get(key);
+    // A file's definitions also depend on the CSV and script files it names.
+    if (!found || found.uses.some(([path, data]) => contents[path] !== data)) {
+      found = indexFile(file, source, contents);
+      remember(indexed, key, found);
+    }
+    definitions.push(...found.definitions);
+    unreadCsv.push(...found.unreadCsv);
+  }
+  return {files: yaml, definitions, unreadCsv};
+}
+
+/** The definitions in one YAML file; `uses` are the other files it read from `all`. */
+function indexFile(file: string, source: string, all: Record<string, string>): FileIndex {
+  const definitions: Definition[] = [], unreadCsv: Definition[] = [];
+  const uses = new Map<string, string | undefined>();
+  const contents = new Proxy(all, {get: (target, path) => { if (typeof path !== 'string') return undefined; const data = Object.hasOwn(target, path) ? target[path] : undefined; uses.set(path, data); return data; }});
+  const finish = (): FileIndex => ({definitions, unreadCsv, uses: [...uses]});
+  {
     let doc;
-    try { doc = parseDocument(source); } catch { continue; }
+    try { doc = parsed(source); } catch { return finish(); }
+    const lineOf = lineFinder(source);
     const at = (node: any, extra: Partial<Definition> & {kind: RefKind; name: string}): Definition => {
       const [from, to] = node?.range ?? [0, 0];
-      return {file, from, to, line: lineOf(source, from), ...extra};
+      return {file, from, to, line: lineOf(from), ...extra};
     };
     // A header set file is a plain mapping of header name to value: nothing else in it.
     if (file.startsWith(FOLDERS.headerSet)) {
       definitions.push(at(doc.contents, {kind: 'headerSet', name: idOf(file, FOLDERS.headerSet), headers: pairsOf(doc.contents), detail: file}));
-      continue;
+      return finish();
     }
     for (const kind of ['flow', 'sharedBlock'] as const) {
       if (file.startsWith(FOLDERS[kind])) definitions.push(at(doc.contents, {kind, name: idOf(file, FOLDERS[kind]), value: kind === 'flow' && isMap(doc.contents) ? text(doc.contents.get('name', true)) : undefined, detail: file}));
@@ -318,7 +367,7 @@ export function buildIndex(yaml: Record<string, string>, contents: Record<string
     };
     walk(doc.contents);
   }
-  return {files: yaml, definitions, unreadCsv};
+  return finish();
 }
 
 /** Where `ref` is defined, the definitions in `current` (the open file) first. */
@@ -349,6 +398,9 @@ export type EditorProject = {
   /** Name shown for file ''. */
   mainLabel?: string;
   read(file: string): Promise<string>;
+  /** What identifies a file's saved content (its path, size and time of change), when known:
+   * a file whose stamp did not change is not read again. Files with unsaved text have none. */
+  stamp?(file: string): string | undefined;
   /** Shows `file` at `line` (1-based): another YAML file in the editor, or a data/script file. */
   open(file: string, line: number): void | Promise<void>;
 };
@@ -364,6 +416,18 @@ function includes(yaml: Record<string, string>): string[] {
   return [...found];
 }
 
+/** Files read from disk, by stamp. */
+const reads = new Map<string, string>();
+async function readStamped(project: EditorProject, file: string): Promise<string> {
+  const stamp = project.stamp?.(file);
+  if (stamp === undefined) return project.read(file);
+  const known = reads.get(stamp);
+  if (known !== undefined) return known;
+  const text = await project.read(file);
+  remember(reads, stamp, text);
+  return text;
+}
+
 /** Reads what the index needs: the plan's YAML files and what they include, then the CSV,
  * value and script files they name. */
 export async function loadIndex(project: EditorProject | undefined, current: string): Promise<ProjectIndex> {
@@ -372,7 +436,7 @@ export async function loadIndex(project: EditorProject | undefined, current: str
   const contents: Record<string, string> = {};
   if (project) {
     const read = async (names: string[], into: Record<string, string>) => {
-      await Promise.all(names.filter((f) => into[f] === undefined).map(async (f) => { try { into[f] = await project.read(f); } catch { /* skipped */ } }));
+      await Promise.all(names.filter((f) => into[f] === undefined).map(async (f) => { try { into[f] = await readStamped(project, f); } catch { /* skipped */ } }));
     };
     await read(['', ...project.files.filter(isPlanYaml)], yaml);
     for (let depth = 0; depth < 3; depth++) await read(includes(yaml), yaml);
