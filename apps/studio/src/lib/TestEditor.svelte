@@ -2,12 +2,13 @@
   // The test screen: how long the test runs, with which profile, and the load of each flow
   // entry (closed: users over stages; open: arrivals per second), with a chart of the result.
   import { parseDocument, isSeq } from 'yaml';
+  import { writeYaml } from "./yaml-write.ts";
   import SchemaForm from './SchemaForm.svelte';
   import LoadChart from './LoadChart.svelte';
-  import { addEntry, addStage, limitOf, loadSeries, modelOf, pacingOf, parseDuration, removeStage, setLimit, setModel, setPacing, setStageField, setValue, stagesOf, type Limit, type PacingMode, type Path } from './load-model';
+  import { addEntry, addStage, limitOf, loadSeries, modelOf, modelSwitchLoses, pacingOf, parseDuration, parseRate, removeStage, setLimit, setModel, setPacing, setStageField, setValue, stagesOf, type Limit, type PacingMode, type Path } from './load-model';
   import { editFormValue } from './form-schema';
 
-  let { text, path, onEdit, flows, profiles, focus = null }: { text: string; path: Path; onEdit: (text: string) => void; flows: { id: string; name: string }[]; profiles: { id: string; isDefault: boolean }[]; focus?: number | null } = $props();
+  let { text, path, onEdit, flows, profiles, focus = null, confirm = async (message: string) => window.confirm(message) }: { text: string; path: Path; onEdit: (text: string) => void; flows: { id: string; name: string }[]; profiles: { id: string; isDefault: boolean }[]; focus?: number | null; confirm?: (message: string) => Promise<boolean> } = $props();
 
   const COLORS = ['#4e9af1', '#f0a04b', '#4fc28a', '#b48cf2', '#ef6f8e', '#45c4d6', '#c9b458', '#8f9bb3'];
   const doc = $derived(parseDocument(text));
@@ -32,6 +33,13 @@
     }
   }
   const entryPath = (i: number): Path => [...path, 'flows', i];
+  // Switching the model takes the other model's settings out: ask first when any were set.
+  async function switchModel(i: number, model: 'closed' | 'open') {
+    const lost = modelSwitchLoses(entries[i], model);
+    const names: Record<string, string> = { loops: 'loops', duration: 'user duration', pacing: 'pacing', stages: 'stages', arrivals: 'arrivals', maxUsers: 'max users' };
+    if (lost.length && !(await confirm(`Switch to the ${model} model? This removes the ${lost.map(k => names[k] ?? k).join(', ').replace(/, ([^,]*)$/, ' and $1')} of this flow entry.`))) return;
+    act(() => setModel(text, entryPath(i), model), i);
+  }
   function moveEntry(i: number, delta: number) {
     act(() => {
       const next = parseDocument(text);
@@ -39,7 +47,7 @@
       if (!isSeq(list)) return text;
       const [item] = list.items.splice(i, 1);
       list.items.splice(i + delta, 0, item);
-      return next.toString({ lineWidth: 0, flowCollectionPadding: false });
+      return writeYaml(next);
     });
   }
   function removeEntry(i: number) {
@@ -49,6 +57,20 @@
   let cards: HTMLElement[] = $state([]);
   $effect(() => { if (focus !== null && cards[focus]) cards[focus].scrollIntoView({ block: 'nearest' }); });
   const show = (v: unknown) => v === undefined || v === null ? '' : String(v);
+  // Rate fields whose typed text the engine would reject: shown as invalid and not written.
+  let badRates = $state<Record<string, boolean>>({});
+  const rateKey = (i: number, s: number, key: string) => `${i}.${s}.${key}`;
+  const rateInvalid = (i: number, s: number, key: 'rate' | 'rampTo', stage: any) => badRates[rateKey(i, s, key)] || (stage?.[key] != null && parseRate(stage[key]) === null);
+  function setRate(i: number, at: Path, s: number, key: 'rate' | 'rampTo', input: HTMLInputElement) {
+    const value = input.value.trim();
+    if (value && parseRate(value) === null) {
+      badRates[rateKey(i, s, key)] = true;
+      entryErrors[i] = `\`${value}\` is not a rate: write new users per second (2 or 0.5), or a count per s, sec, m, min or h (6/min).`;
+      return;
+    }
+    badRates[rateKey(i, s, key)] = false;
+    act(() => setStageField(text, at, s, key, value), i);
+  }
 </script>
 
 <div class="test-editor">
@@ -100,8 +122,8 @@
       </header>
 
       <div class="model" role="radiogroup" aria-label="Load model">
-        <button role="radio" aria-checked={model === 'closed'} class:on={model === 'closed'} onclick={() => act(() => setModel(text, at, 'closed'), i)}>Closed <span class="dim">· a number of users</span></button>
-        <button role="radio" aria-checked={model === 'open'} class:on={model === 'open'} onclick={() => act(() => setModel(text, at, 'open'), i)}>Open <span class="dim">· users arrive at a rate</span></button>
+        <button role="radio" aria-checked={model === 'closed'} class:on={model === 'closed'} onclick={() => switchModel(i, 'closed')}>Closed <span class="dim">· a number of users</span></button>
+        <button role="radio" aria-checked={model === 'open'} class:on={model === 'open'} onclick={() => switchModel(i, 'open')}>Open <span class="dim">· users arrive at a rate</span></button>
       </div>
 
       <table class="stages">
@@ -115,8 +137,8 @@
                 <td><input aria-label="Users of stage {s + 1}" inputmode="numeric" value={show(stage.users)} placeholder={staged.written ? '' : '1'} onchange={e => act(() => setStageField(text, at, s, 'users', e.currentTarget.value), i)} /></td>
               {:else}
                 {@const before = s === 0 ? '0' : show(staged.stages[s - 1].rampTo ?? staged.stages[s - 1].rate) || 'as before'}
-                <td><input aria-label="Start rate of stage {s + 1}" value={show(stage.rate)} placeholder={before} onchange={e => act(() => setStageField(text, at, s, 'rate', e.currentTarget.value), i)} /></td>
-                <td><input aria-label="Ramp-to rate of stage {s + 1}" value={show(stage.rampTo)} placeholder={show(stage.rate) || before} onchange={e => act(() => setStageField(text, at, s, 'rampTo', e.currentTarget.value), i)} /></td>
+                <td><input aria-label="Start rate of stage {s + 1}" value={show(stage.rate)} placeholder={before} aria-invalid={rateInvalid(i, s, 'rate', stage)} onchange={e => setRate(i, at, s, 'rate', e.currentTarget)} /></td>
+                <td><input aria-label="Ramp-to rate of stage {s + 1}" value={show(stage.rampTo)} placeholder={show(stage.rate) || before} aria-invalid={rateInvalid(i, s, 'rampTo', stage)} onchange={e => setRate(i, at, s, 'rampTo', e.currentTarget)} /></td>
               {/if}
               <td><input aria-label="Ramp time of stage {s + 1}" value={show(stage.ramp)} placeholder="0s" onchange={e => act(() => setStageField(text, at, s, 'ramp', e.currentTarget.value), i)} /></td>
               <td><input aria-label="Hold of stage {s + 1}" value={show(stage.hold)} placeholder={last ? 'until the end' : 'none'} title={last ? 'The last stage holds until the test ends' : 'Time to stay before the next stage'} onchange={e => act(() => setStageField(text, at, s, 'hold', e.currentTarget.value), i)} /></td>
@@ -205,6 +227,7 @@
   .stages td { border: 1px solid var(--line); padding: 0; }
   .stages td:first-child { text-align: center; }
   .stages td input { width: 100%; min-width: 0; border: 0; border-radius: 0; background: transparent; padding: 6px 7px; font-family: var(--mono); font-size: 12px; }
+  .stages td input[aria-invalid="true"], input[aria-invalid="true"] { box-shadow: inset 0 0 0 1px var(--bad); }
   .stages td:focus-within { outline: 1px solid var(--accent); outline-offset: -1px; }
   .stages td button { width: 100%; padding: 2px; justify-content: center; }
   .add { color: var(--accent); font-size: 12px; padding-left: 0; margin: 4px 0 6px; }

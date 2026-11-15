@@ -194,3 +194,34 @@ test('the recordings of a removed item are known, and shared ids can be given up
   assert.equal(dropRecId(plan, 'k1f3', true), plan);
   assert.equal(dropRecId(plan, 'nope', false), plan);
 });
+
+test('JSON bodies keep their numbers and repeated keys when laid out', () => {
+  const recorded = (text: string): Recorded => ({ version: 1, id: 'r', request: { method: 'GET', url: 'http://x/', headers: [], body: null }, response: { status: 200, headers: ['Content-Type: application/json'], body: { size: text.length, text } } });
+  const run = (text: string) => ({ status: 200, responseHeaders: 'HTTP/1.1 200 OK\ncontent-type: application/json', responseBody: text });
+  // Past 2^53 a parsed number rounds: 9007199254740993 would read as 9007199254740992.
+  const big = diffRecording(recorded('{"id":9007199254740993}'), run('{"id":9007199254740992}'));
+  assert.equal(big.body.same, false);
+  assert.ok(big.body.lines!.some((line) => line.op === 'removed' && line.text.includes('9007199254740993')));
+  // A repeated key is kept, in its order, after sorting.
+  assert.equal(prettyBody('{"b":1,"a":1,"a":2}', 'application/json').text, '{\n  "a": 1,\n  "a": 2,\n  "b": 1\n}');
+  assert.equal(diffRecording(recorded('{"a":1,"a":2}'), run('{"a":2}')).body.same, false);
+  // The same content in another layout and key order is the same.
+  assert.equal(diffRecording(recorded('{"b": [1, 2], "a": {"y": "\\u0041", "x": 1}}'), run('{\n  "a":{"x":1,"y":"A"},\n  "b":[1,2]\n}')).body.same, true);
+  assert.equal(diffRecording(recorded('{"id":9007199254740993}'), run(' {"id": 9007199254740993} ')).body.same, true);
+  // Laid out as JSON.stringify(value, null, 2) does with sorted keys.
+  const sample = '{"z":[true,null,{"q":-1.5e3,"p":"\\"x\\""}],"e":{},"f":[],"a":"é"}';
+  assert.equal(prettyBody(sample, 'application/json').text, JSON.stringify({ a: 'é', e: {}, f: [], z: [true, null, { p: '"x"', q: -1500 }] }, null, 2).replace('-1500', '-1.5e3'));
+  // Text that is not JSON stays as it is.
+  for (const bad of ['{"a":1,}', '{a:1}', '[1 2]', '{"a":01}', '"\u0001"', '{"a":1} x']) assert.equal(prettyBody(bad, 'application/json').format, 'text', bad);
+});
+
+test('removing a rec id keeps flow mappings as they were written', () => {
+  const text = 'flows:\n  main:\n    steps:\n      - request: {path: /a, rec: r1}\n      - request: {path: /b, rec: r1}\n      - think: {min: 1s, max: 2s}\n';
+  assert.equal(dropRecId(text, 'r1', true), 'flows:\n  main:\n    steps:\n      - request: {path: /a, rec: r1}\n      - request: {path: /b}\n      - think: {min: 1s, max: 2s}\n');
+});
+
+test('a duplicated step keeps flow mappings as they were written', () => {
+  const text = 'flows:\n  main:\n    steps:\n      - request: {path: /a, rec: r1}\n      - think: {min: 1s, max: 2s}\n';
+  const copied = duplicateNode(text, { kind: 'request', path: ['flows', 'main', 'steps', '0', 'request'] });
+  assert.equal(copied.text, 'flows:\n  main:\n    steps:\n      - request: {path: /a, rec: r1}\n      - request: {path: /a}\n      - think: {min: 1s, max: 2s}\n');
+});

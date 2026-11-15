@@ -2,6 +2,7 @@
   // The flow screen: its name, what a user does after a failure, the profile its validation
   // runs use, and the profile settings this flow overrides whichever profile runs it.
   import { parseDocument } from 'yaml';
+  import { writeYaml } from "./yaml-write.ts";
   import SchemaForm from './SchemaForm.svelte';
   import HeaderTable from './HeaderTable.svelte';
   import { placeKey } from './key-order';
@@ -22,7 +23,7 @@
       // Overrides left empty are taken out.
       const overrides = next.getIn([...path, 'overrides']) as any;
       if (overrides && typeof overrides === 'object' && 'items' in overrides && !overrides.items.length) next.deleteIn([...path, 'overrides']);
-      onEdit(next.toString({ lineWidth: 0, flowCollectionPadding: false }));
+      onEdit(writeYaml(next));
       error = '';
     } catch (e) { error = String(e); }
   }

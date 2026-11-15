@@ -1,7 +1,7 @@
 // The Studio's link to the desktop shell. Inside Tauri it calls the Rust commands; in a plain
 // browser (for interface work with `pnpm dev`) it falls back to a small stand-in.
 
-import { parseDocument, isMap, isSeq, type Document } from "yaml";
+import { parseDocument, isMap, isSeq, Document } from "yaml";
 import { recIds, type Recorded, type RecordedStatus, type Variable } from "./recorded.ts";
 
 export type Diagnostic = { severity: "error" | "warning"; code: string; message: string; file: string; line: number; column: number; path: string };
@@ -231,6 +231,8 @@ async function tauriBackend(): Promise<Backend> {
 
 // ---- Stand-in for a plain browser -------------------------------------------------------
 
+const PREVIEW_PROJECT = "preview-project";
+
 const SAMPLE = `# Example plan (browser preview: nothing is sent anywhere)
 version: 3
 name: Shop
@@ -432,6 +434,27 @@ function previewBackend(): Backend {
       tests: isMap(tests) ? tests.items.map((p) => [String((p.key as any).value), true]) : [],
     };
   };
+  // `?project` in the address opens a project folder instead: breaktest.yaml with the tests
+  // and profiles, and the flows as files of their own.
+  const project = new Map<string, string>([
+    [`${PREVIEW_PROJECT}/breaktest.yaml`, SAMPLE.replace(/\nflows:\n[\s\S]*$/, "\n")],
+    [`${PREVIEW_PROJECT}/flows/browse.yaml`, "name: Browse\nsteps:\n  - request: {name: Homepage, path: /api/home}\n  - think: 2s\n"],
+    [`${PREVIEW_PROJECT}/flows/checkout.yaml`, "name: Purchase\nsteps:\n  - request: {name: Pay, method: POST, path: /api/checkout}\n"],
+  ]);
+  const manifest = `${PREVIEW_PROJECT}/breaktest.yaml`;
+  const checkProject = (buffers: Record<string, string>): Checked => {
+    const text = (file: string) => buffers[file] ?? project.get(file) ?? "";
+    const checked = check(text(manifest));
+    const relocate = (node: OutlineNode, file: string): OutlineNode => ({ ...node, file, path: node.path.slice(2), children: node.children.map((child) => relocate(child, file)) });
+    for (const file of [...project.keys()].filter((f) => f.startsWith(`${PREVIEW_PROJECT}/flows/`))) {
+      const id = file.replace(/^.*\/|\.yaml$/g, "");
+      const doc = parseDocument(text(file));
+      if (doc.errors.length) continue;
+      const [flow] = previewOutline(new Document({ flows: { [id]: doc.toJS() } }));
+      if (flow) checked.outline.unshift({ ...relocate(flow, file.slice(PREVIEW_PROJECT.length + 1)), section: "flows" });
+    }
+    return { ...checked, root: PREVIEW_PROJECT };
+  };
   const names = ["Homepage content", "Categories", "Products"];
   let recorded = 0;
   // The preview's store of recordings: one a request of the sample plan uses, one nothing uses.
@@ -452,7 +475,7 @@ function previewBackend(): Backend {
     pickSaveScript:async(_plan)=>`scripts/preview-${scripts.size+1}.js`,
     pickCsv: async () => "preview-results.csv",
     pickDataFile: async () => "/elsewhere/customers.csv",
-    initialPath: async () => "preview.yaml",
+    initialPath: async () => new URLSearchParams(location.search).has("project") ? manifest : "preview.yaml",
     pickPlan: async () => "preview.yaml",
     pickFolder: async () => "preview.yaml",
     pickHar: async () => "recording.har",
@@ -493,19 +516,20 @@ function previewBackend(): Backend {
     recordStop: async () => "recording.har",
     recordCancel: async () => {},
     curlImport: async (text, out) => ({ path: out, requests: Math.max(1, (text.match(/(^|[\s;&])curl\s/g) ?? []).length), transactions: 1, notes: [] }),
-    open: async (path) => ({ path, text: SAMPLE, checked: check(SAMPLE) }),
-    check: async (plan, buffers) => check(buffers[plan] ?? SAMPLE),
+    open: async (path) => path === manifest ? { path, text: project.get(manifest)!, checked: checkProject({}) } : { path, text: SAMPLE, checked: check(SAMPLE) },
+    check: async (plan, buffers) => plan === manifest ? checkProject(buffers) : check(buffers[plan] ?? SAMPLE),
     readFile: async (path) => {
+      if (project.has(path)) return project.get(path)!;
       if (path === "/elsewhere/customers.csv") return "email,firstName\ncarla@example.com,Carla\n";
       if (path === "preview.yaml") return SAMPLE;
       const text = files.get(path.replace(/^\.?\//, ""));
       if (text === undefined) throw new Error(`${path} does not exist in the browser preview`);
       return text;
     },
-    listFiles: async () => listed(),
+    listFiles: async (folder) => folder === PREVIEW_PROJECT ? [{ name: "flows", path: "flows", dir: true, size: 0, children: [...project.keys()].filter((f) => f.includes("/flows/")).map((f) => ({ name: f.split("/").pop()!, path: f.slice(PREVIEW_PROJECT.length + 1), dir: false, size: project.get(f)!.length, children: [] })) }, { name: "breaktest.yaml", path: "breaktest.yaml", dir: false, size: project.get(manifest)!.length, children: [] }] : listed(),
     deleteFile: async (path) => { files.delete(path.replace(/^\.?\//, "")); },
     confirm: async (message) => window.confirm(message),
-    save: async (path, text) => { if (path !== "preview.yaml") files.set(path.replace(/^\.?\//, ""), text); },
+    save: async (path, text) => { if (path.startsWith(`${PREVIEW_PROJECT}/`)) { project.set(path, text); return; } if (path !== "preview.yaml") files.set(path.replace(/^\.?\//, ""), text); },
     start: async (_path, _test, validate) => {
       clearInterval(timer);
       if (validate) {

@@ -3,7 +3,7 @@
   // profiles, files.
   import { tick } from "svelte";
   import { nodeKey, type OutlineNode } from "./backend";
-  import { accepts, movable, canInsert, canDisable, canRemove, canDuplicate, elements, elementGroups, type Placement } from "./plan-edit";
+  import { accepts, movable, planLevel, canInsert, canDisable, canRemove, canDuplicate, elements, elementGroups, type Placement } from "./plan-edit";
 
 
   let { nodes, selected, onSelect, onMove, onAdd, onNew, flags = [], onToggleFlag, onToggleEnabled, onRemove, onDefaultProfile, onDuplicate, current = true }: { onDuplicate?: (node: OutlineNode) => void; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onNew: () => void; flags?: string[]; onToggleFlag: (node: OutlineNode) => void; onToggleEnabled: (node: OutlineNode) => void; onRemove: (node: OutlineNode) => void; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
@@ -35,7 +35,8 @@
     void tick().then(() => menuElement?.querySelector<HTMLButtonElement>("button")?.focus());
   }
   const removable = (node: OutlineNode | null) => !!node && (canRemove(node) || (!!node.file && (node.kind === "file" || !node.path.length)));
-  function add(kind: string) { if (menu) onAdd(menu.node, kind, insertion); menu = null; }
+  // A test or profile belongs to the plan, not to the node the menu was opened on.
+  function add(kind: string) { if (menu) onAdd(planLevel(kind) ? null : menu.node, kind, insertion); menu = null; }
   let dragging = $state<OutlineNode | null>(null);
   let drop = $state<{ key: string; placement: Placement } | null>(null);
   let pending: { node: OutlineNode; x: number; y: number; id: number } | null = null;
