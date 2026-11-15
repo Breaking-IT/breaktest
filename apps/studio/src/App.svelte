@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { backend, isPreview, nodeKey, type Backend, type Checked, type ImportNote, type JmxImported, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
   import { groupNotes, noteTarget } from "./lib/jmx-report";
-  import { moveNode, insertNode, toggleEnabled, type Placement } from "./lib/plan-edit";
+  import { moveNode, insertNode, toggleEnabled, canDisable, type Placement } from "./lib/plan-edit";
   import PlanSearch from "./lib/PlanSearch.svelte";
   import Workspace from "./lib/Workspace.svelte";
   import Assistant from "./lib/Assistant.svelte";
@@ -571,6 +571,7 @@
         p: () => (palette = true),
         e: () => (view = view === "yaml" ? "ui" : "yaml"),
         r: () => start(false),
+        t: () => { if (selected && canDisable(selected)) void toggleNode(selected); },
         ".": stop,
         Enter: () => start(true),
       };
@@ -833,7 +834,7 @@
     <div class="sheet">
       <h3>Keyboard shortcuts</h3>
       <dl>
-        {#each [["Command palette, go to any step", `${mod}K`], ["Validate", `${mod}↵`], ["Run", `${mod}R`], ["Stop", `${mod}.`], ["Switch UI / YAML", `${mod}E`], ["Save", `${mod}S`], ["Open plan", `${mod}O`], ["Import HAR", `${mod}I`], ["Open JMX", `${mod}⇧I`], ["Find in YAML", `${mod}F`], ["This list", "?"]] as [what, keys]}
+        {#each [["Command palette, go to any step", `${mod}K`], ["Validate", `${mod}↵`], ["Run", `${mod}R`], ["Stop", `${mod}.`], ["Enable or disable selected element", `${mod}T`], ["Switch UI / YAML", `${mod}E`], ["Save", `${mod}S`], ["Open plan", `${mod}O`], ["Import HAR", `${mod}I`], ["Open JMX", `${mod}⇧I`], ["Find in YAML", `${mod}F`], ["This list", "?"]] as [what, keys]}
           <dt>{what}</dt>
           <dd><kbd>{keys}</kbd></dd>
         {/each}
