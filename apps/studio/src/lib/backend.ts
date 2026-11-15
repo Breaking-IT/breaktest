@@ -14,6 +14,12 @@ export type Checked = { name: string | null; diagnostics: Diagnostic[]; outline:
 export function nodeKey(node: { file?: string; path: string[] }): string {
   return (node.file ? `${node.file}:` : "") + node.path.join("/");
 }
+/** A file or folder beside the plan; `path` is relative to the listed folder. */
+export type FileEntry = { name: string; path: string; dir: boolean; size: number; children: FileEntry[] };
+/** The file tree as explorer nodes. Their path sets them apart from a flow that is a whole file. */
+export function fileNodes(entries: FileEntry[]): OutlineNode[] {
+  return entries.map((entry) => ({ kind: entry.dir ? "folder" : "file", label: entry.name, detail: entry.dir ? "" : String(entry.size), path: ["@file"], file: entry.path, section: "files", line: 1, children: fileNodes(entry.children) }));
+}
 export type Opened = { path: string; text: string; checked: Checked };
 
 export type ResponseStats = {
@@ -109,6 +115,11 @@ export interface Backend {
    * absolute file path) instead of those files on disk. */
   check(plan: string, buffers: Record<string, string>): Promise<Checked>;
   readFile(path: string): Promise<string>;
+  /** Files and folders under a folder, folders first. */
+  listFiles(dir: string): Promise<FileEntry[]>;
+  deleteFile(path: string): Promise<void>;
+  /** Asks a yes/no question before something that cannot be undone. */
+  confirm(message: string): Promise<boolean>;
   save(path: string, text: string): Promise<void>;
   start(path: string, test: string | null, validate: boolean, csv: string | null, onError: string | null): Promise<void>;
   stop(): Promise<void>;
@@ -165,6 +176,9 @@ async function tauriBackend(): Promise<Backend> {
     open: (path) => invoke("open_plan", { path }),
     check: (plan, buffers) => invoke("check_files", { plan, buffers }),
     readFile: (path) => invoke("read_file", { path }),
+    listFiles: (dir) => invoke("list_files", { dir }),
+    deleteFile: (path) => invoke("delete_file", { path }),
+    confirm: (message) => dialog.ask(message, { kind: "warning" }),
     save: (path, text) => invoke("save_plan", { path, text }),
     start: (path, test, validate, csv, onError) => invoke("start", { path, test, validate, csv, onError, insecure: false }),
     stop: () => invoke("stop"),
@@ -277,7 +291,7 @@ export function previewOutline(doc: Document): OutlineNode[] {
     out.push({kind:'test',label:id,detail:'',disabled:isMap(test)&&test.get('enabled')===false,path:['tests',id],line:at(pair.key),children});
   }
   const profiles=doc.get('profiles',true);
-  if(isMap(profiles))for(const pair of profiles.items){const id=String(pair.key);out.push({kind:'profile',label:id,detail:'',path:['profiles',id],line:at(pair.key),children:[]});}
+  if(isMap(profiles))for(const pair of profiles.items){const id=String(pair.key);out.push({kind:'profile',label:id,detail:isMap(pair.value)&&pair.value.get('default')===true?'default':'',path:['profiles',id],line:at(pair.key),children:[]});}
   return out;
 }
 
@@ -357,7 +371,10 @@ function previewBackend(): Backend {
     curlImport: async (text, out) => ({ path: out, requests: Math.max(1, (text.match(/(^|[\s;&])curl\s/g) ?? []).length), transactions: 1, notes: [] }),
     open: async (path) => ({ path, text: SAMPLE, checked: check(SAMPLE) }),
     check: async (plan, buffers) => check(buffers[plan] ?? SAMPLE),
-    readFile: async () => { throw new Error("The browser preview has a single file"); },
+    readFile: async (path) => { if (path.endsWith("users.csv")) return "email,password\nanna@example.com,secret\n"; if (path === "preview.yaml") return SAMPLE; throw new Error("The browser preview has a single plan file"); },
+    listFiles: async () => [{ name: "data", path: "data", dir: true, size: 0, children: [{ name: "users.csv", path: "data/users.csv", dir: false, size: 42, children: [] }] }, { name: "preview.yaml", path: "preview.yaml", dir: false, size: SAMPLE.length, children: [] }],
+    deleteFile: async () => { throw new Error("The browser preview cannot delete files"); },
+    confirm: async (message) => window.confirm(message),
     save: async () => {},
     start: async (_path, _test, validate) => {
       clearInterval(timer);
