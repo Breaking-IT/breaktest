@@ -58,6 +58,8 @@ pub struct User<'p> {
     pub rng: RefCell<fastrand::Rng>,
     pub recorder: Rc<RefCell<Recorder>>,
     pub csv_cursors: RefCell<Vec<usize>>,
+    /// The CSV files of the profile this user runs under; empty without any.
+    pub profile_data: &'p [CsvSource],
     pub on_error: OnError,
     /// Variables scripts created under names the plan does not use.
     pub extra: RefCell<std::collections::HashMap<String, String>>,
@@ -110,6 +112,7 @@ impl<'p> User<'p> {
             rng: RefCell::new(program.seed.map(|seed| fastrand::Rng::with_seed(seed ^ id.wrapping_mul(0x9e3779b97f4a7c15))).unwrap_or_default()),
             recorder,
             csv_cursors: RefCell::new(vec![0; program.csv_sources]),
+            profile_data: &[],
             on_error,
             extra: RefCell::new(std::collections::HashMap::new()),
             lists: RefCell::new(std::collections::HashMap::new()),

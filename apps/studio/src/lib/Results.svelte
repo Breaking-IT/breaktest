@@ -87,16 +87,13 @@
           <section class="waterfall-group" aria-label={`${group.name} waterfall`}>
             <div class="flow">{group.flow}</div>
             <button class="group-heading ghost" class:picked={picked === group.transaction} disabled={!group.transaction} onclick={() => { if (group.transaction) { picked = group.transaction; tab = 'metadata'; } }}>
-              <strong>{group.name}</strong><span class="dim">{group.requests.length} {group.requests.length === 1 ? 'request' : 'requests'}{group.transaction ? ` · ${ms(group.transaction.ms)}` : ''}</span>
+              <strong>{group.name}</strong><span class="dim">{group.requests.length} {group.requests.length === 1 ? 'request' : 'requests'} · {ms(group.transaction?.ms ?? group.span)}{group.timed ? '' : ' · not on a shared time axis'}</span>
             </button>
-            <div class="waterfall-axis"><span>{group.timed ? '0 ms' : 'Duration only'}</span><span>{ms(group.span)}</span></div>
             {#each group.requests as item}
-              <button class="sample ghost" class:picked={picked === item} onclick={() => (picked = item)} ondblclick={() => onNavigate(item)} title={`${item.name} · ${ms(item.ms)}${group.timed ? ` · Starts +${ms((item.startMs ?? group.start) - group.start)}` : ''} · Double-click to open in the editor`}>
+              <button class="sample ghost" class:picked={picked === item} onclick={() => (picked = item)} ondblclick={() => onNavigate(item)} title={`${item.name} · ${item.status ? `HTTP ${item.status} · ` : ''}${ms(item.ms)}${group.timed ? ` · Starts +${ms((item.startMs ?? group.start) - group.start)}` : ''} · Double-click to open in the editor`}>
                 <span class="mark" class:bad={!item.ok}>{item.ok ? '✓' : '✕'}</span>
-                <span class="status mono">{item.status || '—'}</span>
-                <span class="name">{item.name}</span>
-                <span class="num dim">{ms(item.ms)}</span>
-                <span class="waterfall-cell"><TimingBar segments={phases(item)} total={item.ms} offset={group.timed ? (item.startMs ?? group.start) - group.start : 0} scale={group.span} compact /></span>
+                <span class="name" class:bad={!item.ok}>{item.name}</span>
+                <span class="waterfall-cell"><TimingBar segments={phases(item)} total={item.ms} offset={group.timed ? (item.startMs ?? group.start) - group.start : 0} scale={group.span} compact label={ms(item.ms)} /></span>
               </button>
             {/each}
           </section>
@@ -196,11 +193,10 @@
 
 <style>
   .sample, .group-heading { -webkit-user-select: text; user-select: text; }
-  .waterfall-group { padding-bottom:12px; border-bottom:1px solid var(--line); }
-  .group-heading { display:flex; justify-content:space-between; width:100%; gap:12px; padding:8px 12px; text-align:left; border-radius:0; }
+  .waterfall-group { padding-bottom:4px; border-bottom:1px solid var(--line); }
+  .group-heading { display:flex; justify-content:space-between; width:100%; gap:12px; padding:3px 12px; text-align:left; border-radius:0; }
   .group-heading:disabled { opacity:1; color:var(--text); }
   .group-heading span { font-size:11px; }
-  .waterfall-axis { display:flex; justify-content:space-between; margin:2px 12px 4px auto; width:calc(40% - 12px); font:10px var(--mono); color:var(--dim); }
   .waterfall-cell { min-width:0; }
   .inspector-tabs { display:flex; gap:4px; border-bottom:1px solid var(--line); position:sticky; top:-10px; z-index:1; background:var(--panel); margin-bottom:12px; padding-top:6px; }
   .inspector-tabs button { border-radius:4px 4px 0 0; padding:9px 14px; }
@@ -211,7 +207,7 @@
   .timing-legend b { font:11px var(--mono); }
   .timing-note { font-size:11px; line-height:1.5; }
   h4 { overflow-wrap:anywhere; }
-  @media(max-width:900px) { .split { grid-template-columns:minmax(320px, 1fr) minmax(280px, 1fr); } .sample { grid-template-columns:12px 28px minmax(50px,1fr) 55px; } .waterfall-cell { grid-column:3 / -1; } .waterfall-axis { width:calc(100% - 76px); } }
+  @media(max-width:900px) { .split { grid-template-columns:minmax(320px, 1fr) minmax(280px, 1fr); } }
 
   .response-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 
@@ -250,7 +246,7 @@
   }
 
   .flow {
-    padding: 6px 12px 2px;
+    padding: 5px 12px 0;
     font-weight: 600;
     color: var(--dim);
     font-size: 11px;
@@ -262,10 +258,11 @@
     width: 100%;
     border-radius: 0;
     display: grid;
-    grid-template-columns: 12px 30px minmax(80px, 1fr) 64px minmax(130px, 40%);
-    gap: 6px;
+    grid-template-columns: 12px minmax(80px, 1fr) minmax(150px, 52%);
+    gap: 8px;
     align-items: center;
-    padding: 7px 12px;
+    padding: 2px 12px;
+    font-size: 12px;
   }
 
 
@@ -288,15 +285,11 @@
     color: var(--bad);
   }
 
-  .status {
-    width: 30px;
-    color: var(--dim);
-  }
-
   .name {
     flex: 1;
     text-align: left;
     overflow: hidden;
+    white-space: nowrap;
     text-overflow: ellipsis;
   }
 

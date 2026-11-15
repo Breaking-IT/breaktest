@@ -52,6 +52,11 @@ impl Checker<'_> {
     }
 
     pub(super) fn csv(&mut self, file: usize, here: &[String], csv: &Csv) {
+        self.csv_at(file, here, &at(here, &["file"]), csv);
+    }
+
+    /// As `csv`, for a source whose file name is written at `file_at`.
+    pub(super) fn csv_at(&mut self, file: usize, here: &[String], file_at: &[String], csv: &Csv) {
         let delimiter = csv.delimiter.clone().unwrap_or_else(|| ",".to_owned());
         if delimiter.len() != 1 {
             self.error(
@@ -69,7 +74,7 @@ impl Checker<'_> {
                 "header: false requires explicit variables",
             );
         }
-        let found = self.file_exists(file, &at(here, &["file"]), &csv.file, "CSV file");
+        let found = self.file_exists(file, file_at, &csv.file, "CSV file");
         if csv.variables.is_empty() {
             // The first row names the columns.
             if let Some(path) = found {
@@ -86,7 +91,7 @@ impl Checker<'_> {
                     });
                     if let Some(first) = first {
                         for column in &first {
-                            self.define(file, &at(here, &["file"]), column.trim());
+                            self.define(file, file_at, column.trim());
                         }
                     }
                 }

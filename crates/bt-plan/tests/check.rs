@@ -135,3 +135,68 @@ fn step_metadata_rejects_multiple_elements_unknown_fields_and_invalid_flags() {
         assert!(serde_json::from_str::<bt_plan::model::Step>(text).is_err(), "accepted {text}");
     }
 }
+
+/// A folder with a plan and the files next to it.
+fn folder(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("bt-check-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for (file, contents) in files {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, contents).unwrap();
+    }
+    dir.join("plan.yaml")
+}
+
+const PROFILE_FLOW: &str = "flows:\n  main:\n    steps:\n      - request: {path: '/${db.host}/${region}/${name}/${order}', headers: {X-Key: '${key}'}}\ntests:\n  run:\n    workloads: [{flow: main, users: 1, iterations: 1}]\n";
+
+#[test]
+fn profile_files_define_their_variables() {
+    let plan = folder("profile-files", &[
+        ("plan.yaml", &format!("version: 2\nname: Files\ndefaults: {{http: {{baseUrl: '${{baseUrl}}'}}}}\nprofiles:\n  acceptance:\n    default: true\n    variables: {{key: 'k-${{region}}'}}\n    files:\n      - env/acceptance.yaml\n      - env/more.json\n      - env/region.xml\n      - data/users.csv\n      - {{file: data/orders.txt, sharing: user, onEnd: stopUser}}\n{PROFILE_FLOW}")),
+        ("env/acceptance.yaml", "baseUrl: https://acc.example.com\ndb:\n  host: db1\n"),
+        ("env/more.json", r#"{"timeout": 30}"#),
+        ("env/region.xml", "<env><region>eu</region></env>"),
+        ("data/users.csv", "name,password\nann,secret\n"),
+        ("data/orders.txt", "order\no1\n"),
+    ]);
+    let loaded = check(&plan);
+    let text: Vec<String> = loaded.diagnostics.iter().map(|d| d.to_string()).collect();
+    assert!(text.is_empty(), "{}", text.join("\n"));
+    // `bt pack` packs what the checker found.
+    let mut named: Vec<&str> = loaded.references.iter().map(|r| r.relative.as_str()).collect();
+    named.sort_unstable();
+    assert_eq!(named, ["data/orders.txt", "data/users.csv", "env/acceptance.yaml", "env/more.json", "env/region.xml"]);
+}
+
+#[test]
+fn profile_file_problems_point_at_the_entry() {
+    let plan = folder("profile-file-problems", &[
+        ("plan.yaml", &format!("version: 2\nname: Files\ndefaults: {{http: {{baseUrl: 'http://localhost'}}}}\nprofiles:\n  acceptance:\n    default: true\n    files:\n      - env/missing.yaml\n      - env/broken.yaml\n      - env/list.json\n      - env/broken.xml\n      - env/notes.txt\n      - {{file: data/missing.csv, sharing: user}}\n      - env/good.yaml\n      - data/users.csv\n  production:\n    variables: {{region: us}}\n{PROFILE_FLOW}")),
+        ("env/broken.yaml", "a: [\n"),
+        ("env/list.json", r#"{"hosts": ["a", "b"]}"#),
+        ("env/broken.xml", "<env><a></env>"),
+        ("env/notes.txt", "x"),
+        ("env/good.yaml", "db: {host: db1}\nkey: k\n"),
+        ("data/users.csv", "name,order\nann,o1\n"),
+    ]);
+    let loaded = check(&plan);
+    let found: Vec<(&str, Severity, String, String)> = loaded.diagnostics.iter().map(|d| (d.code, d.severity, d.path.clone(), d.message.clone())).collect();
+    for (code, path, words) in [
+        ("missing-file", "profiles.acceptance.files[0]", "profile file `env/missing.yaml` does not exist"),
+        ("profile-file", "profiles.acceptance.files[1]", "is not valid YAML"),
+        ("profile-file", "profiles.acceptance.files[2]", "holds a list at `hosts`"),
+        ("profile-file", "profiles.acceptance.files[3]", "is not valid XML"),
+        ("profile-file", "profiles.acceptance.files[4]", "is not a `.yaml`"),
+        ("missing-file", "profiles.acceptance.files[5].file", "CSV file `data/missing.csv` does not exist"),
+    ] {
+        assert!(found.iter().any(|(c, s, p, m)| *c == code && *s == Severity::Error && p == path && m.contains(words)), "missing {code} at {path} ({words}): {found:#?}");
+    }
+    // What a profile's files set counts when profiles are compared.
+    let missing: Vec<&String> = found.iter().filter(|(c, ..)| *c == "profile-missing-variable").map(|(.., m)| m).collect();
+    assert_eq!(missing.len(), 2, "{found:#?}");
+    assert!(missing.iter().any(|m| m.contains("profile `acceptance` does not set `region`")), "{missing:?}");
+    assert!(missing.iter().any(|m| m.contains("profile `production` does not set `db.host`, `key`, `name`, `order`")), "{missing:?}");
+    // Every variable the flow uses is set by some profile, file or column.
+    assert_eq!(found.len(), 8, "{found:#?}");
+}
