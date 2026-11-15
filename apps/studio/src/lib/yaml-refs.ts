@@ -1,0 +1,327 @@
+// Where things a plan refers to are defined: header sets, shared blocks, flows, profiles,
+// variables and files, across the files of a project. The format is moving, so every place a
+// definition can live is listed once, in LOCATIONS / FOLDERS / REFERENCE_KEYS below; adjust
+// those when the format changes and hover, go-to-definition and completion follow.
+import {isMap, isScalar, isSeq, parseDocument, type Node as YamlNode} from 'yaml';
+
+/** Named things, as paths from a file's root (`*` is any key). Both the current spelling and
+ * the upcoming one (`shared: {headers, transactions}`) are listed; whichever exists is used. */
+export const LOCATIONS = {
+  headerSet: [['shared', 'headers'], ['headerProfiles']],
+  sharedBlock: [['shared', 'transactions'], ['fragments']],
+  flow: [['flows']],
+  profile: [['profiles']],
+  /** Variables with a value known before the run. Add e.g. ['flows', '*', 'variables'] here
+   * when flows get settings of their own. */
+  variables: [['profiles', '*', 'variables']],
+  /** Value files (.yaml/.json/.xml: values; .csv or `{file: ...}`: columns) of a profile. */
+  valueFiles: [['profiles', '*', 'files']],
+} as const;
+/** Project folders holding one flow / shared block per file; the id is the file name. */
+export const FOLDERS = {flow: 'flows/', sharedBlock: 'shared/'} as const;
+/** Keys whose value (or list items) names something defined elsewhere. */
+export const REFERENCE_KEYS: Record<string, RefKind> = {
+  useHeaders: 'headerSet', call: 'sharedBlock', include: 'file', flow: 'flow', profile: 'profile', file: 'file',
+};
+/** Keys whose list of plain names refers to flows (a test's setup and teardown). */
+const FLOW_LIST_KEYS = new Set(['setup', 'teardown']);
+
+export type RefKind = 'headerSet' | 'sharedBlock' | 'flow' | 'profile' | 'file' | 'variable' | 'function' | 'expression';
+export type Reference = {kind: RefKind; name: string; from: number; to: number};
+export type VarSource = 'profile' | 'profileFile' | 'set' | 'extract' | 'csv' | 'script' | 'loop' | 'counter' | 'random';
+export type Definition = {
+  kind: RefKind; name: string; file: string; from: number; to: number; line: number;
+  source?: VarSource; detail?: string; value?: string; profile?: string; headers?: [string, string][];
+};
+export type ProjectIndex = {
+  files: Record<string, string>; definitions: Definition[];
+  /** CSV steps whose columns could not be read (no `variables`, file not available). */
+  unreadCsv: Definition[];
+};
+
+/** Turns `./data/x.csv` into `data/x.csv`. */
+export const normalizePath = (path: string) => path.replace(/\\/g, '/').replace(/^(\.\/)+/, '');
+
+type Path = (string | number)[];
+type Hit = {node: YamlNode; path: Path; key: boolean};
+function scalarAt(node: unknown, pos: number, path: Path = []): Hit | null {
+  if (isMap(node)) {
+    for (const pair of node.items) {
+      const key = isScalar(pair.key) ? String(pair.key.value) : '';
+      if (isScalar(pair.key) && pair.key.range && pos >= pair.key.range[0] && pos <= pair.key.range[1]) return {node: pair.key, path: [...path, key], key: true};
+      const inner = scalarAt(pair.value, pos, [...path, key]);
+      if (inner) return inner;
+    }
+  } else if (isSeq(node)) {
+    for (let i = 0; i < node.items.length; i++) { const inner = scalarAt(node.items[i], pos, [...path, i]); if (inner) return inner; }
+  } else if (isScalar(node) && node.range && pos >= node.range[0] && pos <= node.range[1]) return {node, path, key: false};
+  return null;
+}
+/** The scalar under `pos` and its path, or null; `key` when it is a mapping key. */
+export function nodeAt(text: string, pos: number): Hit | null {
+  try { return scalarAt(parseDocument(text).contents, pos); } catch { return null; }
+}
+
+/** The `${...}` template around `pos` on its line, innermost first; `$$` escapes are skipped. */
+export function templateAt(text: string, pos: number): Reference | null {
+  const start = text.lastIndexOf('\n', pos - 1) + 1, endOfLine = text.indexOf('\n', pos);
+  const line = text.slice(start, endOfLine < 0 ? text.length : endOfLine), at = pos - start;
+  let best: Reference | null = null;
+  for (let i = 0; i < line.length - 1; i++) {
+    if (line[i] !== '$' || line[i + 1] !== '{') continue;
+    let dollars = 0;
+    for (let j = i - 1; j >= 0 && line[j] === '$'; j--) dollars++;
+    if (dollars % 2) continue;
+    let depth = 0, close = -1;
+    for (let j = i + 1; j < line.length; j++) { if (line[j] === '{') depth++; else if (line[j] === '}' && --depth === 0) { close = j; break; } }
+    if (close < 0 || at < i || at > close) continue;
+    const inner = line.slice(i + 2, close).trim();
+    const from = start + i, to = start + close + 1;
+    const name = inner.match(/^[A-Za-z_][\w.-]*$/)?.[0];
+    const call = inner.match(/^([A-Za-z_]\w*)\s*\(/)?.[1];
+    if (name) best = {kind: 'variable', name, from, to};
+    else if (call) best = {kind: 'function', name: call, from, to};
+    else if (inner.startsWith('=')) best = {kind: 'expression', name: inner.slice(1).trim(), from, to};
+  }
+  return best;
+}
+
+/** What a scalar at `path` refers to, from REFERENCE_KEYS, or null. */
+export function refKindFor(path: Path): RefKind | null {
+  const last = path.at(-1), owner = typeof last === 'number' ? path.at(-2) : last;
+  if (typeof owner !== 'string') return null;
+  if (typeof last === 'number' && FLOW_LIST_KEYS.has(owner) && path[0] === 'tests') return 'flow';
+  if (owner === 'variable' && typeof last === 'string' && (path.at(-2) === 'in' || path.at(-2) === 'from')) return 'variable';
+  return REFERENCE_KEYS[owner] ?? null;
+}
+
+/** The reference under `pos`: a `${...}` template, or a value that names something. */
+export function referenceAt(text: string, pos: number): Reference | null {
+  const hit = nodeAt(text, pos);
+  if (!hit || !hit.node.range) return null;
+  const template = templateAt(text, pos);
+  if (template && template.from >= hit.node.range[0] && template.to <= hit.node.range[1] + 1) return template;
+  if (hit.key || !isScalar(hit.node) || hit.node.value === null || hit.node.value === '') return null;
+  const kind = refKindFor(hit.path);
+  return kind ? {kind, name: kind === 'file' ? normalizePath(String(hit.node.value)) : String(hit.node.value), from: hit.node.range[0], to: hit.node.range[1]} : null;
+}
+
+function lineOf(text: string, offset: number): number {
+  let line = 1;
+  for (let i = text.indexOf('\n'); i >= 0 && i < offset; i = text.indexOf('\n', i + 1)) line++;
+  return line;
+}
+/** Nodes at a LOCATIONS path, with the keys `*` matched. */
+function nodesAt(node: unknown, pattern: readonly string[], matched: string[] = []): {node: unknown; matched: string[]}[] {
+  if (!pattern.length) return [{node, matched}];
+  if (!isMap(node)) return [];
+  const [head, ...rest] = pattern;
+  return node.items.flatMap((pair) => {
+    const key = isScalar(pair.key) ? String(pair.key.value) : '';
+    return head === '*' || head === key ? nodesAt(pair.value, rest, head === '*' ? [...matched, key] : matched) : [];
+  });
+}
+const text = (node: unknown): string | undefined => isScalar(node) && node.value !== null ? String(node.value) : undefined;
+const scriptNames = (code: string) => [...code.matchAll(/vars\.(?:set|put|putObject)\(\s*["'`]([^"'`]+)["'`]/g)].map((m) => m[1]);
+const EXTRACTORS = ['regex', 'jsonpath', 'header', 'css', 'xpath', 'boundary', 'from'];
+
+const csvColumns = (data: string, delimiter: string) =>
+  (data.split(/\r?\n/, 1)[0] ?? '').split(delimiter).map((c) => c.trim().replace(/^"(.*)"$/, '$1')).filter(Boolean);
+/** The variables of a profile value file, named by their path as `db.host` (as the engine's
+ * values.rs reads them; XML is read roughly: leaf elements under the root). */
+export function valueFile(path: string, data: string): [string, string][] {
+  const out: [string, string][] = [];
+  if (/\.xml$/i.test(path)) {
+    const stack: {tag: string; children: boolean; text: string}[] = [];
+    const name = (tag: string) => [...stack.slice(1).map((e) => e.tag), tag].join('.');
+    const cleaned = data.replace(/<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>]*>/g, '').replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
+    for (const m of cleaned.matchAll(/<(\/?)(?:[\w.-]+:)?([\w.-]+)[^>]*?(\/?)>|([^<]+|<(?![\w/]))/g)) {
+      if (m[4] !== undefined) { if (stack.length) stack[stack.length - 1].text += m[4]; continue; }
+      const [, close, tag, empty] = m;
+      if (close) { const element = stack.pop(); if (element && stack.length && !element.children) out.push([name(element.tag), element.text.trim()]); continue; }
+      if (stack.length) stack[stack.length - 1].children = true;
+      if (empty) { if (stack.length) out.push([name(tag), '']); continue; }
+      stack.push({tag, children: false, text: ''});
+    }
+    return out;
+  }
+  let root: unknown;
+  try { root = parseDocument(data).toJS(); } catch { return out; }
+  const walk = (value: unknown, prefix: string) => {
+    if (value && typeof value === 'object' && !Array.isArray(value)) for (const [k, v] of Object.entries(value)) {
+      if (v && typeof v === 'object' && !Array.isArray(v)) walk(v, `${prefix}${k}.`);
+      else if (!Array.isArray(v)) out.push([prefix + k, v === null || v === undefined ? '' : String(v)]);
+    }
+  };
+  walk(root, '');
+  return out;
+}
+
+/** Files a project's YAML refers to whose contents tell where variables come from: CSV files
+ * without `variables`, and script files. */
+export function contentFiles(yaml: Record<string, string>): string[] {
+  const wanted = new Set<string>();
+  const walk = (node: unknown, key = '') => {
+    if (isMap(node)) {
+      if (key === 'csv' && !node.get('variables', true) && text(node.get('file', true))) wanted.add(normalizePath(text(node.get('file', true))!));
+      if (key === 'script' && text(node.get('file', true))) wanted.add(normalizePath(text(node.get('file', true))!));
+      for (const pair of node.items) walk(pair.value, isScalar(pair.key) ? String(pair.key.value) : '');
+    } else if (isSeq(node)) node.items.forEach((item) => walk(item));
+  };
+  for (const source of Object.values(yaml)) {
+    try {
+      const doc = parseDocument(source);
+      walk(doc.contents);
+      for (const pattern of LOCATIONS.valueFiles) for (const {node} of nodesAt(doc.contents, pattern)) if (isSeq(node)) for (const item of node.items) {
+        const path = text(item) ?? (isMap(item) ? text(item.get('file', true)) : undefined);
+        if (path) wanted.add(normalizePath(path));
+      }
+    } catch { /* unreadable file */ }
+  }
+  return [...wanted];
+}
+
+/** All definitions in a project: `yaml` maps each YAML file (relative path; '' is the plan or
+ * manifest) to its text, `contents` other files (CSV, scripts) that could be read. */
+export function buildIndex(yaml: Record<string, string>, contents: Record<string, string> = {}): ProjectIndex {
+  const definitions: Definition[] = [], unreadCsv: Definition[] = [];
+  for (const [file, source] of Object.entries(yaml)) {
+    let doc;
+    try { doc = parseDocument(source); } catch { continue; }
+    const at = (node: any, extra: Partial<Definition> & {kind: RefKind; name: string}): Definition => {
+      const [from, to] = node?.range ?? [0, 0];
+      return {file, from, to, line: lineOf(source, from), ...extra};
+    };
+    for (const kind of ['headerSet', 'sharedBlock', 'flow', 'profile'] as const) {
+      for (const pattern of LOCATIONS[kind]) for (const {node} of nodesAt(doc.contents, pattern)) {
+        if (!isMap(node)) continue;
+        for (const pair of node.items) {
+          const name = text(pair.key);
+          if (!name) continue;
+          const headers = kind === 'headerSet' && isMap(pair.value) ? pair.value.items.map((h) => [String(text(h.key) ?? ''), String(text(h.value) ?? '')] as [string, string]) : undefined;
+          definitions.push(at(pair.key, {kind, name, headers, detail: pattern.join('.')}));
+        }
+      }
+    }
+    for (const pattern of LOCATIONS.variables) for (const {node, matched} of nodesAt(doc.contents, pattern)) {
+      if (!isMap(node)) continue;
+      for (const pair of node.items) {
+        const name = text(pair.key);
+        if (name) definitions.push(at(pair.key, {kind: 'variable', name, source: 'profile', value: text(pair.value) ?? '', profile: matched[0], detail: pattern.join('.')}));
+      }
+    }
+    for (const pattern of LOCATIONS.valueFiles) for (const {node, matched} of nodesAt(doc.contents, pattern)) {
+      if (!isSeq(node)) continue;
+      for (const item of node.items) {
+        const mapping = isMap(item), anchor = mapping ? item.get('file', true) : item;
+        const path = normalizePath(text(anchor) ?? '');
+        if (!path) continue;
+        const extra = {profile: matched[0], detail: path};
+        if (contents[path] === undefined) { if (mapping || /\.csv$/i.test(path)) unreadCsv.push(at(anchor, {kind: 'variable', name: '', source: 'csv', ...extra})); continue; }
+        if (mapping || /\.csv$/i.test(path)) {
+          const delimiter = (mapping ? text(item.get('delimiter', true)) : undefined) ?? ',';
+          for (const column of csvColumns(contents[path], delimiter)) definitions.push(at(anchor, {kind: 'variable', name: column, source: 'csv', ...extra}));
+        } else for (const [name, value] of valueFile(path, contents[path])) definitions.push(at(anchor, {kind: 'variable', name, source: 'profileFile', value, ...extra}));
+      }
+    }
+    for (const kind of ['flow', 'sharedBlock'] as const) {
+      const folder = FOLDERS[kind];
+      if (file.startsWith(folder)) definitions.push({kind, name: file.slice(folder.length).replace(/\.ya?ml$/i, ''), file, from: 0, to: 0, line: 1, detail: file});
+    }
+    const variable = (node: any, source: VarSource, extra: Partial<Definition> = {}) => { const name = text(node); if (name) definitions.push(at(node, {kind: 'variable', name, source, ...extra})); };
+    const walk = (node: unknown, owner?: any) => {
+      if (isSeq(node)) { node.items.forEach((item) => walk(item)); return; }
+      if (!isMap(node)) return;
+      for (const pair of node.items) {
+        const key = text(pair.key) ?? '', value: any = pair.value;
+        if (key === 'set' && isMap(value)) for (const p of value.items) variable(p.key, 'set', {value: text(p.value) ?? (p.value ? String(p.value) : '')});
+        if (key === 'extract' && isMap(value)) for (const p of value.items) {
+          const how = isMap(p.value) ? EXTRACTORS.map((k) => [k, (p.value as any).get(k, true)]).find(([, v]) => v !== undefined) : undefined;
+          const request = isMap(node) ? text(node.get('name', true)) ?? [text(node.get('method', true)) ?? 'GET', text(node.get('path', true)) ?? text(node.get('url', true)) ?? ''].join(' ') : undefined;
+          variable(p.key, 'extract', {detail: how ? `${how[0]}: ${text(how[1]) ?? String(how[1])}` : undefined, value: request});
+        }
+        if (key === 'csv' && isMap(value)) {
+          const file = normalizePath(text(value.get('file', true)) ?? '');
+          const names = value.get('variables', true);
+          if (isSeq(names)) names.items.forEach((n) => variable(n, 'csv', {detail: file}));
+          else if (contents[file] !== undefined) {
+            for (const column of csvColumns(contents[file], text(value.get('delimiter', true)) ?? ','))
+              definitions.push(at(value.get('file', true), {kind: 'variable', name: column, source: 'csv', detail: file}));
+          } else if (file) unreadCsv.push(at(value.get('file', true), {kind: 'variable', name: '', source: 'csv', detail: file}));
+        }
+        if (key === 'forEach' && isMap(value)) variable(value.get('as', true), 'loop', {detail: 'forEach'});
+        if (key === 'repeat' && isMap(value)) variable(value.get('index', true), 'loop', {detail: 'repeat index'});
+        if (key === 'counter' && isMap(value)) variable(value.get('variable', true), 'counter', {detail: 'counter'});
+        if (key === 'random' && isMap(value) && value.get('variable', true)) variable(value.get('variable', true), 'random', {detail: 'random number'});
+        if (key === 'script' && isMap(value)) {
+          const inline = text(value.get('inline', true)), scriptFile = text(value.get('file', true));
+          const code = inline ?? (scriptFile ? contents[normalizePath(scriptFile)] : undefined) ?? '';
+          const anchor = value.get(inline !== undefined ? 'inline' : 'file', true);
+          for (const name of new Set(scriptNames(code))) definitions.push(at(anchor, {kind: 'variable', name, source: 'script', detail: scriptFile ? normalizePath(scriptFile) : 'inline script'}));
+        }
+        walk(value, owner);
+      }
+    };
+    walk(doc.contents);
+  }
+  return {files: yaml, definitions, unreadCsv};
+}
+
+/** Where `ref` is defined, the definitions in `current` (the open file) first. */
+export function definitionsOf(index: ProjectIndex, ref: Reference, current = ''): Definition[] {
+  let found: Definition[];
+  if (ref.kind === 'file') found = [{kind: 'file', name: ref.name, file: ref.name, from: 0, to: 0, line: 1}];
+  else if (ref.kind === 'function' || ref.kind === 'expression') found = [];
+  else {
+    found = index.definitions.filter((d) => d.kind === ref.kind && d.name === ref.name);
+    // `name_3`, `name_count`, `name_matchNr` come from an extractor with `which: all`.
+    const base = ref.name.match(/^(.+)_(\d+|count|matchNr)$/)?.[1];
+    if (!found.length && ref.kind === 'variable' && base) found = index.definitions.filter((d) => d.kind === 'variable' && d.source === 'extract' && d.name === base);
+  }
+  return [...found.filter((d) => d.file === current), ...found.filter((d) => d.file !== current)];
+}
+
+/** Names of one kind defined anywhere in the index, for completion. */
+export function namesOf(index: ProjectIndex, kind: RefKind): string[] {
+  return [...new Set(index.definitions.filter((d) => d.kind === kind).map((d) => d.name))].sort();
+}
+
+/** How the editor reaches the other files of a project. App.svelte provides it. */
+export type EditorProject = {
+  /** The open file, relative to the project folder; '' is the plan / breaktest.yaml. */
+  file: string;
+  /** Project files (relative paths), YAML and other. */
+  files: string[];
+  /** Name shown for file ''. */
+  mainLabel?: string;
+  read(file: string): Promise<string>;
+  /** Shows `file` at `line` (1-based): another YAML file in the editor, or a data/script file. */
+  open(file: string, line: number): void | Promise<void>;
+};
+
+/** Whether a project file is YAML the plan is made of (the plan, flows, shared blocks). */
+export const isPlanYaml = (file: string) => file === '' || (/\.ya?ml$/i.test(file) && Object.values(FOLDERS).some((folder) => file.startsWith(folder)));
+
+/** `include`d YAML files a project's YAML names. */
+function includes(yaml: Record<string, string>): string[] {
+  const found = new Set<string>();
+  for (const source of Object.values(yaml)) for (const m of source.matchAll(/^[ \t-]*include:\s*['"]?([^'"#\n]+?\.ya?ml)['"]?\s*(?:#.*)?$/gm)) found.add(normalizePath(m[1]));
+  return [...found];
+}
+
+/** Reads what the index needs: the plan's YAML files and what they include, then the CSV,
+ * value and script files they name. */
+export async function loadIndex(project: EditorProject | undefined, current: string): Promise<ProjectIndex> {
+  const file = project?.file ?? '';
+  const yaml: Record<string, string> = {[file]: current};
+  const contents: Record<string, string> = {};
+  if (project) {
+    const read = async (names: string[], into: Record<string, string>) => {
+      await Promise.all(names.filter((f) => into[f] === undefined).map(async (f) => { try { into[f] = await project.read(f); } catch { /* skipped */ } }));
+    };
+    await read(['', ...project.files.filter(isPlanYaml)], yaml);
+    for (let depth = 0; depth < 3; depth++) await read(includes(yaml), yaml);
+    await read(contentFiles(yaml), contents);
+  }
+  return buildIndex(yaml, contents);
+}
