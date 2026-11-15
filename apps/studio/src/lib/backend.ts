@@ -3,11 +3,13 @@
 
 import { parseDocument, isMap, isSeq, Document } from "yaml";
 import { recIds, type Recorded, type RecordedStatus, type Variable } from "./recorded.ts";
+import { largePlan } from "./large-plan.ts";
+import { parsed } from "./yaml-cache.ts";
 
 export type Diagnostic = { severity: "error" | "warning"; code: string; message: string; file: string; line: number; column: number; path: string };
 /** `path` is the place inside `file`: relative to the project folder, empty for the plan file.
  * Top-level nodes carry the explorer `section` they belong to. */
-export type OutlineNode = { disabled?: boolean; kind: string; label: string; detail: string; path: string[]; file?: string; section?: string; line: number; children: OutlineNode[] };
+export type OutlineNode = { /** The explorer's row identity, kept across checks (outline-edit.ts). */ uid?: number; disabled?: boolean; kind: string; label: string; detail: string; path: string[]; file?: string; section?: string; line: number; children: OutlineNode[] };
 /** `root` is the project folder when the plan is a project's `breaktest.yaml`. */
 export type Checked = { name: string | null; diagnostics: Diagnostic[]; outline: OutlineNode[]; tests: [string, boolean][]; root?: string | null };
 
@@ -16,7 +18,7 @@ export function nodeKey(node: { file?: string; path: string[] }): string {
   return (node.file ? `${node.file}:` : "") + node.path.join("/");
 }
 /** A file or folder beside the plan; `path` is relative to the listed folder. */
-export type FileEntry = { name: string; path: string; dir: boolean; size: number; children: FileEntry[] };
+export type FileEntry = { name: string; path: string; dir: boolean; size: number; /** Milliseconds since 1970, when known. */ modified?: number | null; children: FileEntry[] };
 /** The file tree as explorer nodes. Their path sets them apart from a flow that is a whole file. */
 export function fileNodes(entries: FileEntry[]): OutlineNode[] {
   return entries.map((entry) => ({ kind: entry.dir ? "folder" : "file", label: entry.name, detail: entry.dir ? "" : String(entry.size), path: ["@file"], file: entry.path, section: "files", line: 1, children: fileNodes(entry.children) }));
@@ -233,7 +235,7 @@ async function tauriBackend(): Promise<Backend> {
 
 const PREVIEW_PROJECT = "preview-project";
 
-const SAMPLE = `# Example plan (browser preview: nothing is sent anywhere)
+const EXAMPLE = `# Example plan (browser preview: nothing is sent anywhere)
 version: 3
 name: Shop
 description: Browsing and checkout
@@ -328,8 +330,13 @@ flows:
               email: anna@example.com
 `;
 
-export function previewOutline(doc: Document): OutlineNode[] {
-  const lines = new LineIndex(doc.toString());
+// `?large=<requests>` in the address opens a generated plan of that many requests instead, for
+// measuring the studio on large plans.
+const LARGE = Number(new URLSearchParams(globalThis.location?.search ?? "").get("large")) || 0;
+const SAMPLE = LARGE > 0 ? largePlan(LARGE) : EXAMPLE;
+
+export function previewOutline(doc: Document, text?: string): OutlineNode[] {
+  const lines = new LineIndex(text ?? doc.toString());
   const at = (node: any) => lines.lineOf(node?.range?.[0] ?? 0);
   const steps = (node: unknown, base: string[]): OutlineNode[] => {
     if (!isSeq(node)) return [];
@@ -423,21 +430,21 @@ function previewBackend(): Backend {
   let onExit: (code: number | null) => void = () => {};
   let timer: ReturnType<typeof setInterval> | undefined;
   const check = (text: string): Checked => {
-    const doc = parseDocument(text);
+    const doc = parsed(text);
     const lines = new LineIndex(text);
     const diagnostics: Diagnostic[] = doc.errors.map((e) => ({ severity: "error", code: "yaml-syntax", message: e.message.split("\n")[0], file: "preview.yaml", line: lines.lineOf(e.pos[0]), column: 1, path: "" }));
     const tests = doc.get("tests", true);
     return {
       name: String(doc.get("name") ?? "") || null,
       diagnostics,
-      outline: doc.errors.length ? [] : previewOutline(doc),
+      outline: doc.errors.length ? [] : previewOutline(doc, text),
       tests: isMap(tests) ? tests.items.map((p) => [String((p.key as any).value), true]) : [],
     };
   };
   // `?project` in the address opens a project folder instead: breaktest.yaml with the tests
   // and profiles, and the flows as files of their own.
   const project = new Map<string, string>([
-    [`${PREVIEW_PROJECT}/breaktest.yaml`, SAMPLE.replace(/\nflows:\n[\s\S]*$/, "\n")],
+    [`${PREVIEW_PROJECT}/breaktest.yaml`, EXAMPLE.replace(/\nflows:\n[\s\S]*$/, "\n")],
     [`${PREVIEW_PROJECT}/flows/browse.yaml`, "name: Browse\nsteps:\n  - request: {name: Homepage, path: /api/home}\n  - think: 2s\n"],
     [`${PREVIEW_PROJECT}/flows/checkout.yaml`, "name: Purchase\nsteps:\n  - request: {name: Pay, method: POST, path: /api/checkout, useHeaders: [client]}\n"],
     [`${PREVIEW_PROJECT}/shared/headers/client.yaml`, "Accept: application/json\nX-Api-Version: \"2\"\nContent-Type: application/json\n"],

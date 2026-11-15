@@ -1,6 +1,7 @@
 <script lang="ts">
   // The results dock: every request of a validation run, or the live picture of a load run.
   import TimingBar from "./TimingBar.svelte";
+  import LiveChart from "./LiveChart.svelte";
   import MessageBody from "./MessageBody.svelte";
   import { phases, waterfalls } from "./result-timing";
   import RecordedView from "./RecordedView.svelte";
@@ -77,11 +78,9 @@
 
   const last = $derived(ticks.at(-1));
 
-  function line(values: number[], width: number, height: number): string {
-    if (values.length < 2) return "";
-    const max = Math.max(...values, 1);
-    return values.map((v, i) => `${((i / (values.length - 1)) * width).toFixed(1)},${(height - 2 - (v / max) * (height - 6)).toFixed(1)}`).join(" ");
-  }
+  // The charts move smoothly between reports; the tiles show the reports' exact numbers.
+  const rates = $derived(series.map((s) => ({ t: s.second, v: s.rate })));
+  const averages = $derived(series.map((s) => ({ t: s.second, v: s.avg })));
 </script>
 
 <div class="results">
@@ -177,11 +176,11 @@
       <div class="charts">
         <figure>
           <figcaption class="dim">Requests per second</figcaption>
-          <svg viewBox="0 0 400 70" preserveAspectRatio="none"><polyline points={line(series.map((s) => s.rate), 400, 70)} class="rate" /></svg>
+          <LiveChart points={rates} {running} kind="rate" />
         </figure>
         <figure>
           <figcaption class="dim">Average response time</figcaption>
-          <svg viewBox="0 0 400 70" preserveAspectRatio="none"><polyline points={line(series.map((s) => s.avg), 400, 70)} class="time" /></svg>
+          <LiveChart points={averages} {running} kind="time" />
         </figure>
       </div>
       <table>
@@ -392,26 +391,6 @@
     border: 1px solid var(--line);
     border-radius: 8px;
     padding: 6px 10px;
-  }
-
-  svg {
-    width: 100%;
-    height: 70px;
-    display: block;
-  }
-
-  polyline {
-    fill: none;
-    stroke-width: 1.6;
-    vector-effect: non-scaling-stroke;
-  }
-
-  .rate {
-    stroke: var(--accent);
-  }
-
-  .time {
-    stroke: var(--warn);
   }
 
   table {

@@ -2,9 +2,11 @@
   // YAML-mode: the plan as text, with the engine's own checks shown in place.
   import { onMount } from "svelte";
   import { EditorView, basicSetup } from "codemirror";
-  import { EditorState, Compartment, Prec } from "@codemirror/state";
+  import { EditorState, Compartment, Prec, Annotation } from "@codemirror/state";
+  import { textChange } from "./text-change";
+  import { timed } from "./perf";
   import { keymap } from "@codemirror/view";
-  import { autocompletion } from "@codemirror/autocomplete";
+  import { autocompletion, completionStatus, hasNextSnippetField, hasPrevSnippetField } from "@codemirror/autocomplete";
   import { indentUnit } from "@codemirror/language";
   import { indexCache, yamlNavigation } from "./yaml-navigate";
   import { indentWidth, yamlIndentKeys } from "./yaml-indent";
@@ -26,6 +28,19 @@
   let host: HTMLDivElement;
   let view: EditorView | undefined;
   const readOnly = new Compartment();
+  /** Escape ends a completion snippet or closes the completion list and nothing more. Without
+   * this, CodeMirror takes any Escape as "leave the editor": for two seconds Tab then moves the
+   * focus out instead of to the next field or indenting. */
+  function escapeStaysInEditor(event: KeyboardEvent, editor: EditorView) {
+    if (event.key !== "Escape") return;
+    const state = editor.state;
+    if (!hasNextSnippetField(state) && !hasPrevSnippetField(state) && completionStatus(state) === null) return;
+    // CodeMirror arms its Tab-leaves-the-editor mode after the handlers of this key ran.
+    queueMicrotask(() => { editor.setTabFocusMode(false); if (!editor.hasFocus) editor.focus(); });
+  }
+
+  /** Marks a change of the text made from outside the editor. */
+  const external = Annotation.define<boolean>();
   const indentation = new Compartment();
   const unitFor = (doc: string) => indentUnit.of(" ".repeat(indentWidth(doc)));
   // Names from the other files of the project, refreshed in the background for completion.
@@ -96,9 +111,13 @@
           readOnly.of(EditorState.readOnly.of(false)),
           // The app's own shortcuts win over the editor's for these keys.
           keymap.of([{ key: "Mod-Enter", run: () => true }]),
+          Prec.highest(EditorView.domEventHandlers({ keydown: (event, editor) => { escapeStaysInEditor(event, editor); return false; } })),
           EditorView.updateListener.of((update) => {
-            if (update.docChanged) onChange(update.state.doc.toString());
-            if (update.docChanged && project) refreshKnown(update.state.doc.toString());
+            if (!update.docChanged) return;
+            const doc = update.state.doc.toString();
+            // Text set from outside is the app's already.
+            if (!update.transactions.some((tr) => tr.annotation(external))) onChange(doc);
+            if (project) refreshKnown(doc);
           }),
         ],
       }),
@@ -106,12 +125,15 @@
     return () => { clearTimeout(refreshTimer); view?.destroy(); };
   });
 
-  // Text changed from outside (UI-mode edit, file opened): replace it, keeping the cursor.
+  // Text changed from outside (UI-mode edit, file opened): replace only the part that differs,
+  // so the cursor, folds and the syntax tree outside it stay as they are.
   $effect(() => {
-    if (view && text !== view.state.doc.toString()) {
-      const cursor = Math.min(view.state.selection.main.head, text.length);
-      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: cursor }, effects: indentation.reconfigure(unitFor(text)) });
-    }
+    if (!view) return;
+    const current = view.state.doc.toString();
+    if (text === current) return;
+    const change = textChange(current, text);
+    const unit = unitFor(text), effects = indentWidth(text) === indentWidth(current) ? [] : [indentation.reconfigure(unit)];
+    timed("editor-update", () => view!.dispatch({ changes: change, effects, annotations: external.of(true) }));
   });
 
   $effect(() => { if (view && project) refreshKnown(view.state.doc.toString()); });

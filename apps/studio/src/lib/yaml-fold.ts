@@ -1,5 +1,7 @@
-import { isMap, isScalar, isSeq, parseDocument } from "yaml";
-import { StateField, type EditorState } from "@codemirror/state";
+import { isMap, isScalar, isSeq } from "yaml";
+import { StateEffect, StateField, type EditorState } from "@codemirror/state";
+import { ViewPlugin, type ViewUpdate } from "@codemirror/view";
+import { parsed } from "./yaml-cache.ts";
 import { codeFolding, foldEffect, foldedRanges, foldService, unfoldEffect } from "@codemirror/language";
 
 export type NamedFold = { from: number; to: number; line: number; kind: string; label: string };
@@ -7,7 +9,7 @@ const kinds = new Set(["request", "transaction", "parallel", "background", "retr
 export function namedFolds(state: EditorState): NamedFold[] {
   const text = state.doc.toString();
   const result: NamedFold[] = [];
-  const doc = parseDocument(text);
+  const doc = parsed(text);
   function walk(value: unknown, path: string[] = []) {
     if (isMap(value)) {
       for (const pair of value.items) {
@@ -30,15 +32,42 @@ export function namedFolds(state: EditorState): NamedFold[] {
   walk(doc.contents);
   return result;
 }
-const folds = StateField.define<NamedFold[]>({
-  create: namedFolds,
-  update: (value, transaction) => transaction.docChanged ? namedFolds(transaction.state) : value,
+/** The named folds read from the text again, once typing pauses. */
+const setFolds = StateEffect.define<NamedFold[]>();
+// Reading the folds means parsing the whole text: on a large plan too slow for every keystroke.
+// An edit moves the folds along with the text; the text is read again once typing pauses.
+const folds = StateField.define<{ list: NamedFold[]; fresh: boolean }>({
+  create: (state) => ({ list: namedFolds(state), fresh: true }),
+  update(value, transaction) {
+    for (const effect of transaction.effects) if (effect.is(setFolds)) return { list: effect.value, fresh: true };
+    if (!transaction.docChanged) return value;
+    const changes = transaction.changes;
+    const list = value.list.map((f) => {
+      const line = transaction.state.doc.lineAt(changes.mapPos(f.line, -1)).from;
+      return { ...f, line, from: changes.mapPos(f.from, -1), to: changes.mapPos(f.to, 1) };
+    });
+    return { list, fresh: false };
+  },
 });
+const REFRESH_MS = 400;
+const refresh = ViewPlugin.fromClass(class {
+  timer: ReturnType<typeof setTimeout> | undefined;
+  update(update: ViewUpdate) {
+    if (!update.docChanged) return;
+    clearTimeout(this.timer);
+    const view = update.view;
+    this.timer = setTimeout(() => { if (!view.state.field(folds).fresh) view.dispatch({ effects: setFolds.of(namedFolds(view.state)) }); }, REFRESH_MS);
+  }
+  destroy() { clearTimeout(this.timer); }
+});
+/** The named folds of the text as it is now. */
+const current = (state: EditorState) => { const value = state.field(folds); return value.fresh ? value.list : namedFolds(state); };
 export const namedYamlFolding = [
   folds,
-  foldService.of((state, lineStart) => state.field(folds).find(f => f.line === lineStart) ?? null),
+  refresh,
+  foldService.of((state, lineStart) => state.field(folds).list.find(f => f.line === lineStart) ?? null),
   codeFolding({
-    preparePlaceholder: (state, range) => state.field(folds).find(f => f.from === range.from)?.label ?? "…",
+    preparePlaceholder: (state, range) => state.field(folds).list.find(f => f.from === range.from)?.label ?? "…",
     placeholderDOM: (_view, onclick, label: string) => {
       const button = document.createElement("button");
       button.className = "cm-foldPlaceholder";
@@ -51,7 +80,7 @@ export const namedYamlFolding = [
   }),
 ];
 export function collapseNamed(state: EditorState, requestsOnly = false) {
-  const ranges = state.field(folds).filter(f => !requestsOnly || f.kind === "request");
+  const ranges = current(state).filter(f => !requestsOnly || f.kind === "request");
   let end = -1;
   return ranges.filter(f => { if (f.from < end) return false; end = f.to; return true; }).map(f => foldEffect.of({ from: f.from, to: f.to }));
 }
