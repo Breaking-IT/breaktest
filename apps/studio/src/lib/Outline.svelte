@@ -3,10 +3,12 @@
   // profiles, files.
   import { tick } from "svelte";
   import { nodeKey, type OutlineNode } from "./backend";
+  import Dropdown from "./Dropdown.svelte";
+  import type { FlagMark } from "./plan-flags";
   import { accepts, movable, planLevel, canInsert, canDisable, canRemove, canDuplicate, elements, elementGroups, type Placement } from "./plan-edit";
 
 
-  let { nodes, selected, onSelect, onMove, onAdd, onNew, flags = [], onToggleFlag, onToggleEnabled, onRemove, onDefaultProfile, onDuplicate, current = true }: { onDuplicate?: (node: OutlineNode) => void; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onNew: () => void; flags?: string[]; onToggleFlag: (node: OutlineNode) => void; onToggleEnabled: (node: OutlineNode) => void; onRemove: (node: OutlineNode) => void; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
+  let { nodes, selected, onSelect, onMove, onAdd, onNew, flags = {}, onToggleFlag, onToggleEnabled, onRemove, onDefaultProfile, onDuplicate, current = true }: { onDuplicate?: (node: OutlineNode) => void; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onNew: () => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onToggleEnabled: (node: OutlineNode) => void; onRemove: (node: OutlineNode) => void; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
   const SECTIONS: { id: string; label: string; add?: string }[] = [
     { id: "tests", label: "Tests", add: "test" },
     { id: "flows", label: "Flows", add: "flow" },
@@ -92,6 +94,8 @@
   function cancel() { pending = null; dragging = null; drop = null; }
   let expanded = $state<Record<string, boolean>>({});
   const key = (node: OutlineNode) => nodeKey(node);
+  /** Flag colours on elements in a list (and inside them): for a section or group heading. */
+  const flagsIn = (items: OutlineNode[]) => [...new Set(items.flatMap((node) => [...(flags[key(node)]?.colors ?? []), ...(flags[key(node)]?.inside ?? [])]))];
   const isOpen = (node: OutlineNode, depth: number) => expanded[key(node)] ?? (depth === 0 && node.kind !== "folder");
   function all(open: boolean) {
     const next: Record<string, boolean> = {};
@@ -106,7 +110,6 @@
       return false;
     });
     reveal(nodes);
-    for (const flag of flags) for (const node of flattened) if(flag.startsWith(key(node)+"/")) expanded[key(node)]=true;
   });
   function navigate(event: KeyboardEvent, node: OutlineNode, depth: number) {
     const row = event.currentTarget as HTMLElement;
@@ -160,7 +163,7 @@
   {#each sections as section (section.id)}
     {@const open = expanded[`section:${section.id}`] ?? true}
     <div class="section">
-      <button class="section-head ghost" aria-expanded={open} onclick={() => expanded[`section:${section.id}`] = !open}><span class="caret">{open ? "▾" : "▸"}</span>{section.label}<span class="count">{section.count}</span></button>
+      <button class="section-head ghost" aria-expanded={open} onclick={() => expanded[`section:${section.id}`] = !open}><span class="caret">{open ? "▾" : "▸"}</span>{section.label}{#if !open}{@render inside(flagsIn(section.id === "shared" ? section.nodes.flatMap((g) => g.children) : section.nodes))}{/if}<span class="count">{section.count}</span></button>
       {#if section.add}<button class="section-add ghost" disabled={!current} title="Add to {section.label}" aria-label="Add to {section.label}" onclick={() => onAdd(null, section.add!, "inside")}>+</button>{/if}
     </div>
     {#if open}{#if section.count || section.id === "shared"}{@render branch(section.nodes, 0)}{:else}<p class="section-empty">None yet</p>{/if}{/if}
@@ -169,15 +172,16 @@
 {#snippet branch(items: OutlineNode[], depth: number)}
   <ul>
     {#each items as node (key(node))}
+      {@const mark = flags[key(node)]}
       <li class:disabled-node={node.disabled}>
         <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div class="item" class:selected={selected === key(node)} class:dragging={dragging && key(dragging) === key(node)} class:drop-before={drop?.key === key(node) && drop.placement === "before"} class:drop-after={drop?.key === key(node) && drop.placement === "after"} class:drop-inside={drop?.key === key(node) && drop.placement === "inside"} data-outline-path={key(node)} oncontextmenu={(event) => context(event, node)}>
+        <div class="item" class:flagged={!!mark?.colors.length} style:--flag={mark?.colors[0]} class:selected={selected === key(node)} class:dragging={dragging && key(dragging) === key(node)} class:drop-before={drop?.key === key(node) && drop.placement === "before"} class:drop-after={drop?.key === key(node) && drop.placement === "after"} class:drop-inside={drop?.key === key(node) && drop.placement === "inside"} data-outline-path={key(node)} oncontextmenu={(event) => context(event, node)}>
           {#if node.children.length}
             <button class="disclosure ghost" style:margin-left="{4 + depth * 14}px" aria-label="{isOpen(node, depth) ? 'Collapse' : 'Expand'} {node.label}" aria-expanded={isOpen(node, depth)} onclick={() => expanded[key(node)] = !isOpen(node, depth)}>{isOpen(node, depth) ? "▾" : "▸"}</button>
           {:else}<span class="spacer" style:margin-left="{4 + depth * 14}px"></span>{/if}
           <button draggable={false} onpointerdown={(event) => begin(event, node)} class="row ghost" class:top={depth === 0} aria-current={selected === key(node) ? "true" : undefined} onclick={(event) => { if (movedPointer && event.detail !== 0) return; if (node.kind === "folder" || node.kind === "sharedGroup") expanded[key(node)] = !isOpen(node, depth); else onSelect(node); }} onkeydown={(event) => navigate(event, node, depth)} ondblclick={() => { if (node.children.length && node.kind !== "folder") expanded[key(node)] = !isOpen(node, depth); }} title={`${labelOf(node)}${node.detail ? ' · ' + node.detail : ''}`}>
             <span class="icon {node.kind}">{#if node.kind === "flow"}<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="4.6" r="3"/><path d="M2.2 14.5c0-3.3 2.6-5.4 5.8-5.4s5.8 2.1 5.8 5.4z"/></svg>{:else if node.kind === "test"}<svg viewBox="0 0 22 16" class="people" aria-hidden="true"><circle cx="4.6" cy="5.6" r="2.2"/><path d="M.6 14.5c0-2.6 1.7-4.2 4-4.2 1 0 1.9.3 2.6.9-.9 1-1.4 2.1-1.5 3.3z"/><circle cx="17.4" cy="5.6" r="2.2"/><path d="M21.4 14.5c0-2.6-1.7-4.2-4-4.2-1 0-1.9.3-2.6.9.9 1 1.4 2.1 1.5 3.3z"/><circle cx="11" cy="4.4" r="2.8"/><path d="M6.4 14.5c0-3 2-5 4.6-5s4.6 2 4.6 5z"/></svg>{:else}{icons[node.kind] ?? "·"}{/if}</span>
-            <span class="label">{labelOf(node)}</span>{#if node.kind === "profile" && node.detail === "default"}<span class="default-mark" title="Used by validation and by tests and flows that name no profile">default</span>{/if}{#if node.disabled}<span class="disabled-label">disabled</span>{/if}{#if flags.includes(key(node))}<span class="flag" aria-label="Flagged">⚑</span>{/if}
+            <span class="label">{labelOf(node)}</span>{#if node.kind === "profile" && node.detail === "default"}<span class="default-mark" title="Used by validation and by tests and flows that name no profile">default</span>{/if}{#if node.disabled}<span class="disabled-label">disabled</span>{/if}{#if mark?.colors.length}<span class="flag" role="img" aria-label="Flagged">{#each mark.colors as color}<span style:color={color}>⚑</span>{/each}</span>{/if}{#if !isOpen(node, depth)}{@render inside(node.kind === "sharedGroup" ? flagsIn(node.children) : mark?.inside ?? [])}{/if}
             {#if node.children.length}<span class="count">{node.children.length}</span>{/if}
           </button>
           {#if node.kind === "sharedGroup"}<button class="group-add ghost" disabled={!current} title="Add a shared {node.detail === 'headers' ? 'header set' : 'transaction'}" aria-label="Add a shared {node.detail === 'headers' ? 'header set' : 'transaction'}" onclick={() => onAdd(null, addKind[node.detail], "inside")}>+</button>{/if}
@@ -187,6 +191,8 @@
     {/each}
   </ul>
 {/snippet}
+
+{#snippet inside(colors: string[])}{#if colors.length}<span class="flag-inside" role="img" aria-label="Contains flagged elements" title="Contains flagged elements">{#each colors as color}<span style:background={color}></span>{/each}</span>{/if}{/snippet}
 
 {#if dragging}<div class="drag-preview" style:left="{pointer.x + 16}px" style:top="{pointer.y + 16}px">{drop ? `${drop.placement === "inside" ? "Into" : drop.placement === "before" ? "Before" : "After"} ${flattened.find(node => key(node) === drop?.key)?.label}` : "Choose a destination"}</div>{/if}
 
@@ -206,7 +212,7 @@
     {#if menu.node}<button onclick={()=>{if(menu?.node)onToggleFlag(menu.node);menu=null;}}>Toggle flag</button>{/if}
     {#if canDisable(menu.node)}<button disabled={!current} onclick={()=>{if(menu?.node)onToggleEnabled(menu.node);menu=null;}}>{menu.node?.disabled || menu.node?.detail === 'off' ? 'Enable' : 'Disable'}</button>{/if}
     {#if canInsert(menu.node)}
-      <label>Insert <select bind:value={insertion}><option value="inside">Inside controller / after step</option>{#if !["flow", "fragment"].includes(menu.node?.kind ?? "")}<option value="before">Before selected</option><option value="after">After selected</option>{/if}</select></label>
+      <label>Insert <Dropdown aria-label="Where to insert" value={insertion} onchange={(v) => (insertion = v as Placement)} options={[{ value: "inside", label: "Inside controller / after step" }, ...(!["flow", "fragment"].includes(menu.node?.kind ?? "") ? [{ value: "before", label: "Before selected" }, { value: "after", label: "After selected" }] : [])]} /></label>
       <div class="element-groups">
         {#each elementGroups as group}
           <details><summary>{group.label}</summary><div class="submenu">{#each elements.filter(element=>group.kinds.includes(element.kind)) as element}<button disabled={!current} onclick={() => add(element.kind)}>{element.label}</button>{/each}</div></details>
@@ -223,12 +229,16 @@
   .element-groups summary { padding: 6px 8px; cursor: pointer; border-radius: 4px; }
   .element-groups summary:hover { background: var(--raised); }
   .submenu { display: flex; flex-direction: column; padding-left: 14px; border-left: 1px solid var(--line); margin-left: 12px; }
-  .flag { color: var(--warn); }
+  .flag { display: inline-flex; gap: 1px; flex: none; }
+  .flag-inside { display: inline-flex; gap: 2px; flex: none; }
+  .flag-inside span { width: 5px; height: 5px; border-radius: 50%; opacity: .75; }
+  .item.flagged:not(.selected) { background: color-mix(in srgb, var(--flag) 13%, transparent); }
+  .item.flagged:not(.drop-before):not(.drop-after) { box-shadow: inset 3px 0 var(--flag); }
   .menu-backdrop { position: fixed; inset: 0; z-index: 199; background: transparent; border: 0; border-radius: 0; }
   .add-menu { position: fixed; z-index: 200; display: flex; flex-direction: column; width: 250px; max-height: calc(100vh - 12px); overflow: auto; padding: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 30px #0006; }
   .add-menu button { justify-content: flex-start; border: 0; padding: 5px 8px; }
   .add-menu strong, .add-menu label { padding: 4px 8px; }
-  .add-menu select { max-width: 100%; }
+  .add-menu :global(.dropdown) { max-width: 100%; }
   .tree-tools { flex-wrap: wrap; }
   ul {
     list-style: none;
