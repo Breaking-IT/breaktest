@@ -1,0 +1,219 @@
+<script lang="ts">
+  // The test screen: how long the test runs, with which profile, and the load of each flow
+  // entry (closed: users over stages; open: arrivals per second), with a chart of the result.
+  import { parseDocument, isSeq } from 'yaml';
+  import SchemaForm from './SchemaForm.svelte';
+  import LoadChart from './LoadChart.svelte';
+  import { addEntry, addStage, limitOf, loadSeries, modelOf, pacingOf, parseDuration, removeStage, setLimit, setModel, setPacing, setStageField, setValue, stagesOf, type Limit, type PacingMode, type Path } from './load-model';
+  import { editFormValue } from './form-schema';
+
+  let { text, path, onEdit, flows, profiles, focus = null }: { text: string; path: Path; onEdit: (text: string) => void; flows: { id: string; name: string }[]; profiles: { id: string; isDefault: boolean }[]; focus?: number | null } = $props();
+
+  const COLORS = ['#4e9af1', '#f0a04b', '#4fc28a', '#b48cf2', '#ef6f8e', '#45c4d6', '#c9b458', '#8f9bb3'];
+  const doc = $derived(parseDocument(text));
+  const test: any = $derived((doc.getIn(path, true) as any)?.toJSON?.() ?? {});
+  const entries: any[] = $derived(Array.isArray(test.flows) ? test.flows : []);
+  const flowName = (id: string) => flows.find(f => f.id === id)?.name ?? id;
+  const chart = $derived(loadSeries(test, flowName));
+  const closed = $derived(chart.series.map((s, i) => ({ s, color: COLORS[i % COLORS.length] })).filter(({ s }) => s.model === 'closed'));
+  const open = $derived(chart.series.map((s, i) => ({ s, color: COLORS[i % COLORS.length] })).filter(({ s }) => s.model === 'open'));
+  const defaultProfile = $derived(profiles.find(p => p.isDefault)?.id ?? (profiles.length === 1 ? profiles[0].id : null));
+  let error = $state('');
+  let entryErrors = $state<Record<number, string>>({});
+
+  function act(change: () => string, index?: number) {
+    try {
+      const next = change();
+      if (next !== text) onEdit(next);
+      if (index === undefined) error = ''; else entryErrors[index] = '';
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e);
+      if (index === undefined) error = message; else entryErrors[index] = message;
+    }
+  }
+  const entryPath = (i: number): Path => [...path, 'flows', i];
+  function moveEntry(i: number, delta: number) {
+    act(() => {
+      const next = parseDocument(text);
+      const list = next.getIn([...path, 'flows'], true);
+      if (!isSeq(list)) return text;
+      const [item] = list.items.splice(i, 1);
+      list.items.splice(i + delta, 0, item);
+      return next.toString({ lineWidth: 0, flowCollectionPadding: false });
+    });
+  }
+  function removeEntry(i: number) {
+    act(() => editFormValue(text, entryPath(i), undefined, true));
+  }
+  // Scroll the entry picked in the explorer into view.
+  let cards: HTMLElement[] = $state([]);
+  $effect(() => { if (focus !== null && cards[focus]) cards[focus].scrollIntoView({ block: 'nearest' }); });
+  const show = (v: unknown) => v === undefined || v === null ? '' : String(v);
+</script>
+
+<div class="test-editor">
+  <div class="fields">
+    <label><span>Test duration<i title="Required">*</i></span>
+      <input class="short" value={show(test.duration)} placeholder="10m" aria-invalid={parseDuration(test.duration) === null}
+        onchange={e => { const v = e.currentTarget.value.trim(); if (!v) { error = 'A test needs a duration, for example 10m.'; return; } if (parseDuration(v) === null) { error = 'Enter a time, for example 10m or 1h30m.'; return; } act(() => setValue(text, [...path, 'duration'], v)); }} />
+      <small class="dim">The hard stop of the run; the load is cut here.</small>
+    </label>
+    <label><span>Profile</span>
+      <select class:unset={test.profile == null} value={show(test.profile)} onchange={e => act(() => setValue(text, [...path, 'profile'], e.currentTarget.value))}>
+        <option value="">{defaultProfile ? `Default profile (${defaultProfile})` : 'Default profile (none marked)'}</option>
+        {#each profiles as p (p.id)}<option value={p.id}>{p.id}</option>{/each}
+        {#if test.profile && !profiles.some(p => p.id === test.profile)}<option value={test.profile}>{test.profile} (missing)</option>{/if}
+      </select>
+      <small class="dim">Every flow of this test runs with it.</small>
+    </label>
+    <label><span>Flow entries start</span>
+      <select class:unset={test.order == null} value={show(test.order)} onchange={e => act(() => setValue(text, [...path, 'order'], e.currentTarget.value))}>
+        <option value="">Together (default)</option><option value="together">Together</option><option value="sequence">One after the other</option>
+      </select>
+    </label>
+  </div>
+  {#if error}<p class="error" role="alert">{error}</p>{/if}
+
+  {#if closed.length}<LoadChart series={closed.map(c => c.s)} colors={closed.map(c => c.color)} duration={chart.duration} unit="Virtual users" />{/if}
+  {#if open.length}<LoadChart series={open.map(c => c.s)} colors={open.map(c => c.color)} duration={chart.duration} unit="New users per second" />{/if}
+
+  <h4>Flows <span class="dim">({entries.length})</span></h4>
+  {#each entries as entry, i (i)}
+    {@const at = entryPath(i)}
+    {@const model = modelOf(entry)}
+    {@const staged = stagesOf(entry)}
+    {@const limit = limitOf(entry)}
+    {@const pacing = pacingOf(entry)}
+    <section class="entry" class:focused={focus === i} bind:this={cards[i]}>
+      <header>
+        <span class="swatch" style:background={COLORS[i % COLORS.length]}></span>
+        <select class="flow" aria-label="Flow" value={show(entry.flow)} onchange={e => act(() => setValue(text, [...at, 'flow'], e.currentTarget.value), i)}>
+          {#each flows as f (f.id)}<option value={f.id}>{f.name}{f.name !== f.id ? ` (${f.id})` : ''}</option>{/each}
+          {#if !flows.some(f => f.id === entry.flow)}<option value={show(entry.flow)}>{entry.flow ?? 'choose a flow'} (missing)</option>{/if}
+        </select>
+        <input class="name" aria-label="Name in the results" value={show(entry.name)} placeholder={flowName(String(entry.flow ?? ''))} title="Name in the results; the flow's name when empty" onchange={e => act(() => setValue(text, [...at, 'name'], e.currentTarget.value.trim()), i)} />
+        <span class="tools">
+          <button class="ghost" aria-label="Move up" disabled={i === 0} onclick={() => moveEntry(i, -1)}>↑</button>
+          <button class="ghost" aria-label="Move down" disabled={i === entries.length - 1} onclick={() => moveEntry(i, 1)}>↓</button>
+          <button class="ghost" aria-label="Remove flow entry" title="Remove this flow from the test" onclick={() => removeEntry(i)}>✕</button>
+        </span>
+      </header>
+
+      <div class="model" role="radiogroup" aria-label="Load model">
+        <button role="radio" aria-checked={model === 'closed'} class:on={model === 'closed'} onclick={() => act(() => setModel(text, at, 'closed'), i)}>Closed <span class="dim">· a number of users</span></button>
+        <button role="radio" aria-checked={model === 'open'} class:on={model === 'open'} onclick={() => act(() => setModel(text, at, 'open'), i)}>Open <span class="dim">· users arrive at a rate</span></button>
+      </div>
+
+      <table class="stages">
+        <thead><tr><th>#</th>{#if model === 'closed'}<th>Users</th>{:else}<th>Start rate (users/s)</th><th>Ramp to (users/s)</th>{/if}<th>Ramp time</th><th>Hold <span class="dim">(optional)</span></th><th></th></tr></thead>
+        <tbody>
+          {#each staged.stages as stage, s (s)}
+            {@const last = s === staged.stages.length - 1}
+            <tr>
+              <td class="dim">{s + 1}</td>
+              {#if model === 'closed'}
+                <td><input aria-label="Users of stage {s + 1}" inputmode="numeric" value={show(stage.users)} placeholder={staged.written ? '' : '1'} onchange={e => act(() => setStageField(text, at, s, 'users', e.currentTarget.value), i)} /></td>
+              {:else}
+                {@const before = s === 0 ? '0' : show(staged.stages[s - 1].rampTo ?? staged.stages[s - 1].rate) || 'as before'}
+                <td><input aria-label="Start rate of stage {s + 1}" value={show(stage.rate)} placeholder={before} onchange={e => act(() => setStageField(text, at, s, 'rate', e.currentTarget.value), i)} /></td>
+                <td><input aria-label="Ramp-to rate of stage {s + 1}" value={show(stage.rampTo)} placeholder={show(stage.rate) || before} onchange={e => act(() => setStageField(text, at, s, 'rampTo', e.currentTarget.value), i)} /></td>
+              {/if}
+              <td><input aria-label="Ramp time of stage {s + 1}" value={show(stage.ramp)} placeholder="0s" onchange={e => act(() => setStageField(text, at, s, 'ramp', e.currentTarget.value), i)} /></td>
+              <td><input aria-label="Hold of stage {s + 1}" value={show(stage.hold)} placeholder={last ? 'until the end' : 'none'} title={last ? 'The last stage holds until the test ends' : 'Time to stay before the next stage'} onchange={e => act(() => setStageField(text, at, s, 'hold', e.currentTarget.value), i)} /></td>
+              <td><button class="ghost" aria-label="Remove stage {s + 1}" disabled={!staged.written || (model === 'open' && staged.stages.length === 1)} onclick={() => act(() => removeStage(text, at, s), i)}>✕</button></td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+      <button class="ghost add" onclick={() => act(() => addStage(text, at), i)}>+ Add stage</button>
+
+      {#if model === 'closed'}
+        <div class="grid">
+          <label><span>Each user</span>
+            <select class:unset={limit === 'none'} value={limit} onchange={e => act(() => setLimit(text, at, e.currentTarget.value as Limit), i)}>
+              <option value="none">No limit (default)</option><option value="loops">Loop count</option><option value="duration">Duration</option><option value="both">Loop count or duration, first reached</option>
+            </select>
+          </label>
+          {#if limit === 'loops' || limit === 'both'}
+            <label><span>Loops</span><input class="short" inputmode="numeric" value={show(entry.loops)} onchange={e => act(() => { const v = e.currentTarget.value.trim(); if (!/^\d+$/.test(v)) throw new Error('Enter a whole number of loops.'); return setValue(text, [...at, 'loops'], Number(v)); }, i)} /></label>
+          {/if}
+          {#if limit === 'duration' || limit === 'both'}
+            <label><span>User duration</span><input class="short" value={show(entry.duration)} placeholder="5m" title="A user starts no new iteration once it has run this long" onchange={e => act(() => { const v = e.currentTarget.value.trim(); if (parseDuration(v) === null) throw new Error('Enter a time, for example 5m.'); return setValue(text, [...at, 'duration'], v); }, i)} /></label>
+          {/if}
+          <label><span>Pacing</span>
+            <select class:unset={pacing.mode === 'none'} value={pacing.mode} onchange={e => act(() => setPacing(text, at, e.currentTarget.value as PacingMode), i)}>
+              <option value="none">None (default)</option><option value="fixed">Fixed</option><option value="random">Random</option><option value="gaussian">Gaussian</option>
+            </select>
+          </label>
+          {#if pacing.mode !== 'none'}
+            <label><span>{pacing.mode === 'fixed' ? 'Pacing time' : 'Minimum'}</span><input class="short" value={pacing.min} placeholder="10s" title="Time from the start of one iteration to the start of the next" onchange={e => act(() => setPacing(text, at, pacing.mode, e.currentTarget.value), i)} /></label>
+            {#if pacing.mode !== 'fixed'}<label><span>Maximum</span><input class="short" value={pacing.max} placeholder="20s" onchange={e => act(() => setPacing(text, at, pacing.mode, undefined, e.currentTarget.value), i)} /></label>{/if}
+          {/if}
+        </div>
+      {:else}
+        <div class="grid">
+          <label><span>Arrivals</span>
+            <select class:unset={entry.arrivals == null} value={show(entry.arrivals)} onchange={e => act(() => setValue(text, [...at, 'arrivals'], e.currentTarget.value), i)}>
+              <option value="">Even (default)</option><option value="even">Even</option><option value="random">Random</option>
+            </select>
+          </label>
+          <label><span>Max users</span><input class="short" inputmode="numeric" value={show(entry.maxUsers)} placeholder="no limit" title="Most users alive at once; arrivals beyond it are dropped and counted" onchange={e => act(() => { const v = e.currentTarget.value.trim(); if (v && !/^[1-9]\d*$/.test(v)) throw new Error('Max users is a whole number of at least 1.'); return setValue(text, [...at, 'maxUsers'], v ? Number(v) : ''); }, i)} /></label>
+        </div>
+      {/if}
+      {#if entryErrors[i]}<p class="error" role="alert">{entryErrors[i]}</p>{/if}
+      <details>
+        <summary>More: start delay, request rate limit, new user each iteration</summary>
+        <SchemaForm {text} document={doc} path={at} {onEdit} only={['startAfter', 'maxRate', 'rateScope', 'newUserEachIteration']} />
+      </details>
+    </section>
+  {/each}
+  {#if !entries.length}<p class="dim">No flows yet: add the flows this test runs.</p>{/if}
+  <select class="add-flow" aria-label="Add a flow to this test" value="" onchange={e => { const id = e.currentTarget.value; e.currentTarget.value = ''; if (id) act(() => addEntry(text, path, id, flowName(id)).text); }}>
+    <option value="">+ Add flow…</option>
+    {#each flows as f (f.id)}<option value={f.id}>{f.name}</option>{/each}
+  </select>
+
+  <details class="hooks">
+    <summary>Setup and teardown flows</summary>
+    <SchemaForm {text} document={doc} {path} {onEdit} only={['setup', 'teardown']} />
+  </details>
+</div>
+
+<style>
+  .test-editor { container-type: inline-size; }
+  .fields { display: grid; gap: 2px; margin-bottom: 12px; }
+  label { display: grid; grid-template-columns: minmax(110px, 170px) minmax(0, 260px) minmax(0, 1fr); align-items: center; gap: 4px 12px; margin: 4px 0; font-size: 12px; }
+  label small { font-size: 11px; }
+  label i { color: var(--warn); font-style: normal; margin-left: 3px; }
+  input.short { max-width: 160px; }
+  h4 { margin: 16px 0 8px; font-size: 13px; }
+  .entry { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 0 0 12px; }
+  .entry.focused { border-color: var(--accent); }
+  .entry header { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .swatch { width: 10px; height: 10px; border-radius: 2px; flex: none; }
+  .flow { font-weight: 600; min-width: 0; max-width: 260px; }
+  .name { flex: 1; min-width: 0; }
+  .tools { display: flex; gap: 2px; }
+  .tools button { padding: 2px 6px; }
+  .model { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; margin-bottom: 10px; }
+  .model button { border: 0; border-radius: 0; background: transparent; padding: 4px 12px; font-size: 12px; }
+  .model button.on { background: var(--select); font-weight: 600; }
+  .stages { width: 100%; max-width: 640px; border-collapse: collapse; table-layout: fixed; font-size: 12px; }
+  .stages th { text-align: left; font-weight: 500; font-size: 11px; color: var(--dim); background: var(--raised); padding: 5px 6px; }
+  .stages th:first-child { width: 28px; }
+  .stages th:last-child { width: 34px; }
+  .stages td { border: 1px solid var(--line); padding: 0; }
+  .stages td:first-child { text-align: center; }
+  .stages td input { width: 100%; min-width: 0; border: 0; border-radius: 0; background: transparent; padding: 6px 7px; font-family: var(--mono); font-size: 12px; }
+  .stages td:focus-within { outline: 1px solid var(--accent); outline-offset: -1px; }
+  .stages td button { width: 100%; padding: 2px; justify-content: center; }
+  .add { color: var(--accent); font-size: 12px; padding-left: 0; margin: 4px 0 6px; }
+  .grid label { grid-template-columns: minmax(110px, 170px) minmax(0, 260px); }
+  details { margin-top: 8px; font-size: 12px; }
+  summary { cursor: pointer; color: var(--dim); }
+  .add-flow { max-width: 260px; margin-bottom: 8px; }
+  .hooks { border-top: 1px solid var(--line); padding-top: 8px; }
+  .error { color: var(--bad); font-size: 12px; margin: 4px 0; }
+  .dim { color: var(--dim); }
+  @container (max-width: 560px) { label, .grid label { grid-template-columns: minmax(0, 1fr); } }
+</style>

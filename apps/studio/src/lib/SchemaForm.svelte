@@ -2,7 +2,7 @@
   import {parseDocument, type Document} from 'yaml';
   import SchemaForm from './SchemaForm.svelte';
   import {arrayItemSeed, schemaAt, schemaVariants, formVariants, formDefault, variantIndex, variantLabel, initialValue, fieldLabel, fieldValue, editFormValue, addFormItem, renameFormKey, type FormSchema, type FormPath} from './form-schema';
-  let {text, path, onEdit, definition, label = '', required = false, only, exclude = [], depth = 0, document, bare = false, inDetails = false}: {text:string; path:FormPath; onEdit:(text:string)=>void; definition?:FormSchema; label?:string; required?:boolean; only?:string[]; exclude?:string[]; depth?:number; document?:Document; bare?:boolean; inDetails?:boolean} = $props();
+  let {text, path, onEdit, definition, label = '', required = false, only, exclude = [], depth = 0, document, bare = false, inDetails = false, inherited}: {inherited?:any; text:string; path:FormPath; onEdit:(text:string)=>void; definition?:FormSchema; label?:string; required?:boolean; only?:string[]; exclude?:string[]; depth?:number; document?:Document; bare?:boolean; inDetails?:boolean} = $props();
   const spec = $derived(definition ?? schemaAt(path));
   const parsed = $derived(document ?? parseDocument(text));
   const value = $derived.by(()=>{
@@ -16,7 +16,10 @@
   const variants = $derived(formVariants(spec, path, plain));
   const index = $derived(variantIndex(spec, plain, variants));
   const active = $derived(variants[index] ?? {});
-  const fallback = $derived(formDefault(path, active));
+  // A value this field takes when it is not set: what a profile gives a flow's override, else the
+  // engine's default.
+  const inheritedScalar = $derived(inherited !== undefined && inherited !== null && typeof inherited !== 'object');
+  const fallback = $derived(inheritedScalar ? inherited : formDefault(path, active));
   const types = $derived([active.type].flat());
   const object = $derived(types.includes('object') || !!active.properties);
   const array = $derived(types.includes('array'));
@@ -46,7 +49,7 @@
     for(const key of extractorKinds.filter(k=>k!=='whole'))next.deleteIn([...path,key]);
     if(kind==='whole')next.setIn([...path,'from'],next.getIn([...path,'from']) ?? 'body');
     else next.setIn([...path,kind],kind==='boundary'?next.createNode({left:'',right:''}):'');
-    return next.toString({lineWidth:0});
+    return next.toString({lineWidth:0,flowCollectionPadding:false});
   });}
   function addCheck(key:string){if(!key)return;act(()=>editFormValue(text,[...path,key],key==='not'?{status:500}:key==='status'?200:initialValue(active.properties[key])));}
   function change(raw:string) {act(()=>editFormValue(text,path,fieldValue(raw,active)));}
@@ -56,7 +59,7 @@
 {#snippet control()}
   {#if choices.length}
     <select class:unset={plain === undefined} aria-label={label || 'Value'} value={plain === undefined ? '' : String(plain)} onchange={e=>e.currentTarget.value === '' ? act(()=>editFormValue(text,path,undefined,true)) : change(e.currentTarget.value)}>
-      <option value="">{required ? 'Choose…' : fallback === undefined ? 'Default' : `Default (${fallback})`}</option>{#each choices as choice}<option value={String(choice)}>{String(choice)}</option>{/each}
+      <option value="">{required ? 'Choose…' : fallback === undefined ? 'Default' : `${inheritedScalar ? 'From profile' : 'Default'} (${fallback})`}</option>{#each choices as choice}<option value={String(choice)}>{String(choice)}</option>{/each}
     </select>
   {:else}
     <input aria-label={label || 'Value'} value={plain === undefined || plain === null ? '' : String(plain)} placeholder={fallback === undefined ? '' : String(fallback)} onchange={e=>e.currentTarget.value === '' && !required && plain !== undefined ? act(()=>editFormValue(text,path,undefined,true)) : change(e.currentTarget.value)}/>
@@ -101,7 +104,7 @@
           {/if}
         </details>
       {:else}
-        <SchemaForm {text} document={parsed} path={[...path,key]} {onEdit} definition={child} label={fieldLabel(key)} required={(active.required ?? []).includes(key)} depth={depth+1}/>
+        <SchemaForm {text} document={parsed} path={[...path,key]} {onEdit} definition={child} label={fieldLabel(key)} required={(active.required ?? []).includes(key)} depth={depth+1} inherited={inherited && typeof inherited === 'object' ? inherited[key] : undefined}/>
       {/if}
     {/each}
     {#each keys as key (key)}

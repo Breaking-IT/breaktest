@@ -77,11 +77,11 @@ test('moves between conditional branches without losing the else list', () => {
   assert.equal(branch.then.length,0);
   assert.deepEqual(branch.else.map((s:any)=>s.request.name),['B','A']);
 });
-test('moves workloads between tests', () => {
-  const yaml='tests:\n  one:\n    workloads:\n      - {flow: f, users: 2}\n  two:\n    workloads: []\n';
-  const result=moveNode(yaml,{kind:'workload',path:['tests','one','workloads','0']},{kind:'test',path:['tests','two']},'inside');
-  assert.deepEqual(result.path,['tests','two','workloads','0']);
-  assert.equal(parseDocument(result.text).toJS().tests.two.workloads[0].users,2);
+test('moves flow entries between tests', () => {
+  const yaml='tests:\n  one:\n    duration: 1m\n    flows:\n      - {flow: f, loops: 2}\n  two:\n    duration: 1m\n    flows: []\n';
+  const result=moveNode(yaml,{kind:'workload',path:['tests','one','flows','0']},{kind:'test',path:['tests','two']},'inside');
+  assert.deepEqual(result.path,['tests','two','flows','0']);
+  assert.equal(parseDocument(result.text).toJS().tests.two.flows[0].loops,2);
 });
 test('rejects moves that invalidate anchor ordering', () => {
   const yaml='flows:\n  f:\n    steps:\n      - request: {name: A, headers: &headers {Accept: text/plain}}\n      - request: {name: B, headers: *headers}\n';

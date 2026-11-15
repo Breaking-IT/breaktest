@@ -1,0 +1,154 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { parse } from 'yaml';
+import { setValue, addEntry, addStage, limitOf, loadSeries, pacingOf, parseDuration, parseRate, removeStage, setLimit, setModel, setPacing, setStageField, stack, stagesOf, valueAt } from '../src/lib/load-model.ts';
+
+const plan = `version: 3
+name: Shop
+tests:
+  load:
+    duration: 10m
+    flows:
+      - flow: browse # the main flow
+`;
+const entry = ['tests', 'load', 'flows', 0];
+const at = (text: string) => parse(text).tests.load.flows[0];
+
+test('durations and rates read as the engine reads them', () => {
+  assert.equal(parseDuration('1m30s'), 90);
+  assert.equal(parseDuration('500ms'), 0.5);
+  assert.equal(parseDuration('2h'), 7200);
+  assert.equal(parseDuration('0'), 0);
+  assert.equal(parseDuration('10'), null);
+  assert.equal(parseRate('6/min'), 0.1);
+  assert.equal(parseRate(2), 2);
+  assert.equal(parseRate('2/s'), 2);
+  assert.equal(parseRate('fast'), null);
+});
+
+test('a closed entry without stages shows its one default user, and the first edit writes it', () => {
+  assert.deepEqual(stagesOf(at(plan)), { stages: [{}], written: false });
+  const users = setStageField(plan, entry, 0, 'users', '25');
+  assert.deepEqual(at(users).stages, [{ users: 25 }]);
+  assert.match(users, /# the main flow/);
+  assert.match(users, /- \{users: 25\}/);
+  const added = addStage(plan, entry);
+  assert.deepEqual(at(added).stages, [{ users: 1 }, { users: 10, ramp: '1m' }]);
+  const hold = setStageField(added, entry, 0, 'hold', '2m');
+  assert.deepEqual(at(hold).stages[0], { users: 1, hold: '2m' });
+  assert.throws(() => setStageField(plan, entry, 0, 'users', 'many'), /whole number/);
+  assert.throws(() => setStageField(plan, entry, 0, 'ramp', 'soon'), /time/);
+});
+
+test('removing or clearing the last closed stage goes back to the default', () => {
+  const one = setStageField(plan, entry, 0, 'users', '5');
+  assert.equal('stages' in at(removeStage(one, entry, 0)), false);
+  assert.equal('stages' in at(setStageField(one, entry, 0, 'users', '')), false);
+  const two = addStage(one, entry);
+  assert.deepEqual(at(removeStage(two, entry, 0)).stages, [{ users: 10, ramp: '1m' }]);
+});
+
+test('switching the model keeps only what that model reads; closed is not written', () => {
+  let text = setLimit(setPacing(addStage(plan, entry), entry, 'fixed', '15s'), entry, 'loops');
+  assert.equal(at(text).loops, 1);
+  assert.equal(at(text).pacing, '15s');
+  text = setModel(text, entry, 'open');
+  assert.deepEqual(at(text), { flow: 'browse', model: 'open', stages: [{ rate: 1 }] });
+  assert.deepEqual(Object.keys(at(text)), ['flow', 'model', 'stages']);
+  assert.match(text, /- \{rate: 1\}/);
+  text = addStage(text, entry);
+  assert.deepEqual(at(text).stages[1], { rampTo: 2, ramp: '1m' });
+  assert.throws(() => removeStage(setModel(plan, entry, 'open'), entry, 0), /needs a stage/);
+  text = setStageField(text, entry, 0, 'rate', '6/min');
+  assert.equal(at(text).stages[0].rate, '6/min');
+  text = setModel(text, entry, 'closed');
+  assert.deepEqual(at(text), { flow: 'browse' });
+  assert.equal(setModel(plan, entry, 'closed'), plan);
+});
+
+test('per-user limits: no limit by default, loops starting at one, a duration, or both', () => {
+  assert.equal(limitOf(at(plan)), 'none');
+  const loops = setLimit(plan, entry, 'loops');
+  assert.equal(at(loops).loops, 1);
+  const duration = setLimit(loops, entry, 'duration');
+  assert.equal('loops' in at(duration), false);
+  assert.equal(at(duration).duration, '5m');
+  assert.equal(limitOf(at(setLimit(duration, entry, 'both'))), 'both');
+  assert.deepEqual(at(setLimit(duration, entry, 'none')), { flow: 'browse' });
+});
+
+test('pacing is written in its shortest form', () => {
+  const fixed = setPacing(plan, entry, 'fixed', '15s');
+  assert.equal(at(fixed).pacing, '15s');
+  assert.deepEqual(pacingOf(at(fixed)), { mode: 'fixed', min: '15s', max: '' });
+  const random = setPacing(fixed, entry, 'random');
+  assert.deepEqual(at(random).pacing, { min: '15s', max: '30s' });
+  assert.equal(pacingOf(at(random)).mode, 'random');
+  const gaussian = setPacing(random, entry, 'gaussian', undefined, '40s');
+  assert.deepEqual(at(gaussian).pacing, { min: '15s', max: '40s', distribution: 'gaussian' });
+  assert.equal(pacingOf({ pacing: { min: '5s', distribution: 'fixed' } }).mode, 'fixed');
+  assert.equal('pacing' in at(setPacing(gaussian, entry, 'none')), false);
+  assert.throws(() => setPacing(plan, entry, 'fixed', 'later'), /time/);
+});
+
+test('a flow entry is added to a test, and the list is created when missing', () => {
+  const added = addEntry(plan, ['tests', 'load'], 'checkout');
+  assert.equal(added.index, 1);
+  assert.deepEqual(parse(added.text).tests.load.flows[1], { flow: 'checkout' });
+  const fresh = addEntry('tests:\n  t:\n    duration: 1m\n', ['tests', 't'], 'a');
+  assert.deepEqual(parse(fresh.text).tests.t.flows, [{ flow: 'a' }]);
+  // Results tell entries apart by name: a second entry of a flow gets its own.
+  const twice = addEntry(addEntry(plan, ['tests', 'load'], 'browse', 'Browse').text, ['tests', 'load'], 'browse', 'Browse');
+  assert.deepEqual(parse(twice.text).tests.load.flows.slice(1), [{ flow: 'browse', name: 'Browse 2' }, { flow: 'browse', name: 'Browse 3' }]);
+  assert.match(addEntry('tests:\n  t:\n    duration: 1m\n    flows: []\n', ['tests', 't'], 'a').text, /flows:\n {6}- \{flow: a\}/);
+});
+
+test('keys the test screen adds go to their place in the entry and the test', () => {
+  let text = 'tests:\n  load:\n    duration: 10m\n    flows:\n      - flow: browse\n        stages: [{users: 2}]\n        arrivals: random\n';
+  text = setPacing(setLimit(text, entry, 'loops'), entry, 'fixed', '5s');
+  assert.deepEqual(Object.keys(at(text)), ['flow', 'stages', 'loops', 'pacing', 'arrivals']);
+  text = setValue(text, ['tests', 'load', 'profile'], 'acc');
+  assert.deepEqual(Object.keys(parse(text).tests.load), ['duration', 'profile', 'flows']);
+  assert.deepEqual(Object.keys(at(setValue(text, [...entry, 'name'], 'Shoppers'))).slice(0, 2), ['flow', 'name']);
+});
+
+test('the chart follows stages, holds the last one to the test duration and cuts there', () => {
+  const { duration, series } = loadSeries({
+    duration: '10m',
+    flows: [
+      { flow: 'browse', name: 'Browsers', stages: [{ users: 10, ramp: '30s', hold: '2m' }, { users: 20, ramp: '1m' }] },
+      { flow: 'checkout', model: 'open', stages: [{ rate: '6/min', ramp: '10m' }] },
+      { flow: 'smoke' },
+      { flow: 'late', startAfter: '9m', stages: [{ users: 4, ramp: '2m' }] },
+    ],
+  }, (id) => id === 'checkout' ? 'Purchase' : id);
+  assert.equal(duration, 600);
+  assert.deepEqual(series[0].points, [[0, 0], [30, 10], [150, 10], [210, 20], [600, 20]]);
+  assert.equal(series[0].name, 'Browsers');
+  assert.equal(series[1].name, 'Purchase');
+  assert.equal(series[1].model, 'open');
+  assert.deepEqual(series[1].points, [[0, 0], [0, 0.1], [600, 0.1]]);
+  assert.deepEqual(series[2].points, [[0, 0], [0, 1], [600, 1]]);
+  assert.deepEqual(series[3].points, [[540, 0], [600, 2]]);
+});
+
+test('stages that end at zero end the entry; in a sequence the next one starts there', () => {
+  const { series } = loadSeries({ duration: '5m', order: 'sequence', flows: [
+    { flow: 'a', stages: [{ users: 2, ramp: '1m' }, { users: 0, ramp: '1m' }] },
+    { flow: 'b', stages: [{ users: 3 }] },
+  ] });
+  assert.deepEqual(series[0].points, [[0, 0], [60, 2], [120, 0]]);
+  assert.equal(series[0].endless, false);
+  assert.deepEqual(series[1].points, [[120, 0], [120, 3], [300, 3]]);
+});
+
+test('stacked bands add up, steps included', () => {
+  const { series } = loadSeries({ duration: '2m', flows: [{ flow: 'a', stages: [{ users: 2, ramp: '1m' }] }, { flow: 'b', stages: [{ users: 3 }] }] });
+  assert.equal(valueAt(series[1].points, 0, 'left'), 0);
+  assert.equal(valueAt(series[1].points, 0, 'right'), 3);
+  assert.equal(valueAt(series[0].points, 30, 'left'), 1);
+  const [a, b] = stack(series);
+  assert.deepEqual(a.top, [[0, 0], [60, 2], [120, 2]]);
+  assert.deepEqual(b.top, [[0, 0], [0, 3], [60, 5], [120, 5]]);
+  assert.deepEqual(b.bottom, a.top);
+});
