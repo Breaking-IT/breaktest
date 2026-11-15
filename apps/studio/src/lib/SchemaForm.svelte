@@ -1,7 +1,7 @@
 <script lang="ts">
   import {parseDocument, type Document} from 'yaml';
   import SchemaForm from './SchemaForm.svelte';
-  import {arrayItemSeed, schemaAt, schemaVariants, formVariants, variantIndex, variantLabel, initialValue, fieldLabel, fieldValue, editFormValue, addFormItem, renameFormKey, type FormSchema, type FormPath} from './form-schema';
+  import {arrayItemSeed, schemaAt, schemaVariants, formVariants, formDefault, variantIndex, variantLabel, initialValue, fieldLabel, fieldValue, editFormValue, addFormItem, renameFormKey, type FormSchema, type FormPath} from './form-schema';
   let {text, path, onEdit, definition, label = '', required = false, only, exclude = [], depth = 0, document}: {text:string; path:FormPath; onEdit:(text:string)=>void; definition?:FormSchema; label?:string; required?:boolean; only?:string[]; exclude?:string[]; depth?:number; document?:Document} = $props();
   const spec = $derived(definition ?? schemaAt(path));
   const parsed = $derived(document ?? parseDocument(text));
@@ -16,6 +16,7 @@
   const variants = $derived(formVariants(spec, path, plain));
   const index = $derived(variantIndex(spec, plain, variants));
   const active = $derived(variants[index] ?? {});
+  const fallback = $derived(formDefault(path, active));
   const types = $derived([active.type].flat());
   const object = $derived(types.includes('object') || !!active.properties);
   const array = $derived(types.includes('array'));
@@ -46,7 +47,8 @@
     return next.toString({lineWidth:0});
   });}
   function addCheck(key:string){if(!key)return;act(()=>editFormValue(text,[...path,key],key==='not'?{status:500}:key==='status'?200:initialValue(active.properties[key])));}
-  function change(raw:string) {act(()=>editFormValue(text,path,fieldValue(raw,active)));}
+  // Written only when set: emptying an optional field takes it out of the YAML again.
+  function change(raw:string) {act(()=>raw.trim()==='' && !required && plain!==undefined ? editFormValue(text,path,undefined,true) : editFormValue(text,path,fieldValue(raw,active)));}
   function addKey() {let key='variable', i=2; while (plain && key in plain) key=`variable${i++}`; act(()=>editFormValue(text,[...path,key],initialValue(dynamic ?? {})));}
 </script>
 
@@ -98,10 +100,10 @@
     <button class="ghost add" onclick={()=>{itemsExpanded[Array.isArray(plain) ? plain.length : 0]=true; act(()=>addFormItem(text,path,arrayItemSeed(path, active.items ?? {})));}}>+ Add {label || 'item'}</button>
   {:else if choices.length}
     <select class:unset={plain === undefined} aria-label={label || 'Value'} value={plain === undefined ? '' : String(plain)} onchange={e=>e.currentTarget.value === '' ? act(()=>editFormValue(text,path,undefined,true)) : change(e.currentTarget.value)}>
-      <option value="">{required ? 'Choose…' : 'Default'}</option>{#each choices as choice}<option value={String(choice)}>{String(choice)}</option>{/each}
+      <option value="">{required ? 'Choose…' : fallback === undefined ? 'Default' : `Default (${fallback})`}</option>{#each choices as choice}<option value={String(choice)}>{String(choice)}</option>{/each}
     </select>
   {:else}
-    <input aria-label={label || 'Value'} value={plain === undefined || plain === null ? '' : String(plain)} placeholder={active.default !== undefined ? String(active.default) : ''} onchange={e=>change(e.currentTarget.value)}/>
+    <input aria-label={label || 'Value'} value={plain === undefined || plain === null ? '' : String(plain)} placeholder={fallback === undefined ? '' : String(fallback)} onchange={e=>change(e.currentTarget.value)}/>
   {/if}
   {#if error}<p role="alert" class="error">{error}</p>{/if}
 </div>
