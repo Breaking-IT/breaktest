@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parse } from 'yaml';
-import { insertNode, removeNode, canRemove, setDefaultProfile, duplicateProfile, newItemFile, toggleEnabled, canDisable } from '../src/lib/plan-edit.ts';
+import { insertNode, insertFileOf, planLevel, removeNode, canRemove, setDefaultProfile, duplicateProfile, newItemFile, toggleEnabled, canDisable } from '../src/lib/plan-edit.ts';
 import { fileNodes, nodeKey } from '../src/lib/backend.ts';
 
 const plan = `version: 3
@@ -118,4 +118,27 @@ test('a file in the tree is not mistaken for the flow written in it', () => {
   assert.equal(folder.kind, 'folder');
   assert.equal(folder.children[0].kind, 'file');
   assert.notEqual(nodeKey(folder.children[0]), nodeKey({ file: 'flows/browse.yaml', path: [] }));
+});
+
+test('a second profile starts with the default profile\'s base URL', () => {
+  const text = 'version: 3\nname: P\nprofiles:\n  local:\n    default: true\n    http: {baseUrl: http://localhost:8080}\n  acc:\n    http: {baseUrl: https://acc}\n';
+  const added = insertNode(text, null, 'profile');
+  assert.deepEqual(parse(added.text).profiles.profile, { http: { baseUrl: 'http://localhost:8080' } });
+  // The other profiles are written as they were.
+  assert.ok(added.text.startsWith(text));
+  // The only profile is the default one, marked or not.
+  assert.deepEqual(parse(insertNode('profiles:\n  only:\n    http:\n      baseUrl: http://one\n', null, 'profile').text).profiles.profile, { http: { baseUrl: 'http://one' } });
+  // No base URL to copy: an empty profile, as before.
+  assert.deepEqual(parse(insertNode('profiles:\n  a: {}\n  b: {}\n', null, 'profile').text).profiles.profile, {});
+});
+
+test('tests and profiles added from a node in a flow file go to the plan file', () => {
+  const inFlowFile = { file: 'flows/browse.yaml', kind: 'request', path: ['steps', '0', 'request'] };
+  assert.equal(insertFileOf(inFlowFile, 'test'), '');
+  assert.equal(insertFileOf(inFlowFile, 'profile'), '');
+  assert.equal(insertFileOf(inFlowFile, 'flow'), '');
+  // Steps go into the file of the node they are added to.
+  assert.equal(insertFileOf(inFlowFile, 'request'), 'flows/browse.yaml');
+  assert.equal(insertFileOf(null, 'think'), '');
+  assert.equal(planLevel('test') && planLevel('profile') && planLevel('headers') && !planLevel('request') && !planLevel('toString'), true);
 });

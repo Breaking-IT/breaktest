@@ -1,6 +1,7 @@
 // Edits of a profile's files: value files (`.yaml`, `.json`, `.xml`) and CSV data files with
 // the options of the `csv` step. A file without options is written as its path alone.
 import { isMap, isSeq, parseDocument, type Document } from "yaml";
+import { writeYaml } from "./yaml-write.ts";
 import { placeKey } from "./key-order.ts";
 
 export type Path = (string | number)[];
@@ -16,7 +17,7 @@ function load(text: string): Document {
   if (doc.errors.length) throw new Error("Fix the YAML syntax before editing the profile.");
   return doc;
 }
-const out = (doc: Document) => doc.toString({ lineWidth: 0, flowCollectionPadding: false });
+const out = (doc: Document) => writeYaml(doc);
 
 /** Adds a file to a profile's `files`, once. */
 export function addProfileFile(text: string, profile: Path, file: string): string {

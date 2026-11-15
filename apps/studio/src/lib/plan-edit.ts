@@ -1,4 +1,5 @@
 import { isMap, isSeq, parseDocument, type Node } from "yaml";
+import { writeYaml } from "./yaml-write.ts";
 import { dropRec } from "./recorded.ts";
 
 export type Placement = "before" | "inside" | "after";
@@ -28,7 +29,7 @@ export function moveNode(text: string, source: TreeNode, target: TreeNode, place
   const doc = parseDocument(text);
   if (doc.errors.length) throw new Error("Fix the YAML errors before moving items.");
   function serialize() {
-    const next = doc.toString({ lineWidth: 0, flowCollectionPadding: false });
+    const next = writeYaml(doc);
     try { parseDocument(next).toJS(); } catch { throw new Error("This move would put a YAML alias before its anchor."); }
     return next;
   }
@@ -132,12 +133,29 @@ function seedOf(kind: string, flow: string, first: boolean): unknown {
   if (kind === "fragment") return { steps: [] };
   return {};
 }
+/** The default profile of a plan's `profiles`: the one marked `default: true`, or the only
+ * one. */
+export function defaultProfileOf(profiles: Record<string, any> | null | undefined): any {
+  if (!profiles || typeof profiles !== "object") return undefined;
+  const values = Object.values(profiles);
+  return values.find((p) => p && typeof p === "object" && p.default === true) ?? (values.length === 1 ? values[0] : undefined);
+}
 /** The text of a new file in a project for a named item: flows/<id>.yaml,
  * shared/transactions/<id>.yaml or shared/headers/<id>.yaml. */
 export function newItemFile(kind: string): { folder: string; stem: string; body: string } {
   if (kind === "flow") return { folder: "flows", stem: "flow", body: "name: New flow\nsteps: []\n" };
   if (kind === "headers" || kind === "headerProfile") return { folder: "shared/headers", stem: "headers", body: "{}\n" };
   return { folder: "shared/transactions", stem: "transaction", body: "steps: []\n" };
+}
+/** Whether an item of `kind` belongs to the plan as a whole (a test, a profile, a flow or
+ * shared item of a single-file plan) rather than inside the node it was added from. */
+export function planLevel(kind: string): boolean {
+  return Object.hasOwn(insertKinds, kind);
+}
+/** The file an item of `kind` added from `target` is written in: plan-level items always go
+ * to the plan file (""), whatever file the node they were added from is in. */
+export function insertFileOf(target: { file?: string | null } | null, kind: string): string {
+  return planLevel(kind) ? "" : target?.file ?? "";
 }
 export function canInsert(target: TreeNode | null): boolean {
   return !!target && (containers.has(target.kind) || target.kind === "if" || /^\d+$/.test(target.path.at(-2) ?? ""));
@@ -157,8 +175,15 @@ export function insertNode(text: string, target: TreeNode | null, kind: string, 
     while (entries.has(id)) id = `${stem}${++number}`;
     const flows = doc.get("flows", true);
     const firstFlow = flow ?? (isMap(flows) && flows.items.length ? String(flows.items[0].key) : "main");
-    entries.set(id, doc.createNode(seedOf(item, firstFlow, entries.items.length === 0)));
-    return { text: doc.toString({ lineWidth: 0, flowCollectionPadding: false }), path: [...collection, id] };
+    let seed = seedOf(item, firstFlow, entries.items.length === 0);
+    // A second profile starts with the default profile's base URL: without one every request
+    // with a `path` has no base URL (`no-base-url`) and nothing can be validated or run.
+    if (item === "profile" && entries.items.length) {
+      const base = defaultProfileOf(entries.toJSON() as Record<string, any>)?.http?.baseUrl;
+      if (base != null && base !== "") seed = { http: { baseUrl: base } };
+    }
+    entries.set(id, doc.createNode(seed));
+    return { text: writeYaml(doc), path: [...collection, id] };
   }
   const element = elements.find(e => e.kind === kind);
   if (!element || !canInsert(target) || !target) throw new Error("Select a flow, controller or step first.");
@@ -172,7 +197,7 @@ export function insertNode(text: string, target: TreeNode | null, kind: string, 
   const index = nested ? list.items.length : Number(target.path.at(-2)) + (placement === "before" ? 0 : 1);
   if (!Number.isInteger(index) || index < 0 || index > list.items.length) throw new Error("Select the destination again.");
   list.items.splice(index, 0, doc.createNode({ [kind]: element.value }));
-  return { text: doc.toString({ lineWidth: 0, flowCollectionPadding: false }), path: [...path, String(index), kind] };
+  return { text: writeYaml(doc), path: [...path, String(index), kind] };
 }
 
 export const elementGroups = [
@@ -193,7 +218,7 @@ export function toggleEnabled(text: string, node: TreeNode): string {
   if (!isMap(target)) throw new Error('The element changed. Select it again.');
   if (target.get('enabled') === false) target.delete('enabled');
   else target.set('enabled', false);
-  return doc.toString({lineWidth: 0, flowCollectionPadding: false});
+  return writeYaml(doc);
 }
 
 /** Whether a node can be taken out of its file: steps, workloads and named items. */
@@ -217,7 +242,7 @@ export function removeNode(text: string, node: TreeNode): string {
     if (!isMap(parent) || parent.items.length) break;
     doc.deleteIn(up);
   }
-  return doc.toString({ lineWidth: 0, flowCollectionPadding: false });
+  return writeYaml(doc);
 }
 /** Whether a node can be copied in place: any step. */
 export function canDuplicate(node: TreeNode | null): boolean {
@@ -234,7 +259,7 @@ export function duplicateNode(text: string, node: TreeNode): { text: string; pat
   const copy = (list.items[index] as Node).clone() as Node;
   dropRec(copy);
   list.items.splice(index + 1, 0, copy);
-  return { text: doc.toString({ lineWidth: 0 }), path: [...node.path.slice(0, -2), String(index + 1), node.path.at(-1)!] };
+  return { text: writeYaml(doc), path: [...node.path.slice(0, -2), String(index + 1), node.path.at(-1)!] };
 }
 /** Marks one profile `default: true` and takes the mark off the others. */
 export function setDefaultProfile(text: string, id: string): string {
@@ -248,7 +273,7 @@ export function setDefaultProfile(text: string, id: string): string {
     if (name === id) { if (isMap(pair.value)) { if (!pair.value.has("default")) pair.value.items.unshift(doc.createPair("default", true)); else pair.value.set("default", true); } else doc.setIn(["profiles", name], doc.createNode({ default: true })); }
     else if (isMap(pair.value)) pair.value.delete("default");
   }
-  return doc.toString({ lineWidth: 0, flowCollectionPadding: false });
+  return writeYaml(doc);
 }
 /** Copies a profile under a new id, after the original. Profiles stand alone, so the copy
  * holds every setting itself; it is never the default one. */
@@ -265,5 +290,5 @@ export function duplicateProfile(text: string, id: string): { text: string; path
   const clone = isMap(original) ? original.clone() : doc.createNode({});
   if (isMap(clone)) clone.delete("default");
   profiles.items.splice(index + 1, 0, doc.createPair(copy, clone));
-  return { text: doc.toString({ lineWidth: 0, flowCollectionPadding: false }), path: ["profiles", copy] };
+  return { text: writeYaml(doc), path: ["profiles", copy] };
 }

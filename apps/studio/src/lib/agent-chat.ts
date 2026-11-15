@@ -8,3 +8,19 @@ export function applyAgentEdit(path:string|null,text:string,edit:AgentEdit,file:
   return edit.text;
 }
 export function emptyChat(path:string,agent:string):ChatState{return {path,agent,session:null,running:false,turns:[]};}
+
+/** After the agent saved `files` of the project: the waiting buffers of other files with no
+ * changes of their own are read again, so they show what is on disk now. A buffer is never
+ * dropped, as the screens of other files read the plan's text from it; one that can no
+ * longer be read keeps its text. Buffers with unsaved changes stay as they are. */
+export async function reloadSaved(others: Record<string, {text:string; saved:string}>, files: string[], read: (file:string) => Promise<string>): Promise<void> {
+  await Promise.all(files.map(async (file) => {
+    const buffer = others[file];
+    if (!buffer || buffer.text !== buffer.saved) return;
+    let fresh: string;
+    try { fresh = await read(file); } catch { return; }
+    // Typed into meanwhile: the typing wins.
+    const now = others[file];
+    if (now && now.text === now.saved) others[file] = {text: fresh, saved: fresh};
+  }));
+}
