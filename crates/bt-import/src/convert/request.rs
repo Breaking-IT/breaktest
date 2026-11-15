@@ -301,8 +301,9 @@ impl Converter<'_> {
 
         // How it behaves.
         let follows = element.flag("HTTPSampler.follow_redirects", true) || element.flag("HTTPSampler.auto_redirects", false);
-        if !follows {
-            request.insert("followRedirects".into(), json!(false));
+        // The engine does not follow redirects unless told to.
+        if follows {
+            request.insert("followRedirects".into(), json!(true));
         }
         if !element.flag("HTTPSampler.use_keepalive", true) {
             request.insert("keepAlive".into(), json!(false));

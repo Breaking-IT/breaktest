@@ -11,6 +11,8 @@
   import HeaderTable from "./HeaderTable.svelte";
   import HeaderGroups from "./HeaderGroups.svelte";
   import type { OutlineNode } from "./backend";
+  import { setDefaultProfile } from "./plan-edit";
+  import { schemaAt } from "./form-schema";
 
   let { node, text, onEdit, api, planPath }: {api:Backend;planPath:string; node: OutlineNode | null; text: string; onEdit: (text: string) => void } = $props();
 
@@ -82,10 +84,10 @@
   function set(raw: string, ...more: Key[]) {
     edit((next) => {
       const defaults: Record<string, unknown> = {
-        'request:method': 'GET', 'parallel:maxConcurrency': 6, 'while:maxIterations': 1000,
+        'request:method': 'GET', 'parallel:maxConcurrency': 100, 'while:maxIterations': 1000,
         'csv:delimiter': ',', 'csv:sharing': 'shared',
         'defaults:http.connectTimeout': '10s', 'defaults:http.responseTimeout': '60s',
-        'defaults:http.followRedirects': true, 'defaults:http.keepAlive': true,
+        'defaults:http.followRedirects': false, 'defaults:http.keepAlive': true,
         'defaults:cookies.enabled': true,
       };
       const key = `${node?.kind}:${more.join('.')}`;
@@ -158,6 +160,11 @@
       jsonError = String(error).replace("SyntaxError: ", "");
     }
   }
+
+  // A profile's CSV file takes the options of the `csv` step.
+  const csvOptions = schemaAt(["flows", "_", "steps", 0, "csv"]);
+  const fileName = (entry: unknown) => show(entry && typeof entry === "object" ? (entry as { file?: unknown }).file : entry);
+  function act(change: () => string) { try { onEdit(change()); } catch (error) { jsonError = String(error); } }
 
   const target_kind = $derived(get("url") !== undefined ? "url" : "path");
 </script>
@@ -300,6 +307,32 @@
       <HeaderTable {text} path={[...base,"headers"]} title="Default headers" onEdit={onEdit}/>
       <HeaderGroups {text} onEdit={onEdit}/>
       <SchemaForm {text} path={[...base,"cookies"]} {onEdit} label="Cookies"/>
+    {:else if node.kind === "profile"}
+      <div class="default-profile">
+        {#if get("default") === true}<span class="chip">Default profile</span><span class="dim">Validation uses it, and so does every workload that names no profile.</span>
+        {:else}<button onclick={() => act(() => setDefaultProfile(text, node.path[1]))}>Set as default profile</button><span class="dim">The default profile is used by validation and by workloads that name none.</span>{/if}
+      </div>
+      <section>
+        <h4>Variables</h4>
+        <SchemaForm {text} path={[...base,"variables"]} {onEdit} label="variable"/>
+      </section>
+      <section>
+        <h4>Value files <button class="ghost add" onclick={() => addItem("", "files")}>+ Add file</button></h4>
+        <p class="empty-note dim">Paths next to the plan. A .yaml, .json or .xml file sets a variable per value. A .csv file gives every user its next row at each iteration, a variable per column; with CSV options any text file can be read that way.</p>
+        {#each { length: count("files") } as _, i (i)}
+          {@const entry = get("files", i)}
+          {@const detailed = !!entry && typeof entry === "object"}
+          <div class="pair file">
+            <input class="mono" aria-label={`Value file ${i + 1}`} value={fileName(entry)} placeholder="data/users.csv" onchange={(e) => edit((next) => next.setIn(detailed ? [...base, "files", i, "file"] : [...base, "files", i], e.currentTarget.value))} />
+            {#if detailed}<button class="ghost" title="Keep only the file name" onclick={() => edit((next) => next.setIn([...base, "files", i], fileName(entry)))}>No options</button>
+            {:else if !/\.(ya?ml|json|xml)$/i.test(fileName(entry))}<button class="ghost" title="Delimiter, sharing between users, what happens at the last row" onclick={() => edit((next) => next.setIn([...base, "files", i], next.createNode({ file: fileName(entry) })))}>CSV options…</button>
+            {:else}<span></span>{/if}
+            <button class="ghost" title="Remove" onclick={() => remove("files", i)}>✕</button>
+          </div>
+          {#if detailed}<div class="file-options"><SchemaForm {text} path={[...base,"files",i]} {onEdit} definition={csvOptions} exclude={["file"]}/></div>{/if}
+        {/each}
+      </section>
+      {#if jsonError}<small class="bad">{jsonError}</small>{/if}
     {:else if node.kind === "script"}
       <ScriptEditor {text} path={base} {api} {planPath} {onEdit}/>
     {:else if node.kind === "transaction"}
@@ -378,14 +411,14 @@
 
   label {
     display: grid;
-    grid-template-columns: 140px 1fr;
+    grid-template-columns: minmax(110px, 190px) minmax(0, 1fr);
     align-items: center;
-    gap: 2px 10px;
+    gap: 2px 12px;
     margin-bottom: 8px;
   }
 
   label > span {
-    color: var(--dim);
+    color: var(--text);
   }
 
 
@@ -457,6 +490,11 @@
     color: var(--bad);
   }
 
+  .default-profile { display: flex; align-items: center; gap: 10px; margin-bottom: 4px; font-size: 12px; }
+  .chip { color: var(--accent); border: 1px solid var(--accent); border-radius: 10px; padding: 1px 9px; font-weight: 600; }
+  .pair.file { grid-template-columns: minmax(0, 1fr) auto 28px; }
+  .file-options { margin: 0 0 10px 12px; padding-left: 12px; border-left: 2px solid var(--line); }
+  .empty-note { font-size: 11px; margin: 0 0 8px; }
   .request-tabs { display: flex; gap: 3px; border-bottom: 1px solid var(--line); margin: 18px -4px 0; overflow-x: auto; }
   .request-tabs button { border: 0; border-radius: 5px 5px 0 0; padding: 9px 12px; background: transparent; color: var(--dim); border-bottom: 2px solid transparent; }
   .request-tabs button.active { color: var(--accent); background: var(--raised); border-bottom-color: var(--accent); }
