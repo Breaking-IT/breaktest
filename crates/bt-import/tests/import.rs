@@ -25,12 +25,17 @@ fn a_classic_plan_becomes_a_plan_that_checks_clean() {
     let has = |text: &str| assert!(normal(yaml).contains(&normal(text)), "missing `{text}` in:\n{yaml}");
     let lacks = |text: &str| assert!(!yaml.contains(text), "unexpected `{text}` in:\n{yaml}");
 
-    // Plan-wide settings: defaults, shared headers, variables.
-    has("name: Shop test");
+    // The written order: tests and the profile first, flows last.
+    let plan = bt_plan::source::Source::parse(yaml).unwrap_or_else(|e| panic!("{}", e.message)).value;
+    assert_eq!(plan.as_object().unwrap().keys().collect::<Vec<_>>(), ["version", "name", "tests", "profiles", "flows"], "{yaml}");
+    // Settings every request starts from live on the one profile: connection, headers, variables.
+    has("version: 3\nname: Shop test");
+    has("profiles:\n  default:\n    default: true\n    http:\n      baseUrl: https://shop.example.com");
     has("baseUrl: https://shop.example.com");
     has("connectTimeout: 5s");
     has("responseTimeout: 30s");
-    has("  headers:\n    User-Agent: Fixture/1.0\n    Accept: \"*/*\"");
+    has("    headers:\n      User-Agent: Fixture/1.0\n      Accept: \"*/*\"");
+    lacks("defaults:");
     has("      password: secret");
     lacks("cookies:");
 
@@ -72,7 +77,13 @@ fn a_classic_plan_becomes_a_plan_that_checks_clean() {
     has("name: Group");
 
     // The workload.
-    has("      - flow: shop_users\n        users: 5\n        rampUp: 10s\n        iterations: 3\n        onError: nextIteration\n        newUserEachIteration: true");
+    // The test: no duration in the JMX, so the hard stop is an hour; the loops end it earlier.
+    // "Start next loop" is a flow's default `onError: stop`, which is not written.
+    has("tests:\n  load:\n    duration: 1h\n    flows:\n      - flow: shop_users\n        stages:\n          - users: 5\n            ramp: 10s\n        loops: 3\n        newUserEachIteration: true");
+    lacks("onError");
+    lacks("enabled:");
+    // A name is written only where it says more than the path.
+    has("name: Home\n                path: /");
 
     // Scripts are written out with a placeholder that fails.
     has("after:\n            - script:\n                file: scripts/remember_order-");
@@ -167,11 +178,15 @@ fn wp2_fragments_loop_indices_actions_and_lifecycle_are_native() {
     let source=bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();let imported=bt_import::convert(&source,None,"wp2");
     let plan=bt_plan::check_text(Path::new("/tmp/wp2-import.yaml"),&imported.yaml);
     assert!(!plan.has_errors(),"{:?}\n{}",plan.diagnostics,imported.yaml);
-    let p=plan.plan.unwrap();assert!(p.fragments.contains_key("login"));
-    let bt_plan::model::Step::Call(id)=&p.flows["users"].steps[0] else {panic!("no call")};assert!(p.fragments.contains_key(id));
+    // Shared transactions sit between the profiles and the flows.
+    let keys: Vec<String> = bt_plan::source::Source::parse(&imported.yaml).unwrap_or_else(|e| panic!("{}", e.message)).value.as_object().unwrap().keys().cloned().collect();
+    assert_eq!(keys, ["version", "name", "tests", "profiles", "shared", "flows"], "{}", imported.yaml);
+    assert!(imported.yaml.contains("shared:\n  transactions:\n    login:"), "{}", imported.yaml);
+    let p=plan.plan.unwrap();assert!(p.shared.transactions.contains_key("login"));
+    let bt_plan::model::Step::Call(id)=&p.flows["users"].steps[0] else {panic!("no call")};assert!(p.shared.transactions.contains_key(id));
     let bt_plan::model::Step::Repeat(r)=&p.flows["users"].steps[1] else {panic!("no repeat")};
     let bt_plan::model::Step::Request(request)=&r.steps[0] else {panic!("no request")};assert_eq!(request.path.as_deref(),Some(format!("/${{{}}}",r.index.as_ref().unwrap()).as_str()));
-    let test=p.tests.values().next().unwrap();assert_eq!(test.setup,vec!["before"]);assert_eq!(test.teardown,vec!["after"]);assert_eq!(test.workloads.len(),1);
+    let test=p.tests.values().next().unwrap();assert_eq!(test.setup,vec!["before"]);assert_eq!(test.teardown,vec!["after"]);assert_eq!(test.flows.len(),1);
     assert_eq!(imported.report.elements["ModuleController"].converted,1);
     assert_eq!(imported.report.elements["TestFragmentController"].converted,1);
 }
@@ -191,7 +206,7 @@ fn module_targets_inherit_call_site_headers_and_cycles_fail_checks() {
 </hashTree></hashTree></hashTree></hashTree></jmeterTestPlan>"#;
     let source=bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();let imported=bt_import::convert(&source,None,"scope");
     let p=bt_plan::check_text(Path::new("/tmp/wp2-scopes.yaml"),&imported.yaml);assert!(!p.has_errors(),"{:?}",p.diagnostics);
-    let plan=p.plan.unwrap();let fragment=plan.fragments.values().next().unwrap();
+    let plan=p.plan.unwrap();let fragment=plan.shared.transactions.values().next().unwrap();
     let bt_plan::model::Step::Group(g)=&fragment.steps[0] else {panic!("group")};
     let bt_plan::model::Step::Request(r)=&g.steps[0] else {panic!("request")};assert_eq!(r.headers["X-Scope"],"caller");
     assert_eq!(imported.report.elements["HTTPSamplerProxy"].converted,1,"target source is accounted once");
@@ -275,7 +290,8 @@ fn fork_controllers_parallel_samplers_and_structured_conditions_are_native() {
     assert_eq!(steps[2]["transaction"]["name"], "Resources");
     assert_eq!(steps[2]["transaction"]["steps"][0]["parallel"]["maxConcurrency"], 4);
     // Without the limit, every child runs at once.
-    assert_eq!(steps[3]["parallel"]["maxConcurrency"], 3);
+    // No limit: nothing is written, the default of 100 at once covers the three children.
+    assert!(steps[3]["parallel"].get("maxConcurrency").is_none(), "{}", imported.yaml);
     // `not_exists` has no native form: the condition is JavaScript.
     assert_eq!(steps[4]["if"]["condition"], r#"(Number(String(vars.get("n") ?? "")) >= Number("1")) || (!vars.has("token"))"#);
     for element in ["ForkController", "ParallelSampler"] {
@@ -309,4 +325,40 @@ fn script_assertions_become_after_hooks_behind_post_processors() {
     let placeholder = imported.files.iter().find(|(path, _)| path.starts_with("scripts/order_confirmed-") && path.ends_with(".js")).unwrap();
     assert!(String::from_utf8_lossy(&placeholder.1).contains("response.ok = false"));
     assert!(imported.report.scripts.iter().any(|s| s.file.starts_with("scripts/order_confirmed-")));
+}
+
+#[test]
+fn a_request_is_named_only_when_the_name_differs_from_its_path() {
+    let sampler = |name: &str, domain: &str, path: &str| format!(r#"<HTTPSamplerProxy testclass="HTTPSamplerProxy" testname="{name}"><stringProp name="HTTPSampler.domain">{domain}</stringProp><stringProp name="HTTPSampler.protocol">https</stringProp><stringProp name="HTTPSampler.path">{path}</stringProp></HTTPSamplerProxy><hashTree/>"#);
+    let xml = format!(r#"<jmeterTestPlan><hashTree><TestPlan testclass="TestPlan" testname="Names"/><hashTree>
+<ThreadGroup testclass="ThreadGroup" testname="Users"><stringProp name="ThreadGroup.num_threads">1</stringProp><stringProp name="ThreadGroup.on_sample_error">startnextloop</stringProp></ThreadGroup><hashTree>
+{}{}{}{}{}
+</hashTree></hashTree></hashTree></jmeterTestPlan>"#,
+        sampler("/api/orders", "shop.test", "/api/orders"),
+        sampler("/api/search", "shop.test", "/api/search?q=shoes"),
+        sampler("/api/orders/${id}", "shop.test", "/api/orders/${id}"),
+        sampler("Named", "shop.test", "/api/named"),
+        sampler("/asset.js", "cdn.test", "/asset.js"));
+    let source = bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();
+    let imported = bt_import::convert(&source, None, "names");
+    let loaded = bt_plan::check_text(Path::new("/tmp/names-import.yaml"), &imported.yaml);
+    assert!(!loaded.has_errors(), "{:?}\n{}", loaded.diagnostics, imported.yaml);
+    let plan = loaded.plan.unwrap();
+    let requests: Vec<&bt_plan::model::Request> = plan.flows["users"].steps.iter().filter_map(|step| match step { bt_plan::model::Step::Request(r) => Some(r), _ => None }).collect();
+    let names: Vec<(Option<&str>, String)> = requests.iter().map(|r| (r.name.as_deref(), r.default_name())).collect();
+    assert_eq!(names, [
+        (None, "/api/orders".to_owned()),
+        // The default name has no query string.
+        (None, "/api/search".to_owned()),
+        // A variable in the path stays as written.
+        (None, "/api/orders/${id}".to_owned()),
+        (Some("Named"), "/api/named".to_owned()),
+        // A full URL is named after the part behind the host.
+        (None, "/asset.js".to_owned()),
+    ], "{}", imported.yaml);
+    assert!(requests[4].url.is_some(), "{}", imported.yaml);
+    // Start-next-loop is the flow's default; nothing equal to a default is written.
+    for unwanted in ["onError", "method: GET", "  version:", "model:", "followRedirects: false", "maxConcurrency"] {
+        assert!(!imported.yaml.contains(unwanted), "unexpected `{unwanted}` in {}", imported.yaml);
+    }
 }

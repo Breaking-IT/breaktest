@@ -401,7 +401,7 @@
       const manifest = `${folder}/breaktest.yaml`;
       try { await api.readFile(manifest); await openPath(manifest); return; } catch { /* not a project yet */ }
       await api.save(`${folder}/flows/main.yaml`, "name: Main\nsteps: []\n");
-      await api.save(manifest, `version: 2\nname: ${folder.split(/[\\/]/).pop() || "New test"}\n\n# Environments. A test picks one; validation uses the default one.\nprofiles:\n  local:\n    default: true\n    variables:\n      baseUrl: http://localhost\n\ndefaults:\n  http:\n    baseUrl: \${baseUrl}\n\n# Tests: how many users run which flow (flows/*.yaml).\ntests:\n  load:\n    workloads:\n      - {flow: main, users: 1, iterations: 1}\n`);
+      await api.save(manifest, `version: 3\nname: ${folder.split(/[\\/]/).pop() || "New test"}\n\n# Tests: how many users run which flow (flows/*.yaml), and for how long.\ntests:\n  load:\n    duration: 1m\n    flows:\n      - {flow: main, loops: 1}\n\n# Environments. A test picks one; validation uses the default one.\nprofiles:\n  local:\n    default: true\n    http:\n      baseUrl: http://localhost\n`);
       await openPath(manifest);
     } catch (error) { message = String(error); }
   }
@@ -413,7 +413,7 @@
     try {
       const target = await api.pickSavePlan("untitled.yaml");
       if (!target) return;
-      await api.save(target, "version: 2\nname: New test\nflows:\n  main:\n    steps: []\ntests:\n  load:\n    workloads:\n      - {flow: main, users: 1, iterations: 1}\n");
+      await api.save(target, "version: 3\nname: New test\ntests:\n  load:\n    duration: 1m\n    flows:\n      - {flow: main, loops: 1}\nflows:\n  main:\n    steps: []\n");
       await openPath(target);
     } catch (error) { message = String(error); }
   }

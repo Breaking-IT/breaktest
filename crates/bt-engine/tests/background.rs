@@ -54,7 +54,7 @@ fn fixture(body: &str) -> (PathBuf, bt_plan::load::Loaded, Arc<Mutex<Vec<String>
     });
     let dir = std::env::temp_dir().join(format!("bt-background-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     std::fs::create_dir_all(&dir).unwrap();
-    let yaml = format!("version: 2\nname: Background\ndefaults: {{http: {{baseUrl: 'http://{}'}}}}\n{body}", rx.recv().unwrap());
+    let yaml = format!("version: 3\nname: Background\nprofiles: {{local: {{http: {{baseUrl: 'http://{}'}}}}}}\n{body}", rx.recv().unwrap());
     let path = dir.join("plan.yaml");
     std::fs::write(&path, &yaml).unwrap();
     let loaded = bt_plan::check(&path);
@@ -63,7 +63,7 @@ fn fixture(body: &str) -> (PathBuf, bt_plan::load::Loaded, Arc<Mutex<Vec<String>
 }
 
 fn run(p: &bt_plan::load::Loaded) -> Summary {
-    let options = Options { test: None, profile: None, workers: Some(1), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None };
+    let options = Options { test: Some("test".into()), workers: Some(1), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None };
     bt_engine::run(Arc::new(bt_engine::compile(p).unwrap()), &options).unwrap()
 }
 
@@ -73,7 +73,7 @@ fn count(seen: &Arc<Mutex<Vec<String>>>, prefix: &str) -> usize {
 
 /// Samples recorded for an unnamed GET request to `path`.
 fn recorded(s: &Summary, path: &str) -> u64 {
-    s.entries.get(&(Kind::Request, format!("GET {path}"))).map_or(0, |stats| stats.count)
+    s.entries.get(&(Kind::Request, path.to_owned())).map_or(0, |stats| stats.count)
 }
 
 #[test]
@@ -98,7 +98,7 @@ flows:
       - set: {playing: "false"}
       - think: 60ms
       - request: {path: /end}
-tests: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}
+tests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}
 "#,
     );
     let s = run(&p);
@@ -126,7 +126,7 @@ flows:
           steps:
             - repeat: {{count: 1000, steps: [{{request: {{path: /slow}}}}]}}
       - think: 120ms
-tests: {{test: {{workloads: [{{flow: main, users: 1, iterations: 2}}]}}}}
+tests: {{test: {{duration: 1m, flows: [{{flow: main, loops: 2}}]}}}}
 "#
         )
     };
@@ -162,7 +162,7 @@ flows:
           steps:
             - repeat: {count: 3, steps: [{request: {path: /slow-wait}}]}
       - request: {path: /main}
-tests: {test: {workloads: [{flow: main, users: 1, iterations: 2}]}}
+tests: {test: {duration: 1m, flows: [{flow: main, loops: 2}]}}
 "#,
     );
     let s = run(&p);
@@ -183,7 +183,7 @@ flows:
             - repeat: {count: 1000, steps: [{request: {path: /tick}}, {think: 10ms}]}
       - request: {path: /main}
       - think: 30ms
-tests: {test: {workloads: [{flow: main, users: 1, iterations: 3}]}}
+tests: {test: {duration: 1m, flows: [{flow: main, loops: 3}]}}
 "#,
     );
     let s = run(&p);
@@ -213,7 +213,7 @@ flows:
                   - request: {{path: /begin}}
                   - repeat: {{count: 1000, steps: [{{request: {{path: /tick}}}}, {{think: 10ms}}]}}
             - think: 30ms
-tests: {{test: {{workloads: [{{flow: main, users: 1, iterations: 1}}]}}}}
+tests: {{test: {{duration: 1m, flows: [{{flow: main, loops: 1}}]}}}}
 "#
         )
     };
@@ -243,7 +243,7 @@ flows:
             - request: {{path: /after-failure}}
       - think: 150ms
       - request: {{path: /main-end}}
-tests: {{test: {{workloads: [{{flow: main, users: 1, iterations: 1}}]}}}}
+tests: {{test: {{duration: 1m, flows: [{{flow: main, loops: 1}}]}}}}
 "#
         )
     };
@@ -269,10 +269,13 @@ flows:
       - background: {name: Checker, steps: [{request: {path: /fail}}]}
       - think: 50ms
       - request: {path: /main}
-tests: {test: {workloads: [{flow: main, users: 1, iterations: 2, onError: stopUser}]}}
+tests: {test: {duration: 1m, flows: [{flow: main, loops: 2}]}}
 "#,
     );
-    let s = run(&p);
+    let mut program = bt_engine::compile(&p).unwrap();
+    program.flows["main"].on_error = bt_engine::program::OnError::StopUser;
+    let options = Options { test: Some("test".into()), workers: Some(1), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None };
+    let s = bt_engine::run(Arc::new(program), &options).unwrap();
     assert_eq!(count(&seen, "/main"), 2);
     assert_eq!(s.errors(), 2);
     std::fs::remove_dir_all(dir).unwrap();
@@ -285,7 +288,7 @@ fn checks_keep_loop_control_inside_the_background() {
     let path = dir.join("plan.yaml");
     std::fs::write(
         &path,
-        "version: 2\nname: B\ndefaults: {http: {baseUrl: 'http://localhost'}}\nflows:\n  main:\n    steps:\n      - repeat:\n          count: 2\n          steps:\n            - background: {name: B, steps: [{stop: loop}]}\n",
+        "version: 3\nname: B\nprofiles: {local: {http: {baseUrl: 'http://localhost'}}}\nflows:\n  main:\n    steps:\n      - repeat:\n          count: 2\n          steps:\n            - background: {name: B, steps: [{stop: loop}]}\n",
     )
     .unwrap();
     let loaded = bt_plan::check(&path);
@@ -308,10 +311,10 @@ flows:
             - while: {condition: "${playing} == 'true'", steps: [{request: {path: /ping}}, {think: 5s}]}
       - request: {path: /slow-main}
       - set: {playing: "false"}
-tests: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}
+tests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}
 "#,
     );
-    let options = Options { test: None, profile: None, workers: Some(1), insecure: false, validate: true, quiet: true, writer: None, events: false, csv: None, stop: None };
+    let options = Options { test: Some("test".into()), workers: Some(1), insecure: false, validate: true, quiet: true, writer: None, events: false, csv: None, stop: None };
     let s = bt_engine::run(Arc::new(bt_engine::compile(&p).unwrap()), &options).unwrap();
     assert_eq!(s.errors(), 0);
     let pings = count(&seen, "/ping");

@@ -144,8 +144,8 @@ test('header table preserves string values, comments, order and case-insensitive
 test('YAML completion follows schema context and suggests plan references and local variables', async () => {
   const {yamlSuggestions}=await import('../src/lib/yaml-complete.ts');
   const labels=(text:string)=>yamlSuggestions(text,text.length)?.options.map(o=>o.label) ?? [];
-  assert.ok(labels('defaults:\n  http:\n    resp').includes('responseTimeout'));
-  assert.ok(!labels('defaults:\n  http:\n    resp').includes('steps'));
+  assert.ok(labels('profiles:\n  local:\n    http:\n      resp').includes('responseTimeout'));
+  assert.ok(!labels('profiles:\n  local:\n    http:\n      resp').includes('steps'));
   assert.ok(labels('flows:\n  f:\n    steps:\n      - req').includes('request'));
   assert.ok(labels('flows:\n  f:\n    steps:\n      - request:\n          method: G').includes('GET'));
   assert.ok(labels('headerProfiles:\n  api: {Accept: application/json}\nflows:\n  f:\n    steps:\n      - request:\n          useHeaders: [a').includes('api'));

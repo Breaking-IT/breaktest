@@ -61,13 +61,12 @@ fn plan(base: &str) -> PathBuf {
         &dir,
         "plan.yaml",
         format!(
-            r#"version: 2
+            r#"version: 3
 name: Profile files
-defaults:
-  http: {{baseUrl: '${{baseUrl}}'}}
 profiles:
   acceptance:
     default: true
+    http: {{baseUrl: '${{baseUrl}}'}}
     variables: {{env: acc, key: '${{region}}-${{db.port}}-${{limits.orders}}-${{cdn.host}}'}}
     files:
       - env/acceptance.yaml
@@ -76,6 +75,7 @@ profiles:
       - data/users.csv
       - {{file: data/orders.csv, sharing: user, onEnd: stopUser}}
   plain:
+    http: {{baseUrl: '${{baseUrl}}'}}
     variables: {{baseUrl: '{base}', env: plain, db.host: none, name: nobody, order: none, key: none, raw: none}}
 flows:
   prepare:
@@ -89,7 +89,8 @@ flows:
 tests:
   run:
     setup: [prepare]
-    workloads: [{{flow: main, users: 1, iterations: 5}}]
+    duration: 30s
+    flows: [{{flow: main, loops: 5}}]
 "#
         ),
     );
@@ -99,9 +100,9 @@ tests:
 fn run(plan: &Path, profile: Option<&str>) -> bt_engine::Summary {
     let loaded = bt_plan::check(plan);
     assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
-    let program = bt_engine::compile(&loaded).unwrap_or_else(|e| panic!("{e:?}"));
+    let program = bt_engine::compile_for(&loaded, &bt_engine::Target { test: Some("run"), profile, validate: false }).unwrap_or_else(|e| panic!("{e:?}"));
     assert!(program.scripts.is_empty(), "profile files must not load V8");
-    let options = Options { test: None, profile: profile.map(str::to_owned), workers: Some(1), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None };
+    let options = Options { test: Some("run".into()), workers: Some(1), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None };
     let summary = bt_engine::run(Arc::new(program), &options).unwrap();
     assert_eq!(summary.errors(), 0, "{summary}");
     summary

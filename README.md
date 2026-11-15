@@ -15,8 +15,8 @@ The plan and the decisions behind it are in [docs/PLAN.md](docs/PLAN.md); what c
 |---|---|
 | 0. Scripting language | Done: JavaScript on V8. [Report](benches/script-engines/REPORT.md) |
 | 1. Plan format | `bt check` and `bt schema` work; [WP5](docs/WP5-RESULTS.md) adds native template functions, conditions, CLI parameters, counters, random variables and CSV scope/order/EOF controls; WP4 adds extract sources and `which`/`required`, Java-style regexes, XPath namespaces and XPath 2 functions, and richer assertions (status classes, `not`, `size`, `duration`); `bt fmt` waits for the comment-preserving YAML editing needed by the Studio |
-| 2. Engine core | [WP1](docs/WP1-RESULTS.md) adds connection limits, header casing, retention/reporting policies and scoped transport settings. [WP2](docs/WP2-RESULTS.md) adds reusable fragments, native choices, loop actions, synthetic samples, lifecycle hooks and `background` branches (the fork controller). Runs: `bt run` and `bt validate` over HTTP/1.1 and HTTP/2, closed and open workloads; WP3 adds staged ramp/hold schedules, workloads in sequence, `startAfter`, a `maxRate` limiter and run overrides. [Measurement](benches/http/README.md). HTTP/1.1 uses a lean connection: 1.5 KB per idle user over HTTP, 10 KB over HTTPS. HTTP/2 does too when a user never has two requests in flight (14 KB per idle user, CPU per request on par with HTTPS); plans with parallel steps or a connection limit keep hyper's multiplexing |
-| 3. Scripting | JavaScript on V8 runs: `script` steps, `before`/`after` hooks, `if`, `while`. WP6 adds `result` for samples, response verdicts in `after` hooks, `crypto`, dates, `files`, `vu`, `cookies`, `xml`, `shared`, `stop`, browser-style globals (`atob`, `URL`, `TextEncoder`) and a script time limit (`defaults.scripts.timeout`); types in the Studio's `bt.d.ts` |
+| 2. Engine core | [WP1](docs/WP1-RESULTS.md) adds connection limits, header casing, retention/reporting policies and scoped transport settings. [WP2](docs/WP2-RESULTS.md) adds shared transactions (`call`), native choices, loop actions, synthetic samples, lifecycle hooks and `background` branches (the fork controller). Runs: `bt run` and `bt validate` over HTTP/1.1 and HTTP/2, closed and open load models; WP3 adds staged ramp/hold schedules, flows of a test in sequence, `startAfter`, a `maxRate` limiter and run overrides. [Measurement](benches/http/README.md). HTTP/1.1 uses a lean connection: 1.5 KB per idle user over HTTP, 10 KB over HTTPS. HTTP/2 does too when a user never has two requests in flight (14 KB per idle user, CPU per request on par with HTTPS); plans with parallel steps or a connection limit keep hyper's multiplexing |
+| 3. Scripting | JavaScript on V8 runs: `script` steps, `before`/`after` hooks, `if`, `while`. WP6 adds `result` for samples, response verdicts in `after` hooks, `crypto`, dates, `files`, `vu`, `cookies`, `xml`, `shared`, `stop`, browser-style globals (`atob`, `URL`, `TextEncoder`) and a script time limit (`scripts.timeout` on a profile); types in the Studio's `bt.d.ts` |
 | 4. BreakTest DB writer | `bt run --db-url ...` writes requests, transactions, failed-request details and virtual users, verified by reading a run back from the real store. CSV samples can be written alongside the DB sink using `--csv`. Live aggregates stream to Studio. Not yet: generator CPU/memory metrics |
 | 5. HTTP/3 | Works: `version: "3"` forces it, `auto` upgrades after a server advertises it (Alt-Svc). Uses quinn and h3 untuned: about 69 KB per user |
 | 6. Studio | [WP9](docs/WP9-RESULTS.md) adds forms for WP1–WP5 settings, workload stages, nested assertions, extractors, native step menus and function hints. First version runs: outline, YAML-mode with live checks, UI-mode forms that write back to the YAML, Validate with a request inspector, Run with live results, shortcuts and a command palette. A Settings form for connections, proxy, fixed host addresses, authorization, cache and client certificate; a light/dark/system theme switch; a HAR import wizard, collapsible outline branches, resizable panels and docked/floating results. Drag/drop reorders steps and moves them between groups; request forms use tabs and YAML folds keep step names visible. Right-click inserts supported steps and creates new test plans. Not yet: multi-file editing, installers |
@@ -108,7 +108,7 @@ CSV output also works without Studio:
 ```bash
 bt validate plan.yaml --csv validation.csv
 bt validate plan.yaml --csv -  # CSV-only stdout; summary and diagnostics go to stderr
-bt run plan.yaml --csv results.csv
+bt run plan.yaml --test load --csv results.csv
 # --csv can be combined with the existing --db-url / --db-run-id / --db-token options.
 ```
 
@@ -151,19 +151,25 @@ wizard directly when started with a `.har` file. Transactions come from the Brea
 recorder's markers, or else from idle gaps; requests that overlapped in the recording run in
 parallel.
 
-Connection settings live under `defaults.http`; a request can override `keepAlive`,
-`connectTimeout` and `version`:
+Plans are written in format version 3 ([what changed](docs/PLAN-FORMAT-V3.md)): tests and
+profiles first, flows last. `bt run` always names the test: `bt run plan.yaml --test load`.
+
+Connection settings live on a profile, under `http`; a flow can override them for itself
+(`overrides`), and a request can override `keepAlive`, `connectTimeout` and `version`:
 
 ```yaml
-defaults:
-  http:
-    keepAlive: true
-    sourceAddress: 10.0.0.12
-    proxy: { url: http://proxy.example.com:3128, username: u, password: p, exclude: [localhost, .internal] }
-    hosts: { shop.example.com: 10.0.0.5 }          # fixed address instead of DNS
-    auth: [{ url: https://shop.example.com/admin, username: anna, password: secret, mechanism: digest }]
-    cache: true                                    # per user: conditional requests, max-age
-    clientCertificate: { cert: certs/client.pem, key: certs/client.key }
+profiles:
+  local:
+    default: true
+    http:
+      baseUrl: https://shop.example.com
+      keepAlive: true
+      sourceAddress: 10.0.0.12
+      proxy: { url: http://proxy.example.com:3128, username: u, password: p, exclude: [localhost, .internal] }
+      hosts: { shop.example.com: 10.0.0.5 }          # fixed address instead of DNS
+      auth: [{ url: https://shop.example.com/admin, username: anna, password: secret, mechanism: digest }]
+      cache: true                                    # per user: conditional requests, max-age
+      clientCertificate: { cert: certs/client.pem, key: certs/client.key }
 ```
 
 A response a user still holds fresh in its cache is not requested again and is reported with
@@ -184,7 +190,7 @@ crates/bt-import         JMX to plan conversion (bt import-jmx)
 crates/bt-cli            the `bt` command
 apps/studio              the Studio: Tauri 2 shell (Rust) and Svelte 5 interface
 schemas/                 generated JSON Schema for editors (`bt schema`)
-examples/shop            example plan with an included flow, a CSV file and a script
+examples/shop            example project: tests and profiles, flows, shared headers and a shared transaction, a CSV file and a script
 benches/script-engines   scripting-language benchmark
 benches/http             CPU and memory next to a raw hyper + rustls client
 ```
@@ -220,10 +226,10 @@ and digits while preserving leading zeroes. `log.info` is visible during Validat
 
 ### Studio editing tools
 
-Headers are editable tables. Under a request's **Headers** tab, add predefined header
-profiles and move them up/down to set precedence: defaults → groups in order → request
-headers. The last matching header wins, ignoring name casing. HAR import creates reusable
-header profiles without adding unrecorded headers to OPTIONS requests.
+Headers are editable tables. Under a request's **Headers** tab, add shared header sets
+(`shared.headers`) and move them up/down to set precedence: profile → flow overrides → sets
+in order → request headers. The last matching header wins, ignoring name casing. HAR import
+creates reusable header sets without adding unrecorded headers to OPTIONS requests.
 
 **Search / Replace** (`Cmd/Ctrl+Shift+F`) searches plan fields, offers regex and scope/field
 filters, previews replacements, and flags matching nodes. Review checked matches before
@@ -232,7 +238,7 @@ session-only and clear on edits. The YAML editor also has its own raw **Find / R
 
 Type `${` in YAML or an Inspector text field for variable hints; use arrows and Enter to
 accept, Escape to dismiss. YAML completion also offers schema keys, method/enum values,
-and existing flow, profile and header-group names. Hints cover definitions in the open
+and existing flow, profile and header-set names. Hints cover definitions in the open
 plan; external script/include files are not indexed.
 
 Transactions support `delay: 2s` and `pacing: 10s`, or a native range such as
@@ -243,8 +249,8 @@ work; pacing waits until the minimum complete cycle has elapsed. Validation skip
 Use `extract: {state: {regex: '[?&]state=([^&]+)', source: responseHeaders}}` for header
 correlation, or `extract: {state: {css: 'input[name="state"]', group: value}}` for HTML.
 Responses are decoded before inspection/extraction (gzip, br, deflate, zstd, including
-stacked encodings). The toolbar's **On error** selector overrides workload settings for
-one execution; CLI equivalents use `--on-error continue|nextIteration|stopUser|stopTest`.
+stacked encodings). The toolbar's **On error** selector overrides the flows' `onError` for
+one execution; CLI equivalents use `--on-error continue|stop|nextIteration|stopUser|stopTest`.
 Double-click a validation sample to select its source element in the current UI/YAML view.
 
 Use **Chat** beside the editor to work with your installed, signed-in Codex or Claude
@@ -263,9 +269,9 @@ selected. Grouping uses the public suffix list (including private suffixes), so
 unrelated `co.uk` or hosted-site tenants are not combined.
 
 New HAR imports put inter-transaction think time in the following transaction's
-`delay` field. They omit optional runtime defaults such as HTTP timeouts and
-parallel concurrency. Required workload bounds and explicit behavior overrides
-(such as not following recorded redirects) remain in the YAML.
+`delay` field. They omit every value that equals its default, such as HTTP timeouts,
+parallel concurrency and a request name that equals its path. The test's required
+`duration` and explicit behavior overrides remain in the YAML.
 
 Right-click a step to enable/disable it or add an element from the Samplers,
 Controllers, Timers, or Data and configuration groups. Disabled controllers skip

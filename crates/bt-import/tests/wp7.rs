@@ -33,7 +33,7 @@ fn steps(plan: &Value) -> &Vec<Value> {
 #[test]
 fn throughput_timers_become_rate_limits_and_timers_take_variables() {
     let (plan, imported) = import("throughput.jmx");
-    let workload = &plan["tests"]["load"]["workloads"][0];
+    let workload = &plan["tests"]["load"]["flows"][0];
     // At the top of the thread group: the whole workload's rate.
     assert_eq!(workload["maxRate"], "120/min", "{}", imported.yaml);
     assert!(workload.get("rateScope").is_none());
@@ -55,23 +55,38 @@ fn throughput_timers_become_rate_limits_and_timers_take_variables() {
 }
 
 #[test]
-fn thread_groups_become_workloads_with_delays_schedules_and_open_models() {
+fn thread_groups_become_test_flows_with_delays_stages_and_open_models() {
     let (plan, imported) = import("workloads.jmx");
     let test = &plan["tests"]["load"];
     assert_eq!(test["order"], "sequence", "Run Thread Groups consecutively");
-    let workloads = test["workloads"].as_array().unwrap();
+    let workloads = test["flows"].as_array().unwrap();
     let by_flow = |flow: &str| workloads.iter().find(|w| w["flow"] == flow).unwrap_or_else(|| panic!("no {flow} in {}", imported.yaml));
-    // `${__P(users,4)}` writes its default; `bt run --users` overrides it as -J did.
-    assert_eq!(by_flow("delayed"), &json!({ "flow": "delayed", "startAfter": "30s", "users": 4, "rampUp": "10s", "duration": "120s" }));
+    // The hard stop: every schedule after the other, and an hour for the group that only loops.
+    assert_eq!(test["duration"], "1h24m30s", "{}", imported.yaml);
+    // `${__P(users,4)}` writes its default; `bt run --users` overrides it as -J did. The group
+    // ran for 120s: the last stage would hold until the test ends, so a stage without users
+    // closes it.
+    assert_eq!(by_flow("delayed"), &json!({ "flow": "delayed", "stages": [{ "users": 4, "ramp": "10s", "hold": "110s" }, { "users": 0 }], "startAfter": "30s" }));
+    // A phase that keeps the number of users is the `hold` of the stage before it.
     assert_eq!(by_flow("stepped"), &json!({ "flow": "stepped", "stages": [
-        { "rampTo": 10, "over": "1m" }, { "hold": "5m" }, { "rampTo": 50, "over": "2m" }, { "rampTo": 0, "over": "30s" }
-    ], "onError": "nextIteration" }));
+        { "users": 10, "ramp": "1m", "hold": "5m" }, { "users": 50, "ramp": "2m" }, { "users": 0, "ramp": "30s" }
+    ] }));
+    // A stage says where its rate starts and ends; per second is a number.
     assert_eq!(by_flow("arrivals"), &json!({ "flow": "arrivals", "model": "open", "stages": [
-        { "rampRate": "10/s", "over": "0s" }, { "rampRate": "20/s", "over": "1m" }, { "rate": "20/s", "for": "2m" }, { "rate": "0/s", "for": "30s" }
+        { "rate": 10, "rampTo": 20, "ramp": "1m" }, { "rate": 20, "ramp": "2m" }, { "rate": 0, "ramp": "30s" }
     ], "arrivals": "random", "maxUsers": 200 }));
-    assert_eq!(by_flow("steady"), &json!({ "flow": "steady", "model": "open", "stages": [{ "rate": "6/min", "for": "10m" }] }));
-    assert_eq!(by_flow("virtual_users")["users"], 3);
-    assert_eq!(by_flow("virtual_users")["iterations"], 2);
+    assert_eq!(by_flow("steady"), &json!({ "flow": "steady", "model": "open", "stages": [{ "rate": "6/min", "ramp": "10m" }, { "rate": 0 }] }));
+    assert_eq!(by_flow("virtual_users"), &json!({ "flow": "virtual_users", "stages": [{ "users": 3, "ramp": "3s" }], "loops": 2 }));
+    // The error action is the flow's: JMeter goes on unless told otherwise, a flow stops its
+    // iteration unless told otherwise. `stop` (start next loop) is the default and not written.
+    assert_eq!(plan["flows"]["delayed"]["onError"], "continue");
+    assert!(plan["flows"]["stepped"].get("onError").is_none(), "{}", imported.yaml);
+    // Written order: tests and profiles first, flows last; no `enabled`, no `model: closed`.
+    assert_eq!(plan.as_object().unwrap().keys().collect::<Vec<_>>(), ["version", "name", "tests", "profiles", "flows"]);
+    assert_eq!(plan["version"], 3);
+    for old in ["enabled", "model: closed", "workloads", "defaults", "onError: stop", "version: auto", "method: GET"] {
+        assert!(!imported.yaml.contains(old), "unexpected `{old}` in {}", imported.yaml);
+    }
     for class in ["ThreadGroup", "OpenModelThreadGroup", "CustomThreadGroup"] {
         assert_eq!(tally(&imported, class).review, 0, "{class}: {:?}", imported.report.review);
     }

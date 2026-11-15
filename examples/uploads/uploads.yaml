@@ -3,11 +3,18 @@
 # File upload and a form in another character set, against the example shop server:
 #   cargo run --release -p bt-engine --example shop_server
 #   bt validate examples/uploads/uploads.yaml
-version: 2
+#   bt run examples/uploads/uploads.yaml --test once
+version: 3
 name: Uploads
-defaults:
-  http:
-    baseUrl: http://127.0.0.1:8080
+tests:
+  once:
+    duration: 1m
+    flows:
+      - { flow: upload, loops: 1 }
+profiles:
+  local:
+    http:
+      baseUrl: http://127.0.0.1:8080
 flows:
   upload:
     name: Upload
@@ -39,7 +46,3 @@ flows:
             name2: ""
           headers:
             X-Header: ""
-tests:
-  once:
-    workloads:
-      - { flow: upload, users: 1, iterations: 1 }

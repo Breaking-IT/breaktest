@@ -51,11 +51,12 @@ def replay(source, directory, binary):
         for key in profile.get('variables',{}):
             if key.startswith('origin_'):profile['variables'][key]=f'http://127.0.0.1:{server.server_port}'
     # Continue after unavailable recorded resources to exercise the entire flow.
-    for test in plan['tests'].values():
-        for workload in test['workloads']:workload['onError']='continue'
+    for flow in plan['flows'].values():flow['onError']='continue'
+    # Validation without --test runs every flow; replay the first thread group that was enabled.
+    active=next((f['id'] for f in report['flows'] if f.get('enabled',True) and f['id'] in plan.get('tests',{})),None)
     path=directory/'replay.yaml';path.write_text(yaml_text(plan))
     try:
-        result=subprocess.run([str(binary),'validate',str(path),'--events'],capture_output=True,text=True,timeout=120)
+        result=subprocess.run([str(binary),'validate',str(path),'--events',*(['--test',active] if active else [])],capture_output=True,text=True,timeout=120)
         (directory/'replay-events.jsonl').write_text(result.stdout)
         (directory/'replay-stderr.log').write_text(result.stderr)
         evidence={'exitCode':result.returncode,'requestsServed':sum(seen.values()),'uniqueRequestsServed':len(seen),'offline':True,'unavailableRecordedResponses':sum(1 for key in seen if responses[key][0]['status'] < 100),'onErrorOverride':'continue (replay only)','limitations':'Recorded response playback verifies execution and correlations against captured data, not live server behavior, cookie domains, or outgoing payload equivalence.'}

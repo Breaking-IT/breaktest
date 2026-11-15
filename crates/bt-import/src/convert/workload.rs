@@ -162,7 +162,7 @@ struct Entry {
 impl Entry {
     /// Seconds from the test's start until this entry is done, when known.
     fn ends_at(&self) -> Option<u64> {
-        self.end.map(|end| end + length(&self.body["startAfter"]))
+        self.end.map(|end| end + self.body.get("startAfter").map_or(0, length))
     }
 
     /// The entry as written in a test that lasts `total` seconds: the last stage holds until
@@ -177,7 +177,11 @@ impl Entry {
             {
                 last["hold"] = json!(seconds(hold + length(&last["hold"])));
             }
-            stages.push(if open { json!({ "rate": 0 }) } else { json!({ "users": 0 }) });
+            // A schedule that already ends without users or arrivals needs no closing stage.
+            let ended = stages.last().is_some_and(|last| if open { last.get("rampTo").unwrap_or(&last["rate"]) == &json!(0) } else { last["users"] == json!(0) });
+            if !ended {
+                stages.push(if open { json!({ "rate": 0 }) } else { json!({ "users": 0 }) });
+            }
             self.body.insert("stages".into(), Value::Array(stages));
         }
         // `flow`, `name`, `model`, `stages` first, then the rest as it was gathered.
@@ -193,14 +197,16 @@ impl Entry {
 }
 
 /// The test's duration: until its last entry is done (one after the other in a sequence).
-/// Entries that do not say when they end leave it to the fallback of one hour.
-fn test_duration(entries: &[Entry], sequence: bool, notes: &mut Vec<String>) -> u64 {
+/// Entries that do not say when they end (loops only, or forever) get an hour.
+fn test_duration(entries: &[Entry], sequence: bool) -> u64 {
     let known: Vec<u64> = entries.iter().filter_map(Entry::ends_at).collect();
-    if known.len() < entries.len() || known.is_empty() {
-        notes.push("no duration is set for every thread group; the test's `duration` (its hard stop) is written as 1h, or longer when a schedule needs it".into());
-        return known.iter().copied().max().unwrap_or(0).max(3600);
+    let open_ended = known.len() < entries.len();
+    match (sequence, open_ended) {
+        (true, false) => known.iter().sum(),
+        (true, true) => known.iter().sum::<u64>() + 3600,
+        (false, false) => known.into_iter().max().unwrap_or(3600),
+        (false, true) => known.into_iter().max().unwrap_or(0).max(3600),
     }
-    if sequence { known.iter().sum() } else { known.into_iter().max().unwrap_or(3600) }
 }
 
 impl Converter<'_> {
@@ -265,7 +271,7 @@ impl Converter<'_> {
         let forever = controller.is_some_and(|c| c.flag("LoopController.continue_forever", false)) || loops == "-1";
         match (forever, duration) {
             (true, Some(_)) => {}
-            (true, None) => notes.push("the thread group runs forever; it runs until the test's `duration`".into()),
+            (true, None) => notes.push("the thread group runs forever; it runs until the test's `duration`, written as 1h unless another thread group needs longer".into()),
             (false, _) => {
                 if let Some((name, _)) = property(&loops) {
                     notes.push(format!("the loop count came from the property `{name}`; its default is written"));
@@ -341,17 +347,13 @@ impl Converter<'_> {
                 entries.push(entry);
                 all_notes.push(notes);
             }
-            let mut duration_notes = Vec::new();
-            let total = test_duration(&entries, sequence, &mut duration_notes);
-            for (((group, _), mut notes), entry) in flows.iter().zip(all_notes).zip(&entries) {
-                if entry.end.is_none() {
-                    notes.extend(duration_notes.iter().cloned());
-                }
+            let total = test_duration(&entries, sequence);
+            for ((group, _), notes) in flows.iter().zip(all_notes) {
                 self.record(group, if notes.is_empty() { Outcome::Converted } else { Outcome::Review(notes.join("; ")) });
             }
             if !entries.is_empty() {
                 let mut body = Map::new();
-                body.insert("duration".into(), json!(seconds(total)));
+                body.insert("duration".into(), json!(bt_plan::duration::format(std::time::Duration::from_secs(total))));
                 if sequence {
                     body.insert("order".into(), json!("sequence"));
                 }
@@ -387,9 +389,9 @@ impl Converter<'_> {
             if entries.is_empty() {
                 notes.push("the test has no workload that could be converted and was left out".into());
             } else {
-                let total = test_duration(&entries, sequence, &mut notes);
+                let total = test_duration(&entries, sequence);
                 let mut body = Map::new();
-                body.insert("duration".into(), json!(seconds(total)));
+                body.insert("duration".into(), json!(bt_plan::duration::format(std::time::Duration::from_secs(total))));
                 if sequence {
                     body.insert("order".into(), json!("sequence"));
                 }

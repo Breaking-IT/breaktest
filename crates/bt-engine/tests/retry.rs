@@ -67,7 +67,9 @@ fn fixture(body: &str) -> (PathBuf, bt_plan::load::Loaded, Seen) {
     });
     let dir = std::env::temp_dir().join(format!("bt-retry-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     std::fs::create_dir_all(&dir).unwrap();
-    let yaml = format!("version: 2\nname: Retry\ndefaults: {{http: {{baseUrl: 'http://{}'}}}}\n{body}", rx.recv().unwrap());
+    // These plans go on after a failed step unless a test says otherwise (`run_with`).
+    let body = body.replace("  main:\n", "  main:\n    onError: continue\n").replace("{main: {steps:", "{main: {onError: continue, steps:");
+    let yaml = format!("version: 3\nname: Retry\nprofiles: {{local: {{http: {{baseUrl: 'http://{}'}}}}}}\n{body}", rx.recv().unwrap());
     let path = dir.join("plan.yaml");
     std::fs::write(&path, &yaml).unwrap();
     let loaded = bt_plan::check(&path);
@@ -76,11 +78,20 @@ fn fixture(body: &str) -> (PathBuf, bt_plan::load::Loaded, Seen) {
 }
 
 fn options(csv: Option<PathBuf>) -> Options {
-    Options { test: None, profile: None, workers: Some(1), insecure: false, validate: false, quiet: true, writer: None, events: false, csv, stop: None }
+    Options { test: Some("test".into()), workers: Some(1), insecure: false, validate: false, quiet: true, writer: None, events: false, csv, stop: None }
 }
 
 fn run(p: &bt_plan::load::Loaded) -> Summary {
     bt_engine::run(Arc::new(bt_engine::compile(p).unwrap()), &options(None)).unwrap()
+}
+
+/// Runs with what a failed step does set for every flow.
+fn run_with(p: &bt_plan::load::Loaded, on_error: bt_engine::program::OnError) -> Summary {
+    let mut program = bt_engine::compile(p).unwrap();
+    for flow in program.flows.values_mut() {
+        flow.on_error = on_error;
+    }
+    bt_engine::run(Arc::new(program), &options(None)).unwrap()
 }
 
 /// Runs with a CSV file; returns its rows as (name, success, attempt).
@@ -115,7 +126,7 @@ fn stats<'s>(s: &'s Summary, kind: Kind, name: &str) -> Option<&'s bt_engine::me
 
 /// Samples and failures recorded for an unnamed GET request to `path`.
 fn recorded(s: &Summary, path: &str) -> (u64, u64) {
-    stats(s, Kind::Request, &format!("GET {path}")).map_or((0, 0), |stats| (stats.count, stats.errors))
+    stats(s, Kind::Request, &path.to_owned()).map_or((0, 0), |stats| (stats.count, stats.errors))
 }
 
 #[test]
@@ -132,7 +143,7 @@ flows:
             - request: {path: /flaky2-x}
             - request: {path: /b}
       - request: {path: /after}
-tests: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}
+tests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}
 "#,
     );
     let (s, header, rows) = run_csv(&dir, &p);
@@ -144,14 +155,14 @@ tests: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}
     let attempts: Vec<(&str, &str)> = rows.iter().map(|(name, _, attempt)| (name.as_str(), attempt.as_str())).collect();
     assert_eq!(
         attempts,
-        [("GET /a", "1"), ("GET /flaky2-x", "1"), ("GET /a", "2"), ("GET /flaky2-x", "2"), ("GET /a", "3"), ("GET /flaky2-x", "3"), ("GET /b", "3"), ("GET /after", "")]
+        [("/a", "1"), ("/flaky2-x", "1"), ("/a", "2"), ("/flaky2-x", "2"), ("/a", "3"), ("/flaky2-x", "3"), ("/b", "3"), ("/after", "")]
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn plans_without_retry_have_no_attempt_column() {
-    let (dir, p, _) = fixture("flows: {main: {steps: [{request: {path: /a}}]}}\ntests: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}\n");
+    let (dir, p, _) = fixture("flows: {main: {steps: [{request: {path: /a}}]}}\ntests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}\n");
     let (_, header, rows) = run_csv(&dir, &p);
     assert!(header.ends_with(",error"), "{header}");
     assert_eq!(rows[0].2, "-");
@@ -160,7 +171,7 @@ fn plans_without_retry_have_no_attempt_column() {
 
 #[test]
 fn all_attempts_failing_ends_each_attempt_at_its_first_failure_then_applies_on_error() {
-    let plan = |on_error: &str| {
+    let plan = || {
         format!(
             r#"
 flows:
@@ -172,24 +183,25 @@ flows:
             - request: {{path: /fail}}
             - request: {{path: /never}}
       - request: {{path: /after}}
-tests: {{test: {{workloads: [{{flow: main, users: 1, iterations: 2, onError: {on_error}}}]}}}}
+tests: {{test: {{duration: 1m, flows: [{{flow: main, loops: 2}}]}}}}
 "#
         )
     };
+    use bt_engine::program::OnError;
     // `continue`: the steps after the retry still run, but not the rest of a failed attempt.
-    let (dir, p, seen) = fixture(&plan("continue"));
-    let s = run(&p);
+    let (dir, p, seen) = fixture(&plan());
+    let s = run_with(&p, OnError::Continue);
     assert_eq!((count(&seen, "/fail"), count(&seen, "/never"), count(&seen, "/after")), (6, 0, 2));
     assert_eq!(recorded(&s, "/fail"), (6, 6));
     std::fs::remove_dir_all(dir).unwrap();
-    // `nextIteration` applies once all attempts failed.
-    let (dir, p, seen) = fixture(&plan("nextIteration"));
-    run(&p);
+    // The flow's `onError: stop` (the next iteration) applies once all attempts failed.
+    let (dir, p, seen) = fixture(&plan());
+    run_with(&p, OnError::NextIteration);
     assert_eq!((count(&seen, "/fail"), count(&seen, "/after")), (6, 0));
     std::fs::remove_dir_all(dir).unwrap();
     // `stopUser`: the user stops after the first retry gave up.
-    let (dir, p, seen) = fixture(&plan("stopUser"));
-    run(&p);
+    let (dir, p, seen) = fixture(&plan());
+    run_with(&p, OnError::StopUser);
     assert_eq!((count(&seen, "/fail"), count(&seen, "/after")), (3, 0));
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -212,7 +224,7 @@ flows:
           report: last
           steps:
             - request: {path: /fail}
-tests: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}
+tests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}
 "#,
     );
     let (s, _, rows) = run_csv(&dir, &p);
@@ -223,7 +235,7 @@ tests: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}
     assert_eq!(recorded(&s, "/fail"), (1, 1));
     assert_eq!(s.requests(), 3);
     let attempts: Vec<(&str, bool, &str)> = rows.iter().map(|(n, ok, a)| (n.as_str(), *ok, a.as_str())).collect();
-    assert_eq!(attempts, [("GET /a", true, "3"), ("GET /flaky2-x", true, "3"), ("GET /fail", false, "2")]);
+    assert_eq!(attempts, [("/a", true, "3"), ("/flaky2-x", true, "3"), ("/fail", false, "2")]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -241,7 +253,7 @@ flows:
             - retry:
                 times: 1
                 steps: [{request: {path: /fail}}]
-tests: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}
+tests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}
 "#,
     );
     let (s, _, rows) = run_csv(&dir, &p);
@@ -268,7 +280,7 @@ flows:
           times: 2
           wait: {min: 40ms, max: 50ms}
           steps: [{request: {path: /fail-random}}]
-tests: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}
+tests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}
 "#,
     );
     run(&p);
@@ -311,7 +323,7 @@ flows:
             - transaction:
                 name: Inside
                 steps: [{request: {path: /flaky1-inside}}]
-tests: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}
+tests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}
 "#,
     );
     let s = run(&p);
@@ -336,7 +348,7 @@ flows:
       - request: {path: /flaky1-first}
       - endIfFailed: iteration
       - request: {path: /after}
-tests: {test: {workloads: [{flow: main, users: 1, iterations: 3}]}}
+tests: {test: {duration: 1m, flows: [{flow: main, loops: 3}]}}
 "#,
     );
     run(&p);
@@ -356,7 +368,7 @@ flows:
       - request: {path: /fail}
       - endIfFailed: user
       - request: {path: /after}
-tests: {test: {workloads: [{flow: main, users: 2, iterations: 3}]}}
+tests: {test: {duration: 1m, flows: [{flow: main, stages: [{users: 2}], loops: 3}]}}
 "#,
     );
     run(&p);
@@ -376,7 +388,7 @@ flows:
       - request: {path: /flaky1-t}
       - endIfFailed: test
       - request: {path: /after}
-tests: {test: {workloads: [{flow: main, users: 2, iterations: 20}]}}
+tests: {test: {duration: 1m, flows: [{flow: main, stages: [{users: 2}], loops: 20}]}}
 "#,
     );
     run(&p);
@@ -404,7 +416,7 @@ flows:
           steps: [{request: {path: /fail}}]
       - endIfFailed: iteration
       - request: {path: /never}
-tests: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}
+tests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}
 "#,
     );
     run(&p);
@@ -429,7 +441,7 @@ flows:
       - request: {path: /slow}
       - endIfFailed: iteration
       - request: {path: /after}
-tests: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}
+tests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}
 "#,
     );
     let s = run(&p);
@@ -460,7 +472,7 @@ flows:
             - request: {path: /stop}
             - stop: iteration
       - request: {path: /after}
-tests: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}
+tests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}
 "#,
     );
     run(&p);
@@ -489,7 +501,7 @@ flows:
                 steps:
                   - request: {path: /flaky1-q}
                   - request: {path: /slow-q}
-tests: {test: {workloads: [{flow: main, users: 1, iterations: 1}]}}
+tests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}
 "#,
     );
     let s = run(&p);
@@ -507,11 +519,12 @@ fn check_rejects_wrong_use() {
     let path = dir.join("plan.yaml");
     std::fs::write(
         &path,
-        r#"version: 2
+        r#"version: 3
 name: Wrong
-defaults: {http: {baseUrl: 'http://localhost'}}
-fragments:
-  give-up: {steps: [{endIfFailed: test}]}
+profiles: {local: {http: {baseUrl: 'http://localhost'}}}
+shared:
+  transactions:
+    give-up: {steps: [{endIfFailed: test}]}
 flows:
   main:
     steps:
