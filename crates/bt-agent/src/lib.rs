@@ -363,11 +363,11 @@ impl Server {
             problems,
         };
         if let Ok(plan) = serde_json::from_value::<Plan>(source.value.clone()) {
-            if let Some(c) = plan.defaults.http.client_certificate {
-                refs.check("certificate", &c.cert);
-                refs.check("certificate key", &c.key);
-            }
             for profile in plan.profiles.values() {
+                if let Some(c) = &profile.http.client_certificate {
+                    refs.check("certificate", &c.cert);
+                    refs.check("certificate key", &c.key);
+                }
                 for file in &profile.files {
                     refs.check("profile", file.path());
                 }
@@ -377,7 +377,7 @@ impl Server {
                 refs.steps(&f.steps, seen)?;
                 refs.steps(&f.teardown, seen)?;
             }
-            for f in plan.fragments.values() {
+            for f in plan.shared.transactions.values() {
                 refs.steps(&f.steps, seen)?;
             }
         } else if let Ok(fragment) = serde_json::from_value::<Fragment>(source.value) {

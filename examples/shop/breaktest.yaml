@@ -2,57 +2,55 @@
 #
 # Example project. Point the profiles at a service you own before running it.
 #   bt check examples/shop
+#   bt run examples/shop --test smoke
 #
-# This file holds the project-wide parts: settings, profiles and tests. Each flow is a file
-# in flows/, each shared block a file in shared/. Paths are relative to this folder.
-version: 2
+# This file holds the project-wide parts: tests and profiles. Each flow is a file in flows/,
+# each shared header set a file in shared/headers/, each shared transaction a file in
+# shared/transactions/. Paths are relative to this folder.
+version: 3
 name: Shop
 description: Browsing and checkout for the example shop
 
-defaults:
-  http:
-    baseUrl: ${baseUrl}        # from the profile each workload runs with
-    connectTimeout: 10s
-    responseTimeout: 60s
-  headers:
-    User-Agent: BreakTest
+# Tests: how many users run which flows, and for how long. `bt run --test <name>` picks one.
+tests:
+  load:
+    duration: 10m                # the hard stop
+    profile: acceptance          # every flow of this test runs with it
+    flows:
+      - flow: browse
+        name: Browsers
+        stages:                  # closed model: a number of users
+          - {users: 10, ramp: 30s, hold: 2m}
+          - {users: 20, ramp: 1m}   # the last stage holds until the test ends
+        pacing: 15s
+      - flow: checkout
+        name: Buyers
+        model: open              # users arrive at a rate; each runs the flow once
+        stages:
+          - {rate: 6/min, ramp: 10m}
+        arrivals: random
+        maxUsers: 20
+  smoke:
+    duration: 1m
+    flows:
+      - {flow: browse, loops: 1}
+      - {flow: checkout, loops: 1}
 
-headerProfiles:
-  api:
-    Accept: application/json
-  json:
-    Content-Type: application/json
-
-# Environments. A workload picks one; validation uses the default one.
+# Environments: where requests go and with what. A test picks one; validation uses the
+# flow's own, or the default one. Profiles stand alone.
 profiles:
   local:
     default: true
-    variables:
+    http:
       baseUrl: http://localhost
+      connectTimeout: 10s
+      responseTimeout: 60s
+    headers:
+      User-Agent: BreakTest
   acceptance:
-    variables:
+    http:
       baseUrl: https://shop.acceptance.example
-
-# Tests: how many users run which flow. The enabled one runs; pick another with --test.
-tests:
-  load:
-    workloads:
-      - flow: browse
-        name: Browsers
-        users: 20
-        rampUp: 1m
-        duration: 10m
-        pacing: {fixed: 15s}
-        profile: acceptance
-      - flow: checkout
-        name: Buyers
-        rate: 6/min
-        arrivals: random
-        duration: 10m
-        maxUsers: 20
-        profile: acceptance
-  smoke:
-    enabled: false
-    workloads:
-      - {flow: browse, users: 1, iterations: 1}
-      - {flow: checkout, users: 1, iterations: 1}
+      connectTimeout: 10s
+      responseTimeout: 60s
+    headers:
+      User-Agent: BreakTest

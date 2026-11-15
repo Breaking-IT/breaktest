@@ -55,7 +55,8 @@ pub fn validate(loaded: &mut Loaded) {
     let from_profiles = if plan.profiles.is_empty() {
         Some("`path` needs `http.baseUrl` on a profile, and the plan has no profile; add one, or give a full `url`".to_owned())
     } else if !without.is_empty() {
-        Some(format!("`path` needs `http.baseUrl`, and profile {} sets none; set it there, or give a full `url`", without.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")))
+        let names = without.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
+        Some(if without.len() == 1 { format!("`path` needs `http.baseUrl`, and profile {names} sets none; set it there, or give a full `url`") } else { format!("`path` needs `http.baseUrl`, and profiles {names} set none; set it there, or give a full `url`") })
     } else {
         None
     };

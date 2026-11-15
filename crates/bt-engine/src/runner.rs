@@ -4,7 +4,7 @@
 use crate::exec::{Abort, User};
 use crate::http::{Client, Dns, Tls, Versions};
 use crate::metrics::{Progress, Recorder, Summary};
-use crate::program::{LoadTest, Program, Shape, Workload};
+use crate::program::{LoadTest, OnError, Program, Shape, Workload};
 use bt_plan::model::HttpVersion;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -13,10 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub struct Options {
-    /// Test to run; the enabled one when absent.
+    /// Test to run. A load run needs one; a validation run without one runs every flow.
     pub test: Option<String>,
-    /// Profile for every workload, overriding the plan.
-    pub profile: Option<String>,
     /// Worker threads; one per core when absent.
     pub workers: Option<usize>,
     /// Accept any TLS certificate.
@@ -56,35 +54,32 @@ struct Gate {
 pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> {
     // Flow-only plans are useful while authoring. Validation needs no load model,
     // and must not mutate the plan or silently ignore an explicit test name.
-    let validation_test = (options.validate && options.test.is_none() && program.tests.is_empty()).then(|| Arc::new(LoadTest {
-        setup: Vec::new(), teardown: Vec::new(), enabled: true, sequence: false,
+    let validation_test = (options.validate && options.test.is_none()).then(|| Arc::new(LoadTest {
+        duration: Duration::ZERO, profile: None, setup: Vec::new(), teardown: Vec::new(), sequence: false,
         workloads: program.flows.keys().map(|flow| Workload {
             name: flow.clone(), flow: flow.clone(),
-            shape: Shape::Closed { users: Vec::new(), duration: None, iterations: Some(1), pacing: None },
-            profile: None, on_error: bt_plan::model::OnError::Continue,
+            shape: Shape::Closed { users: Vec::new(), loops: Some(1), user_duration: None, pacing: None },
             new_user_each_iteration: false, start_after: Duration::ZERO, max_rate: None,
         }).collect(),
     }));
     let validation_name = String::from("validation");
+    let known = || program.tests.keys().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", ");
     let (test_name, test) = match &options.test {
-        Some(name) => program.tests.get_key_value(name).ok_or_else(|| {
-            let known = program.tests.keys().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", ");
-            format!("test `{name}` does not exist; defined: {known}")
-        })?,
+        Some(name) => program.tests.get_key_value(name).ok_or_else(|| format!("test `{name}` does not exist; defined: {}", known()))?,
         None if validation_test.is_some() => (&validation_name, validation_test.as_deref().unwrap()),
-        None => {
-            let enabled: Vec<_> = program.tests.iter().filter(|(_, s)| s.enabled).collect();
-            match enabled.as_slice() {
-                [one] => *one,
-                [] => return Err("no test is enabled; pass --test".into()),
-                _ => return Err(format!("several tests are enabled ({}); pass --test", enabled.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", "))),
-            }
-        }
+        None if program.tests.is_empty() => return Err("the plan has no tests; add one under `tests`, or validate its flows".into()),
+        None => return Err(format!("pass --test to say which test to run; this plan has: {}", known())),
     };
-    if let Some(profile) = &options.profile
-        && !program.profiles.contains_key(profile) {
-            return Err(format!("profile `{profile}` does not exist"));
-        }
+    // A test's profile is compiled in: a program compiled without knowing the test would
+    // run it under the default profile.
+    if !options.validate
+        && let Some(compiled_for) = &program.compiled_for
+        && compiled_for != test_name
+        && test.profile.is_some()
+        && test.profile != program.profile
+    {
+        return Err(format!("test `{test_name}` runs with profile `{}`, and the plan was compiled for another; compile it for this test", test.profile.as_deref().unwrap_or_default()));
+    }
 
     let workers = if options.validate { 1 } else { options.workers.unwrap_or_else(|| std::thread::available_parallelism().map(usize::from).unwrap_or(1)).max(1) };
     let mut plans: Vec<Vec<Task>> = vec![Vec::new(); workers];
@@ -180,7 +175,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
         recorder.borrow_mut().csv = csv.as_ref().map(|w| w.sender());
         if let Some((_, config)) = &writer { recorder.borrow_mut().rows = Some(bt_writer_db::Rows::new(config)); }
         let scripts = checked.take().map(|engine| Rc::new(RefCell::new(engine)));
-        let worker = Worker { program: program.clone(), tls: tls.clone(), dns: Dns::default(), recorder: recorder.clone(), stop: stop.clone(), started, validate: options.validate, profile: options.profile.clone(), test: test_name.clone(), validation_test: validation_test.clone(), scripts, users: next_user.clone(), gates: None };
+        let worker = Worker { program: program.clone(), tls: tls.clone(), dns: Dns::default(), recorder: recorder.clone(), stop: stop.clone(), started, validate: options.validate, test: test_name.clone(), validation_test: validation_test.clone(), scripts, users: next_user.clone(), gates: None };
         let local = tokio::task::LocalSet::new();
         local.block_on(&runtime, worker.lifecycle(&test.setup, false));
         Some((runtime, local, worker, recorder, plans.len()))
@@ -196,7 +191,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
             let sink = writer.as_ref().map(|(writer, config)| (writer.sender(), bt_writer_db::Rows::new(config)));
             let (events, live_to) = (options.events, live_sender.clone());
             let (program, tls, progress, stop, test_name) = (program.clone(), tls.clone(), progress.clone(), stop.clone(), test_name.clone());
-            let (validate, profile, next_user, gates) = (options.validate, options.profile.clone(), next_user.clone(), gates.clone());
+            let (validate, next_user, gates) = (options.validate, next_user.clone(), gates.clone());
             let validation_test = validation_test.clone();
             let script_runtime = script_runtime.clone();
             std::thread::spawn(move || {
@@ -211,7 +206,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
                 });
                 // Compiled once here, shared by every user of this thread.
                 let scripts = script_runtime.map(|runtime| Rc::new(RefCell::new(crate::script::Engine::new(&program.scripts, &runtime).expect("scripts were checked before the run"))));
-                let worker = Rc::new(Worker { program, tls, dns: Dns::default(), recorder: recorder.clone(), stop, started, validate, profile, test: test_name, validation_test, scripts, users: next_user, gates });
+                let worker = Rc::new(Worker { program, tls, dns: Dns::default(), recorder: recorder.clone(), stop, started, validate, test: test_name, validation_test, scripts, users: next_user, gates });
                 if events {
                     let mut recorder = recorder.borrow_mut();
                     recorder.json = true;
@@ -427,7 +422,6 @@ struct Worker {
     stop: Arc<AtomicBool>,
     started: Instant,
     validate: bool,
-    profile: Option<String>,
     test: String,
     validation_test: Option<Arc<LoadTest>>,
     scripts: Option<Rc<RefCell<crate::script::Engine>>>,
@@ -447,7 +441,7 @@ impl Worker {
     }
 
     fn user(&self, workload: &Workload, index: usize) -> User<'_> {
-        let mut user = self.create_user(workload.on_error, workload.profile.as_deref(), index);
+        let mut user = self.create_user(&workload.flow, None, index);
         if let Some(state) = user.script.as_mut() {
             state.workload = workload.name.clone();
         }
@@ -457,22 +451,29 @@ impl Worker {
         user
     }
 
-    fn create_user(&self, on_error: bt_plan::model::OnError, workload_profile: Option<&str>, index: usize) -> User<'_> {
-        let client = Client::new(self.tls.clone(), self.dns.clone(), self.program.http.clone(), self.program.cookies, self.program.connect_timeout);
+    /// When the load must have stopped; none in a validation run.
+    fn deadline(&self) -> Option<tokio::time::Instant> {
+        (!self.validate).then(|| tokio::time::Instant::from_std(self.started + self.test().duration))
+    }
+
+    /// A user of `flow`, under the flow's profile and overrides. `on_error` replaces the flow's.
+    fn create_user(&self, flow: &str, on_error: Option<OnError>, index: usize) -> User<'_> {
+        let flow = &self.program.flows[flow];
+        let client = Client::new(self.tls.clone(), self.dns.clone(), self.program.http.clone(), flow.cookies, self.program.connect_timeout);
         // A validation run for the Studio shows each exchange as it went over the wire.
         client.capture.set(self.validate && self.recorder.borrow().json);
         let id = self.users.fetch_add(1, Ordering::Relaxed) + 1;
-        let mut user = User::new(&self.program, client, self.recorder.clone(), on_error, self.scripts.clone(), id, self.validate);
+        let mut user = User::new(&self.program, client, self.recorder.clone(), on_error.unwrap_or(flow.on_error), self.scripts.clone(), id, self.validate);
         if !user.csv_cursors.borrow().is_empty() { user.csv_cursors.borrow_mut()[0] = index; }
-        // A validation run is a try-out: it uses the default profile, not the one the workload
-        // would put load on, unless one is asked for.
-        let from_workload = if self.validate { None } else { workload_profile };
-        let profile = self.profile.as_deref().or(from_workload).or(self.program.default_profile.as_deref());
-        if let Some(profile) = profile.and_then(|name| self.program.profiles.get(name)) {
+        if let Some(profile) = flow.profile.as_deref().and_then(|name| self.program.profiles.get(name)) {
             for (slot, value) in &profile.values {
                 user.set(*slot, user.render(value));
             }
             user.profile_data = &profile.data;
+        }
+        // The flow's own variables win from the profile's.
+        for (slot, value) in &flow.variables {
+            user.set(*slot, user.render(value));
         }
         user
     }
@@ -482,7 +483,7 @@ impl Worker {
             if (self.validate || !teardown) && self.stop.load(Ordering::Relaxed) { break; }
             let test = self.test();
             let index = test.workloads.len() + i + if teardown { test.setup.len() } else { 0 };
-            let user = crate::exec::Held::new(self.create_user(bt_plan::model::OnError::StopTest, None, index));
+            let user = crate::exec::Held::new(self.create_user(name, Some(OnError::StopTest), index));
             let flow = &self.program.flows[name];
             let progress = self.recorder.borrow().progress.clone();
             progress.users.fetch_add(1, Ordering::Relaxed);
@@ -561,8 +562,8 @@ impl Worker {
     async fn closed_user(&self, index: usize, after: Duration, until: Option<Duration>) {
         let workload = self.workload(index);
         let steps = &self.program.flows[&workload.flow].steps;
-        let (duration, iterations, pacing) = match &workload.shape {
-            Shape::Closed { duration, iterations, pacing, .. } => (*duration, *iterations, *pacing),
+        let (user_duration, iterations, pacing) = match &workload.shape {
+            Shape::Closed { loops, user_duration, pacing, .. } => (*user_duration, *loops, *pacing),
             Shape::Open { .. } => (None, Some(1), None),
         };
         let base = if self.validate { tokio::time::Instant::now() } else {
@@ -571,7 +572,15 @@ impl Worker {
                 None => return,
             }
         };
-        let (deadline, until, iterations, pacing) = if self.validate { (None, None, Some(1), None) } else { (duration.map(|d| base + d), until.map(|u| base + u), iterations, pacing) };
+        // The test's duration is the hard stop; a stage that removes this user, or the user's
+        // own duration, ends it after its iteration.
+        let own_end = user_duration.map(|d| base + after + d);
+        let until = match (until.map(|u| base + u), own_end) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        let (deadline, until, iterations, pacing) = if self.validate { (None, None, Some(1), None) } else { (self.deadline(), until, iterations, pacing) };
+        if deadline.is_some_and(|d| base + after >= d) { return; }
         if self.validate {
             if self.recorder.borrow().json {
                 println!("{}", serde_json::json!({ "type": "flow", "name": self.program.flows[&workload.flow].name }));
@@ -641,6 +650,7 @@ impl Worker {
         let workload = self.workload(index);
         let Shape::Open { rate, random, .. } = &workload.shape else { return };
         let Some(base) = self.start_of(index).await else { return };
+        let deadline = self.deadline();
         let alive = Rc::new(std::cell::Cell::new(0u32));
         let mut rng = fastrand::Rng::new();
         // Arrivals are counted over the whole workload; this worker takes one in `share`.
@@ -651,7 +661,9 @@ impl Worker {
         let mut running = Vec::new();
         while !self.stop.load(Ordering::Relaxed) {
             let Some(at) = rate.time_of(due, &mut cursor) else { break };
-            if !self.wait_until(base + Duration::from_secs_f64(at)).await { break; }
+            let arrival = base + Duration::from_secs_f64(at);
+            if deadline.is_some_and(|d| arrival >= d) { break; }
+            if !self.wait_until(arrival).await { break; }
             due += gap(&mut rng);
             let progress = self.recorder.borrow().progress.clone();
             if alive.get() >= max_users {
@@ -671,7 +683,12 @@ impl Worker {
                     Ok(()) if !flow.setup.is_empty() => user.iteration(&flow.setup).await,
                     other => other,
                 };
-                let result = if setup.is_ok() { user.iteration(steps).await } else { setup };
+                let result = match (setup, deadline) {
+                    // At the end of the test, a user stops where it is.
+                    (Ok(()), Some(deadline)) => tokio::time::timeout_at(deadline, user.iteration(steps)).await.unwrap_or(Ok(())),
+                    (Ok(()), None) => user.iteration(steps).await,
+                    (failed, _) => failed,
+                };
                 user.end_background(false).await;
                 let cleanup = if flow.teardown.is_empty() { Ok(()) } else { user.iteration(&flow.teardown).await };
                 if matches!(result, Err(Abort::StopTest)) || matches!(cleanup, Err(Abort::StopTest)) { worker.stop.store(true, Ordering::Relaxed); }
@@ -681,7 +698,7 @@ impl Worker {
             }));
             running.retain(|task| !task.is_finished());
         }
-        // Users that already arrived finish their flow.
+        // Users that already arrived finish their flow, or stop at the end of the test.
         for task in running {
             let _ = task.await;
         }

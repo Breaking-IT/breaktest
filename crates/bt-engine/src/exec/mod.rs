@@ -3,7 +3,7 @@
 use crate::http::{Client, Prepared, Response};
 use crate::metrics::{Kind, Recorder, Sample};
 use crate::program::*;
-use bt_plan::model::OnError;
+use crate::program::OnError;
 use bytes::Bytes;
 use futures_util::StreamExt;
 use http::HeaderValue;

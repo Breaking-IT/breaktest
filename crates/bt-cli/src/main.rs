@@ -229,6 +229,9 @@ enum Command {
         /// Schema of a flow file in a project's `flows/` folder.
         #[arg(long)]
         flow: bool,
+        /// Schema of a header set file in a project's `shared/headers/` folder.
+        #[arg(long, conflicts_with_all = ["flow", "fragment"])]
+        headers: bool,
     },
 }
 
@@ -261,19 +264,19 @@ struct Store {
 /// Change the load without editing the plan.
 #[derive(clap::Args)]
 struct Load {
-    /// Closed workloads: this many users (replaces `users` or `stages`).
+    /// Closed flows of the test: this many users (replaces their `stages`).
     #[arg(long)]
     users: Option<u32>,
-    /// Closed workloads: start the users over this time, for example 1m.
+    /// Closed flows of the test: start the users over this time, for example 1m.
     #[arg(long = "ramp-up", value_parser = bt_plan::duration::parse)]
     ramp_up: Option<std::time::Duration>,
-    /// How long each workload runs, for example 10m.
+    /// How long the test runs, for example 10m (replaces its `duration`).
     #[arg(long, value_parser = bt_plan::duration::parse)]
     duration: Option<std::time::Duration>,
-    /// Open workloads: arrivals at this rate, for example 20/s (replaces `rate` or `stages`).
+    /// Open flows of the test: arrivals at this rate, for example 20/s (replaces their `stages`).
     #[arg(long, value_parser = bt_plan::duration::parse_rate)]
     rate: Option<f64>,
-    /// Apply the above to this workload only (by name).
+    /// Apply --users, --ramp-up and --rate to this flow of the test only (by its name).
     #[arg(long)]
     workload: Option<String>,
 }
@@ -286,10 +289,10 @@ struct Target {
     /// Parameter mapping in a JSON or YAML file.
     #[arg(long, value_name = "FILE")]
     params: Option<PathBuf>,
-    /// Test to use. Default: the enabled one.
+    /// Test to run; `bt run` needs it. `bt validate` without it runs every flow once.
     #[arg(long)]
     test: Option<String>,
-    /// Profile for every workload, overriding the plan.
+    /// Profile to run with, instead of the test's (or, validating, the flow's).
     #[arg(long)]
     profile: Option<String>,
     /// Accept any TLS certificate.
@@ -304,8 +307,8 @@ struct Target {
     /// Accept `stop` on stdin: cancel validation, or drain load-test iterations, then flush results.
     #[arg(long)]
     control: bool,
-    /// Override the workload error policy for this execution.
-    #[arg(long, value_parser = ["continue", "nextIteration", "stopUser", "stopTest"])]
+    /// Override every flow's `onError` for this execution. `stop` ends the iteration.
+    #[arg(long, value_parser = ["continue", "stop", "nextIteration", "stopUser", "stopTest"])]
     on_error: Option<String>,
 }
 
@@ -547,6 +550,7 @@ fn main() -> ExitCode {
                     UploadMode::Body => recorder::Uploads::RecordedBody,
                 },
                 correlation: bt_recorder::correlate::Choice { no_rules: no_correlate, generic: correlate_generic, skip, include, rule_files },
+                record_ids: true,
             };
             if correlations {
                 let listed = std::fs::read_to_string(&har).map_err(|e| format!("cannot read {}: {e}", har.display())).and_then(|json| recorder::parse(&json)).and_then(|parsed| recorder::proposals(&parsed, &options));
@@ -607,8 +611,8 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Command::Schema { fragment, flow } => {
-            let schema = if fragment { bt_plan::fragment_schema() } else if flow { bt_plan::flow_schema() } else { bt_plan::schema() };
+        Command::Schema { fragment, flow, headers } => {
+            let schema = if headers { bt_plan::headers_schema() } else if fragment { bt_plan::fragment_schema() } else if flow { bt_plan::flow_schema() } else { bt_plan::schema() };
             println!("{}", serde_json::to_string_pretty(&schema).expect("schema"));
             ExitCode::SUCCESS
         }
@@ -627,7 +631,7 @@ fn check(plan: &std::path::Path, format: Format, strict: bool) -> ExitCode {
                 eprintln!("{diagnostic}");
             }
             if let (Some(plan), Some(_)) = (&loaded.plan, &loaded.root) {
-                eprintln!("{}: {} flow(s), {} shared block(s), {} test(s), {} file(s): {errors} error(s), {warnings} warning(s)", plan.name, plan.flows.len(), plan.fragments.len(), plan.tests.len(), loaded.files.len());
+                eprintln!("{}: {} flow(s), {} shared transaction(s), {} test(s), {} file(s): {errors} error(s), {warnings} warning(s)", plan.name, plan.flows.len(), plan.shared.transactions.len(), plan.tests.len(), loaded.files.len());
             } else if let Some(plan) = &loaded.plan {
                 eprintln!(
                     "{}: {} flow(s), {} test(s), {} included file(s): {errors} error(s), {warnings} warning(s)",
@@ -697,14 +701,15 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
         eprintln!("the plan has errors; nothing was run");
         return ExitCode::FAILURE;
     }
-    let program = match bt_engine::compile(&loaded) {
+    let program = match bt_engine::compile_for(&loaded, &bt_engine::Target { test: target.test.as_deref(), profile: target.profile.as_deref(), validate }) {
         Ok(mut program) => {
             program.params = match parameters::packed(&loaded).and_then(|mut packed| { packed.extend(parameters::load(target.params.as_deref(), &target.parameters)?); Ok(packed) }) {
                 Ok(values) => values, Err(error) => { eprintln!("error: {error}"); return ExitCode::FAILURE; }
             };
             if let Some(policy) = &target.on_error {
-                let policy = match policy.as_str() { "continue" => bt_plan::model::OnError::Continue, "nextIteration" => bt_plan::model::OnError::NextIteration, "stopUser" => bt_plan::model::OnError::StopUser, _ => bt_plan::model::OnError::StopTest };
-                for test in program.tests.values_mut() { for workload in &mut test.workloads { workload.on_error = policy; } }
+                use bt_engine::program::OnError;
+                let policy = match policy.as_str() { "continue" => OnError::Continue, "stop" | "nextIteration" => OnError::NextIteration, "stopUser" => OnError::StopUser, _ => OnError::StopTest };
+                for flow in program.flows.values_mut() { flow.on_error = policy; }
             }
             if let Err(message) = program.apply(&overrides) {
                 eprintln!("error: {message}");
@@ -740,7 +745,7 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
         });
     }
     let events = target.events;
-    let options = bt_engine::Options { test: target.test, profile: target.profile, workers, insecure: target.insecure, validate, quiet, writer, events, csv: target.csv, stop: Some(stop) };
+    let options = bt_engine::Options { test: target.test, workers, insecure: target.insecure, validate, quiet, writer, events, csv: target.csv, stop: Some(stop) };
     match bt_engine::run(program, &options) {
         Ok(summary) => {
             if events {

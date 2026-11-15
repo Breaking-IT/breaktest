@@ -39,10 +39,13 @@ pub struct Program {
     pub flows: IndexMap<String, Flow>,
     pub fragments: IndexMap<String, Vec<Node>>,
     pub seed: Option<u64>,
+    /// The profiles the flows of this program run under.
     pub profiles: IndexMap<String, Profile>,
-    pub default_profile: Option<String>,
+    /// The profile of the run: the one asked for, the test's, or the default one.
+    pub profile: Option<String>,
+    /// What the program was compiled for: a test's profile is only right for that test.
+    pub compiled_for: Option<String>,
     pub tests: IndexMap<String, LoadTest>,
-    pub cookies: bool,
     pub connect_timeout: Duration,
     pub response_timeout: Duration,
     pub http_version: m::HttpVersion,
@@ -93,6 +96,30 @@ pub struct Flow {
     pub teardown: Vec<Node>,
     pub name: String,
     pub steps: Vec<Node>,
+    /// The profile its users run under.
+    pub profile: Option<String>,
+    /// Variables the flow's overrides set, after the profile's.
+    pub variables: Vec<(usize, Tpl)>,
+    pub cookies: bool,
+    /// What a failed step does to the iteration.
+    pub on_error: OnError,
+}
+
+/// What a plan is compiled for.
+#[derive(Default, Clone, Copy)]
+pub struct Target<'a> {
+    /// The test that will run; its profile is used unless `profile` is given.
+    pub test: Option<&'a str>,
+    /// Profile for every flow, whatever the test or the flows say.
+    pub profile: Option<&'a str>,
+    /// A validation run: every flow runs under its own `profile`, or the default one.
+    pub validate: bool,
+}
+
+/// Settings of one flow, as requests are compiled with them.
+pub(crate) struct Context {
+    pub settings: m::Effective,
+    pub route: Arc<crate::settings::HttpSettings>,
 }
 
 impl Delay {
@@ -170,6 +197,14 @@ impl Tpl {
 }
 
 struct Compiler<'a> {
+    /// Settings per flow; `contexts[0]` is the run's profile without overrides.
+    contexts: Vec<Context>,
+    /// The context of the flow being compiled.
+    context: usize,
+    /// Whether any step runs requests in parallel.
+    concurrent: bool,
+    /// Shared transactions to compile, with the context they are called in.
+    calls: Vec<(String, usize)>,
     routes: Vec<Arc<crate::settings::HttpSettings>>,
     loaded: &'a Loaded,
     plan: &'a m::Plan,
@@ -184,74 +219,117 @@ struct Compiler<'a> {
     end_if_failed: bool,
 }
 
+/// Compiles a plan that passed `bt check`, to run under the default profile. Use
+/// [`compile_for`] for a test that names a profile, a validation run or `--profile`.
+pub fn compile(loaded: &Loaded) -> Result<Program, Vec<String>> {
+    compile_for(loaded, &Target::default())
+}
+
+/// The key of a shared transaction compiled for a context.
+fn call_key(id: &str, context: usize) -> String {
+    if context == 0 { id.to_owned() } else { format!("{id}\u{0}{context}") }
+}
+
 /// Compiles a plan that passed `bt check`. Errors here are features the engine does not
 /// run yet, or values that only fail when built (a JSONPath, a header name).
-pub fn compile(loaded: &Loaded) -> Result<Program, Vec<String>> {
+pub fn compile_for(loaded: &Loaded, target: &Target) -> Result<Program, Vec<String>> {
     let Some(plan) = &loaded.plan else { return Err(vec!["the plan could not be read".into()]) };
-    let mut c = Compiler { routes: Vec::new(), loaded, plan, slots: IndexMap::new(), csv_sources: 0, scripts: Vec::new(), errors: Vec::new(), user_turns: 0, background: false, retry: false, end_if_failed: false };
-
-    let mut profiles = IndexMap::new();
-    for (name, profile) in &plan.profiles {
-        let mut compiled = Profile::default();
-        for entry in &profile.files {
-            if let Some(csv) = entry.csv() {
-                compiled.data.extend(c.csv(0, &csv));
-                continue;
-            }
-            let path = loaded.dir_of(0).join(entry.path());
-            match bt_plan::values::read(&path) {
-                // File values are plain text: `${...}` in them is not filled in.
-                Ok(values) => compiled.values.extend(values.iter().map(|(key, value)| (c.slot(key), Tpl::literal(value)))),
-                Err(reason) => c.errors.push(format!("profile file {} {reason}", path.display())),
-            }
-        }
-        compiled.values.extend(profile.variables.iter().map(|(key, value)| (c.slot(key), c.tpl(&value.as_text()))));
-        profiles.insert(name.clone(), compiled);
+    let known = |name: &str| -> Result<(), Vec<String>> {
+        if plan.profiles.contains_key(name) { return Ok(()); }
+        Err(vec![format!("profile `{name}` does not exist; defined: {}", plan.profiles.keys().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", "))])
+    };
+    if let Some(profile) = target.profile { known(profile)?; }
+    let of_test = if target.validate { None } else { target.test.and_then(|name| plan.tests.get(name)).and_then(|test| test.profile.as_deref()) };
+    let run_profile = target.profile.or(of_test).or(plan.default_profile());
+    if let Some(profile) = run_profile { known(profile)?; }
+    fn parallel(steps: &[m::Step]) -> bool {
+        steps.iter().any(|s| match s {
+            m::Step::Parallel(_) => true,
+            other => bt_plan::load::child_blocks(other).iter().any(|(_, steps)| parallel(steps)),
+        })
     }
-    let default_profile = plan.profiles.iter().find(|(_, p)| p.default).map(|(n, _)| n.clone()).or_else(|| if plan.profiles.len() == 1 { plan.profiles.keys().next().cloned() } else { None });
+    let concurrent = plan.flows.values().any(|f| parallel(&f.setup) || parallel(&f.steps) || parallel(&f.teardown))
+        || plan.shared.transactions.values().any(|f| parallel(&f.steps))
+        || loaded.fragments.values().any(|(_, f)| parallel(&f.steps));
+    let mut c = Compiler { contexts: Vec::new(), context: 0, concurrent, calls: Vec::new(), routes: Vec::new(), loaded, plan, slots: IndexMap::new(), csv_sources: 0, scripts: Vec::new(), errors: Vec::new(), user_turns: 0, background: false, retry: false, end_if_failed: false };
+    c.context_for(plan.effective(run_profile, None));
 
+    let mut profiles: IndexMap<String, Profile> = IndexMap::new();
     let mut flows = IndexMap::new();
     for (id, flow) in &plan.flows {
+        // A validation run tries a flow out under its own profile; a load test decides itself.
+        let profile = if target.validate && target.profile.is_none() { flow.profile.as_deref().filter(|name| plan.profiles.contains_key(*name)).or(plan.default_profile()) } else { run_profile };
+        if let Some(name) = profile
+            && !profiles.contains_key(name)
+        {
+            let compiled = c.profile(&plan.profiles[name]);
+            profiles.insert(name.to_owned(), compiled);
+        }
+        let settings = plan.effective(profile, Some(flow));
+        let cookies = settings.cookies;
+        let variables = flow.overrides.iter().flat_map(|o| o.variables.iter()).map(|(key, value)| (c.slot(key), c.tpl(&value.as_text()))).collect();
+        c.context = c.context_for(settings);
         let steps = c.steps(0, &flow.steps, &format!("flow `{id}`"), &["flows".into(), id.clone(), "steps".into()]);
         let setup = c.steps(0, &flow.setup, id, &["flows".into(), id.clone(), "setup".into()]);
         let teardown = c.steps(0, &flow.teardown, id, &["flows".into(), id.clone(), "teardown".into()]);
-        flows.insert(id.clone(), Flow { name: flow.name.clone().unwrap_or_else(|| id.clone()), setup, teardown, steps });
+        let on_error = match flow.on_error.unwrap_or_default() {
+            m::OnError::Stop => OnError::NextIteration,
+            m::OnError::Continue => OnError::Continue,
+        };
+        flows.insert(id.clone(), Flow { name: flow.name.clone().unwrap_or_else(|| id.clone()), setup, teardown, steps, profile: profile.map(str::to_owned), variables, cookies, on_error });
     }
 
-    let fragments = plan.fragments.iter().map(|(id, f)| (id.clone(), c.steps(0, &f.steps, id, &["fragments".into(),id.clone(),"steps".into()]))).collect();
+    // Every shared transaction under the run's settings, and those called from a flow with
+    // other settings once more under these.
+    let mut fragments: IndexMap<String, Vec<Node>> = IndexMap::new();
+    c.calls.extend(plan.shared.transactions.keys().map(|id| (id.clone(), 0)));
+    while let Some((id, context)) = c.calls.pop() {
+        let key = call_key(&id, context);
+        let Some(fragment) = plan.shared.transactions.get(&id) else { continue };
+        if fragments.contains_key(&key) { continue; }
+        // Reserved first, so a call cycle (rejected by the checker) cannot loop here.
+        fragments.insert(key.clone(), Vec::new());
+        c.context = context;
+        let steps = c.steps(0, &fragment.steps, &id, &["shared".into(), "transactions".into(), id.clone(), "steps".into()]);
+        fragments.insert(key, steps);
+    }
+    c.context = 0;
+
     let mut tests = IndexMap::new();
     for (id, test) in &plan.tests {
-        let workloads = test.workloads.iter().map(|w| c.workload(w)).collect();
-        tests.insert(id.clone(), LoadTest { enabled: test.enabled, sequence: test.order == Some(m::Order::Sequence), workloads, setup: test.setup.clone(), teardown: test.teardown.clone() });
+        let workloads = test.flows.iter().map(|w| c.workload(w, test.duration.0)).collect();
+        tests.insert(id.clone(), LoadTest { duration: test.duration.0, profile: test.profile.clone(), sequence: test.order == Some(m::Order::Sequence), workloads, setup: test.setup.clone(), teardown: test.teardown.clone() });
     }
 
-    let http = &plan.defaults.http;
-    let settings = c.http_settings();
-    let auth: Vec<AuthRule> = http.auth.iter().map(|a| AuthRule { prefix: c.tpl(&a.url), username: c.tpl(&a.username), password: c.tpl(&a.password), digest: a.mechanism == Some(m::AuthMechanism::Digest) }).collect();
+    let base = plan.effective(run_profile, None);
+    let http = &base.http;
+    let settings = c.contexts[0].route.clone();
+    let auth = c.auth(&http.auth);
     let client_certificate = http.client_certificate.as_ref().map(|cert| (loaded.dir_of(0).join(&cert.cert), loaded.dir_of(0).join(&cert.key)));
+    let script_timeout = run_profile.and_then(|name| plan.profiles[name].scripts.timeout).map(|d| d.0).unwrap_or(Duration::from_secs(5));
     if !c.errors.is_empty() {
         return Err(c.errors);
     }
     Ok(Program {
         name: plan.name.clone(),
-        http: Arc::new(settings),
+        http: settings,
         auth,
         client_certificate,
         vars: c.slots.keys().cloned().collect(),
         slots: c.slots.iter().map(|(name, slot)| (name.clone(), *slot)).collect(),
         scripts: c.scripts,
         script_dir: loaded.dir_of(0),
-        script_timeout: plan.defaults.scripts.timeout.map(|d| d.0).unwrap_or(Duration::from_secs(5)),
+        script_timeout,
         flows,
         fragments,
         seed: plan.seed,
         profiles,
-        default_profile,
+        profile: run_profile.map(str::to_owned),
+        compiled_for: if target.profile.is_some() || target.validate { None } else { Some(target.test.unwrap_or_default().to_owned()) },
         tests,
-        cookies: plan.defaults.cookies.enabled,
-        connect_timeout: plan.defaults.http.connect_timeout.map(|d| d.0).unwrap_or(Duration::from_secs(10)),
-        response_timeout: plan.defaults.http.response_timeout.map(|d| d.0).unwrap_or(Duration::from_secs(60)),
-        http_version: plan.defaults.http.version.unwrap_or(m::HttpVersion::Auto),
+        connect_timeout: http.connect_timeout.map(|d| d.0).unwrap_or(Duration::from_secs(10)),
+        response_timeout: http.response_timeout.map(|d| d.0).unwrap_or(Duration::from_secs(60)),
+        http_version: http.version.unwrap_or(m::HttpVersion::Auto),
         params: Default::default(),
         csv_sources: if c.csv_sources == 0 { 0 } else { c.csv_sources + 1 },
         user_turns: c.user_turns,
@@ -259,6 +337,43 @@ pub fn compile(loaded: &Loaded) -> Result<Program, Vec<String>> {
         retry: c.retry,
         end_if_failed: c.end_if_failed,
     })
+}
+
+impl Compiler<'_> {
+    /// The context with these settings, added when new.
+    fn context_for(&mut self, settings: m::Effective) -> usize {
+        if let Some(index) = self.contexts.iter().position(|known| known.settings == settings) {
+            return index;
+        }
+        let route = self.http_settings(&settings.http);
+        // The same connection settings share one route, so users keep one set of connections.
+        let route = self.contexts.iter().map(|known| &known.route).find(|known| ***known == route).cloned().unwrap_or_else(|| Arc::new(route));
+        self.contexts.push(Context { settings, route });
+        self.contexts.len() - 1
+    }
+
+    fn auth(&mut self, rules: &[m::Auth]) -> Vec<AuthRule> {
+        rules.iter().map(|a| AuthRule { prefix: self.tpl(&a.url), username: self.tpl(&a.username), password: self.tpl(&a.password), digest: a.mechanism == Some(m::AuthMechanism::Digest) }).collect()
+    }
+
+    /// A profile's own values: its files first, then its variables.
+    fn profile(&mut self, profile: &m::Profile) -> Profile {
+        let mut compiled = Profile::default();
+        for entry in &profile.files {
+            if let Some(csv) = entry.csv() {
+                compiled.data.extend(self.csv(0, &csv));
+                continue;
+            }
+            let path = self.loaded.dir_of(0).join(entry.path());
+            match bt_plan::values::read(&path) {
+                // File values are plain text: `${...}` in them is not filled in.
+                Ok(values) => compiled.values.extend(values.iter().map(|(key, value)| (self.slot(key), Tpl::literal(value)))),
+                Err(reason) => self.errors.push(format!("profile file {} {reason}", path.display())),
+            }
+        }
+        compiled.values.extend(profile.variables.iter().map(|(key, value)| (self.slot(key), self.tpl(&value.as_text()))));
+        compiled
+    }
 }
 
 impl Compiler<'_> {
