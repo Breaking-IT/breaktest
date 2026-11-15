@@ -1,10 +1,8 @@
 import { Decoration, MatchDecorator, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { syntaxTree } from "@codemirror/language";
 
-const variable = Decoration.mark({
-  class: "cm-bt-variable",
-  attributes: { title: "BreakTest variable / expression" },
-});
+// No title attribute: the hover tooltip (yaml-navigate.ts) explains the variable.
+const variable = Decoration.mark({ class: "cm-bt-variable" });
 
 // Match inside YAML strings too: YAML itself treats interpolation as plain string text.
 // Restrict work to visible text so large imported recordings remain responsive.

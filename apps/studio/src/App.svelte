@@ -23,6 +23,7 @@
   import HarWizard from "./lib/HarWizard.svelte";
   import Backdrop from "./lib/Backdrop.svelte";
   import { readRecentPlans, storeRecentPlans, type RecentPlan } from "./lib/recent-plans";
+  import type { EditorProject } from "./lib/yaml-refs";
 
   let recentPlans = $state<RecentPlan[]>(readRecentPlans());
   let opening = $state(false);
@@ -179,6 +180,14 @@
     if (abs === plan) return "";
     return base && abs.startsWith(`${base}/`) ? abs.slice(base.length + 1) : null;
   }
+  // YAML editor integration: the editor reads other files of the plan for hover and completion,
+  // and go-to-definition opens them here.
+  const editorProject = $derived<EditorProject | undefined>(api && plan ? {
+    file: activeFile, mainLabel: plan.split(/[\\/]/).pop(),
+    files: (function all(list: FileEntry[]): string[] { return list.flatMap((f) => f.dir ? all(f.children) : [absOf(f.path) === plan ? "" : f.path]); })(files),
+    read: (file) => file === activeFile ? Promise.resolve(text) : others[absOf(file)] ? Promise.resolve(others[absOf(file)].text) : api!.readFile(absOf(file)),
+    open: async (file, line) => { try { await switchFile(absOf(file) === plan ? "" : file); queueMicrotask(() => yamlEditor?.goToLine(line)); } catch (error) { message = String(error); } },
+  } : undefined);
   async function refreshFiles() {
     if (!api || plan === null) return;
     try { files = await api.listFiles(base); } catch { files = []; }
@@ -775,7 +784,7 @@
       {/snippet}
       {#snippet editor()}
         <div class="pane" class:hidden={!textView}>
-          <Editor bind:this={yamlEditor} {text} diagnostics={activeDiagnostics} onChange={changed} />
+          <Editor bind:this={yamlEditor} {text} diagnostics={activeDiagnostics} onChange={changed} project={editorProject} />
         </div>
         {#if !textView}<div class="pane"><Inspector node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} api={api!} planPath={plan!} onEdit={changed} /></div>{/if}
       {/snippet}
