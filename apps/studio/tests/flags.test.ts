@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { flagKeys, flagMarks, stepFlag, explorerOrder, newFlag, type FlagSet } from "../src/lib/plan-flags.ts";
+import { flagKeys, flagMarks, stepFlag, explorerOrder, newFlag, elementKinds, type FlagSet } from "../src/lib/plan-flags.ts";
 import { searchFiles, groupHits, hitLine, hitFileLine, replaceInFiles, type SearchOptions } from "../src/lib/search-plan.ts";
 
 const node = (kind: string, path: string[], label: string, file?: string, children: any[] = []) => ({ kind, path, label, detail: "", line: 1, children, ...(file ? { file } : {}) });
@@ -122,4 +122,12 @@ test("results group by flow and element, and show the matching line with the rep
   const whole = searchFiles(files, nodes, { ...options, query: "pay", wholeWord: true }).hits.map((h) => h.value);
   assert.ok(whole.includes("Pay") && whole.includes("/api/pay"), "a slash is a word boundary");
   assert.ok(!searchFiles(files, nodes, { ...options, query: "pa", wholeWord: true }).hits.length);
+});
+
+test("the flag panel's kinds come from one pass over the outline", () => {
+  assert.deepEqual(elementKinds(nodes), ["flow", "headerProfile", "profile", "request", "test", "transaction", "workload"]);
+  const big = [node("flow", ["flows", "f"], "F", undefined, Array.from({ length: 5000 }, (_, i) => node(i % 2 ? "request" : "think", ["flows", "f", "steps", String(i), "request"], `R${i}`)))];
+  const start = performance.now();
+  assert.deepEqual(elementKinds(big), ["flow", "request", "think"]);
+  assert.ok(performance.now() - start < 100);
 });

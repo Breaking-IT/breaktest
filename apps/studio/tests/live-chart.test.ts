@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { shownTime, lineUntil, xDomain, yTarget, easeTop, polyline, WINDOW_SECONDS } from '../src/lib/live-chart.ts';
+import { shownTime, lineUntil, xDomain, yTarget, easeTop, polyline, moving, WINDOW_SECONDS } from '../src/lib/live-chart.ts';
 
 const reports = [{ t: 1, v: 10 }, { t: 2, v: 20 }, { t: 3, v: 40 }];
 
@@ -51,4 +51,15 @@ test('polyline draws what is in view in the box', () => {
   assert.equal(polyline([{ t: 0, v: 0 }, { t: 10, v: 10 }], [0, 10], 10, 400, 70), '0.0,68.0 400.0,4.0');
   const scrolled = polyline([{ t: 0, v: 1 }, { t: 1, v: 1 }, { t: 5, v: 1 }, { t: 9, v: 1 }], [4, 8], 2, 400, 70);
   assert.equal(scrolled.split(' ').length, 3, 'the point before the window, the one in it, the one after');
+});
+
+test('the chart idles once the line reached the newest report and the axis settled', () => {
+  const points = [{ t: 1, v: 10 }, { t: 2, v: 20 }];
+  assert.equal(moving(points, 1.5, 22, 22), true, 'the line still grows toward the newest report');
+  assert.equal(moving(points, 2, 15, 22), true, 'the y axis still eases');
+  assert.equal(moving(points, 2, 22, 22), false, 'nothing changes on screen until the next report');
+  let top = 15, frames = 0;
+  while (moving(points, 2, top, 22) && frames < 1000) { top = easeTop(top, 22, 16); frames++; }
+  assert.ok(frames < 200, `settles after ${frames} frames`);
+  assert.equal(moving([], 0, 1, 1), false);
 });

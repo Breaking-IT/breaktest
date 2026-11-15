@@ -21,14 +21,15 @@ export function parsed(text: string): Document.Parsed {
   return doc;
 }
 
-/** A document of `text` the caller may change. The shared one is handed over (and dropped from
- * the cache) rather than copied: copying a document costs about as much as parsing it, and an
- * edit replaces the text anyway. */
+/** A document of `text` the caller may change: never the shared one. Readers (the inspector's
+ * forms, the editor's index) hold the shared document for as long as their text stays the
+ * same, also while an explorer edit is shown before its text follows; changing that document,
+ * or an edit failing half-way through it, would make them read a plan that is not the text. A
+ * copy of a parsed document costs about half a parse. */
 export function editable(text: string): Document.Parsed {
   const doc = cache.get(text);
   if (!doc) return timed("parse", () => parseDocument(text));
-  cache.delete(text);
-  return doc;
+  return timed("clone", () => doc.clone() as Document.Parsed);
 }
 
 /** Whether a document uses aliases (`*name`), which an edit can put before their anchor. */
