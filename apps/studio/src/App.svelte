@@ -6,6 +6,9 @@
   import { moveNode, insertNode, insertFileOf, planLevel, toggleEnabled, canDisable, removeNode, duplicateNode, setDefaultProfile, newItemFile, type Placement } from "./lib/plan-edit";
   import Recordings from "./lib/Recordings.svelte";
   import PlanSearch from "./lib/PlanSearch.svelte";
+  import FlagPanel from "./lib/FlagPanel.svelte";
+  import { flagKeys, flagMarks, flagColor, newFlag, stepFlag, explorerOrder, type FlagSet } from "./lib/plan-flags";
+  import type { PlanFile, SearchHit } from "./lib/search-plan";
   import Workspace from "./lib/Workspace.svelte";
   import Assistant from "./lib/Assistant.svelte";
   import { invoke } from "@tauri-apps/api/core";
@@ -20,6 +23,7 @@
   import Outline from "./lib/Outline.svelte";
   import Inspector from "./lib/Inspector.svelte";
   import Results from "./lib/Results.svelte";
+  import Dropdown from "./lib/Dropdown.svelte";
   import Palette, { type Command } from "./lib/Palette.svelte";
   import {inlineScriptFiles} from "./lib/script-storage";
   import HarWizard from "./lib/HarWizard.svelte";
@@ -61,7 +65,12 @@
   $effect(() => localStorage.setItem("bt-validate-on-error", validateOnError));
   // The files beside the plan, for the explorer's file tree.
   let files = $state<FileEntry[]>([]);
+  // Flags set by hand from the explorer's menu; they clear when the plan changes.
   let flags = $state<string[]>([]);
+  // Pattern flags: they follow the plan as it changes, and are never saved.
+  let flagSets = $state<FlagSet[]>([]);
+  let flagsOpen = $state(false);
+  let flagResults = $state<Record<number, { keys: string[]; error?: string }>>({});
   let selected = $state<OutlineNode | null>(null);
   let message = $state("");
 
@@ -383,7 +392,7 @@
     plan = path = null;
     activeFile = ""; others = {}; text = savedText = checkedText = "";
     checked = { name: null, diagnostics: [], outline: [], tests: [] };
-    selected = null; flags = []; jmx = null; jmxOpen = false; files = []; message = "";
+    selected = null; flags = []; flagSets = []; flagsOpen = false; searchOpen = false; jmx = null; jmxOpen = false; files = []; message = "";
   }
 
   // The application menu (and its shortcuts) run the same actions as the buttons.
@@ -731,11 +740,65 @@
     if (node) await select(node);
   }
 
-  function nextFlag() {
-    const flagged = flatten(checked.outline).filter(({node})=>flags.includes(nodeKey(node)));
-    if (!flagged.length) return;
-    const index = flagged.findIndex(({node})=>selected!==null&&nodeKey(node)===nodeKey(selected));
-    void select(flagged[(index+1)%flagged.length].node);
+  /** Every YAML file of the plan with its current text: the editor's, unsaved, or on disk. */
+  async function planFiles(): Promise<PlanFile[]> {
+    if (!api || plan === null) return [];
+    const names = new Set<string>([""]);
+    for (const node of checked.outline) if (node.file && node.kind !== "file" && /\.ya?ml$/i.test(node.file)) names.add(node.file);
+    if (activeFile && /\.ya?ml$/i.test(activeFile)) names.add(activeFile);
+    return Promise.all([...names].map(async (file) => ({ file, text: file === activeFile ? text : others[absOf(file)]?.text ?? await api!.readFile(absOf(file)) })));
+  }
+  /** Puts new text in files of the plan (Search / Replace): the editor's file as an edit, the
+   * others as unsaved buffers, as when they were edited in the editor. */
+  async function editFiles(changes: Record<string, string>) {
+    for (const [file, next] of Object.entries(changes)) {
+      if (file === activeFile) { changed(next); continue; }
+      const abs = absOf(file);
+      const saved = others[abs]?.saved ?? await api!.readFile(abs);
+      others[abs] = { text: next, saved };
+      flags = []; revision++;
+    }
+    clearTimeout(checkTimer); await recheck();
+  }
+  async function goToHit(hit: SearchHit, line: number) {
+    const node = findNode(checked.outline, nodeKey({ file: hit.file || undefined, path: hit.owner.path }));
+    if (node) await select(node);
+    else if (hit.file !== activeFile) { try { await switchFile(hit.file); } catch (error) { message = String(error); return; } }
+    if (view === "yaml" || !node) { view = "yaml"; queueMicrotask(() => yamlEditor?.goToLine(line)); }
+  }
+  // The elements each pattern flag matches, again whenever the plan's outline changes.
+  let flagRound = 0;
+  $effect(() => {
+    const sets = $state.snapshot(flagSets) as FlagSet[];
+    const outline = tree;
+    const round = ++flagRound;
+    const timer = setTimeout(async () => {
+      let found: PlanFile[] = [];
+      if (sets.some((set) => set.mode === "fields" && set.query.trim())) { try { found = await planFiles(); } catch { found = []; } }
+      if (round !== flagRound) return;
+      const next: Record<number, { keys: string[]; error?: string }> = {};
+      for (const set of sets) {
+        try { next[set.id] = { keys: flagKeys(set, outline, found) }; }
+        catch (error) { next[set.id] = { keys: [], error: error instanceof Error ? error.message.replace(/^Invalid regular expression: /, "") : String(error) }; }
+      }
+      flagResults = next;
+    }, 120);
+    return () => clearTimeout(timer);
+  });
+  const flagMarksByKey = $derived(flagMarks(tree, [
+    ...flagSets.filter((set) => set.query.trim()).map((set) => ({ color: flagColor(set.color), keys: flagResults[set.id]?.keys ?? [] })),
+    { color: "var(--accent)", keys: flags },
+  ]));
+  const flagCount = $derived(Object.values(flagMarksByKey).filter((mark) => mark.colors.length).length);
+  function openFlags() {
+    if (!flagSets.length) flagSets = [newFlag([])];
+    flagsOpen = true;
+  }
+  /** Selects the next or previous flagged element in explorer order. */
+  function stepToFlag(keys: string[], delta: 1 | -1) {
+    const key = stepFlag(explorerOrder(tree), keys, selected ? nodeKey(selected) : null, delta);
+    const node = key ? findNode(tree, key) : null;
+    if (node) void select(node);
   }
 
   async function nextProblem() {
@@ -754,7 +817,8 @@
   const commands = $derived<Command[]>([
     { id: "ask-ai", title: "Open agent chat", run: () => (assistantOpen = true) },
     { id: "inline-scripts", title: "Store all JavaScript inline in YAML", run: inlineAllScripts },
-    { id: "search-plan", title: "Search, flags and replace", keys: `${mod}⇧F`, run: () => (searchOpen = true) },
+    { id: "search-plan", title: "Search / Replace", hint: "text in every file of the plan", keys: `${mod}⇧F`, run: () => (searchOpen = true) },
+    { id: "flag-plan", title: "Flag elements", hint: "highlight what matches a pattern in the plan explorer", run: openFlags },
     { id: "validate", title: "Validate", hint: "run every flow once and show each request", keys: `${mod}↵`, run: () => start(true) },
     { id: "run", title: "Run", hint: "start the load of a test", keys: `${mod}R`, run: runPressed },
     { id: "stop", title: "Stop", keys: `${mod}.`, run: stop },
@@ -781,7 +845,7 @@
   function keydown(event: KeyboardEvent) {
     if ((event.target as HTMLElement)?.closest(".agent-chat")) return;
     const command = event.metaKey || event.ctrlKey;
-    const typing = (event.target as HTMLElement)?.closest("input, select, textarea, .cm-editor") !== null;
+    const typing = (event.target as HTMLElement)?.closest("input, select, textarea, .cm-editor, .dropdown") !== null;
     if (command) {
       // The same ids as the application menu, which shows these shortcuts.
       if (event.shiftKey && event.key.toLowerCase() === "f") { event.preventDefault(); runMenu("find-replace", "keyboard"); return; }
@@ -850,9 +914,7 @@
       </div>
       <div class="joined" title="Validate runs every flow once. Choose whether it carries on after a failed request or stops at the first one.">
         <button onclick={() => start(true)} disabled={running}>Validate <kbd>{mod}↵</kbd></button>
-        <select aria-label="When a request fails during validation" bind:value={validateOnError} disabled={running}>
-          <option value="continue">continue on error</option><option value="stop">stop on error</option>
-        </select>
+        <Dropdown class="joined-end" aria-label="When a request fails during validation" bind:value={validateOnError} disabled={running} options={[{ value: "continue", label: "continue on error" }, { value: "stop", label: "stop on error" }]} />
       </div>
       {#if running}
         <button onclick={stop} disabled={stopping}>{stopping ? "Finishing…" : "Stop"} <kbd>{mod}.</kbd></button>
@@ -876,13 +938,11 @@
   {#if path}
     <div class="run-settings">
       <button onclick={inlineAllScripts} disabled={running} title="Embed all referenced JavaScript in this YAML plan">Inline all scripts</button>
-      <button onclick={()=>searchOpen=true}>Search / Replace{flags.length ? ` · ⚑ ${flags.length}` : ""}</button>
-      {#if flags.length}<button onclick={nextFlag}>Next flag</button><button onclick={()=>flags=[]}>Clear flags</button>{/if}
+      <button class:on={searchOpen} onclick={() => (searchOpen = !searchOpen)} title="Find and replace text in the plan ({mod}⇧F)">Search / Replace</button>
+      <button class:on={flagsOpen} onclick={() => (flagsOpen ? (flagsOpen = false) : openFlags())} title="Highlight elements that match a pattern in the plan explorer">⚑ Flags{flagCount ? ` · ${flagCount}` : ""}</button>
       <span title={engineInfo || "Validate and Run launch the standalone bt process"}>{isPreview ? "Preview engine (simulated)" : engineInfo || "Standalone bt engine"}</span>
       <span class="spacer"></span>
-      <label class="run-error">Run on error <select aria-label="On error during a load run" bind:value={onError} disabled={running} title="What a user does after a failed request in a load run">
-        <option value="plan">as each flow says</option><option value="continue">continue</option><option value="stop">end the iteration</option><option value="stopUser">stop the user</option><option value="stopTest">stop the test</option>
-      </select></label>
+      <label class="run-error">Run on error <Dropdown aria-label="On error during a load run" bind:value={onError} disabled={running} unset={onError === "plan"} title="What a user does after a failed request in a load run" options={[{ value: "plan", label: "as each flow says" }, { value: "continue", label: "continue" }, { value: "stop", label: "end the iteration" }, { value: "stopUser", label: "stop the user" }, { value: "stopTest", label: "stop the test" }]} /></label>
       {#if summary?.csv?.error}<span class="bad" title={summary.csv.error}>CSV incomplete: {summary.csv.error}</span>{:else if summary?.csv?.rows !== undefined}<span>{summary.csv.rows} CSV rows saved</span>{/if}
       <button onclick={chooseCsv} disabled={running}>CSV results…</button>
       <span class="csv-path" title={csv ?? "CSV output is off"}>{csv ?? "Off"}</span>
@@ -928,7 +988,8 @@
   {:else}
     <Workspace bind:this={workspace} showChat={assistantOpen}>
       {#snippet outline()}
-        {#key plan}<Outline nodes={tree} onRemove={removeItem} onDuplicate={duplicateItem} onDefaultProfile={makeDefaultProfile} selected={selected ? nodeKey(selected) : ""} onSelect={select} onMove={move} onAdd={add} onNew={newPlan} onToggleEnabled={toggleNode} {flags} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={text === checkedText} />{/key}
+        {#if flagsOpen}<FlagPanel bind:sets={flagSets} results={flagResults} selectedKey={selected ? nodeKey(selected) : null} kinds={[...new Set(explorerOrder(checked.outline).map((key) => findNode(checked.outline, key)?.kind ?? ""))].filter((kind) => kind && kind !== "file").sort()} manual={flags.length} onStep={stepToFlag} onClearManual={() => (flags = [])} onClose={() => (flagsOpen = false)} />{/if}
+        {#key plan}<Outline nodes={tree} onRemove={removeItem} onDuplicate={duplicateItem} onDefaultProfile={makeDefaultProfile} selected={selected ? nodeKey(selected) : ""} onSelect={select} onMove={move} onAdd={add} onNew={newPlan} onToggleEnabled={toggleNode} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={text === checkedText} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
       {/snippet}
       {#snippet editor()}
@@ -954,7 +1015,7 @@
   {/if}
 </div>
 
-{#if searchOpen}<PlanSearch {text} nodes={checked.outline.filter((n) => (n.file ?? "") === activeFile)} {selected} current={text===checkedText} onEdit={changed} onFlags={(next)=>flags=next} onGo={(hit)=>{selected={...hit.owner,file:activeFile||undefined};view="yaml";queueMicrotask(()=>yamlEditor?.goToLine(hit.line));}} onClose={()=>searchOpen=false}/>{/if}
+{#if searchOpen && path}<PlanSearch nodes={checked.outline} {selected} {activeFile} project={!!root} {revision} loadFiles={planFiles} onEditFiles={editFiles} onGo={goToHit} onClose={() => (searchOpen = false)} />{/if}
 
 {#if palette}<Palette {commands} onClose={() => (palette = false)} />{/if}
 
@@ -1034,9 +1095,7 @@
         {#if agents.length && translatable(jmx.report).length}
           <div class="translate-row">
             {#if agents.length > 1}
-              <select aria-label="Agent to translate with" bind:value={translator} disabled={translating}>
-                {#each agents as agent (agent)}<option value={agent}>{agent === "codex" ? "Codex" : "Claude Code"}</option>{/each}
-              </select>
+              <Dropdown aria-label="Agent to translate with" bind:value={translator} disabled={translating} options={agents.map((agent) => ({ value: agent, label: agent === "codex" ? "Codex" : "Claude Code" }))} />
             {/if}
             <button onclick={translateScripts} disabled={translating || !translator}>
               {translating ? "Translating…" : `Translate ${translatable(jmx.report).length} script${translatable(jmx.report).length === 1 ? "" : "s"} to JavaScript${agents.length === 1 ? ` with ${translator === "codex" ? "Codex" : "Claude Code"}` : ""}`}
@@ -1091,7 +1150,8 @@
   .app.has-plan { grid-template-rows: 44px 34px minmax(0, 1fr) 26px; }
   .run-settings { display: flex; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid var(--line); font-size: 11px; min-width: 0; }
   .run-settings > span:first-child, .csv-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40%; }
-  .run-settings button, .run-settings select { font-size: 11px; padding: 2px 6px; }
+  .run-settings button, .run-settings :global(.dropdown) { font-size: 11px; padding: 2px 6px; }
+  .run-settings button.on { background: var(--select); border-color: var(--accent); }
   .run-error { display: flex; align-items: center; gap: 6px; color: var(--dim); }
   .joined { display: flex; }
   .run-picker { position: relative; }
@@ -1100,7 +1160,7 @@
   .run-menu button { justify-content: space-between; gap: 16px; border: 0; padding: 6px 10px; }
   .run-menu .dim { color: var(--dim); font-size: 11px; }
   .joined button { border-radius: 6px 0 0 6px; }
-  .joined select { border-radius: 0 6px 6px 0; border-left: 0; background: var(--raised); color: var(--dim); font-size: 12px; }
+  .joined :global(.dropdown.joined-end) { border-radius: 0 6px 6px 0; border-left: 0; background: var(--raised); font-size: 12px; padding-top: 4px; padding-bottom: 4px; }
 
   .bar {
     grid-column: 1 / -1;

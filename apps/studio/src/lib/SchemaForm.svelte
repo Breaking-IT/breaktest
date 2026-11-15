@@ -2,6 +2,7 @@
   import {parseDocument, type Document} from 'yaml';
   import { writeYaml } from "./yaml-write.ts";
   import SchemaForm from './SchemaForm.svelte';
+  import Dropdown from './Dropdown.svelte';
   import {arrayItemSeed, schemaAt, schemaVariants, formVariants, formDefault, variantIndex, variantLabel, initialValue, fieldLabel, fieldValue, editFormValue, addFormItem, renameFormKey, type FormSchema, type FormPath} from './form-schema';
   let {text, path, onEdit, definition, label = '', required = false, only, exclude = [], depth = 0, document, bare = false, inDetails = false, inherited}: {inherited?:any; text:string; path:FormPath; onEdit:(text:string)=>void; definition?:FormSchema; label?:string; required?:boolean; only?:string[]; exclude?:string[]; depth?:number; document?:Document; bare?:boolean; inDetails?:boolean} = $props();
   const spec = $derived(definition ?? schemaAt(path));
@@ -59,9 +60,8 @@
 
 {#snippet control()}
   {#if choices.length}
-    <select class:unset={plain === undefined} aria-label={label || 'Value'} value={plain === undefined ? '' : String(plain)} onchange={e=>e.currentTarget.value === '' ? act(()=>editFormValue(text,path,undefined,true)) : change(e.currentTarget.value)}>
-      <option value="">{required ? 'Choose…' : fallback === undefined ? 'Default' : `${inheritedScalar ? 'From profile' : 'Default'} (${fallback})`}</option>{#each choices as choice}<option value={String(choice)}>{String(choice)}</option>{/each}
-    </select>
+    <Dropdown unset={plain === undefined} aria-label={label || 'Value'} value={plain === undefined ? '' : String(plain)} onchange={v=>v === '' ? act(()=>editFormValue(text,path,undefined,true)) : change(v)}
+      options={[{value:'',label:required ? 'Choose…' : fallback === undefined ? 'Default' : `${inheritedScalar ? 'From profile' : 'Default'} (${fallback})`}, ...choices.map(choice=>({value:String(choice),label:String(choice)}))]}/>
   {:else}
     <input aria-label={label || 'Value'} value={plain === undefined || plain === null ? '' : String(plain)} placeholder={fallback === undefined ? '' : String(fallback)} onchange={e=>e.currentTarget.value === '' && !required && plain !== undefined ? act(()=>editFormValue(text,path,undefined,true)) : change(e.currentTarget.value)}/>
   {/if}
@@ -86,14 +86,14 @@
   {/if}
   {#if active.description && depth > 0}<p class="hint">{active.description}</p>{/if}
   {#if mixed}
-    <div class="row"><span class="name">Value type</span><div class="control"><select aria-label={`${label} value type`} value={index} onchange={e=>act(()=>editFormValue(text,path,initialValue(variants[Number(e.currentTarget.value)])))}>{#each variants as variant, i}<option value={i}>{variantLabel(variant)}</option>{/each}</select></div></div>
+    <div class="row"><span class="name">Value type</span><div class="control"><Dropdown aria-label={`${label} value type`} value={String(index)} onchange={v=>act(()=>editFormValue(text,path,initialValue(variants[Number(v)])))} options={variants.map((variant,i)=>({value:String(i),label:variantLabel(variant)}))}/></div></div>
   {/if}
   {#if object}
     {#if extractor}
-      <div class="row"><span class="name">Extract using</span><div class="control"><select aria-label="Extract using" value={extractionKind} onchange={e=>selectExtractor(e.currentTarget.value)}>{#each extractorKinds as kind}<option value={kind}>{({whole:'Whole source',regex:'Regular expression',jsonpath:'JSONPath',header:'Header',css:'CSS selector',xpath:'XPath',boundary:'Left / right boundaries'} as Record<string,string>)[kind]}</option>{/each}</select></div></div>
+      <div class="row"><span class="name">Extract using</span><div class="control"><Dropdown aria-label="Extract using" value={extractionKind} onchange={v=>selectExtractor(v)} options={extractorKinds.map(kind=>({value:kind,label:({whole:'Whole source',regex:'Regular expression',jsonpath:'JSONPath',header:'Header',css:'CSS selector',xpath:'XPath',boundary:'Left / right boundaries'} as Record<string,string>)[kind]}))}/></div></div>
     {/if}
     {#if assertion}
-      <div class="row"><span class="name">Add a check</span><div class="control"><select aria-label="Add a check" value="" onchange={e=>addCheck(e.currentTarget.value)}><option value="">Choose a check…</option>{#each Object.keys(active.properties).filter(k=>k!=='in' && plain?.[k]===undefined) as key}<option value={key}>{fieldLabel(key)}</option>{/each}</select></div></div>
+      <div class="row"><span class="name">Add a check</span><div class="control"><Dropdown aria-label="Add a check" value="" placeholder="Choose a check…" onchange={v=>addCheck(v)} options={Object.keys(active.properties).filter(k=>k!=='in' && plain?.[k]===undefined).map(key=>({value:key,label:fieldLabel(key)}))}/></div></div>
     {/if}
     {#each fields as [key, child] (key)}
       {@const childObject = schemaVariants(child).some(v => v.properties || ['object','array'].includes(v.type))}
@@ -143,7 +143,7 @@
   .row{display:grid;grid-template-columns:minmax(110px,190px) minmax(0,1fr);gap:4px 12px;align-items:start;margin:6px 0;min-width:0}
   .name{padding-top:6px;font-size:12px;color:var(--text);overflow-wrap:anywhere}.name.set{color:var(--text)}.name i{color:var(--warn);font-style:normal;margin-left:3px}
   .control{min-width:0}.control.wide{grid-column:1 / -1}
-  .control :global(input),.control :global(select){width:100%;max-width:440px;min-width:0}
+  .control :global(input),.control :global(.dropdown){width:100%;max-width:440px;min-width:0}
   .heading{display:flex;gap:8px;align-items:baseline;margin-bottom:4px;font-size:12px}.heading button{margin-left:auto;font-size:11px;padding:1px 5px}
   .hint{color:var(--dim);font-size:11px;line-height:1.4;margin:3px 0 0;white-space:normal;max-width:560px}
   .schema-field>.hint{margin:0 0 6px}
@@ -152,7 +152,7 @@
   .map-key{display:flex;gap:8px;align-items:center}.map-key input{flex:1;min-width:0}
   .map-row{display:grid;grid-template-columns:minmax(110px,190px) minmax(0,1fr) 28px;gap:6px 12px;align-items:center;margin:5px 0}
   .map-row.list{grid-template-columns:minmax(0,1fr) 28px}
-  .map-row :global(input),.map-row :global(select){width:100%;min-width:0}
+  .map-row :global(input),.map-row :global(.dropdown){width:100%;min-width:0}
   .remove{padding:0;justify-content:center;color:var(--dim);height:26px}
   .add{color:var(--accent);font-size:12px;padding-left:0}.error{color:var(--bad);font-size:12px;margin:3px 0 0}
   @container (max-width: 520px){.row{grid-template-columns:minmax(0,1fr)}.name{padding-top:0}}
