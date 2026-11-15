@@ -152,6 +152,22 @@ on a negotiated HTTPS connection and headers changed by JavaScript. Case-insensi
 header merging still applies: request headers override profiles and defaults. HTTP/2 and
 HTTP/3 send lowercase names as required by those protocols.
 
+### Redirects
+JMeter: HTTP Request "Follow Redirects" / "Redirect Automatically"
+```yaml
+defaults:
+  http: {followRedirects: true}      # every request
+flows:
+  main:
+    steps:
+      - request: {path: /login, followRedirects: false}   # this one sees the 302 itself
+```
+Redirects are not followed unless asked: without `followRedirects: true` on the request or
+in `defaults.http`, a 301, 302, 303, 307 or 308 is the response the assertions and
+extractors see. When followed (at most 10), the sample sums the exchanges and `url` is the
+URL that answered. JMX import writes `followRedirects: true` on every sampler that follows
+or automatically redirects; HAR and curl imports write the setting in `defaults.http`.
+
 ### Response retention and reporting
 JMeter: HTTPSampler response processing mode and `Sampler.ignore_policy`.
 ```yaml
@@ -675,12 +691,48 @@ are one ASCII byte. UTF-8 records must have the expected number of fields.
 permutation. Users share the immutable rows. End behavior is `recycle` (default),
 `stopUser`, or `stopTest`. The latter is a normal stop, not a failed request.
 
-Memory: no new per-user struct fields. Plans with no user/workload data sources allocate
+Memory: no new per-user struct fields for data steps. Plans with no user/workload data sources allocate
 no cursor storage. User data sources use one 8-byte cursor plus a reserved 8-byte workload
 index per user; workload-only CSV reserves 16 bytes. A workload source compiled first can also reserve
 one extra 8-byte slot before subsequent user-scoped sources. Shared sources keep state on the
 compiled program. Random streams derive each draw from seed/index rather than storing a
 per-user RNG. Parameter mappings and CSV records are shared by all users.
+
+### Profile files
+JMeter: User Defined Variables / property files per environment; a CSVDataSet at the top of
+a thread group.
+```yaml
+profiles:
+  acceptance:
+    default: true
+    variables: {baseUrl: 'https://${host}'}
+    files:
+      - env/acceptance.yaml            # .yaml / .yml / .json / .xml: values become variables
+      - data/users.csv                 # .csv: the first row names the columns
+      - {file: data/orders.csv, sharing: user, onEnd: stopUser}   # a CSV with `csv` options
+```
+A profile names files next to its variables; paths are relative to the plan file (the
+project folder in a project) and `bt pack` packs them. The extension of a plain path says
+what it is; the mapping form is always a CSV file, with every option of the `csv` step.
+
+Value files: a YAML or JSON file holds a mapping; each value becomes a variable named by
+its key, nested mappings by their path (`db: {host: x}` sets `db.host`). A list is an
+error; an empty value is empty text. In an XML file the elements under the root are the
+variables, nested elements by their path, the trimmed text as value; attributes are
+ignored. Values are plain text (`${...}` in a file is not filled in), set when a user
+starts, files in order, then the profile's own `variables`, which win on a clash and can
+use file values. A name set twice in one file is an error.
+
+CSV files: a user under the profile reads the next row of each file when it starts (so a
+flow's `setup` sees it) and again at the start of every later iteration, as a `csv` step
+at the top of the flow would. Test `setup`/`teardown` flows read a row too, under the
+profile they run with. Only the files of the profile a user runs under are read; a
+profile without CSV files costs nothing per iteration (one pointer per user).
+
+`bt check`: variables and columns of profile files count as set (also for
+`profile-missing-variable`); a missing file is `missing-file`, a file that cannot be read
+or parsed, holds a list, or has another extension is `profile-file`, both at
+`profiles.<name>.files[<i>]`.
 
 ## Scripts (WP6)
 
@@ -842,7 +894,7 @@ What is converted today:
 | HTTP Header Manager at any level, headers on a sampler | request `headers`; headers every request shares move to `defaults.headers` |
 | HTTP Cookie Manager | cookies on; without one, `defaults.cookies.enabled: false` |
 | Thread group, Open Model Thread Group, plugin thread groups with the standard settings; BreakTest tests and workloads | `flows`, `tests` with users, ramp-up, duration, iterations, pacing, error action, new user each iteration; start delay as `startAfter`; BreakTest `threadsPhase(users, seconds)` and open model schedules (`rate`, `random_arrivals`, `even_arrivals`, `pause`) as `stages`; "Run Thread Groups consecutively" as `order: sequence`; `${__P(name,default)}` as its default |
-| HTTP request | `request`: method, `path` or `url`, `query`, `form`, raw `body`, `multipart`, file body, redirects, keep-alive, timeouts, encoding, version |
+| HTTP request | `request`: method, `path` or `url`, `query`, `form`, raw `body`, `multipart`, file body, `followRedirects: true` when the sampler follows redirects, keep-alive, timeouts, encoding, version |
 | Transaction (with BreakTest delay and pacing), Parallel, Loop, If, While, ForEach, Simple controller | `transaction`, `parallel`, `repeat`, `if`, `while`, `forEach`, `group`; simple Groovy and JEXL conditions (`${__groovy("${x}" != "0")}`, `vars.get`, `Math.random() < p`) and the fork's structured conditions become native conditions |
 | Fork Controller (BreakTest fork), bzm Parallel Controller | `background` with its options; `parallel` (in a transaction with `PARENT_SAMPLE`) |
 | Module, Include, Test Fragment, Switch, Random, Interleave, Weighted Switch, Throughput, Runtime, Once Only controller | `call` with `fragments`, `choose`, `percent`, `timeBox`, `once`; Random Order and Critical Section become a `group` with a review note |

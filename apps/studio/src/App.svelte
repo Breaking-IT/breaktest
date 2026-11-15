@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { backend, isPreview, nodeKey, type Backend, type Checked, type ImportNote, type JmxImported, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
+  import { backend, isPreview, nodeKey, fileNodes, type FileEntry, type Backend, type Checked, type ImportNote, type JmxImported, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
   import { groupNotes, noteTarget } from "./lib/jmx-report";
-  import { moveNode, insertNode, toggleEnabled, type Placement } from "./lib/plan-edit";
+  import { moveNode, insertNode, toggleEnabled, removeNode, setDefaultProfile, type Placement } from "./lib/plan-edit";
   import PlanSearch from "./lib/PlanSearch.svelte";
   import Workspace from "./lib/Workspace.svelte";
   import Assistant from "./lib/Assistant.svelte";
@@ -50,6 +50,11 @@
   let view = $state<"yaml" | "ui">("yaml");
   let searchOpen = $state(false);
   let onError = $state("plan");
+  // Validation either shows every failure or stops at the first one, whatever the plan says.
+  let validateOnError = $state<"continue" | "stop">(localStorage.getItem("bt-validate-on-error") === "stop" ? "stop" : "continue");
+  $effect(() => localStorage.setItem("bt-validate-on-error", validateOnError));
+  // The files beside the plan, for the explorer's file tree.
+  let files = $state<FileEntry[]>([]);
   let flags = $state<string[]>([]);
   let selected = $state<OutlineNode | null>(null);
   let message = $state("");
@@ -108,7 +113,7 @@
     void listen<{path:string;files:string[]}>("bt-agent-files", ({payload}) => {
       if (payload.path !== plan) return;
       for (const file of payload.files) if (others[file] && others[file].text === others[file].saved) delete others[file];
-      clearTimeout(checkTimer); void recheck();
+      clearTimeout(checkTimer); void recheck(); void refreshFiles();
     }).then(keep);
     void listen<{path:string;result:{state:string;events:any[];exit:string|null}}>("bt-agent-validation", ({payload}) => {
       if (payload.path !== plan) return;
@@ -160,15 +165,25 @@
 
   const dirty = $derived(text !== savedText || Object.values(others).some((o) => o.text !== o.saved));
   const root = $derived(checked.root ?? null);
-  /** Absolute path of a file of the open plan: relative to the project, empty for the plan. */
+  /** The folder files are named from: the project folder, or the folder of a plan file. */
+  const base = $derived(root ?? (plan?.replace(/[\\/]?[^\\/]*$/, "") ?? ""));
+  /** The explorer's tree: the plan's outline, then the files beside it. */
+  const tree = $derived([...checked.outline.filter((n) => n.kind !== "file"), ...fileNodes(files)]);
+  /** Absolute path of a file of the open plan: relative to its folder, empty for the plan. */
   function absOf(file: string): string {
-    return file && root ? `${root}/${file}` : plan!;
+    return file ? (base ? `${base}/${file}` : file) : plan!;
   }
-  /** The project-relative name of an absolute path, empty for the plan file. */
+  /** The name of an absolute path relative to the plan's folder, empty for the plan file. */
   function fileOf(abs: string): string | null {
     if (abs === plan) return "";
-    return root && abs.startsWith(`${root}/`) ? abs.slice(root.length + 1) : null;
+    return base && abs.startsWith(`${base}/`) ? abs.slice(base.length + 1) : null;
   }
+  async function refreshFiles() {
+    if (!api || plan === null) return;
+    try { files = await api.listFiles(base); } catch { files = []; }
+  }
+  // A file picked in the file tree shows as text in either mode.
+  const textView = $derived(view === "yaml" || selected?.kind === "file");
   const activeDiagnostics = $derived(checked.diagnostics.filter((d) => d.file === path));
   const errors = $derived(checked.diagnostics.filter((d) => d.severity === "error"));
   const warnings = $derived(checked.diagnostics.filter((d) => d.severity === "warning"));
@@ -209,7 +224,7 @@
     checked = result;
     checkedText = snapshot;
     // Keep the selection on the same item when the text around it changed.
-    if (selected) selected = findNode(result.outline, nodeKey(selected));
+    if (selected) selected = findNode(tree, nodeKey(selected));
     if (test && !result.tests.some(([id]) => id === test)) test = null;
   }
 
@@ -234,6 +249,8 @@
       flags = [];
       test = null;
       message = "";
+      files = [];
+      await refreshFiles();
     } catch (error) {
       message = String(error);
     } finally {
@@ -322,6 +339,7 @@
       await api.save(path, text);
       savedText = text;
       message = "Saved";
+      void refreshFiles();
       return true;
     } catch (error) {
       message = String(error);
@@ -349,7 +367,7 @@
     stopping = false;
     engineInfo = "";
     try {
-      await api.start(plan!, test, validate, csv, onError==="plan"?null:onError);
+      await api.start(plan!, test, validate, csv, validate ? (validateOnError === "stop" ? "stopTest" : "continue") : onError==="plan"?null:onError);
     } catch (error) {
       running = false;
       logs = [String(error)];
@@ -408,9 +426,10 @@
   async function add(target: OutlineNode | null, kind: string, placement: Placement) {
     if (root && (kind === "flow" || kind === "fragment")) return addFile(kind);
     try {
-      if (target && (target.file ?? "") !== activeFile) await switchFile(target.file ?? "");
+      // Tests, profiles and a single-file plan's flows are written in the plan file.
+      if ((target?.file ?? "") !== activeFile) await switchFile(target?.file ?? "");
       if (text !== checkedText) throw new Error("Wait for the outline to finish updating.");
-      const result = insertNode(text, target, kind, placement);
+      const result = insertNode(text, target, kind, placement, checked.outline.find((n) => n.kind === "flow")?.detail);
       changed(result.text); clearTimeout(checkTimer); await recheck();
       const node = findNode(checked.outline, nodeKey({ file: activeFile, path: result.path }));
       if (node) select(node);
@@ -428,7 +447,7 @@
     const body = kind === "flow" ? `name: New flow\nsteps: []\n` : `steps: []\n`;
     try {
       await api.save(`${root}/${folder}/${id}.yaml`, body);
-      clearTimeout(checkTimer); await recheck();
+      clearTimeout(checkTimer); await recheck(); await refreshFiles();
       const node = checked.outline.find((n) => n.file === `${folder}/${id}.yaml`);
       if (node) await select(node);
       message = `Created ${folder}/${id}.yaml`;
@@ -476,9 +495,50 @@
     } catch (error) { message = String(error); }
   }
 
+  /** Takes an item out of the plan. A file (a flow of a project, a data file) is deleted from
+   * disk, after a question. */
+  async function removeItem(node: OutlineNode) {
+    if (!api) return;
+    try {
+      if (node.kind === "file" || (node.file && !node.path.length)) {
+        const target = absOf(node.file!);
+        if (target === plan) throw new Error("The plan file itself cannot be deleted here.");
+        if (!(await api.confirm(`Delete ${node.file}? This cannot be undone.`))) return;
+        if (path === target) await switchFile("");
+        delete others[target];
+        await api.deleteFile(target);
+        selected = null;
+        await refreshFiles(); clearTimeout(checkTimer); await recheck();
+        message = `Deleted ${node.file}`;
+        return;
+      }
+      if ((node.file ?? "") !== activeFile) await switchFile(node.file ?? "");
+      if (text !== checkedText) throw new Error("Wait for the outline to finish updating.");
+      changed(removeNode(text, node));
+      selected = null;
+      clearTimeout(checkTimer); await recheck();
+      message = `Removed ${node.label}`;
+    } catch (error) { message = String(error); }
+  }
+
+  async function makeDefaultProfile(node: OutlineNode) {
+    try {
+      if ((node.file ?? "") !== activeFile) await switchFile(node.file ?? "");
+      if (text !== checkedText) throw new Error("Wait for the outline to finish updating.");
+      changed(setDefaultProfile(text, node.path[1])); clearTimeout(checkTimer); await recheck();
+      message = `${node.label} is the default profile`;
+    } catch (error) { message = String(error); }
+  }
+
   async function select(node: OutlineNode) {
-    // Files under data/, scripts/ and so on are listed, not edited here.
-    if (node.kind === "file") { selected = node; message = node.file ?? ""; return; }
+    if (node.kind === "folder") return;
+    // A file opens as text, like in an IDE; the plan file itself is the plan.
+    if (node.kind === "file") {
+      if (Number(node.detail) > 2_000_000) { message = `${node.file} is too large to edit here`; return; }
+      try { await switchFile(absOf(node.file!) === plan ? "" : node.file!); } catch (error) { message = String(error); return; }
+      selected = node;
+      return;
+    }
     if ((node.file ?? "") !== activeFile) {
       try { await switchFile(node.file ?? ""); } catch (error) { message = String(error); return; }
     }
@@ -615,7 +675,7 @@
   });
 </script>
 
-<svelte:window onkeydown={keydown} />
+<svelte:window onkeydown={keydown} onfocus={() => void refreshFiles()} />
 
 
 <div class="app" class:has-plan={path !== null}>
@@ -636,10 +696,12 @@
         <option value={null}>Enabled test</option>
         {#each checked.tests as [id] (id)}<option value={id}>{id}</option>{/each}
       </select>
-      <select aria-label="On execution error" bind:value={onError} disabled={running} title="Override error handling for this run">
-        <option value="plan">On error: plan setting</option><option value="continue">On error: continue</option><option value="nextIteration">On error: next iteration</option><option value="stopUser">On error: stop user</option><option value="stopTest">On error: stop test</option>
-      </select>
-      <button onclick={() => start(true)} disabled={running} title="Run every flow once">Validate <kbd>{mod}↵</kbd></button>
+      <div class="joined" title="Validate runs every flow once. Choose whether it carries on after a failed request or stops at the first one.">
+        <button onclick={() => start(true)} disabled={running}>Validate <kbd>{mod}↵</kbd></button>
+        <select aria-label="When a request fails during validation" bind:value={validateOnError} disabled={running}>
+          <option value="continue">continue on error</option><option value="stop">stop on error</option>
+        </select>
+      </div>
       {#if running}
         <button onclick={stop} disabled={stopping}>{stopping ? "Finishing…" : "Stop"} <kbd>{mod}.</kbd></button>
       {:else}
@@ -657,6 +719,9 @@
       {#if flags.length}<button onclick={nextFlag}>Next flag</button><button onclick={()=>flags=[]}>Clear flags</button>{/if}
       <span title={engineInfo || "Validate and Run launch the standalone bt process"}>{isPreview ? "Preview engine (simulated)" : engineInfo || "Standalone bt engine"}</span>
       <span class="spacer"></span>
+      <label class="run-error">Run on error <select aria-label="On error during a load run" bind:value={onError} disabled={running} title="What a user does after a failed request in a load run">
+        <option value="plan">as the plan says</option><option value="continue">continue</option><option value="nextIteration">next iteration</option><option value="stopUser">stop user</option><option value="stopTest">stop test</option>
+      </select></label>
       {#if summary?.csv?.error}<span class="bad" title={summary.csv.error}>CSV incomplete: {summary.csv.error}</span>{:else if summary?.csv?.rows !== undefined}<span>{summary.csv.rows} CSV rows saved</span>{/if}
       <button onclick={chooseCsv} disabled={running}>CSV results…</button>
       <span class="csv-path" title={csv ?? "CSV output is off"}>{csv ?? "Off"}</span>
@@ -702,14 +767,14 @@
   {:else}
     <Workspace bind:this={workspace} showChat={assistantOpen}>
       {#snippet outline()}
-        {#key plan}<Outline nodes={checked.outline} selected={selected ? nodeKey(selected) : ""} onSelect={select} onMove={move} onAdd={add} onNew={newPlan} onToggleEnabled={toggleNode} {flags} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={text === checkedText} />{/key}
+        {#key plan}<Outline nodes={tree} onRemove={removeItem} onDefaultProfile={makeDefaultProfile} selected={selected ? nodeKey(selected) : ""} onSelect={select} onMove={move} onAdd={add} onNew={newPlan} onToggleEnabled={toggleNode} {flags} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={text === checkedText} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
       {/snippet}
       {#snippet editor()}
-        <div class="pane" class:hidden={view !== "yaml"}>
+        <div class="pane" class:hidden={!textView}>
           <Editor bind:this={yamlEditor} {text} diagnostics={activeDiagnostics} onChange={changed} />
         </div>
-        {#if view === "ui"}<div class="pane"><Inspector node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} api={api!} planPath={plan!} onEdit={changed} /></div>{/if}
+        {#if !textView}<div class="pane"><Inspector node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} api={api!} planPath={plan!} onEdit={changed} /></div>{/if}
       {/snippet}
       {#snippet chat()}<Assistant path={plan!} preview={isPreview} sync={syncAgent} onClose={()=>assistantOpen=false} onUndo={lastAgentEdit?.after===text ? ()=>{changed(lastAgentEdit!.before);lastAgentEdit=null;} : undefined} />{/snippet}
       {#snippet results()}<Results onNavigate={navigateSample} mode={runMode} {pending} {phase} {running} {samples} {ticks} {summary} {logs} {exitCode} />{/snippet}
@@ -853,7 +918,11 @@
   .app.has-plan { grid-template-rows: 44px 34px minmax(0, 1fr) 26px; }
   .run-settings { display: flex; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid var(--line); font-size: 11px; min-width: 0; }
   .run-settings > span:first-child, .csv-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40%; }
-  .run-settings button { font-size: 11px; padding: 2px 6px; }
+  .run-settings button, .run-settings select { font-size: 11px; padding: 2px 6px; }
+  .run-error { display: flex; align-items: center; gap: 6px; color: var(--dim); }
+  .joined { display: flex; }
+  .joined button { border-radius: 6px 0 0 6px; }
+  .joined select { border-radius: 0 6px 6px 0; border-left: 0; background: var(--raised); color: var(--dim); font-size: 12px; }
 
   .bar {
     grid-column: 1 / -1;

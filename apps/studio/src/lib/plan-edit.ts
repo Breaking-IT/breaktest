@@ -107,9 +107,23 @@ export const elements = [
 export function canInsert(target: TreeNode | null): boolean {
   return !!target && (containers.has(target.kind) || target.kind === "if" || /^\d+$/.test(target.path.at(-2) ?? ""));
 }
-export function insertNode(text: string, target: TreeNode | null, kind: string, placement: Placement = "inside"): { text: string; path: string[] } {
+/** `flow` is the flow a new test starts with (in a project flows are files, not in this text). */
+export function insertNode(text: string, target: TreeNode | null, kind: string, placement: Placement = "inside", flow?: string): { text: string; path: string[] } {
   const doc = parseDocument(text);
   if (doc.errors.length) throw new Error("Fix the YAML syntax before adding elements.");
+  if (kind === "test" || kind === "profile") {
+    const collection = kind === "test" ? "tests" : "profiles";
+    if (!isMap(doc.get(collection, true))) doc.set(collection, doc.createNode({}));
+    const entries = doc.get(collection, true);
+    if (!isMap(entries)) throw new Error(`${collection} must be a mapping.`);
+    let id = kind, number = 1;
+    while (entries.has(id)) id = `${kind}${++number}`;
+    const flows = doc.get("flows", true);
+    const firstFlow = flow ?? (isMap(flows) && flows.items.length ? String(flows.items[0].key) : "main");
+    // The first profile is the default one: validation and workloads that name none use it.
+    entries.set(id, doc.createNode(kind === "test" ? { workloads: [{ flow: firstFlow, users: 1, iterations: 1 }] } : entries.items.length ? { variables: {} } : { default: true, variables: {} }));
+    return { text: doc.toString({ lineWidth: 0 }), path: [collection, id] };
+  }
   if (kind === "flow" || kind === "fragment") {
     const collection = kind === "flow" ? "flows" : "fragments";
     if (!doc.has(collection)) doc.set(collection, doc.createNode({}));
@@ -152,4 +166,38 @@ export function toggleEnabled(text: string, node: TreeNode): string {
   if (target.get('enabled') === false) target.delete('enabled');
   else target.set('enabled', false);
   return doc.toString({lineWidth: 0});
+}
+
+const mapped = ["flow", "fragment", "test", "profile", "headerProfile"];
+/** Whether a node can be taken out of its file: steps, workloads and named top-level items. */
+export function canRemove(node: TreeNode | null): boolean {
+  if (!node || !node.path.length) return false;
+  if (node.kind === "workload") return true;
+  if (mapped.includes(node.kind)) return node.path.length === 2;
+  return /^\d+$/.test(node.path.at(-2) ?? "");
+}
+/** Removes a node and its comments; a collection left empty is removed with it. */
+export function removeNode(text: string, node: TreeNode): string {
+  if (!canRemove(node)) throw new Error("This item cannot be removed.");
+  const doc = parseDocument(text);
+  if (doc.errors.length) throw new Error("Fix the YAML syntax before removing elements.");
+  const path = node.kind === "workload" || mapped.includes(node.kind) ? node.path : node.path.slice(0, -1);
+  if (!doc.hasIn(path)) throw new Error("The outline changed. Select the item again.");
+  doc.deleteIn(path);
+  const parent = doc.getIn(path.slice(0, -1), true);
+  if (mapped.includes(node.kind) && isMap(parent) && parent.items.length === 0) doc.deleteIn(path.slice(0, -1));
+  return doc.toString({ lineWidth: 0 });
+}
+/** Marks one profile `default: true` and takes the mark off the others. */
+export function setDefaultProfile(text: string, id: string): string {
+  const doc = parseDocument(text);
+  if (doc.errors.length) throw new Error("Fix the YAML syntax before editing profiles.");
+  const profiles = doc.get("profiles", true);
+  if (!isMap(profiles) || !profiles.has(id)) throw new Error(`Profile ${id} is not in this file.`);
+  for (const pair of profiles.items) {
+    const name = String(pair.key);
+    if (name === id) { if (isMap(pair.value)) pair.value.set("default", true); else doc.setIn(["profiles", name], doc.createNode({ default: true })); }
+    else if (isMap(pair.value)) pair.value.delete("default");
+  }
+  return doc.toString({ lineWidth: 0 });
 }
