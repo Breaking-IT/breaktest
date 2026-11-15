@@ -39,8 +39,7 @@ pub struct Program {
     pub flows: IndexMap<String, Flow>,
     pub fragments: IndexMap<String, Vec<Node>>,
     pub seed: Option<u64>,
-    /// Variables each profile sets, as (slot, value).
-    pub profiles: IndexMap<String, Vec<(usize, Tpl)>>,
+    pub profiles: IndexMap<String, Profile>,
     pub default_profile: Option<String>,
     pub tests: IndexMap<String, LoadTest>,
     pub cookies: bool,
@@ -71,6 +70,15 @@ pub struct Program {
     pub script_dir: std::path::PathBuf,
     /// Longest one script call may run.
     pub script_timeout: Duration,
+}
+
+#[derive(Default)]
+pub struct Profile {
+    /// Variables the profile sets when a user starts, as (slot, value): the values of its
+    /// files first, then its own variables.
+    pub values: Vec<(usize, Tpl)>,
+    /// Its CSV files: every iteration of a user under this profile reads the next row of each.
+    pub data: Vec<CsvSource>,
 }
 
 pub struct AuthRule {
@@ -184,8 +192,21 @@ pub fn compile(loaded: &Loaded) -> Result<Program, Vec<String>> {
 
     let mut profiles = IndexMap::new();
     for (name, profile) in &plan.profiles {
-        let values = profile.variables.iter().map(|(key, value)| (c.slot(key), c.tpl(&value.as_text()))).collect();
-        profiles.insert(name.clone(), values);
+        let mut compiled = Profile::default();
+        for entry in &profile.files {
+            if let Some(csv) = entry.csv() {
+                compiled.data.extend(c.csv(0, &csv));
+                continue;
+            }
+            let path = loaded.dir_of(0).join(entry.path());
+            match bt_plan::values::read(&path) {
+                // File values are plain text: `${...}` in them is not filled in.
+                Ok(values) => compiled.values.extend(values.iter().map(|(key, value)| (c.slot(key), Tpl::literal(value)))),
+                Err(reason) => c.errors.push(format!("profile file {} {reason}", path.display())),
+            }
+        }
+        compiled.values.extend(profile.variables.iter().map(|(key, value)| (c.slot(key), c.tpl(&value.as_text()))));
+        profiles.insert(name.clone(), compiled);
     }
     let default_profile = plan.profiles.iter().find(|(_, p)| p.default).map(|(n, _)| n.clone()).or_else(|| if plan.profiles.len() == 1 { plan.profiles.keys().next().cloned() } else { None });
 

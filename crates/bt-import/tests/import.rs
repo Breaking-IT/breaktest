@@ -64,6 +64,7 @@ fn a_classic_plan_becomes_a_plan_that_checks_clean() {
 
     // Controllers. Simple Controller retains its untimed group.
     has("      - repeat:\n          count: 2");
+    assert!(yaml.contains("followRedirects: true") && !yaml.contains("followRedirects: false"), "samplers that follow redirects say so: {yaml}");
     assert!(yaml.contains("${plan}"), "simple conditions stay native");
     // A simple JEXL condition becomes a native one.
     has("      - while:\n          condition: \"\\\"${state}\\\" != \\\"done\\\"\"");

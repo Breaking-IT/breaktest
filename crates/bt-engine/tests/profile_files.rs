@@ -1,0 +1,156 @@
+//! Profiles with files: value files (YAML, JSON, XML) set variables when a user starts, CSV
+//! files give every iteration its next row.
+use bt_engine::Options;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+/// An HTTP/1.1 server that records the request line and the `X-Key` header of every request
+/// and answers `ok`.
+fn server() -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for mut socket in listener.incoming().flatten() {
+            let mut data = Vec::new();
+            let mut buf = [0; 8192];
+            while !data.windows(4).any(|w| w == b"\r\n\r\n") {
+                match socket.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => data.extend_from_slice(&buf[..n]),
+                }
+            }
+            let text = String::from_utf8_lossy(&data).into_owned();
+            let path = text.split(' ').nth(1).unwrap_or("").to_owned();
+            let key = text.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("x-key:").map(|v| v.trim().to_owned())).unwrap_or_default();
+            log.lock().unwrap().push(format!("{path} {key}"));
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        }
+    });
+    (format!("http://{address}"), seen)
+}
+
+fn folder(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("bt-profile-files-{}-{}-{name}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn write(dir: &Path, name: &str, contents: impl AsRef<[u8]>) {
+    let path = dir.join(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, contents).unwrap();
+}
+
+/// A plan whose default profile takes its base URL and names from value files and its users
+/// and orders from CSV files; the profile `plain` has no files.
+fn plan(base: &str) -> PathBuf {
+    let dir = folder("plan");
+    write(&dir, "env/acceptance.yaml", format!("baseUrl: '{base}'\nenv: from-file\ndb:\n  host: db1\n  port: 5432\nraw: '${{env}}'\n"));
+    write(&dir, "env/more.json", r#"{"limits": {"orders": 3}}"#);
+    write(&dir, "env/region.xml", "<settings>\n  <region>eu</region>\n  <cdn><host>cdn1</host></cdn>\n</settings>\n");
+    write(&dir, "data/users.csv", "name,password\nann,a1\nbob,b1\n");
+    write(&dir, "data/orders.csv", "order\no1\no2\no3\n");
+    write(
+        &dir,
+        "plan.yaml",
+        format!(
+            r#"version: 2
+name: Profile files
+defaults:
+  http: {{baseUrl: '${{baseUrl}}'}}
+profiles:
+  acceptance:
+    default: true
+    variables: {{env: acc, key: '${{region}}-${{db.port}}-${{limits.orders}}-${{cdn.host}}'}}
+    files:
+      - env/acceptance.yaml
+      - env/more.json
+      - env/region.xml
+      - data/users.csv
+      - {{file: data/orders.csv, sharing: user, onEnd: stopUser}}
+  plain:
+    variables: {{baseUrl: '{base}', env: plain, db.host: none, name: nobody, order: none, key: none, raw: none}}
+flows:
+  prepare:
+    steps:
+      - request: {{name: Prepare, path: '/prepare/${{name}}/${{order}}'}}
+  main:
+    setup:
+      - request: {{name: Login, path: '/login/${{name}}/${{order}}'}}
+    steps:
+      - request: {{name: Order, path: '/${{env}}/${{db.host}}/${{name}}/${{order}}/${{raw}}', headers: {{X-Key: '${{key}}'}}}}
+tests:
+  run:
+    setup: [prepare]
+    workloads: [{{flow: main, users: 1, iterations: 5}}]
+"#
+        ),
+    );
+    dir.join("plan.yaml")
+}
+
+fn run(plan: &Path, profile: Option<&str>) -> bt_engine::Summary {
+    let loaded = bt_plan::check(plan);
+    assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
+    let program = bt_engine::compile(&loaded).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(program.scripts.is_empty(), "profile files must not load V8");
+    let options = Options { test: None, profile: profile.map(str::to_owned), workers: Some(1), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None };
+    let summary = bt_engine::run(Arc::new(program), &options).unwrap();
+    assert_eq!(summary.errors(), 0, "{summary}");
+    summary
+}
+
+const WITH_FILES: [&str; 5] = [
+    // The test's setup flow runs under the default profile: its user reads a row of each file.
+    "/prepare/ann/o1 ",
+    // The workload's user: the shared users file goes on, its own orders file starts.
+    "/login/bob/o1 ",
+    // The first iteration keeps the row the user started with; file values are plain text,
+    // the profile's own variables win and may use them.
+    "/acc/db1/bob/o1/$%7Benv%7D eu-5432-3-cdn1",
+    "/acc/db1/ann/o2/$%7Benv%7D eu-5432-3-cdn1",
+    "/acc/db1/bob/o3/$%7Benv%7D eu-5432-3-cdn1",
+    // The orders file has ended: `onEnd: stopUser` ends the user before a fourth iteration.
+];
+
+#[test]
+fn value_files_set_variables_and_csv_files_give_rows() {
+    let (base, seen) = server();
+    run(&plan(&base), None);
+    let seen = seen.lock().unwrap().clone();
+    let expected: Vec<String> = WITH_FILES.iter().map(|line| line.replace("$%7Benv%7D", "${env}")).collect();
+    // The engine may or may not escape the braces of the unfilled text; compare unescaped.
+    let seen: Vec<String> = seen.iter().map(|line| line.replace("%7B", "{").replace("%7D", "}")).collect();
+    assert_eq!(seen, expected);
+}
+
+#[test]
+fn a_profile_without_files_reads_none() {
+    let (base, seen) = server();
+    run(&plan(&base), Some("plain"));
+    let seen = seen.lock().unwrap().clone();
+    let mut expected = vec!["/prepare/nobody/none ".to_owned(), "/login/nobody/none ".to_owned()];
+    expected.extend(std::iter::repeat_n("/plain/none/nobody/none/none none".to_owned(), 5));
+    assert_eq!(seen, expected);
+}
+
+#[test]
+fn profile_files_are_packed_and_run_from_the_archive() {
+    let (base, seen) = server();
+    let plan = plan(&base);
+    let archive = folder("out").join("plan.btz");
+    let options = bt_plan::pack::Options { output: Some(archive.clone()), engine: "test".into(), ..Default::default() };
+    let packed = bt_plan::pack::pack(&plan, &options).unwrap_or_else(|r| panic!("{r:?}"));
+    assert_eq!(packed.files, ["plan.yaml", "data/orders.csv", "data/users.csv", "env/acceptance.yaml", "env/more.json", "env/region.xml"]);
+    // Nothing of the plan folder is left: everything must come from the archive.
+    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
+    run(&archive, None);
+    assert_eq!(seen.lock().unwrap().len(), WITH_FILES.len());
+}
