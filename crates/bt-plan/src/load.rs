@@ -229,7 +229,13 @@ impl Loaded {
     /// Every `rec` id the plan's requests carry: in its flows, shared transactions and
     /// included files. An import into this plan passes them on, so new ids differ.
     pub fn rec_ids(&self) -> std::collections::BTreeSet<String> {
-        fn collect(steps: &[Step], out: &mut std::collections::BTreeSet<String>) {
+        self.rec_uses().into_iter().collect()
+    }
+
+    /// The `rec` id of every request that has one, in plan order: an id that two requests
+    /// share is there twice.
+    pub fn rec_uses(&self) -> Vec<String> {
+        fn collect(steps: &[Step], out: &mut Vec<String>) {
             for step in steps {
                 if let Step::Request(request) = step {
                     out.extend(request.rec.clone());
@@ -239,7 +245,7 @@ impl Loaded {
                 }
             }
         }
-        let mut out = std::collections::BTreeSet::new();
+        let mut out = Vec::new();
         for flow in self.plan.iter().flat_map(|plan| plan.flows.values()) {
             for steps in [&flow.setup, &flow.steps, &flow.teardown] {
                 collect(steps, &mut out);

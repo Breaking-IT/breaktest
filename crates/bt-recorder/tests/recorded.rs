@@ -1,0 +1,214 @@
+//! The store of recordings: what a HAR import keeps of each request, by `rec` id.
+
+use bt_recorder::har::{self, Options};
+use bt_recorder::recorded::{self, Body};
+use serde_json::json;
+use std::path::{Path, PathBuf};
+
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("bt-recorded-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Three exchanges: JSON with timings, a binary image as base64, and a large text page.
+fn recording() -> serde_json::Value {
+    let large = "<p>row</p>\n".repeat(8000);
+    json!({"log": {"entries": [
+        {"startedDateTime": "2026-11-10T10:00:00.000Z", "time": 51.5, "serverIPAddress": "10.0.0.1",
+         "request": {"method": "post", "url": "https://shop.example.com/api/login", "httpVersion": "HTTP/2", "headers": [
+            {"name": "Accept", "value": "application/json"}, {"name": "Cookie", "value": "a=1"}, {"name": "Cookie", "value": "b=2"}],
+            "postData": {"mimeType": "application/json", "text": "{\"user\":\"anna\"}"}},
+         "response": {"status": 200, "statusText": "OK", "httpVersion": "HTTP/2", "headers": [{"name": "Content-Type", "value": "application/json"}, {"name": "Set-Cookie", "value": "s=1"}],
+            "content": {"size": 17, "mimeType": "application/json", "text": "{\"token\":\"abc\"}\n"}},
+         "timings": {"blocked": -1, "dns": 2.0, "connect": 10.5, "ssl": -1, "send": 0.5, "wait": 30.0, "receive": 8.5}},
+        {"startedDateTime": "2026-11-10T10:00:01.000Z", "time": 20.0, "serverIPAddress": "10.0.0.1",
+         "request": {"method": "GET", "url": "https://shop.example.com/logo.png", "headers": []},
+         "response": {"status": 200, "headers": [{"name": "Content-Type", "value": "image/png"}],
+            "content": {"size": 6, "mimeType": "image/png", "encoding": "base64", "text": "iVBORwAB"}}},
+        {"startedDateTime": "2026-11-10T10:00:02.000Z", "time": 20.0, "serverIPAddress": "10.0.0.1",
+         "request": {"method": "GET", "url": "https://shop.example.com/list", "headers": []},
+         "response": {"status": 200, "headers": [], "content": {"size": large.len(), "mimeType": "text/html", "text": large}}},
+        {"startedDateTime": "2026-11-10T10:00:03.000Z", "time": 20.0, "serverIPAddress": "10.0.0.1",
+         "request": {"method": "GET", "url": "https://shop.example.com/gone", "headers": []},
+         "response": {"status": 204, "headers": [], "content": {"size": 4096, "mimeType": "text/plain"}}},
+    ]}})
+}
+
+#[test]
+fn the_store_folder_is_beside_the_plan() {
+    let dir = scratch("where");
+    assert_eq!(recorded::dir_for(&dir.join("shop.yaml")), dir.join("shop.recorded"));
+    // A project folder, named by its folder or by its manifest, has `recorded/`.
+    std::fs::write(dir.join("breaktest.yaml"), "version: 3\nname: P\n").unwrap();
+    assert_eq!(recorded::dir_for(&dir.join("breaktest.yaml")), dir.join("recorded"));
+    assert_eq!(recorded::dir_for(&dir), dir.join("recorded"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn recordings_are_made_from_the_har_entries_and_read_back_whole() {
+    let root = recording();
+    let pairs: Vec<(String, usize)> = vec![("ka1".into(), 0), ("kb2".into(), 1), ("kc3".into(), 2), ("kd4".into(), 3), ("none".into(), 99)];
+    let made = recorded::from_har(&root, &pairs, "shop.har");
+    assert_eq!(made.len(), 4, "an index the HAR does not have makes no recording");
+
+    let login = &made[0];
+    assert_eq!((login.version, login.id.as_str(), login.source.as_str()), (1, "ka1", "shop.har"));
+    assert_eq!(login.started_at, "2026-11-10T10:00:00.000Z");
+    assert_eq!((login.request.method.as_str(), login.request.url.as_str(), login.request.http_version.as_str()), ("POST", "https://shop.example.com/api/login", "HTTP/2"));
+    // Headers keep their order and their repeats.
+    assert_eq!(login.request.headers, ["Accept: application/json", "Cookie: a=1", "Cookie: b=2"]);
+    assert_eq!(login.request.body.as_ref().unwrap().text.as_deref(), Some("{\"user\":\"anna\"}"));
+    assert_eq!((login.response.status, login.response.status_text.as_str()), (200, "OK"));
+    assert_eq!(login.response.headers, ["Content-Type: application/json", "Set-Cookie: s=1"]);
+    let body = login.response.body.as_ref().unwrap();
+    assert_eq!((body.mime_type.as_str(), body.size, body.text.as_deref()), ("application/json", 16, Some("{\"token\":\"abc\"}\n")));
+    // Phases the recording does not have (-1) are left out.
+    let phases: Vec<(&str, f64)> = login.timings.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+    assert_eq!(phases, [("connect", 10.5), ("dns", 2.0), ("receive", 8.5), ("send", 0.5), ("total", 51.5), ("wait", 30.0)]);
+
+    // A binary body and a large text body are kept as bytes, for files of their own.
+    let image = made[1].response.body.as_ref().unwrap();
+    assert_eq!((image.size, image.text.as_deref(), image.bytes.as_deref()), (6, None, Some(&[0x89, b'P', b'N', b'G', 0x00, 0x01][..])));
+    assert_eq!(image.as_text(), None);
+    let page = made[2].response.body.as_ref().unwrap();
+    assert!(page.text.is_none() && page.bytes.as_ref().is_some_and(|b| b.len() == 88_000) && page.as_text().is_some());
+    // A body the browser did not keep: only its size is known.
+    let gone = made[3].response.body.as_ref().unwrap();
+    assert_eq!((gone.size, gone.omitted.as_deref(), gone.text.as_deref(), gone.bytes.as_deref()), (4096, Some("not in the recording"), None, None));
+    assert!(made[1].request.body.is_none());
+
+    let dir = scratch("roundtrip").join("recorded");
+    recorded::save(&dir, &made).unwrap();
+    let mut names: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    assert_eq!(names, ["ka1.json", "kb2.json", "kb2.response.body", "kc3.json", "kc3.response.body", "kd4.json"]);
+    // The JSON is readable text with one header a line; the body files are the bytes as they are.
+    let json = std::fs::read_to_string(dir.join("ka1.json")).unwrap();
+    assert!(json.contains("\n      \"Cookie: a=1\",\n      \"Cookie: b=2\"\n") && json.ends_with("}\n"), "{json}");
+    assert!(!json.contains("bytes"), "{json}");
+    assert_eq!(std::fs::read(dir.join("kb2.response.body")).unwrap(), [0x89, b'P', b'N', b'G', 0x00, 0x01]);
+    assert!(std::fs::read_to_string(dir.join("kb2.json")).unwrap().contains("\"file\": \"kb2.response.body\""));
+    assert_eq!(std::fs::read(dir.join("kc3.response.body")).unwrap().len(), 88_000);
+
+    for original in &made {
+        let mut read = recorded::load(&dir, &original.id).unwrap();
+        // Read back, a body in a file names that file.
+        for body in [&mut read.request.body, &mut read.response.body].into_iter().flatten() {
+            body.file = None;
+        }
+        assert_eq!(&read, original);
+    }
+    assert!(recorded::load(&dir, "nope").is_err());
+    assert!(recorded::load(&dir, "../ka1").unwrap_err().contains("cannot name a recording"));
+    std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn bodies_are_inline_text_or_files_or_left_out_by_size() {
+    assert_eq!(Body::new("text/plain", b"hello".to_vec()).text.as_deref(), Some("hello"));
+    // Not UTF-8, or with a NUL: bytes.
+    assert!(Body::new("x", vec![0xff, 0xfe]).bytes.is_some());
+    assert!(Body::new("x", b"a\0b".to_vec()).text.is_none());
+    let at_limit = Body::new("text/plain", vec![b'a'; recorded::INLINE_LIMIT]);
+    assert!(at_limit.text.is_some() && at_limit.bytes.is_none());
+    let over = Body::new("text/plain", vec![b'a'; recorded::INLINE_LIMIT + 1]);
+    assert!(over.text.is_none() && over.bytes.is_some());
+    let huge = Body::new("video/mp4", vec![0; recorded::BODY_LIMIT + 1]);
+    assert_eq!((huge.size as usize, huge.bytes.is_none(), huge.omitted.as_deref()), (recorded::BODY_LIMIT + 1, true, Some("larger than 8 MiB")));
+}
+
+#[test]
+fn the_store_is_compared_with_the_plan_and_orphans_are_removed() {
+    let dir = scratch("status").join("recorded");
+    assert_eq!(recorded::status(&dir, &["ka1".into()]).missing, ["ka1"], "no store yet");
+    recorded::save(&dir, &recorded::from_har(&recording(), &[("ka1".into(), 0), ("kb2".into(), 1), ("kc3".into(), 2)], "shop.har")).unwrap();
+    std::fs::write(dir.join("README.txt"), "not a recording").unwrap();
+    let used: Vec<String> = ["ka1", "ka1", "kz9"].iter().map(|s| s.to_string()).collect();
+    let status = recorded::status(&dir, &used);
+    assert_eq!(status.stored.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["ka1", "kb2", "kc3"]);
+    // The size on disk counts a recording's body file.
+    assert!(status.stored[2].1 > 88_000, "{:?}", status.stored);
+    assert_eq!(status.orphaned, ["kb2", "kc3"]);
+    assert_eq!(status.missing, ["kz9"]);
+    assert_eq!(status.shared, ["ka1"]);
+
+    assert!(recorded::remove(&dir, &["../x".into()]).is_err());
+    assert_eq!(recorded::remove(&dir, &status.orphaned).unwrap(), 2);
+    assert_eq!(recorded::remove(&dir, &status.orphaned).unwrap(), 0, "already gone");
+    let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    left.sort();
+    assert_eq!(left, ["README.txt", "ka1.json"], "the body files went with their recordings; other files stay");
+    // The folder goes with its last file.
+    std::fs::remove_file(dir.join("README.txt")).unwrap();
+    assert_eq!(recorded::remove(&dir, &["ka1".into()]).unwrap(), 1);
+    assert!(!dir.exists());
+    std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+}
+
+fn rec_ids(plan: &Path) -> Vec<String> {
+    let loaded = bt_plan::load::load(plan);
+    assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
+    loaded.rec_uses()
+}
+
+#[test]
+fn a_har_import_writes_a_recording_for_every_request_of_the_plan() {
+    let dir = scratch("import");
+    let har_file = dir.join("shop.har");
+    std::fs::write(&har_file, recording().to_string()).unwrap();
+    let out = dir.join("shop.yaml");
+    let converted = har::import(&har_file, &out, &Options::default()).unwrap();
+    assert_eq!(converted.requests, 4);
+    let ids = rec_ids(&out);
+    assert_eq!(ids.len(), 4);
+    let store = recorded::dir_for(&out);
+    assert_eq!(store, dir.join("shop.recorded"));
+    let status = recorded::status(&store, &ids);
+    assert_eq!(status.stored.len(), 4);
+    assert!(status.orphaned.is_empty() && status.missing.is_empty() && status.shared.is_empty(), "{status:?}");
+    // Each id names the exchange its request was made from.
+    for (id, index) in &converted.recorded {
+        let read = recorded::load(&store, id).unwrap();
+        assert_eq!(read.request.url, recording()["log"]["entries"][*index]["request"]["url"].as_str().unwrap());
+        assert_eq!(read.source, "shop.har");
+    }
+    let login = recorded::load(&store, &converted.recorded[0].0).unwrap();
+    assert_eq!(login.response.body.unwrap().text.as_deref(), Some("{\"token\":\"abc\"}\n"));
+
+    // Without `rec` ids there is nothing to keep, and no folder.
+    let bare = dir.join("bare.yaml");
+    har::import(&har_file, &bare, &Options { record_ids: false, ..Default::default() }).unwrap();
+    assert!(!dir.join("bare.recorded").exists());
+
+    // Into a project folder's manifest the store is `recorded/`.
+    let project = dir.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    har::import(&har_file, &project.join("breaktest.yaml"), &Options::default()).unwrap();
+    assert_eq!(recorded::stored(&project.join("recorded")).len(), 4);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The engine never reads the store, so `bt pack` leaves it out; `--include` can add it.
+#[test]
+fn pack_leaves_the_recordings_out_unless_asked() {
+    let dir = scratch("pack");
+    let har_file = dir.join("shop.har");
+    std::fs::write(&har_file, recording().to_string()).unwrap();
+    let project = dir.join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    for plan in [dir.join("shop.yaml"), project.join("breaktest.yaml")] {
+        har::import(&har_file, &plan, &Options::default()).unwrap();
+        let store = recorded::dir_for(&plan);
+        assert_eq!(recorded::stored(&store).len(), 4);
+        let folder = store.file_name().unwrap().to_string_lossy().into_owned();
+        let (_, packed) = bt_plan::pack::build(&plan, &Default::default()).unwrap_or_else(|refused| panic!("{:?}", refused.errors));
+        assert!(!packed.files.iter().any(|file| file.contains("recorded")), "{:?}", packed.files);
+        let asked = bt_plan::pack::Options { include: vec![format!("{folder}/*")], ..Default::default() };
+        let (_, packed) = bt_plan::pack::build(&plan, &asked).unwrap_or_else(|refused| panic!("{:?}", refused.errors));
+        assert_eq!(packed.files.iter().filter(|file| file.starts_with(&format!("{folder}/"))).count(), 6, "{:?}", packed.files);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

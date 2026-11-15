@@ -2,6 +2,7 @@
 // browser (for interface work with `pnpm dev`) it falls back to a small stand-in.
 
 import { parseDocument, isMap, isSeq, type Document } from "yaml";
+import { recIds, type Recorded, type RecordedStatus, type Variable } from "./recorded.ts";
 
 export type Diagnostic = { severity: "error" | "warning"; code: string; message: string; file: string; line: number; column: number; path: string };
 /** `path` is the place inside `file`: relative to the project folder, empty for the plan file.
@@ -51,6 +52,10 @@ export type Sample = {
   responseBody: string | null;
   requestBody?: string | null;
   protocol?: string | null;
+  /** The `rec` id of the request: its recording is in the store beside the plan. */
+  rec?: string | null;
+  /** The user's variables after the request (validation runs). */
+  variables?: Variable[] | null;
 };
 export type TickRow = { kind: string; name: string; count: number; errors: number; avgMs: number; maxMs: number };
 export type Tick = { type: "tick"; seconds: number; users: number; requests: number; errors: number; rows: TickRow[] };
@@ -106,6 +111,12 @@ export interface Backend {
   pickRules(): Promise<string | null>;
   /** Adds a recording to the project of `manifest` as the flow `flow`. */
   harImportProject(path: string, manifest: string, flow: string, options: HarOptions): Promise<HarProjectImported>;
+  /** What was recorded for the request with this `rec` id of the plan. */
+  recordedRead(plan: string, id: string): Promise<Recorded>;
+  /** The store of recordings against the plan as it is in the editor (`buffers` as for `check`). */
+  recordedStatus(plan: string, buffers: Record<string, string>): Promise<RecordedStatus>;
+  /** Removes the recordings no request names; returns their ids. */
+  recordedClean(plan: string, buffers: Record<string, string>): Promise<string[]>;
   /** The user's and the project's rule files that exist, read after the built-in rules. */
   ruleFiles(project: string | null): Promise<string[]>;
   rulesLoad(project: string | null): Promise<RuleSet>;
@@ -196,6 +207,9 @@ async function tauriBackend(): Promise<Backend> {
       return typeof picked === "string" ? picked : null;
     },
     harImportProject: (path, manifest, flow, options) => invoke("har_import_project", { path, manifest, flow, options }),
+    recordedRead: (plan, id) => invoke("recorded_read", { plan, id }),
+    recordedStatus: (plan, buffers) => invoke("recorded_status", { plan, buffers }),
+    recordedClean: (plan, buffers) => invoke("recorded_clean", { plan, buffers }),
     ruleFiles: (project) => invoke("rules_files", { project }),
     rulesLoad: (project) => invoke("rules_load", { project }),
     rulesSave: (scope, project, data) => invoke("rules_save", { scope, project, data }),
@@ -280,7 +294,18 @@ flows:
   browse:
     name: Browse
     steps:
-      - call: home
+      - transaction:
+          name: Open homepage
+          steps:
+            - request:
+                name: Homepage content
+                path: /api/home
+                rec: p3c6
+                assert:
+                  - status: 200
+            - request:
+                name: Categories
+                path: /api/categories
       - think: 2s
       - request:
           path: /api/products
@@ -409,6 +434,18 @@ function previewBackend(): Backend {
   };
   const names = ["Homepage content", "Categories", "Products"];
   let recorded = 0;
+  // The preview's store of recordings: one a request of the sample plan uses, one nothing uses.
+  const store = new Map<string, Recorded>([
+    ["p3c6", { version: 1, id: "p3c6", source: "shop.har", startedAt: "2026-11-10T10:00:00.000Z",
+      request: { method: "GET", url: "http://localhost:8080/api/home", httpVersion: "HTTP/1.1", headers: ["Host: localhost:8080", "Accept: application/json"], body: null },
+      response: { status: 200, statusText: "OK", httpVersion: "HTTP/1.1", headers: ["Content-Type: application/json", "Date: Tue, 10 Nov 2026 10:00:00 GMT", "X-Shop-Version: 41", "Content-Length: 118"], body: { mimeType: "application/json", size: 118, text: '{"user":{"id":7,"name":"anna"},"categories":["shoes","hats"],"csrf":"t-0a11","banner":{"title":"Autumn sale","until":"2026-11-30"}}' } },
+      timings: { total: 48.2, dns: 1.1, connect: 9.4, send: 0.3, wait: 31.0, receive: 6.4 } }],
+    ["r5e9", { version: 1, id: "r5e9", source: "shop.har", request: { method: "GET", url: "http://localhost:8080/api/old", headers: [], body: null }, response: { status: 200, headers: [], body: { mimeType: "image/png", size: 20480, binary: true } } }],
+  ]);
+  const previewStatus = (buffers: Record<string, string>): RecordedStatus => {
+    const used = recIds(Object.values(buffers)[0] ?? SAMPLE);
+    return { dir: "preview.recorded", stored: [...store.keys()].map((id) => [id, id === "p3c6" ? 913 : 20811]), orphaned: [...store.keys()].filter((id) => !used.includes(id)), missing: [...new Set(used)].filter((id) => !store.has(id)), shared: [...new Set(used.filter((id, i) => used.indexOf(id) !== i))], planErrors: false };
+  };
   return {
     readScript:async (_plan,reference)=>{if(!scripts.has(reference))throw new Error("Script file not found in browser preview");return scripts.get(reference)!;},
     writeScript:async (_plan,reference,text,expected)=>{if(expected===null&&scripts.has(reference))throw new Error("File exists");if(expected!==null&&scripts.get(reference)!==expected)throw new Error("File changed");scripts.set(reference,text);return reference;},
@@ -442,6 +479,9 @@ function previewBackend(): Backend {
       { id: "generic-JSON:$.order.orderId@12", rule: "generic", group: "Generic", name: "JSON `orderId`", variable: "orderId", value: "ORD-778899", source: 12, sourceLabel: "POST /api/orders", targets: [13], targetLabels: ["GET /api/orders/ORD-778899"], generic: true, enabled: false, extract: { jsonpath: "$.order.orderId" } },
     ],
     pickRules: async () => "my-rules.json",
+    recordedRead: async (_plan, id) => { const found = store.get(id); if (!found) throw new Error(`cannot read preview.recorded/${id}.json: no such file`); return found; },
+    recordedStatus: async (_plan, buffers) => previewStatus(buffers),
+    recordedClean: async (_plan, buffers) => { const orphaned = previewStatus(buffers).orphaned; orphaned.forEach((id) => store.delete(id)); return orphaned; },
     harImportProject: async (_path, manifest, flow) => ({ path: `${manifest.replace(/[^/]*$/, "")}flows/${flow}.yaml`, flow, requests: 39, transactions: 4, notes: [`added as flow \`${flow}\``] }),
     ruleFiles: async () => [],
     rulesLoad: async (project) => ({ builtin: { groups: [{ name: "OAuth", rules: [{ id: "oauth-access-token", name: "OAuth access token", variableName: "oauth_access_token", extractorType: "JSON_PATH", responseField: "BODY", expression: "$.access_token" }] }, { name: "ASP.NET", rules: [{ id: "aspnet-viewstate", name: "ASP.NET ViewState", variableName: "aspnet_viewstate", extractorType: "REGEX", responseField: "BODY", expression: "name=\"__VIEWSTATE\" value=\"([^\"]+)\"", template: "$1$" }] }] }, user: { path: "~/.bt/correlation-rules.json", data: previewRules }, project: project ? { path: `${project}/correlation-rules.json`, data: null } : null }),
@@ -472,7 +512,9 @@ function previewBackend(): Backend {
         onEvent({ type: "flow", name: "Browse" });
         names.forEach((name, i) =>
           onEvent({ type: "sample", kind: "request", startMs: [0, 1, 12][i], transactionId: i < 2 ? 'preview-home' : null,
-            responseStats: { dnsMs: i === 0 ? 0.3 : null, connectionMs: i === 0 ? 0.5 : null, sslMs: null, source: '127.0.0.1:53000', destination: '127.0.0.1:8080', tlsVersion: null, reused: i > 0, ttfbMs: 2 + i * 3, waitMs: i === 0 ? 1.1 : 2 + i * 3, gapMs: i === 0 ? 0.1 : 0, receiveMs: 1 + i * 1.2, totalMs: 3 + i * 4.2, overheadMs: 0.2, encodedBytes: 11, decodedBytes: 11, compression: null }, name, ok: i !== 2, status: i === 2 ? 500 : 200, ms: 3 + i * 4.2, sent: 120, received: 300 + i * 80, transaction: i < 2 ? "Open homepage" : null, error: i === 2 ? "status 500" : null, url: `http://localhost:8080/api/${name.toLowerCase().split(" ")[0]}`, requestHeaders: "GET /api/home HTTP/1.1\r\nhost: localhost:8080\r\naccept: application/json\r\n\r\n", requestBody: i === 2 ? '{"email":"anna@example.com"}' : null, protocol: "HTTP/1.1", responseHeaders: (i === 2 ? "HTTP/1.1 500 Internal Server Error" : "HTTP/1.1 200 OK") + "\r\ncontent-type: application/json\r\ncontent-length: 11\r\n\r\n", responseBody: '{"ok":true}' }),
+            responseStats: { dnsMs: i === 0 ? 0.3 : null, connectionMs: i === 0 ? 0.5 : null, sslMs: null, source: '127.0.0.1:53000', destination: '127.0.0.1:8080', tlsVersion: null, reused: i > 0, ttfbMs: 2 + i * 3, waitMs: i === 0 ? 1.1 : 2 + i * 3, gapMs: i === 0 ? 0.1 : 0, receiveMs: 1 + i * 1.2, totalMs: 3 + i * 4.2, overheadMs: 0.2, encodedBytes: 11, decodedBytes: 11, compression: null }, name, ok: i !== 2, status: i === 2 ? 500 : 200, ms: 3 + i * 4.2, sent: 120, received: 300 + i * 80, transaction: i < 2 ? "Open homepage" : null, error: i === 2 ? "status 500" : null, url: `http://localhost:8080/api/${name.toLowerCase().split(" ")[0]}`, requestHeaders: "GET /api/home HTTP/1.1\r\nhost: localhost:8080\r\naccept: application/json\r\n\r\n", requestBody: i === 2 ? '{"email":"anna@example.com"}' : null, protocol: "HTTP/1.1", responseHeaders: (i === 2 ? "HTTP/1.1 500 Internal Server Error" : "HTTP/1.1 200 OK") + "\r\ncontent-type: application/json\r\ncontent-length: 11\r\n\r\n", responseBody: i === 0 ? '{"user":{"name":"anna","id":7},"categories":["shoes","bags","hats"],"csrf":"t-91f2","banner":{"title":"Autumn sale","until":"2026-11-30"}}' : '{"ok":true}',
+            rec: i === 0 ? "p3c6" : null,
+            variables: [{ name: "baseUrl", value: "http://localhost:8080", changed: false }, { name: "category", value: i === 0 ? "" : "shoes", changed: i === 1 }, { name: "csrf", value: "t-91f2", changed: i === 0 }, ...(i === 2 ? [{ name: "productIds", value: "[101, 102, 103, 104]\nsecond line", changed: true }] : []), { name: "userId", value: "7", changed: i === 0 }] }),
         );
         onEvent({ type: "summary", seconds: 0.1, requests: 3, errors: 1, startupMs: 2.1, rows: [] });
         onExit(1);

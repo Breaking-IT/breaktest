@@ -3,7 +3,8 @@
   import { backend, isPreview, nodeKey, fileNodes, type FileEntry, type Backend, type Checked, type ImportNote, type JmxImported, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
   import { groupNotes, noteTarget } from "./lib/jmx-report";
   import { newProjectFiles } from "./lib/new-project";
-  import { moveNode, insertNode, toggleEnabled, canDisable, removeNode, setDefaultProfile, newItemFile, type Placement } from "./lib/plan-edit";
+  import { moveNode, insertNode, toggleEnabled, canDisable, removeNode, duplicateNode, setDefaultProfile, newItemFile, type Placement } from "./lib/plan-edit";
+  import Recordings from "./lib/Recordings.svelte";
   import PlanSearch from "./lib/PlanSearch.svelte";
   import Workspace from "./lib/Workspace.svelte";
   import Assistant from "./lib/Assistant.svelte";
@@ -156,6 +157,7 @@
   let palette = $state(false);
   let importing = $state(false);
   let rulesOpen = $state(false);
+  let recordingsOpen = $state(false);
   // A recording to start the import with: one given on the command line.
   let importFrom = $state<string | null>(null);
   let notes = $state<string[]>([]);
@@ -559,6 +561,47 @@
     } catch (error) { message = String(error); }
   }
 
+  /** The editor's text by file, as a check reads it: for what the store of recordings is compared with. */
+  function currentBuffers(): Record<string, string> {
+    const buffers: Record<string, string> = path === null ? {} : { [path]: text };
+    for (const [file, other] of Object.entries(others)) if (other.text !== other.saved) buffers[file] = other.text;
+    return buffers;
+  }
+
+  /** After something was removed: says when recordings are left that no request uses. */
+  async function orphanNote(): Promise<string> {
+    try {
+      const count = (await api!.recordedStatus(plan!, currentBuffers())).orphaned.length;
+      return count ? ` · ${count} recording${count === 1 ? " is" : "s are"} no longer used: "Remove orphaned recordings" deletes ${count === 1 ? "it" : "them"}` : "";
+    } catch { return ""; }
+  }
+
+  /** Deletes the recordings no request names, after a question. */
+  async function cleanRecordings() {
+    if (!api || !plan) return;
+    try {
+      const status = await api.recordedStatus(plan, currentBuffers());
+      if (status.planErrors) { message = "Fix the plan's errors before removing recordings"; return; }
+      const count = status.orphaned.length;
+      if (!count) { message = "No orphaned recordings"; return; }
+      if (!(await api.confirm(`Delete ${count} recording${count === 1 ? "" : "s"} that no request uses? Undo in the editor does not bring a recording back.`))) return;
+      message = `Removed ${(await api.recordedClean(plan, currentBuffers())).length} orphaned recording(s)`;
+    } catch (error) { message = String(error); }
+  }
+
+  /** Copies a step in place; the copy's requests do not share the original's recordings. */
+  async function duplicateItem(node: OutlineNode) {
+    try {
+      if ((node.file ?? "") !== activeFile) await switchFile(node.file ?? "");
+      if (text !== checkedText) throw new Error("Wait for the outline to finish updating.");
+      const result = duplicateNode(text, node);
+      changed(result.text); clearTimeout(checkTimer); await recheck();
+      const copy = findNode(checked.outline, nodeKey({ file: node.file, path: result.path }));
+      if (copy) await select(copy);
+      message = `Duplicated ${node.label}`;
+    } catch (error) { message = String(error); }
+  }
+
   async function toggleNode(node: OutlineNode) {
     try {
       if ((node.file ?? "") !== activeFile) await switchFile(node.file ?? "");
@@ -583,7 +626,7 @@
         await api.deleteFile(target);
         selected = null;
         await refreshFiles(); clearTimeout(checkTimer); await recheck();
-        message = `Deleted ${node.file}`;
+        message = `Deleted ${node.file}${await orphanNote()}`;
         return;
       }
       if ((node.file ?? "") !== activeFile) await switchFile(node.file ?? "");
@@ -591,7 +634,7 @@
       changed(removeNode(text, node));
       selected = null;
       clearTimeout(checkTimer); await recheck();
-      message = `Removed ${node.label}`;
+      message = `Removed ${node.label}${await orphanNote()}`;
     } catch (error) { message = String(error); }
   }
 
@@ -697,6 +740,7 @@
     { id: "import-har", title: "Import HAR…", hint: "create a plan from a recording", keys: `${mod}I`, run: () => (importing = true) },
     { id: "import-jmx", title: "Open JMeter plan (JMX)…", hint: "convert it to a plan beside the JMX", keys: `${mod}⇧I`, run: importJmx },
     { id: "correlation-rules", title: "Correlation rules…", hint: "built-in, your own and the project's", run: () => (rulesOpen = true) },
+    ...(path ? [{ id: "recordings", title: "Recordings…", hint: "what was recorded per request, and what is left over", run: () => (recordingsOpen = true) }, { id: "clean-recordings", title: "Remove orphaned recordings", hint: "recordings no request uses", run: cleanRecordings }] : []),
     ...(path ? [{ id: "save-all", title: "Save all", keys: `${mod}⌥S`, run: async () => { await save(); } }, { id: "close-project", title: "Close project", run: closeProject }] : []),
     ...(jmx ? [{ id: "jmx-report", title: "Show JMX import report", hint: jmx.summary, run: () => (jmxOpen = true) }] : []),
     { id: "toggle", title: view === "yaml" ? "Switch to UI-mode" : "Switch to YAML-mode", keys: `${mod}E`, run: () => (view = view === "yaml" ? "ui" : "yaml") },
@@ -857,7 +901,7 @@
   {:else}
     <Workspace bind:this={workspace} showChat={assistantOpen}>
       {#snippet outline()}
-        {#key plan}<Outline nodes={tree} onRemove={removeItem} onDefaultProfile={makeDefaultProfile} selected={selected ? nodeKey(selected) : ""} onSelect={select} onMove={move} onAdd={add} onNew={newPlan} onToggleEnabled={toggleNode} {flags} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={text === checkedText} />{/key}
+        {#key plan}<Outline nodes={tree} onRemove={removeItem} onDuplicate={duplicateItem} onDefaultProfile={makeDefaultProfile} selected={selected ? nodeKey(selected) : ""} onSelect={select} onMove={move} onAdd={add} onNew={newPlan} onToggleEnabled={toggleNode} {flags} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={text === checkedText} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
       {/snippet}
       {#snippet editor()}
@@ -867,7 +911,7 @@
         {#if !textView}<div class="pane"><Inspector node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} api={api!} planPath={plan!} onEdit={changed} outline={checked.outline} planText={activeFile === "" ? text : others[plan!]?.text ?? ""} folder={base} files={(function all(list: FileEntry[]): string[] { return list.flatMap((f) => f.dir ? all(f.children) : [f.path]); })(files)} onOpenFile={(file) => void openFile(file)} onSelectPath={(target) => void selectPath(target)} onFilesChanged={() => void refreshFiles()} /></div>{/if}
       {/snippet}
       {#snippet chat()}<Assistant path={plan!} preview={isPreview} sync={syncAgent} onClose={()=>assistantOpen=false} onUndo={lastAgentEdit?.after===text ? ()=>{changed(lastAgentEdit!.before);lastAgentEdit=null;} : undefined} />{/snippet}
-      {#snippet results()}<Results onNavigate={navigateSample} mode={runMode} {pending} {phase} {running} {samples} {ticks} {summary} {logs} {exitCode} />{/snippet}
+      {#snippet results()}<Results {api} {plan} onNavigate={navigateSample} mode={runMode} {pending} {phase} {running} {samples} {ticks} {summary} {logs} {exitCode} />{/snippet}
     </Workspace>
     <footer class="status">
       <button class="ghost" onclick={nextProblem} disabled={checked.diagnostics.length === 0}>
@@ -910,6 +954,7 @@
   />
 {/if}
 
+{#if recordingsOpen && api && plan}<Recordings {api} {plan} buffers={currentBuffers} {text} fileName={activeFile || plan.replace(/^.*[\\/]/, "")} onEdit={changed} onClose={() => (recordingsOpen = false)} />{/if}
 {#if rulesOpen && ready && api}<CorrelationRules {api} project={root} onClose={() => (rulesOpen = false)} />{/if}
 
 {#if jmx && jmxOpen}

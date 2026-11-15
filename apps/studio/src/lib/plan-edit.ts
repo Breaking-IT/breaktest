@@ -1,4 +1,5 @@
 import { isMap, isSeq, parseDocument, type Node } from "yaml";
+import { dropRec } from "./recorded.ts";
 
 export type Placement = "before" | "inside" | "after";
 export type TreeNode = { kind: string; path: string[] };
@@ -217,6 +218,23 @@ export function removeNode(text: string, node: TreeNode): string {
     doc.deleteIn(up);
   }
   return doc.toString({ lineWidth: 0, flowCollectionPadding: false });
+}
+/** Whether a node can be copied in place: any step. */
+export function canDuplicate(node: TreeNode | null): boolean {
+  return !!node && /^\d+$/.test(node.path.at(-2) ?? "");
+}
+/** Puts a copy of a step right after it. The copy's requests carry no `rec`: a recording
+ * belongs to the request it was made from. */
+export function duplicateNode(text: string, node: TreeNode): { text: string; path: string[] } {
+  if (!canDuplicate(node)) throw new Error("Only steps can be duplicated.");
+  const doc = parseDocument(text);
+  if (doc.errors.length) throw new Error("Fix the YAML syntax before duplicating elements.");
+  const list = doc.getIn(node.path.slice(0, -2), true), index = Number(node.path.at(-2));
+  if (!isSeq(list) || !isMap(list.items[index])) throw new Error("The outline changed. Select the item again.");
+  const copy = (list.items[index] as Node).clone() as Node;
+  dropRec(copy);
+  list.items.splice(index + 1, 0, copy);
+  return { text: doc.toString({ lineWidth: 0 }), path: [...node.path.slice(0, -2), String(index + 1), node.path.at(-1)!] };
 }
 /** Marks one profile `default: true` and takes the mark off the others. */
 export function setDefaultProfile(text: string, id: string): string {

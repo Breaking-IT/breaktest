@@ -23,9 +23,11 @@ mod assert;
 mod workload;
 mod background;
 mod retry;
+mod inspect;
 
 pub use background::{Backgrounds, Held};
 pub use retry::Attempt;
+pub use inspect::{Inspect, SNAPSHOTS};
 
 
 /// Why an iteration ends early.
