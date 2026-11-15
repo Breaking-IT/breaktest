@@ -26,9 +26,9 @@ fn fixture_with_delay(delay: Duration) -> (std::path::PathBuf, std::path::PathBu
     std::fs::write(
         &plan,
         format!(
-            r#"version: 2
+            r#"version: 3
 name: Process test
-defaults: {{http: {{baseUrl: 'http://{address}'}}}}
+profiles: {{local: {{http: {{baseUrl: 'http://{address}'}}}}}}
 flows:
   main:
     steps:
@@ -38,8 +38,9 @@ flows:
             - request: {{name: Home, path: /}}
 tests:
   load:
-    workloads:
-      - {{flow: main, users: 1, duration: 30s, pacing: {{fixed: 10ms}}}}
+    duration: 30s
+    flows:
+      - {{flow: main, pacing: 10ms}}
 "#
         ),
     )
@@ -91,12 +92,13 @@ fn standalone_validate_streams_events_and_csv_and_refuses_overwrite() {
 fn standalone_stop_flushes_csv_before_exit() {
     let (plan, csv) = fixture();
     // Stop must interrupt both pacing and pending ramp-up users.
-    let yaml = std::fs::read_to_string(&plan).unwrap().replace("users: 1, duration: 30s, pacing: {fixed: 10ms}", "users: 2, rampUp: 20s, duration: 30s, pacing: {fixed: 10s}");
+    let yaml = std::fs::read_to_string(&plan).unwrap().replace("{flow: main, pacing: 10ms}", "{flow: main, stages: [{users: 2, ramp: 20s}], pacing: 10s}");
+    assert!(yaml.contains("ramp: 20s"));
     std::fs::write(&plan, yaml).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_bt"))
         .arg("run")
         .arg(&plan)
-        .args(["--events", "--control", "--workers", "1"])
+        .args(["--test", "load", "--events", "--control", "--workers", "1"])
         .arg("--csv")
         .arg(&csv)
         .stdin(Stdio::piped())
@@ -186,7 +188,10 @@ fn validation_error_override_and_source_paths_work_with_duplicate_names() {
     let original=std::fs::read_to_string(&plan).unwrap();
     let yaml=original.replace("- request: {name: Home, path: /}","- request: {name: Same, path: /, assert: [{status: 201}]}\n            - request: {name: Same, path: /}");
     std::fs::write(&plan,yaml).unwrap();
-    for (policy,expected) in [("continue",2),("stopTest",1)] {
+    // A flow stops its iteration at a failed step unless told to go on.
+    let by_default=Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).arg("--events").output().unwrap();
+    assert_eq!(String::from_utf8(by_default.stdout).unwrap().lines().filter(|line|line.contains("\"type\":\"sample\"")&&line.contains("\"kind\":\"request\"")).count(),1);
+    for (policy,expected) in [("continue",2),("stop",1),("stopTest",1)] {
         let output=Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).args(["--events","--on-error",policy]).output().unwrap();
         assert!(!output.status.success());
         let events:Vec<serde_json::Value>=String::from_utf8(output.stdout).unwrap().lines().map(|s|serde_json::from_str(s).unwrap()).collect();
@@ -204,14 +209,14 @@ fn validation_error_override_and_source_paths_work_with_duplicate_names() {
 fn disabled_steps_are_skipped_by_check_validate_and_run() {
     let (plan, _) = fixture();
     let yaml = std::fs::read_to_string(&plan).unwrap()
-        .replace("users: 1, duration: 30s, pacing: {fixed: 10ms}", "users: 1, iterations: 1")
+        .replace("{flow: main, pacing: 10ms}", "{flow: main, loops: 1}")
         .replace("      - transaction:", "      - enabled: false\n        include: missing.yaml\n      - script: {file: missing.js}\n        enabled: false\n      - enabled: false\n        transaction:\n          name: Disabled controller\n          steps:\n            - request: {name: Never, url: 'http://127.0.0.1:1/'}\n      - think: 1h\n        enabled: false\n      - transaction:");
     std::fs::write(&plan, yaml).unwrap();
     for command in ["check", "validate", "run"] {
         let mut process = Command::new(env!("CARGO_BIN_EXE_bt"));
         process.arg(command).arg(&plan);
         if command != "check" { process.arg("--events"); }
-        if command == "run" { process.args(["--workers", "1"]); }
+        if command == "run" { process.args(["--test", "load", "--workers", "1"]); }
         let output = process.output().unwrap();
         assert!(output.status.success(), "{command}: {}", String::from_utf8_lossy(&output.stderr));
         if command != "check" {
@@ -265,7 +270,7 @@ fn validation_reports_compressed_body_timings_and_reused_socket() {
     let dir = std::env::temp_dir().join(format!("bt-stats-{}-{}", std::process::id(), address.port()));
     std::fs::create_dir_all(&dir).unwrap();
     let plan = dir.join("plan.yaml");
-    std::fs::write(&plan, format!("version: 2\nname: Stats\ndefaults: {{http: {{baseUrl: 'http://{address}'}}}}\nflows:\n  main:\n    steps:\n      - request: {{name: First, path: /, before: [{{script: {{inline: '{{ const until = Date.now() + 80; while (Date.now() < until) {{}} }}'}}}}]}}\n      - request: {{name: Second, path: /}}\ntests:\n  one: {{workloads: [{{flow: main, users: 1, iterations: 1}}]}}\n")).unwrap();
+    std::fs::write(&plan, format!("version: 3\nname: Stats\nprofiles: {{local: {{http: {{baseUrl: 'http://{address}'}}}}}}\nflows:\n  main:\n    steps:\n      - request: {{name: First, path: /, before: [{{script: {{inline: '{{ const until = Date.now() + 80; while (Date.now() < until) {{}} }}'}}}}]}}\n      - request: {{name: Second, path: /}}\ntests:\n  one: {{duration: 1m, flows: [{{flow: main, loops: 1}}]}}\n")).unwrap();
     let csv = dir.join("samples.csv");
     let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).arg("--events").arg("--csv").arg(&csv).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
@@ -377,9 +382,9 @@ fn validation_stop_interrupts_parallel_requests_and_skips_teardown() {
     std::fs::create_dir_all(&dir).unwrap();
     let plan = dir.join("plan.yaml");
     let csv = dir.join("results.csv");
-    std::fs::write(&plan, format!(r#"version: 2
+    std::fs::write(&plan, format!(r#"version: 3
 name: Cancel validation
-defaults: {{http: {{baseUrl: 'http://{address}', responseTimeout: 30s}}}}
+profiles: {{local: {{http: {{baseUrl: 'http://{address}', responseTimeout: 30s}}}}}}
 flows:
   main:
     steps:
@@ -391,7 +396,7 @@ flows:
     teardown:
       - request: {{name: must-not-cleanup, path: /}}
 tests:
-  one: {{workloads: [{{flow: main, users: 1, iterations: 1}}]}}
+  one: {{duration: 1m, flows: [{{flow: main, loops: 1}}]}}
 "#)).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan)
         .args(["--control", "--events"]).arg("--csv").arg(&csv)

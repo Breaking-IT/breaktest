@@ -83,7 +83,7 @@ pub(crate) struct Converter<'a> {
     pub data: Vec<Value>,
     /// Script hash to its index in the report.
     pub scripts: HashMap<String, usize>,
-    /// `scheme://host[:port]` that becomes `defaults.http.baseUrl`.
+    /// `scheme://host[:port]` that becomes the profile's `http.baseUrl`.
     pub base: Option<String>,
     /// Set while `walk` is at the top of a thread group: a rate limit there is the workload's.
     pub at_group_top: bool,
@@ -91,6 +91,8 @@ pub(crate) struct Converter<'a> {
     pub group_rate: Option<Value>,
     /// Flow id to its workload's rate limit.
     pub flow_rates: HashMap<String, Value>,
+    /// Flow id to the `onError` its thread group settings ask for.
+    pub flow_on_error: HashMap<String, &'static str>,
     /// Names of loops whose `__jm__<name>__idx` the plan reads.
     pub indexed: std::collections::HashSet<String>,
     /// Variables ForEach controllers read their values from.
@@ -419,7 +421,7 @@ impl<'a> Converter<'a> {
         self.report.flows = flows.len();
 
         let mut plan = Map::new();
-        plan.insert("version".into(), json!(2));
+        plan.insert("version".into(), json!(3));
         plan.insert("name".into(), json!(text(if root.name.is_empty() || root.name == "Test Plan" { name } else { &root.name })));
 
         let mut http = Map::new();
@@ -432,48 +434,70 @@ impl<'a> Converter<'a> {
         if let Some(value) = millis(&global.http.response_timeout) {
             http.insert("responseTimeout".into(), json!(value));
         }
-        if let Some(version) = request::version(&global.http.version) {
+        // `auto` is the default and is left out.
+        if let Some(version) = request::version(&global.http.version).filter(|v| *v != "auto") {
             http.insert("version".into(), json!(version));
         }
         let mut flows = Value::Object(flows);
         let shared = request::factor_headers(&mut flows);
-        let mut defaults = Map::new();
+        // Everything the requests start from lives on the one profile an import writes.
+        let mut profile = Map::new();
+        profile.insert("default".into(), json!(true));
         if !http.is_empty() {
-            defaults.insert("http".into(), Value::Object(http));
+            profile.insert("http".into(), Value::Object(http));
         }
         if !shared.is_empty() {
-            defaults.insert("headers".into(), Value::Object(shared));
+            profile.insert("headers".into(), Value::Object(shared));
         }
         if !self.cookies {
-            defaults.insert("cookies".into(), json!({ "enabled": false }));
-        }
-        if !defaults.is_empty() {
-            plan.insert("defaults".into(), Value::Object(defaults));
+            profile.insert("cookies".into(), json!(false));
         }
         if !self.variables.is_empty() {
-            plan.insert("profiles".into(), json!({ "default": { "default": true, "variables": Value::Object(std::mem::take(&mut self.variables)) } }));
+            profile.insert("variables".into(), Value::Object(std::mem::take(&mut self.variables)));
         }
-        plan.insert("flows".into(), flows);
         fragment_values.extend(std::mem::take(&mut self.module_fragments));
-        if !fragment_values.is_empty() { plan.insert("fragments".into(),Value::Object(fragment_values)); }
         let classic = tests.is_empty();
-        let mut tests = self.tests(&tests, &flow_of);
-        // "Run Thread Groups consecutively".
-        if classic && root.flag("TestPlan.serialize_threadgroups", false)
-            && let Some(map) = tests.as_object_mut()
-        {
-            for test in map.values_mut().filter_map(Value::as_object_mut) {
-                test.insert("order".into(), json!("sequence"));
-            }
-        }
+        let mut tests = self.tests(&tests, &flow_of, classic && root.flag("TestPlan.serialize_threadgroups", false));
         if let Some(map) = tests.as_object_mut() { for test in map.values_mut().filter_map(Value::as_object_mut) {
             if !setup_flows.is_empty() { test.insert("setup".into(),json!(setup_flows)); }
             if !teardown_flows.is_empty() { test.insert("teardown".into(),json!(teardown_flows)); }
         } }
+        // JMeter goes on after a failed sampler unless the thread group says otherwise; a
+        // flow stops its iteration unless it says `continue`.
+        if let Some(map) = flows.as_object_mut() {
+            for (id, flow) in map.iter_mut() {
+                let on_error = self.flow_on_error.get(id).copied().unwrap_or("continue");
+                if on_error != "stop"
+                    && let Some(flow) = flow.as_object_mut()
+                {
+                    let steps = flow.shift_remove("steps").unwrap_or(json!([]));
+                    flow.insert("onError".into(), json!(on_error));
+                    flow.insert("steps".into(), steps);
+                }
+            }
+        }
+        // The written order: tests and profiles first, flows last.
         if tests.as_object().is_some_and(|map| !map.is_empty()) {
             plan.insert("tests".into(), tests);
         }
-        Value::Object(plan)
+        if profile.len() > 1 {
+            plan.insert("profiles".into(), json!({ "default": profile }));
+        }
+        if !fragment_values.is_empty() {
+            plan.insert("shared".into(), json!({ "transactions": fragment_values }));
+        }
+        plan.insert("flows".into(), flows);
+        let mut plan = Value::Object(plan);
+        // A request is named after its path unless the plan says otherwise.
+        let mut all = Vec::new();
+        request::requests(&mut plan, &mut all);
+        for request in all {
+            let default = bt_plan::model::default_request_name(request.get("path").and_then(Value::as_str), request.get("url").and_then(Value::as_str));
+            if request.get("name").and_then(Value::as_str) == Some(default.as_str()) {
+                request.shift_remove("name");
+            }
+        }
+        plan
     }
 
     /// Sorts the elements outside thread groups: sections, profiles, tests, configuration.
@@ -525,6 +549,7 @@ pub fn convert(source: &Source, source_dir: Option<&Path>, name: &str) -> Import
         at_group_top: false,
         group_rate: None,
         flow_rates: HashMap::new(),
+        flow_on_error: HashMap::new(),
         indexed: Default::default(),
         foreach_inputs: Default::default(),
         restore: Vec::new(),

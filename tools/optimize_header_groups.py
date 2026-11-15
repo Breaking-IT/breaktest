@@ -25,10 +25,22 @@ def requests(plan):
         yield from steps(flow.get('steps', []))
 
 
+def header_sets(plan):
+    """The shared header sets of a plan (`shared.headers`)."""
+    return (plan.get('shared') or {}).get('headers') or {}
+
+
+def profile_headers(plan):
+    """Headers of the default profile: the one marked `default`, or the only one."""
+    profiles = plan.get('profiles') or {}
+    chosen = [p for p in profiles.values() if p.get('default')] or (list(profiles.values()) if len(profiles) == 1 else [])
+    return (chosen[0].get('headers') or {}) if chosen else {}
+
+
 def effective_headers(plan, request, defaults=True):
     headers = {}
-    sources = [plan.get('defaults', {}).get('headers', {})] if defaults else []
-    sources += [plan.get('headerProfiles', {})[name] for name in request.get('useHeaders', [])]
+    sources = [profile_headers(plan)] if defaults else []
+    sources += [header_sets(plan)[name] for name in request.get('useHeaders', [])]
     sources.append(request.get('headers', {}))
     for source in sources:
         for key, value in source.items():
@@ -42,7 +54,7 @@ def optimize(plan):
     Count distinct configurations, not duplicated flows, so a disabled backup or
     repeated sampler cannot turn each complete header set into another profile.
     A group needs >=2 headers and must save mapping entries after references and
-    group overhead. Unshared pairs remain inline. Groups are opt-in, not defaults.
+    group overhead. Unshared pairs remain inline. Groups are opt-in, not profile headers.
     """
     result = copy.deepcopy(plan)
     original = list(requests(plan))
@@ -77,7 +89,21 @@ def optimize(plan):
             target['useHeaders'] = uses
         if row:
             target['headers'] = dict(sorted(row))
-    result['headerProfiles'] = profiles
+    # `shared` keeps its place before `flows`; a plan without it gets it there.
+    shared = dict(result.get('shared') or {})
+    shared['headers'] = profiles
+    if not profiles:
+        # Nothing to share: no empty `headers`, and no empty `shared`.
+        del shared['headers']
+    if not shared:
+        result.pop('shared', None)
+    elif 'shared' in result:
+        result['shared'] = shared
+    else:
+        flows = result.pop('flows', None)
+        result['shared'] = shared
+        if flows is not None:
+            result['flows'] = flows
     for before, after in zip(original, targets):
         if effective_headers(plan, before) != effective_headers(result, after):
             raise ValueError('Header optimization changed effective headers')
@@ -96,7 +122,7 @@ def main():
     result = optimize(plan)
     with args.output.open('x') as output:
         output.write(yaml_text(result))
-    print(f"{len(plan.get('headerProfiles', {}))} -> {len(result['headerProfiles'])} groups; {len(list(requests(result)))} requests verified")
+    print(f"{len(header_sets(plan))} -> {len(header_sets(result))} groups; {len(list(requests(result)))} requests verified")
 
 
 if __name__ == '__main__':

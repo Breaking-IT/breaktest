@@ -71,7 +71,7 @@ fn server() -> String {
 }
 
 fn plan(steps: &str) -> String {
-    format!("version: 2\nname: WP4\ndefaults:\n  http: {{baseUrl: {}}}\nflows:\n  main:\n    steps:\n{steps}\ntests:\n  test:\n    workloads: [{{flow: main, users: 1, iterations: 1}}]\n", server())
+    format!("version: 3\nname: WP4\nprofiles:\n  local:\n    http: {{baseUrl: {}}}\nflows:\n  main:\n    onError: continue\n    steps:\n{steps}\ntests:\n  test:\n    duration: 30s\n    flows: [{{flow: main, loops: 1}}]\n", server())
 }
 
 fn run(name: &str, yaml: &str) -> Summary {
@@ -83,7 +83,7 @@ fn run(name: &str, yaml: &str) -> Summary {
     let problems: Vec<String> = loaded.diagnostics.iter().filter(|d| d.severity == bt_plan::Severity::Error).map(|d| d.to_string()).collect();
     assert!(problems.is_empty(), "{}", problems.join("\n"));
     let program = bt_engine::compile(&loaded).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
-    let options = Options { test: None, profile: None, workers: Some(1), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None };
+    let options = Options { test: Some("test".into()), workers: Some(1), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None };
     bt_engine::run(Arc::new(program), &options).unwrap()
 }
 
@@ -434,7 +434,7 @@ fn assertions_fail_with_clear_messages() {
 
 #[test]
 fn check_reports_wrong_use() {
-    let base = |extra: &str| format!("version: 2\nname: Bad\nflows:\n  main:\n    steps:\n      - request:\n          url: http://localhost/x\n{extra}\n");
+    let base = |extra: &str| format!("version: 3\nname: Bad\nflows:\n  main:\n    steps:\n      - request:\n          url: http://localhost/x\n{extra}\n");
     reports(&base("          extract: {a: {regex: 'x', from: body, source: body}}"), "give `from` or the older `source`");
     reports(&base("          extract: {a: {jsonpath: $.x, from: status}}"), "`jsonpath` reads a document");
     reports(&base("          extract: {a: {header: X, from: headers}}"), "`header` reads a response header by name");

@@ -104,7 +104,7 @@ fn protocol_parse_errors_invalid_params_unknown_tools_recover() {
 #[test]
 fn tool_failures_are_mcp_results_and_stale_writes_preserve_disk() {
     let f = Fixture::new();
-    f.write("plan.yaml", "version: 2\nname: Test\nflows: {}\n");
+    f.write("plan.yaml", "version: 3\nname: Test\nflows: {}\n");
     let responses = rpc(
         &f,
         &[
@@ -188,7 +188,7 @@ fn nested_include_escape_is_rejected_before_engine_check() {
     );
     f.write(
         "plan.yaml",
-        "version: 2\nname: Test\nflows:\n  main:\n    steps:\n      - include: nested.yaml\n",
+        "version: 3\nname: Test\nflows:\n  main:\n    steps:\n      - include: nested.yaml\n",
     );
     let mut server = f.server();
     let opened = server
@@ -208,7 +208,7 @@ fn nested_include_escape_is_rejected_before_engine_check() {
 #[test]
 fn json_payload_file_keys_are_data_not_filesystem_references() {
     let f = Fixture::new();
-    f.write("plan.yaml","version: 2\nname: Test\nflows:\n  main:\n    steps:\n      - request:\n          method: POST\n          url: https://example.invalid/\n          body:\n            json:\n              file: /outside/application-data.json\n              nested:\n                include: ../../application-data\n");
+    f.write("plan.yaml","version: 3\nname: Test\nflows:\n  main:\n    steps:\n      - request:\n          method: POST\n          url: https://example.invalid/\n          body:\n            json:\n              file: /outside/application-data.json\n              nested:\n                include: ../../application-data\n");
     let mut server = f.server();
     assert!(
         server
@@ -221,7 +221,7 @@ fn request_body_files_are_confined_to_root() {
     let f = Fixture::new();
     let outside = Fixture::new();
     outside.write("secret.txt", "secret");
-    f.write("plan.yaml",&format!("version: 2\nname: Test\nflows:\n  main:\n    steps:\n      - request:\n          method: POST\n          url: https://example.invalid/\n          body:\n            file: {}\n",outside.path.join("secret.txt").display()));
+    f.write("plan.yaml",&format!("version: 3\nname: Test\nflows:\n  main:\n    steps:\n      - request:\n          method: POST\n          url: https://example.invalid/\n          body:\n            file: {}\n",outside.path.join("secret.txt").display()));
     let mut server = f.server();
     let opened = server
         .call("plan_open", &json!({"path":"plan.yaml"}))
@@ -240,7 +240,7 @@ fn outside_csv_is_reported_named_and_repairable() {
     fs::create_dir_all(f.path.join("data")).unwrap();
     f.write("data/users.csv", "name\nalice\n");
     let external = outside.path.join("users.csv");
-    f.write("plan.yaml",&format!("version: 2\nname: Test\nflows:\n  main:\n    steps:\n      - csv:\n          file: {}\n      - think: 1ms\n",external.display()));
+    f.write("plan.yaml",&format!("version: 3\nname: Test\nflows:\n  main:\n    steps:\n      - csv:\n          file: {}\n      - think: 1ms\n",external.display()));
     let mut server = f.server();
     let opened = server
         .call("plan_open", &json!({"path":"plan.yaml"}))
@@ -278,7 +278,7 @@ fn fake_engine(f: &Fixture, body: &str) -> PathBuf {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
     path
 }
-const RUN_PLAN: &str = "version: 2\nname: Test\nflows:\n  main:\n    steps:\n      - think: 1ms\ntests:\n  smoke:\n    workloads:\n      - flow: main\n        users: 1\n        iterations: 1\n";
+const RUN_PLAN: &str = "version: 3\nname: Test\nflows:\n  main:\n    steps:\n      - think: 1ms\ntests:\n  smoke:\n    duration: 1m\n    flows:\n      - flow: main\n        loops: 1\n";
 #[cfg(unix)]
 #[test]
 fn validation_watchdog_reaps_child_without_status_polling() {
@@ -367,7 +367,7 @@ fn load_start_is_denied_by_default_and_stop_reaps_child() {
 #[test]
 fn correlation_apply_changes_only_explicit_target_and_keeps_comments() {
     let f = Fixture::new();
-    let text = "# correlation fixture\nversion: 2\nname: Test\nflows:\n  main:\n    steps:\n      - request:\n          name: Source\n          url: https://example.invalid/token # source comment\n      - request:\n          name: Target\n          url: https://example.invalid/use?token=recorded-value # target comment\n          headers:\n            X-Unrelated: recorded-value # keep literal\ntests:\n  smoke:\n    workloads:\n      - {flow: main, users: 1, iterations: 1}\n";
+    let text = "# correlation fixture\nversion: 3\nname: Test\nflows:\n  main:\n    steps:\n      - request:\n          name: Source\n          url: https://example.invalid/token # source comment\n      - request:\n          name: Target\n          url: https://example.invalid/use?token=recorded-value # target comment\n          headers:\n            X-Unrelated: recorded-value # keep literal\ntests:\n  smoke:\n    duration: 1m\n    flows:\n      - {flow: main, loops: 1}\n";
     f.write("plan.yaml", text);
     let mut server = f.server();
     server
@@ -539,7 +539,7 @@ fn jmx_preview_does_not_read_external_assets_or_inflate_zip() {
 #[test]
 fn validate_from_runs_selected_suffix_and_removes_temporary_on_drop() {
     let f = Fixture::new();
-    let text = "version: 2\nname: Test\nflows:\n  main:\n    steps:\n      - think: 1ms\n      - think: 2ms\n      - think: 3ms\n  other:\n    steps:\n      - think: 4ms\ntests:\n  all:\n    workloads:\n      - {flow: main, users: 10, iterations: 8}\n      - {flow: other, users: 20, iterations: 5}\n";
+    let text = "version: 3\nname: Test\nflows:\n  main:\n    steps:\n      - think: 1ms\n      - think: 2ms\n      - think: 3ms\n  other:\n    steps:\n      - think: 4ms\ntests:\n  all:\n    duration: 1m\n    flows:\n      - {flow: main, stages: [{users: 10}], loops: 8}\n      - {flow: other, stages: [{users: 20}], loops: 5}\n";
     f.write("plan.yaml", text);
     let exe = fake_engine(
         &f,
@@ -569,7 +569,7 @@ exec sleep 30"#,
     );
     assert_eq!(
         value["tests"],
-        json!({"agent":{"workloads":[{"flow":"main","users":1,"iterations":1}]}})
+        json!({"agent":{"duration":"1h","flows":[{"flow":"main","loops":1}]}})
     );
     assert_eq!(fs::read_to_string(f.path.join("plan.yaml")).unwrap(), text);
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -789,15 +789,15 @@ fn stale_validation_temporaries_of_dead_servers_are_removed() {
     assert!(f.path.join("plan.yaml").exists());
 }
 
-const MANIFEST: &str = "version: 2\nname: Project\ntests:\n  smoke:\n    workloads:\n      - {flow: main, users: 1, iterations: 1}\n";
+const MANIFEST: &str = "version: 3\nname: Project\ntests:\n  smoke:\n    duration: 1m\n    flows:\n      - {flow: main, loops: 1}\n";
 const MAIN_FLOW: &str = "# the main flow\nname: Main\nsteps:\n  - call: home\n  - think: 1ms\n";
 const HOME: &str = "steps:\n  - think: 2ms\n";
 fn project(f: &Fixture) {
     fs::create_dir_all(f.path.join("flows")).unwrap();
-    fs::create_dir_all(f.path.join("shared")).unwrap();
+    fs::create_dir_all(f.path.join("shared/transactions")).unwrap();
     f.write("breaktest.yaml", MANIFEST);
     f.write("flows/main.yaml", MAIN_FLOW);
-    f.write("shared/home.yaml", HOME);
+    f.write("shared/transactions/home.yaml", HOME);
 }
 
 #[test]
@@ -810,7 +810,7 @@ fn project_tools_open_edit_create_and_delete_files() {
     assert!(opened["path"].as_str().unwrap().ends_with("breaktest.yaml"));
     assert_eq!(opened["text"], MANIFEST);
     let files: Vec<&str> = opened["files"].as_array().unwrap().iter().map(|f| f["file"].as_str().unwrap()).collect();
-    assert_eq!(files, ["breaktest.yaml", "flows/main.yaml", "shared/home.yaml"]);
+    assert_eq!(files, ["breaktest.yaml", "flows/main.yaml", "shared/transactions/home.yaml"]);
     assert_eq!(server.call("plan_check", &json!({})).unwrap()["ok"], true);
 
     // A flow file is edited by its own paths; comments stay.
@@ -825,21 +825,30 @@ fn project_tools_open_edit_create_and_delete_files() {
     // The outline names each node's file; diagnostics point into the file.
     let outline = server.call("plan_outline", &json!({})).unwrap();
     assert!(outline["nodes"].as_array().unwrap().iter().any(|n| n["file"] == "flows/main.yaml" && n["kind"] == "flow"));
-    server.call("plan_patch", &json!({"file":"shared/home.yaml","find":"think: 2ms","replace":"think: nonsense","expectedText":HOME})).unwrap();
+    server.call("plan_patch", &json!({"file":"shared/transactions/home.yaml","find":"think: 2ms","replace":"think: nonsense","expectedText":HOME})).unwrap();
     let checked = server.call("plan_check", &json!({})).unwrap();
     assert_eq!(checked["ok"], false);
-    assert!(checked["diagnostics"].as_array().unwrap().iter().any(|d| d["file"].as_str().unwrap().ends_with("shared/home.yaml")), "{checked}");
+    assert!(checked["diagnostics"].as_array().unwrap().iter().any(|d| d["file"].as_str().unwrap().ends_with("shared/transactions/home.yaml")), "{checked}");
 
     // Search covers every file and says which.
     let found = server.call("plan_search", &json!({"query":"think"})).unwrap();
     let in_files: Vec<&str> = found["matches"].as_array().unwrap().iter().map(|m| m["file"].as_str().unwrap()).collect();
-    assert_eq!(in_files, ["flows/main.yaml", "shared/home.yaml"]);
+    assert_eq!(in_files, ["flows/main.yaml", "shared/transactions/home.yaml"]);
 
     // New flows are files; a second one with the same id is refused, and so are bad names.
     let created = server.call("file_create", &json!({"file":"flows/checkout.yaml","text":"name: Checkout\nsteps:\n  - think: 1ms\n"})).unwrap();
     assert_eq!(created["status"], "created");
     assert!(server.call("file_create", &json!({"file":"flows/checkout.yaml","text":"steps: []\n"})).unwrap_err().contains("already exists"));
     assert!(server.call("file_create", &json!({"file":"data/x.yaml","text":"steps: []\n"})).is_err());
+    // Shared transactions and header sets have their own folders; `shared/` itself holds none.
+    assert!(server.call("file_create", &json!({"file":"shared/login.yaml","text":"steps: []\n"})).unwrap_err().contains("shared/transactions/<id>.yaml"));
+    assert_eq!(server.call("file_create", &json!({"file":"shared/transactions/login.yaml","text":"steps:\n  - think: 1ms\n"})).unwrap()["status"], "created");
+    assert_eq!(server.call("file_create", &json!({"file":"shared/headers/api.yaml","text":"Accept: application/json\n"})).unwrap()["status"], "created");
+    let listed = server.call("plan_open", &json!({"path":"."})).unwrap();
+    let kinds: Vec<(&str, &str)> = listed["files"].as_array().unwrap().iter().map(|f| (f["file"].as_str().unwrap(), f["kind"].as_str().unwrap())).collect();
+    assert!(kinds.contains(&("shared/transactions/login.yaml", "shared")) && kinds.contains(&("shared/headers/api.yaml", "headers")), "{kinds:?}");
+    let api = fs::read_to_string(f.path.join("shared/headers/api.yaml")).unwrap();
+    assert_eq!(server.call("file_delete", &json!({"file":"shared/headers/api.yaml","expectedText":api})).unwrap()["status"], "deleted");
     assert!(server.call("file_create", &json!({"file":"flows/../x.yaml","text":"steps: []\n"})).is_err());
     // A reference outside the folder is refused before anything is written.
     let outside = server.call("file_create", &json!({"file":"flows/leak.yaml","text":"steps:\n  - csv: {file: /etc/passwd}\n"})).unwrap_err();
@@ -876,7 +885,7 @@ fn project_with_studio_edits_live_file_saves_others_and_validates_the_whole() {
     project(&f);
     let manifest = f.path.join("breaktest.yaml").canonicalize().unwrap();
     let flow = f.path.join("flows/main.yaml").canonicalize().unwrap();
-    let home = f.path.join("shared/home.yaml").canonicalize().unwrap();
+    let home = f.path.join("shared/transactions/home.yaml").canonicalize().unwrap();
     // Studio shows flows/main.yaml with an unsaved change, and has unsaved text for home.
     let live_text = MAIN_FLOW.replace("think: 1ms", "think: 7ms");
     let live = Arc::new(Mutex::new(live_text.clone()));
@@ -929,7 +938,7 @@ fn project_with_studio_edits_live_file_saves_others_and_validates_the_whole() {
     assert_eq!(edit["status"], "applied");
     assert_eq!(fs::read_to_string(&flow).unwrap(), MAIN_FLOW);
     // A file with unsaved text in Studio that is not in its editor is not written.
-    let unsaved = server.call("plan_patch", &json!({"file":"shared/home.yaml","find":"9ms","replace":"3ms","expectedText":"steps:\n  - think: 9ms\n"})).unwrap_err();
+    let unsaved = server.call("plan_patch", &json!({"file":"shared/transactions/home.yaml","find":"9ms","replace":"3ms","expectedText":"steps:\n  - think: 9ms\n"})).unwrap_err();
     assert!(unsaved.contains("unsaved changes in Studio"), "{unsaved}");
     // Any other file is saved, and Studio is told.
     let saved = server.call("plan_patch", &json!({"find":"name: Project","replace":"name: Renamed","expectedText":MANIFEST})).unwrap();

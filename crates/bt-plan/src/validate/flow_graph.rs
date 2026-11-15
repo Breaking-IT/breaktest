@@ -19,11 +19,11 @@ impl Checker<'_> {
                 );
             }
         }
-        for (id, f) in &plan.fragments {
+        for (id, f) in &plan.shared.transactions {
             self.graph(
                 0,
                 &f.steps,
-                &at(&[], &["fragments", id, "steps"]),
+                &at(&[], &["shared", "transactions", id, "steps"]),
                 0,
                 false,
                 &mut vec![format!("fragment:{id}")],
@@ -65,12 +65,12 @@ impl Checker<'_> {
         for (i, step) in steps.iter().enumerate() {
             let here = at(path, &[&i.to_string(), step.kind()]);
             let target = match step {
-                Step::Call(id) => self.plan.fragments.get(id).map(|f| {
+                Step::Call(id) => self.plan.shared.transactions.get(id).map(|f| {
                     (
                         format!("fragment:{id}"),
                         0,
                         f.steps.clone(),
-                        at(&[], &["fragments", id, "steps"]),
+                        at(&[], &["shared", "transactions", id, "steps"]),
                     )
                 }),
                 Step::Include(relative) => {

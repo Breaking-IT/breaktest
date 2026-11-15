@@ -44,8 +44,8 @@ impl Checker<'_> {
             }
             (None, Some(path)) => {
                 self.text(file, &at(here, &["path"]), path);
-                if plan.defaults.http.base_url.is_none() {
-                    self.error(file, &at(here, &["path"]), "no-base-url", "`path` needs `defaults.http.baseUrl`; set it, or give a full `url`");
+                if let Some(why) = self.no_base_url.clone() {
+                    self.error(file, &at(here, &["path"]), "no-base-url", why);
                 } else if !path.starts_with('/') && !path.starts_with("${") {
                     self.warning(file, &at(here, &["path"]), "request-target", format!("`{path}` does not start with `/`"));
                 }
@@ -53,6 +53,11 @@ impl Checker<'_> {
         }
         if let Some(name) = &r.name {
             self.text(file, &at(here, &["name"]), name);
+        }
+        if let Some(rec) = &r.rec
+            && (rec.is_empty() || rec.len() > 32 || !rec.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+        {
+            self.error(file, &at(here, &["rec"]), "rec", format!("`{rec}` is not a recording id; it has letters, digits, `-` and `_`, at most 32"));
         }
         if let Some(label) = &r.encoding {
             if encoding_rs::Encoding::for_label(label.as_bytes()).is_none() {
@@ -70,10 +75,10 @@ impl Checker<'_> {
             self.text(file, &at(here, &["headers", name]), value);
         }
         for (i, name) in r.use_headers.iter().enumerate() {
-            if !plan.header_profiles.contains_key(name) {
-                let known = plan.header_profiles.keys().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", ");
-                let hint = if known.is_empty() { "no `headerProfiles` are defined".to_owned() } else { format!("defined: {known}") };
-                self.error(file, &at(here, &["useHeaders", &i.to_string()]), "unknown-header-profile", format!("header profile `{name}` does not exist; {hint}"));
+            if !plan.shared.headers.contains_key(name) {
+                let known = plan.shared.headers.keys().map(|k| format!("`{k}`")).collect::<Vec<_>>().join(", ");
+                let hint = if known.is_empty() { "no `shared.headers` are defined".to_owned() } else { format!("defined: {known}") };
+                self.error(file, &at(here, &["useHeaders", &i.to_string()]), "unknown-header-profile", format!("header set `{name}` does not exist; {hint}"));
             }
         }
         match &r.body {

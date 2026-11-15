@@ -1,19 +1,14 @@
-version: 2
+version: 3
 name: Basic project
-defaults:
-  http:
-    baseUrl: ${baseUrl}
+tests:
+  load:
+    duration: 10s
+    flows:
+      - flow: browse
+        stages: [{users: 2}]
+      - flow: buy
 profiles:
   local:
     default: true
-    variables:
+    http:
       baseUrl: http://localhost
-tests:
-  load:
-    workloads:
-      - flow: browse
-        users: 2
-        duration: 10s
-      - flow: buy
-        users: 1
-        duration: 10s

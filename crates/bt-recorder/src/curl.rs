@@ -346,7 +346,7 @@ fn read_command(words: &[String], dir: Option<&Path>, connection: &mut Connectio
     }
     if let Some(user) = user {
         let (username, password) = user.split_once(':').map(|(u, p)| (u.to_owned(), p.to_owned())).unwrap_or_else(|| {
-            notes.push("`-u` gives no password; curl would ask for it. Fill in `password` under `defaults.http.auth`".into());
+            notes.push("`-u` gives no password; curl would ask for it. Fill in `password` under the profile's `http.auth`".into());
             (user.clone(), String::new())
         });
         for url in &command.urls {
@@ -532,7 +532,7 @@ fn apply(command: &mut Command, connection: &mut Connection, user: &mut Option<S
                 _ => notes.push(format!("`--resolve {value}` is not host:port:address and is left out")),
             }
         }
-        "connect-to" => notes.push(format!("`--connect-to {value}` is left out; use `defaults.http.hosts` to send a host name to another address")),
+        "connect-to" => notes.push(format!("`--connect-to {value}` is left out; use the profile's `http.hosts` to send a host name to another address")),
         "connect-timeout" => connection.connect_timeout_ms = seconds_to_ms(value, name, notes).or(connection.connect_timeout_ms),
         "max-time" => connection.response_timeout_ms = seconds_to_ms(value, name, notes).or(connection.response_timeout_ms),
         "location" => connection.follow_redirects = true,
@@ -689,7 +689,7 @@ pub fn convert_parsed(mut parsed: Parsed, name: &str) -> crate::har::Converted {
     for entry in &mut parsed.har.entries {
         entry.transaction_name = name.to_owned();
     }
-    let options = Options { name: name.to_owned(), delay: crate::har::Delay::None, ignore_errors: false, ..Default::default() };
+    let options = Options { name: name.to_owned(), delay: crate::har::Delay::None, ignore_errors: false, record_ids: false, ..Default::default() };
     let mut converted = crate::har::convert(&parsed.har, &options);
     converted.yaml = converted.yaml.replacen("# Imported from a HAR recording.", "# Imported from a curl command.", 1);
     let mut notes = parsed.notes;

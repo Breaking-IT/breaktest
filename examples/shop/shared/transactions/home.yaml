@@ -1,21 +1,18 @@
-# yaml-language-server: $schema=../../../schemas/fragment.schema.json
+# yaml-language-server: $schema=../../../../schemas/fragment.schema.json
 #
-# A shared block: steps any flow can run with `call: home`.
+# A shared transaction: steps any flow can run with `call: home`.
 steps:
   - transaction:
       name: Open homepage
       steps:
         - parallel:
-            maxConcurrency: 6
             steps:
               - request:
-                  name: Homepage content
                   path: /api/home
                   useHeaders: [api]
                   assert:
                     - status: 200
               - request:
-                  name: Categories
                   path: /api/categories
                   useHeaders: [api]
                   extract:

@@ -5,13 +5,13 @@ use super::*;
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Request {
-    /// Scoped credentials, overriding plan credentials when present.
+    /// Scoped credentials, overriding the profile's credentials when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth: Option<Vec<Auth>>,
-    /// Scoped fixed host addresses, merged over defaults.http.hosts.
+    /// Scoped fixed host addresses, merged over the profile's.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub hosts: Map<String>,
-    /// Override the plan's browser-cache setting for this request.
+    /// Override the profile's browser-cache setting for this request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache: Option<bool>,
     /// Honor cache freshness headers (default true); false always revalidates.
@@ -23,13 +23,14 @@ pub struct Request {
     /// Record always (default), only failures, or never. Execution and error actions are unaffected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<ReportPolicy>,
-    /// Proxy for this request, overriding defaults.http.proxy.
+    /// Proxy for this request, overriding the profile's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<Proxy>,
-    /// Local IP address for this request, overriding defaults.http.sourceAddress.
+    /// Local IP address for this request, overriding the profile's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_address: Option<String>,
-    /// Name in the results. Defaults to method and path.
+    /// Name in the results. Defaults to the path as written: `${variables}` unresolved, no
+    /// query string, no method.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -37,14 +38,14 @@ pub struct Request {
     /// Full URL. Give this or `path`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
-    /// Path appended to `defaults.http.baseUrl`. Give this or `url`.
+    /// Path appended to the profile's `http.baseUrl`. Give this or `url`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub query: Map<Scalar>,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub headers: Map<String>,
-    /// Header profiles to add, in order.
+    /// Header sets from `shared.headers` to add, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub use_headers: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -63,7 +64,7 @@ pub struct Request {
     pub assert: Vec<Assert>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<Dur>,
-    /// Follow redirects for this request; without it `defaults.http.followRedirects`
+    /// Follow redirects for this request; without it the profile's `http.followRedirects`
     /// decides, which is off unless set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow_redirects: Option<bool>,
@@ -71,15 +72,61 @@ pub struct Request {
     /// Default UTF-8.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encoding: Option<String>,
-    /// Close the connection after this request (`false`), overriding the plan default.
+    /// Close the connection after this request (`false`), overriding the profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_alive: Option<bool>,
     /// Time allowed to open a connection for this request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connect_timeout: Option<Dur>,
-    /// HTTP version for this request, overriding the plan default.
+    /// HTTP version for this request, overriding the profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<HttpVersion>,
+    /// Short id of the recorded request and response this request was made from, for example
+    /// `a1f3`. The engine ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rec: Option<String>,
+}
+
+impl Request {
+    /// The name in the results when `name` is absent: the path as written, without query.
+    pub fn default_name(&self) -> String {
+        default_request_name(self.path.as_deref(), self.url.as_deref())
+    }
+}
+
+/// Where `stop` first occurs outside `${...}`.
+fn outside_braces(text: &str, stop: &[char]) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, c) in text.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            c if depth == 0 && stop.contains(&c) => return Some(i),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// A request's default name: its path as written, `${...}` unresolved, without query string.
+/// A full URL gives the part after the host.
+pub fn default_request_name(path: Option<&str>, url: Option<&str>) -> String {
+    let written = match (path, url) {
+        (Some(path), _) => path,
+        (None, Some(url)) => match url.find("://") {
+            Some(scheme) => {
+                let rest = &url[scheme + 3..];
+                match outside_braces(rest, &['/', '?']) {
+                    Some(i) => &rest[i..],
+                    None => "/",
+                }
+            }
+            None => url,
+        },
+        (None, None) => "",
+    };
+    let name = &written[..outside_braces(written, &['?']).unwrap_or(written.len())];
+    if name.is_empty() { "/".to_owned() } else { name.to_owned() }
 }
 
 /// A request body: text as it is, or one of `json`, `form`, `file`, `multipart`.

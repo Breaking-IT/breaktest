@@ -1,10 +1,10 @@
-//! Connection settings shared by all requests.
+//! Connection settings of a profile, and what a flow overrides of them.
 
 use super::*;
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct HttpDefaults {
+pub struct HttpSettings {
     /// HTTP/1.1 connections per user and origin during parallel requests (default 6).
     /// Time waiting for a slot is excluded from response timing and response timeout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -52,7 +52,36 @@ pub struct HttpDefaults {
     pub client_certificate: Option<ClientCertificate>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+impl HttpSettings {
+    pub fn is_empty(&self) -> bool {
+        *self == HttpSettings::default()
+    }
+
+    /// These settings on top of `base`: what is set here wins, `hosts` merge by name.
+    pub fn over(&self, base: &HttpSettings) -> HttpSettings {
+        let mut hosts = base.hosts.clone();
+        hosts.extend(self.hosts.iter().map(|(k, v)| (k.clone(), v.clone())));
+        HttpSettings {
+            max_connections_per_host: self.max_connections_per_host.or(base.max_connections_per_host),
+            response: self.response.or(base.response),
+            base_url: self.base_url.clone().or_else(|| base.base_url.clone()),
+            connect_timeout: self.connect_timeout.or(base.connect_timeout),
+            response_timeout: self.response_timeout.or(base.response_timeout),
+            follow_redirects: self.follow_redirects.or(base.follow_redirects),
+            version: self.version.or(base.version),
+            keep_alive: self.keep_alive.or(base.keep_alive),
+            source_address: self.source_address.clone().or_else(|| base.source_address.clone()),
+            proxy: self.proxy.clone().or_else(|| base.proxy.clone()),
+            hosts,
+            auth: if self.auth.is_empty() { base.auth.clone() } else { self.auth.clone() },
+            cache: self.cache.or(base.cache),
+            cache_expires: self.cache_expires.or(base.cache_expires),
+            client_certificate: self.client_certificate.clone().or_else(|| base.client_certificate.clone()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Proxy {
     /// For example `http://proxy.example.com:3128`.
@@ -66,7 +95,7 @@ pub struct Proxy {
     pub exclude: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Auth {
     /// Requests whose URL starts with this get the credentials.
@@ -86,7 +115,7 @@ pub enum AuthMechanism {
 }
 
 /// Certificate chain and private key in PEM form, relative to the plan file.
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClientCertificate {
     pub cert: String,
@@ -105,15 +134,3 @@ pub enum HttpVersion {
     Http3,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CookieDefaults {
-    #[serde(default = "yes")]
-    pub enabled: bool,
-}
-
-impl Default for CookieDefaults {
-    fn default() -> Self {
-        CookieDefaults { enabled: true }
-    }
-}

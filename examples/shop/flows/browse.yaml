@@ -3,13 +3,12 @@
 # A flow: what one user does. The file name is the flow's id.
 name: Browse
 steps:
-  - call: home                   # shared/home.yaml
+  - call: home                   # shared/transactions/home.yaml
   - think: {random: {min: 1s, max: 3s}}
   - repeat:
       count: 2
       steps:
         - request:
-            name: Products
             path: /api/products
             useHeaders: [api]
             query:

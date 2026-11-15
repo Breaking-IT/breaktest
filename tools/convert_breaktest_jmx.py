@@ -5,7 +5,7 @@ Requires Node plus the Studio's YAML dependency. No network requests are made.
 """
 import argparse, collections, hashlib, json, pathlib, re, subprocess, urllib.parse, zipfile
 import xml.etree.ElementTree as ET
-from optimize_header_groups import optimize
+from optimize_header_groups import header_sets, optimize
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -30,7 +30,20 @@ def arguments(node):
 
 def yaml_text(value):
     result=subprocess.run(['node','-e','const fs=require("fs"), y=require("yaml");process.stdout.write(y.stringify(JSON.parse(fs.readFileSync(0,"utf8")),{lineWidth:0}));'],input=json.dumps(value),text=True,capture_output=True,cwd=ROOT/'apps/studio',check=True)
-    return result.stdout
+    # Header set names stay on one line: `useHeaders: [a, b]`.
+    def one_line(found):
+        names=[line.strip()[2:] for line in found.group(2).splitlines()]
+        return f"{found.group(1)}useHeaders: [{', '.join(names)}]\n"
+    return re.sub(r'^( *)useHeaders:\n((?:\1  - [A-Za-z0-9_.-]+\n)+)',one_line,result.stdout,flags=re.M)
+
+def default_name(url):
+    """A request's default name, as the engine has it: the URL as written without its
+    query string; a URL with a literal `scheme://host` gives the part after the host."""
+    if '://' in url:
+        rest=url.split('://',1)[1]
+        cut=min((i for i in (rest.find('/'),rest.find('?')) if i>=0),default=None)
+        url=rest[cut:] if cut is not None else '/'
+    return url.split('?',1)[0] or '/'
 
 class Converter:
     def __init__(self,source,out):
@@ -91,9 +104,12 @@ class Converter:
         path=p.get('HTTPSampler.path','/');method=p.get('HTTPSampler.method','GET');scheme=p.get('HTTPSampler.protocol','https');host=p.get('HTTPSampler.domain','');port=p.get('HTTPSampler.port','')
         if not host:raise ValueError('Sampler has no explicit host')
         url=path if path.startswith(('http://','https://')) else self.origin(scheme,host,port)+path
-        r={'name':node.get('testname',path),'method':method,'url':url,'followRedirects':p.get('HTTPSampler.follow_redirects','false')=='true' or p.get('HTTPSampler.auto_redirects','false')=='true'}
+        name=node.get('testname',path)
+        r={'name':name,'method':method,'url':url,'followRedirects':p.get('HTTPSampler.follow_redirects','false')=='true' or p.get('HTTPSampler.auto_redirects','false')=='true'}
         if not r['followRedirects']:r.pop('followRedirects')
         if r['method']=='GET':r.pop('method')
+        # A request is named after its path; a name is written only when it differs.
+        if name==default_name(url):r.pop('name')
         if uses:r['useHeaders']=uses
         if p.get('HTTPSampler.contentEncoding'):r['encoding']=p['HTTPSampler.contentEncoding']
         args=arguments(node);raw=p.get('HTTPSampler.postBodyRaw')=='true'
@@ -130,7 +146,7 @@ class Converter:
                 self.counts['groovyScripts']+=1
             else:raise ValueError(f'Unhandled sampler child {child.tag}')
         if post:r['after']=[self.script(f'extract-{self.counts["requests"]:04}','\n'.join(post))]
-        self.mapping.append({'flow':flow,'transaction':trail[-1] if trail else None,'name':r['name'],'exchangeId':p.get('BreakTest.recording.exchangeId'),'sourceUrl':f'{scheme}://{host}'+path,'method':method})
+        self.mapping.append({'flow':flow,'transaction':trail[-1] if trail else None,'name':name,'exchangeId':p.get('BreakTest.recording.exchangeId'),'sourceUrl':f'{scheme}://{host}'+path,'method':method})
         return {'request':r}
     def steps(self,tree,groups,flow,trail=[]):
         out=[];local=list(groups)
@@ -146,8 +162,9 @@ class Converter:
             if kind=='HTTPSamplerProxy':out.append(self.request(node,sub,local,flow,trail))
             elif kind=='ParallelController':
                 self.counts['parallel']+=1;out.append({'parallel':{'steps':self.steps(sub,local,flow,trail)}})
+                # The fork runs 6 at once unless told otherwise; a plan's default is 100.
                 concurrency=int(p.get('ParallelController.max_parallel','6'))
-                if concurrency!=6:out[-1]['parallel']['maxConcurrency']=concurrency
+                if concurrency!=100:out[-1]['parallel']['maxConcurrency']=concurrency
             elif kind=='TransactionController':
                 self.counts['transactions']+=1
                 if p.get('TransactionController.pacingMode','Disabled')!='Disabled':raise ValueError('Transaction pacing needs explicit support')
@@ -177,20 +194,26 @@ class Converter:
             flows[ident]={'name':node.get('testname'),'steps':steps}
             loop=node.find("elementProp[@name='ThreadGroup.main_controller']");lp=props(loop) if loop is not None else {}
             if lp.get('LoopController.continue_forever')=='true':raise ValueError('Infinite loop needs a bounded test duration')
-            tests[ident]={'enabled':node.get('enabled')!='false','workloads':[{'flow':ident,'users':int(props(node).get('ThreadGroup.num_threads','1')),'iterations':int(lp.get('LoopController.loops','1')),'newUserEachIteration':True,'onError':'stopTest'}]}
+            # A test per thread group, run by name (`bt run --test flow-1`). The loops end it;
+            # `duration` is only the hard stop. A flow's default `onError: stop` ends the
+            # iteration at the first failed step.
+            users=int(props(node).get('ThreadGroup.num_threads','1'))
+            entry={'flow':ident}
+            if users>1:entry['stages']=[{'users':users}]
+            entry.update({'loops':int(lp.get('LoopController.loops','1')),'newUserEachIteration':True})
+            tests[ident]={'duration':'1h','flows':[entry]}
             self.inventory.append({'id':ident,'name':node.get('testname'),'enabled':node.get('enabled')!='false','counts':dict(self.counts-before)})
         constants,setup=self.setup()
         for flow in flows.values():flow['steps']=[setup,*self.csv,*flow['steps']]
-        plan={'version':2,'name':self.source.stem,'headerProfiles':self.groups,'profiles':{'recorded':{'default':True,'variables':constants}},'flows':flows,'tests':tests}
-        for test in tests.values():
-            if test.get('enabled') is True:test.pop('enabled')
+        # Written order: tests and profiles first, shared header sets, flows last.
+        plan={'version':3,'name':self.source.stem,'tests':tests,'profiles':{'recorded':{'default':True,'variables':constants}},'shared':{'headers':self.groups},'flows':flows}
         original_group_count = len(self.groups)
         plan = optimize(plan)
-        self.groups = plan['headerProfiles']
+        self.groups = header_sets(plan)
         self.out.mkdir(parents=True,exist_ok=False)
         for name,code in self.scripts.items():target=self.out/name;target.parent.mkdir(exist_ok=True);target.write_text(code)
         (self.out/'plan.yaml').write_text(yaml_text(plan))
-        report={'source':str(self.source),'sha256':hashlib.sha256(raw).hexdigest(),'flows':self.inventory,'groovyScripts':self.counts['groovyScripts'],'javascriptFiles':len(self.scripts),'headerGroups':len(self.groups),'headerGroupsBeforeOptimization':original_group_count,'sourceMapping':self.mapping,'notes':['Original and CSV account file are unchanged.','Disabled backup is kept as a disabled test.','Transaction delays precede transaction timing, matching BreakTest; Validate skips waits.','Reviewed ticket logging scripts are translated from Groovy to JavaScript; JMeter runtime functions use JavaScript; response-header regex and HTML input extraction are native YAML. Unknown scripts fail conversion for explicit review.','Shared config defaults and validation stop-on-error are preserved; workload defaults are one user and the source loop count.']}
+        report={'source':str(self.source),'sha256':hashlib.sha256(raw).hexdigest(),'flows':self.inventory,'groovyScripts':self.counts['groovyScripts'],'javascriptFiles':len(self.scripts),'headerGroups':len(self.groups),'headerGroupsBeforeOptimization':original_group_count,'sourceMapping':self.mapping,'notes':['Original and CSV account file are unchanged.','A plan has no disabled tests: the disabled backup is kept as a test that runs only when named with --test.','A failed step ends the iteration (the flow default onError: stop); the source stopped the whole test.','Transaction delays precede transaction timing, matching BreakTest; Validate skips waits.','Reviewed ticket logging scripts are translated from Groovy to JavaScript; JMeter runtime functions use JavaScript; response-header regex and HTML input extraction are native YAML. Unknown scripts fail conversion for explicit review.','Shared config defaults and validation stop-on-error are preserved; workload defaults are one user and the source loop count.']}
         (self.out/'conversion-report.json').write_text(json.dumps(report,indent=2))
         print(json.dumps({k:report[k] for k in ['flows','groovyScripts','javascriptFiles','headerGroups']},indent=2))
 

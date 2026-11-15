@@ -1,10 +1,29 @@
-version: 2
+version: 3
 name: WP9 Studio preview
-defaults:
-  http:
-    baseUrl: http://localhost:8080
-    maxConnectionsPerHost: 6
-    response: keepOnError
+tests:
+  load:
+    duration: 10m
+    order: sequence
+    flows:
+      - flow: browse
+        startAfter: 5s
+        stages:
+          - {users: 10, ramp: 1m, hold: 5m}
+          - {users: 0, ramp: 30s}
+        maxRate: 600/min
+        rateScope: workload
+profiles:
+  local:
+    default: true
+    http:
+      baseUrl: http://localhost:8080
+      maxConnectionsPerHost: 6
+      response: keepOnError
+shared:
+  transactions:
+    checkout:
+      steps:
+        - dummy: {name: Checkout, status: 200}
 flows:
   browse:
     name: Browse shop
@@ -34,19 +53,3 @@ flows:
       - timeBox:
           for: 10s
           steps: []
-fragments:
-  checkout:
-    steps:
-      - dummy: {name: Checkout, status: 200}
-tests:
-  load:
-    order: sequence
-    workloads:
-      - flow: browse
-        startAfter: 5s
-        stages:
-          - {rampTo: 10, over: 1m}
-          - {hold: 5m}
-          - {rampTo: 0, over: 30s}
-        maxRate: 600/min
-        rateScope: workload

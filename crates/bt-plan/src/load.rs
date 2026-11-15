@@ -8,8 +8,9 @@ use serde::de::DeserializeOwned;
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
-/// The file that makes a folder a project. Flows and shared blocks sit beside it in `flows/`
-/// and `shared/`, one per file; every relative path in the project is resolved from its folder.
+/// The file that makes a folder a project. Flows sit beside it in `flows/`, shared header sets
+/// in `shared/headers/` and shared transactions in `shared/transactions/`, one per file; every
+/// relative path in the project is resolved from its folder.
 pub const MANIFEST: &str = "breaktest.yaml";
 
 /// Unsaved editor text, by file path, read instead of the file on disk.
@@ -26,7 +27,7 @@ pub fn is_manifest(path: &Path) -> bool {
 }
 
 /// A part of the plan that was read from its own file: `prefix` in the plan (for example
-/// `["flows", "checkout"]`) is the whole of `file`.
+/// `["flows", "checkout"]` or `["shared", "transactions", "home"]`) is the whole of `file`.
 #[derive(Debug, Clone)]
 pub struct Origin {
     pub prefix: Vec<String>,
@@ -178,6 +179,8 @@ fn friendly(message: &str) -> String {
         ("untagged enum StatusCheck", "`status` is a code such as 200, or a list of codes"),
         ("untagged enum Scalar", "expected text, a number or true/false"),
         ("untagged enum ForEachItems", "`in` is a list of values or a `${variable}`"),
+        ("untagged enum Pacing", "pacing is a duration such as `15s`, or `{min: 10s, max: 20s, distribution: random}`"),
+        ("untagged enum Rate", "a rate is a number of new users per second, or text with a unit such as `6/min`"),
     ] {
         if text.contains(needle) {
             text = help.to_owned();
@@ -281,11 +284,17 @@ pub fn load_buffers(path: &Path, buffers: Buffers) -> Loaded {
     if let Some(dir) = root
         && let Some(mut plan) = loaded.plan.take() {
         let flow_files = yaml_files(&dir.join("flows"), &loaded.buffers);
-        let shared_files = yaml_files(&dir.join("shared"), &loaded.buffers);
+        let header_files = yaml_files(&dir.join("shared").join("headers"), &loaded.buffers);
+        let shared_files = yaml_files(&dir.join("shared").join("transactions"), &loaded.buffers);
+        // Version 2 kept shared blocks directly in `shared/`; say where they go now.
+        for (file, _) in yaml_files(&dir.join("shared"), &loaded.buffers) {
+            let index = loaded.open(&file);
+            loaded.report(Severity::Error, "shared-layout", index, &[], "a file directly in `shared/` is not read; put a shared transaction in `shared/transactions/` and a header set in `shared/headers/`");
+        }
         for (file, id) in flow_files {
             let index = loaded.open(&file);
             // A flow file that cannot be read still exists: workloads naming it are not wrong.
-            let flow = loaded.decode::<Flow>(index).unwrap_or_else(|| { loaded.unreadable.push(id.clone()); Flow { setup: Vec::new(), teardown: Vec::new(), name: None, steps: Vec::new() } });
+            let flow = loaded.decode::<Flow>(index).unwrap_or_else(|| { loaded.unreadable.push(id.clone()); Flow::empty() });
             if plan.flows.contains_key(&id) {
                 loaded.report(Severity::Error, "duplicate-flow", index, &[], format!("flow `{id}` is also written in {MANIFEST}; a flow id is used once"));
                 continue;
@@ -293,15 +302,25 @@ pub fn load_buffers(path: &Path, buffers: Buffers) -> Loaded {
             loaded.origins.push(Origin { prefix: vec!["flows".into(), id.clone()], file: index });
             plan.flows.insert(id, flow);
         }
+        for (file, id) in header_files {
+            let index = loaded.open(&file);
+            let headers = loaded.decode::<IndexMap<String, String>>(index).unwrap_or_default();
+            if plan.shared.headers.contains_key(&id) {
+                loaded.report(Severity::Error, "duplicate-headers", index, &[], format!("header set `{id}` is also written in {MANIFEST}; an id is used once"));
+                continue;
+            }
+            loaded.origins.push(Origin { prefix: vec!["shared".into(), "headers".into(), id.clone()], file: index });
+            plan.shared.headers.insert(id, headers);
+        }
         for (file, id) in shared_files {
             let index = loaded.open(&file);
             let fragment = loaded.decode::<Fragment>(index).unwrap_or_else(|| { loaded.unreadable.push(id.clone()); Fragment { steps: Vec::new() } });
-            if plan.fragments.contains_key(&id) {
-                loaded.report(Severity::Error, "duplicate-fragment", index, &[], format!("shared block `{id}` is also written in {MANIFEST}; an id is used once"));
+            if plan.shared.transactions.contains_key(&id) {
+                loaded.report(Severity::Error, "duplicate-fragment", index, &[], format!("shared transaction `{id}` is also written in {MANIFEST}; an id is used once"));
                 continue;
             }
-            loaded.origins.push(Origin { prefix: vec!["fragments".into(), id.clone()], file: index });
-            plan.fragments.insert(id, fragment);
+            loaded.origins.push(Origin { prefix: vec!["shared".into(), "transactions".into(), id.clone()], file: index });
+            plan.shared.transactions.insert(id, fragment);
         }
         loaded.plan = Some(plan);
     }
@@ -312,8 +331,8 @@ pub fn load_buffers(path: &Path, buffers: Buffers) -> Loaded {
                 includes(steps, &mut vec!["flows".into(), id.clone(), key.into()], &mut pending);
             }
         }
-        for (id, fragment) in &plan.fragments {
-            includes(&fragment.steps, &mut vec!["fragments".into(), id.clone(), "steps".into()], &mut pending);
+        for (id, fragment) in &plan.shared.transactions {
+            includes(&fragment.steps, &mut vec!["shared".into(), "transactions".into(), id.clone(), "steps".into()], &mut pending);
         }
     }
     let mut stack = vec![normalise(&path)];
@@ -359,7 +378,7 @@ fn load_fragment(loaded: &mut Loaded, from: usize, file: &str, at: &[String], st
     }
     // A project's shared block can also be included by its file; it was read already.
     if let Some(index) = loaded.files.iter().position(|f| f.path == target) {
-        if loaded.origins.iter().any(|o| o.file == index && o.prefix[0] == "fragments")
+        if loaded.origins.iter().any(|o| o.file == index && o.prefix[1] == "transactions")
             && let Some(fragment) = loaded.decode::<Fragment>(index) {
                 loaded.fragments.insert(target, (index, fragment));
             }
