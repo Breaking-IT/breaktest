@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parse } from 'yaml';
-import { setValue, addEntry, addStage, limitOf, loadSeries, pacingOf, parseDuration, parseRate, removeStage, setLimit, setModel, setPacing, setStageField, stack, stagesOf, valueAt } from '../src/lib/load-model.ts';
+import { setValue, addEntry, addStage, limitOf, loadSeries, modelSwitchLoses, pacingOf, parseDuration, parseRate, removeStage, setLimit, setModel, setPacing, setStageField, stack, stagesOf, valueAt } from '../src/lib/load-model.ts';
 
 const plan = `version: 3
 name: Shop
@@ -151,4 +151,72 @@ test('stacked bands add up, steps included', () => {
   assert.deepEqual(a.top, [[0, 0], [60, 2], [120, 2]]);
   assert.deepEqual(b.top, [[0, 0], [0, 3], [60, 5], [120, 5]]);
   assert.deepEqual(b.bottom, a.top);
+});
+
+test('rates are read as the engine reads them', () => {
+  for (const [text, perSecond] of [['6/min', 0.1], ['6/m', 0.1], ['2/s', 2], ['2/sec', 2], ['36/h', 0.01], [' 3 / min ', 0.05], ['1.5', 1.5], ['0', 0], ['0/whatever', 0], [4, 4]] as const) assert.equal(parseRate(text), perSecond, String(text));
+  // Units the engine does not know, a count of 0 or less with a unit, and no number at all.
+  for (const text of ['6/minute', '6/2m', '6/second', '1/hour', '6/ms', '-1/s', '-2', 'fast', '6/', '/s', 'inf/s', -1]) assert.equal(parseRate(text), null, String(text));
+  // What the engine rejects is not written.
+  const open = 'tests:\n  load:\n    duration: 10m\n    flows:\n      - flow: browse\n        model: open\n        stages:\n          - {rate: 1}\n';
+  assert.throws(() => setStageField(open, entry, 0, 'rate', '6/minute'), /s, sec, m, min or h/);
+  assert.equal(at(setStageField(open, entry, 0, 'rate', '6/min')).stages[0].rate, '6/min');
+});
+
+test('switching the model asks first only when set values would go', () => {
+  assert.deepEqual(modelSwitchLoses({ flow: 'a' }, 'open'), []);
+  assert.deepEqual(modelSwitchLoses({ flow: 'a', stages: [{ users: 1 }] }, 'open'), []);
+  assert.deepEqual(modelSwitchLoses({ flow: 'a', loops: 3, pacing: '5s', stages: [{ users: 10, ramp: '1m' }] }, 'open'), ['loops', 'pacing', 'stages']);
+  assert.deepEqual(modelSwitchLoses({ flow: 'a', duration: '5m' }, 'open'), ['duration']);
+  assert.deepEqual(modelSwitchLoses({ flow: 'a', model: 'open', stages: [{ rate: 1 }] }, 'closed'), []);
+  assert.deepEqual(modelSwitchLoses({ flow: 'a', model: 'open', arrivals: 'even', stages: [{ rate: 1 }] }, 'closed'), []);
+  assert.deepEqual(modelSwitchLoses({ flow: 'a', model: 'open', arrivals: 'random', maxUsers: 5, stages: [{ rate: 2 }] }, 'closed'), ['arrivals', 'maxUsers', 'stages']);
+  // Already that model: nothing goes.
+  assert.deepEqual(modelSwitchLoses({ flow: 'a', loops: 3 }, 'closed'), []);
+});
+
+test('a user with a duration of its own leaves that long after its start, or when its stage takes it away', () => {
+  const one = (entry: any, duration = '10m') => loadSeries({ duration, flows: [entry] }).series[0];
+  // Users start over the ramp and each leaves two minutes after its own start.
+  const own = one({ flow: 'a', duration: '2m', stages: [{ users: 10, ramp: '1m' }] });
+  assert.deepEqual(own.points, [[0, 0], [60, 10], [120, 10], [180, 0]]);
+  assert.equal(own.endless, false);
+  // The ramp down takes the latest-started first; a user's own duration ends the earliest ones.
+  assert.deepEqual(one({ flow: 'a', duration: '2m', stages: [{ users: 10, ramp: '1m', hold: '30s' }, { users: 0, ramp: '1m' }] }).points, [[0, 0], [60, 10], [90, 10], [120, 5], [135, 0]]);
+  // A stage without `users` goes to 0, as in the engine.
+  assert.deepEqual(one({ flow: 'a', stages: [{ users: 4, ramp: '1m' }, { ramp: '1m' }] }).points, [[0, 0], [60, 4], [120, 0]]);
+  // In a sequence the next entry starts when the last user has left.
+  const { series } = loadSeries({ duration: '10m', order: 'sequence', flows: [{ flow: 'a', duration: '1m', stages: [{ users: 4, ramp: '1m' }] }, { flow: 'b', stages: [{ users: 2 }] }] });
+  assert.deepEqual(series[1].points, [[120, 0], [120, 2], [600, 2]]);
+});
+
+test('an entry with loops ends when its users finish: drawn to the end of its stages, the rest dashed', () => {
+  const { series } = loadSeries({ duration: '10m', order: 'sequence', flows: [
+    { flow: 'a', loops: 3, stages: [{ users: 10, ramp: '1m' }] },
+    { flow: 'b', stages: [{ users: 2 }] },
+    { flow: 'c', stages: [{ users: 1 }] },
+  ] });
+  assert.deepEqual(series[0].points, [[0, 0], [60, 10]]);
+  assert.deepEqual(series[0].tail, [[60, 10], [600, 10]]);
+  assert.equal(series[0].note, 'ends when its users finish');
+  assert.equal(series[0].uncertain, false);
+  // The entries after it start when it has finished: not at a fixed time.
+  for (const s of series.slice(1)) { assert.equal(s.uncertain, true); assert.equal(s.note, "starts when a's users finish"); }
+  // Together, the others are not affected.
+  const together = loadSeries({ duration: '10m', flows: [{ flow: 'a', loops: 1 }, { flow: 'b' }] }).series;
+  assert.equal(together[0].note, 'ends when its users finish');
+  assert.equal(together[1].uncertain, false);
+  assert.equal(together[1].note, null);
+});
+
+test('an open entry ending on a rate of 0 ends where its last ramp ends, whatever its hold', () => {
+  const { series } = loadSeries({ duration: '10m', order: 'sequence', flows: [
+    { flow: 'a', model: 'open', stages: [{ rate: 2, ramp: '1m', hold: '1m' }, { rampTo: 0, ramp: '1m', hold: '5m' }] },
+    { flow: 'b', stages: [{ users: 2 }] },
+  ] });
+  assert.deepEqual(series[0].points, [[0, 0], [0, 2], [60, 2], [120, 2], [180, 0]]);
+  assert.equal(series[0].endless, false);
+  assert.deepEqual(series[1].points, [[180, 0], [180, 2], [600, 2]]);
+  // A last stage that ends at once on 0.
+  assert.deepEqual(loadSeries({ duration: '10m', flows: [{ flow: 'a', model: 'open', stages: [{ rate: 1, ramp: '1m' }, { rate: 0, hold: '2m' }] }] }).series[0].points, [[0, 0], [0, 1], [60, 1], [60, 0]]);
 });

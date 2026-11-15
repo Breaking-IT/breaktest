@@ -2,6 +2,7 @@
 // limits, pacing) and the load-over-time series its chart draws. Edits go through the YAML
 // document so comments and layout elsewhere stay; defaults are left out of the file.
 import { isSeq, parseDocument, type Document } from "yaml";
+import { writeYaml } from "./yaml-write.ts";
 import { placeKey } from "./key-order.ts";
 
 export type Path = (string | number)[];
@@ -35,17 +36,26 @@ export function formatDuration(seconds: number): string {
   return out;
 }
 
-/** New users per second of an open-model rate: a number, or text such as `6/min`. */
+/** A number as Rust's `f64::from_str` reads it (finite values only). */
+const FLOAT = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/;
+/** The units of a rate the engine knows (`bt_plan::duration::parse_rate`). */
+const RATE_UNITS: Record<string, number> = { s: 1, sec: 1, m: 60, min: 60, h: 3600 };
+
+/** New users per second of an open-model rate, read exactly as the engine reads it
+ * (`Rate::per_second`): a number that is not negative, `0` with any unit, or a count above
+ * zero per `s`, `sec`, `m`, `min` or `h`, such as `6/min`. Null when the engine rejects it. */
 export function parseRate(value: unknown): number | null {
   if (value === undefined || value === null || value === "") return null;
   if (typeof value === "number") return Number.isFinite(value) && value >= 0 ? value : null;
-  const text = String(value).trim();
-  if (/^\d+(\.\d+)?$/.test(text)) return Number(text);
-  const match = /^(\d+(?:\.\d+)?)\s*\/\s*(.+)$/.exec(text);
-  if (!match) return null;
-  const unit = match[2].trim();
-  const per = ({ s: 1, sec: 1, second: 1, m: 60, min: 60, minute: 60, h: 3600, hour: 3600 } as Record<string, number>)[unit] ?? parseDuration(unit);
-  return per ? Number(match[1]) / per : null;
+  const text = String(value);
+  const slash = text.indexOf("/");
+  const count = (slash < 0 ? text : text.slice(0, slash)).trim();
+  if (FLOAT.test(count) && Number(count) === 0) return 0;
+  const whole = text.trim();
+  if (FLOAT.test(whole)) { const n = Number(whole); return n >= 0 && Number.isFinite(n) ? n : null; }
+  if (slash < 0 || !FLOAT.test(count)) return null;
+  const n = Number(count), per = RATE_UNITS[text.slice(slash + 1).trim()];
+  return Number.isFinite(n) && n > 0 && per ? n / per : null;
 }
 
 function load(text: string): Document {
@@ -53,7 +63,7 @@ function load(text: string): Document {
   if (doc.errors.length) throw new Error("Fix the YAML syntax before editing the test.");
   return doc;
 }
-const out = (doc: Document) => doc.toString({ lineWidth: 0, flowCollectionPadding: false });
+const out = (doc: Document) => writeYaml(doc);
 const plain = (doc: Document, path: Path): any => {
   const found = doc.getIn(path, true) as any;
   return found && typeof found === "object" && "toJSON" in found ? found.toJSON() : found;
@@ -90,6 +100,21 @@ export function setModel(text: string, entry: Path, model: Model): string {
     doc.deleteIn([...entry, "stages"]);
   }
   return out(doc);
+}
+
+/** The settings written in a flow entry that switching it to `model` would take out: the
+ * other model's keys and its stages, leaving out values that only say the default (the
+ * closed default stage `{users: 1}`, the open first stage `{rate: 1}`, `arrivals: even`). The
+ * test screen asks before it discards any. */
+export function modelSwitchLoses(entry: any, model: Model): string[] {
+  if (!entry || modelOf(entry) === model) return [];
+  const set = (key: string) => entry[key] !== undefined && entry[key] !== null;
+  const lost = (model === "open" ? closedOnly : openOnly).filter((key) => set(key) && !(key === "arrivals" && entry[key] === "even"));
+  const stages = Array.isArray(entry.stages) ? entry.stages : [];
+  const only = (stage: any, key: string, value: unknown) => stage && typeof stage === "object" && Object.keys(stage).length === 1 && Number(stage[key]) === value;
+  const defaultStages = !stages.length || (stages.length === 1 && (model === "open" ? only(stages[0], "users", 1) : only(stages[0], "rate", 1)));
+  if (!defaultStages) lost.push("stages");
+  return lost;
 }
 
 /** A block list of stages, each written on one line: `- {users: 10, ramp: 1m}`. */
@@ -157,7 +182,7 @@ export function setStageField(text: string, entry: Path, index: number, key: "us
     if (!/^\d+$/.test(value)) throw new Error("Enter a whole number of users.");
     doc.setIn([...path, key], Number(value));
   } else if (key === "rate" || key === "rampTo") {
-    if (parseRate(value) === null) throw new Error("Enter users per second, for example 2 or 6/min.");
+    if (parseRate(value) === null) throw new Error("Enter new users per second, for example 2, or a count per s, sec, m, min or h, for example 6/min.");
     doc.setIn([...path, key], /^\d+(\.\d+)?$/.test(value) ? Number(value) : value);
   } else {
     if (parseDuration(value) === null) throw new Error("Enter a time, for example 30s, 1m or 1m30s.");
@@ -240,45 +265,160 @@ export function setValue(text: string, path: Path, value: unknown): string {
 
 // --- load over time ---------------------------------------------------------------------
 
-export type Series = { name: string; model: Model; points: [number, number][]; endless: boolean };
+export type Series = {
+  name: string;
+  model: Model;
+  /** [seconds, value]; a step is two points at one time. */
+  points: [number, number][];
+  /** The last value holds until the test's duration. */
+  endless: boolean;
+  /** When the entry's end (or, after such an entry in a sequence, its start) is not a fixed
+   * time: what it waits for. Drawn dashed. */
+  note: string | null;
+  /** The most the entry can still run after `points` end, when its users decide when they
+   * finish (`loops`): drawn as a dashed line, not stacked. */
+  tail: [number, number][];
+  /** Its start is not a fixed time either: it waits for an entry before it. */
+  uncertain: boolean;
+};
+
+/** `w` users (or arrivals per second) added evenly from `a` to `b`; at once when `a === b`. */
+type Ramp = { a: number; b: number; w: number };
+
+/** The points of a sum of ramps, from `start`: exact, steps included. */
+function rampPoints(ramps: Ramp[], start: number): [number, number][] {
+  const times = [...new Set(ramps.flatMap((r) => [r.a, r.b]).filter((t) => t >= start))].sort((x, y) => x - y);
+  const valueAt = (t: number, side: "left" | "right") => ramps.reduce((sum, r) => sum + r.w * (r.a === r.b ? (side === "left" ? (t > r.a ? 1 : 0) : (t >= r.a ? 1 : 0)) : Math.min(1, Math.max(0, (t - r.a) / (r.b - r.a)))), 0);
+  const points: [number, number][] = [[start, 0]];
+  const add = (t: number, v: number) => { const last = points.at(-1)!; if (last[0] !== t || last[1] !== v) points.push([t, round(v)]); };
+  for (const t of times) { add(t, valueAt(t, "left")); add(t, valueAt(t, "right")); }
+  // Points on a straight line between their neighbours say nothing.
+  return points.filter((p, i) => {
+    const before = points[i - 1], after = points[i + 1];
+    if (!before || !after || before[0] === p[0] || after[0] === p[0]) return true;
+    return Math.abs(before[1] + (after[1] - before[1]) * (p[0] - before[0]) / (after[0] - before[0]) - p[1]) > 1e-9;
+  });
+}
+const round = (v: number) => Math.round(v * 1e9) / 1e9;
+
+/** The users of a closed entry, as the engine schedules them (`closed_stages` and
+ * `closed_user`): a stage adds users evenly over its ramp, or takes the latest-started ones
+ * away evenly over it; a user with a `duration` of its own leaves that long after its start,
+ * or when its stage takes it away, whichever is first. */
+function closedRamps(stages: any[], start: number, userDuration: number): { ramps: Ramp[]; stagesEnd: number; endless: boolean; end: number; users: number } {
+  const ramps: Ramp[] = [];
+  // Users present, in the order they started: `n` started evenly from `s0` to `s1`.
+  const active: { s0: number; s1: number; n: number }[] = [];
+  let at = start, count = 0, stagesEnd = start, end = start, users = 0;
+  const leave = (s0: number, s1: number, n: number, y0: number, y1: number) => {
+    // A user at u (0..1) of the cohort starts at s0 + (s1 - s0)u and is taken away at
+    // y1 - (y1 - y0)u (the latest-started first); with a duration of its own it leaves at
+    // start + duration when that is earlier. Both are straight in u, so this is at most two
+    // even stretches of leaving.
+    ramps.push({ a: s0, b: s1, w: n });
+    let split = 1; // users before `split` leave by their own duration
+    if (!Number.isFinite(userDuration)) split = 0;
+    else {
+      const slope = (s1 - s0) + (y1 - y0), offset = s0 + userDuration - y1;
+      split = slope > 0 ? Math.min(1, Math.max(0, -offset / slope)) : offset < 0 ? 1 : 0;
+    }
+    if (split > 0) { ramps.push({ a: s0 + userDuration, b: s0 + (s1 - s0) * split + userDuration, w: -n * split }); end = Math.max(end, s0 + (s1 - s0) * split + userDuration); }
+    if (split < 1) { ramps.push({ a: y0, b: y1 - (y1 - y0) * split, w: -n * (1 - split) }); end = Math.max(end, y1 - (y1 - y0) * split); }
+  };
+  for (const stage of stages) {
+    const over = parseDuration(stage?.ramp) ?? 0;
+    // A stage without `users` goes to 0, as in the engine.
+    const to = Number.isInteger(Number(stage?.users)) && stage?.users !== null && stage?.users !== "" && Number(stage?.users) >= 0 ? Number(stage.users) : 0;
+    if (to > count) { active.push({ s0: at, s1: at + over, n: to - count }); users += to - count; }
+    else if (to < count) {
+      const k = count - to;
+      for (let done = 0; done < k; ) {
+        const top = active.at(-1)!;
+        const take = Math.min(top.n, k - done);
+        const cut = top.s0 + (top.s1 - top.s0) * (top.n - take) / top.n;
+        leave(cut, top.s1, take, at + over * done / k, at + over * (done + take) / k);
+        top.s1 = cut; top.n -= take; done += take;
+        if (!top.n) active.pop();
+      }
+    }
+    count = to;
+    stagesEnd = at + over;
+    at += over + (parseDuration(stage?.hold) ?? 0);
+  }
+  for (const cohort of active) leave(cohort.s0, cohort.s1, cohort.n, Infinity, Infinity);
+  return { ramps: ramps.filter((r) => Number.isFinite(r.a) && Number.isFinite(r.b)), stagesEnd, endless: count > 0 && !Number.isFinite(userDuration), end, users };
+}
+
+/** The arrival rate of an open entry, as `RateSchedule::stages` builds it: a stage goes from
+ * `rate` (default: where the one before ended) to `rampTo` over `ramp`, then stays for `hold`;
+ * the last stage's `hold` changes nothing. A last rate above 0 goes on until the test ends;
+ * a last rate of 0 ends the entry where the last ramp ends. */
+function openPoints(stages: any[], start: number): { points: [number, number][]; end: number; last: number } {
+  const points: [number, number][] = [[start, 0]];
+  let t = start, value = 0;
+  stages.forEach((stage, index) => {
+    const from = parseRate(stage?.rate) ?? value, to = parseRate(stage?.rampTo) ?? from;
+    if (from !== value) points.push([t, from]);
+    t += parseDuration(stage?.ramp) ?? 0; value = to;
+    points.push([t, to]);
+    const hold = index + 1 < stages.length ? parseDuration(stage?.hold) ?? 0 : 0;
+    if (hold) { t += hold; points.push([t, to]); }
+  });
+  if (value === 0 && points.at(-1)![1] !== 0) points.push([t, 0]);
+  return { points: points.filter((p, i) => i === 0 || p[0] !== points[i - 1][0] || p[1] !== points[i - 1][1]), end: t, last: value };
+}
 
 /** The users (closed) or new users per second (open) of each flow entry over time, as the
  * engine runs them: stages one after the other from `startAfter`, the last one holding until
- * the test's duration. With `order: sequence` an entry starts when the stages of the one
- * before it have ended. Points are [seconds, value]; a step is two points at one time. */
+ * the test's duration unless it ends on 0. With `order: sequence` an entry starts when the
+ * one before it has ended. An entry whose users stop after `loops` ends when they finish: it
+ * is drawn up to the end of its stages, with the most it can still run as a dashed tail, and
+ * the entries after it in a sequence are marked as starting when it finishes. Points are
+ * [seconds, value]; a step is two points at one time. */
 export function loadSeries(test: any, flowName: (id: string) => string = (id) => id): { duration: number; series: Series[] } {
   const duration = parseDuration(test?.duration) ?? 0;
   const entries: any[] = Array.isArray(test?.flows) ? test.flows : [];
   const sequence = test?.order === "sequence";
   let previousEnd = 0;
-  const series = entries.map((entry, index) => {
+  let waitsFor: string | null = null;
+  const series = entries.map((entry, index): Series => {
     const model = modelOf(entry);
+    const name = String(entry?.name ?? flowName(String(entry?.flow ?? "")) ?? "") || `Entry ${index + 1}`;
     const start = (sequence && index > 0 ? previousEnd : 0) + (parseDuration(entry?.startAfter) ?? 0);
-    const points: [number, number][] = [[start, 0]];
-    let t = start, value = 0;
+    const uncertain = sequence && waitsFor !== null;
+    const before = uncertain ? `starts when ${waitsFor}'s users finish` : null;
     const { stages, written } = stagesOf(entry);
-    const list = written ? stages : model === "open" ? [] : [{ users: 1 }];
-    for (const stage of list) {
-      const ramp = parseDuration(stage?.ramp) ?? 0, hold = parseDuration(stage?.hold) ?? 0;
-      let from: number, to: number;
-      if (model === "open") {
-        from = parseRate(stage?.rate) ?? value;
-        to = parseRate(stage?.rampTo) ?? from;
-      } else {
-        from = value;
-        to = Number.isFinite(Number(stage?.users)) && stage?.users !== null && stage?.users !== undefined ? Number(stage.users) : value;
+    let points: [number, number][], tail: [number, number][] = [], endless: boolean, end: number, note = before;
+    let hasTasks = true;
+    if (model === "open") {
+      const open = openPoints(written ? stages : [], start);
+      points = open.points; endless = open.last > 0; end = open.end;
+      if (endless && duration > end) points.push([duration, open.last]);
+    } else {
+      const loops = entry?.loops !== undefined && entry?.loops !== null;
+      const own = parseDuration(entry?.duration);
+      const closed = closedRamps(written ? stages : [{ users: 1 }], start, own === null ? Infinity : own);
+      hasTasks = closed.users > 0;
+      points = rampPoints(closed.ramps, start);
+      endless = closed.endless; end = closed.end;
+      if (endless && duration > (points.at(-1)?.[0] ?? 0)) points.push([duration, points.at(-1)![1]]);
+      if (loops && hasTasks) {
+        // The users leave after their loops: nobody knows when. What is certain runs to the
+        // end of the stages; after it, the most it can be.
+        const cut = Math.max(start, closed.stagesEnd);
+        const value = valueAt(points, cut, "right");
+        tail = [[cut, value], ...points.filter(([t]) => t > cut)];
+        if (tail.length === 1) tail = [];
+        points = [...points.filter(([t]) => t <= cut)];
+        if (points.at(-1)![0] !== cut || points.at(-1)![1] !== value) points.push([cut, value]);
+        end = cut;
+        note = before ? `${before}; ends when its users finish` : "ends when its users finish";
+        if (sequence) waitsFor = name;
       }
-      if (from !== value) points.push([t, from]);
-      t += ramp; value = to;
-      points.push([t, to]);
-      if (hold) { t += hold; points.push([t, to]); }
     }
-    const endless = value > 0;
-    previousEnd = t;
-    if (endless && duration > t) points.push([duration, value]);
-    else if (!endless && points.at(-1)![1] !== 0) points.push([t, 0]);
-    const name = entry?.name ?? flowName(String(entry?.flow ?? ""));
-    return { name: String(name || `Entry ${index + 1}`), model, points: clip(points, duration), endless };
+    // In a sequence the next entry waits for this one; one without users is skipped.
+    if (hasTasks) previousEnd = end;
+    return { name, model, points: clip(points, duration), endless, note, tail: clip(tail, duration), uncertain };
   });
   return { duration, series };
 }

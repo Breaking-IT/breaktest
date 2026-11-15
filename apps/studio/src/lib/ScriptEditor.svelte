@@ -1,5 +1,6 @@
 <script lang="ts">
   import {parseDocument} from 'yaml';
+  import { writeYaml } from "./yaml-write.ts";
   import type {Backend} from './backend';
   let {text,path,planPath,api,onEdit}:{text:string;path:(string|number)[];planPath:string;api:Backend;onEdit:(text:string)=>void}=$props();
   const spec=$derived(parseDocument(text).getIn(path));
@@ -21,7 +22,7 @@
     window.addEventListener('bt-script-written',reload);
     return ()=>window.removeEventListener('bt-script-written',reload);
   });
-  function setSpec(next:{inline:string}|{file:string}) {const doc=parseDocument(text);doc.setIn(path,doc.createNode(next));onEdit(doc.toString({lineWidth:0,flowCollectionPadding:false}));}
+  function setSpec(next:{inline:string}|{file:string}) {const doc=parseDocument(text);doc.setIn(path,doc.createNode(next));onEdit(writeYaml(doc));}
   async function save(){if(saving)return;saving=true;try{if(reference){await api.writeScript(planPath,reference,code,original);original=code;status='Script file saved';}else setSpec({inline:code});error='';}catch(e){error=String(e);}finally{saving=false;}}
   /** Script files always live in `scripts/` next to the plan, whichever folder the dialog ended in. */
   const scriptsPath=(picked:string)=>`scripts/${picked.split(/[\\/]/).pop()}`;

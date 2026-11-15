@@ -1,4 +1,5 @@
 import { isMap, parseDocument } from 'yaml';
+import { writeYaml } from "./yaml-write.ts";
 export type HeaderEdit = {type:'add'} | {type:'remove'; name:string} | {type:'name'; name:string; value:string} | {type:'value'; name:string; value:string};
 export function editHeader(text: string, path: (string | number)[], action: HeaderEdit): string {
   const doc = parseDocument(text);
@@ -20,5 +21,5 @@ export function editHeader(text: string, path: (string | number)[], action: Head
     pair.key = doc.createNode(value);
   } else if (action.type === 'remove') map.delete(action.name);
   else map.set(action.name, action.value);
-  return doc.toString({lineWidth:0,flowCollectionPadding:false});
+  return writeYaml(doc);
 }

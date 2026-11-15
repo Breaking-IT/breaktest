@@ -3,6 +3,7 @@
 // `rec` ids and recordings in step.
 
 import { isMap, parseDocument, visit, type Node } from "yaml";
+import { writeYaml } from "./yaml-write.ts";
 
 /** A recorded body: its text, or what is known about it when it is binary or was not kept. */
 export type RecordedBody = { mimeType?: string; size: number; text?: string; truncated?: boolean; binary?: boolean; omitted?: string };
@@ -130,10 +131,79 @@ export function bodyKind(text: string, contentType: string): BodyFormat {
   return "text";
 }
 
-function sorted(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(sorted);
-  if (value && typeof value === "object") return Object.fromEntries(Object.keys(value).sort().map((key) => [key, sorted((value as Record<string, unknown>)[key])]));
-  return value;
+/** A JSON value as written: numbers keep their token, an object keeps every key, repeats too. */
+type JsonNode = { kind: "atom"; text: string } | { kind: "array"; items: JsonNode[] } | { kind: "object"; pairs: { key: string; raw: string; value: JsonNode }[] };
+
+/** Reads JSON text strictly (as `JSON.parse` does) into a tree that keeps number tokens and
+ * duplicate keys; throws on text that is not JSON. */
+function readJson(text: string): JsonNode {
+  let at = 0;
+  const fail = (): never => { throw new SyntaxError(`Not JSON at ${at}`); };
+  const space = () => { while (at < text.length && /[ \t\n\r]/.test(text[at])) at++; };
+  const token = (pattern: RegExp): string => {
+    pattern.lastIndex = at;
+    const match = pattern.exec(text);
+    if (!match) fail();
+    at += match![0].length;
+    return match![0];
+  };
+  const STRING = /"(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"/y;
+  const ATOM = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/y;
+  const string = () => token(STRING);
+  const value = (): JsonNode => {
+    space();
+    const c = text[at];
+    if (c === "{") {
+      at++; space();
+      const pairs: { key: string; raw: string; value: JsonNode }[] = [];
+      if (text[at] === "}") { at++; return { kind: "object", pairs }; }
+      for (;;) {
+        space();
+        if (text[at] !== '"') fail();
+        const raw = string();
+        space();
+        if (text[at++] !== ":") fail();
+        pairs.push({ key: JSON.parse(raw), raw: JSON.stringify(JSON.parse(raw)), value: value() });
+        space();
+        if (text[at] === ",") { at++; continue; }
+        if (text[at] === "}") { at++; return { kind: "object", pairs }; }
+        fail();
+      }
+    }
+    if (c === "[") {
+      at++; space();
+      const items: JsonNode[] = [];
+      if (text[at] === "]") { at++; return { kind: "array", items }; }
+      for (;;) {
+        items.push(value());
+        space();
+        if (text[at] === ",") { at++; continue; }
+        if (text[at] === "]") { at++; return { kind: "array", items }; }
+        fail();
+      }
+    }
+    if (c === '"') return { kind: "atom", text: JSON.stringify(JSON.parse(string())) };
+    return { kind: "atom", text: token(ATOM) };
+  };
+  const root = value();
+  space();
+  if (at < text.length) fail();
+  return root;
+}
+
+/** JSON laid out as `JSON.stringify(value, null, 2)` would with sorted keys, but with every
+ * number as written (no rounding past 2^53) and every key kept, also when one repeats. */
+export function prettyJson(text: string): string {
+  const write = (node: JsonNode, indent: string): string => {
+    if (node.kind === "atom") return node.text;
+    const inner = indent + "  ";
+    if (node.kind === "array") return node.items.length ? `[\n${node.items.map((item) => inner + write(item, inner)).join(",\n")}\n${indent}]` : "[]";
+    if (!node.pairs.length) return "{}";
+    // A stable sort: repeated keys stay in the order they were written.
+    const pairs = [...node.pairs].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+    return `{\n${pairs.map((pair) => `${inner}${pair.raw}: ${write(pair.value, inner)}`).join(",\n")}\n${indent}}`;
+  };
+  return write(readJson(text), "");
 }
 
 /** XML or HTML with one tag or text a line, indented by depth. Text is never changed: only
@@ -161,7 +231,7 @@ export function prettyMarkup(text: string): string {
 export function prettyBody(text: string, contentType: string): { text: string; format: BodyFormat } {
   const format = bodyKind(text, contentType);
   try {
-    if (format === "json") return { text: JSON.stringify(sorted(JSON.parse(text)), null, 2), format };
+    if (format === "json") return { text: prettyJson(text), format };
     if (format === "markup") return { text: prettyMarkup(text), format };
     if (format === "form") return { text: Array.from(new URLSearchParams(text), ([key, value]) => `${key} = ${value}`).join("\n"), format };
   } catch { /* shown as it is */ }
@@ -299,5 +369,5 @@ export function dropRecId(text: string, id: string, keepFirst: boolean): string 
   if (doc.errors.length) throw new Error("Fix the YAML syntax first.");
   let seen = 0;
   visit(doc, { Pair(_, pair) { if (String((pair.key as any)?.value ?? pair.key) === "request" && isMap(pair.value) && String(pair.value.get("rec") ?? "") === id && (seen++ > 0 || !keepFirst)) pair.value.delete("rec"); } });
-  return seen > (keepFirst ? 1 : 0) ? doc.toString({ lineWidth: 0 }) : text;
+  return seen > (keepFirst ? 1 : 0) ? writeYaml(doc) : text;
 }

@@ -1,5 +1,6 @@
 import schema from '../../../../schemas/plan.schema.json' with {type: 'json'};
 import {parseDocument, isMap, isSeq, isScalar} from 'yaml';
+import { writeYaml } from "./yaml-write.ts";
 export type FormSchema = { [key: string]: any };
 export type FormPath = (string | number)[];
 export function resolveSchema(s: FormSchema): FormSchema {
@@ -102,7 +103,7 @@ export function editFormValue(text: string, path: FormPath, value: unknown, remo
   if (remove) doc.deleteIn(path);
   else if (isScalar(existing) && (value === null || typeof value !== 'object')) existing.value = value;
   else doc.setIn(path, doc.createNode(value));
-  return doc.toString({lineWidth: 0, flowCollectionPadding: false});
+  return writeYaml(doc);
 }
 export function addFormItem(text: string, path: FormPath, value: unknown): string {
   const doc = parseDocument(text);
@@ -110,7 +111,7 @@ export function addFormItem(text: string, path: FormPath, value: unknown): strin
   const list = doc.getIn(path, true);
   if (isSeq(list)) list.add(doc.createNode(value));
   else doc.setIn(path, doc.createNode([value]));
-  return doc.toString({lineWidth: 0, flowCollectionPadding: false});
+  return writeYaml(doc);
 }
 export function renameFormKey(text: string, path: FormPath, from: string, to: string): string {
   const doc = parseDocument(text);
@@ -120,7 +121,7 @@ export function renameFormKey(text: string, path: FormPath, from: string, to: st
   if (from !== to && map.has(to)) throw new Error('That name already exists.');
   const pair = map.items.find(p => String(p.key) === from);
   if (pair && isScalar(pair.key)) pair.key.value = to;
-  return doc.toString({lineWidth: 0, flowCollectionPadding: false});
+  return writeYaml(doc);
 }
 
 export function arrayItemSeed(path: FormPath, item: FormSchema): unknown {

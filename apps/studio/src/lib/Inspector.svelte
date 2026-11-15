@@ -2,6 +2,7 @@
   // UI-mode: edit the selected item with a form. Every change is written into the YAML text
   // through the document model, so comments and layout elsewhere stay as they are.
   import { parseDocument, isMap, isSeq, type Document } from "yaml";
+  import { writeYaml } from "./yaml-write.ts";
   import { inputCompletions } from "./input-complete";
   import TestEditor from "./TestEditor.svelte";
   import FlowEditor from "./FlowEditor.svelte";
@@ -100,7 +101,7 @@
     const next = parseDocument(text);
     change(next);
     // No re-wrapping of long lines: only the edited value should change in the file.
-    onEdit(next.toString({ lineWidth: 0, flowCollectionPadding: false }));
+    onEdit(writeYaml(next));
   }
 
   function set(raw: string, ...more: Key[]) {
@@ -331,7 +332,7 @@
     {:else if node.kind === "flow"}
       <FlowEditor {text} path={base} {onEdit} id={node.detail} {profiles}/>
     {:else if node.kind === "test" || node.kind === "workload"}
-      <TestEditor {text} path={base.slice(0, 2)} {onEdit} {flows} {profiles} focus={node.kind === "workload" ? Number(node.path[3]) : null}/>
+      <TestEditor {text} path={base.slice(0, 2)} {onEdit} {flows} {profiles} confirm={(message) => api.confirm(message)} focus={node.kind === "workload" ? Number(node.path[3]) : null}/>
     {:else if node.kind === "script"}
       <ScriptEditor {text} path={base} {api} {planPath} {onEdit}/>
     {:else if node.kind === "transaction"}
