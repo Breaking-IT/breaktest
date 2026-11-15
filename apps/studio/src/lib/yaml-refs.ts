@@ -1,37 +1,42 @@
-// Where things a plan refers to are defined: header sets, shared blocks, flows, profiles,
-// variables and files, across the files of a project. The format is moving, so every place a
-// definition can live is listed once, in LOCATIONS / FOLDERS / REFERENCE_KEYS below; adjust
-// those when the format changes and hover, go-to-definition and completion follow.
+// Where things a plan refers to are defined: header sets, shared transactions, flows, profiles,
+// variables and files, across the files of a project (plan format version 3, see
+// docs/PLAN-FORMAT-V3.md). Every place a definition can live is listed once, in LOCATIONS /
+// FOLDERS / REFERENCE_KEYS below; adjust those when the format changes and hover,
+// go-to-definition and completion follow.
 import {isMap, isScalar, isSeq, parseDocument, type Node as YamlNode} from 'yaml';
 
-/** Named things, as paths from a file's root (`*` is any key). Both the current spelling and
- * the upcoming one (`shared: {headers, transactions}`) are listed; whichever exists is used. */
+/** Named things, as paths from a file's root (`*` is any key). */
 export const LOCATIONS = {
-  headerSet: [['shared', 'headers'], ['headerProfiles']],
-  sharedBlock: [['shared', 'transactions'], ['fragments']],
+  headerSet: [['shared', 'headers']],
+  sharedBlock: [['shared', 'transactions']],
   flow: [['flows']],
   profile: [['profiles']],
-  /** Variables with a value known before the run. Add e.g. ['flows', '*', 'variables'] here
-   * when flows get settings of their own. */
+  /** Variables of a profile: a value known before the run. */
   variables: [['profiles', '*', 'variables']],
+  /** Variables a flow sets over the profile's, in the plan (`*` is the flow id) or at the top of
+   * a flow file (the file name is the flow id). */
+  overrideVariables: [['flows', '*', 'overrides', 'variables'], ['overrides', 'variables']],
   /** Value files (.yaml/.json/.xml: values; .csv or `{file: ...}`: columns) of a profile. */
   valueFiles: [['profiles', '*', 'files']],
 } as const;
-/** Project folders holding one flow / shared block per file; the id is the file name. */
-export const FOLDERS = {flow: 'flows/', sharedBlock: 'shared/'} as const;
+/** Project folders holding one item per file; the id is the file name. A header set file is a
+ * mapping of header name to value, a shared transaction file holds `steps:`. */
+export const FOLDERS = {flow: 'flows/', headerSet: 'shared/headers/', sharedBlock: 'shared/transactions/'} as const;
 /** Keys whose value (or list items) names something defined elsewhere. */
 export const REFERENCE_KEYS: Record<string, RefKind> = {
   useHeaders: 'headerSet', call: 'sharedBlock', include: 'file', flow: 'flow', profile: 'profile', file: 'file',
 };
 /** Keys whose list of plain names refers to flows (a test's setup and teardown). */
 const FLOW_LIST_KEYS = new Set(['setup', 'teardown']);
+/** Mappings whose keys are free names (a header or variable named `flow` is not a reference). */
+const FREE_MAPS = new Set(['headers', 'variables', 'query', 'set', 'hosts', 'form', 'json', 'extract']);
 
 export type RefKind = 'headerSet' | 'sharedBlock' | 'flow' | 'profile' | 'file' | 'variable' | 'function' | 'expression';
 export type Reference = {kind: RefKind; name: string; from: number; to: number};
-export type VarSource = 'profile' | 'profileFile' | 'set' | 'extract' | 'csv' | 'script' | 'loop' | 'counter' | 'random';
+export type VarSource = 'profile' | 'profileFile' | 'override' | 'set' | 'extract' | 'csv' | 'script' | 'loop' | 'counter' | 'random';
 export type Definition = {
   kind: RefKind; name: string; file: string; from: number; to: number; line: number;
-  source?: VarSource; detail?: string; value?: string; profile?: string; headers?: [string, string][];
+  source?: VarSource; detail?: string; value?: string; profile?: string; flow?: string; headers?: [string, string][];
 };
 export type ProjectIndex = {
   files: Record<string, string>; definitions: Definition[];
@@ -90,7 +95,9 @@ export function templateAt(text: string, pos: number): Reference | null {
 export function refKindFor(path: Path): RefKind | null {
   const last = path.at(-1), owner = typeof last === 'number' ? path.at(-2) : last;
   if (typeof owner !== 'string') return null;
+  if (typeof last === 'string' && FREE_MAPS.has(String(path.at(-2)))) return null;
   if (typeof last === 'number' && FLOW_LIST_KEYS.has(owner) && path[0] === 'tests') return 'flow';
+  if (typeof last === 'number' && owner === 'files' && path[0] === 'profiles') return 'file';
   if (owner === 'variable' && typeof last === 'string' && (path.at(-2) === 'in' || path.at(-2) === 'from')) return 'variable';
   return REFERENCE_KEYS[owner] ?? null;
 }
@@ -122,6 +129,16 @@ function nodesAt(node: unknown, pattern: readonly string[], matched: string[] = 
   });
 }
 const text = (node: unknown): string | undefined => isScalar(node) && node.value !== null ? String(node.value) : undefined;
+const pairsOf = (node: unknown): [string, string][] => isMap(node) ? node.items.map((h) => [String(text(h.key) ?? ''), String(text(h.value) ?? '')] as [string, string]) : [];
+/** A request's name in the results: `name`, else its path as written without the query string,
+ * else the part of `url` after the host. */
+export function requestName(name?: string, path?: string, url?: string): string {
+  if (name) return name;
+  if (path) return path.replace(/\?.*$/, '');
+  return (url ?? '').replace(/^[a-z][\w+.-]*:\/\/[^/?#]*/i, '').replace(/\?.*$/, '') || url || '';
+}
+/** The id of an item stored one per file in a FOLDERS folder. */
+const idOf = (file: string, folder: string) => file.slice(folder.length).replace(/\.ya?ml$/i, '');
 const scriptNames = (code: string) => [...code.matchAll(/vars\.(?:set|put|putObject)\(\s*["'`]([^"'`]+)["'`]/g)].map((m) => m[1]);
 const EXTRACTORS = ['regex', 'jsonpath', 'header', 'css', 'xpath', 'boundary', 'from'];
 
@@ -192,14 +209,26 @@ export function buildIndex(yaml: Record<string, string>, contents: Record<string
       const [from, to] = node?.range ?? [0, 0];
       return {file, from, to, line: lineOf(source, from), ...extra};
     };
+    // A header set file is a plain mapping of header name to value: nothing else in it.
+    if (file.startsWith(FOLDERS.headerSet)) {
+      definitions.push(at(doc.contents, {kind: 'headerSet', name: idOf(file, FOLDERS.headerSet), headers: pairsOf(doc.contents), detail: file}));
+      continue;
+    }
+    for (const kind of ['flow', 'sharedBlock'] as const) {
+      if (file.startsWith(FOLDERS[kind])) definitions.push(at(doc.contents, {kind, name: idOf(file, FOLDERS[kind]), value: kind === 'flow' && isMap(doc.contents) ? text(doc.contents.get('name', true)) : undefined, detail: file}));
+    }
     for (const kind of ['headerSet', 'sharedBlock', 'flow', 'profile'] as const) {
       for (const pattern of LOCATIONS[kind]) for (const {node} of nodesAt(doc.contents, pattern)) {
         if (!isMap(node)) continue;
         for (const pair of node.items) {
           const name = text(pair.key);
           if (!name) continue;
-          const headers = kind === 'headerSet' && isMap(pair.value) ? pair.value.items.map((h) => [String(text(h.key) ?? ''), String(text(h.value) ?? '')] as [string, string]) : undefined;
-          definitions.push(at(pair.key, {kind, name, headers, detail: pattern.join('.')}));
+          const headers = kind === 'headerSet' ? pairsOf(pair.value) : undefined;
+          // A flow shows its display name, a profile its base URL.
+          const value = !isMap(pair.value) ? undefined
+            : kind === 'flow' ? text(pair.value.get('name', true))
+            : kind === 'profile' ? text(pair.value.getIn(['http', 'baseUrl'], true)) : undefined;
+          definitions.push(at(pair.key, {kind, name, headers, value, detail: pattern.join('.')}));
         }
       }
     }
@@ -208,6 +237,14 @@ export function buildIndex(yaml: Record<string, string>, contents: Record<string
       for (const pair of node.items) {
         const name = text(pair.key);
         if (name) definitions.push(at(pair.key, {kind: 'variable', name, source: 'profile', value: text(pair.value) ?? '', profile: matched[0], detail: pattern.join('.')}));
+      }
+    }
+    for (const pattern of LOCATIONS.overrideVariables) for (const {node, matched} of nodesAt(doc.contents, pattern)) {
+      const flow = matched[0] ?? (file.startsWith(FOLDERS.flow) ? idOf(file, FOLDERS.flow) : undefined);
+      if (!isMap(node) || !flow) continue;
+      for (const pair of node.items) {
+        const name = text(pair.key);
+        if (name) definitions.push(at(pair.key, {kind: 'variable', name, source: 'override', value: text(pair.value) ?? '', flow, detail: 'overrides.variables'}));
       }
     }
     for (const pattern of LOCATIONS.valueFiles) for (const {node, matched} of nodesAt(doc.contents, pattern)) {
@@ -224,10 +261,6 @@ export function buildIndex(yaml: Record<string, string>, contents: Record<string
         } else for (const [name, value] of valueFile(path, contents[path])) definitions.push(at(anchor, {kind: 'variable', name, source: 'profileFile', value, ...extra}));
       }
     }
-    for (const kind of ['flow', 'sharedBlock'] as const) {
-      const folder = FOLDERS[kind];
-      if (file.startsWith(folder)) definitions.push({kind, name: file.slice(folder.length).replace(/\.ya?ml$/i, ''), file, from: 0, to: 0, line: 1, detail: file});
-    }
     const variable = (node: any, source: VarSource, extra: Partial<Definition> = {}) => { const name = text(node); if (name) definitions.push(at(node, {kind: 'variable', name, source, ...extra})); };
     const walk = (node: unknown, owner?: any) => {
       if (isSeq(node)) { node.items.forEach((item) => walk(item)); return; }
@@ -237,7 +270,7 @@ export function buildIndex(yaml: Record<string, string>, contents: Record<string
         if (key === 'set' && isMap(value)) for (const p of value.items) variable(p.key, 'set', {value: text(p.value) ?? (p.value ? String(p.value) : '')});
         if (key === 'extract' && isMap(value)) for (const p of value.items) {
           const how = isMap(p.value) ? EXTRACTORS.map((k) => [k, (p.value as any).get(k, true)]).find(([, v]) => v !== undefined) : undefined;
-          const request = isMap(node) ? text(node.get('name', true)) ?? [text(node.get('method', true)) ?? 'GET', text(node.get('path', true)) ?? text(node.get('url', true)) ?? ''].join(' ') : undefined;
+          const request = requestName(text(node.get('name', true)), text(node.get('path', true)), text(node.get('url', true)));
           variable(p.key, 'extract', {detail: how ? `${how[0]}: ${text(how[1]) ?? String(how[1])}` : undefined, value: request});
         }
         if (key === 'csv' && isMap(value)) {
@@ -299,7 +332,8 @@ export type EditorProject = {
   open(file: string, line: number): void | Promise<void>;
 };
 
-/** Whether a project file is YAML the plan is made of (the plan, flows, shared blocks). */
+/** Whether a project file is YAML the plan is made of (the plan, flows, shared header sets and
+ * transactions). */
 export const isPlanYaml = (file: string) => file === '' || (/\.ya?ml$/i.test(file) && Object.values(FOLDERS).some((folder) => file.startsWith(folder)));
 
 /** `include`d YAML files a project's YAML names. */

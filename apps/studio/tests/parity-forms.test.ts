@@ -96,14 +96,15 @@ test('variable hints include lifecycle, choice, counter and called fragment outp
       - choose: {by: random, options: [{steps: [{random: {variable: chance, min: 1, max: 10}}]}]}
       - repeat: {count: 2, index: loop, steps: [{call: shared}]}
     teardown: [{set: {finished: yes}}]
-fragments:
-  shared:
-    steps:
-      - request: {path: /, extract: {ids: {jsonpath: '$.*', which: all, compat: jmeterNames}}}
-      - call: shared
+shared:
+  transactions:
+    shared:
+      steps:
+        - request: {path: /, extract: {ids: {jsonpath: '$.*', which: all, compat: jmeterNames}}}
+        - call: shared
 `;
   assert.deepEqual(variableNames(text,text.length,['flows','browse']),['chance','finished','ids','ids_count','ids_matchNr','loop','visit']);
-  const source='fragments: {checkout: {steps: []}}\nflows:\n  f:\n    steps:\n      - call: ';
+  const source='shared: {transactions: {checkout: {steps: []}}}\nflows:\n  f:\n    steps:\n      - call: ';
   assert.ok(yamlSuggestions(source,source.length)?.options.some(o=>o.label==='checkout'));
 });
 

@@ -148,7 +148,7 @@ test('YAML completion follows schema context and suggests plan references and lo
   assert.ok(!labels('profiles:\n  local:\n    http:\n      resp').includes('steps'));
   assert.ok(labels('flows:\n  f:\n    steps:\n      - req').includes('request'));
   assert.ok(labels('flows:\n  f:\n    steps:\n      - request:\n          method: G').includes('GET'));
-  assert.ok(labels('headerProfiles:\n  api: {Accept: application/json}\nflows:\n  f:\n    steps:\n      - request:\n          useHeaders: [a').includes('api'));
+  assert.ok(labels('shared:\n  headers:\n    api: {Accept: application/json}\nflows:\n  f:\n    steps:\n      - request:\n          useHeaders: [a').includes('api'));
   const vars='profiles:\n  local:\n    variables: {baseUrl: http://localhost}\nflows:\n  f:\n    steps:\n      - set: {token: abc}\n      - request:\n          path: /${to';
   assert.ok(labels(vars).includes('token'));
   assert.ok(labels(vars).includes('baseUrl'));
@@ -161,7 +161,7 @@ test('completion works before typing a value, including references and booleans'
   const labels=(text:string)=>yamlSuggestions(text,text.length)?.options.map(o=>o.label) ?? [];
   assert.ok(labels('flows:\n  main:\n    steps:\n      - request:\n          method: ').includes('GET'));
   assert.ok(labels('profiles:\n  local: {}\ntests:\n  load:\n    workloads:\n      - profile: ').includes('local'));
-  assert.ok(labels('headerProfiles:\n  browser: {}\nflows:\n  main:\n    steps:\n      - request:\n          useHeaders: [').includes('browser'));
+  assert.ok(labels('shared:\n  headers:\n    browser: {}\nflows:\n  main:\n    steps:\n      - request:\n          useHeaders: [').includes('browser'));
   assert.ok(labels('flows:\n  main:\n    steps:\n      - request:\n          followRedirects: ').includes('false'));
 });
 

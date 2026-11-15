@@ -6,17 +6,21 @@
 import plan from '../../../../schemas/plan.schema.json' with {type:'json'};
 import flow from '../../../../schemas/flow.schema.json' with {type:'json'};
 import fragment from '../../../../schemas/fragment.schema.json' with {type:'json'};
+import headers from '../../../../schemas/headers.schema.json' with {type:'json'};
 
 export type Schema = Record<string, any>;
-export type FileKind = 'plan' | 'flow' | 'fragment';
-export const schemas: Record<FileKind, Schema> = {plan, flow, fragment};
+/** `fragment` is a shared transaction file, `headers` a shared header set file. */
+export type FileKind = 'plan' | 'flow' | 'fragment' | 'headers';
+export const schemas: Record<FileKind, Schema> = {plan, flow, fragment, headers};
 
-/** Which schema a file follows: its `$schema=` modeline, else its folder in a project. */
+/** Which schema a file follows: its `$schema=` modeline, else its folder in a project
+ * (`flows/`, `shared/transactions/`, `shared/headers/`). */
 export function fileKind(file: string | undefined, text = ''): FileKind {
-  const modeline = text.slice(0, 600).match(/\$schema=\S*?\b(plan|flow|fragment)\.schema\.json/);
+  const modeline = text.slice(0, 600).match(/\$schema=\S*?\b(plan|flow|fragment|headers)\.schema\.json/);
   if (modeline) return modeline[1] as FileKind;
   if (file && /(^|\/)flows\/[^/]+\.ya?ml$/i.test(file)) return 'flow';
-  if (file && /(^|\/)shared\/[^/]+\.ya?ml$/i.test(file)) return 'fragment';
+  if (file && /(^|\/)shared\/transactions\/[^/]+\.ya?ml$/i.test(file)) return 'fragment';
+  if (file && /(^|\/)shared\/headers\/[^/]+\.ya?ml$/i.test(file)) return 'headers';
   return 'plan';
 }
 export function schemaFor(file: string | undefined, text = ''): Schema { return schemas[fileKind(file, text)]; }
@@ -74,16 +78,42 @@ export function plainOf(template: string): string {
 
 /** A value's skeleton: inline text, or lines (relative to the key's own indentation). */
 export type Sample = {inline: string} | {block: string[]};
+/** Hand-written list items, keyed by `$defs` name and the key they start with: picking that
+ * key for a new item inserts the whole item (a closed or an open stage, a test's flow entry).
+ * Lines are relative to the item's first key; `unit` is one level of indentation. */
+const ITEMS: Record<string, Record<string, (unit: string) => string[]>> = {
+  Workload: {flow: (u) => [`flow: ${field()}`, 'stages:', `${u}- users: ${field('1')}`, `${u}  ramp: ${field('1m')}`]},
+  Stage: {
+    users: () => [`users: ${field('10')}`, `ramp: ${field('1m')}`],
+    rate: () => [`rate: ${field('1')}`, `rampTo: ${field('5')}`, `ramp: ${field('1m')}`],
+  },
+};
+/** The whole item a list of `items` gets for `key`, from ITEMS. */
+export function itemSample(items: Schema | undefined, key: string, unit: string): string[] | undefined {
+  const name = items ? refName(items) : undefined;
+  return name ? ITEMS[name]?.[key]?.(unit) : undefined;
+}
 /** Hand-written samples where the generated one would be thin, keyed by `$defs` name. */
-const SAMPLES: Record<string, () => Sample> = {
+const SAMPLES: Record<string, (unit: string) => Sample> = {
   Request: () => ({block: [`name: ${field()}`, `method: ${field('GET')}`, `path: ${field('/')}`]}),
   Extract: () => ({block: [`jsonpath: ${field('$.id')}`]}),
-  Workload: () => ({block: [`flow: ${field()}`, `users: ${field('1')}`, `duration: ${field('1m')}`]}),
+  LoadTest: (u) => ({block: [`duration: ${field('10m')}`, 'flows:', ...ITEMS.Workload.flow(u).map((line, i) => u + (i ? '  ' : '- ') + line)]}),
+  Workload: (u) => ({block: ITEMS.Workload.flow(u)}),
+  Stage: (u) => ({block: ITEMS.Stage.users(u)}),
+  Profile: (u) => ({block: ['http:', `${u}baseUrl: ${field('http://localhost')}`]}),
   ScriptRef: () => ({block: [`file: ${field('scripts/script.js')}`]}),
   Csv: () => ({block: [`file: ${field('data/users.csv')}`]}),
   Duration: () => ({inline: field('1s')}),
   Think: () => ({inline: field('1s')}),
 };
+/** What a new entry of a mapping of named things is called in the completion list. */
+const ENTRY_LABELS: Record<string, string> = {LoadTest: 'test', Profile: 'profile', Flow: 'flow', Fragment: 'transaction'};
+/** A new named entry for a mapping whose values follow `values` (`tests:` gets a test). */
+export function entrySample(root: Schema, values: Schema | undefined, unit: string): {label: string; description: string; sample: Sample} | undefined {
+  const name = values ? refName(values) : undefined;
+  if (!name || !ENTRY_LABELS[name]) return undefined;
+  return {label: ENTRY_LABELS[name], description: describe(root, values!), sample: sample(root, values!, unit)};
+}
 /** A sample from the description, as in "a class such as `2xx`". */
 function exampleOf(s: Schema): string {
   // Only value-looking examples (`200`, `2xx`, `6/min`); a plain word is usually another key.
@@ -95,7 +125,7 @@ export function sample(root: Schema, schema: Schema, unit: string, depth = 0): S
   let s = schema ?? {};
   for (let guard = 0; s.$ref && guard < 20; guard++) {
     const name = refName(s)!;
-    if (SAMPLES[name]) return SAMPLES[name]();
+    if (SAMPLES[name]) return SAMPLES[name](unit);
     s = defsOf(root)[name] ?? {};
   }
   if (depth > 3) return {inline: field()};
