@@ -1,11 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parse } from 'yaml';
-import { insertNode, removeNode, canRemove, setDefaultProfile } from '../src/lib/plan-edit.ts';
+import { insertNode, removeNode, canRemove, setDefaultProfile, duplicateProfile, newItemFile, toggleEnabled, canDisable } from '../src/lib/plan-edit.ts';
 import { fileNodes, nodeKey } from '../src/lib/backend.ts';
 
-const plan = `version: 2
+const plan = `version: 3
 name: Shop
+tests:
+  load:
+    duration: 10m
+    flows:
+      - {flow: browse, stages: [{users: 1}]}
+      - {flow: browse, stages: [{users: 2}]}
 profiles:
   local:
     default: true # the laptop
@@ -18,27 +24,78 @@ flows:
       - request: {path: /a}
       # the second one
       - think: 1s
-tests:
-  load:
-    workloads:
-      - {flow: browse, users: 1}
-      - {flow: browse, users: 2}
 `;
 
-test('a new test starts with the first flow, a new profile is default only when it is the first', () => {
+test('a new test runs the first flow once, a new profile is default only when it is the first', () => {
   const added = insertNode(plan, null, 'test');
   assert.deepEqual(added.path, ['tests', 'test']);
-  assert.deepEqual(parse(added.text).tests.test, { workloads: [{ flow: 'browse', users: 1, iterations: 1 }] });
-  assert.equal(parse(insertNode('version: 2\nname: P\n', null, 'test', 'inside', 'checkout').text).tests.test.workloads[0].flow, 'checkout');
+  assert.deepEqual(parse(added.text).tests.test, { duration: '1m', flows: [{ flow: 'browse', loops: 1 }] });
+  const fresh = insertNode('version: 3\nname: P\n', null, 'test', 'inside', 'checkout').text;
+  assert.equal(parse(fresh).tests.test.flows[0].flow, 'checkout');
+  assert.equal('enabled' in parse(fresh).tests.test, false);
   const profile = insertNode(plan, null, 'profile');
   assert.deepEqual(profile.path, ['profiles', 'profile']);
-  assert.deepEqual(parse(profile.text).profiles.profile, { variables: {} });
-  assert.equal(parse(insertNode('version: 2\nname: P\n', null, 'profile').text).profiles.profile.default, true);
+  assert.deepEqual(parse(profile.text).profiles.profile, {});
+  assert.equal(parse(insertNode('version: 3\nname: P\n', null, 'profile').text).profiles.profile.default, true);
+});
+
+test('new collections are written in the order of a plan file', () => {
+  const text = 'version: 3\nname: P\nflows:\n  main: {steps: []}\n';
+  const keys = (t: string) => Object.keys(parse(t));
+  const withTest = insertNode(text, null, 'test').text;
+  assert.deepEqual(keys(withTest), ['version', 'name', 'tests', 'flows']);
+  const withProfile = insertNode(withTest, null, 'profile').text;
+  assert.deepEqual(keys(withProfile), ['version', 'name', 'tests', 'profiles', 'flows']);
+  const withShared = insertNode(withProfile, null, 'headers').text;
+  assert.deepEqual(keys(withShared), ['version', 'name', 'tests', 'profiles', 'shared', 'flows']);
+});
+
+test('shared transactions and header sets go under shared', () => {
+  const transaction = insertNode(plan, null, 'fragment');
+  assert.deepEqual(transaction.path, ['shared', 'transactions', 'transaction']);
+  assert.deepEqual(parse(transaction.text).shared.transactions.transaction, { steps: [] });
+  const headers = insertNode(transaction.text, null, 'headers');
+  assert.deepEqual(headers.path, ['shared', 'headers', 'headers']);
+  assert.deepEqual(parse(headers.text).shared.headers.headers, {});
+  assert.equal('fragments' in parse(headers.text), false);
+  // A step added to an empty `steps: []` makes it a block list.
+  const step = insertNode(transaction.text, { kind: 'fragment', path: transaction.path }, 'think').text;
+  assert.match(step, /transaction:\n {6}steps:\n {8}- think: 1s/);
+  // Removing the last of each takes `shared` out with it.
+  const one = removeNode(headers.text, { kind: 'headerProfile', path: headers.path });
+  assert.deepEqual(Object.keys(parse(one).shared), ['transactions']);
+  assert.equal('shared' in parse(removeNode(one, { kind: 'fragment', path: transaction.path })), false);
+  assert.ok(canRemove({ kind: 'fragment', path: ['shared', 'transactions', 'home'] }));
+  assert.equal(canRemove({ kind: 'fragment', path: ['shared', 'transactions'] }), false);
+});
+
+test('in a project a new item is a file in its folder', () => {
+  assert.deepEqual(newItemFile('flow'), { folder: 'flows', stem: 'flow', body: 'name: New flow\nsteps: []\n' });
+  assert.equal(newItemFile('fragment').folder, 'shared/transactions');
+  assert.equal(newItemFile('headers').folder, 'shared/headers');
+});
+
+test('a profile is duplicated with all its settings, after the original and not default', () => {
+  const copy = duplicateProfile(plan, 'local');
+  assert.deepEqual(copy.path, ['profiles', 'local-copy']);
+  const profiles = parse(copy.text).profiles;
+  assert.deepEqual(Object.keys(profiles), ['local', 'local-copy', 'acceptance']);
+  assert.deepEqual(profiles['local-copy'], { variables: { baseUrl: 'http://localhost' } });
+  assert.equal(profiles.local.default, true);
+  assert.deepEqual(duplicateProfile(copy.text, 'local').path, ['profiles', 'local-copy2']);
+  assert.throws(() => duplicateProfile(plan, 'missing'), /not in this file/);
+});
+
+test('only steps are enabled and disabled; a test has no enabled flag', () => {
+  assert.equal(canDisable({ kind: 'test', path: ['tests', 'load'] }), false);
+  assert.throws(() => toggleEnabled(plan, { kind: 'test', path: ['tests', 'load'] }), /step/);
+  assert.ok(canDisable({ kind: 'think', path: ['flows', 'browse', 'steps', '1', 'think'] }));
 });
 
 test('the default profile moves, leaving one default', () => {
   const next = parse(setDefaultProfile(plan, 'acceptance')).profiles;
   assert.equal(next.acceptance.default, true);
+  assert.equal(Object.keys(next.acceptance)[0], 'default');
   assert.equal('default' in next.local, false);
   assert.throws(() => setDefaultProfile(plan, 'missing'), /not in this file/);
 });
@@ -49,10 +106,9 @@ test('steps, workloads and named items are removed; an emptied collection goes t
   const withoutStep = removeNode(plan, step);
   assert.deepEqual(parse(withoutStep).flows.browse.steps, [{ request: { path: '/a' } }]);
   assert.ok(withoutStep.includes('# the laptop'));
-  assert.equal(parse(removeNode(plan, { kind: 'workload', path: ['tests', 'load', 'workloads', '0'] })).tests.load.workloads[0].users, 2);
+  assert.deepEqual(parse(removeNode(plan, { kind: 'workload', path: ['tests', 'load', 'flows', '0'] })).tests.load.flows[0].stages, [{ users: 2 }]);
   assert.equal('tests' in parse(removeNode(plan, { kind: 'test', path: ['tests', 'load'] })), false);
   assert.deepEqual(Object.keys(parse(removeNode(plan, { kind: 'profile', path: ['profiles', 'local'] })).profiles), ['acceptance']);
-  assert.equal(canRemove({ kind: 'defaults', path: ['defaults'] }), false);
   assert.equal(canRemove({ kind: 'flow', path: [] }), false);
   assert.throws(() => removeNode(plan, { kind: 'flow', path: ['flows', 'gone'] }), /outline changed/);
 });

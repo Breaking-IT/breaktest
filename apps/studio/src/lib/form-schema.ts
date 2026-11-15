@@ -50,7 +50,13 @@ export function variantLabel(s: FormSchema): string {
   return (s.required?.length ? s.required.map(fieldLabel).join(' + ') : s.enum?.join(' / ') ?? [s.type].flat().filter(t=>t !== 'null').join(' / ')) || 'Value';
 }
 /** Defaults the engine applies that the schema only describes in prose. */
-const documentedDefaults: Record<string, unknown> = {'parallel.maxConcurrency': 100, 'while.maxIterations': 1000};
+const documentedDefaults: Record<string, unknown> = {
+  'parallel.maxConcurrency': 100, 'while.maxIterations': 1000,
+  // A profile's (or a flow override's) HTTP settings.
+  'http.connectTimeout': '10s', 'http.responseTimeout': '60s', 'http.version': 'auto', 'http.followRedirects': false,
+  'http.keepAlive': true, 'http.maxConnectionsPerHost': 6, 'http.cache': false, 'http.cacheExpires': true,
+  'scripts.timeout': '5s',
+};
 /** What applies when the field is not written: shown grey in the form, and never written to YAML. */
 export function formDefault(path: FormPath, s: FormSchema): unknown {
   if (s.default !== undefined && s.default !== null) return s.default;
@@ -96,7 +102,7 @@ export function editFormValue(text: string, path: FormPath, value: unknown, remo
   if (remove) doc.deleteIn(path);
   else if (isScalar(existing) && (value === null || typeof value !== 'object')) existing.value = value;
   else doc.setIn(path, doc.createNode(value));
-  return doc.toString({lineWidth: 0});
+  return doc.toString({lineWidth: 0, flowCollectionPadding: false});
 }
 export function addFormItem(text: string, path: FormPath, value: unknown): string {
   const doc = parseDocument(text);
@@ -104,7 +110,7 @@ export function addFormItem(text: string, path: FormPath, value: unknown): strin
   const list = doc.getIn(path, true);
   if (isSeq(list)) list.add(doc.createNode(value));
   else doc.setIn(path, doc.createNode([value]));
-  return doc.toString({lineWidth: 0});
+  return doc.toString({lineWidth: 0, flowCollectionPadding: false});
 }
 export function renameFormKey(text: string, path: FormPath, from: string, to: string): string {
   const doc = parseDocument(text);
@@ -114,7 +120,7 @@ export function renameFormKey(text: string, path: FormPath, from: string, to: st
   if (from !== to && map.has(to)) throw new Error('That name already exists.');
   const pair = map.items.find(p => String(p.key) === from);
   if (pair && isScalar(pair.key)) pair.key.value = to;
-  return doc.toString({lineWidth: 0});
+  return doc.toString({lineWidth: 0, flowCollectionPadding: false});
 }
 
 export function arrayItemSeed(path: FormPath, item: FormSchema): unknown {

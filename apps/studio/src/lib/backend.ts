@@ -88,6 +88,8 @@ export interface Backend {
   /** Asks for a script file name; the dialog opens in the `scripts` folder next to the plan. */
   pickSaveScript(plan:string):Promise<string|null>;
   pickCsv(): Promise<string | null>;
+  /** A data or value file to copy into the project (CSV, YAML, JSON, XML or text). */
+  pickDataFile(): Promise<string | null>;
   pickHar(): Promise<string | null>;
   pickJmx(): Promise<string | null>;
   jmxImport(path: string): Promise<JmxImported>;
@@ -155,6 +157,10 @@ async function tauriBackend(): Promise<Backend> {
     writeScript:(plan,reference,text,expected)=>invoke("write_script",{plan,reference,text,expected}),
     pickSaveScript:plan=>dialog.save({defaultPath:`${plan.replace(/[\\/][^\\/]*$/,"")}/scripts/script.js`,filters:[{name:"JavaScript",extensions:["js"]}]}),
     pickCsv: () => dialog.save({ defaultPath: `results-${Date.now()}.csv`, filters: [{ name: "CSV results", extensions: ["csv"] }] }),
+    pickDataFile: async () => {
+      const picked = await dialog.open({ multiple: false, filters: [{ name: "Data and value files", extensions: ["csv", "tsv", "txt", "yaml", "yml", "json", "xml"] }] });
+      return typeof picked === "string" ? picked : null;
+    },
     initialPath: () => invoke("initial_path"),
     pickPlan: async () => {
       const picked = await dialog.open({ multiple: false, filters: [{ name: "Plans", extensions: ["yaml", "yml", "jmx"] }] });
@@ -212,63 +218,87 @@ async function tauriBackend(): Promise<Backend> {
 // ---- Stand-in for a plain browser -------------------------------------------------------
 
 const SAMPLE = `# Example plan (browser preview: nothing is sent anywhere)
-version: 2
+version: 3
 name: Shop
+description: Browsing and checkout
 
-defaults:
-  http:
-    baseUrl: \${baseUrl}
-    responseTimeout: 60s
+tests:
+  load:
+    duration: 10m
+    profile: acceptance
+    flows:
+      - flow: browse
+        name: Browsers
+        stages:
+          - {users: 10, ramp: 30s, hold: 2m}
+          - {users: 20, ramp: 1m}
+        pacing: 15s
+      - flow: checkout
+        model: open
+        stages:
+          - {rate: 6/min, ramp: 10m}
+        arrivals: random
+        maxUsers: 20
+  smoke:
+    duration: 1m
+    flows:
+      - {flow: browse, loops: 1}
+      - {flow: checkout, loops: 1}
 
 profiles:
   local:
     default: true
-    variables:
+    http:
       baseUrl: http://localhost:8080
+    headers:
+      User-Agent: BreakTest
+    variables:
+      tenant: demo
+    files:
+      - data/users.csv
+  acceptance:
+    http:
+      baseUrl: https://shop.acceptance.example
+      responseTimeout: 30s
+    headers:
+      User-Agent: BreakTest
+
+shared:
+  headers:
+    api: {Accept: application/json}
+    json: {Content-Type: application/json}
+  transactions:
+    home:
+      steps:
+        - transaction:
+            name: Open homepage
+            steps:
+              - request: {path: /api/home, useHeaders: [api]}
+              - request: {path: /api/categories, useHeaders: [api]}
 
 flows:
   browse:
     name: Browse
     steps:
-      - transaction:
-          name: Open homepage
-          steps:
-            - request:
-                name: Homepage content
-                path: /api/home
-                assert:
-                  - status: 200
-            - request:
-                name: Categories
-                path: /api/categories
+      - call: home
       - think: 2s
       - request:
-          name: Products
           path: /api/products
+          useHeaders: [api]
   checkout:
     name: Purchase
+    onError: continue
+    overrides:
+      http: {responseTimeout: 120s}
     steps:
       - request:
           name: Pay
           method: POST
           path: /api/checkout
+          useHeaders: [api, json]
           body:
             json:
               email: anna@example.com
-
-tests:
-  load:
-    workloads:
-      - flow: browse
-        users: 20
-        rampUp: 10s
-        duration: 1m
-  smoke:
-    enabled: false
-    workloads:
-      - flow: checkout
-        users: 1
-        iterations: 1
 `;
 
 export function previewOutline(doc: Document): OutlineNode[] {
@@ -291,28 +321,38 @@ export function previewOutline(doc: Document): OutlineNode[] {
       return [{disabled:item.get('enabled') === false,kind,label,detail:kind === 'request' ? `${get('method') ?? 'GET'} ${get('path') ?? get('url') ?? ''}` : '',path,line:at(item),children}];
     });
   };
-  const out: OutlineNode[] = [{kind:'defaults',label:'Settings',detail:'',path:['defaults'],line:at(doc.get('defaults',true)),children:[]}];
-  for(const collection of ['flows','fragments']) {
-    const entries = doc.get(collection,true);
-    if(!isMap(entries))continue;
-    for(const pair of entries.items) {
-      const id=String(pair.key), flow=pair.value;
-      if(!isMap(flow))continue;
-      const path=[collection,id];
-      out.push({kind:collection==='flows'?'flow':'fragment',label:String(flow.get('name') ?? id),detail:id,path,line:at(pair.key),children:['setup','steps','teardown'].flatMap(key=>steps(flow.get(key,true),[...path,key]))});
-    }
+  // The engine's order and node kinds: flows, shared transactions, tests, shared header sets,
+  // profiles, each with the explorer section it belongs to.
+  const out: OutlineNode[] = [];
+  const flows = doc.get('flows', true);
+  if (isMap(flows)) for (const pair of flows.items) {
+    const id = String(pair.key), flow = pair.value;
+    if (!isMap(flow)) continue;
+    const path = ['flows', id];
+    out.push({kind:'flow',section:'flows',label:String(flow.get('name') ?? id),detail:id,path,line:at(pair.key),children:['setup','steps','teardown'].flatMap(key=>steps(flow.get(key,true),[...path,key]))});
   }
-  const groups=doc.get('headerProfiles',true);
-  if(isMap(groups))for(const pair of groups.items){const id=String(pair.key);out.push({kind:'headerProfile',label:id,detail:'headers',path:['headerProfiles',id],line:at(pair.key),children:[]});}
+  const transactions = doc.getIn(['shared','transactions'], true);
+  if (isMap(transactions)) for (const pair of transactions.items) {
+    const id = String(pair.key), path = ['shared','transactions',id];
+    out.push({kind:'fragment',section:'shared',label:id,detail:'',path,line:at(pair.key),children:isMap(pair.value)?steps(pair.value.get('steps',true),[...path,'steps']):[]});
+  }
   const tests=doc.get('tests',true);
   if(isMap(tests))for(const pair of tests.items){
     const id=String(pair.key), test=pair.value;
-    const workloads=isMap(test)?test.get('workloads',true):undefined;
-    const children:OutlineNode[]=isSeq(workloads)?workloads.items.flatMap((workload,i)=>isMap(workload)?[{kind:'workload',label:String(workload.get('name')??workload.get('flow')??'Workload'),detail:'',path:['tests',id,'workloads',String(i)],line:at(workload),children:[]}]:[]):[];
-    out.push({kind:'test',label:id,detail:'',disabled:isMap(test)&&test.get('enabled')===false,path:['tests',id],line:at(pair.key),children});
+    const entries=isMap(test)?test.get('flows',true):undefined;
+    const children:OutlineNode[]=isSeq(entries)?entries.items.flatMap((entry,i)=>{
+      if(!isMap(entry))return [];
+      const stages=(entry.toJSON() as any)?.stages;
+      const open=entry.get('model')==='open';
+      const detail=open?'open':`${Array.isArray(stages)&&stages.length?Math.max(...stages.map((s:any)=>Number(s?.users??0))):1} users`;
+      return [{kind:'workload',label:String(entry.get('name')??entry.get('flow')??'Flow'),detail,path:['tests',id,'flows',String(i)],line:at(entry),children:[]}];
+    }):[];
+    out.push({kind:'test',section:'tests',label:id,detail:isMap(test)?String(test.get('duration')??''):'',path:['tests',id],line:at(pair.key),children});
   }
+  const headers=doc.getIn(['shared','headers'],true);
+  if(isMap(headers))for(const pair of headers.items){const id=String(pair.key);out.push({kind:'headerProfile',section:'shared',label:id,detail:`${isMap(pair.value)?pair.value.items.length:0} headers`,path:['shared','headers',id],line:at(pair.key),children:[]});}
   const profiles=doc.get('profiles',true);
-  if(isMap(profiles))for(const pair of profiles.items){const id=String(pair.key);out.push({kind:'profile',label:id,detail:isMap(pair.value)&&pair.value.get('default')===true?'default':'',path:['profiles',id],line:at(pair.key),children:[]});}
+  if(isMap(profiles))for(const pair of profiles.items){const id=String(pair.key);out.push({kind:'profile',section:'profiles',label:id,detail:isMap(pair.value)&&pair.value.get('default')===true?'default':'',path:['profiles',id],line:at(pair.key),children:[]});}
   return out;
 }
 
@@ -337,6 +377,21 @@ let previewRules: unknown = null;
 
 function previewBackend(): Backend {
   const scripts=new Map<string,string>();
+  // The preview's files beside the plan, kept in memory: imported and created files show up.
+  const files=new Map<string,string>([["data/users.csv","email,password\nanna@example.com,secret\nbob@example.com,hunter2\n"],["data/products.csv","sku;name\nA1;\"Lamp; small\"\n"]]);
+  const listed=():FileEntry[]=>{
+    const root:FileEntry[]=[];
+    for(const [path,text] of [...files].sort(([a],[b])=>a.localeCompare(b))){
+      const parts=path.split("/");let level=root;
+      parts.forEach((name,i)=>{
+        const at=parts.slice(0,i+1).join("/");
+        let entry=level.find(e=>e.path===at);
+        if(!entry){entry={name,path:at,dir:i<parts.length-1,size:i<parts.length-1?0:text.length,children:[]};level.push(entry);}
+        level=entry.children;
+      });
+    }
+    return [...root.filter(e=>e.dir),...root.filter(e=>!e.dir),{ name: "preview.yaml", path: "preview.yaml", dir: false, size: SAMPLE.length, children: [] }];
+  };
   let onEvent: (event: EngineEvent) => void = () => {};
   let onExit: (code: number | null) => void = () => {};
   let timer: ReturnType<typeof setInterval> | undefined;
@@ -349,7 +404,7 @@ function previewBackend(): Backend {
       name: String(doc.get("name") ?? "") || null,
       diagnostics,
       outline: doc.errors.length ? [] : previewOutline(doc),
-      tests: isMap(tests) ? tests.items.map((p) => [String((p.key as any).value), (p.value as any)?.get?.("enabled") !== false]) : [],
+      tests: isMap(tests) ? tests.items.map((p) => [String((p.key as any).value), true]) : [],
     };
   };
   const names = ["Homepage content", "Categories", "Products"];
@@ -359,6 +414,7 @@ function previewBackend(): Backend {
     writeScript:async (_plan,reference,text,expected)=>{if(expected===null&&scripts.has(reference))throw new Error("File exists");if(expected!==null&&scripts.get(reference)!==expected)throw new Error("File changed");scripts.set(reference,text);return reference;},
     pickSaveScript:async(_plan)=>`scripts/preview-${scripts.size+1}.js`,
     pickCsv: async () => "preview-results.csv",
+    pickDataFile: async () => "/elsewhere/customers.csv",
     initialPath: async () => "preview.yaml",
     pickPlan: async () => "preview.yaml",
     pickFolder: async () => "preview.yaml",
@@ -399,11 +455,17 @@ function previewBackend(): Backend {
     curlImport: async (text, out) => ({ path: out, requests: Math.max(1, (text.match(/(^|[\s;&])curl\s/g) ?? []).length), transactions: 1, notes: [] }),
     open: async (path) => ({ path, text: SAMPLE, checked: check(SAMPLE) }),
     check: async (plan, buffers) => check(buffers[plan] ?? SAMPLE),
-    readFile: async (path) => { if (path.endsWith("users.csv")) return "email,password\nanna@example.com,secret\n"; if (path === "preview.yaml") return SAMPLE; throw new Error("The browser preview has a single plan file"); },
-    listFiles: async () => [{ name: "data", path: "data", dir: true, size: 0, children: [{ name: "users.csv", path: "data/users.csv", dir: false, size: 42, children: [] }] }, { name: "preview.yaml", path: "preview.yaml", dir: false, size: SAMPLE.length, children: [] }],
-    deleteFile: async () => { throw new Error("The browser preview cannot delete files"); },
+    readFile: async (path) => {
+      if (path === "/elsewhere/customers.csv") return "email,firstName\ncarla@example.com,Carla\n";
+      if (path === "preview.yaml") return SAMPLE;
+      const text = files.get(path.replace(/^\.?\//, ""));
+      if (text === undefined) throw new Error(`${path} does not exist in the browser preview`);
+      return text;
+    },
+    listFiles: async () => listed(),
+    deleteFile: async (path) => { files.delete(path.replace(/^\.?\//, "")); },
     confirm: async (message) => window.confirm(message),
-    save: async () => {},
+    save: async (path, text) => { if (path !== "preview.yaml") files.set(path.replace(/^\.?\//, ""), text); },
     start: async (_path, _test, validate) => {
       clearInterval(timer);
       if (validate) {

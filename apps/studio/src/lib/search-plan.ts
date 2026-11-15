@@ -3,7 +3,7 @@ import type {OutlineNode} from './backend';
 export type SearchOptions={query:string; regex:boolean; caseSensitive:boolean; scope:string[]; areas:string[]; rowField:'both'|'names'|'values'; types:string[]; byType:boolean};
 export type SearchHit={path:string[]; key:boolean; value:string; line:number; owner:OutlineNode; area:string; type:string; row:string[]|null; element:string[]; scalar:Scalar};
 export const searchAreas=['name','path','headers','parameters','body','variables','scripts','other'];
-export const searchTypes=['request','transaction','parallel','repeat','while','if','forEach','think','csv','set','script','include','preprocessor','postprocessor','assertion','defaults','profile','headerProfile'];
+export const searchTypes=['request','transaction','parallel','repeat','while','if','forEach','think','csv','set','script','include','preprocessor','postprocessor','assertion','profile','headerProfile','plan'];
 export const pathKey=(p:string[])=>JSON.stringify(p);
 const within=(p:string[],prefix:string[])=>prefix.every((s,i)=>p[i]===s);
 function pattern(options:SearchOptions):RegExp {
@@ -17,10 +17,11 @@ export function searchPlan(text:string,nodes:OutlineNode[],options:SearchOptions
   function visit(value:unknown,path:string[],key=false){
     if(isScalar(value)&&value.value!==null){
       if(!within(path,options.scope))return;
-      const owner=flat.filter(n=>within(path,n.path)).sort((a,b)=>b.path.length-a.path.length)[0] ?? {kind:path[0]==='headerProfiles'?'headerProfile':'defaults',path:path.slice(0,2),label:path.slice(0,2).join(' / '),detail:'',line:1,children:[]};
+      const sharedHeaders=path[0]==='shared'&&path[1]==='headers';
+      const owner=flat.filter(n=>within(path,n.path)).sort((a,b)=>b.path.length-a.path.length)[0] ?? {kind:sharedHeaders?'headerProfile':'plan',path:path.slice(0,sharedHeaders?3:2),label:path.slice(0,sharedHeaders?3:2).join(' / '),detail:'',line:1,children:[]};
       const rel=path.slice(owner.path.length);let area='other';
       if(rel[0]==='name')area='name';else if(['url','path'].includes(rel[0]))area='path';
-      else if(path[0]==='headerProfiles'||rel[0]==='headers')area='headers';
+      else if(sharedHeaders||rel[0]==='headers')area='headers';
       else if(rel[0]==='query'||rel[0]==='body'&&rel[1]==='form')area='parameters';
       else if(rel[0]==='body')area='body';
       else if(rel.includes('variables')||owner.kind==='set'||rel[0]==='extract')area='variables';
@@ -28,7 +29,7 @@ export function searchPlan(text:string,nodes:OutlineNode[],options:SearchOptions
       let type=owner.kind;let element=/^\d+$/.test(owner.path.at(-2)??'')?owner.path.slice(0,-1):owner.path;
       const hook=['before','after','assert'].includes(rel[0])?0:-1;
       if(hook>=0){type=rel[hook]==='before'?'preprocessor':rel[hook]==='after'?'postprocessor':'assertion';element=path.slice(0,owner.path.length+hook+2);}
-      const row=area==='headers'||area==='parameters'?path.slice(0, area==='headers'&&path[0]==='headerProfiles'?3: path.length):null;
+      const row=area==='headers'||area==='parameters'?path.slice(0, area==='headers'&&sharedHeaders?4: path.length):null;
       if(options.areas.length&&!options.areas.includes(area))return;
       if(row&&(options.rowField==='names'&&!key||options.rowField==='values'&&key))return;
       if(options.byType&&!options.types.includes(type))return;
@@ -38,7 +39,7 @@ export function searchPlan(text:string,nodes:OutlineNode[],options:SearchOptions
     }
     if(isMap(value))for(const pair of value.items){const name=String(pair.key);const child=[...path,name];
       // Only data row names are replaceable; never rename structural YAML keywords.
-      if(['headers','query','form'].includes(path.at(-1)??'')||path[0]==='headerProfiles'&&path.length===2)visit(pair.key,child,true);
+      if(['headers','query','form'].includes(path.at(-1)??'')||path[0]==='shared'&&path[1]==='headers'&&path.length===3)visit(pair.key,child,true);
       visit(pair.value,child);
     }
     if(isSeq(value))value.items.forEach((v,i)=>visit(v,[...path,String(i)]));
@@ -73,14 +74,14 @@ export function replaceHits(text:string,hits:SearchHit[],options:SearchOptions,r
     else scalar.value=next;
   }
   for(const {map,area} of changes)if(isMap(map)){const keys=map.items.map(p=>area==='headers'?String(p.key).toLowerCase():String(p.key));if(new Set(keys).size!==keys.length)throw new Error('Replacement creates duplicate row names.');}
-  const next=doc.toString({lineWidth:0});const parsed=parseDocument(next);if(parsed.errors.length)throw new Error('Replacement creates invalid YAML.');parsed.toJS();return next;
+  const next=doc.toString({lineWidth:0,flowCollectionPadding:false});const parsed=parseDocument(next);if(parsed.errors.length)throw new Error('Replacement creates invalid YAML.');parsed.toJS();return next;
 }
 export function removeHits(text:string,hits:SearchHit[],rows:boolean):string {
   const doc=parseDocument(text);const paths=hits.map(h=>rows?h.row:h.element).filter((p):p is string[]=>!!p&&p.length>0);
   const unique=[...new Map(paths.map(p=>[pathKey(p),p])).values()].filter((p,_,all)=>!all.some(other=>other.length<p.length&&within(p,other)));
   unique.sort((a,b)=>b.length-a.length||Number(b.at(-1))-Number(a.at(-1)));
   for(const path of unique)doc.deleteIn(path);
-  return doc.toString({lineWidth:0});
+  return doc.toString({lineWidth:0,flowCollectionPadding:false});
 }
 
 /** Remove only empty step controllers; never inspect arbitrary request body data. */
@@ -100,7 +101,7 @@ export function cleanupEmptyControllers(text:string):string {
       }
     }
   }
-  const flows=doc.get('flows',true);
-  if(isMap(flows))for(const pair of flows.items)if(isMap(pair.value))clean(pair.value.get('steps',true));
-  return doc.toString({lineWidth:0});
+  for(const owner of [doc.get('flows',true),doc.getIn(['shared','transactions'],true)])
+    if(isMap(owner))for(const pair of owner.items)if(isMap(pair.value))clean(pair.value.get('steps',true));
+  return doc.toString({lineWidth:0,flowCollectionPadding:false});
 }
