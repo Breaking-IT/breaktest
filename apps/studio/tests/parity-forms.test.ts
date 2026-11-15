@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {parseDocument} from 'yaml';
-import {schemaAt, schemaVariants, variantIndex, fieldValue, editFormValue, addFormItem, renameFormKey, arrayItemSeed} from '../src/lib/form-schema.ts';
+import {schemaAt, schemaVariants, formVariants, variantIndex, fieldValue, editFormValue, addFormItem, renameFormKey, arrayItemSeed} from '../src/lib/form-schema.ts';
 import {insertNode, moveNode} from '../src/lib/plan-edit.ts';
 import {yamlSuggestions, variableNames} from '../src/lib/yaml-complete.ts';
 import {variableInputSuggestions} from '../src/lib/input-complete.ts';
@@ -137,4 +137,13 @@ test('const-based enums choose the existing value and complete all choices',()=>
   assert.equal(variants[variantIndex(scope,'workload')].const,'workload');
   const source='tests:\n  load:\n    workloads:\n      - flow: main\n        rateScope: ';
   assert.deepEqual(yamlSuggestions(source,source.length)?.options.map(o=>o.label),['workload','user']);
+});
+
+test('a throttle form does not offer a bare string as its type',()=>{
+  const at=['flows','browse','steps',0,'throttle'];
+  const spec=schemaAt(at);
+  assert.equal(schemaVariants(spec).length,2);
+  assert.equal(formVariants(spec,at,undefined).length,1);
+  assert.equal(formVariants(spec,at,{rate:'1/s'}).length,1);
+  assert.equal(formVariants(spec,at,'1/s').length,2);
 });

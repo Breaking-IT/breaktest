@@ -1,7 +1,7 @@
 <script lang="ts">
   import {parseDocument, type Document} from 'yaml';
   import SchemaForm from './SchemaForm.svelte';
-  import {arrayItemSeed, schemaAt, schemaVariants, variantIndex, variantLabel, initialValue, fieldLabel, fieldValue, editFormValue, addFormItem, renameFormKey, type FormSchema, type FormPath} from './form-schema';
+  import {arrayItemSeed, schemaAt, schemaVariants, formVariants, variantIndex, variantLabel, initialValue, fieldLabel, fieldValue, editFormValue, addFormItem, renameFormKey, type FormSchema, type FormPath} from './form-schema';
   let {text, path, onEdit, definition, label = '', required = false, only, exclude = [], depth = 0, document}: {text:string; path:FormPath; onEdit:(text:string)=>void; definition?:FormSchema; label?:string; required?:boolean; only?:string[]; exclude?:string[]; depth?:number; document?:Document} = $props();
   const spec = $derived(definition ?? schemaAt(path));
   const parsed = $derived(document ?? parseDocument(text));
@@ -13,8 +13,8 @@
     return found;
   });
   const plain: any = $derived(value && typeof value === 'object' && 'toJSON' in value ? (value as {toJSON:()=>unknown}).toJSON() : value);
-  const variants = $derived(schemaVariants(spec));
-  const index = $derived(variantIndex(spec, plain));
+  const variants = $derived(formVariants(spec, path, plain));
+  const index = $derived(variantIndex(spec, plain, variants));
   const active = $derived(variants[index] ?? {});
   const types = $derived([active.type].flat());
   const object = $derived(types.includes('object') || !!active.properties);
