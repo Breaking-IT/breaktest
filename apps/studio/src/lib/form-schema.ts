@@ -36,7 +36,7 @@ export function variantIndex(s: FormSchema, value: unknown): number {
 }
 export function fieldLabel(key: string): string {
   const labels: Record<string,string> = {in:'Input', not:'Negated checks', equals:'Equals', status:'HTTP status', contains:'Contains text', notContains:'Does not contain', regex:'Regular expression', jsonpath:'JSONPath', css:'CSS selector', xpath:'XPath', header:'Header', boundary:'Left / right boundaries', namespaces:'XML namespaces', fragment:'Return XML fragment', required:'Fail if no match', default:'Fallback value', compat:'Additional variable names', from:'Source', which:'Which match', as:'Variable', of:'Percent', for:'Duration', by:'Choose by', maxConnectionsPerHost:'Connections per host', response:'Retain response', report:'Record results', cacheExpires:'Honor cache freshness', perUser:'Independent per user'};
-  return labels[key] ?? key.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase());
+  return labels[key] ?? key.replace(/([a-z0-9])([A-Z])/g, (_, a, b) => `${a} ${b.toLowerCase()}`).replace(/\b(url|http|csv|tls|dns|json|xml)\b/g, w => w.toUpperCase()).replace(/^./, c => c.toUpperCase());
 }
 export function variantLabel(s: FormSchema): string {
   if(s.const !== undefined)return String(s.const);
