@@ -86,7 +86,7 @@ flows:
                 name: Order status
                 path: /api/orders/${orderId}
                 assert: [{jsonpath: $.status, equals: paid}]
-      - request: {name: Redirected, path: /redirect, assert: [{contains: Shop}]}
+      - request: {name: Redirected, path: /redirect, followRedirects: true, assert: [{contains: Shop}]}
       - request: {name: Compressed, path: /gzip, extract: {token: {jsonpath: $.token}}, assert: [{contains: abc123}]}
 tests:
   load:

@@ -73,6 +73,51 @@ fn read_file(path: String) -> Result<String, String> {
     std::fs::read_to_string(&path).map_err(|e| format!("cannot read {path}: {e}"))
 }
 
+/// A file or folder beside the plan, for the explorer's file tree.
+#[derive(Serialize)]
+struct FileEntry {
+    name: String,
+    /// Relative to the listed folder, with `/`.
+    path: String,
+    dir: bool,
+    size: u64,
+    children: Vec<FileEntry>,
+}
+
+fn list_dir(root: &Path, dir: &Path, depth: usize, budget: &mut usize) -> Vec<FileEntry> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        if *budget == 0 { break; }
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        // Hidden files and build output are not part of a test project.
+        if name.starts_with('.') || name == "node_modules" || name == "target" { continue; }
+        let Ok(meta) = entry.metadata() else { continue };
+        *budget -= 1;
+        let relative = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+        let children = if meta.is_dir() && depth < 8 { list_dir(root, &path, depth + 1, budget) } else { Vec::new() };
+        out.push(FileEntry { name, path: relative, dir: meta.is_dir(), size: meta.len(), children });
+    }
+    out.sort_by(|a, b| b.dir.cmp(&a.dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    out
+}
+
+/// The files and folders under `dir` (the project folder, or the folder of a plan file).
+#[tauri::command]
+fn list_files(dir: String) -> Vec<FileEntry> {
+    let root = Path::new(&dir);
+    list_dir(root, root, 0, &mut 5000)
+}
+
+/// Deletes one file of the project; the interface asks first.
+#[tauri::command]
+fn delete_file(path: String) -> Result<(), String> {
+    let target = Path::new(&path);
+    if !target.is_file() { return Err(format!("{path} is not a file")); }
+    std::fs::remove_file(target).map_err(|e| format!("cannot delete {path}: {e}"))
+}
+
 #[tauri::command]
 fn save_plan(path: String, text: String) -> Result<(), String> {
     // A new flow or shared block may be the first file in its folder.
@@ -271,7 +316,7 @@ fn main() {
         .manage(bridge::Bridge::default())
         .setup(|app| { app.state::<bridge::Bridge>().start(app.handle().clone()).map_err(std::io::Error::other)?; Ok(()) })
         .on_page_load(|webview, payload| eprintln!("[page] {:?} {}", payload.event(), webview.url().map(|u| u.to_string()).unwrap_or_default()))
-        .invoke_handler(tauri::generate_handler![bridge::bridge_publish, bridge::bridge_proposals, bridge::bridge_resolve, bridge::chat::agent_list, bridge::chat::agent_send, bridge::chat::agent_chat_state, bridge::chat::agent_new_chat, bridge::chat::agent_stop, open_plan, check_files, read_file, save_plan, read_script, write_script, initial_path, start, stop, note, har_analyze, har_import, curl_import, har_correlations, record::record_start, record::record_mark, record::record_status, record::record_stop, record::record_cancel, jmx_import, translate::translate_script])
+        .invoke_handler(tauri::generate_handler![bridge::bridge_publish, bridge::bridge_proposals, bridge::bridge_resolve, bridge::chat::agent_list, bridge::chat::agent_send, bridge::chat::agent_chat_state, bridge::chat::agent_new_chat, bridge::chat::agent_stop, open_plan, check_files, read_file, list_files, delete_file, save_plan, read_script, write_script, initial_path, start, stop, note, har_analyze, har_import, curl_import, har_correlations, record::record_start, record::record_mark, record::record_status, record::record_stop, record::record_cancel, jmx_import, translate::translate_script])
         .build(tauri::generate_context!())
         .expect("the Studio could not start")
         .run(|app, event| {
@@ -326,6 +371,23 @@ mod jmx_tests {
 #[cfg(test)]
 mod project_tests {
     use super::*;
+    #[test]
+    fn the_file_tree_lists_folders_first_and_skips_hidden_files() {
+        let dir = std::env::temp_dir().join(format!("bt-studio-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        std::fs::write(dir.join("breaktest.yaml"), "version: 2\n").unwrap();
+        std::fs::write(dir.join("data/users.csv"), "name\nanna\n").unwrap();
+        let listed = list_files(dir.to_string_lossy().into_owned());
+        assert_eq!(listed.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["data", "breaktest.yaml"]);
+        assert_eq!(listed[0].children[0].path, "data/users.csv");
+        assert_eq!(listed[0].children[0].size, 10);
+        delete_file(dir.join("data/users.csv").to_string_lossy().into_owned()).unwrap();
+        assert!(delete_file(dir.join("data").to_string_lossy().into_owned()).is_err());
+        assert!(list_files(dir.to_string_lossy().into_owned())[0].children.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn a_project_folder_opens_at_its_manifest_and_checks_unsaved_files() {
         let shop = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/shop");

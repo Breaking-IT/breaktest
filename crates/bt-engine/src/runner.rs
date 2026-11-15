@@ -462,16 +462,17 @@ impl Worker {
         // A validation run for the Studio shows each exchange as it went over the wire.
         client.capture.set(self.validate && self.recorder.borrow().json);
         let id = self.users.fetch_add(1, Ordering::Relaxed) + 1;
-        let user = User::new(&self.program, client, self.recorder.clone(), on_error, self.scripts.clone(), id, self.validate);
+        let mut user = User::new(&self.program, client, self.recorder.clone(), on_error, self.scripts.clone(), id, self.validate);
         if !user.csv_cursors.borrow().is_empty() { user.csv_cursors.borrow_mut()[0] = index; }
         // A validation run is a try-out: it uses the default profile, not the one the workload
         // would put load on, unless one is asked for.
         let from_workload = if self.validate { None } else { workload_profile };
         let profile = self.profile.as_deref().or(from_workload).or(self.program.default_profile.as_deref());
-        if let Some(values) = profile.and_then(|name| self.program.profiles.get(name)) {
-            for (slot, value) in values {
+        if let Some(profile) = profile.and_then(|name| self.program.profiles.get(name)) {
+            for (slot, value) in &profile.values {
                 user.set(*slot, user.render(value));
             }
+            user.profile_data = &profile.data;
         }
         user
     }
@@ -486,7 +487,10 @@ impl Worker {
             let progress = self.recorder.borrow().progress.clone();
             progress.users.fetch_add(1, Ordering::Relaxed);
             progress.users_started.fetch_add(1, Ordering::Relaxed);
-            let setup = self.iteration(&user, &flow.setup).await;
+            let setup = match user.profile_rows() {
+                Ok(()) => self.iteration(&user, &flow.setup).await,
+                ended => ended,
+            };
             let result = if setup.is_ok() { self.iteration(&user, &flow.steps).await } else { setup };
             user.end_background(self.validate && self.stop.load(Ordering::Relaxed)).await;
             let cleanup = self.iteration(&user, &flow.teardown).await;
@@ -584,7 +588,12 @@ impl Worker {
         progress.users.fetch_add(1, Ordering::Relaxed);
         progress.users_started.fetch_add(1, Ordering::Relaxed);
         let flow = &self.program.flows[&workload.flow];
-        let setup = if flow.setup.is_empty() { Ok(()) } else { self.iteration(&user, &flow.setup).await };
+        // The profile's CSV files give their first row before the flow's setup, and the next
+        // one at the start of every later iteration.
+        let setup = match user.profile_rows() {
+            Ok(()) if !flow.setup.is_empty() => self.iteration(&user, &flow.setup).await,
+            other => other,
+        };
         if matches!(setup, Err(Abort::StopTest)) { self.stop.store(true, Ordering::Relaxed); }
         let mut done = 0u64;
         loop {
@@ -597,7 +606,9 @@ impl Worker {
                 user.client.reset();
             }
             user.iteration.set(done);
+            let rows = if done > 0 { user.profile_rows() } else { Ok(()) };
             let result = match deadline {
+                _ if rows.is_err() => rows,
                 // At the end of the run, a user stops where it is.
                 Some(deadline) => tokio::time::timeout_at(deadline, self.iteration(&user, steps)).await.unwrap_or(Ok(())),
                 None => self.iteration(&user, steps).await,
@@ -656,7 +667,10 @@ impl Worker {
                 progress.users.fetch_add(1, Ordering::Relaxed);
                 progress.users_started.fetch_add(1, Ordering::Relaxed);
                 let flow = &worker.program.flows[&workload.flow];
-                let setup = if flow.setup.is_empty() { Ok(()) } else { user.iteration(&flow.setup).await };
+                let setup = match user.profile_rows() {
+                    Ok(()) if !flow.setup.is_empty() => user.iteration(&flow.setup).await,
+                    other => other,
+                };
                 let result = if setup.is_ok() { user.iteration(steps).await } else { setup };
                 user.end_background(false).await;
                 let cleanup = if flow.teardown.is_empty() { Ok(()) } else { user.iteration(&flow.teardown).await };

@@ -162,7 +162,7 @@ test('a new project starts with one GET / request, default headers and a baseUrl
 test('the parallel limit shows the engine default and is written only when set',async()=>{
   const {formDefault}=await import('../src/lib/form-schema.ts');
   const at=['flows','browse','steps',0,'parallel','maxConcurrency'];
-  assert.equal(formDefault(at,schemaAt(at)),6);
+  assert.equal(formDefault(at,schemaAt(at)),100);
   const source='flows:\n  browse:\n    steps:\n      - parallel:\n          steps: []\n';
   assert.doesNotMatch(source,/maxConcurrency/);
   const set=editFormValue(source,at,4);

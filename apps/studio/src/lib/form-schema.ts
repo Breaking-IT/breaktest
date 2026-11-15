@@ -43,14 +43,14 @@ export function variantIndex(s: FormSchema, value: unknown, variants: FormSchema
 }
 export function fieldLabel(key: string): string {
   const labels: Record<string,string> = {in:'Input', not:'Negated checks', equals:'Equals', status:'HTTP status', contains:'Contains text', notContains:'Does not contain', regex:'Regular expression', jsonpath:'JSONPath', css:'CSS selector', xpath:'XPath', header:'Header', boundary:'Left / right boundaries', namespaces:'XML namespaces', fragment:'Return XML fragment', required:'Fail if no match', default:'Fallback value', compat:'Additional variable names', from:'Source', which:'Which match', as:'Variable', of:'Percent', for:'Duration', by:'Choose by', maxConnectionsPerHost:'Connections per host', response:'Retain response', report:'Record results', cacheExpires:'Honor cache freshness', perUser:'Independent per user'};
-  return labels[key] ?? key.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase());
+  return labels[key] ?? key.replace(/([a-z0-9])([A-Z])/g, (_, a, b) => `${a} ${b.toLowerCase()}`).replace(/\b(url|http|csv|tls|dns|json|xml)\b/g, w => w.toUpperCase()).replace(/^./, c => c.toUpperCase());
 }
 export function variantLabel(s: FormSchema): string {
   if(s.const !== undefined)return String(s.const);
   return (s.required?.length ? s.required.map(fieldLabel).join(' + ') : s.enum?.join(' / ') ?? [s.type].flat().filter(t=>t !== 'null').join(' / ')) || 'Value';
 }
 /** Defaults the engine applies that the schema only describes in prose. */
-const documentedDefaults: Record<string, unknown> = {'parallel.maxConcurrency': 6, 'while.maxIterations': 1000};
+const documentedDefaults: Record<string, unknown> = {'parallel.maxConcurrency': 100, 'while.maxIterations': 1000};
 /** What applies when the field is not written: shown grey in the form, and never written to YAML. */
 export function formDefault(path: FormPath, s: FormSchema): unknown {
   if (s.default !== undefined && s.default !== null) return s.default;

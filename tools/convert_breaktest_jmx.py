@@ -92,7 +92,7 @@ class Converter:
         if not host:raise ValueError('Sampler has no explicit host')
         url=path if path.startswith(('http://','https://')) else self.origin(scheme,host,port)+path
         r={'name':node.get('testname',path),'method':method,'url':url,'followRedirects':p.get('HTTPSampler.follow_redirects','false')=='true' or p.get('HTTPSampler.auto_redirects','false')=='true'}
-        if r['followRedirects']:r.pop('followRedirects')
+        if not r['followRedirects']:r.pop('followRedirects')
         if r['method']=='GET':r.pop('method')
         if uses:r['useHeaders']=uses
         if p.get('HTTPSampler.contentEncoding'):r['encoding']=p['HTTPSampler.contentEncoding']

@@ -160,6 +160,7 @@
           ]
         },
         "followRedirects": {
+          "description": "Follow redirects (301, 302, 303, 307, 308) for every request. Off by default: a\nredirect is then the response.",
           "type": [
             "boolean",
             "null"
@@ -390,9 +391,17 @@
           "type": "boolean"
         },
         "variables": {
+          "description": "Variables of this environment. They are set after the values of `files` and win\nfrom them.",
           "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/Scalar"
+          }
+        },
+        "files": {
+          "description": "Files of this environment, relative to the plan file. A `.yaml`, `.yml`, `.json` or\n`.xml` file holds values that become variables when a user starts; a `.csv` file is a\ndata source that gives every iteration its next row.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProfileFile"
           }
         }
       },
@@ -410,6 +419,126 @@
         {
           "type": "string"
         }
+      ]
+    },
+    "ProfileFile": {
+      "description": "A file of a profile: its path, or a CSV file with the options of the `csv` step.",
+      "anyOf": [
+        {
+          "description": "The extension says what it is: `.yaml`, `.yml`, `.json` and `.xml` hold values (nested\nones are named by their path, as `db.host`); `.csv` holds rows, the first names the\ncolumns.",
+          "type": "string"
+        },
+        {
+          "description": "A CSV file (whatever its extension) with `sharing`, `onEnd`, `order` and the other\noptions of the `csv` step.",
+          "$ref": "#/$defs/Csv"
+        }
+      ]
+    },
+    "Csv": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "description": "Path relative to the plan file.",
+          "type": "string"
+        },
+        "header": {
+          "description": "Read or skip the first record as headers. Defaults true when variables are omitted.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "quoted": {
+          "description": "Parse CSV quoting and multiline quoted fields (default true).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "order": {
+          "description": "Sequential (default) or one shuffled permutation, reused when recycling.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CsvOrder"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "seed": {
+          "description": "Optional reproducible seed; independent from Java/JMeter random sequences.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "variables": {
+          "description": "Variable per column. Without it, the first row names the columns.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "delimiter": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sharing": {
+          "description": "`all`/`shared` (default), `workload`, or `user`/`perUser` cursors.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CsvSharing"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "onEnd": {
+          "description": "At the end of the file: `recycle` (default), `stopUser`, or `stopTest`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CsvEnd"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "file"
+      ]
+    },
+    "CsvOrder": {
+      "type": "string",
+      "enum": [
+        "sequential",
+        "random"
+      ]
+    },
+    "CsvSharing": {
+      "type": "string",
+      "enum": [
+        "all",
+        "shared",
+        "workload",
+        "user",
+        "perUser"
+      ]
+    },
+    "CsvEnd": {
+      "type": "string",
+      "enum": [
+        "recycle",
+        "stopUser",
+        "stopTest"
       ]
     },
     "Flow": {
@@ -947,6 +1076,7 @@
           ]
         },
         "followRedirects": {
+          "description": "Follow redirects for this request; without it `defaults.http.followRedirects`\ndecides, which is off unless set.",
           "type": [
             "boolean",
             "null"
@@ -2183,113 +2313,6 @@
             "$ref": "#/$defs/Scalar"
           }
         }
-      ]
-    },
-    "Csv": {
-      "type": "object",
-      "properties": {
-        "file": {
-          "description": "Path relative to the plan file.",
-          "type": "string"
-        },
-        "header": {
-          "description": "Read or skip the first record as headers. Defaults true when variables are omitted.",
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "quoted": {
-          "description": "Parse CSV quoting and multiline quoted fields (default true).",
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "order": {
-          "description": "Sequential (default) or one shuffled permutation, reused when recycling.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/CsvOrder"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "seed": {
-          "description": "Optional reproducible seed; independent from Java/JMeter random sequences.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
-        },
-        "variables": {
-          "description": "Variable per column. Without it, the first row names the columns.",
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "delimiter": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "sharing": {
-          "description": "`all`/`shared` (default), `workload`, or `user`/`perUser` cursors.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/CsvSharing"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "onEnd": {
-          "description": "At the end of the file: `recycle` (default), `stopUser`, or `stopTest`.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/CsvEnd"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "file"
-      ]
-    },
-    "CsvOrder": {
-      "type": "string",
-      "enum": [
-        "sequential",
-        "random"
-      ]
-    },
-    "CsvSharing": {
-      "type": "string",
-      "enum": [
-        "all",
-        "shared",
-        "workload",
-        "user",
-        "perUser"
-      ]
-    },
-    "CsvEnd": {
-      "type": "string",
-      "enum": [
-        "recycle",
-        "stopUser",
-        "stopTest"
       ]
     },
     "Counter": {
