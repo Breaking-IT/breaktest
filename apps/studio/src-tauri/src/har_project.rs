@@ -5,7 +5,7 @@
 //! the converted plan as data, so it follows whatever the recorder writes.
 
 use serde_json::{Map, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(serde::Serialize)]
 pub struct ProjectImported {
@@ -92,6 +92,35 @@ fn move_files(value: &mut Value, moved: &[(String, String)]) {
     }
 }
 
+/// Writes the files in order, creating folders as needed. When one write fails, the files and
+/// folders created so far are removed again and the error is returned.
+fn write_all(files: &[(PathBuf, Vec<u8>)]) -> Result<(), String> {
+    let mut written: Vec<&Path> = Vec::new();
+    let mut made: Vec<PathBuf> = Vec::new();
+    let result = (|| {
+        for (file, bytes) in files {
+            if let Some(dir) = file.parent() {
+                let mut missing: Vec<PathBuf> = dir.ancestors().take_while(|d| !d.exists()).map(Path::to_path_buf).collect();
+                std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+                missing.reverse();
+                made.extend(missing);
+            }
+            std::fs::write(file, bytes).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+            written.push(file);
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        for file in written.iter().rev() {
+            let _ = std::fs::remove_file(file);
+        }
+        for dir in made.iter().rev() {
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+    result
+}
+
 /// Converts a HAR recording and adds it to the project whose manifest is `manifest` as the flow
 /// `flow`.
 #[tauri::command]
@@ -175,34 +204,35 @@ pub fn har_import_project(path: String, manifest: String, flow: String, options:
         notes.push(format!("the project's base URL is not {recorded_base}, so the recorded requests keep their full address; change them to paths to use the project's profiles"));
     }
 
-    // Upload files go to files/<flow>/ so they cannot overwrite another recording's.
+    // Upload files go to files/<flow>/ so they cannot overwrite another recording's. Everything
+    // that can fail is checked before the first write, and the flow file is written last.
     let mut moved = Vec::new();
+    let mut writes: Vec<(PathBuf, Vec<u8>)> = Vec::new();
     for (relative, bytes) in &converted.files {
         let name = relative.strip_prefix("files/").unwrap_or(relative);
         let target = format!("files/{flow}/{name}");
         let full = root.join(&target);
-        if let Some(dir) = full.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        if full.exists() {
+            return Err(format!("{} already exists; the import would overwrite it. Choose another flow id or remove the file", full.display()));
         }
-        std::fs::write(&full, bytes).map_err(|e| format!("cannot write {}: {e}", full.display()))?;
+        writes.push((full, bytes.clone()));
         moved.push((relative.clone(), target));
     }
     move_files(&mut body, &moved);
 
     let source = Path::new(&path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    for (id, headers) in &sets {
+        let file = headers_dir.join(format!("{id}.yaml"));
+        let text = format!("# Headers from the HAR recording {source}: requests add them with `useHeaders: [{id}]`.\n{}", bt_plan::write::yaml(headers));
+        writes.push((file, text.into_bytes()));
+    }
     if !sets.is_empty() {
-        std::fs::create_dir_all(&headers_dir).map_err(|e| format!("cannot create {}: {e}", headers_dir.display()))?;
-        for (id, headers) in &sets {
-            let file = headers_dir.join(format!("{id}.yaml"));
-            let text = format!("# Headers from the HAR recording {source}: requests add them with `useHeaders: [{id}]`.\n{}", bt_plan::write::yaml(headers));
-            std::fs::write(&file, text).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
-        }
         let list: Vec<String> = sets.iter().map(|(id, _)| format!("`{id}`")).collect();
         notes.push(format!("header sets {} added in shared/headers/", list.join(", ")));
     }
     let text = format!("# Imported from the HAR recording {source}.\n{}", bt_plan::write::yaml(&body));
-    std::fs::create_dir_all(root.join("flows")).map_err(|e| format!("cannot create the flows folder: {e}"))?;
-    std::fs::write(&flow_file, text).map_err(|e| format!("cannot write {}: {e}", flow_file.display()))?;
+    writes.push((flow_file.clone(), text.into_bytes()));
+    write_all(&writes)?;
     notes.push(format!("added as flow `{flow}` (flows/{flow}.yaml); Validate runs it once, and a test's flows can name it to run it under load"));
     Ok(ProjectImported { path: flow_file.to_string_lossy().into_owned(), flow, requests: converted.requests, transactions: converted.transactions, notes })
 }
@@ -239,6 +269,26 @@ mod tests {
 
     fn errors(manifest: &Path) -> Vec<String> {
         bt_plan::check(manifest).diagnostics.iter().filter(|d| d.severity == bt_plan::Severity::Error).map(|d| format!("{d}")).collect()
+    }
+
+    #[test]
+    fn a_failed_write_removes_what_was_written() {
+        let dir = std::env::temp_dir().join(format!("bt-studio-har-rollback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("blocker"), "a file, not a folder").unwrap();
+        let files = vec![
+            (dir.join("files/shop/a.bin"), b"a".to_vec()),
+            (dir.join("shared/headers/h.yaml"), b"h".to_vec()),
+            (dir.join("blocker/flow.yaml"), b"f".to_vec()),
+        ];
+        let error = write_all(&files).unwrap_err();
+        assert!(error.contains("blocker"), "{error}");
+        assert!(!dir.join("files").exists() && !dir.join("shared").exists(), "folders it made are gone");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "only the blocker is left");
+        write_all(&files[..2]).unwrap();
+        assert!(dir.join("files/shop/a.bin").is_file() && dir.join("shared/headers/h.yaml").is_file());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

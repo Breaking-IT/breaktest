@@ -69,7 +69,7 @@ export type HarImported = { path: string; requests: number; transactions: number
 /** A recording added to a project: `path` is the new flow file. */
 export type HarProjectImported = HarImported & { flow: string };
 /** A correlation rule file as stored: `data` is null while the file does not exist. */
-export type StoredRules = { path: string; data: unknown };
+export type StoredRules = { path: string; data: unknown; error?: string | null };
 /** The built-in rules and the user's and project's own. */
 export type RuleSet = { builtin: unknown; user: StoredRules; project: StoredRules | null };
 /** One element of a JMX import that needs a look: names from the test plan down to it. */

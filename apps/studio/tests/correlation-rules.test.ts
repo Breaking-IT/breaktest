@@ -91,12 +91,15 @@ test('the menu runs an action once when the menu and the shortcut both deliver i
   const dispatch = menuDispatcher({ save: () => ran.push('save'), run: () => ran.push('run') }, () => clock);
   assert.equal(dispatch('save'), true);
   clock = 100;
-  assert.equal(dispatch('save'), false);
-  assert.equal(dispatch('run'), true);
+  assert.equal(dispatch('save'), true, 'the same source repeating is deliberate');
+  assert.equal(dispatch('save', 'menu'), false, 'the other source within the window is the same key press');
+  assert.equal(dispatch('run', 'menu'), true);
+  assert.equal(dispatch('run', 'menu'), true);
+  assert.equal(dispatch('run', 'keyboard'), false);
   clock = 1000;
   assert.equal(dispatch('run'), true, 'a later press runs again');
   assert.equal(dispatch('unknown'), false);
-  assert.deepEqual(ran, ['save', 'run', 'run']);
+  assert.deepEqual(ran, ['save', 'save', 'run', 'run', 'run']);
   const recent = [{ path: '/a/breaktest.yaml', name: 'A' }, { path: '/b.yaml', name: 'B' }];
   assert.equal(recentTarget('recent:1', recent), '/b.yaml');
   assert.equal(recentTarget('recent:7', recent), null);

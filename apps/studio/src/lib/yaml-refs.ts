@@ -134,8 +134,29 @@ const pairsOf = (node: unknown): [string, string][] => isMap(node) ? node.items.
  * else the part of `url` after the host. */
 export function requestName(name?: string, path?: string, url?: string): string {
   if (name) return name;
-  if (path) return path.replace(/\?.*$/, '');
-  return (url ?? '').replace(/^[a-z][\w+.-]*:\/\/[^/?#]*/i, '').replace(/\?.*$/, '') || url || '';
+  let written = path ?? '';
+  if (path === undefined || path === '') {
+    written = url ?? '';
+    const scheme = written.indexOf('://');
+    if (scheme >= 0) {
+      const rest = written.slice(scheme + 3);
+      const i = outsideBraces(rest, '/?');
+      written = i < 0 ? '/' : rest.slice(i);
+    }
+  }
+  const query = outsideBraces(written, '?');
+  return (query < 0 ? written : written.slice(0, query)) || (path || url ? '/' : '');
+}
+/** Where one of `stop` first occurs outside `${...}`, or -1 (as the Rust outside_braces). */
+function outsideBraces(text: string, stop: string): number {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '{') depth++;
+    else if (c === '}') depth = Math.max(0, depth - 1);
+    else if (depth === 0 && stop.includes(c)) return i;
+  }
+  return -1;
 }
 /** The id of an item stored one per file in a FOLDERS folder. */
 const idOf = (file: string, folder: string) => file.slice(folder.length).replace(/\.ya?ml$/i, '');

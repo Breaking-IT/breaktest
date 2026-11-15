@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {EditorState, EditorSelection} from '@codemirror/state';
-import {buildIndex, definitionsOf, loadIndex, referenceAt, templateAt, valueFile, type EditorProject} from '../src/lib/yaml-refs.ts';
+import {requestName, buildIndex, definitionsOf, loadIndex, referenceAt, templateAt, valueFile, type EditorProject} from '../src/lib/yaml-refs.ts';
 import {hoverInfo, keyInfo} from '../src/lib/yaml-hover.ts';
 import {yamlSuggestions, type PlanCompletion} from '../src/lib/yaml-complete.ts';
 import {fileKind, plainOf, schemas} from '../src/lib/yaml-schema.ts';
@@ -285,4 +285,13 @@ test('indent: width from the file, Tab and Shift-Tab by that width with spaces',
   assert.ok(!indented.doc.toString().includes('\t'));
   assert.equal(indented.selection.main.head, 9);
   assert.equal(run('a:\n  b:\n    c: 1\n', 3, 16, outdentLines).doc.toString(), 'a:\nb:\n  c: 1\n');
+});
+
+test('a request default name cuts at the query start outside ${...}', () => {
+  assert.equal(requestName(undefined, '/a?x=1'), '/a');
+  assert.equal(requestName(undefined, '/a/${= n > 1 ? "b" : "c"}?x=1'), '/a/${= n > 1 ? "b" : "c"}');
+  assert.equal(requestName(undefined, undefined, 'https://h.example/p/${= a ? b : c}?q=1'), '/p/${= a ? b : c}');
+  assert.equal(requestName(undefined, undefined, 'https://${host}/p?q=1'), '/p');
+  assert.equal(requestName(undefined, undefined, 'https://h.example'), '/');
+  assert.equal(requestName('named', '/a'), 'named');
 });

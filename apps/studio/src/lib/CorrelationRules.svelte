@@ -2,7 +2,7 @@
   // The predefined correlation rules: the built-in ones (switched on or off) and the user's or
   // the open project's own (added, edited, deleted, tried on sample text). A HAR import uses the
   // built-in rules, then the user's, then the project's.
-  import type { Backend } from "./backend";
+  import type { Backend, StoredRules } from "./backend";
   import { blankRule, deleteRule, filterList, putRule, readRuleFile, ruleFileData, ruleList, ruleProblems, setEnabled, variableName, type RuleDef, type RuleFile, type RuleRow } from "./correlation-rules";
 
   let { api, project = null, onClose }: { api: Backend; project?: string | null; onClose: () => void } = $props();
@@ -42,11 +42,15 @@
     try {
       const set = await api.rulesLoad(project);
       builtin = readRuleFile(set.builtin);
-      const entry = (stored: { path: string; data: unknown }) => {
+      const broken: string[] = [];
+      const entry = (stored: StoredRules) => {
         const file = readRuleFile(stored.data);
-        return { path: stored.path, file, saved: JSON.stringify(ruleFileData(file)) };
+        // A file that could not be read starts out as changed, so Save can write a new one over it.
+        if (stored.error) broken.push(stored.error);
+        return { path: stored.path, file, saved: stored.error ? "" : JSON.stringify(ruleFileData(file)) };
       };
       files = { user: entry(set.user), project: set.project ? entry(set.project) : null };
+      if (broken.length) problem = broken.join(" ");
     } catch (error) {
       problem = String(error);
     }

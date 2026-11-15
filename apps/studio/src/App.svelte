@@ -397,7 +397,7 @@
   function menuAction(id: string) {
     const recent = recentTarget(id, recentPlans);
     if (recent) void openPath(recent);
-    else runMenu(id);
+    else runMenu(id, "menu");
   }
   $effect(() => {
     if (isPreview) return;
@@ -687,11 +687,11 @@
     const typing = (event.target as HTMLElement)?.closest("input, select, textarea, .cm-editor") !== null;
     if (command) {
       // The same ids as the application menu, which shows these shortcuts.
-      if (event.shiftKey && event.key.toLowerCase() === "f") { event.preventDefault(); runMenu("find-replace"); return; }
+      if (event.shiftKey && event.key.toLowerCase() === "f") { event.preventDefault(); runMenu("find-replace", "keyboard"); return; }
       if (event.shiftKey && event.key.toLowerCase() === "i") { event.preventDefault(); runMenu("import-jmx"); return; }
       if (event.altKey && event.code === "KeyS") { event.preventDefault(); runMenu("save-all"); return; }
       const actions: Record<string, string> = { s: "save", o: "open-plan", i: "import-har", k: "palette", p: "palette", e: "toggle-mode", r: "run", ".": "stop", Enter: "validate" };
-      if (event.key.toLowerCase() === "t" && !event.shiftKey && !event.altKey) { event.preventDefault(); if (selected && canDisable(selected)) void toggleNode(selected); return; }
+      if (event.key.toLowerCase() === "t" && !event.shiftKey && !event.altKey) { if (typing) return; event.preventDefault(); if (selected && canDisable(selected)) void toggleNode(selected); return; }
       const action = actions[event.key];
       if (action) {
         event.preventDefault();
