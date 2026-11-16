@@ -16,8 +16,11 @@ export function schemaVariants(s: FormSchema): FormSchema[] {
   const {oneOf, anyOf, ...base} = resolved;
   return choices.flatMap((v: FormSchema) => schemaVariants(v).map(c => ({...base, ...c, ...(base.properties || c.properties ? {properties: {...base.properties, ...c.properties}} : {})}))).filter((v: FormSchema) => v.type !== 'null');
 }
+/** The schema of the value at a path. A project keeps each flow and shared transaction in a
+ * file of its own, whose paths start at the flow (`steps`, `overrides`) instead of at the plan. */
 export function schemaAt(path: FormPath): FormSchema {
-  let candidates: FormSchema[] = [schema];
+  const inPlan = !path.length || String(path[0]) in schema.properties;
+  let candidates: FormSchema[] = [inPlan ? schema : schema.properties.flows.additionalProperties];
   for (const key of path) candidates = candidates.flatMap(schemaVariants).flatMap(s => s.properties?.[key] ? [s.properties[key]] : /^\d+$/.test(String(key)) && s.items ? [s.items] : s.additionalProperties && typeof s.additionalProperties === 'object' ? [s.additionalProperties] : []);
   return candidates.length === 1 ? candidates[0] : {anyOf: candidates};
 }
