@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { bodyFormat, formatBody } from './format-body';
+  import { bodyFormat, layOutBody, type Laid } from './format-body';
   import ResponseMenu from './ResponseMenu.svelte';
-  import { rawOffsets, selectionInHead, type ResponseActions, type ResponseSelection } from './response-actions';
+  import { bodySelection, selectionInHead, type ResponseActions, type ResponseSelection } from './response-actions';
   import { headerValue } from './recorded';
   let { headers, body, label, actions, bodyTruncated = false }: {
     headers: string | null; body: string | null | undefined; label: string;
@@ -10,18 +10,18 @@
     /** The body shown is only the start of the body. */
     bodyTruncated?: boolean;
   } = $props();
-  let formatted = $state<string | null>(null), pretty = $state(false), busy = $state(false), error = $state('');
+  let formatted = $state<{ text: string; laid: Laid | null } | null>(null), pretty = $state(false), busy = $state(false), error = $state('');
   const format = $derived(body ? bodyFormat(body, headers ?? '') : null);
   async function toggle() {
     if (pretty) { pretty = false; return; }
     busy = true; error = '';
-    try { formatted = await formatBody(body ?? '', headers ?? ''); pretty = true; }
+    try { formatted = await layOutBody(body ?? '', headers ?? ''); pretty = true; }
     catch { error = 'Cannot format this body. It may be incomplete or invalid; the original data is shown.'; }
     finally { busy = false; }
   }
 
   const headText = $derived(headers?.trimEnd() || '');
-  const bodyText = $derived(pretty ? formatted ?? '' : body || '');
+  const bodyText = $derived(pretty ? formatted?.text ?? '' : body || '');
   let headPre = $state<HTMLPreElement>(), bodyPre = $state<HTMLPreElement>();
   let menu = $state<{ x: number; y: number; selection: ResponseSelection | { part: 'headerName'; name: string }; text: string } | null>(null);
 
@@ -52,11 +52,9 @@
     } else {
       if (!body) return;
       text = bodyText.slice(start, end);
-      const raw = rawOffsets(bodyText, body, start, end);
       const contentType = headerValue(headText.split(/\r?\n/), 'content-type');
-      selection = raw ? { part: 'body', body, start: raw.start, end: raw.end, contentType, truncated: bodyTruncated } : null;
-      // Text the layout added (indentation) is not in the body: only a `contains` check fits.
-      if (!raw && text.trim()) selection = { part: 'body', body: text, start: 0, end: 0, contentType };
+      // What the selection is in the body as received: checks and extractors work on that.
+      selection = bodySelection(bodyText, body, pretty ? formatted?.laid ?? null : null, start, end, contentType, bodyTruncated);
     }
     if (!selection) return;
     event.preventDefault();

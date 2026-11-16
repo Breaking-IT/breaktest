@@ -5,6 +5,7 @@
 
 import { isMap, isSeq, parseDocument } from "yaml";
 import { writeYaml } from "./yaml-write.ts";
+import { toRaw, type Laid } from "./format-body.ts";
 
 // ---- Regular expressions -----------------------------------------------------------------
 
@@ -46,9 +47,26 @@ function capture(selection: string, next: string | undefined, hasRight: boolean)
   return hasRight ? "([^\\r\\n]+?)" : "([^\\r\\n]+)";
 }
 
+/** The whole character (code point) at `at`, or undefined at the end or in the middle of a
+ * surrogate pair: a class or a context never holds half a character, which YAML cannot write. */
+function characterAt(text: string, at: number): string | undefined {
+  const code = text.codePointAt(at);
+  if (code === undefined || (code >= 0xd800 && code <= 0xdfff)) return undefined;
+  return String.fromCodePoint(code);
+}
+
+/** The prefix the engine (Rust `regex`) reads as "`^` matches at line starts"; JavaScript has
+ * no inline form of it, so it becomes the `m` flag there. */
+const MULTILINE = "(?m)";
+
+/** `regex` compiled the way JavaScript reads what the engine reads. */
+export function jsRegex(regex: string, flags = "u"): RegExp {
+  return regex.startsWith(MULTILINE) ? new RegExp(regex.slice(MULTILINE.length), `${flags}m`) : new RegExp(regex, flags);
+}
+
 function test(text: string, regex: string, start: number, selection: string): { matches: number; exact: boolean } {
   let pattern: RegExp;
-  try { pattern = new RegExp(regex, "gud"); } catch { return { matches: 0, exact: false }; }
+  try { pattern = jsRegex(regex, "gud"); } catch { return { matches: 0, exact: false }; }
   let matches = 0, exact = false;
   for (const match of text.matchAll(pattern)) {
     if (matches === 0) exact = match[1] === selection && match.indices?.[1]?.[0] === start;
@@ -63,15 +81,20 @@ function test(text: string, regex: string, start: number, selection: string): { 
  * the selection. `floor` is where the left context may not start before (the start of a header
  * line: there it starts at the line's beginning). When no context makes it unique, the
  * proposal takes the first match and says so. */
-export function buildRegex(text: string, start: number, end: number, options: { floor?: number; ceiling?: number } = {}): RegexProposal {
+export function buildRegex(text: string, start: number, end: number, options: { floor?: number; ceiling?: number; lineStart?: boolean } = {}): RegexProposal {
+  // Offsets inside a surrogate pair are moved to take the whole character.
+  start = onCharacter(text, start, true);
+  end = onCharacter(text, end, false);
   const selection = text.slice(start, end);
   const floor = options.floor ?? Math.max(0, start - MAX_CONTEXT);
   const ceiling = options.ceiling ?? text.length;
   const fixedLeft = options.floor !== undefined;
   const build = (left: number, right: number) => {
     const before = text.slice(left, start), after = text.slice(end, right);
-    const anchor = left === 0 && !before ? "^" : "";
-    const group = capture(selection, end < ceiling ? text[end] : undefined, right > end);
+    // With `lineStart`, the context starts where a line does (a header line): anchored there,
+    // so `location:` is not found inside `x-location:`.
+    const anchor = options.lineStart ? `${MULTILINE}^` : left === 0 && !before ? "^" : "";
+    const group = capture(selection, end < ceiling ? characterAt(text, end) : undefined, right > end);
     return `${anchor}${escapeRegex(before)}${group}${escapeRegex(after)}`;
   };
   const rights: number[] = [];
@@ -203,9 +226,17 @@ export function jsonValues(text: string): Span[] | null {
   return out;
 }
 
-/** `$.a.b[0]`, with `['…']` for keys that are not plain names. */
+/** A key as a JSONPath (RFC 9535) single-quoted name: `\` and `'` escaped, control characters
+ * as their short escape or `\uXXXX`; everything else as it is. */
+function quotedName(key: string): string {
+  const short: Record<string, string> = { "\b": "\\b", "\f": "\\f", "\n": "\\n", "\r": "\\r", "\t": "\\t", "\\": "\\\\", "'": "\\'" };
+  return `'${key.replace(/[\u0000-\u001f\\']/g, (c) => short[c] ?? `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`)}'`;
+}
+
+/** `$.a.b[0]`, with `['…']` for keys that are not plain ASCII names (the engine's JSONPath
+ * reads `$.$ref` as an error, `$['$ref']` as the key). */
 export function formatJsonPath(path: (string | number)[]): string {
-  return "$" + path.map((part) => typeof part === "number" ? `[${part}]` : /^[A-Za-z_$][\w$]*$/.test(part) ? `.${part}` : `['${part.replace(/\\/g, "\\\\").replace(/'/g, "\\'")}']`).join("");
+  return "$" + path.map((part) => typeof part === "number" ? `[${part}]` : /^[A-Za-z_][A-Za-z0-9_]*$/.test(part) ? `.${part}` : `[${quotedName(part)}]`).join("");
 }
 
 /** The JSONPath of the string or number value that the selection is exactly: a string's text
@@ -227,15 +258,28 @@ export function jsonPathAt(text: string, start: number, end: number): string | n
 export type ResponseSelection =
   | { part: "status"; status: number }
   | { part: "header"; name: string; value: string; start: number; end: number; lines: string[] }
-  | { part: "body"; body: string; start: number; end: number; contentType: string; truncated?: boolean };
+  | {
+    part: "body"; body: string;
+    /** The selection in `body` (raw); equal when it has no certain place there. */
+    start: number; end: number;
+    contentType: string; truncated?: boolean;
+    /** The raw text a `contains` check takes, when it is not `body.slice(start, end)`; null
+     * when the selection does not occur in the raw body. */
+    contains?: string | null;
+    /** Why no `contains` check is offered. */
+    noContains?: string;
+  };
 
 export type Assertion = Record<string, unknown>;
 export type Extractor = Record<string, unknown>;
 /** What to add to a request: one assertion, or one extractor under a variable name. */
 export type RequestAddition = { kind: "assert"; value: Assertion; label: string } | { kind: "extract"; name: string; value: Extractor; label: string };
+/** What a validation run knew of a request: the name in the results, the method and URL as
+ * sent, and its `rec` id. Enough to tell whether the request at a place is still that one. */
+export type RequestIdentity = { name: string; method?: string | null; url?: string | null; rec?: string | null };
 /** The request an edit is for: by where the engine ran it (`sourcePath` of a sample, in plan
- * coordinates), or by its file and its path in that file. */
-export type RequestTarget = { sourcePath: string[]; name?: string } | { file: string; path: string[]; name?: string };
+ * coordinates) and what it was, or by its file and its path in that file. */
+export type RequestTarget = ({ sourcePath: string[] } & RequestIdentity) | { file: string; path: string[]; name?: string };
 /** An edit asked for by a view that may not have the plan at hand (a detached results window):
  * plain data only. With `show`, the request is selected in the editor on that tab. */
 export type RequestEdit = { target: RequestTarget; add?: RequestAddition; show?: "Assertions" | "Extractors" };
@@ -246,25 +290,171 @@ export type ResponseActions = { add: (addition: RequestAddition) => Promise<Requ
 
 /** The actions for a request of a validation run, sent on as plain edits; none for a
  * transaction or a sample without its place in the plan. */
-export function responseActionsFor(sample: { kind: string; name: string; sourcePath?: string[] | null }, onEdit: ((edit: RequestEdit) => Promise<RequestEditResult>) | undefined): ResponseActions | undefined {
+export function responseActionsFor(sample: { kind: string; name: string; sourcePath?: string[] | null; method?: string | null; url?: string | null; rec?: string | null }, onEdit: ((edit: RequestEdit) => Promise<RequestEditResult>) | undefined): ResponseActions | undefined {
   if (!onEdit || sample.kind !== "request" || !sample.sourcePath?.length) return undefined;
-  const target: RequestTarget = { sourcePath: [...sample.sourcePath], name: sample.name };
+  const target: RequestTarget = { sourcePath: [...sample.sourcePath], name: sample.name, method: sample.method ?? null, url: sample.url ?? null, rec: sample.rec ?? null };
   return { add: (addition) => onEdit({ target, add: addition }), show: (tab) => { void onEdit({ target, show: tab }); } };
+}
+
+// ---- Finding the request of a validation run in the plan as it is now ---------------------
+
+/** What an edit from a validation run says when the request it was for cannot be told apart. */
+export const PLAN_CHANGED = "The plan changed since this validation run; validate again.";
+
+/** The literal parts of an engine template and its references (`${…}`, nested and quoted text
+ * skipped as the engine does), as a regular expression where each reference matches any text. */
+function templatePattern(template: string): string {
+  let out = "", at = 0;
+  while (at < template.length) {
+    const dollar = template.indexOf("$", at);
+    if (dollar < 0) { out += escapeRegex(template.slice(at)); break; }
+    out += escapeRegex(template.slice(at, dollar));
+    if (template[dollar + 1] === "$") { out += "\\$"; at = dollar + 2; continue; }
+    if (template[dollar + 1] !== "{") { out += "\\$"; at = dollar + 1; continue; }
+    let depth = 0, quote = "", i = dollar + 2, close = -1;
+    for (; i < template.length; i++) {
+      const c = template[i];
+      if (quote) { if (c === "\\") i++; else if (c === quote) quote = ""; }
+      else if (c === "'" || c === '"') quote = c;
+      else if (c === "{") depth++;
+      else if (c === "}") { if (depth === 0) { close = i; break; } depth--; }
+    }
+    if (close < 0) { out += escapeRegex(template.slice(dollar)); break; }
+    out += "[\\s\\S]*?";
+    at = close + 1;
+  }
+  return out;
+}
+
+/** Whether `text` (a value the engine produced) can be what `template` gave. */
+export function templateMatches(template: string, text: string): boolean {
+  return new RegExp(`^${templatePattern(template)}$`).test(text);
+}
+
+/** Where `stop` first occurs outside `${…}` (as the engine's default request name reads it). */
+function outsideBraces(text: string, stop: string): number {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "{") depth++;
+    else if (c === "}") depth = Math.max(0, depth - 1);
+    else if (depth === 0 && stop.includes(c)) return i;
+  }
+  return -1;
+}
+
+/** The name the engine gives a request without one: its path as written, without query; for
+ * a full URL the part after the host. */
+export function defaultRequestName(path: string | null, url: string | null): string {
+  let written = path ?? "";
+  if (path === null && url !== null) {
+    const scheme = url.indexOf("://");
+    if (scheme < 0) written = url;
+    else { const rest = url.slice(scheme + 3), at = outsideBraces(rest, "/?"); written = at < 0 ? "/" : rest.slice(at); }
+  }
+  const query = outsideBraces(written, "?");
+  const name = query < 0 ? written : written.slice(0, query);
+  return name || "/";
+}
+
+const scalar = (value: unknown): string | null => value === undefined || value === null ? null : String(value);
+
+/** Whether the request written as `request` can be the one the run sent as `identity`: its
+ * name (or, without one, its path as written), method and path all agree. */
+export function sameRequest(request: Record<string, unknown>, identity: RequestIdentity): boolean {
+  const name = scalar(request.name), method = scalar(request.method) ?? "GET";
+  const path = scalar(request.path), url = scalar(request.url);
+  if (name !== null ? !templateMatches(name, identity.name) : defaultRequestName(path, url) !== identity.name) return false;
+  if (identity.method && method.toUpperCase() !== identity.method.toUpperCase()) return false;
+  const target = path ?? url;
+  if (identity.url && target) {
+    // The URL as sent ends with the path as written (the base URL before it, the query after).
+    const pattern = new RegExp(`^[\\s\\S]*?${templatePattern(target)}/?(?:[?&#][\\s\\S]*)?$`, "i");
+    let decoded = identity.url;
+    try { decoded = decodeURI(identity.url); } catch { /* as sent */ }
+    if (!pattern.test(identity.url) && !pattern.test(decoded)) return false;
+  }
+  return true;
+}
+
+/** Every request map in a YAML document with its path (`…/request`). */
+function requestsIn(node: unknown, path: string[], out: { path: string[]; request: Record<string, unknown> }[]) {
+  if (isMap(node)) {
+    for (const pair of node.items) {
+      const key = String((pair.key as { value?: unknown })?.value ?? pair.key);
+      if (key === "request" && isMap(pair.value)) out.push({ path: [...path, key], request: (pair.value.toJSON() ?? {}) as Record<string, unknown> });
+      requestsIn(pair.value, [...path, key], out);
+    }
+  } else if (isSeq(node)) node.items.forEach((item, i) => requestsIn(item, [...path, String(i)], out));
+  return out;
+}
+
+export type Located = { ok: true; path: string[] } | { ok: false; message: string };
+
+/** Where in `text` (the request's file, as it is now) the request of a validation run is, that
+ * stood at `path` when it ran. A request with a `rec` id is found by it wherever it moved in
+ * the file; one without must still be at `path` with the same name, method and path. When
+ * that cannot be told for certain, nothing is: the edit would land on another request. */
+export function locateRequest(text: string, path: string[], identity: RequestIdentity): Located {
+  const doc = parseDocument(text);
+  if (doc.errors.length) return { ok: false, message: "Fix the YAML syntax first." };
+  const all = requestsIn(doc.contents, [], []);
+  const same = (a: string[]) => a.length === path.length && a.every((part, i) => part === path[i]);
+  if (identity.rec) {
+    const withRec = all.filter((r) => scalar(r.request.rec) === identity.rec);
+    if (withRec.length === 1) return { ok: true, path: withRec[0].path };
+    const here = withRec.find((r) => same(r.path));
+    if (withRec.length > 1 && here && sameRequest(here.request, identity)) return { ok: true, path: here.path };
+    return { ok: false, message: PLAN_CHANGED };
+  }
+  const here = all.find((r) => same(r.path));
+  if (here && scalar(here.request.rec) === null && sameRequest(here.request, identity)) return { ok: true, path: here.path };
+  return { ok: false, message: PLAN_CHANGED };
 }
 
 const short = (text: string, max = 40) => { const one = text.replace(/\s+/g, " "); return one.length > max ? `${one.slice(0, max - 1)}…` : one; };
 
+/** Text as the engine's template language writes it literally: there `${…}` is a reference and
+ * `$$` a `$`, so every `$` is doubled (`contains`, `equals` and header checks are templates;
+ * regular expressions without `${` and JSONPaths are not). */
+export const templateLiteral = (text: string): string => text.replace(/\$/g, () => "$$");
+
+/** The text a body selection checks with `contains`: the raw text it stands for, or null when
+ * the shown text does not occur in the raw body. */
+export function bodyContainsText(selection: Extract<ResponseSelection, { part: "body" }>): string | null {
+  if (selection.contains !== undefined) return selection.contains;
+  return selection.end > selection.start ? selection.body.slice(selection.start, selection.end) : null;
+}
+
 export function assertionFor(selection: ResponseSelection | { part: "headerName"; name: string }, text: string): RequestAddition | null {
   if (selection.part === "headerName") return { kind: "assert", value: { header: { name: selection.name } }, label: `Add assertion: header ${selection.name} is present` };
   if (selection.part === "status") return { kind: "assert", value: { status: selection.status }, label: `Add assertion: status ${selection.status}` };
-  if (!text.trim()) return null;
-  if (selection.part === "header") return { kind: "assert", value: { header: { name: selection.name, contains: text } }, label: `Add assertion: ${selection.name} contains “${short(text)}”` };
-  return { kind: "assert", value: { contains: text }, label: `Add assertion: contains “${short(text)}”` };
+  if (selection.part === "header") {
+    if (!text.trim()) return null;
+    return { kind: "assert", value: { header: { name: selection.name, contains: templateLiteral(text) } }, label: `Add assertion: ${selection.name} contains “${short(text)}”` };
+  }
+  const raw = bodyContainsText(selection);
+  if (!raw?.trim()) return null;
+  return { kind: "assert", value: { contains: templateLiteral(raw) }, label: `Add assertion: contains “${short(raw)}”` };
 }
 
+/** Why a body selection offers no `contains` check, when it does not. */
+export function noContainsReason(selection: ResponseSelection | { part: "headerName"; name: string }, text: string): string | null {
+  if (selection.part !== "body" || !text.trim()) return null;
+  return bodyContainsText(selection)?.trim() ? null : (selection.noContains ?? "The selected text is not in the response as received.");
+}
+
+/** A header value as the engine has it in `from: headers` text: only visible ASCII (and tab);
+ * a value with anything else is left out there. */
+const engineVisible = (value: string) => /^[\t\x20-\x7e]*$/.test(value);
+
 /** The headers text the engine searches with `from: headers`: `name: value` lines, names in
- * lower case. */
-export const engineHeaders = (lines: string[]): string => lines.map((line) => { const at = line.indexOf(":"); return `${line.slice(0, at).trim().toLowerCase()}: ${line.slice(at + 1).trim()}\r\n`; }).join("");
+ * lower case, without the headers whose value is not visible ASCII. */
+export const engineHeaders = (lines: string[]): string => lines.flatMap((line) => {
+  const at = line.indexOf(":");
+  const value = line.slice(at + 1).trim();
+  return engineVisible(value) ? [`${line.slice(0, at).trim().toLowerCase()}: ${value}\r\n`] : [];
+}).join("");
 
 export type ExtractorProposal = { regex: RegexProposal; value: Extractor; name: string; note: string };
 
@@ -284,7 +474,7 @@ export function regexExtractor(selection: ResponseSelection): ExtractorProposal 
     }
     if (lineStart < 0) return null;
     const valueStart = lineStart + name.length + 2;
-    const regex = buildRegex(text, valueStart + selection.start, valueStart + selection.end, { floor: lineStart, ceiling: text.indexOf("\r\n", lineStart) });
+    const regex = buildRegex(text, valueStart + selection.start, valueStart + selection.end, { floor: lineStart, ceiling: text.indexOf("\r\n", lineStart), lineStart: true });
     return { regex, value: { from: "headers", regex: regex.regex }, name: suggestName(selection.value, selection.start, selection.name), note: note(regex) };
   }
   const regex = buildRegex(selection.body, selection.start, selection.end);
@@ -300,7 +490,7 @@ function note(regex: RegexProposal): string {
 
 /** A JSONPath extractor, when the body is JSON and the selection is one string or number. */
 export function jsonPathExtractor(selection: ResponseSelection): { value: Extractor; name: string; path: string } | null {
-  if (selection.part !== "body") return null;
+  if (selection.part !== "body" || selection.end <= selection.start) return null;
   const path = jsonPathAt(selection.body, selection.start, selection.end);
   if (!path) return null;
   const last = /(?:\.|\[')([^.[\]']+)'?\]?$/.exec(path)?.[1];
@@ -362,18 +552,32 @@ export function selectionInHead(head: string, start: number, end: number): Respo
   return { part: "header", name, value, start: from, end: to, lines };
 }
 
-/** Offsets in `raw` of the text selected at `start`–`end` of `shown` (the body laid out for
- * reading): the same occurrence of the selected text, counted from the start; the first one when
- * the layout changed how often it occurs; null when the raw body does not have it. */
-export function rawOffsets(shown: string, raw: string, start: number, end: number): { start: number; end: number } | null {
-  if (shown === raw) return { start, end };
-  const piece = shown.slice(start, end);
-  if (!piece) return null;
-  let nth = 0;
-  for (let at = shown.indexOf(piece); at >= 0 && at < start; at = shown.indexOf(piece, at + 1)) nth++;
+const occurrences = (text: string, piece: string): number[] => {
   const all: number[] = [];
-  for (let at = raw.indexOf(piece); at >= 0; at = raw.indexOf(piece, at + 1)) all.push(at);
-  if (!all.length) return null;
-  const at = all[nth] ?? all[0];
-  return { start: at, end: at + piece.length };
+  for (let at = text.indexOf(piece); at >= 0; at = text.indexOf(piece, at + 1)) all.push(at);
+  return all;
+};
+
+/** What text selected at `start`–`end` of `shown` (the body as on screen) is in `raw` (the body
+ * as received). With `laid` (JSON and form data laid out with a map back), the raw text the
+ * selection stands for. Without it (a Prettier layout), the same text in the raw body: placed
+ * when it occurs once there, or as often as on screen (the layout keeps the order); otherwise
+ * only a `contains` check fits, and none when the raw body does not have the text. Null when
+ * only layout is selected. */
+export function bodySelection(shown: string, raw: string, laid: Laid | null, start: number, end: number, contentType: string, truncated = false): ResponseSelection | null {
+  const base = { part: "body" as const, body: raw, contentType, truncated };
+  if (shown === raw) return end > start ? { ...base, start, end } : null;
+  const piece = shown.slice(start, end);
+  if (!piece.trim()) return null;
+  if (laid) {
+    const mapped = toRaw(laid, start, end);
+    return mapped ? { ...base, ...mapped } : null;
+  }
+  const inRaw = occurrences(raw, piece);
+  if (!inRaw.length) return { ...base, start: 0, end: 0, contains: null, noContains: "The pretty-printed text is not in the body as received; select it in the raw view." };
+  const inShown = occurrences(shown, piece);
+  const nth = inShown.filter((at) => at < start).length;
+  if (inRaw.length === 1 || inRaw.length === inShown.length) { const at = inRaw[inRaw.length === 1 ? 0 : nth]; return { ...base, start: at, end: at + piece.length }; }
+  // Where in the raw body it is cannot be told: a check that it is there, no extractor.
+  return { ...base, start: 0, end: 0, contains: piece };
 }

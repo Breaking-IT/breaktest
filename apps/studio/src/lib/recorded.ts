@@ -296,11 +296,23 @@ const binaryType = (type: string): boolean => /^(image|audio|video|font)\/|octet
  * known, and whether it is binary (then only its size is known). */
 export type RunBody = { text: string | null; size: number | null; type: string; binary?: boolean; truncated?: boolean };
 
+/** The boundary of a multipart body: from the first of `types` (a recorded MIME type, a
+ * Content-Type header) that names it; for a multipart type that does not, from the body's first
+ * delimiter line. Null when the body is not multipart. */
+export function multipartBoundary(text: string, ...types: (string | null | undefined)[]): string | null {
+  if (!types.some((type) => type && /multipart\//i.test(type))) return null;
+  for (const type of types) {
+    const named = type ? /;\s*boundary=(?:"([^"]+)"|([^";\s]+))/i.exec(type) : null;
+    if (named) return named[1] ?? named[2];
+  }
+  return /^--([^\r\n]{1,200}?)\r?\n/.exec(text)?.[1] ?? null;
+}
+
 /** Multipart bodies carry a boundary made up anew for every message: the same parts with
  * another boundary are the same body. */
-function sameBoundary(text: string, type: string): string {
-  const boundary = /boundary="?([^";]+)"?/i.exec(type)?.[1];
-  return boundary && /multipart\//i.test(type) ? text.split(boundary).join("BOUNDARY") : text;
+export function sameBoundary(text: string, ...types: (string | null | undefined)[]): string {
+  const boundary = multipartBoundary(text, ...types);
+  return boundary ? text.split(boundary).join("BOUNDARY") : text;
 }
 
 /** A recorded body against the body of a run: line by line when both are text, laid out alike
@@ -324,7 +336,7 @@ export function compareBodies(recorded: RecordedBody | null, recordedType: strin
     notes.push(`Binary body, compared by size and type only: recorded ${was}, this run ${now}${same === false && recorded && runSize != null && recorded.size !== runSize ? " (sizes differ)" : ""}.`);
     return { lines: null, format: "text", notes, same: same === true ? null : same };
   }
-  let left = sameBoundary(recorded?.text ?? "", type), right = sameBoundary(runText, runType);
+  let left = sameBoundary(recorded?.text ?? "", recorded?.mimeType, recordedType), right = sameBoundary(runText, runType);
   let pretty = true;
   if (recorded?.truncated) { notes.push(`The recorded body is ${kb(recorded.size)}; its first ${kb(left.length)} are compared.`); pretty = false; }
   // The run keeps the start of a long body: compare that much of both, as they are.
