@@ -105,3 +105,32 @@ export const shownChildren = (node: OutlineNode): OutlineNode[] => node.kind ===
 export function explorerKey(node: OutlineNode): string {
   return node.kind === "workload" ? nodeKey({ file: node.file, path: node.path.slice(0, 2) }) : nodeKey(node);
 }
+
+/** What an undo shortcut pressed in the explorer asks for: ⌘Z / Ctrl+Z undo, ⇧⌘Z /
+ * Ctrl+Shift+Z and Ctrl+Y (Windows, Linux) redo; null for any other key. */
+export function undoKey(event: { key: string; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean }): "undo" | "redo" | null {
+  if (event.altKey || !(event.metaKey || event.ctrlKey)) return null;
+  const key = event.key.toLowerCase();
+  if (key === "z") return event.shiftKey ? "redo" : "undo";
+  if (key === "y" && event.ctrlKey && !event.metaKey && !event.shiftKey) return "redo";
+  return null;
+}
+
+/** The explorer's cursor and the selection it follows. `committed` is the row last handed to
+ * the app (or taken from it): a selection equal to it is the explorer's own and leaves the
+ * cursor alone. `follow` makes the next selection move the cursor whatever it is: after a
+ * move the selection is the moved element at its new place, which can have the key the
+ * selection had before. */
+export type Cursor = { cursor: string; committed: string; follow: boolean };
+
+/** The cursor after the app's selection became `selected`. */
+export function followSelection(state: Cursor, selected: string): Cursor {
+  if (!selected || (selected === state.committed && !state.follow)) return state;
+  return { cursor: selected, committed: selected, follow: false };
+}
+
+/** The cursor right after a drag of the row `dragged` ended: on the dragged row until the
+ * move is done (`moved`), then wherever the selection says the element went. */
+export function afterDrag(state: Cursor, dragged: string, moved: boolean): Cursor {
+  return { cursor: dragged, committed: state.committed, follow: moved };
+}

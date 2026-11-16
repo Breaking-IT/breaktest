@@ -538,9 +538,13 @@
   /** Shows an explorer edit: the tree changed as the edit changed it right away, then (after
    * that is painted) the new text in the editor and forms; the check of the text follows and
    * corrects what the tree here could not know (lines, labels). */
-  async function showEdit(next: string, outline: OutlineNode[] | null, select?: { file?: string; path: string[] } | null) {
+  async function showEdit(next: string, outline: OutlineNode[] | null, select?: { file?: string; path: string[] } | null, restore = "") {
     // A check of the text before this edit, still on its way, must not put its tree back.
     checkRound++;
+    // One undo step of its own, in the file it changed; undo from the explorer goes there.
+    yamlEditor?.isolateNextChange();
+    explorerEdit = { file: activeFile, key: restore };
+    explorerRedo = null;
     if (outline) {
       checked = { ...checked, outline };
       // The tree is now that of `next`, no longer that of the checked text (undo goes back to
@@ -562,6 +566,49 @@
   }
   /** The explorer's selection while an edit is shown in the tree before the text follows. */
   let outlineSelected = $state<string | null>(null);
+
+  /** The last explorer edit (its file, and the key of the element to select once it is undone)
+   * and the last one undone: undo and redo from the explorer go to that file first. */
+  let explorerEdit: { file: string; key: string } | null = null;
+  let explorerRedo: { file: string; key: string } | null = null;
+  let outlineView = $state<Outline>();
+  /** The status message that offers Undo (a removal from the explorer), while it does:
+   * "Removed <label> — Undo", then the rest of the message. */
+  let undoOffer = $state<{ message: string; head: string } | null>(null);
+  let undoOfferTimer: ReturnType<typeof setTimeout> | undefined;
+  function offerUndo(head: string, rest: string) {
+    const offer = { message: head + rest, head };
+    message = offer.message;
+    undoOffer = offer;
+    clearTimeout(undoOfferTimer);
+    undoOfferTimer = setTimeout(() => { if (undoOffer === offer) undoOffer = null; }, 8000);
+  }
+
+  /** Cmd+Z / Shift+Cmd+Z in the explorer, or Undo in the status bar: undoes (redoes) the last
+   * edit as the editor does, in the file of the last explorer edit, then selects the element
+   * that came back and leaves the keyboard in the explorer. */
+  function undoFromExplorer(redo = false) {
+    return queued(async () => {
+      undoOffer = null;
+      try {
+        const last = redo ? explorerRedo : explorerEdit;
+        if (last && last.file !== activeFile) {
+          await switchFile(last.file);
+          if (last.file !== activeFile) return;
+        }
+        await tick(); // the editor shows that file's own history
+        const done = redo ? yamlEditor?.redo() : yamlEditor?.undo();
+        if (!done) { message = redo ? "Nothing to redo" : "Nothing to undo"; return; }
+        if (redo) { explorerRedo = null; explorerEdit = last; } else { explorerEdit = null; explorerRedo = last; }
+        message = redo ? "Redone" : "Undone";
+        clearTimeout(checkTimer); await recheck();
+        const node = !redo && last?.key ? findNode(checked.outline, last.key) : null;
+        if (node) await select(node, "none");
+        await tick();
+        outlineView?.focusSelection();
+      } catch (error) { message = String(error); }
+    });
+  }
 
   async function openPath(target: string) {
     if (/\.jmx$/i.test(target)) return openJmx(target);
@@ -875,7 +922,7 @@
       // A step shows in the tree at once; a test or profile once the check names it.
       const value = elements.find((e) => e.kind === kind)?.value as { name?: string } | undefined;
       const outline = target && !planLevel(kind) ? quickOutline(() => insertInOutline(checked.outline, { kind, label: value?.name ?? kind, detail: "" }, target, placement, result.path)) : null;
-      await showEdit(result.text, outline, outline ? { file: target?.file, path: result.path } : undefined);
+      await showEdit(result.text, outline, outline ? { file: target?.file, path: result.path } : undefined, target ? nodeKey(target) : "");
       if (!outline || view === "yaml") await selectPath(result.path);
       message = `Added ${kind}`;
     } catch (error) { message = String(error); }
@@ -918,12 +965,17 @@
   }
 
   /** Puts another file of the project in the editor; unsaved text of the current one is kept. */
+  let switchSeq = 0;
   async function switchFile(file: string) {
     if (!api || file === activeFile || plan === null) return;
     const target = absOf(file);
+    // Two switches at once (quick selections in different files): only the last one applies,
+    // whichever read finishes first. Callers see that `activeFile` is not theirs.
+    const seq = ++switchSeq;
     // Unsaved text is kept; a file without changes is read again, as it may have changed on disk.
     const kept = others[target] && others[target].text !== others[target].saved ? others[target] : undefined;
     const next = kept ? kept.text : await api.readFile(target);
+    if (seq !== switchSeq) return;
     if (path) others[path] = { text, saved: savedText };
     delete others[target];
     path = target;
@@ -946,6 +998,7 @@
    * then be unchanged by it (a check keeps unchanged nodes as the same objects). */
   async function editIn(file: string, ...nodes: (OutlineNode | null)[]) {
     if (file !== activeFile) await switchFile(file);
+    if (file !== activeFile) throw new Error("Another file was opened meanwhile. Try again.");
     // Only a file that just came into the editor is waited for: after typing, the nodes the
     // explorer handed over may be at other places in the text.
     if (!outlineCurrent() && checkedText === null && outlineText === null) {
@@ -966,7 +1019,7 @@
         if ((source.file ?? "") !== (target.file ?? "")) throw new Error("Items move within their own file.");
         await editIn(source.file ?? "", source, target);
         const result = timed("moveNode", () => moveNode(text, source, target, placement));
-        await showEdit(result.text, quickOutline(() => moveInOutline(checked.outline, source, target, placement, result.path)), { file: source.file, path: result.path });
+        await showEdit(result.text, quickOutline(() => moveInOutline(checked.outline, source, target, placement, result.path)), { file: source.file, path: result.path }, nodeKey(source));
         message = `Moved ${source.label}`;
       } catch (error) { message = String(error); }
     });
@@ -1007,7 +1060,7 @@
         await editIn(node.file ?? "", node);
         const result = timed("duplicateNode", () => duplicateNode(text, node));
         const outline = quickOutline(() => duplicateInOutline(checked.outline, node, result.path));
-        await showEdit(result.text, outline, outline ? { file: node.file, path: result.path } : undefined);
+        await showEdit(result.text, outline, outline ? { file: node.file, path: result.path } : undefined, nodeKey(node));
         if (!outline) { clearTimeout(checkTimer); await recheck(); }
         const copy = findNode(checked.outline, nodeKey({ file: node.file, path: result.path }));
         if (copy) await select(copy);
@@ -1022,7 +1075,7 @@
         await editIn(node.file ?? "", node);
         const next = timed("toggleEnabled", () => toggleEnabled(text, node));
         const outline = quickOutline(() => toggleInOutline(checked.outline, node));
-        await showEdit(next, outline, outline ? node : undefined);
+        await showEdit(next, outline, outline ? node : undefined, nodeKey(node));
         if (!outline) { clearTimeout(checkTimer); await recheck(); }
         const updated = findNode(checked.outline, nodeKey(node));
         if (updated) await select(updated);
@@ -1032,7 +1085,12 @@
 
   /** Takes an item out of the plan. A file (a flow of a project, a data file) is deleted from
    * disk, after a question. */
-  async function removeItem(node: OutlineNode) {
+  function removeItem(node: OutlineNode) {
+    // In line with the other explorer edits: a move still on its way would otherwise work on
+    // the paths of before this removal.
+    return queued(() => removeNow(node));
+  }
+  async function removeNow(node: OutlineNode) {
     if (!api) return;
     try {
       if (node.kind === "file" || (node.file && !node.path.length)) {
@@ -1053,9 +1111,9 @@
       await editIn(node.file ?? "", node);
       const next = timed("removeNode", () => removeNode(text, node));
       const outline = quickOutline(() => removeFromOutline(checked.outline, node));
-      await showEdit(next, outline, null);
+      await showEdit(next, outline, null, nodeKey(node));
       if (!outline) { clearTimeout(checkTimer); await recheck(); }
-      message = `Removed ${node.label}${await orphanNote()}`;
+      offerUndo(`Removed ${node.label}`, await orphanNote());
     } catch (error) { message = String(error); }
   }
 
@@ -1077,17 +1135,22 @@
 
   /** `reveal`: in YAML-mode scroll the editor to it, with the cursor (`"focus"`) or without
    * (`"scroll"`: stepping from a panel keeps the keyboard there), or not at all (`"none"`). */
+  /** The latest selection: one that finishes after a later one (its file read slower) is dropped. */
+  let selectSeq = 0;
   async function select(node: OutlineNode, reveal: "focus" | "scroll" | "none" = "focus") {
     if (node.kind === "folder" || node.kind === "sharedGroup") return;
+    const seq = ++selectSeq;
     // A file opens as text, like in an IDE; the plan file itself is the plan.
     if (node.kind === "file") {
       if (Number(node.detail) > 2_000_000) { message = `${node.file} is too large to edit here`; return; }
       try { await switchFile(absOf(node.file!) === plan ? "" : node.file!); } catch (error) { message = String(error); return; }
+      if (seq !== selectSeq) return;
       selected = node;
       return;
     }
     if ((node.file ?? "") !== activeFile) {
       try { await switchFile(node.file ?? ""); } catch (error) { message = String(error); return; }
+      if (seq !== selectSeq || (node.file ?? "") !== activeFile) return;
     }
     selected = node;
     if (view === "yaml" && reveal !== "none") revealNode(node, reveal === "focus");
@@ -1434,12 +1497,12 @@
     <Workspace bind:this={workspace} showChat={assistantOpen}>
       {#snippet outline()}
         {#if flagsOpen}<FlagPanel bind:sets={flagSets} results={flagResults} selectedKey={selected ? nodeKey(selected) : null} kinds={flagKinds} manual={flags.length} onStep={stepToFlag} onClearManual={() => (flags = [])} onClose={() => (flagsOpen = false)} />{/if}
-        {#key plan}<Outline nodes={tree} onRemove={removeItem} onDuplicate={duplicateItem} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? explorerKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onNew={newPlan} onToggleEnabled={toggleNode} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
+        {#key plan}<Outline bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onDuplicate={duplicateItem} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? explorerKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onNew={newPlan} onToggleEnabled={toggleNode} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
       {/snippet}
       {#snippet editor()}
         <div class="pane" class:hidden={!textView}>
-          <Editor bind:this={yamlEditor} {text} diagnostics={activeDiagnostics} onChange={(next) => { pendingLine = null; changed(next); }} project={editorProject} />
+          <Editor bind:this={yamlEditor} {text} file={path ?? ""} diagnostics={activeDiagnostics} onChange={(next) => { pendingLine = null; changed(next); }} project={editorProject} />
         </div>
         {#if !textView}<div class="pane"><Inspector node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} api={api!} planPath={plan!} onEdit={changed} outline={checked.outline} planText={activeFile === "" ? text : others[plan!]?.text ?? ""} folder={base} files={(function all(list: FileEntry[]): string[] { return list.flatMap((f) => f.dir ? all(f.children) : [f.path]); })(files)} onOpenFile={(file) => void openFile(file)} onSelectPath={(target) => void selectPath(target)} onFilesChanged={() => void refreshFiles()} /></div>{/if}
       {/snippet}
@@ -1453,7 +1516,7 @@
         {#if checked.diagnostics.length === 0}<span class="ok">✓ No problems</span>{:else}<span class="first">{checked.diagnostics[0].message}</span>{/if}
       </button>
       <span class="spacer"></span>
-      {#if message}<span class="dim">{message}</span>{/if}
+      {#if message}<span class="dim">{#if undoOffer?.message === message}{undoOffer.head}{" — "}<button class="ghost undo" onclick={() => void undoFromExplorer()}>Undo</button>{message.slice(undoOffer.head.length)}{:else}{message}{/if}</span>{/if}
       {#if isPreview}<span class="warn">Browser preview: stand-in data</span>{/if}
       <button class="ghost" onclick={() => (help = true)}>Shortcuts <kbd>?</kbd></button>
     </footer>
