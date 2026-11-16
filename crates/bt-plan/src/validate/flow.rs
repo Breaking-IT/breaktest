@@ -346,6 +346,7 @@ impl Checker<'_> {
                     );
                 }
                 self.text(file, here, value);
+                self.pauses.push((file, here.to_vec(), [value.clone(), value.clone()]));
             }
             Think::Shaped(delay) => self.delay(file, here, delay),
             Think::Dynamic(delay) => {
@@ -363,6 +364,7 @@ impl Checker<'_> {
                     }
                     self.text(file, here, value);
                 }
+                self.pauses.push((file, here.to_vec(), [range.min.clone(), range.max.clone()]));
             }
         }
     }

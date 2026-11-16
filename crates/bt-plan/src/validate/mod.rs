@@ -31,6 +31,13 @@ struct Checker<'a> {
     dynamic_prefixes: Vec<String>,
     /// Why a `path` has no base URL in the steps being checked; `None` when it has one.
     no_base_url: Option<String>,
+    /// Whether the profiles have been read: what is defined after that is set at run time.
+    profiles_read: bool,
+    /// Variables a step, extractor, data file or template sets while the test runs.
+    runtime_defined: BTreeSet<String>,
+    /// Pauses written as templates (`think`, a transaction's `delay` and `pacing`), checked
+    /// against the profiles once every step is read: `[min, max]`, or one value twice.
+    pauses: Vec<(usize, Vec<String>, [String; 2])>,
 }
 
 fn at(base: &[String], more: &[&str]) -> Vec<String> {
@@ -40,7 +47,7 @@ fn at(base: &[String], more: &[&str]) -> Vec<String> {
 pub fn validate(loaded: &mut Loaded) {
     let Some(plan) = loaded.plan.clone() else { return };
     let fragments: Vec<(usize, Fragment)> = loaded.fragments.values().cloned().collect();
-    let mut c = Checker { loaded, plan: &plan, defined: BTreeSet::new(), used: Vec::new(), has_script: false, dynamic_prefixes: Vec::new(), no_base_url: None };
+    let mut c = Checker { loaded, plan: &plan, defined: BTreeSet::new(), used: Vec::new(), has_script: false, dynamic_prefixes: Vec::new(), no_base_url: None, profiles_read: false, runtime_defined: BTreeSet::new(), pauses: Vec::new() };
 
     if plan.version != 3 {
         c.error(0, &at(&[], &["version"]), "unsupported-version", format!("this is plan format version 3; found version {} (see docs/PLAN-FORMAT-V3.md for what changed)", plan.version));
@@ -50,6 +57,7 @@ pub fn validate(loaded: &mut Loaded) {
     }
     c.settings();
     c.profiles();
+    c.profiles_read = true;
     // A `path` needs a base URL from the flow itself or from every profile that can run it.
     let without: Vec<&String> = plan.profiles.iter().filter(|(_, p)| p.http.base_url.is_none()).map(|(name, _)| name).collect();
     let from_profiles = if plan.profiles.is_empty() {
@@ -81,6 +89,7 @@ pub fn validate(loaded: &mut Loaded) {
     c.end_if_failed_graph();
     c.flow_profiles();
     c.tests();
+    c.pause_variables();
     c.unknown_variables();
 }
 
@@ -114,6 +123,9 @@ impl Checker<'_> {
     fn define(&mut self, file: usize, path: &[String], name: &str) {
         if template::is_name(name) {
             self.defined.insert(name.to_owned());
+            if self.profiles_read {
+                self.runtime_defined.insert(name.to_owned());
+            }
         } else {
             self.error(file, path, "variable-name", format!("`{name}` is not a variable name; names use letters, digits and `_`, inside the name also `-` and `.`, and start with a letter or `_`"));
         }
@@ -210,6 +222,72 @@ impl Checker<'_> {
             && let Err(reason) = crate::pattern::Pattern::new(pattern) {
                 self.error(file, path, "regex", format!("not a valid regular expression: {reason}"));
             }
+    }
+
+    /// A pause that is exactly one `${name}` gets its value from the profile: each profile
+    /// that sets the variable in its `variables` must give a duration, and a range a `min`
+    /// that is not above its `max`. Variables something sets while the test runs (a `set`
+    /// step, an extractor, a CSV file, a script) are not known before it runs.
+    fn pause_variables(&mut self) {
+        let pauses = std::mem::take(&mut self.pauses);
+        if self.has_script {
+            return;
+        }
+        let single = |value: &str| -> Option<String> {
+            let name = value.trim().strip_prefix("${")?.strip_suffix('}')?;
+            template::is_name(name).then(|| name.to_owned())
+        };
+        let plan = self.plan;
+        let runtime = std::mem::take(&mut self.runtime_defined);
+        for (file, path, [min, max]) in pauses {
+            let range = min != max;
+            for (profile_name, profile) in &plan.profiles {
+                // What the value is in this profile: `None` when it cannot be known here.
+                let resolve = |value: &str| -> Option<(String, Option<String>)> {
+                    match single(value) {
+                        Some(name) => {
+                            if runtime.contains(&name) {
+                                return None;
+                            }
+                            let text = profile.variables.get(&name)?.as_text();
+                            (!text.contains("${")).then_some((text, Some(name)))
+                        }
+                        None => (!value.contains("${")).then(|| (value.to_owned(), None)),
+                    }
+                };
+                let values = if range { vec![&min, &max] } else { vec![&min] };
+                let mut parsed = Vec::new();
+                for value in values {
+                    let Some((text, name)) = resolve(value) else { parsed.push(None); continue };
+                    match crate::duration::parse(&text) {
+                        Ok(duration) => parsed.push(Some((duration, text, name))),
+                        Err(error) => {
+                            parsed.push(None);
+                            // A literal is reported where it is written; only variables here.
+                            let Some(name) = name else { continue };
+                            let trimmed = text.trim();
+                            let reason = if !trimmed.is_empty() && crate::duration::parse(&format!("{trimmed}s")).is_ok() {
+                                format!("a duration needs a unit, e.g. {trimmed}s")
+                            } else {
+                                error
+                            };
+                            self.error(file, &path, "think-duration", format!("pause `${{{name}}}` is `{text}` in profile `{profile_name}`: {reason}"));
+                        }
+                    }
+                }
+                if let [Some((low, low_text, low_name)), Some((high, high_text, high_name))] = parsed.as_slice()
+                    && low > high
+                {
+                    let show = |text: &str, name: &Option<String>| match name {
+                        Some(name) => format!("`${{{name}}}` (`{text}`)"),
+                        None => format!("`{text}`"),
+                    };
+                    let message = format!("in profile `{profile_name}` the pause's `min` {} is larger than its `max` {}", show(low_text, low_name), show(high_text, high_name));
+                    self.error(file, &path, "out-of-range", message);
+                }
+            }
+        }
+        self.runtime_defined = runtime;
     }
 
     fn unknown_variables(&mut self) {
