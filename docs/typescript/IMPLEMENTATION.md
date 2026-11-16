@@ -9,8 +9,10 @@ The final integrated snapshot reports 464 passing Rust tests and 308 Studio test
 frontend checking/build and strict TypeScript examples. The reviewed startup and seeded-sleep
 changes are included in the Rust verification. Five measured mixed-HTTPS pairs show
 +26.9% CPU/request, +38.2% average RSS and +42.4% peak RSS against YAML in the same binary:
-**all three corresponding performance gates fail**. Cheap native-only CPU and throughput
-also miss their targets. The completed TypeScript-only soak passes local RSS-growth limits,
+**all three original performance targets failed**. CPU acceptance was subsequently
+amended to comparison with Gatling. The [fresh comparison](../../benches/typescript/GATLING-RESULTS.md)
+meets the mixed median target, with variation, but misses the cheap steady CPU target.
+Cheap native-only throughput also misses its original target. The completed TypeScript-only soak passes local RSS-growth limits,
 which does not establish low absolute memory cost or paired YAML parity. [The results report](../../benches/typescript/RESULTS.md)
 records exact source/binary identities and the limits of comparing these runs to later
 runtime changes. The historical prototype's 8–12% CPU overhead is not a measurement or

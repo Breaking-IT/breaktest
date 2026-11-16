@@ -3,7 +3,8 @@
 Updated 2026-11-16. **Gate 2: REVISE. Stop feature expansion.** The implementation exists,
 but memory/throughput acceptance and the substantial-recording Studio gate remain open.
 CPU acceptance was explicitly amended by the user: **at least 20% lower CPU per successful
-request than Gatling** on equivalent workloads; a fresh comparison is still required.
+request than Gatling** on equivalent workloads. The fresh comparison is complete: mixed
+medians meet 20% with substantial variation; cheap steady CPU does not meet it.
 YAML remains the production baseline and must not be retired.
 
 The [steering review](typescript/STEERING-REVIEW.md) determines the order below. Work already
@@ -29,7 +30,7 @@ gates or authorize further producers, forms, packaging or compatibility features
    Otherwise profile the suspected promise, JSON, response-handle and ownership costs before
    bounded changes; preserve execution contracts and remeasure. Memory and other gates still
    need their own disposition. See the [CPU amendment](typescript/GATE-0-REVIEW.md).
-4. **Run the actual Studio gate.** Use a real recording of hundreds of requests, such as
+4. **Run the actual Studio gate (Claude).** Use a real recording of hundreds of requests, such as
    `stl_lotkopen`, through recorder → TypeScript → Studio edits → validation → comparison.
    Exercise correlation, reordering, imported helper extraction, variables and formatting;
    preserve comments, recording IDs and result attribution. Include repeated helpers,
@@ -42,7 +43,29 @@ gates or authorize further producers, forms, packaging or compatibility features
 Do not run builds, tests or competing benchmark workloads on a measurement host while a
 controlled run is active. Validate each implementation change before its measured run.
 
+## Work ownership — 2026-11-16
+
+- Claude owns `apps/studio/**`, the substantial-recording Studio gate, and the TypeScript
+  inspector/outline work required to pass it. Claude works in a separate worktree on a
+  branch cut from `codex/typescript-gate2-revision`, rebasing when that branch advances.
+- Codex owns `crates/**`, `packages/breaktest/**` and `benches/**`. Claude requests any
+  required change outside Studio instead of editing those paths.
+- During controlled measurement, Claude runs no Rust builds, test suites or Studio runs.
+  Check for `bt` (including frozen `bt-*` binaries), `mock_https`, `bench_target`, Gatling,
+  and the benchmark harness (`gatling_cpu.py` currently). Cooldown gaps remain part of the
+  measurement window even when no client is running. Codex announces the end explicitly.
+- The private `stl_lotkopen` recording remains outside the repository and is replayed only
+  offline. No successful captures may be fabricated for missing recording data.
+
 ## Current evidence
+
+- Fresh five-pair TS/Gatling comparison: **7.16 million measured requests, zero errors**.
+  Mixed median CPU/request is **33.8% lower overall, 24.1% lower steady**; two paired
+  steady comparisons miss 20%. Cheap is **29.5% lower overall but 5.9% higher steady**.
+  The CPU gate is not cleared across both workloads. See the
+  [full results and variation](../benches/typescript/GATLING-RESULTS.md).
+- Historical YAML binaries show no large consistent shared-path regression in the primary
+  cheap/mixed cases; see [the baseline check](../benches/typescript/HISTORICAL-YAML.md).
 
 - Five paired mixed-HTTPS runs: **+26.9% CPU/request, +38.2% average RSS and +42.4% peak RSS**
   versus YAML in the same binary. These failed the original budgets; CPU acceptance now
