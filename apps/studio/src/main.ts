@@ -1,6 +1,8 @@
 import { mount } from "svelte";
 import "./app.css";
 import App from "./App.svelte";
+import ValidationWindow from "./lib/ValidationWindow.svelte";
+import { isValidationWindow } from "./lib/validation-link";
 
 // Tells the desktop shell what the interface is doing, when there is one.
 function note(message: string) {
@@ -25,8 +27,10 @@ window.addEventListener("unhandledrejection", (event) => report(event.reason));
 
 let app: unknown;
 try {
-  app = mount(App, { target: document.getElementById("app")! });
-  note("mounted");
+  // The same page serves the Studio and its detached validation window.
+  const detached = isValidationWindow();
+  app = mount(detached ? ValidationWindow : App, { target: document.getElementById("app")! });
+  note(detached ? "validation window mounted" : "mounted");
 } catch (problem) {
   report(problem);
 }
