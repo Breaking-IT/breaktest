@@ -1,5 +1,7 @@
 //! `bt`: the command line of the engine.
 mod parameters;
+mod project;
+mod studio;
 
 use bt_plan::Severity;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -18,6 +20,22 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Write editor declarations and a TypeScript configuration for a project.
+    InitTypes {
+        #[arg(default_value = ".")]
+        directory: PathBuf,
+    },
+    /// Open Studio in a browser for a local project.
+    Studio {
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Local port; zero chooses an available port.
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+        /// Print the address without opening the browser.
+        #[arg(long)]
+        no_open: bool,
+    },
     #[command(hide = true)]
     ScriptProbe {},
     /// Serve bounded plan tools over MCP stdio (stdout is protocol only).
@@ -49,6 +67,9 @@ enum Command {
         /// Treat warnings as errors.
         #[arg(long)]
         strict: bool,
+        /// Also run the project's installed TypeScript compiler (tsc --noEmit).
+        #[arg(long)]
+        typecheck: bool,
     },
     /// Run every flow once (with `--test`, the flows of that test) and show each request.
     Validate {
@@ -77,6 +98,12 @@ enum Command {
         #[command(flatten)]
         load: Load,
     },
+    /// Convert the supported k6 subset to TypeScript; unsupported semantics are diagnosed.
+    ImportK6 {
+        script: PathBuf,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Create a plan from a JMeter or BreakTest test plan (.jmx, or a BreakTest archive).
     ImportJmx {
         /// The .jmx file.
@@ -90,6 +117,9 @@ enum Command {
         /// Convert and report only; write nothing.
         #[arg(long)]
         dry_run: bool,
+        /// Keep the legacy YAML output during migration.
+        #[arg(long)]
+        legacy_yaml: bool,
     },
     /// Create a plan from a HAR recording (browser network tab or a HAR recorder).
     ImportHar {
@@ -194,7 +224,7 @@ enum Command {
         #[arg(long, default_value_t = 8888)]
         port: u16,
         /// Where to write the plan.
-        #[arg(long, default_value = "plan.yaml")]
+        #[arg(long, default_value = "breaktest.config.ts")]
         out: PathBuf,
         /// Also keep the recording as HAR here. Default: beside the plan, with `.har`.
         #[arg(long)]
@@ -306,6 +336,12 @@ struct Load {
 
 #[derive(clap::Args)]
 struct Target {
+    /// Runtime secret binding; never used to evaluate or pack configuration.
+    #[arg(long = "secret", value_name = "NAME=VALUE")]
+    secret_values: Vec<String>,
+    /// Runtime secret mapping in a JSON or YAML file; excluded from packed projects.
+    #[arg(long, value_name = "FILE")]
+    secrets: Option<PathBuf>,
     /// Parameters as NAME=VALUE; repeated values override --params and earlier flags.
     #[arg(long = "param", value_name = "NAME=VALUE")]
     parameters: Vec<String>,
@@ -362,6 +398,14 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let format = cli.format;
     match cli.command {
+        Command::InitTypes { directory } => match project::init_types(&directory) {
+            Ok(()) => { println!("Editor types written to {}", directory.display()); ExitCode::SUCCESS },
+            Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
+        },
+        Command::Studio { path, port, no_open } => match studio::serve(&path, port, !no_open) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
+        },
         Command::ScriptProbe {} => { match bt_agent::script_probe() { Ok(v) => { println!("{v}"); ExitCode::SUCCESS }, Err(e) => { eprintln!("{e}"); ExitCode::FAILURE } } }
         Command::Mcp { root, allow_load, allow_scripts } => {
             match std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| bt_agent::serve(&root, exe, allow_load, allow_scripts)) {
@@ -376,19 +420,42 @@ fn main() -> ExitCode {
                 Err(e) => { eprintln!("{e}"); ExitCode::FAILURE }
             }
         }
-        Command::Check { plan, strict } => check(&plan, format, strict),
+        Command::Check { plan, strict, typecheck } => {
+            let status = check(&plan, format, strict);
+            if status == ExitCode::SUCCESS && typecheck {
+                match project::typecheck(&plan) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
+                }
+            } else { status }
+        },
         Command::Validate { plan, mut target, think_time } => { target.events |= matches!(format, Format::Json); execute(&plan, target, None, true, true, None, Default::default(), think_time) },
         Command::Run { plan, mut target, workers, quiet, store, load } => {
             target.events |= matches!(format, Format::Json);
             let overrides = bt_engine::program::Overrides { users: load.users, ramp_up: load.ramp_up, duration: load.duration, rate: load.rate, workload: load.workload };
             execute(&plan, target, workers, false, quiet, Some(store), overrides, false)
         }
-        Command::ImportJmx { jmx, out, report, dry_run } => {
+        Command::ImportK6 { script, out } => {
+            let result = (|| -> Result<(), String> {
+                let source = std::fs::read_to_string(&script).map_err(|e| e.to_string())?;
+                let converted = bt_import::k6::convert(&source).map_err(|errors| errors.join("\n"))?;
+                let out = out.unwrap_or_else(|| script.with_extension("ts"));
+                use std::io::Write;
+                let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&out)
+                    .map_err(|e| format!("{}: {e}", out.display()))?;
+                file.write_all(converted.source.as_bytes()).map_err(|e| e.to_string())?;
+                println!("{}", out.display());
+                for note in converted.notes { eprintln!("review: {note}"); }
+                Ok(())
+            })();
+            match result { Ok(()) => ExitCode::SUCCESS, Err(error) => {eprintln!("{error}"); ExitCode::from(2)} }
+        }
+        Command::ImportJmx { jmx, out, report, dry_run, legacy_yaml } => {
             let out = out.unwrap_or_else(|| jmx.with_extension(""));
             let imported = if dry_run {
                 bt_import::jmx::read(&jmx).map(|source| bt_import::convert(&source, jmx.parent(), &jmx.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()))
             } else {
-                bt_import::import(&jmx, &out)
+                if legacy_yaml { bt_import::import(&jmx, &out) } else { bt_import::import_typescript(&jmx, &out) }
             };
             match imported {
                 Ok(imported) => {
@@ -396,7 +463,7 @@ fn main() -> ExitCode {
                         println!("{}", serde_json::to_string_pretty(&imported.report).expect("json"));
                     } else {
                         if !dry_run {
-                            println!("{}", out.join("plan.yaml").display());
+                            println!("{}", out.join(if legacy_yaml { "plan.yaml" } else { "breaktest.config.ts" }).display());
                         }
                         println!("{}", imported.report.summary());
                         let (review, unsupported) = (imported.report.review.len(), imported.report.unsupported.len());
@@ -513,8 +580,7 @@ fn main() -> ExitCode {
                     let written = match &out {
                         Some(out) => bt_recorder::har::write(out, &converted),
                         None => {
-                            print!("{}", converted.yaml);
-                            Ok(())
+                            bt_recorder::typescript::from_yaml(&converted.yaml).map(|source| print!("{source}"))
                         }
                     };
                     if let Err(message) = written {
@@ -553,7 +619,7 @@ fn main() -> ExitCode {
                 };
             }
             let stem = har.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "recorded".into());
-            let out = out.unwrap_or_else(|| har.with_extension("yaml"));
+            let out = out.unwrap_or_else(|| har.with_extension("ts"));
             let delay = match delay {
                 DelayMode::AsRecorded => recorder::Delay::AsRecorded { percent: spread },
                 DelayMode::Fixed => recorder::Delay::Fixed { ms: fixed_ms },
@@ -619,7 +685,7 @@ fn main() -> ExitCode {
         }
         Command::Pack { plan, output, include, params, include_secrets } => {
             let options = bt_plan::pack::Options { output, include, params, include_secrets, engine: env!("CARGO_PKG_VERSION").into() };
-            let result = bt_plan::pack::pack(&plan, &options);
+            let result = project::pack(&plan, &options);
             if matches!(format, Format::Json) {
                 let value = match &result { Ok(packed) => serde_json::to_value(packed), Err(refused) => serde_json::to_value(refused) };
                 println!("{}", serde_json::to_string_pretty(&value.expect("json")).expect("json"));
@@ -654,11 +720,13 @@ fn main() -> ExitCode {
 
 fn check(plan: &std::path::Path, format: Format, strict: bool) -> ExitCode {
     let loaded = bt_plan::check(plan);
+    let typescript = bt_plan::typescript::is_typescript(plan);
     let parameters = parameters::used(&loaded);
     let errors = loaded.diagnostics.iter().filter(|d| d.severity == Severity::Error).count();
     let warnings = loaded.diagnostics.len() - errors;
     match format {
         Format::Text => {
+            if typescript { eprintln!("TypeScript syntax and local imports checked without executing configuration. Resolved configuration is validated on run; use --typecheck for a separate tsc check."); }
             if !parameters.is_empty() { eprintln!("Parameters: {}", parameters.join(", ")); }
             for diagnostic in &loaded.diagnostics {
                 eprintln!("{diagnostic}");
@@ -693,7 +761,7 @@ fn check(plan: &std::path::Path, format: Format, strict: bool) -> ExitCode {
                     })
                 })
                 .collect();
-            println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "errors": errors, "warnings": warnings, "diagnostics": items, "parameters": parameters })).expect("json"));
+            println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "errors": errors, "warnings": warnings, "diagnostics": items, "parameters": parameters, "checks": {"syntax":true,"imports":true,"resolvedConfiguration":!typescript,"typeChecking":false} })).expect("json"));
         }
     }
     if errors > 0 || (strict && warnings > 0) { ExitCode::FAILURE } else { ExitCode::SUCCESS }
@@ -725,9 +793,38 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
         return ExitCode::FAILURE;
     }
     if target.events { println!("{}", serde_json::json!({"type": "phase", "message": "Checking and compiling plan…"})); }
-    let loaded = bt_plan::check(plan);
+    let inputs = match parameters::load(target.params.as_deref(), &target.parameters) {
+        Ok(values) => values,
+        Err(error) => { eprintln!("error: {error}"); return ExitCode::FAILURE; }
+    };
+    if inputs.keys().any(|key| key.starts_with("__bt_secret_")) {
+        eprintln!("reserved parameter prefix; supply runtime credentials with --secret or --secrets");
+        return ExitCode::FAILURE;
+    }
+    let secrets = match parameters::load(target.secrets.as_deref(), &target.secret_values) {
+        Ok(values) => values,
+        Err(_) => { eprintln!("cannot read runtime secrets; expected a name/value mapping or NAME=VALUE override"); return ExitCode::FAILURE; }
+    };
+    for name in secrets.keys() {
+        if name.is_empty() || !name.bytes().enumerate().all(|(i,b)| b.is_ascii_alphabetic() || b == b'_' || (i > 0 && b.is_ascii_digit())) {
+            eprintln!("invalid runtime secret binding name"); return ExitCode::FAILURE;
+        }
+    }
+    let loaded = match project::load_for_execution(plan, &inputs) {
+        Ok(loaded) => loaded,
+        Err(errors) => {
+            for error in errors { eprintln!("{error}"); }
+            return ExitCode::FAILURE;
+        }
+    };
     for diagnostic in &loaded.diagnostics {
         eprintln!("{diagnostic}");
+    }
+    for name in secrets.keys() {
+        if !loaded.required_secrets.contains(name) { eprintln!("runtime secret binding is not declared by the project: {name}"); return ExitCode::FAILURE; }
+    }
+    for name in &loaded.required_secrets {
+        if !secrets.contains_key(name) { eprintln!("missing runtime secret binding: {name}"); return ExitCode::FAILURE; }
     }
     bt_engine::startup::phase("plan checked");
     if loaded.has_errors() {
@@ -736,7 +833,7 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
     }
     let program = match bt_engine::compile_for(&loaded, &bt_engine::Target { test: target.test.as_deref(), profile: target.profile.as_deref(), validate }) {
         Ok(mut program) => {
-            program.params = match parameters::packed(&loaded).and_then(|mut packed| { packed.extend(parameters::load(target.params.as_deref(), &target.parameters)?); Ok(packed) }) {
+            program.params = match parameters::packed(&loaded).and_then(|mut packed| { packed.extend(inputs.clone()); packed.extend(secrets.iter().map(|(k,v)|(format!("__bt_secret_{k}"),v.clone()))); Ok(packed) }) {
                 Ok(values) => values, Err(error) => { eprintln!("error: {error}"); return ExitCode::FAILURE; }
             };
             if let Some(policy) = &target.on_error {
@@ -793,7 +890,7 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
                 print!("{summary}");
             }
             let unwritten = matches!(summary.written, Some(Err(_))) || matches!(summary.csv_written, Some(Err(_)));
-            if (validate && summary.errors() > 0) || unwritten { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+            if (validate && summary.errors() > 0) || summary.script_errors > 0 || unwritten { ExitCode::FAILURE } else { ExitCode::SUCCESS }
         }
         Err(message) => {
             eprintln!("error: {message}");

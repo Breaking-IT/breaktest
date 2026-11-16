@@ -1,0 +1,766 @@
+//! Loopback-only browser transport for the Studio. Files are confined to the opened root.
+use serde_json::{Value, json};
+use std::{
+    collections::VecDeque,
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
+    path::{Component, Path, PathBuf},
+    process::{ChildStdin, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+include!(concat!(env!("OUT_DIR"), "/studio_assets.rs"));
+
+struct State {
+    root: PathBuf,
+    path: PathBuf,
+    authority: String,
+    events: Mutex<(u64, VecDeque<Value>)>,
+    running: AtomicBool,
+    files: Mutex<()>,
+    stdin: Mutex<Option<ChildStdin>>,
+    recording: Mutex<Option<bt_recorder::proxy::Recording>>,
+}
+impl State {
+    fn push(&self, event: &str, payload: Value) {
+        let mut queue = self.events.lock().unwrap();
+        queue.0 += 1;
+        let cursor = queue.0;
+        queue
+            .1
+            .push_back(json!({"cursor": cursor, "event":event, "payload":payload}));
+        while queue.1.len() > 20_000 {
+            queue.1.pop_front();
+        }
+    }
+    fn path(&self, text: &str, writing: bool) -> Result<PathBuf, String> {
+        confined(&self.root, text, writing)
+    }
+}
+
+fn confined(root: &Path, text: &str, writing: bool) -> Result<PathBuf, String> {
+    let input = Path::new(text);
+    if input
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err("parent-directory paths are not allowed".into());
+    }
+    let path = if input.is_absolute() {
+        input.to_path_buf()
+    } else {
+        root.join(input)
+    };
+    if path.exists() {
+        let path = path.canonicalize().map_err(|e| e.to_string())?;
+        return if path.starts_with(root) {
+            Ok(path)
+        } else {
+            Err("path is outside the opened project".into())
+        };
+    }
+    if !writing {
+        return Err(format!("{} does not exist", path.display()));
+    }
+    let mut ancestor = path.as_path();
+    let mut tail = Vec::new();
+    while !ancestor.exists() {
+        tail.push(
+            ancestor
+                .file_name()
+                .ok_or("invalid file path")?
+                .to_os_string(),
+        );
+        ancestor = ancestor.parent().ok_or("invalid file path")?;
+    }
+    let mut resolved = ancestor.canonicalize().map_err(|e| e.to_string())?;
+    if !resolved.starts_with(root) {
+        return Err("path is outside the opened project".into());
+    }
+    for part in tail.into_iter().rev() {
+        resolved.push(part);
+    }
+    Ok(resolved)
+}
+
+pub fn serve(path: &Path, port: u16, open: bool) -> Result<(), String> {
+    let input = path
+        .canonicalize()
+        .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let root = if input.is_dir() {
+        input.clone()
+    } else {
+        input.parent().unwrap().to_path_buf()
+    };
+    let plan = bt_plan::load::resolve(&input);
+    if !ASSETS.iter().any(|(name, _)| *name == "index.html") {
+        return Err("Studio assets are missing; build apps/studio before compiling bt".into());
+    }
+    let listener =
+        TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).map_err(|e| e.to_string())?;
+    let authority = listener
+        .local_addr()
+        .map_err(|e| e.to_string())?
+        .to_string();
+    let url = format!("http://{authority}");
+    let state = Arc::new(State {
+        root,
+        path: plan,
+        authority,
+        events: Mutex::new((0, VecDeque::new())),
+        running: AtomicBool::new(false),
+        files: Mutex::new(()),
+        stdin: Mutex::new(None),
+        recording: Mutex::new(None),
+    });
+    println!("BreakTest Studio: {url}");
+    if open {
+        #[cfg(target_os = "macos")]
+        let result = Command::new("open").arg(&url).spawn();
+        #[cfg(target_os = "windows")]
+        let result = Command::new("cmd").args(["/C", "start", "", &url]).spawn();
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let result = Command::new("xdg-open").arg(&url).spawn();
+        if let Err(error) = result {
+            eprintln!("Open {url} in your browser ({error})");
+        }
+    }
+    let connections = Arc::new(AtomicUsize::new(0));
+    for stream in listener.incoming() {
+        let Ok(stream) = stream else { continue };
+        if connections.fetch_add(1, Ordering::AcqRel) >= 64 {
+            connections.fetch_sub(1, Ordering::AcqRel);
+            continue;
+        }
+        let state = state.clone();
+        let connections = connections.clone();
+        std::thread::spawn(move || {
+            let _ = handle(stream, &state);
+            connections.fetch_sub(1, Ordering::AcqRel);
+        });
+    }
+    Ok(())
+}
+
+fn response(
+    stream: &mut TcpStream,
+    status: u16,
+    content_type: &str,
+    body: &[u8],
+) -> std::io::Result<()> {
+    let reason = match status {
+        200 => "OK",
+        400 => "Bad Request",
+        403 => "Forbidden",
+        404 => "Not Found",
+        409 => "Conflict",
+        _ => "Error",
+    };
+    write!(
+        stream,
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n",
+        body.len()
+    )?;
+    stream.write_all(body)
+}
+fn handle(mut stream: TcpStream, state: &Arc<State>) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut first = String::new();
+    Read::by_ref(&mut reader).take(8192).read_line(&mut first)?;
+    let mut words = first.split_whitespace();
+    let method = words.next().unwrap_or("");
+    let url = words.next().unwrap_or("");
+    let mut host = String::new();
+    let mut origin = None;
+    let mut content_type = String::new();
+    let mut length = 0usize;
+    let mut total = 0;
+    loop {
+        let mut line = String::new();
+        Read::by_ref(&mut reader).take(8192).read_line(&mut line)?;
+        total += line.len();
+        if total > 32_768 {
+            return response(&mut stream, 400, "text/plain", b"headers too large");
+        }
+        if line == "\r\n" || line.is_empty() {
+            break;
+        }
+        if let Some((key, value)) = line.split_once(':') {
+            let value = value.trim();
+            match key.to_ascii_lowercase().as_str() {
+                "host" => host = value.into(),
+                "origin" => origin = Some(value.to_owned()),
+                "content-type" => content_type = value.into(),
+                "content-length" => length = value.parse().unwrap_or(usize::MAX),
+                "transfer-encoding" => {
+                    return response(
+                        &mut stream,
+                        400,
+                        "text/plain",
+                        b"chunked requests are not accepted",
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+    if host != state.authority
+        || origin
+            .as_ref()
+            .is_some_and(|o| o != &format!("http://{}", state.authority))
+    {
+        return response(
+            &mut stream,
+            403,
+            "application/json",
+            br#"{"error":"same-origin requests required"}"#,
+        );
+    }
+    if method == "GET" && url == "/api/session" {
+        return response(
+            &mut stream,
+            200,
+            "application/json",
+            json!({"path":state.path,"root":state.root})
+                .to_string()
+                .as_bytes(),
+        );
+    }
+    if method == "GET" && url.starts_with("/api/events") {
+        let after: u64 = url
+            .split("after=")
+            .nth(1)
+            .and_then(|s| s.split('&').next())
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let queue = state.events.lock().unwrap();
+        let events: Vec<_> = queue
+            .1
+            .iter()
+            .filter(|v| v["cursor"].as_u64().unwrap_or(0) > after)
+            .cloned()
+            .collect();
+        return response(
+            &mut stream,
+            200,
+            "application/json",
+            json!({"cursor":queue.0,"events":events})
+                .to_string()
+                .as_bytes(),
+        );
+    }
+    if method == "POST" && url.starts_with("/api/") {
+        if !content_type.starts_with("application/json") || length > 16 * 1024 * 1024 {
+            return response(
+                &mut stream,
+                400,
+                "application/json",
+                br#"{"error":"bounded application/json body required"}"#,
+            );
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body)?;
+        let result = serde_json::from_slice::<Value>(&body)
+            .map_err(|e| e.to_string())
+            .and_then(|args| dispatch(state, &url[5..], &args));
+        let (status, value) = match result {
+            Ok(v) => (200, v),
+            Err(e) => (400, json!({"error":e})),
+        };
+        return response(
+            &mut stream,
+            status,
+            "application/json",
+            value.to_string().as_bytes(),
+        );
+    }
+    if method == "GET" {
+        let name = url.split('?').next().unwrap_or("").trim_start_matches('/');
+        let name = if name.is_empty() { "index.html" } else { name };
+        if let Some((_, bytes)) = ASSETS.iter().find(|(p, _)| *p == name) {
+            let mime = if name.ends_with(".html") {
+                "text/html; charset=utf-8"
+            } else if name.ends_with(".js") {
+                "text/javascript"
+            } else if name.ends_with(".css") {
+                "text/css"
+            } else if name.ends_with(".svg") {
+                "image/svg+xml"
+            } else if name.ends_with(".png") {
+                "image/png"
+            } else if name.ends_with(".woff2") {
+                "font/woff2"
+            } else {
+                "application/octet-stream"
+            };
+            return response(&mut stream, 200, mime, bytes);
+        }
+    }
+    response(
+        &mut stream,
+        404,
+        "application/json",
+        br#"{"error":"not found"}"#,
+    )
+}
+
+fn arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
+    args[key].as_str().ok_or_else(|| format!("missing {key}"))
+}
+fn checked(loaded: bt_plan::Loaded) -> Value {
+    json!({"name":loaded.plan.as_ref().map(|p|&p.name),"diagnostics":loaded.diagnostics,
+        "outline":bt_plan::outline::outline(&loaded),"tests":loaded.plan.as_ref().map(|p|p.tests.keys().map(|k|(k,true)).collect::<Vec<_>>()).unwrap_or_default(),"root":loaded.root})
+}
+fn dispatch(state: &Arc<State>, command: &str, args: &Value) -> Result<Value, String> {
+    // Serialize browser read/compare/write sequences across tabs.
+    let _files = if matches!(command, "save_plan" | "write_script" | "delete_file") {
+        Some(state.files.lock().unwrap())
+    } else {
+        None
+    };
+    match command {
+        "initial_path" => Ok(json!(state.path)),
+        "open_plan" => {
+            let path = state.path(arg(args, "path")?, false)?;
+            let path = bt_plan::load::resolve(&path);
+            let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+            Ok(json!({"path":path,"text":text,"checked":checked(bt_plan::check_text(&path,&text))}))
+        }
+        "check_files" => {
+            let path = state.path(arg(args, "plan")?, false)?;
+            let mut buffers = bt_plan::Buffers::new();
+            if let Some(values) = args["buffers"].as_object() {
+                for (key, value) in values {
+                    buffers.insert(
+                        state.path(key, true)?,
+                        value.as_str().ok_or("buffer must be text")?.into(),
+                    );
+                }
+            }
+            Ok(checked(bt_plan::check_buffers(&path, buffers)))
+        }
+        "read_file" => Ok(json!(
+            fs::read_to_string(state.path(arg(args, "path")?, false)?).map_err(|e| e.to_string())?
+        )),
+        "save_plan" => {
+            let path = state.path(arg(args, "path")?, true)?;
+            if let Some(expected) = args["expected"].as_str() {
+                let current = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                if current != expected {
+                    return Err("file changed on disk; reload before saving".into());
+                }
+            } else if path.exists() {
+                return Err("file already exists; read it before saving".into());
+            }
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            fs::write(path, arg(args, "text")?).map_err(|e| e.to_string())?;
+            Ok(Value::Null)
+        }
+        "delete_file" => {
+            fs::remove_file(state.path(arg(args, "path")?, false)?).map_err(|e| e.to_string())?;
+            Ok(Value::Null)
+        }
+        "list_files" => {
+            let root = state.path(arg(args, "dir")?, false)?;
+            Ok(Value::Array(list_files(&root, &root, 0, &mut 5000)))
+        }
+        "read_script" | "write_script" => {
+            let plan = state.path(arg(args, "plan")?, false)?;
+            let candidate = plan.parent().unwrap().join(arg(args, "reference")?);
+            let path = state.path(&candidate.to_string_lossy(), command == "write_script")?;
+            if command == "read_script" {
+                return Ok(json!(fs::read_to_string(path).map_err(|e| e.to_string())?));
+            }
+            let current = fs::read_to_string(&path).ok();
+            if current.as_deref() != args["expected"].as_str() {
+                return Err("script changed on disk; reload before saving".into());
+            }
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            fs::write(&path, arg(args, "text")?).map_err(|e| e.to_string())?;
+            Ok(json!(path))
+        }
+        "start" => start(state, args),
+        "stop" => {
+            if let Some(stdin) = state.stdin.lock().unwrap().as_mut() {
+                writeln!(stdin, "stop").map_err(|e| e.to_string())?;
+            }
+            Ok(Value::Null)
+        }
+        "record_start" => {
+            let mut current = state.recording.lock().unwrap();
+            if current.is_some() {
+                return Err("a recording is already running".into());
+            }
+            let mut options = bt_recorder::proxy::ProxyOptions::new(
+                args["port"]
+                    .as_u64()
+                    .unwrap_or(8888)
+                    .try_into()
+                    .map_err(|_| "invalid port")?,
+            );
+            let hosts = |key: &str| {
+                args[key]
+                    .as_str()
+                    .unwrap_or("")
+                    .split([',', ' ', '\n'])
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            };
+            options.include = hosts("include");
+            options.exclude = hosts("exclude");
+            let recording = bt_recorder::proxy::start(options)?;
+            let result =
+                json!({"address":recording.address.to_string(),"caPath":recording.ca_path()});
+            *current = Some(recording);
+            Ok(result)
+        }
+        "record_mark" => {
+            state
+                .recording
+                .lock()
+                .unwrap()
+                .as_ref()
+                .ok_or("no recording is active")?
+                .mark(arg(args, "name")?);
+            Ok(Value::Null)
+        }
+        "record_status" => Ok(json!(
+            state
+                .recording
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|r| r.requests())
+                .unwrap_or(0)
+        )),
+        "record_stop" | "record_cancel" => {
+            let recording = state
+                .recording
+                .lock()
+                .unwrap()
+                .take()
+                .ok_or("no recording is active")?;
+            let text = recording.stop();
+            if command == "record_cancel" {
+                return Ok(Value::Null);
+            }
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|e| e.to_string())?
+                .as_nanos();
+            let path = state.root.join(format!("recording-{stamp}.har"));
+            fs::write(&path, text).map_err(|e| e.to_string())?;
+            Ok(json!(path))
+        }
+        "har_analyze" | "har_correlations" | "har_import" => {
+            let path = state.path(arg(args, "path")?, false)?;
+            let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+            let har = bt_recorder::har::parse(&text)?;
+            if command == "har_analyze" {
+                return serde_json::to_value(bt_recorder::har::analyze(&har))
+                    .map_err(|e| e.to_string());
+            }
+            let mut options: bt_recorder::har::Options =
+                serde_json::from_value(args["options"].clone()).map_err(|e| e.to_string())?;
+            options.correlation.rule_files = options
+                .correlation
+                .rule_files
+                .iter()
+                .map(|p| state.path(&p.to_string_lossy(), false))
+                .collect::<Result<_, _>>()?;
+            if command == "har_correlations" {
+                return serde_json::to_value(bt_recorder::har::proposals(&har, &options)?)
+                    .map_err(|e| e.to_string());
+            }
+            let out = state.path(arg(args, "out")?, true)?;
+            if out.exists() {
+                return Err("output already exists".into());
+            }
+            let converted = bt_recorder::har::import(&path, &out, &options)?;
+            Ok(
+                json!({"path":out,"requests":converted.requests,"transactions":converted.transactions,"notes":converted.notes}),
+            )
+        }
+        "curl_import" => {
+            let out = state.path(arg(args, "out")?, true)?;
+            if out.exists() {
+                return Err("output already exists".into());
+            }
+            let converted =
+                bt_recorder::curl::convert(arg(args, "text")?, &state.root, arg(args, "name")?)?;
+            bt_recorder::har::write(&out, &converted)?;
+            Ok(
+                json!({"path":out,"requests":converted.requests,"transactions":converted.transactions,"notes":converted.notes}),
+            )
+        }
+        "jmx_import" => {
+            let path = state.path(arg(args, "path")?, false)?;
+            let out = bt_import::folder_beside(&path);
+            let imported = bt_import::import_typescript(&path, &out)?;
+            Ok(
+                json!({"path":out.join("breaktest.config.ts"),"summary":imported.report.summary(),"report":imported.report}),
+            )
+        }
+        "recorded_read" => {
+            let plan = state.path(arg(args, "plan")?, false)?;
+            let recording = bt_recorder::recorded::load(
+                &bt_recorder::recorded::dir_for(&plan),
+                arg(args, "id")?,
+            )?;
+            let mut value = serde_json::to_value(&recording).map_err(|e| e.to_string())?;
+            let shown = |body: &bt_recorder::recorded::Body| {
+                let mut v = json!({"mimeType":body.mime_type,"size":body.size});
+                if let Some(text) = body.as_text() {
+                    let mut end = text.len().min(2 * 1024 * 1024);
+                    while !text.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    v["text"] = json!(&text[..end]);
+                    v["truncated"] = json!(end < text.len());
+                } else {
+                    v["binary"] = json!(true);
+                }
+                v
+            };
+            value["request"]["body"] = recording
+                .request
+                .body
+                .as_ref()
+                .map(shown)
+                .unwrap_or(Value::Null);
+            value["response"]["body"] = recording
+                .response
+                .body
+                .as_ref()
+                .map(shown)
+                .unwrap_or(Value::Null);
+            Ok(value)
+        }
+        "recorded_status" | "recorded_clean" => {
+            let plan = state.path(arg(args, "plan")?, false)?;
+            let buffers = args["buffers"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(k, v)| {
+                    Ok((
+                        state.path(k, true)?,
+                        v.as_str().ok_or("invalid buffer")?.to_owned(),
+                    ))
+                })
+                .collect::<Result<bt_plan::Buffers, String>>()?;
+            let (used, errors) = if bt_plan::typescript::is_typescript(&plan) {
+                match bt_plan::typescript::prepare_buffers(&plan, buffers) {
+                    Ok(project) => {
+                        let (used, dynamic) = project.recording_uses();
+                        (used, dynamic)
+                    }
+                    Err(_) => (vec![], true),
+                }
+            } else {
+                let loaded = bt_plan::check_buffers(&plan, buffers);
+                (
+                    loaded.rec_uses(),
+                    loaded.has_errors() || loaded.plan.is_none(),
+                )
+            };
+            let status =
+                bt_recorder::recorded::status(&bt_recorder::recorded::dir_for(&plan), &used);
+            if command == "recorded_clean" {
+                if errors {
+                    return Err("fix plan errors before cleaning recordings".into());
+                }
+                bt_recorder::recorded::remove(Path::new(&status.dir), &status.orphaned)?;
+                return Ok(json!(status.orphaned));
+            }
+            let mut value = serde_json::to_value(status).map_err(|e| e.to_string())?;
+            value["planErrors"] = json!(errors);
+            Ok(value)
+        }
+        "rules_files" => {
+            let path = state.root.join("correlation-rules.json");
+            Ok(if path.exists() {
+                json!([path])
+            } else {
+                json!([])
+            })
+        }
+        "rules_load" => {
+            let path = state.root.join("correlation-rules.json");
+            let data = fs::read_to_string(&path)
+                .ok()
+                .map(|s| serde_json::from_str::<Value>(&s))
+                .transpose()
+                .map_err(|e| e.to_string())?;
+            Ok(
+                json!({"builtin":serde_json::from_str::<Value>(bt_recorder::correlate::BUILTIN_RULES).map_err(|e|e.to_string())?,"user":{"path":"","data":null,"error":"User-wide rules are managed in the desktop app"},"project":{"path":path,"data":data}}),
+            )
+        }
+        "rules_save" => {
+            if arg(args, "scope")? != "project" {
+                return Err("browser rules are scoped to the opened project".into());
+            }
+            bt_recorder::correlate::parse_rules(&args["data"].to_string())?;
+            let path = state.root.join("correlation-rules.json");
+            fs::write(
+                &path,
+                serde_json::to_string_pretty(&args["data"]).map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(json!(path))
+        }
+        "rules_test" => {
+            let rules = bt_recorder::correlate::parse_rules(
+                &json!({"rules":[args["rule"].clone()]}).to_string(),
+            )?;
+            Ok(json!(
+                rules
+                    .first()
+                    .map(|r| bt_recorder::correlate::sample_values(
+                        r,
+                        args["sample"].as_str().unwrap_or("")
+                    ))
+                    .unwrap_or_default()
+            ))
+        }
+        "agent_list" => Ok(json!([])),
+        _ => Err(format!(
+            "Studio command {command} is not available in the browser transport"
+        )),
+    }
+}
+fn list_files(root: &Path, dir: &Path, depth: usize, budget: &mut usize) -> Vec<Value> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return vec![];
+    };
+    let mut out = vec![];
+    for entry in entries.flatten() {
+        if *budget == 0 {
+            break;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || matches!(name.as_str(), "target" | "node_modules") {
+            continue;
+        }
+        let Ok(meta) = entry.file_type() else {
+            continue;
+        };
+        if meta.is_symlink() {
+            continue;
+        }
+        *budget -= 1;
+        let path = entry.path();
+        let children = if meta.is_dir() && depth < 8 {
+            list_files(root, &path, depth + 1, budget)
+        } else {
+            vec![]
+        };
+        let metadata = entry.metadata().ok();
+        out.push(json!({"name":name,"path":path.strip_prefix(root).unwrap().to_string_lossy().replace('\\',"/"),"dir":meta.is_dir(),"size":metadata.as_ref().map(|m|m.len()).unwrap_or(0),"children":children}));
+    }
+    out.sort_by(|a, b| {
+        b["dir"]
+            .as_bool()
+            .cmp(&a["dir"].as_bool())
+            .then_with(|| a["name"].as_str().cmp(&b["name"].as_str()))
+    });
+    out
+}
+fn start(state: &Arc<State>, args: &Value) -> Result<Value, String> {
+    let path = state.path(arg(args, "path")?, false)?;
+    let csv = args["csv"]
+        .as_str()
+        .map(|s| state.path(s, true))
+        .transpose()?;
+    if state.running.swap(true, Ordering::AcqRel) {
+        return Err("a run is already active".into());
+    }
+    let result = (|| {
+        let mut command = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+        command
+            .args([
+                "--format",
+                "json",
+                if args["validate"].as_bool().unwrap_or(false) {
+                    "validate"
+                } else {
+                    "run"
+                },
+            ])
+            .arg(path)
+            .arg("--control");
+        if let Some(test) = args["test"].as_str() {
+            command.args(["--test", test]);
+        }
+        if let Some(policy) = args["onError"].as_str() {
+            command.args(["--on-error", policy]);
+        }
+        if args["thinkTime"].as_bool() == Some(true) && args["validate"].as_bool() == Some(true) {
+            command.arg("--think-time");
+        }
+        if let Some(csv) = csv {
+            command.arg("--csv").arg(csv);
+        }
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        *state.stdin.lock().unwrap() = child.stdin.take();
+        let out = child.stdout.take().unwrap();
+        let err = child.stderr.take().unwrap();
+        let state = state.clone();
+        std::thread::spawn(move || {
+            let logs = state.clone();
+            let log_thread = std::thread::spawn(move || {
+                for line in BufReader::new(err).lines().map_while(Result::ok) {
+                    logs.push("bt-log", json!(line));
+                }
+            });
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                match serde_json::from_str(&line) {
+                    Ok(value) => state.push("bt-event", value),
+                    Err(_) => state.push("bt-log", json!(line)),
+                }
+            }
+            let code = child.wait().ok().and_then(|s| s.code());
+            let _ = log_thread.join();
+            *state.stdin.lock().unwrap() = None;
+            state.running.store(false, Ordering::Release);
+            state.push("bt-exit", json!(code));
+        });
+        Ok(Value::Null)
+    })();
+    if result.is_err() {
+        state.running.store(false, Ordering::Release);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn paths_cannot_escape_project() {
+        let root = std::env::temp_dir().canonicalize().unwrap();
+        assert!(confined(&root, "../escape", true).is_err());
+        assert!(confined(&root, "/etc/passwd", false).is_err());
+        assert!(
+            confined(&root, "new/project/flow.ts", true)
+                .unwrap()
+                .starts_with(root)
+        );
+    }
+}
