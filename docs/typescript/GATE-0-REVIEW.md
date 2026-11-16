@@ -4,6 +4,26 @@ Date: 2026-11-16. Scope: TS-00 execution contracts and TS-01 reproducible baseli
 This document records the coordinator's review and acceptance targets. It does not claim
 that the proposed TypeScript runtime exists or meets these targets.
 
+## CPU acceptance amendment — 2026-11-16
+
+The user explicitly changed CPU acceptance after the original YAML-relative gates failed,
+and selected **at least 20% lower CPU per successful request than Gatling** before replacement
+comparison results. The CPU gate is now `TS CPU/successful request <= 0.80 * Gatling
+CPU/successful request` on equivalent audited workloads. The two YAML-relative CPU targets
+below remain historical targets and diagnostics, not current CPU blockers. Their failed
+measurements are not retroactively passes.
+
+Use fresh alternating paired runs with identical request mix, checks/extraction, protocol,
+concurrency, pacing and successful-work accounting. Pin source/binary/tool versions and
+report individual ratios and dispersion; noisy or unaudited evidence is inconclusive. Report
+startup-inclusive and steady CPU separately so JVM startup does not create the apparent
+advantage. Compare the mixed HTTPS and cheap-request cases; do not extrapolate a mixed-case
+win to every workload. Existing cross-batch or differing-protocol numbers are exploratory.
+
+If this CPU gate passes, further CPU optimization may be deferred and tracked as follow-up.
+This amendment does not waive correctness, memory, throughput, Studio workflow or YAML
+retirement requirements, and does not authorize feature expansion before the Gate 2 review.
+
 ## Performance budgets fixed before implementation measurements
 
 These are engineering acceptance targets for Gate 2, not extrapolations from historical
