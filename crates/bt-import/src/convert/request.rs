@@ -425,12 +425,6 @@ impl Converter<'_> {
                 scope.request_settings.insert("auth".into(),json!(auth));
                 if element.flag("AuthManager.clearEachIteration",false){notes.push("clearing cached Digest challenges each iteration needs review".into());}
             }
-            "CacheManager"=>{
-                scope.request_settings.insert("cache".into(),json!(true));
-                if element.flag("clearEachIteration",false){notes.push("cache clearing each iteration needs review".into());}
-                if !element.flag("useExpires",false){scope.request_settings.insert("cacheExpires".into(),json!(false));}
-                if element.given("maxSize").is_some(){notes.push("cache size limit is not converted".into());}
-            }
             _=>unreachable!(),
         }
         self.record(element,if notes.is_empty(){Outcome::Converted}else{Outcome::Review(notes.join("; "))});

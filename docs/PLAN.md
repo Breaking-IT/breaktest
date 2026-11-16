@@ -135,7 +135,7 @@ Everything a user owns; all else (compiled plan, scripts, buffers) is shared per
 | Metrics | nothing | each sample goes straight to the worker's queue for the writer |
 | Script state | nothing | scripts are shared and read/write `vars` |
 
-- **Lifecycle:** a new user each iteration drops cookies, connections, TLS tickets and HTTP caches.
+- **Lifecycle:** a new user each iteration drops cookies, connections and TLS tickets. There is no emulated browser cache: every request is sent as written.
 - **Open:** whether `vars` reset each iteration. Proposal: keep for a continuing user, reset for a new user (JMeter always keeps them).
 
 ### Connection memory

@@ -15,8 +15,6 @@ use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static ORDERS: AtomicU64 = AtomicU64::new(1000);
-/// How often the cache test routes were really asked.
-static CACHE_HITS: AtomicU64 = AtomicU64::new(0);
 
 fn md5_hex(text: &str) -> String {
     use md5::Digest;
@@ -87,21 +85,18 @@ async fn handle(request: Request<Incoming>) -> Result<Response<Full<Bytes>>, Inf
                 Response::builder().status(StatusCode::UNAUTHORIZED).header("www-authenticate", "Digest realm=\"shop\", qop=\"auth\", nonce=\"f00dbabe\", opaque=\"0p\"").body(Full::new(Bytes::new())).unwrap()
             }
         }
-        // Changes never: a client that kept the tag gets 304.
-        ("GET", "/cached/tag") => {
-            CACHE_HITS.fetch_add(1, Ordering::Relaxed);
+        // Changes never: a request that sends the tag back gets 304.
+        ("GET", "/conditional/tag") => {
             if if_none_match == "\"v1\"" {
                 Response::builder().status(StatusCode::NOT_MODIFIED).header("etag", "\"v1\"").body(Full::new(Bytes::new())).unwrap()
             } else {
                 Response::builder().header("etag", "\"v1\"").header("content-type", "application/json").body(Full::new(Bytes::from_static(b"{\"logo\":true}"))).unwrap()
             }
         }
-        // May be reused for a minute without asking.
-        ("GET", "/cached/fresh") => {
-            CACHE_HITS.fetch_add(1, Ordering::Relaxed);
+        // Says it may be reused for a minute; every request still reaches the server.
+        ("GET", "/conditional/fresh") => {
             Response::builder().header("cache-control", "max-age=60").header("content-type", "application/json").body(Full::new(Bytes::from_static(b"{\"style\":true}"))).unwrap()
         }
-        ("GET", "/cached/hits") => json(StatusCode::OK, format!(r#"{{"hits":{}}}"#, CACHE_HITS.load(Ordering::Relaxed))),
         ("POST", "/api/checkout") => {
             let valid = serde_json::from_slice::<serde_json::Value>(&body).is_ok_and(|v| v.get("email").is_some());
             if !valid {

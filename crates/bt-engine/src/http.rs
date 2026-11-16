@@ -5,7 +5,7 @@
 
 use crate::lean::{Buffers, Failure, LeanConn};
 use crate::lean_h2::LeanH2;
-use crate::settings::{Cached, Challenge, Credentials, HttpSettings};
+use crate::settings::{Challenge, Credentials, HttpSettings};
 use bytes::{Bytes, BytesMut};
 use http::header::{ACCEPT_ENCODING, CONTENT_ENCODING, COOKIE, HOST, LOCATION, SET_COOKIE};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request};
@@ -281,8 +281,6 @@ pub struct Client {
     settings: Arc<HttpSettings>,
     /// Digest challenges this user has seen, by server.
     challenges: RefCell<HashMap<String, Challenge>>,
-    /// This user's cache, by URL.
-    cache: RefCell<HashMap<String, Cached>>,
     /// Keep the request and response heads of every exchange (validation runs).
     pub capture: std::cell::Cell<bool>,
 }
@@ -352,7 +350,7 @@ fn fields(pseudo: &[(&str, &str)], headers: &HeaderMap) -> String {
 
 impl Client {
     pub fn new(tls: Arc<Tls>, dns: Dns, settings: Arc<HttpSettings>, use_cookies: bool, connect_timeout: Duration) -> Client {
-        Client { tls, net: dns, idle: RefCell::new(HashMap::new()), dedicated: RefCell::new(HashSet::new()), cookies: RefCell::new(Vec::new()), use_cookies, connect_timeout, settings, challenges: RefCell::new(HashMap::new()), cache: RefCell::new(HashMap::new()), capture: std::cell::Cell::new(false) }
+        Client { tls, net: dns, idle: RefCell::new(HashMap::new()), dedicated: RefCell::new(HashSet::new()), cookies: RefCell::new(Vec::new()), use_cookies, connect_timeout, settings, challenges: RefCell::new(HashMap::new()), capture: std::cell::Cell::new(false) }
     }
 
     /// Become a new user: no connections, no cookies.
@@ -361,7 +359,6 @@ impl Client {
         self.dedicated.borrow_mut().clear();
         self.cookies.borrow_mut().clear();
         self.challenges.borrow_mut().clear();
-        self.cache.borrow_mut().clear();
     }
 
     /// Sends a request and reads the whole response, following redirects when asked.
@@ -373,12 +370,6 @@ impl Client {
         let mut received = 0;
         let mut elapsed = Duration::ZERO;
         let mut first_started = None;
-        // A cached copy that is still fresh is used without asking the server.
-        let cacheable = request.route.as_deref().unwrap_or(&self.settings).cache && request.method == Method::GET;
-        if cacheable && request.route.as_deref().unwrap_or(&self.settings).cache_expires && self.cache.borrow().get(request.url.as_str()).is_some_and(|c| c.fresh_until.is_some_and(|until| until > Instant::now())) {
-            let wire = self.capture.get().then(|| Wire { protocol: "cache", request: format!("GET {} (not sent: the cached copy is still fresh)\n", request.url), response: "304 from the user's cache\n".into() });
-            return Ok(Response { elapsed: Duration::ZERO, stats: None, status: 304, headers: HeaderMap::new(), body: Bytes::new(), latency: Duration::ZERO, connect: None, sent: 0, received: 0, http2: false, wire });
-        }
         let mut challenged = false;
         for _ in 0..10 {
             let mut response = self.once(request, mode, started).await?;
@@ -394,24 +385,6 @@ impl Client {
                     connect = connect.or(response.connect);
                     self.challenges.borrow_mut().insert(request.url.authority().to_owned(), challenge);
                     continue;
-                }
-            }
-            if cacheable && (response.status == 200 || response.status == 304) {
-                match Cached::from_response(&response.headers) {
-                    Some(entry) => {
-                        // A 304 only confirms what was stored; keep its validators when it repeats none.
-                        let mut cache = self.cache.borrow_mut();
-                        let previous = cache.remove(request.url.as_str());
-                        let entry = match (response.status, previous) {
-                            (304, Some(old)) => Cached { etag: entry.etag.or(old.etag), last_modified: entry.last_modified.or(old.last_modified), fresh_until: entry.fresh_until },
-                            _ => entry,
-                        };
-                        cache.insert(request.url.as_str().to_owned(), entry);
-                    }
-                    None if response.status == 200 => {
-                        self.cache.borrow_mut().remove(request.url.as_str());
-                    }
-                    None => {}
                 }
             }
             connect = connect.or(response.connect);
@@ -1163,17 +1136,6 @@ impl Client {
             };
             if let Some(value) = value {
                 headers.insert(http::header::AUTHORIZATION, HeaderValue::from_str(&value).map_err(|_| "the credentials contain characters that cannot be sent")?);
-            }
-        }
-        if request.route.as_deref().unwrap_or(&self.settings).cache && request.method == Method::GET {
-            // Ask whether the stored copy is still current.
-            if let Some(entry) = self.cache.borrow().get(request.url.as_str()) {
-                if let Some(value) = entry.etag.as_deref().and_then(|v| HeaderValue::from_str(v).ok()) {
-                    headers.insert(http::header::IF_NONE_MATCH, value);
-                }
-                if let Some(value) = entry.last_modified.as_deref().and_then(|v| HeaderValue::from_str(v).ok()) {
-                    headers.insert(http::header::IF_MODIFIED_SINCE, value);
-                }
             }
         }
         if self.use_cookies && !headers.contains_key(COOKIE)

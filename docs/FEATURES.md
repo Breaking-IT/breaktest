@@ -326,20 +326,19 @@ built yet.
     sourceAddress: 127.0.0.1
     hosts: {service.test: 127.0.0.1}
     auth: [{url: 'https://${host}/', username: '${user}', password: '${password}'}]
-    cache: true
-    cacheExpires: false
 ```
-Requests can override proxy, source address, fixed host addresses, authentication and
-cache settings. Auth URL prefixes and credentials accept variables; an empty prefix matches every URL. An empty auth list
+Requests can override proxy, source address, fixed host addresses and authentication. Auth URL prefixes and credentials accept variables; an empty prefix matches every URL. An empty auth list
 clears inherited authentication. Fixed hosts merge with the profile's. Proxy and source-address
 settings must be literal; HTTP proxies support Basic proxy authentication and HTTPS
-CONNECT. `cacheExpires: false` keeps conditional revalidation but disables fresh-cache
-shortcuts. Cache defaults to disabled, and expires handling defaults to enabled.
+CONNECT. There is no browser cache: every request is sent as written, and conditional
+headers (`If-None-Match`, `If-Modified-Since`, `Cache-Control`) are ordinary headers that the
+engine neither adds nor drops. The former `cache` and `cacheExpires` keys are rejected with a
+message to delete them.
 
 JMX import maps scoped HTTP defaults, sampler proxy/source settings, static DNS mappings,
-Basic/Digest authorization, cache enablement/expires behavior, response processing and
-ignore policies. Custom DNS resolvers, DNS/auth/cache reset-on-iteration options, cache
-size limits, constrained auth realms/domains, dynamic proxy/source values and response-MD5
+Basic/Digest authorization, response processing and ignore policies. An HTTP Cache Manager
+is dropped with a note in the import report. Custom DNS resolvers, DNS/auth
+reset-on-iteration options, constrained auth realms/domains, dynamic proxy/source values and response-MD5
 modes receive explicit review notes. Legacy BASIC_DIGEST authorization maps to Basic with
 a review note; unsupported auth mechanisms remain review items. Manager settings stay in
 their original scope and do not leak into sibling thread groups. Embedded-resource
