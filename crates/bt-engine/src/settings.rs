@@ -1,12 +1,10 @@
 //! Connection settings shared by all users of a run (proxy, fixed host addresses, source
-//! address), and the per-user pieces that go with authorization and caching.
+//! address), and the per-user pieces that go with authorization.
 
-use http::HeaderMap;
 use md5::{Digest as _, Md5};
 use sha2::Sha256;
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::time::{Duration, Instant};
 
 #[derive(Default, Clone, PartialEq, Eq)]
 pub struct HttpSettings {
@@ -18,9 +16,6 @@ pub struct HttpSettings {
     pub proxy: Option<ProxySetting>,
     /// Host names with a fixed address instead of a DNS lookup.
     pub hosts: HashMap<String, IpAddr>,
-    /// Give each user a cache for unchanged resources.
-    pub cache: bool,
-    pub cache_expires: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -154,33 +149,6 @@ impl Challenge {
             out.push_str(&format!(", opaque=\"{opaque}\""));
         }
         out
-    }
-}
-
-/// What a user's cache remembers about a resource.
-pub struct Cached {
-    pub etag: Option<String>,
-    pub last_modified: Option<String>,
-    /// Until when the resource may be used without asking the server.
-    pub fresh_until: Option<Instant>,
-}
-
-impl Cached {
-    /// What to remember from a response; `None` when it may not be cached or cannot be
-    /// revalidated.
-    pub fn from_response(headers: &HeaderMap) -> Option<Cached> {
-        let get = |name: &str| headers.get(name).and_then(|v| v.to_str().ok()).map(str::to_owned);
-        let control = get("cache-control").unwrap_or_default().to_ascii_lowercase();
-        if control.contains("no-store") {
-            return None;
-        }
-        let max_age = control.split(',').find_map(|part| part.trim().strip_prefix("max-age=")).and_then(|v| v.parse::<u64>().ok());
-        let fresh_until = max_age.filter(|age| *age > 0 && !control.contains("no-cache")).map(|age| Instant::now() + Duration::from_secs(age));
-        let (etag, last_modified) = (get("etag"), get("last-modified"));
-        if etag.is_none() && last_modified.is_none() && fresh_until.is_none() {
-            return None;
-        }
-        Some(Cached { etag, last_modified, fresh_until })
     }
 }
 

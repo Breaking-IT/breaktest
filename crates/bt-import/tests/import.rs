@@ -226,10 +226,13 @@ fn wp1_transport_managers_and_reporting_keep_their_scope() {
     let source=bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();let imported=bt_import::convert(&source,None,"wp1");
     let plan=bt_plan::source::Source::parse(&imported.yaml).unwrap_or_else(|e|panic!("{}",e.message)).value;
     let a=&plan["flows"]["users"]["steps"][0]["request"];let b=&plan["flows"]["other"]["steps"][0]["request"];
-    assert_eq!(a["hosts"]["app.test"],"127.0.0.1");assert_eq!(a["auth"][0]["mechanism"],"digest");assert_eq!(a["cache"],true);assert_eq!(a["proxy"]["url"],"http://127.0.0.1:8080");assert_eq!(a["sourceAddress"],"127.0.0.1");assert_eq!(a["response"],"keepOnError");assert_eq!(a["report"],"onError");
+    assert_eq!(a["hosts"]["app.test"],"127.0.0.1");assert_eq!(a["auth"][0]["mechanism"],"digest");assert!(a["cache"].is_null()&&a["cacheExpires"].is_null());assert_eq!(a["proxy"]["url"],"http://127.0.0.1:8080");assert_eq!(a["sourceAddress"],"127.0.0.1");assert_eq!(a["response"],"keepOnError");assert_eq!(a["report"],"onError");
     assert!(b["hosts"].is_null()&&b["auth"].is_null()&&b["cache"].is_null());
     let checked=bt_plan::check_text(std::path::Path::new("/tmp/wp1-import.yaml"),&imported.yaml);assert!(!checked.has_errors(),"{:?}",checked.diagnostics);
-    for class in ["DNSCacheManager","AuthManager","CacheManager"] {assert_eq!(imported.report.elements[class].converted,1);}
+    for class in ["DNSCacheManager","AuthManager"] {assert_eq!(imported.report.elements[class].converted,1);}
+    // The HTTP Cache Manager is dropped with a note: requests are sent as written.
+    let cache=&imported.report.elements["CacheManager"];assert_eq!((cache.converted,cache.unsupported),(0,1));
+    assert!(imported.report.unsupported.iter().any(|n|n.element=="CacheManager"&&n.reason.contains("does not emulate a browser cache")),"{:?}",imported.report.unsupported);
 }
 
 #[test]

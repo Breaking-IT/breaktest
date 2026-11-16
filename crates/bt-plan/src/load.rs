@@ -153,10 +153,15 @@ impl Loaded {
                     .collect();
                 let message = friendly(&error.inner().to_string());
                 // serde reports an unknown key at its parent; point at the key itself.
-                if let Some(key) = quoted_after(&message, "unknown key ")
-                    && path.last() != Some(&key) {
+                let mut message = message;
+                if let Some(key) = quoted_after(&message, "unknown key ") {
+                    if let Some(help) = removed(&key) {
+                        message = help;
+                    }
+                    if path.last() != Some(&key) {
                         path.push(key);
                     }
+                }
                 self.report(Severity::Error, "schema", file, &path, message);
                 None
             }
@@ -168,6 +173,14 @@ fn quoted_after(message: &str, prefix: &str) -> Option<String> {
     let rest = &message[message.find(prefix)? + prefix.len()..];
     let rest = rest.strip_prefix('`')?;
     Some(rest[..rest.find('`')?].to_owned())
+}
+
+/// What to say about a key that BreakTest used to accept and no longer does.
+fn removed(key: &str) -> Option<String> {
+    match key {
+        "cache" | "cacheExpires" => Some(format!("`{key}` was removed: BreakTest no longer emulates a browser cache; delete this key")),
+        _ => None,
+    }
 }
 
 /// serde's wording, turned into what a plan author needs to read.

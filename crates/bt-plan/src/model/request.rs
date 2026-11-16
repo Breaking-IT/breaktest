@@ -11,12 +11,6 @@ pub struct Request {
     /// Scoped fixed host addresses, merged over the profile's.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub hosts: Map<String>,
-    /// Override the profile's browser-cache setting for this request.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache: Option<bool>,
-    /// Honor cache freshness headers (default true); false always revalidates.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_expires: Option<bool>,
     /// Response body retention: discard, keep, or keepOnError. Omitted: keep only for analysis/validation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response: Option<ResponsePolicy>,
