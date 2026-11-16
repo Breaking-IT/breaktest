@@ -94,6 +94,7 @@ fn card_preprocessor_updates_the_wire_body_with_valid_luhn_numbers() {
             .run(
                 0,
                 &Call {
+                    params: None,
                     vars: &vars,
                     extra: &extra,
                     slots: &slots,

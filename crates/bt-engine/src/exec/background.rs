@@ -363,3 +363,36 @@ impl<'p> User<'p> {
         background.clear();
     }
 }
+
+impl<'p> User<'p> {
+    pub(super) async fn start_js_background(&self,flow:&'p crate::program::JsFlow,options:serde_json::Value,callback:v8::Global<v8::Function>,child:v8::Global<v8::Object>)->Result<String,String>{
+        let background=self.background.as_ref().ok_or("background engine unavailable")?;
+        let me=self.me.upgrade().ok_or("background user unavailable")?;
+        let key_text=options.get("key").and_then(serde_json::Value::as_str).filter(|s|!s.is_empty()).ok_or("background requires a stable key")?.to_owned();
+        let key={let mut keys=self.js_background_keys.borrow_mut();let next=keys.len()+1;*keys.entry(key_text.clone()).or_insert(next)};
+        let previous=background.branches.borrow().iter().find(|b|b.key==key&&!b.done.get()).cloned();
+
+        let if_running:IfRunning=js_option(&options,"ifRunning")?.unwrap_or_default();
+        if let Some(previous)=previous{match if_running{IfRunning::Skip=>return Ok(key_text),IfRunning::Restart=>{background.stop(&previous,false);previous.ended().await;},IfRunning::Wait=>previous.ended().await}}
+        let branch=Rc::new(Branch{key,on_iteration_end:js_option(&options,"onIterationEnd")?.unwrap_or_default(),on_test_end:js_option(&options,"onTestEnd")?.unwrap_or_default(),on_error:js_option(&options,"onError")?.unwrap_or_default(),stop:Cell::new(false),cancel:Cell::new(false),failed:Cell::new(false),done:Cell::new(false),ended:Notify::new(),interrupt:Notify::new()});
+        let own=branch.clone();
+        let future=BRANCH.scope(branch.clone(),async move{
+            let result=Box::pin(me.js_flow_inner(flow,None,Some(callback),Some(child))).await;
+            if result.is_err(){own.failed.set(true);}
+            if own.failed.get()&&!own.stop.get(){if let Some(background)=&me.background{match own.on_error{BackgroundError::EndIteration=>background.end_iteration.set(background.end_iteration.get().max(1)),BackgroundError::EndIterationNow=>{background.end_iteration.set(2);background.cut.notify_waiters();},_=>{}}}}
+        });
+        background.branches.borrow_mut().push(branch.clone());background.futures.borrow_mut().push((branch,Box::pin(future)));background.wake();Ok(key_text)
+    }
+    pub(super) async fn control_js_background(&self,key:&str,action:&str)->Result<(),String>{
+        let background=self.background.as_ref().ok_or("background engine unavailable")?;
+        let key=self.js_background_keys.borrow().get(key).copied().ok_or("unknown background key")?;
+        let branch=background.branches.borrow().iter().find(|b|b.key==key&&!b.done.get()).cloned();
+        if let Some(branch)=branch{
+            match action{"join"=>{},"drain"=>background.stop(&branch,false),"cancel"=>background.stop(&branch,true),_=>return Err("background stop mode must be drain or cancel".into())}
+            tokio::time::timeout(Duration::from_secs(5),branch.ended()).await.map_err(|_|"background cleanup exceeded 5s".to_owned())?;
+        }
+        Ok(())
+    }
+}
+
+fn js_option<T:serde::de::DeserializeOwned>(options:&serde_json::Value,name:&str)->Result<Option<T>,String>{options.get(name).cloned().map(serde_json::from_value).transpose().map_err(|e|format!("invalid {name}: {e}"))}

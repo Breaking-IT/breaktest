@@ -27,6 +27,9 @@ pub struct Attempt {
 }
 
 impl Attempt {
+    pub(super) fn flow(number:u32,hold:bool,parent:Option<Rc<Attempt>>)->Rc<Self>{Rc::new(Self{number,hold,held:RefCell::new(Vec::new()),parent})}
+    pub(super) async fn scope<F:Future>(self:Rc<Self>,future:F)->F::Output{ATTEMPT.scope(self,future).await}
+    pub(super) fn sync_scope<T>(self:Rc<Self>,body:impl FnOnce()->T)->T{ATTEMPT.sync_scope(self,body)}
     /// The innermost attempt the running step is in.
     pub fn current() -> Option<Rc<Attempt>> {
         ATTEMPT.try_with(Rc::clone).ok()
@@ -49,7 +52,7 @@ impl Attempt {
     }
 
     /// The attempt counts: what it held goes to an enclosing attempt that holds, or is recorded.
-    fn release(&self, recorder: &RefCell<crate::metrics::Recorder>) {
+    pub(super) fn release(&self, recorder: &RefCell<crate::metrics::Recorder>) {
         let held = std::mem::take(&mut *self.held.borrow_mut());
         if held.is_empty() {
             return;

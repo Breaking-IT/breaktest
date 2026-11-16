@@ -45,7 +45,7 @@ impl User<'_> {
     fn snapshot(&self) -> Snapshot {
         SNAPSHOTS.fetch_add(1, Ordering::Relaxed);
         let vars = self.vars.borrow();
-        let mut out: Snapshot = vars.iter().enumerate().filter_map(|(slot, value)| value.as_ref().map(|value| (self.program.vars[slot].clone(), value.clone()))).collect();
+        let mut out: Snapshot = vars.iter().enumerate().filter_map(|(slot, value)| value.as_ref().map(|value| (self.program.vars.get(slot).cloned().or_else(||self.js_names.borrow().get(&slot).cloned()).unwrap_or_else(||format!("flow:{slot}")), value.clone()))).collect();
         out.extend(self.extra.borrow().iter().map(|(name, value)| (name.clone(), value.clone())));
         out.sort();
         out
@@ -55,6 +55,10 @@ impl User<'_> {
     pub(super) fn inspect_before(&self, request: &Request) {
         let snapshot = self.snapshot();
         self.recorder.borrow_mut().inspect.before.insert((self.id, request as *const Request as usize), snapshot);
+    }
+
+    pub(super) fn inspect_cancel(&self, request: &Request) {
+        self.recorder.borrow_mut().inspect.before.remove(&(self.id, request as *const Request as usize));
     }
 
     /// Hands the variables after `request`, and which of them it set or changed, to the
