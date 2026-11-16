@@ -1,7 +1,7 @@
 import {isMap,isSeq,isScalar,parseDocument,type Scalar} from 'yaml';
 import { writeYaml } from "./yaml-write.ts";
 import type {OutlineNode} from './backend';
-export type SearchOptions={query:string; regex:boolean; caseSensitive:boolean; wholeWord?:boolean; scope:string[]; areas:string[]; rowField:'both'|'names'|'values'; types:string[]; byType:boolean};
+export type SearchOptions={query:string; regex:boolean; caseSensitive:boolean; wholeWord?:boolean; scope:string[]; areas:string[]; rowField:'both'|'names'|'values'; types:string[]; byType:boolean; hideRecordingIds?:boolean};
 /** `file` is the project file the hit is in, relative to the project folder; empty for the plan file. */
 export type SearchHit={path:string[]; key:boolean; value:string; line:number; owner:OutlineNode; area:string; type:string; row:string[]|null; element:string[]; scalar:Scalar; file:string};
 export const searchAreas=['name','path','headers','parameters','body','variables','scripts','other'];
@@ -84,6 +84,8 @@ function searchIndexed(text:string,index:OwnerIndex,options:SearchOptions,file:s
   function visit(value:unknown,path:string[],key=false){
     if(isScalar(value)&&value.value!==null){
       if(!within(path,options.scope))return;
+      // A request's recording id, hidden in the YAML editor: not found (nor replaced) unseen.
+      if(options.hideRecordingIds&&path.at(-1)==='rec'&&path.at(-2)==='request'&&/^\d+$/.test(path.at(-3)??''))return;
       const sharedHeaders=headerFile||path[0]==='shared'&&path[1]==='headers';
       const depth=headerFile?0:sharedHeaders?3:2;
       const owner=ownerOf(index,path) ?? {kind:sharedHeaders?'headerProfile':'plan',path:path.slice(0,depth),label:headerFile?file.replace(/^.*\/|\.ya?ml$/gi,''):path.slice(0,depth).join(' / ')||file||'plan',detail:'',line:1,children:[],...(file?{file}:{})};

@@ -6,7 +6,8 @@
   import { untrack } from "svelte";
   import type { OutlineNode } from "./backend";
   import Dropdown from "./Dropdown.svelte";
-  import { searchFiles, groupHits, hitLine, hitFileLine, replaceInFiles, removeInFiles, cleanupEmptyControllers, searchAreas, areaLabels, pathKey, type SearchOptions, type SearchHit, type PlanFile } from "./search-plan";
+  import { showRecordingIds } from "./yaml-rec";
+  import { searchFiles,groupHits, hitLine, hitFileLine, replaceInFiles, removeInFiles, cleanupEmptyControllers, searchAreas, areaLabels, pathKey, type SearchOptions, type SearchHit, type PlanFile } from "./search-plan";
 
   let { nodes, selected, activeFile, project, revision, loadFiles, onEditFiles, onGo, onClose }: {
     nodes: OutlineNode[]; selected: OutlineNode | null; activeFile: string; project: boolean; revision: number;
@@ -66,7 +67,7 @@
   ]);
 
   function currentOptions(): { options: SearchOptions; file: string | null } {
-    const base: SearchOptions = { query, regex, caseSensitive, wholeWord, scope: [], areas, rowField, types: [], byType: false };
+    const base: SearchOptions = { query, regex, caseSensitive, wholeWord, scope: [], areas, rowField, types: [], byType: false, hideRecordingIds: !showRecordingIds() };
     if (scope === "file") return { options: base, file: activeFile };
     if (scope === "flow") { const flow = flowOf(scopeNode); if (flow) return { options: { ...base, scope: flow.path }, file: flow.file }; }
     if (scope === "selected" && scopeNode) return { options: { ...base, scope: scopeNode.path }, file: scopeNode.file ?? "" };
