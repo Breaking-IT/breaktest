@@ -1,0 +1,38 @@
+   Compiling bt-plan v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/crates/bt-plan)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.89s
+     Running unittests src/lib.rs (target/debug/deps/bt_plan-9e66c6f9d7900719)
+
+running 7 tests
+test pattern::tests::real_errors_are_reported ... ok
+test pattern::tests::limited_captures_preserve_optional_groups_and_templates ... ok
+test pattern::tests::limited_zero_width_matches_terminate ... ok
+test pattern::tests::look_around_and_back_references_use_the_backtracking_engine ... ok
+test pattern::tests::jmeter_templates_join_groups ... ok
+test pattern::tests::escaped_angle_brackets_are_literal_as_in_java ... ok
+test pattern::tests::java_literals_are_accepted ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 21 filtered out; finished in 0.02s
+
+   Compiling bt-plan v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/crates/bt-plan)
+   Compiling bt-engine v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/crates/bt-engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.79s
+     Running tests/extract_assert.rs (target/debug/deps/extract_assert-a50c17c72dc58f81)
+
+running 14 tests
+test regex_templates_join_groups ... ok
+test required_and_default ... ok
+test assertions_pass ... ok
+test redirects_are_followed_only_when_asked ... ok
+test check_reports_wrong_use ... ok
+test extractors_run_in_order_and_read_variables ... ok
+test which_match_and_jmeter_names ... ok
+test xpath_namespaces_wildcards_and_functions ... ok
+test limited_regex_selection_preserves_fallbacks_and_fancy_templates ... ok
+test java_regular_expressions ... ok
+test review_fixes ... ok
+test extract_sources ... ok
+test review_fixes_conditions_and_time_box ... ok
+test assertions_fail_with_clear_messages ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.32s
+

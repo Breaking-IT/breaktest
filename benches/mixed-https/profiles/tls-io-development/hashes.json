@@ -1,0 +1,8 @@
+{
+  "/tmp/bt-tls-io/bt-before": "7a4086bd814b42571d04a8a98f3b35b707412f1f326433c18b7217c5f9daaf8d",
+  "/tmp/bt-tls-io/bt-after": "807e64725f2f71c9503370609e4ef890eb793a4c480f3ea006d209ff5a659f5c",
+  "target/release/bt": "807e64725f2f71c9503370609e4ef890eb793a4c480f3ea006d209ff5a659f5c",
+  "crates/bt-engine/src/lean.rs": "2e503dd4f57e8da45343e0fd3dc8414901a96da30ebc8039e45a3db880780055",
+  "benches/mixed-https/plan.yaml": "d0c74e9824cb2a84103373ad30a0afd80a6edfa01c0b7214048e8db8759bcab8",
+  "note": "Source comments clarified after build; executable code unchanged."
+}

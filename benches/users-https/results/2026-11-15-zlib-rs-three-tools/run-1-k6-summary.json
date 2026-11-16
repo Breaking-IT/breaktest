@@ -1,0 +1,236 @@
+{
+  "root_group": {
+    "checks": [
+      {
+        "path": "::status 200",
+        "id": "fad9fa412b86fcb03bee97c80dcd61f1",
+        "passes": 69930,
+        "fails": 0,
+        "name": "status 200"
+      },
+      {
+        "name": "payload end",
+        "path": "::payload end",
+        "id": "21186a57c3a05a0a9cea6480550ee8eb",
+        "passes": 69930,
+        "fails": 0
+      },
+      {
+        "name": "token",
+        "path": "::token",
+        "id": "62665733b74888a399296748a9c9ea42",
+        "passes": 69930,
+        "fails": 0
+      }
+    ],
+    "name": "",
+    "path": "",
+    "id": "d41d8cd98f00b204e9800998ecf8427e",
+    "groups": []
+  },
+  "options": {
+    "noColor": true,
+    "summaryTrendStats": [
+      "avg",
+      "min",
+      "med",
+      "max",
+      "p(90)",
+      "p(95)"
+    ],
+    "summaryTimeUnit": ""
+  },
+  "state": {
+    "isStdOutTTY": false,
+    "isStdErrTTY": false,
+    "testRunDurationMs": 31001.184
+  },
+  "metrics": {
+    "iteration_duration": {
+      "type": "trend",
+      "contains": "time",
+      "values": {
+        "min": 999.031625,
+        "med": 1000.4421665,
+        "max": 1024.295125,
+        "p(90)": 1001.7388003,
+        "p(95)": 1002.05906455,
+        "avg": 1000.5883854477411
+      }
+    },
+    "http_req_tls_handshaking": {
+      "contains": "time",
+      "values": {
+        "max": 4.755,
+        "p(90)": 0,
+        "p(95)": 0,
+        "avg": 0.013380208780208782,
+        "min": 0,
+        "med": 0
+      },
+      "type": "trend"
+    },
+    "vus_max": {
+      "type": "gauge",
+      "contains": "default",
+      "values": {
+        "value": 2500,
+        "min": 2500,
+        "max": 2500
+      }
+    },
+    "http_req_duration{expected_response:true}": {
+      "values": {
+        "avg": 1.0623931359931318,
+        "min": 0.347,
+        "med": 0.612,
+        "max": 43.151,
+        "p(90)": 2.2011000000000016,
+        "p(95)": 3.113
+      },
+      "type": "trend",
+      "contains": "time"
+    },
+    "http_req_sending": {
+      "type": "trend",
+      "contains": "time",
+      "values": {
+        "p(90)": 0.007,
+        "p(95)": 0.009,
+        "avg": 0.005542642642640782,
+        "min": 0.001,
+        "med": 0.003,
+        "max": 6.509
+      }
+    },
+    "http_req_duration": {
+      "type": "trend",
+      "contains": "time",
+      "values": {
+        "avg": 1.0623931359931318,
+        "min": 0.347,
+        "med": 0.612,
+        "max": 43.151,
+        "p(90)": 2.2011000000000016,
+        "p(95)": 3.113
+      }
+    },
+    "http_req_waiting": {
+      "contains": "time",
+      "values": {
+        "max": 42.238,
+        "p(90)": 1.57,
+        "p(95)": 2.423549999999997,
+        "avg": 0.573565079365079,
+        "min": 0.032,
+        "med": 0.131
+      },
+      "type": "trend"
+    },
+    "http_req_failed": {
+      "type": "rate",
+      "contains": "default",
+      "values": {
+        "rate": 0,
+        "passes": 0,
+        "fails": 69930
+      },
+      "thresholds": {
+        "rate==0": {
+          "ok": true
+        }
+      }
+    },
+    "http_req_blocked": {
+      "type": "trend",
+      "contains": "time",
+      "values": {
+        "min": 0,
+        "med": 0.001,
+        "max": 8.967,
+        "p(90)": 0.003,
+        "p(95)": 0.004,
+        "avg": 0.020593093093064455
+      }
+    },
+    "data_sent": {
+      "type": "counter",
+      "contains": "data",
+      "values": {
+        "count": 15061370,
+        "rate": 485832.0895098717
+      }
+    },
+    "http_reqs": {
+      "type": "counter",
+      "contains": "default",
+      "values": {
+        "count": 69930,
+        "rate": 2255.7202976505673
+      }
+    },
+    "vus": {
+      "values": {
+        "value": 193,
+        "min": 193,
+        "max": 2500
+      },
+      "type": "gauge",
+      "contains": "default"
+    },
+    "iterations": {
+      "type": "counter",
+      "contains": "default",
+      "values": {
+        "count": 69930,
+        "rate": 2255.7202976505673
+      }
+    },
+    "http_req_connecting": {
+      "type": "trend",
+      "contains": "time",
+      "values": {
+        "avg": 0.004885957385957403,
+        "min": 0,
+        "med": 0,
+        "max": 3.336,
+        "p(90)": 0,
+        "p(95)": 0
+      }
+    },
+    "http_req_receiving": {
+      "type": "trend",
+      "contains": "time",
+      "values": {
+        "med": 0.419,
+        "max": 13.262,
+        "p(90)": 0.682,
+        "p(95)": 0.791,
+        "avg": 0.48328541398541686,
+        "min": 0.278
+      }
+    },
+    "data_received": {
+      "contains": "data",
+      "values": {
+        "count": 1976762874,
+        "rate": 63764108.9450003
+      },
+      "type": "counter"
+    },
+    "checks": {
+      "type": "rate",
+      "contains": "default",
+      "values": {
+        "rate": 1,
+        "passes": 209790,
+        "fails": 0
+      },
+      "thresholds": {
+        "rate==1": {
+          "ok": true
+        }
+      }
+    }
+  }
+}

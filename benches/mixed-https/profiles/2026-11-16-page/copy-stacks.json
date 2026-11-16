@@ -1,0 +1,34 @@
+[
+  {
+    "parents": "xzm_malloc_zone_malloc_type_realloc -> _malloc_zone_realloc -> _realloc",
+    "milliseconds": 269.0
+  },
+  {
+    "parents": "_RNvXs6_NtNtCskP2HG43Jt7g_3std2io5implsRShNtB7_4Read4read -> _RNvMs3_NtNtNtCs8pGmypcSWqh_6rustls4msgs8deframer7buffersNtB5_17DeframerVecBuffer4read -> _RNCNvMs1_NtCs2ufWY27YED3_9bt_engine4leanNtB7_8LeanConn7receive0B9_",
+    "milliseconds": 259.0
+  },
+  {
+    "parents": "_RNvMs_NtCs8pGmypcSWqh_6rustls6vecbufNtB4_14ChunkVecBuffer4read -> _RNCNvMs1_NtCs2ufWY27YED3_9bt_engine4leanNtB7_8LeanConn7receive0B9_ -> _RNCNCNvMs5_NtCs2ufWY27YED3_9bt_engine4httpNtB9_6Client4once0s1_0Bb_",
+    "milliseconds": 247.0
+  },
+  {
+    "parents": "_RNvMNtCs8pGmypcSWqh_6rustls12common_stateNtB2_11CommonState23take_received_plaintext -> _RNvXs9_NtNtCs8pGmypcSWqh_6rustls6client5tls13NtB5_13ExpectTrafficINtNtB9_12common_state5StateNtNtB7_11client_conn20ClientConnectionDataE6handle -> _RNvMs8_NtCs8pGmypcSWqh_6rustls4connINtB5_14ConnectionCoreNtNtNtB7_6client11client_conn20ClientConnectionDataE19process_new_packetsCs2ufWY27YED3_9bt_engine",
+    "milliseconds": 205.0
+  },
+  {
+    "parents": "0x1938e22bc -> inflate -> _RNvMs8_NtNtCscP9j6ccfF9W_6flate23ffi1cNtB5_7Inflate16decompress_inner",
+    "milliseconds": 37.0
+  },
+  {
+    "parents": "_RNCNvMNtNtCs2ufWY27YED3_9bt_engine4exec7requestNtB6_4User7request0B8_ -> _RNCNvMNtNtCs2ufWY27YED3_9bt_engine4exec4flowNtB6_4User3run0B8_ -> _RNvXs0_NtNtNtCs2qanTZO6UAe_12futures_util6stream6stream7collectINtB5_7CollectINtNtB7_16buffer_unordered15BufferUnorderedINtNtB9_4iter4IterINtNtNtNtCsedRpiqSkYaQ_4core4iter8adapters3map3MapINtNtNtB2l_5slice4iter4IterNtNtNtCs2ufWY27YED3_9bt_engine7program4flow4NodeENCNCNvMNtNtB3x_4exec4flowNtB4n_4User3run0sa_0EEEINtNtCs26gtQGs340n_5alloc3vec3VecINtNtB2l_6result6ResultuNtB4n_5AbortEEENtNtNtB2l_6future6future6Future4pollB3x_",
+    "milliseconds": 35.0
+  },
+  {
+    "parents": "_RNvMs8_NtCs8pGmypcSWqh_6rustls4connINtB5_14ConnectionCoreNtNtNtB7_6client11client_conn20ClientConnectionDataE19process_new_packetsCs2ufWY27YED3_9bt_engine -> _RNCNvMs1_NtCs2ufWY27YED3_9bt_engine4leanNtB7_8LeanConn7receive0B9_ -> _RNCNCNvMs5_NtCs2ufWY27YED3_9bt_engine4httpNtB9_6Client4once0s1_0Bb_",
+    "milliseconds": 25.0
+  },
+  {
+    "parents": "_RNCNCNvMs5_NtCs2ufWY27YED3_9bt_engine4httpNtB9_6Client4once0s1_0Bb_ -> _RNCNvMNtNtCs2ufWY27YED3_9bt_engine4exec7requestNtB6_4User7request0B8_ -> _RNCNvMNtNtCs2ufWY27YED3_9bt_engine4exec4flowNtB6_4User3run0B8_",
+    "milliseconds": 24.0
+  }
+]

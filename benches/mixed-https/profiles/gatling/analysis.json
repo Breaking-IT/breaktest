@@ -1,0 +1,494 @@
+{
+  "runningSamples": 10693,
+  "sampleWeightMs": 10693.0,
+  "categoriesPercent": {
+    "other HTTP/runtime/system": 59.60909005891705,
+    "gzip decoding": 33.82586738988123,
+    "socket/event-loop syscalls": 6.546338726269522,
+    "scripting/V8": 0.009351912466099318,
+    "assertions": 0.009351912466099318
+  },
+  "topSelfPercent": [
+    [
+      "0x1938e6858",
+      26.97091555223043
+    ],
+    [
+      "kevent",
+      6.546338726269522
+    ],
+    [
+      "write",
+      6.378004301879734
+    ],
+    [
+      "inflate",
+      4.068081922753203
+    ],
+    [
+      "__psynch_cvwait",
+      3.9090994108295147
+    ],
+    [
+      "read",
+      2.2631628167960347
+    ],
+    [
+      "__psynch_cvsignal",
+      2.094828392406247
+    ],
+    [
+      "mach_absolute_time",
+      1.6365846815673806
+    ],
+    [
+      "0x1938e29cc",
+      1.3747311325165996
+    ],
+    [
+      "_platform_memmove",
+      1.1596371457963153
+    ],
+    [
+      "0x1231f6179",
+      1.1035256709997194
+    ],
+    [
+      "0x1231f6141",
+      0.8884316842794351
+    ],
+    [
+      "0x122958541",
+      0.7949125596184419
+    ],
+    [
+      "0x1229c7c65",
+      0.6359300476947536
+    ],
+    [
+      "G1ParScanThreadState::do_copy_to_survivor_space(G1HeapRegionAttr, oopDesc*, markWord)",
+      0.6078743102964557
+    ],
+    [
+      "0x1229c7c4d",
+      0.5330590105676611
+    ],
+    [
+      "<deduplicated_symbol>",
+      0.47694753577106513
+    ],
+    [
+      "0x122999b81",
+      0.4675956233049659
+    ],
+    [
+      "void G1ScanEvacuatedObjClosure::do_oop_work<narrowOop>(narrowOop*)",
+      0.3647245861778734
+    ],
+    [
+      "0x1231f0c61",
+      0.3647245861778734
+    ],
+    [
+      "0x122f7547d",
+      0.2899092864490788
+    ],
+    [
+      "0x123184609",
+      0.2712054615168802
+    ],
+    [
+      "0x1231f0c55",
+      0.25250163658468155
+    ],
+    [
+      "G1ParScanThreadState::trim_queue_to_threshold(unsigned int)",
+      0.23379781165248295
+    ],
+    [
+      "void G1ScanCardClosure::do_oop_work<narrowOop>(narrowOop*)",
+      0.21509398672028432
+    ],
+    [
+      "0x122958531",
+      0.21509398672028432
+    ],
+    [
+      "0x122958501",
+      0.21509398672028432
+    ],
+    [
+      "0x122fa31ed",
+      0.205742074254185
+    ],
+    [
+      "0x1112cf1e5",
+      0.1963901617880857
+    ],
+    [
+      "0x122999b79",
+      0.1963901617880857
+    ],
+    [
+      "0x1229c7c25",
+      0.18703824932198634
+    ],
+    [
+      "0x122958539",
+      0.18703824932198634
+    ],
+    [
+      "HeapWordImpl** G1HeapRegion::oops_on_memregion_iterate<G1ScanCardClosure, true>(MemRegion, G1ScanCardClosure*)",
+      0.17768633685588703
+    ],
+    [
+      "0x1229c7dcd",
+      0.17768633685588703
+    ],
+    [
+      "0x122999b75",
+      0.17768633685588703
+    ],
+    [
+      "G1ConcurrentMark::mark_in_bitmap(unsigned int, oopDesc*)",
+      0.17768633685588703
+    ],
+    [
+      "0x1232a951d",
+      0.1683344243897877
+    ],
+    [
+      "0x122958529",
+      0.1683344243897877
+    ],
+    [
+      "_xzm_xzone_malloc_tiny",
+      0.1589825119236884
+    ],
+    [
+      "void G1RebuildRemSetClosure::do_oop_work<narrowOop>(narrowOop*)",
+      0.1589825119236884
+    ]
+  ],
+  "topInclusivePercent": [
+    [
+      "0x122f750b7",
+      33.90068268961002
+    ],
+    [
+      "0x122960973",
+      33.62012531562705
+    ],
+    [
+      "Java_java_util_zip_Inflater_inflateBytesBytes",
+      33.60142149069485
+    ],
+    [
+      "0x1938e6858",
+      26.97091555223043
+    ],
+    [
+      "0x12305e8bf",
+      6.883007575049098
+    ],
+    [
+      "Java_sun_nio_ch_KQueue_poll",
+      6.611802113532217
+    ],
+    [
+      "0x122fa31eb",
+      6.611802113532217
+    ],
+    [
+      "kevent",
+      6.546338726269522
+    ],
+    [
+      "0x1230c8517",
+      6.45281960160853
+    ],
+    [
+      "0x122f7f8b3",
+      6.415411951744132
+    ],
+    [
+      "Java_sun_nio_ch_SocketDispatcher_write0",
+      6.406060039278032
+    ],
+    [
+      "write",
+      6.378004301879734
+    ],
+    [
+      "inflate",
+      6.1348545777611525
+    ],
+    [
+      "thread_native_entry(Thread*)",
+      5.096792294024128
+    ],
+    [
+      "thread_start",
+      5.096792294024128
+    ],
+    [
+      "Thread::call_run()",
+      5.096792294024128
+    ],
+    [
+      "_pthread_start",
+      5.096792294024128
+    ],
+    [
+      "0x1232877a7",
+      4.545029458524268
+    ],
+    [
+      "0x122f57157",
+      4.498269896193772
+    ],
+    [
+      "Unsafe_Park(JNIEnv_*, _jobject*, unsigned char, long)",
+      4.498269896193772
+    ],
+    [
+      "Parker::park(bool, long)",
+      4.124193397549799
+    ],
+    [
+      "_pthread_cond_wait",
+      4.096137660151501
+    ],
+    [
+      "WorkerTaskDispatcher::worker_run_task()",
+      4.0867857476854015
+    ],
+    [
+      "WorkerThread::run()",
+      4.0867857476854015
+    ],
+    [
+      "__psynch_cvwait",
+      3.9090994108295147
+    ],
+    [
+      "0x12308661f",
+      3.7781726363041246
+    ],
+    [
+      "0x122fc5827",
+      3.768820723838025
+    ],
+    [
+      "0x111263797",
+      3.301225100533059
+    ],
+    [
+      "0x111263aaf",
+      2.440849153651922
+    ],
+    [
+      "0x122f56ee7",
+      2.422145328719723
+    ],
+    [
+      "Unsafe_Unpark(JNIEnv_*, _jobject*, _jobject*)",
+      2.422145328719723
+    ],
+    [
+      "0x111257547",
+      2.3940895913214253
+    ],
+    [
+      "0x122fdb4f3",
+      2.3379781165248295
+    ],
+    [
+      "G1EvacuateRegionsBaseTask::work(unsigned int)",
+      2.3286262040587298
+    ],
+    [
+      "Java_sun_nio_ch_SocketDispatcher_read0",
+      2.3286262040587298
+    ],
+    [
+      "G1EvacuateRegionsTask::scan_roots(G1ParScanThreadState*, unsigned int)",
+      2.2631628167960347
+    ],
+    [
+      "read",
+      2.2631628167960347
+    ],
+    [
+      "0x111271a7b",
+      2.2164032544655385
+    ],
+    [
+      "0x111297627",
+      2.1883475170672404
+    ],
+    [
+      "0x111258617",
+      2.1883475170672404
+    ],
+    [
+      "0x1112bc2bb",
+      2.1789956046011407
+    ],
+    [
+      "pthread_cond_signal",
+      2.1789956046011407
+    ],
+    [
+      "__psynch_cvsignal",
+      2.094828392406247
+    ],
+    [
+      "0x1112bc92b",
+      2.0854764799401475
+    ],
+    [
+      "0x1231d592b",
+      2.0761245674740483
+    ],
+    [
+      "0x12311177b",
+      1.91714205555036
+    ],
+    [
+      "G1RemSet::scan_heap_roots(G1ParScanThreadState*, unsigned int, G1GCPhaseTimes::GCParPhases, G1GCPhaseTimes::GCParPhases, bool)",
+      1.711399981296175
+    ],
+    [
+      "G1ScanHRForRegionClosure::scan_heap_roots(G1HeapRegion*)",
+      1.711399981296175
+    ],
+    [
+      "G1ScanHRForRegionClosure::do_heap_region(G1HeapRegion*)",
+      1.711399981296175
+    ],
+    [
+      "G1RemSetScanState::iterate_dirty_regions_from(G1HeapRegionClosure*, unsigned int)",
+      1.711399981296175
+    ],
+    [
+      "void G1ChunkScanner::on_dirty_cards<G1ScanHRForRegionClosure::scan_heap_roots(G1HeapRegion*)::'lambda'(unsigned char*, unsigned char*)>(G1ScanHRForRegionClosure::scan_heap_roots(G1HeapRegion*)::'lambda'(unsigned char*, unsigned char*)&&)",
+      1.7020480688300759
+    ],
+    [
+      "G1ScanHRForRegionClosure::do_claimed_block(unsigned int, unsigned char*, unsigned char*, unsigned long&)",
+      1.683344243897877
+    ],
+    [
+      "G1ScanHRForRegionClosure::scan_memregion(unsigned int, MemRegion, unsigned long&)",
+      1.6739923314317777
+    ],
+    [
+      "os::javaTimeNanos()",
+      1.6739923314317777
+    ],
+    [
+      "mach_absolute_time",
+      1.6365846815673806
+    ],
+    [
+      "0x1938e29cc",
+      1.5337136444402881
+    ],
+    [
+      "G1ParScanThreadState::trim_queue_to_threshold(unsigned int)",
+      1.5243617319741887
+    ],
+    [
+      "0x123079eb7",
+      1.3373234826522025
+    ],
+    [
+      "0x1938dede0",
+      1.2438043579912093
+    ],
+    [
+      "G1ParScanThreadState::do_copy_to_survivor_space(G1HeapRegionAttr, oopDesc*, markWord)",
+      1.2251005330590106
+    ]
+  ],
+  "coresPercent": {
+    "CPU 0 (E Core)": 14.299074160665857,
+    "CPU 3 (E Core)": 13.831478537360889,
+    "CPU 2 (E Core)": 13.737959412699896,
+    "CPU 1 (E Core)": 13.663144112971102,
+    "CPU 9 (P Core)": 9.249041428972225,
+    "CPU 10 (P Core)": 8.08005237070981,
+    "CPU 11 (P Core)": 7.182268773964276,
+    "CPU 12 (P Core)": 6.088095015430656,
+    "CPU 13 (P Core)": 5.106144206490227,
+    "CPU 4 (P Core)": 2.683998877770504,
+    "CPU 5 (P Core)": 2.001309267745254,
+    "CPU 6 (P Core)": 1.767511456092771,
+    "CPU 7 (P Core)": 1.2438043579912093,
+    "CPU 8 (P Core)": 1.0661180211353223
+  },
+  "threadsPercent": {
+    "Java: gatling-1-23 (0x2eef510) (java, pid: 57660)": 3.366688487795754,
+    "Java: gatling-1-27 (0x2eef514) (java, pid: 57660)": 3.301225100533059,
+    "Java: gatling-1-11 (0x2eef503) (java, pid: 57660)": 3.301225100533059,
+    "Java: gatling-1-14 (0x2eef506) (java, pid: 57660)": 3.301225100533059,
+    "Java: gatling-1-8 (0x2eef500) (java, pid: 57660)": 3.29187318806696,
+    "Java: gatling-1-26 (0x2eef513) (java, pid: 57660)": 3.2825212756008604,
+    "Java: gatling-1-2 (0x2eef4fa) (java, pid: 57660)": 3.273169363134761,
+    "Java: gatling-1-19 (0x2eef50c) (java, pid: 57660)": 3.2544655382025627,
+    "Java: gatling-1-12 (0x2eef504) (java, pid: 57660)": 3.2544655382025627,
+    "Java: gatling-1-1 (0x2eef4ec) (java, pid: 57660)": 3.245113625736463,
+    "Java: gatling-1-5 (0x2eef4fd) (java, pid: 57660)": 3.245113625736463,
+    "Java: gatling-1-20 (0x2eef50d) (java, pid: 57660)": 3.2357617132703638,
+    "Java: gatling-1-9 (0x2eef501) (java, pid: 57660)": 3.226409800804265,
+    "Java: gatling-1-16 (0x2eef508) (java, pid: 57660)": 3.189002150939867,
+    "Java: gatling-1-15 (0x2eef507) (java, pid: 57660)": 3.1702983260076687,
+    "Java: gatling-1-21 (0x2eef50e) (java, pid: 57660)": 3.1702983260076687,
+    "Java: gatling-1-22 (0x2eef50f) (java, pid: 57660)": 3.1328906761432713,
+    "Java: gatling-1-24 (0x2eef511) (java, pid: 57660)": 3.1235387636771716,
+    "Java: gatling-1-18 (0x2eef50a) (java, pid: 57660)": 3.095483026278874,
+    "Java: gatling-1-10 (0x2eef502) (java, pid: 57660)": 3.0767792013466755,
+    "Java: gatling-1-7 (0x2eef4ff) (java, pid: 57660)": 3.030019639016179,
+    "Java: gatling-1-4 (0x2eef4fc) (java, pid: 57660)": 3.0019639016178807,
+    "Java: gatling-1-28 (0x2eef515) (java, pid: 57660)": 3.0019639016178807,
+    "Java: gatling-1-3 (0x2eef4fb) (java, pid: 57660)": 3.0019639016178807,
+    "Java: gatling-1-17 (0x2eef509) (java, pid: 57660)": 2.9926119891517815,
+    "Java: gatling-1-25 (0x2eef512) (java, pid: 57660)": 2.973908164219583,
+    "Java: gatling-1-13 (0x2eef505) (java, pid: 57660)": 2.917796689422987,
+    "Java: gatling-1-6 (0x2eef4fe) (java, pid: 57660)": 2.8803890395585894,
+    "Java: C2 CompilerThread0 (0x2eef415) (java, pid: 57660)": 0.6546338726269523,
+    "Java: pool-1-thread-4 (0x2eef4f5) (java, pid: 57660)": 0.589170485364257,
+    "Java: pool-1-thread-13 (0x2eef51e) (java, pid: 57660)": 0.5704666604320584,
+    "Java: pool-1-thread-10 (0x2eef51a) (java, pid: 57660)": 0.5611147479659591,
+    "Java: pool-1-thread-1 (0x2eef4f2) (java, pid: 57660)": 0.5517628354998597,
+    "Java: pool-1-thread-3 (0x2eef4f4) (java, pid: 57660)": 0.5143551856354625,
+    "Java: pool-1-thread-12 (0x2eef51d) (java, pid: 57660)": 0.49565136070326377,
+    "Java: pool-1-thread-5 (0x2eef50b) (java, pid: 57660)": 0.49565136070326377,
+    "Java: pool-1-thread-14 (0x2eef520) (java, pid: 57660)": 0.4675956233049659,
+    "Java: pool-1-thread-7 (0x2eef517) (java, pid: 57660)": 0.4582437108388665,
+    "Java: G1 Conc#1 (0x2eef41e) (java, pid: 57660)": 0.4582437108388665,
+    "Java: pool-1-thread-11 (0x2eef51b) (java, pid: 57660)": 0.44889179837276727,
+    "Java: G1 Conc#0 (0x2eef41a) (java, pid: 57660)": 0.44889179837276727,
+    "Java: pool-1-thread-8 (0x2eef518) (java, pid: 57660)": 0.43953988590666787,
+    "Java: G1 Conc#2 (0x2eef41f) (java, pid: 57660)": 0.43953988590666787,
+    "Java: pool-1-thread-2 (0x2eef4f3) (java, pid: 57660)": 0.41148414850837,
+    "Java: pool-1-thread-9 (0x2eef519) (java, pid: 57660)": 0.3927803235761714,
+    "Java: pool-1-thread-6 (0x2eef516) (java, pid: 57660)": 0.3366688487795754,
+    "Java: GC Thread#8 (0x2eef433) (java, pid: 57660)": 0.2899092864490788,
+    "Java: GC Thread#0 (0x2eef405) (java, pid: 57660)": 0.2899092864490788,
+    "Java: GC Thread#3 (0x2eef421) (java, pid: 57660)": 0.28055737398297953,
+    "Java: GC Thread#9 (0x2eef434) (java, pid: 57660)": 0.2712054615168802,
+    "Java: GC Thread#5 (0x2eef429) (java, pid: 57660)": 0.25250163658468155,
+    "Java: GC Thread#10 (0x2eef435) (java, pid: 57660)": 0.24314972411858227,
+    "Java: GC Thread#6 (0x2eef42a) (java, pid: 57660)": 0.23379781165248295,
+    "Java: GC Thread#7 (0x2eef432) (java, pid: 57660)": 0.23379781165248295,
+    "Java: GC Thread#1 (0x2eef41b) (java, pid: 57660)": 0.23379781165248295,
+    "Java: GC Thread#4 (0x2eef422) (java, pid: 57660)": 0.21509398672028432,
+    "Java: GC Thread#2 (0x2eef41c) (java, pid: 57660)": 0.1963901617880857,
+    "Java: G1 Service (0x2eef408) (java, pid: 57660)": 0.06546338726269522,
+    "Java: VM Thread (0x2eef40d) (java, pid: 57660)": 0.05611147479659591,
+    "Java: G1 Refine Control (0x2eef406) (java, pid: 57660)": 0.03740764986439727,
+    "Java: C1 CompilerThread0 (0x2eef416) (java, pid: 57660)": 0.028055737398297954
+  }
+}

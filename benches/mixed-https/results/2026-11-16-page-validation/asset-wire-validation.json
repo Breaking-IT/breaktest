@@ -1,0 +1,122 @@
+[
+  {
+    "route": 6,
+    "encoding": "gzip",
+    "decodedBytes": 4096,
+    "wireBodyBytes": 1780
+  },
+  {
+    "route": 7,
+    "encoding": null,
+    "decodedBytes": 8192,
+    "wireBodyBytes": 8192
+  },
+  {
+    "route": 8,
+    "encoding": "gzip",
+    "decodedBytes": 16384,
+    "wireBodyBytes": 7026
+  },
+  {
+    "route": 9,
+    "encoding": null,
+    "decodedBytes": 24576,
+    "wireBodyBytes": 24576
+  },
+  {
+    "route": 10,
+    "encoding": "gzip",
+    "decodedBytes": 32768,
+    "wireBodyBytes": 14083
+  },
+  {
+    "route": 11,
+    "encoding": null,
+    "decodedBytes": 49152,
+    "wireBodyBytes": 49152
+  },
+  {
+    "route": 12,
+    "encoding": "gzip",
+    "decodedBytes": 65536,
+    "wireBodyBytes": 28057
+  },
+  {
+    "route": 13,
+    "encoding": null,
+    "decodedBytes": 81920,
+    "wireBodyBytes": 81920
+  },
+  {
+    "route": 14,
+    "encoding": "gzip",
+    "decodedBytes": 98304,
+    "wireBodyBytes": 41863
+  },
+  {
+    "route": 15,
+    "encoding": null,
+    "decodedBytes": 131072,
+    "wireBodyBytes": 131072
+  },
+  {
+    "route": 16,
+    "encoding": "gzip",
+    "decodedBytes": 4096,
+    "wireBodyBytes": 1780
+  },
+  {
+    "route": 17,
+    "encoding": null,
+    "decodedBytes": 8192,
+    "wireBodyBytes": 8192
+  },
+  {
+    "route": 18,
+    "encoding": "gzip",
+    "decodedBytes": 16384,
+    "wireBodyBytes": 7026
+  },
+  {
+    "route": 19,
+    "encoding": null,
+    "decodedBytes": 24576,
+    "wireBodyBytes": 24576
+  },
+  {
+    "route": 20,
+    "encoding": "gzip",
+    "decodedBytes": 32768,
+    "wireBodyBytes": 14083
+  },
+  {
+    "route": 21,
+    "encoding": null,
+    "decodedBytes": 49152,
+    "wireBodyBytes": 49152
+  },
+  {
+    "route": 22,
+    "encoding": "gzip",
+    "decodedBytes": 65536,
+    "wireBodyBytes": 28057
+  },
+  {
+    "route": 23,
+    "encoding": null,
+    "decodedBytes": 81920,
+    "wireBodyBytes": 81920
+  },
+  {
+    "route": 24,
+    "encoding": "gzip",
+    "decodedBytes": 98304,
+    "wireBodyBytes": 41863
+  },
+  {
+    "route": 25,
+    "encoding": null,
+    "decodedBytes": 131072,
+    "wireBodyBytes": 131072
+  }
+]

@@ -1,0 +1,757 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<jmeterTestPlan version="1.2" properties="5.0">
+  <hashTree>
+    <TestPlan guiclass="TestPlanGui" testclass="TestPlan" testname="Mixed gzip benchmark" enabled="true" />
+    <hashTree>
+      <ThreadGroup guiclass="ThreadGroupGui" testclass="ThreadGroup" testname="Users" enabled="true">
+        <stringProp name="ThreadGroup.num_threads">${__P(bench.threads,1)}</stringProp>
+        <stringProp name="ThreadGroup.ramp_time">${__P(bench.ramp,0)}</stringProp>
+        <stringProp name="ThreadGroup.duration">${__P(bench.seconds,12)}</stringProp>
+        <stringProp name="ThreadGroup.on_sample_error">continue</stringProp>
+        <stringProp name="ThreadGroup.pacingMode">Fixed</stringProp>
+        <stringProp name="ThreadGroup.fixedPacing">26000</stringProp>
+        <boolProp name="ThreadGroup.delayedStart">true</boolProp>
+        <boolProp name="ThreadGroup.scheduler">true</boolProp>
+        <boolProp name="ThreadGroup.same_user_on_next_iteration">true</boolProp>
+        <elementProp name="ThreadGroup.main_controller" elementType="LoopController" guiclass="LoopControlPanel" testclass="LoopController">
+          <stringProp name="LoopController.loops">-1</stringProp>
+        </elementProp>
+      </ThreadGroup>
+      <hashTree>
+        <HeaderManager guiclass="HeaderPanel" testclass="HeaderManager" testname="Headers" enabled="true">
+          <collectionProp name="HeaderManager.headers">
+            <elementProp name="User-Agent" elementType="Header">
+              <stringProp name="Header.name">User-Agent</stringProp>
+              <stringProp name="Header.value">benchmark-client</stringProp>
+            </elementProp>
+            <elementProp name="Accept" elementType="Header">
+              <stringProp name="Header.name">Accept</stringProp>
+              <stringProp name="Header.value">application/octet-stream</stringProp>
+            </elementProp>
+            <elementProp name="Accept-Encoding" elementType="Header">
+              <stringProp name="Header.name">Accept-Encoding</stringProp>
+              <stringProp name="Header.value">gzip</stringProp>
+            </elementProp>
+          </collectionProp>
+        </HeaderManager>
+        <hashTree />
+        <TransactionController guiclass="TransactionControllerGui" testclass="TransactionController" testname="T1" enabled="true">
+          <boolProp name="TransactionController.parent">false</boolProp>
+          <boolProp name="TransactionController.includeTimers">true</boolProp>
+        </TransactionController>
+        <hashTree>
+          <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="T1-large" enabled="true">
+            <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+              <collectionProp name="Arguments.arguments" />
+            </elementProp>
+            <stringProp name="HTTPSampler.domain">127.0.0.1</stringProp>
+            <stringProp name="HTTPSampler.port">18443</stringProp>
+            <stringProp name="HTTPSampler.protocol">https</stringProp>
+            <stringProp name="HTTPSampler.path">/request/0</stringProp>
+            <stringProp name="HTTPSampler.method">GET</stringProp>
+            <stringProp name="HTTPSampler.implementation">HttpClient5</stringProp>
+            <stringProp name="HTTPSampler.http_protocol">HTTP/1.1</stringProp>
+            <stringProp name="HTTPSampler.responseProcessingMode">response_processing_store_compressed</stringProp>
+            <stringProp name="HTTPSampler.concurrentPool">10</stringProp>
+            <stringProp name="HTTPSampler.max_connections_per_host">10</stringProp>
+            <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+            <boolProp name="HTTPSampler.follow_redirects">false</boolProp>
+            <boolProp name="HTTPSampler.auto_redirects">false</boolProp>
+            <boolProp name="HTTPSampler.concurrentDwn">true</boolProp>
+            <boolProp name="HTTPSampler.image_parser">false</boolProp>
+          </HTTPSamplerProxy>
+          <hashTree>
+            <JSR223PreProcessor guiclass="TestBeanGUI" testclass="JSR223PreProcessor" testname="Custom code" enabled="true">
+              <stringProp name="scriptLanguage">groovy</stringProp>
+              <stringProp name="cacheKey">true</stringProp>
+              <stringProp name="script">int counter = Integer.parseInt(vars.get('counter') ?: '0') + 1
+String token = vars.get('token') ?: 'benchmark-token-0123456789'
+String stamp = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(java.time.ZoneOffset.UTC).format(java.time.Instant.now())
+int random = java.util.concurrent.ThreadLocalRandom.current().nextInt(1000000)
+String encoded = java.util.Base64.getEncoder().encodeToString((token + '|' + counter + '|' + stamp + '|' + random).getBytes(java.nio.charset.StandardCharsets.UTF_8))
+vars.put('counter', Integer.toString(counter))
+vars.put('stamp', stamp)
+vars.put('encoded', encoded)
+</stringProp>
+            </JSR223PreProcessor>
+            <hashTree />
+            <HeaderManager guiclass="HeaderPanel" testclass="HeaderManager" testname="Headers" enabled="true">
+              <collectionProp name="HeaderManager.headers">
+                <elementProp name="X-Bench-Encoded" elementType="Header">
+                  <stringProp name="Header.name">X-Bench-Encoded</stringProp>
+                  <stringProp name="Header.value">${encoded}</stringProp>
+                </elementProp>
+                <elementProp name="X-Bench-User" elementType="Header">
+                  <stringProp name="Header.name">X-Bench-User</stringProp>
+                  <stringProp name="Header.value">${__threadNum}</stringProp>
+                </elementProp>
+              </collectionProp>
+            </HeaderManager>
+            <hashTree />
+            <RegexExtractor guiclass="RegexExtractorGui" testclass="RegexExtractor" testname="Extract first token" enabled="true">
+              <stringProp name="RegexExtractor.useHeaders">false</stringProp>
+              <stringProp name="RegexExtractor.refname">token</stringProp>
+              <stringProp name="RegexExtractor.regex">token=(benchmark-token-[0-9]+)</stringProp>
+              <stringProp name="RegexExtractor.template">$1$</stringProp>
+              <stringProp name="RegexExtractor.default">NOT_FOUND</stringProp>
+              <stringProp name="RegexExtractor.match_number">1</stringProp>
+            </RegexExtractor>
+            <hashTree />
+            <ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="Status" enabled="true">
+              <collectionProp name="Asserion.test_strings">
+                <stringProp name="0">200</stringProp>
+              </collectionProp>
+              <stringProp name="Assertion.test_field">Assertion.response_code</stringProp>
+              <intProp name="Assertion.test_type">8</intProp>
+            </ResponseAssertion>
+            <hashTree />
+            <ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="Body" enabled="true">
+              <collectionProp name="Asserion.test_strings">
+                <stringProp name="0">END-OF-PAYLOAD</stringProp>
+              </collectionProp>
+              <stringProp name="Assertion.test_field">Assertion.response_data</stringProp>
+              <intProp name="Assertion.test_type">16</intProp>
+            </ResponseAssertion>
+            <hashTree />
+            <ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="Token" enabled="true">
+              <collectionProp name="Asserion.test_strings">
+                <stringProp name="0">benchmark-token-0123456789</stringProp>
+              </collectionProp>
+              <stringProp name="Assertion.test_field">Assertion.variable</stringProp>
+              <intProp name="Assertion.test_type">8</intProp>
+              <stringProp name="Assertion.scope">variable</stringProp>
+              <stringProp name="Scope.variable">token</stringProp>
+            </ResponseAssertion>
+            <hashTree />
+          </hashTree>
+          <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="T1-small4k" enabled="true">
+            <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+              <collectionProp name="Arguments.arguments" />
+            </elementProp>
+            <stringProp name="HTTPSampler.domain">127.0.0.1</stringProp>
+            <stringProp name="HTTPSampler.port">18443</stringProp>
+            <stringProp name="HTTPSampler.protocol">https</stringProp>
+            <stringProp name="HTTPSampler.path">/request/1</stringProp>
+            <stringProp name="HTTPSampler.method">GET</stringProp>
+            <stringProp name="HTTPSampler.implementation">HttpClient5</stringProp>
+            <stringProp name="HTTPSampler.http_protocol">HTTP/1.1</stringProp>
+            <stringProp name="HTTPSampler.responseProcessingMode">response_processing_store_compressed</stringProp>
+            <stringProp name="HTTPSampler.concurrentPool">10</stringProp>
+            <stringProp name="HTTPSampler.max_connections_per_host">10</stringProp>
+            <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+            <boolProp name="HTTPSampler.follow_redirects">false</boolProp>
+            <boolProp name="HTTPSampler.auto_redirects">false</boolProp>
+            <boolProp name="HTTPSampler.concurrentDwn">true</boolProp>
+            <boolProp name="HTTPSampler.image_parser">false</boolProp>
+          </HTTPSamplerProxy>
+          <hashTree>
+            <ConstantTimer guiclass="ConstantTimerGui" testclass="ConstantTimer" testname="Think 250ms" enabled="true">
+              <stringProp name="ConstantTimer.delay">250</stringProp>
+            </ConstantTimer>
+            <hashTree />
+          </hashTree>
+          <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="T1-small1k" enabled="true">
+            <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+              <collectionProp name="Arguments.arguments" />
+            </elementProp>
+            <stringProp name="HTTPSampler.domain">127.0.0.1</stringProp>
+            <stringProp name="HTTPSampler.port">18443</stringProp>
+            <stringProp name="HTTPSampler.protocol">https</stringProp>
+            <stringProp name="HTTPSampler.path">/request/2</stringProp>
+            <stringProp name="HTTPSampler.method">GET</stringProp>
+            <stringProp name="HTTPSampler.implementation">HttpClient5</stringProp>
+            <stringProp name="HTTPSampler.http_protocol">HTTP/1.1</stringProp>
+            <stringProp name="HTTPSampler.responseProcessingMode">response_processing_store_compressed</stringProp>
+            <stringProp name="HTTPSampler.concurrentPool">10</stringProp>
+            <stringProp name="HTTPSampler.max_connections_per_host">10</stringProp>
+            <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+            <boolProp name="HTTPSampler.follow_redirects">false</boolProp>
+            <boolProp name="HTTPSampler.auto_redirects">false</boolProp>
+            <boolProp name="HTTPSampler.concurrentDwn">true</boolProp>
+            <boolProp name="HTTPSampler.image_parser">false</boolProp>
+          </HTTPSamplerProxy>
+          <hashTree>
+            <ConstantTimer guiclass="ConstantTimerGui" testclass="ConstantTimer" testname="Think 250ms" enabled="true">
+              <stringProp name="ConstantTimer.delay">250</stringProp>
+            </ConstantTimer>
+            <hashTree />
+          </hashTree>
+          <org.apache.jmeter.control.ParallelController guiclass="org.apache.jmeter.control.gui.ParallelControllerGui" testclass="org.apache.jmeter.control.ParallelController" testname="T1-assets" enabled="true">
+            <intProp name="ParallelController.max_parallel">10</intProp>
+          </org.apache.jmeter.control.ParallelController>
+          <hashTree>
+            <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="T1-asset01" enabled="true">
+              <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+                <collectionProp name="Arguments.arguments" />
+              </elementProp>
+              <stringProp name="HTTPSampler.domain">127.0.0.1</stringProp>
+              <stringProp name="HTTPSampler.port">18443</stringProp>
+              <stringProp name="HTTPSampler.protocol">https</stringProp>
+              <stringProp name="HTTPSampler.path">/request/6</stringProp>
+              <stringProp name="HTTPSampler.method">GET</stringProp>
+              <stringProp name="HTTPSampler.implementation">HttpClient5</stringProp>
+              <stringProp name="HTTPSampler.http_protocol">HTTP/1.1</stringProp>
+              <stringProp name="HTTPSampler.responseProcessingMode">response_processing_store_compressed</stringProp>
+              <stringProp name="HTTPSampler.concurrentPool">10</stringProp>
+              <stringProp name="HTTPSampler.max_connections_per_host">10</stringProp>
+              <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+              <boolProp name="HTTPSampler.follow_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.auto_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.concurrentDwn">true</boolProp>
+              <boolProp name="HTTPSampler.image_parser">false</boolProp>
+            </HTTPSamplerProxy>
+            <hashTree />
+            <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="T1-asset02" enabled="true">
+              <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+                <collectionProp name="Arguments.arguments" />
+              </elementProp>
+              <stringProp name="HTTPSampler.domain">127.0.0.1</stringProp>
+              <stringProp name="HTTPSampler.port">18443</stringProp>
+              <stringProp name="HTTPSampler.protocol">https</stringProp>
+              <stringProp name="HTTPSampler.path">/request/7</stringProp>
+              <stringProp name="HTTPSampler.method">GET</stringProp>
+              <stringProp name="HTTPSampler.implementation">HttpClient5</stringProp>
+              <stringProp name="HTTPSampler.http_protocol">HTTP/1.1</stringProp>
+              <stringProp name="HTTPSampler.responseProcessingMode">response_processing_store_compressed</stringProp>
+              <stringProp name="HTTPSampler.concurrentPool">10</stringProp>
+              <stringProp name="HTTPSampler.max_connections_per_host">10</stringProp>
+              <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+              <boolProp name="HTTPSampler.follow_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.auto_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.concurrentDwn">true</boolProp>
+              <boolProp name="HTTPSampler.image_parser">false</boolProp>
+            </HTTPSamplerProxy>
+            <hashTree />
+            <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="T1-asset03" enabled="true">
+              <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+                <collectionProp name="Arguments.arguments" />
+              </elementProp>
+              <stringProp name="HTTPSampler.domain">127.0.0.1</stringProp>
+              <stringProp name="HTTPSampler.port">18443</stringProp>
+              <stringProp name="HTTPSampler.protocol">https</stringProp>
+              <stringProp name="HTTPSampler.path">/request/8</stringProp>
+              <stringProp name="HTTPSampler.method">GET</stringProp>
+              <stringProp name="HTTPSampler.implementation">HttpClient5</stringProp>
+              <stringProp name="HTTPSampler.http_protocol">HTTP/1.1</stringProp>
+              <stringProp name="HTTPSampler.responseProcessingMode">response_processing_store_compressed</stringProp>
+              <stringProp name="HTTPSampler.concurrentPool">10</stringProp>
+              <stringProp name="HTTPSampler.max_connections_per_host">10</stringProp>
+              <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+              <boolProp name="HTTPSampler.follow_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.auto_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.concurrentDwn">true</boolProp>
+              <boolProp name="HTTPSampler.image_parser">false</boolProp>
+            </HTTPSamplerProxy>
+            <hashTree />
+            <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="T1-asset04" enabled="true">
+              <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+                <collectionProp name="Arguments.arguments" />
+              </elementProp>
+              <stringProp name="HTTPSampler.domain">127.0.0.1</stringProp>
+              <stringProp name="HTTPSampler.port">18443</stringProp>
+              <stringProp name="HTTPSampler.protocol">https</stringProp>
+              <stringProp name="HTTPSampler.path">/request/9</stringProp>
+              <stringProp name="HTTPSampler.method">GET</stringProp>
+              <stringProp name="HTTPSampler.implementation">HttpClient5</stringProp>
+              <stringProp name="HTTPSampler.http_protocol">HTTP/1.1</stringProp>
+              <stringProp name="HTTPSampler.responseProcessingMode">response_processing_store_compressed</stringProp>
+              <stringProp name="HTTPSampler.concurrentPool">10</stringProp>
+              <stringProp name="HTTPSampler.max_connections_per_host">10</stringProp>
+              <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+              <boolProp name="HTTPSampler.follow_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.auto_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.concurrentDwn">true</boolProp>
+              <boolProp name="HTTPSampler.image_parser">false</boolProp>
+            </HTTPSamplerProxy>
+            <hashTree />
+            <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="T1-asset05" enabled="true">
+              <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+                <collectionProp name="Arguments.arguments" />
+              </elementProp>
+              <stringProp name="HTTPSampler.domain">127.0.0.1</stringProp>
+              <stringProp name="HTTPSampler.port">18443</stringProp>
+              <stringProp name="HTTPSampler.protocol">https</stringProp>
+              <stringProp name="HTTPSampler.path">/request/10</stringProp>
+              <stringProp name="HTTPSampler.method">GET</stringProp>
+              <stringProp name="HTTPSampler.implementation">HttpClient5</stringProp>
+              <stringProp name="HTTPSampler.http_protocol">HTTP/1.1</stringProp>
+              <stringProp name="HTTPSampler.responseProcessingMode">response_processing_store_compressed</stringProp>
+              <stringProp name="HTTPSampler.concurrentPool">10</stringProp>
+              <stringProp name="HTTPSampler.max_connections_per_host">10</stringProp>
+              <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+              <boolProp name="HTTPSampler.follow_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.auto_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.concurrentDwn">true</boolProp>
+              <boolProp name="HTTPSampler.image_parser">false</boolProp>
+            </HTTPSamplerProxy>
+            <hashTree />
+            <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="T1-asset06" enabled="true">
+              <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+                <collectionProp name="Arguments.arguments" />
+              </elementProp>
+              <stringProp name="HTTPSampler.domain">127.0.0.1</stringProp>
+              <stringProp name="HTTPSampler.port">18443</stringProp>
+              <stringProp name="HTTPSampler.protocol">https</stringProp>
+              <stringProp name="HTTPSampler.path">/request/11</stringProp>
+              <stringProp name="HTTPSampler.method">GET</stringProp>
+              <stringProp name="HTTPSampler.implementation">HttpClient5</stringProp>
+              <stringProp name="HTTPSampler.http_protocol">HTTP/1.1</stringProp>
+              <stringProp name="HTTPSampler.responseProcessingMode">response_processing_store_compressed</stringProp>
+              <stringProp name="HTTPSampler.concurrentPool">10</stringProp>
+              <stringProp name="HTTPSampler.max_connections_per_host">10</stringProp>
+              <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+              <boolProp name="HTTPSampler.follow_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.auto_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.concurrentDwn">true</boolProp>
+              <boolProp name="HTTPSampler.image_parser">false</boolProp>
+            </HTTPSamplerProxy>
+            <hashTree />
+            <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="T1-asset07" enabled="true">
+              <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+                <collectionProp name="Arguments.arguments" />
+              </elementProp>
+              <stringProp name="HTTPSampler.domain">127.0.0.1</stringProp>
+              <stringProp name="HTTPSampler.port">18443</stringProp>
+              <stringProp name="HTTPSampler.protocol">https</stringProp>
+              <stringProp name="HTTPSampler.path">/request/12</stringProp>
+              <stringProp name="HTTPSampler.method">GET</stringProp>
+              <stringProp name="HTTPSampler.implementation">HttpClient5</stringProp>
+              <stringProp name="HTTPSampler.http_protocol">HTTP/1.1</stringProp>
+              <stringProp name="HTTPSampler.responseProcessingMode">response_processing_store_compressed</stringProp>
+              <stringProp name="HTTPSampler.concurrentPool">10</stringProp>
+              <stringProp name="HTTPSampler.max_connections_per_host">10</stringProp>
+              <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+              <boolProp name="HTTPSampler.follow_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.auto_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.concurrentDwn">true</boolProp>
+              <boolProp name="HTTPSampler.image_parser">false</boolProp>
+            </HTTPSamplerProxy>
+            <hashTree />
+            <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="T1-asset08" enabled="true">
+              <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+                <collectionProp name="Arguments.arguments" />
+              </elementProp>
+              <stringProp name="HTTPSampler.domain">127.0.0.1</stringProp>
+              <stringProp name="HTTPSampler.port">18443</stringProp>
+              <stringProp name="HTTPSampler.protocol">https</stringProp>
+              <stringProp name="HTTPSampler.path">/request/13</stringProp>
+              <stringProp name="HTTPSampler.method">GET</stringProp>
+              <stringProp name="HTTPSampler.implementation">HttpClient5</stringProp>
+              <stringProp name="HTTPSampler.http_protocol">HTTP/1.1</stringProp>
+              <stringProp name="HTTPSampler.responseProcessingMode">response_processing_store_compressed</stringProp>
+              <stringProp name="HTTPSampler.concurrentPool">10</stringProp>
+              <stringProp name="HTTPSampler.max_connections_per_host">10</stringProp>
+              <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+              <boolProp name="HTTPSampler.follow_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.auto_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.concurrentDwn">true</boolProp>
+              <boolProp name="HTTPSampler.image_parser">false</boolProp>
+            </HTTPSamplerProxy>
+            <hashTree />
+            <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="T1-asset09" enabled="true">
+              <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+                <collectionProp name="Arguments.arguments" />
+              </elementProp>
+              <stringProp name="HTTPSampler.domain">127.0.0.1</stringProp>
+              <stringProp name="HTTPSampler.port">18443</stringProp>
+              <stringProp name="HTTPSampler.protocol">https</stringProp>
+              <stringProp name="HTTPSampler.path">/request/14</stringProp>
+              <stringProp name="HTTPSampler.method">GET</stringProp>
+              <stringProp name="HTTPSampler.implementation">HttpClient5</stringProp>
+              <stringProp name="HTTPSampler.http_protocol">HTTP/1.1</stringProp>
+              <stringProp name="HTTPSampler.responseProcessingMode">response_processing_store_compressed</stringProp>
+              <stringProp name="HTTPSampler.concurrentPool">10</stringProp>
+              <stringProp name="HTTPSampler.max_connections_per_host">10</stringProp>
+              <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+              <boolProp name="HTTPSampler.follow_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.auto_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.concurrentDwn">true</boolProp>
+              <boolProp name="HTTPSampler.image_parser">false</boolProp>
+            </HTTPSamplerProxy>
+            <hashTree />
+            <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="T1-asset10" enabled="true">
+              <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+                <collectionProp name="Arguments.arguments" />
+              </elementProp>
+              <stringProp name="HTTPSampler.domain">127.0.0.1</stringProp>
+              <stringProp name="HTTPSampler.port">18443</stringProp>
+              <stringProp name="HTTPSampler.protocol">https</stringProp>
+              <stringProp name="HTTPSampler.path">/request/15</stringProp>
+              <stringProp name="HTTPSampler.method">GET</stringProp>
+              <stringProp name="HTTPSampler.implementation">HttpClient5</stringProp>
+              <stringProp name="HTTPSampler.http_protocol">HTTP/1.1</stringProp>
+              <stringProp name="HTTPSampler.responseProcessingMode">response_processing_store_compressed</stringProp>
+              <stringProp name="HTTPSampler.concurrentPool">10</stringProp>
+              <stringProp name="HTTPSampler.max_connections_per_host">10</stringProp>
+              <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+              <boolProp name="HTTPSampler.follow_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.auto_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.concurrentDwn">true</boolProp>
+              <boolProp name="HTTPSampler.image_parser">false</boolProp>
+            </HTTPSamplerProxy>
+            <hashTree />
+          </hashTree>
+        </hashTree>
+        <TransactionController guiclass="TransactionControllerGui" testclass="TransactionController" testname="T2" enabled="true">
+          <boolProp name="TransactionController.parent">false</boolProp>
+          <boolProp name="TransactionController.includeTimers">true</boolProp>
+          <stringProp name="TransactionController.delayMode">Fixed</stringProp>
+          <stringProp name="TransactionController.fixedDelay">2500</stringProp>
+        </TransactionController>
+        <hashTree>
+          <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="T2-large" enabled="true">
+            <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+              <collectionProp name="Arguments.arguments" />
+            </elementProp>
+            <stringProp name="HTTPSampler.domain">127.0.0.1</stringProp>
+            <stringProp name="HTTPSampler.port">18443</stringProp>
+            <stringProp name="HTTPSampler.protocol">https</stringProp>
+            <stringProp name="HTTPSampler.path">/request/3</stringProp>
+            <stringProp name="HTTPSampler.method">GET</stringProp>
+            <stringProp name="HTTPSampler.implementation">HttpClient5</stringProp>
+            <stringProp name="HTTPSampler.http_protocol">HTTP/1.1</stringProp>
+            <stringProp name="HTTPSampler.responseProcessingMode">response_processing_store_compressed</stringProp>
+            <stringProp name="HTTPSampler.concurrentPool">10</stringProp>
+            <stringProp name="HTTPSampler.max_connections_per_host">10</stringProp>
+            <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+            <boolProp name="HTTPSampler.follow_redirects">false</boolProp>
+            <boolProp name="HTTPSampler.auto_redirects">false</boolProp>
+            <boolProp name="HTTPSampler.concurrentDwn">true</boolProp>
+            <boolProp name="HTTPSampler.image_parser">false</boolProp>
+          </HTTPSamplerProxy>
+          <hashTree>
+            <JSR223PreProcessor guiclass="TestBeanGUI" testclass="JSR223PreProcessor" testname="Custom code" enabled="true">
+              <stringProp name="scriptLanguage">groovy</stringProp>
+              <stringProp name="cacheKey">true</stringProp>
+              <stringProp name="script">int counter = Integer.parseInt(vars.get('counter') ?: '0') + 1
+String token = vars.get('token') ?: 'benchmark-token-0123456789'
+String stamp = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(java.time.ZoneOffset.UTC).format(java.time.Instant.now())
+int random = java.util.concurrent.ThreadLocalRandom.current().nextInt(1000000)
+String encoded = java.util.Base64.getEncoder().encodeToString((token + '|' + counter + '|' + stamp + '|' + random).getBytes(java.nio.charset.StandardCharsets.UTF_8))
+vars.put('counter', Integer.toString(counter))
+vars.put('stamp', stamp)
+vars.put('encoded', encoded)
+</stringProp>
+            </JSR223PreProcessor>
+            <hashTree />
+            <HeaderManager guiclass="HeaderPanel" testclass="HeaderManager" testname="Headers" enabled="true">
+              <collectionProp name="HeaderManager.headers">
+                <elementProp name="X-Bench-Encoded" elementType="Header">
+                  <stringProp name="Header.name">X-Bench-Encoded</stringProp>
+                  <stringProp name="Header.value">${encoded}</stringProp>
+                </elementProp>
+                <elementProp name="X-Bench-User" elementType="Header">
+                  <stringProp name="Header.name">X-Bench-User</stringProp>
+                  <stringProp name="Header.value">${__threadNum}</stringProp>
+                </elementProp>
+              </collectionProp>
+            </HeaderManager>
+            <hashTree />
+            <RegexExtractor guiclass="RegexExtractorGui" testclass="RegexExtractor" testname="Extract first token" enabled="true">
+              <stringProp name="RegexExtractor.useHeaders">false</stringProp>
+              <stringProp name="RegexExtractor.refname">token</stringProp>
+              <stringProp name="RegexExtractor.regex">token=(benchmark-token-[0-9]+)</stringProp>
+              <stringProp name="RegexExtractor.template">$1$</stringProp>
+              <stringProp name="RegexExtractor.default">NOT_FOUND</stringProp>
+              <stringProp name="RegexExtractor.match_number">1</stringProp>
+            </RegexExtractor>
+            <hashTree />
+            <ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="Status" enabled="true">
+              <collectionProp name="Asserion.test_strings">
+                <stringProp name="0">200</stringProp>
+              </collectionProp>
+              <stringProp name="Assertion.test_field">Assertion.response_code</stringProp>
+              <intProp name="Assertion.test_type">8</intProp>
+            </ResponseAssertion>
+            <hashTree />
+            <ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="Body" enabled="true">
+              <collectionProp name="Asserion.test_strings">
+                <stringProp name="0">END-OF-PAYLOAD</stringProp>
+              </collectionProp>
+              <stringProp name="Assertion.test_field">Assertion.response_data</stringProp>
+              <intProp name="Assertion.test_type">16</intProp>
+            </ResponseAssertion>
+            <hashTree />
+            <ResponseAssertion guiclass="AssertionGui" testclass="ResponseAssertion" testname="Token" enabled="true">
+              <collectionProp name="Asserion.test_strings">
+                <stringProp name="0">benchmark-token-0123456789</stringProp>
+              </collectionProp>
+              <stringProp name="Assertion.test_field">Assertion.variable</stringProp>
+              <intProp name="Assertion.test_type">8</intProp>
+              <stringProp name="Assertion.scope">variable</stringProp>
+              <stringProp name="Scope.variable">token</stringProp>
+            </ResponseAssertion>
+            <hashTree />
+          </hashTree>
+          <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="T2-small4k" enabled="true">
+            <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+              <collectionProp name="Arguments.arguments" />
+            </elementProp>
+            <stringProp name="HTTPSampler.domain">127.0.0.1</stringProp>
+            <stringProp name="HTTPSampler.port">18443</stringProp>
+            <stringProp name="HTTPSampler.protocol">https</stringProp>
+            <stringProp name="HTTPSampler.path">/request/4</stringProp>
+            <stringProp name="HTTPSampler.method">GET</stringProp>
+            <stringProp name="HTTPSampler.implementation">HttpClient5</stringProp>
+            <stringProp name="HTTPSampler.http_protocol">HTTP/1.1</stringProp>
+            <stringProp name="HTTPSampler.responseProcessingMode">response_processing_store_compressed</stringProp>
+            <stringProp name="HTTPSampler.concurrentPool">10</stringProp>
+            <stringProp name="HTTPSampler.max_connections_per_host">10</stringProp>
+            <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+            <boolProp name="HTTPSampler.follow_redirects">false</boolProp>
+            <boolProp name="HTTPSampler.auto_redirects">false</boolProp>
+            <boolProp name="HTTPSampler.concurrentDwn">true</boolProp>
+            <boolProp name="HTTPSampler.image_parser">false</boolProp>
+          </HTTPSamplerProxy>
+          <hashTree>
+            <ConstantTimer guiclass="ConstantTimerGui" testclass="ConstantTimer" testname="Think 250ms" enabled="true">
+              <stringProp name="ConstantTimer.delay">250</stringProp>
+            </ConstantTimer>
+            <hashTree />
+          </hashTree>
+          <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="T2-small1k" enabled="true">
+            <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+              <collectionProp name="Arguments.arguments" />
+            </elementProp>
+            <stringProp name="HTTPSampler.domain">127.0.0.1</stringProp>
+            <stringProp name="HTTPSampler.port">18443</stringProp>
+            <stringProp name="HTTPSampler.protocol">https</stringProp>
+            <stringProp name="HTTPSampler.path">/request/5</stringProp>
+            <stringProp name="HTTPSampler.method">GET</stringProp>
+            <stringProp name="HTTPSampler.implementation">HttpClient5</stringProp>
+            <stringProp name="HTTPSampler.http_protocol">HTTP/1.1</stringProp>
+            <stringProp name="HTTPSampler.responseProcessingMode">response_processing_store_compressed</stringProp>
+            <stringProp name="HTTPSampler.concurrentPool">10</stringProp>
+            <stringProp name="HTTPSampler.max_connections_per_host">10</stringProp>
+            <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+            <boolProp name="HTTPSampler.follow_redirects">false</boolProp>
+            <boolProp name="HTTPSampler.auto_redirects">false</boolProp>
+            <boolProp name="HTTPSampler.concurrentDwn">true</boolProp>
+            <boolProp name="HTTPSampler.image_parser">false</boolProp>
+          </HTTPSamplerProxy>
+          <hashTree>
+            <ConstantTimer guiclass="ConstantTimerGui" testclass="ConstantTimer" testname="Think 250ms" enabled="true">
+              <stringProp name="ConstantTimer.delay">250</stringProp>
+            </ConstantTimer>
+            <hashTree />
+          </hashTree>
+          <org.apache.jmeter.control.ParallelController guiclass="org.apache.jmeter.control.gui.ParallelControllerGui" testclass="org.apache.jmeter.control.ParallelController" testname="T2-assets" enabled="true">
+            <intProp name="ParallelController.max_parallel">10</intProp>
+          </org.apache.jmeter.control.ParallelController>
+          <hashTree>
+            <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="T2-asset01" enabled="true">
+              <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+                <collectionProp name="Arguments.arguments" />
+              </elementProp>
+              <stringProp name="HTTPSampler.domain">127.0.0.1</stringProp>
+              <stringProp name="HTTPSampler.port">18443</stringProp>
+              <stringProp name="HTTPSampler.protocol">https</stringProp>
+              <stringProp name="HTTPSampler.path">/request/16</stringProp>
+              <stringProp name="HTTPSampler.method">GET</stringProp>
+              <stringProp name="HTTPSampler.implementation">HttpClient5</stringProp>
+              <stringProp name="HTTPSampler.http_protocol">HTTP/1.1</stringProp>
+              <stringProp name="HTTPSampler.responseProcessingMode">response_processing_store_compressed</stringProp>
+              <stringProp name="HTTPSampler.concurrentPool">10</stringProp>
+              <stringProp name="HTTPSampler.max_connections_per_host">10</stringProp>
+              <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+              <boolProp name="HTTPSampler.follow_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.auto_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.concurrentDwn">true</boolProp>
+              <boolProp name="HTTPSampler.image_parser">false</boolProp>
+            </HTTPSamplerProxy>
+            <hashTree />
+            <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="T2-asset02" enabled="true">
+              <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+                <collectionProp name="Arguments.arguments" />
+              </elementProp>
+              <stringProp name="HTTPSampler.domain">127.0.0.1</stringProp>
+              <stringProp name="HTTPSampler.port">18443</stringProp>
+              <stringProp name="HTTPSampler.protocol">https</stringProp>
+              <stringProp name="HTTPSampler.path">/request/17</stringProp>
+              <stringProp name="HTTPSampler.method">GET</stringProp>
+              <stringProp name="HTTPSampler.implementation">HttpClient5</stringProp>
+              <stringProp name="HTTPSampler.http_protocol">HTTP/1.1</stringProp>
+              <stringProp name="HTTPSampler.responseProcessingMode">response_processing_store_compressed</stringProp>
+              <stringProp name="HTTPSampler.concurrentPool">10</stringProp>
+              <stringProp name="HTTPSampler.max_connections_per_host">10</stringProp>
+              <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+              <boolProp name="HTTPSampler.follow_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.auto_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.concurrentDwn">true</boolProp>
+              <boolProp name="HTTPSampler.image_parser">false</boolProp>
+            </HTTPSamplerProxy>
+            <hashTree />
+            <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="T2-asset03" enabled="true">
+              <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+                <collectionProp name="Arguments.arguments" />
+              </elementProp>
+              <stringProp name="HTTPSampler.domain">127.0.0.1</stringProp>
+              <stringProp name="HTTPSampler.port">18443</stringProp>
+              <stringProp name="HTTPSampler.protocol">https</stringProp>
+              <stringProp name="HTTPSampler.path">/request/18</stringProp>
+              <stringProp name="HTTPSampler.method">GET</stringProp>
+              <stringProp name="HTTPSampler.implementation">HttpClient5</stringProp>
+              <stringProp name="HTTPSampler.http_protocol">HTTP/1.1</stringProp>
+              <stringProp name="HTTPSampler.responseProcessingMode">response_processing_store_compressed</stringProp>
+              <stringProp name="HTTPSampler.concurrentPool">10</stringProp>
+              <stringProp name="HTTPSampler.max_connections_per_host">10</stringProp>
+              <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+              <boolProp name="HTTPSampler.follow_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.auto_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.concurrentDwn">true</boolProp>
+              <boolProp name="HTTPSampler.image_parser">false</boolProp>
+            </HTTPSamplerProxy>
+            <hashTree />
+            <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="T2-asset04" enabled="true">
+              <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+                <collectionProp name="Arguments.arguments" />
+              </elementProp>
+              <stringProp name="HTTPSampler.domain">127.0.0.1</stringProp>
+              <stringProp name="HTTPSampler.port">18443</stringProp>
+              <stringProp name="HTTPSampler.protocol">https</stringProp>
+              <stringProp name="HTTPSampler.path">/request/19</stringProp>
+              <stringProp name="HTTPSampler.method">GET</stringProp>
+              <stringProp name="HTTPSampler.implementation">HttpClient5</stringProp>
+              <stringProp name="HTTPSampler.http_protocol">HTTP/1.1</stringProp>
+              <stringProp name="HTTPSampler.responseProcessingMode">response_processing_store_compressed</stringProp>
+              <stringProp name="HTTPSampler.concurrentPool">10</stringProp>
+              <stringProp name="HTTPSampler.max_connections_per_host">10</stringProp>
+              <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+              <boolProp name="HTTPSampler.follow_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.auto_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.concurrentDwn">true</boolProp>
+              <boolProp name="HTTPSampler.image_parser">false</boolProp>
+            </HTTPSamplerProxy>
+            <hashTree />
+            <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="T2-asset05" enabled="true">
+              <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+                <collectionProp name="Arguments.arguments" />
+              </elementProp>
+              <stringProp name="HTTPSampler.domain">127.0.0.1</stringProp>
+              <stringProp name="HTTPSampler.port">18443</stringProp>
+              <stringProp name="HTTPSampler.protocol">https</stringProp>
+              <stringProp name="HTTPSampler.path">/request/20</stringProp>
+              <stringProp name="HTTPSampler.method">GET</stringProp>
+              <stringProp name="HTTPSampler.implementation">HttpClient5</stringProp>
+              <stringProp name="HTTPSampler.http_protocol">HTTP/1.1</stringProp>
+              <stringProp name="HTTPSampler.responseProcessingMode">response_processing_store_compressed</stringProp>
+              <stringProp name="HTTPSampler.concurrentPool">10</stringProp>
+              <stringProp name="HTTPSampler.max_connections_per_host">10</stringProp>
+              <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+              <boolProp name="HTTPSampler.follow_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.auto_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.concurrentDwn">true</boolProp>
+              <boolProp name="HTTPSampler.image_parser">false</boolProp>
+            </HTTPSamplerProxy>
+            <hashTree />
+            <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="T2-asset06" enabled="true">
+              <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+                <collectionProp name="Arguments.arguments" />
+              </elementProp>
+              <stringProp name="HTTPSampler.domain">127.0.0.1</stringProp>
+              <stringProp name="HTTPSampler.port">18443</stringProp>
+              <stringProp name="HTTPSampler.protocol">https</stringProp>
+              <stringProp name="HTTPSampler.path">/request/21</stringProp>
+              <stringProp name="HTTPSampler.method">GET</stringProp>
+              <stringProp name="HTTPSampler.implementation">HttpClient5</stringProp>
+              <stringProp name="HTTPSampler.http_protocol">HTTP/1.1</stringProp>
+              <stringProp name="HTTPSampler.responseProcessingMode">response_processing_store_compressed</stringProp>
+              <stringProp name="HTTPSampler.concurrentPool">10</stringProp>
+              <stringProp name="HTTPSampler.max_connections_per_host">10</stringProp>
+              <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+              <boolProp name="HTTPSampler.follow_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.auto_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.concurrentDwn">true</boolProp>
+              <boolProp name="HTTPSampler.image_parser">false</boolProp>
+            </HTTPSamplerProxy>
+            <hashTree />
+            <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="T2-asset07" enabled="true">
+              <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+                <collectionProp name="Arguments.arguments" />
+              </elementProp>
+              <stringProp name="HTTPSampler.domain">127.0.0.1</stringProp>
+              <stringProp name="HTTPSampler.port">18443</stringProp>
+              <stringProp name="HTTPSampler.protocol">https</stringProp>
+              <stringProp name="HTTPSampler.path">/request/22</stringProp>
+              <stringProp name="HTTPSampler.method">GET</stringProp>
+              <stringProp name="HTTPSampler.implementation">HttpClient5</stringProp>
+              <stringProp name="HTTPSampler.http_protocol">HTTP/1.1</stringProp>
+              <stringProp name="HTTPSampler.responseProcessingMode">response_processing_store_compressed</stringProp>
+              <stringProp name="HTTPSampler.concurrentPool">10</stringProp>
+              <stringProp name="HTTPSampler.max_connections_per_host">10</stringProp>
+              <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+              <boolProp name="HTTPSampler.follow_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.auto_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.concurrentDwn">true</boolProp>
+              <boolProp name="HTTPSampler.image_parser">false</boolProp>
+            </HTTPSamplerProxy>
+            <hashTree />
+            <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="T2-asset08" enabled="true">
+              <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+                <collectionProp name="Arguments.arguments" />
+              </elementProp>
+              <stringProp name="HTTPSampler.domain">127.0.0.1</stringProp>
+              <stringProp name="HTTPSampler.port">18443</stringProp>
+              <stringProp name="HTTPSampler.protocol">https</stringProp>
+              <stringProp name="HTTPSampler.path">/request/23</stringProp>
+              <stringProp name="HTTPSampler.method">GET</stringProp>
+              <stringProp name="HTTPSampler.implementation">HttpClient5</stringProp>
+              <stringProp name="HTTPSampler.http_protocol">HTTP/1.1</stringProp>
+              <stringProp name="HTTPSampler.responseProcessingMode">response_processing_store_compressed</stringProp>
+              <stringProp name="HTTPSampler.concurrentPool">10</stringProp>
+              <stringProp name="HTTPSampler.max_connections_per_host">10</stringProp>
+              <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+              <boolProp name="HTTPSampler.follow_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.auto_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.concurrentDwn">true</boolProp>
+              <boolProp name="HTTPSampler.image_parser">false</boolProp>
+            </HTTPSamplerProxy>
+            <hashTree />
+            <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="T2-asset09" enabled="true">
+              <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+                <collectionProp name="Arguments.arguments" />
+              </elementProp>
+              <stringProp name="HTTPSampler.domain">127.0.0.1</stringProp>
+              <stringProp name="HTTPSampler.port">18443</stringProp>
+              <stringProp name="HTTPSampler.protocol">https</stringProp>
+              <stringProp name="HTTPSampler.path">/request/24</stringProp>
+              <stringProp name="HTTPSampler.method">GET</stringProp>
+              <stringProp name="HTTPSampler.implementation">HttpClient5</stringProp>
+              <stringProp name="HTTPSampler.http_protocol">HTTP/1.1</stringProp>
+              <stringProp name="HTTPSampler.responseProcessingMode">response_processing_store_compressed</stringProp>
+              <stringProp name="HTTPSampler.concurrentPool">10</stringProp>
+              <stringProp name="HTTPSampler.max_connections_per_host">10</stringProp>
+              <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+              <boolProp name="HTTPSampler.follow_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.auto_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.concurrentDwn">true</boolProp>
+              <boolProp name="HTTPSampler.image_parser">false</boolProp>
+            </HTTPSamplerProxy>
+            <hashTree />
+            <HTTPSamplerProxy guiclass="HttpTestSampleGui" testclass="HTTPSamplerProxy" testname="T2-asset10" enabled="true">
+              <elementProp name="HTTPsampler.Arguments" elementType="Arguments">
+                <collectionProp name="Arguments.arguments" />
+              </elementProp>
+              <stringProp name="HTTPSampler.domain">127.0.0.1</stringProp>
+              <stringProp name="HTTPSampler.port">18443</stringProp>
+              <stringProp name="HTTPSampler.protocol">https</stringProp>
+              <stringProp name="HTTPSampler.path">/request/25</stringProp>
+              <stringProp name="HTTPSampler.method">GET</stringProp>
+              <stringProp name="HTTPSampler.implementation">HttpClient5</stringProp>
+              <stringProp name="HTTPSampler.http_protocol">HTTP/1.1</stringProp>
+              <stringProp name="HTTPSampler.responseProcessingMode">response_processing_store_compressed</stringProp>
+              <stringProp name="HTTPSampler.concurrentPool">10</stringProp>
+              <stringProp name="HTTPSampler.max_connections_per_host">10</stringProp>
+              <boolProp name="HTTPSampler.use_keepalive">true</boolProp>
+              <boolProp name="HTTPSampler.follow_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.auto_redirects">false</boolProp>
+              <boolProp name="HTTPSampler.concurrentDwn">true</boolProp>
+              <boolProp name="HTTPSampler.image_parser">false</boolProp>
+            </HTTPSamplerProxy>
+            <hashTree />
+          </hashTree>
+        </hashTree>
+      </hashTree>
+    </hashTree>
+  </hashTree>
+</jmeterTestPlan>

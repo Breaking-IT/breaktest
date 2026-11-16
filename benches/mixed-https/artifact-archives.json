@@ -1,0 +1,158 @@
+[
+  {
+    "original": "profiles/gatling/gatling/users-20261115214512664/simulation.log",
+    "archive": "profiles/gatling/gatling/users-20261115214512664/simulation.log.gz",
+    "originalBytes": 6027306,
+    "originalSha256": "59a3401134877298c50c2dba3b3537600bb4a44957cd3c5fed728d9997c4e2cf"
+  },
+  {
+    "original": "results/smoke-2/run-1-jmeter.jtl",
+    "archive": "results/smoke-2/run-1-jmeter.jtl.gz",
+    "originalBytes": 9309,
+    "originalSha256": "52346108aaec73a98cb275889bb2573653658528a6c75021832a32c260485b8a"
+  },
+  {
+    "original": "results/jmeter-five-second-ramp/run-1-jmeter.jtl",
+    "archive": "results/jmeter-five-second-ramp/run-1-jmeter.jtl.gz",
+    "originalBytes": 28328847,
+    "originalSha256": "eb8af6746a18548bc073f0b0517502db32171ebdc45ecbc9393a58b2ca2c882d"
+  },
+  {
+    "original": "results/2026-11-16-page-4000-final-two/run-1-jmeter.jtl",
+    "archive": "results/2026-11-16-page-4000-final-two/run-1-jmeter.jtl.gz",
+    "originalBytes": 57832877,
+    "originalSha256": "5ac66e89f2b57fdb5f0b7a867d28c64116b25537c2882bb244bd83c075c0fdb9"
+  },
+  {
+    "original": "results/negative-control/jmeter.jtl",
+    "archive": "results/negative-control/jmeter.jtl.gz",
+    "originalBytes": 1195,
+    "originalSha256": "931d629051dbc34bcc007ab71f5fadc73af253714fcb041beeb3b78b27683b65"
+  },
+  {
+    "original": "results/locust-tls-pilot/run-1-jmeter.jtl",
+    "archive": "results/locust-tls-pilot/run-1-jmeter.jtl.gz",
+    "originalBytes": 28991925,
+    "originalSha256": "fa29aa80484e98cdd372e5a96a1c55a68f44a53afe21e1e9f9ea52b916716520"
+  },
+  {
+    "original": "results/2026-11-16-page-4000-stable/run-1-jmeter.jtl",
+    "archive": "results/2026-11-16-page-4000-stable/run-1-jmeter.jtl.gz",
+    "originalBytes": 44321645,
+    "originalSha256": "d03110b0ed08c5cbf5cf0be8441c8c27c28e5d3ef1a54c789a738798fdb089c3"
+  },
+  {
+    "original": "results/2026-11-16-page-4000-cycles/run-1-jmeter.jtl",
+    "archive": "results/2026-11-16-page-4000-cycles/run-1-jmeter.jtl.gz",
+    "originalBytes": 57344317,
+    "originalSha256": "61020756408d60d73b5282f57636462dac2a58c10ce154455494d5d59d7f3596"
+  },
+  {
+    "original": "results/2026-11-16-page-validation/run-1-jmeter.jtl",
+    "archive": "results/2026-11-16-page-validation/run-1-jmeter.jtl.gz",
+    "originalBytes": 6480,
+    "originalSha256": "2c8c1d949265d7e40b31bbb3d3c7299d3785a8dc200ccc882f6bd39432339de6"
+  },
+  {
+    "original": "results/2026-11-16-page-4000-round2/run-1-jmeter.jtl",
+    "archive": "results/2026-11-16-page-4000-round2/run-1-jmeter.jtl.gz",
+    "originalBytes": 57304465,
+    "originalSha256": "7486867e89967a4aab5aa4194a136e3637deb1b24acb2b3a72be4f6ae5b955ad"
+  },
+  {
+    "original": "results/2026-11-16-page-4000-round3/run-1-jmeter.jtl",
+    "archive": "results/2026-11-16-page-4000-round3/run-1-jmeter.jtl.gz",
+    "originalBytes": 29504191,
+    "originalSha256": "52cf4bd8760e9aa998781175e8f715b4c06c618d977040917cad00953d9c92f2"
+  },
+  {
+    "original": "results/2026-11-16-page-jmeter-validation/run-1-jmeter.jtl",
+    "archive": "results/2026-11-16-page-jmeter-validation/run-1-jmeter.jtl.gz",
+    "originalBytes": 6449,
+    "originalSha256": "588156025aab8b1f916445faab45a51de6637ba67a186ffaee34fcd20786430f"
+  },
+  {
+    "original": "results/2026-11-16-page-4000-ramp52/run-1-jmeter.jtl",
+    "archive": "results/2026-11-16-page-4000-ramp52/run-1-jmeter.jtl.gz",
+    "originalBytes": 54536081,
+    "originalSha256": "11644f158d85347a41f9bdf76d790e4d72dfd745d64845a43c6f53cb8eb7ef64"
+  },
+  {
+    "original": "results/2026-11-15-mixed-4000-rounds-2-3/run-1-jmeter.jtl",
+    "archive": "results/2026-11-15-mixed-4000-rounds-2-3/run-1-jmeter.jtl.gz",
+    "originalBytes": 28338604,
+    "originalSha256": "09ba7f3657c76cf6a5f821d2ffea4ca621763ae660961397b4ea6436fed2ea10"
+  },
+  {
+    "original": "results/2026-11-15-mixed-4000-rounds-2-3/run-2-jmeter.jtl",
+    "archive": "results/2026-11-15-mixed-4000-rounds-2-3/run-2-jmeter.jtl.gz",
+    "originalBytes": 28362391,
+    "originalSha256": "739ffdb4f5483e2fc544d1a3b89c414e0c61447b1677e1012b9ebd892de01a6d"
+  },
+  {
+    "original": "results/2026-11-16-page-4000-final/run-1-jmeter.jtl",
+    "archive": "results/2026-11-16-page-4000-final/run-1-jmeter.jtl.gz",
+    "originalBytes": 44381336,
+    "originalSha256": "23d77e41ff2b0a070f357c1bc0ef5ce54f636ed0dd2fc5891a619622a9da1881"
+  },
+  {
+    "original": "results/2026-11-16-page-4000-final/run-1-gatling-gatling/users-20261116083515909/simulation.log",
+    "archive": "results/2026-11-16-page-4000-final/run-1-gatling-gatling/users-20261116083515909/simulation.log.gz",
+    "originalBytes": 9914044,
+    "originalSha256": "ddfd6f5c879b1fd3c8115e4f2b642c73d2c1371ab5bba05c6b470d6ea5b5b839"
+  },
+  {
+    "original": "results/2026-11-15-mixed-4000-rounds-2-3/run-1-gatling-gatling/users-20261115211844974/simulation.log",
+    "archive": "results/2026-11-15-mixed-4000-rounds-2-3/run-1-gatling-gatling/users-20261115211844974/simulation.log.gz",
+    "originalBytes": 6027202,
+    "originalSha256": "fb259faeb8c72259d77da3e24605aed6a503e024902006862257ef40a44404fc"
+  },
+  {
+    "original": "results/2026-11-15-mixed-4000-rounds-2-3/run-2-gatling-gatling/users-20261115212213384/simulation.log",
+    "archive": "results/2026-11-15-mixed-4000-rounds-2-3/run-2-gatling-gatling/users-20261115212213384/simulation.log.gz",
+    "originalBytes": 6027410,
+    "originalSha256": "15e3f7a622c788d92b2ece983234e7f74a7a67aed21c1914f87b0683646e06cd"
+  },
+  {
+    "original": "results/2026-11-16-page-4000-round3/run-1-gatling-gatling/users-20261116092450947/simulation.log",
+    "archive": "results/2026-11-16-page-4000-round3/run-1-gatling-gatling/users-20261116092450947/simulation.log.gz",
+    "originalBytes": 12682482,
+    "originalSha256": "a22ae4b0581fdc9a7b7bbda31125942bfccbdaf144f49f212f6c84021e87e48a"
+  },
+  {
+    "original": "results/2026-11-16-page-4000-round2/run-1-gatling-gatling/users-20261116091417093/simulation.log",
+    "archive": "results/2026-11-16-page-4000-round2/run-1-gatling-gatling/users-20261116091417093/simulation.log.gz",
+    "originalBytes": 12681510,
+    "originalSha256": "dbfe791be21ba008eb9f96ee837372c27678afb53351b56c4a580772624c28cf"
+  },
+  {
+    "original": "results/2026-11-16-page-validation/run-1-gatling-gatling/users-20261116080947691/simulation.log",
+    "archive": "results/2026-11-16-page-validation/run-1-gatling-gatling/users-20261116080947691/simulation.log.gz",
+    "originalBytes": 1924,
+    "originalSha256": "e17deafe87c4cb55dd5c14fc8107cb9b8c482ae4b82e96ffe9cc6ebd01490f55"
+  },
+  {
+    "original": "results/2026-11-16-page-4000-cycles/run-1-gatling-gatling/users-20261116090319837/simulation.log",
+    "archive": "results/2026-11-16-page-4000-cycles/run-1-gatling-gatling/users-20261116090319837/simulation.log.gz",
+    "originalBytes": 12682160,
+    "originalSha256": "5339adee5f1e01c071cfaf47373ca7a2bdf6ed27166d6f988208ae8980fd6b94"
+  },
+  {
+    "original": "results/2026-11-15-mixed-4000-drained/run-1-gatling-gatling/users-20261115211339572/simulation.log",
+    "archive": "results/2026-11-15-mixed-4000-drained/run-1-gatling-gatling/users-20261115211339572/simulation.log.gz",
+    "originalBytes": 6027384,
+    "originalSha256": "9c8d87c2d39d7c31c40d813ce483b2fa70d00e6d51a9c971799754d3130480e2"
+  },
+  {
+    "original": "results/negative-control/gatling/users-20261115212742313/simulation.log",
+    "archive": "results/negative-control/gatling/users-20261115212742313/simulation.log.gz",
+    "originalBytes": 495,
+    "originalSha256": "cbbb99522d96ee0591ecd984259a3ca6fc255b7e0352bc6f889264be6d96d8ca"
+  },
+  {
+    "original": "results/smoke-2/run-1-gatling-gatling/users-20261115210842861/simulation.log",
+    "archive": "results/smoke-2/run-1-gatling-gatling/users-20261115210842861/simulation.log.gz",
+    "originalBytes": 2494,
+    "originalSha256": "26bee776ca98110da2616719c8d1b245a79e73f3dfc0f28bc900f4c9165002c2"
+  }
+]

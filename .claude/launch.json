@@ -1,0 +1,6 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "studio", "runtimeExecutable": "pnpm", "runtimeArgs": ["--dir", "apps/studio", "dev"], "port": 1420 }
+  ]
+}

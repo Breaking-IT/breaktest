@@ -1,0 +1,8 @@
+{
+  "variants": 256,
+  "uniqueCompressedBodies": 256,
+  "uniqueDecodedBodies": 256,
+  "uniqueAdmissionFingerprints": 256,
+  "decodedBytes": 65536,
+  "maxCompressedBytes": 28079
+}

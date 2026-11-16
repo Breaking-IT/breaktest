@@ -1,0 +1,72 @@
+{
+  "metadata": {
+    "platform": "macOS-27.0.1-arm64-arm-64bit-Mach-O",
+    "machine": "arm64",
+    "k6": "k6 v2.3.0 (commit/devel, go1.27.1, darwin/arm64)",
+    "gatling": "3.14.3 (Java DSL), openjdk version \"27\" 2026-09-15",
+    "gitHead": "806b394928eb78191a5b675f2a3850eec96e5045",
+    "users": 5000,
+    "seconds": 30,
+    "rampSeconds": 5,
+    "requestsPerUserPerSecond": 1,
+    "http": "HTTPS HTTP/1.1 keep-alive, one connection per user",
+    "payloadBytes": 256,
+    "cpuLimits": "none (bt default workers, k6 default GOMAXPROCS, JVM all processors)",
+    "sampling": "ps every 0.5 s: CPU time and RSS of the client process; totals and peak RSS from wait4",
+    "gatlingJvm": [
+      "-Xmx1G",
+      "-XX:+UseG1GC",
+      "-XX:+ParallelRefProcEnabled",
+      "-XX:MaxInlineLevel=20",
+      "-XX:MaxTrivialSize=12",
+      "--add-opens=java.base/java.nio=ALL-UNNAMED",
+      "--add-opens=java.base/jdk.internal.misc=ALL-UNNAMED",
+      "--add-opens=java.base/java.lang=ALL-UNNAMED",
+      "--sun-misc-unsafe-memory-access=allow",
+      "--enable-native-access=ALL-UNNAMED"
+    ],
+    "hardware": [
+      "Apple M4 Pro",
+      "14",
+      "51539607552"
+    ]
+  },
+  "median": {
+    "bt": {
+      "requests": 139839,
+      "errors": 0,
+      "rps": 4661.3,
+      "cpuSeconds": 7.053053,
+      "cpuMicrosecondsPerRequest": 50.436952495369674,
+      "avgCpuPercent": 23.470063882699865,
+      "avgCpuPercentDuringLoad": 22.91002182883049,
+      "peakCpuPercent": 32.35527135809458,
+      "avgRssMiBDuringLoad": 72.78655133928571,
+      "peakRssMiB": 79.921875
+    },
+    "k6": {
+      "requests": 139980,
+      "errors": 0,
+      "rps": 4666.0,
+      "cpuSeconds": 22.114952000000002,
+      "cpuMicrosecondsPerRequest": 157.97861229971355,
+      "avgCpuPercent": 73.11476836730043,
+      "avgCpuPercentDuringLoad": 70.80786573278512,
+      "peakCpuPercent": 183.4659982720893,
+      "avgRssMiBDuringLoad": 1205.1025219298247,
+      "peakRssMiB": 1437.625
+    },
+    "gatling": {
+      "requests": 144905,
+      "errors": 0,
+      "rps": 4830.166666666667,
+      "cpuSeconds": 20.443831,
+      "cpuMicrosecondsPerRequest": 141.10092623267627,
+      "avgCpuPercent": 60.10503554973566,
+      "avgCpuPercentDuringLoad": 57.008791131457215,
+      "peakCpuPercent": 263.0813599810846,
+      "avgRssMiBDuringLoad": 401.6882560483871,
+      "peakRssMiB": 412.453125
+    }
+  }
+}

@@ -1,0 +1,43 @@
+[
+  {
+    "tool": "bt",
+    "tag": "run-1-bt",
+    "requests": 174548,
+    "served": 174548,
+    "errors": 0,
+    "maxUsers": 4000,
+    "rps": 3878.8444444444444,
+    "steadyRps": 3991.3153064290273,
+    "routeCounts": [
+      30385,
+      30182,
+      29981,
+      28000,
+      28000,
+      28000
+    ],
+    "auditErrors": 0,
+    "variantRequests": 0,
+    "wallSeconds": 47.5114405839704,
+    "cpuSeconds": 26.770871999999997,
+    "cpuMicrosecondsPerRequest": 153.37255081696725,
+    "avgCpuPercent": 56.346159305958956,
+    "steadyCpuPercent": 59.33889455656247,
+    "avgCpuPercentDuringLoad": 59.02413090831297,
+    "peakCpuPercent": 77.07839661339352,
+    "avgRssMiBDuringLoad": 161.7670784883721,
+    "peakRssMiB": 174.5625,
+    "clientConnections": 4000,
+    "command": [
+      "/private/tmp/bt-gzip-cache/bt-before",
+      "run",
+      "/Users/jvangaalen/git/breakingit/breaktest-rs/benches/mixed-https/results/gzip-cache-final-repeated/round-3-before/run-1-bt.yaml",
+      "--test",
+      "many",
+      "--insecure",
+      "--quiet",
+      "--events"
+    ],
+    "problems": []
+  }
+]

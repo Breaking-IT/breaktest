@@ -1,0 +1,44 @@
+[
+  {
+    "tool": "bt",
+    "tag": "run-1-bt",
+    "requests": 174569,
+    "served": 174590,
+    "errors": 0,
+    "maxUsers": 4000,
+    "rps": 3879.311111111111,
+    "steadyRps": 3998.558980360755,
+    "routeCounts": [
+      30391,
+      30200,
+      29999,
+      28000,
+      28000,
+      28000
+    ],
+    "auditErrors": 0,
+    "wallSeconds": 45.04287912498694,
+    "cpuSeconds": 24.562708,
+    "cpuMicrosecondsPerRequest": 140.7048674163225,
+    "avgCpuPercent": 54.53183383735825,
+    "steadyCpuPercent": 55.60857555803865,
+    "avgCpuPercentDuringLoad": 54.599633884343866,
+    "peakCpuPercent": 73.6115772654617,
+    "avgRssMiBDuringLoad": 161.5637718023256,
+    "peakRssMiB": 170.984375,
+    "clientConnections": 4000,
+    "command": [
+      "/Users/jvangaalen/git/breakingit/breaktest-rs/target/release/bt",
+      "run",
+      "/Users/jvangaalen/git/breakingit/breaktest-rs/benches/mixed-https/results/2026-11-15-mixed-4000/run-1-bt.yaml",
+      "--test",
+      "many",
+      "--insecure",
+      "--quiet",
+      "--events"
+    ],
+    "problems": [
+      "client counted 174569, server 174590"
+    ]
+  }
+]

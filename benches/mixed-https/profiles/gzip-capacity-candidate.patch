@@ -1,0 +1,37 @@
+--- a/crates/bt-engine/src/http.rs
++++ b/crates/bt-engine/src/http.rs
+@@ -1309,8 +1309,8 @@
+ fn decode(headers: &HeaderMap, mut body: Bytes) -> Result<Bytes, String> {
+     let encodings: Vec<_> = headers.get_all(CONTENT_ENCODING).iter().map(|v| v.to_str().map_err(|_| "invalid Content-Encoding".to_owned())).collect::<Result<Vec<_>, _>>()?
+         .iter().flat_map(|v| v.split(',').map(|s| s.trim().to_ascii_lowercase())).collect();
+-    fn read(reader: impl std::io::Read) -> Result<Bytes, String> {
+-        let mut out = Vec::new();
++    fn read(reader: impl std::io::Read, capacity: usize) -> Result<Bytes, String> {
++        let mut out = Vec::with_capacity(capacity);
+         reader.take(BODY_LIMIT as u64 + 1).read_to_end(&mut out).map_err(|e| format!("compressed response is damaged: {e}"))?;
+         if out.len() > BODY_LIMIT { return Err("decoded response exceeds the body limit".into()); }
+         Ok(Bytes::from(out))
+@@ -1318,10 +1318,19 @@
+     for encoding in encodings.iter().rev() {
+         body = match encoding.as_str() {
+             "" | "identity" => body,
+-            "gzip" | "x-gzip" => read(flate2::read::MultiGzDecoder::new(&body[..]))?,
+-            "deflate" => read(flate2::read::ZlibDecoder::new(&body[..])).or_else(|_| read(flate2::read::DeflateDecoder::new(&body[..])))?,
+-            "br" => read(brotli::Decompressor::new(&body[..], 4096))?,
+-            "zstd" => read(zstd::stream::read::Decoder::new(&body[..]).map_err(|e| format!("invalid zstd response: {e}"))?)?,
++            "gzip" | "x-gzip" => {
++                // ISIZE is only an allocation hint: it is untrusted, wraps at 4 GiB, and
++                // describes only the last member of a concatenated stream. Cap the hint
++                // at 64 KiB; MultiGzDecoder still validates every member and read enforces
++                // the decoded-size limit, growing the output when the hint is too small.
++                let capacity = body.get(body.len().saturating_sub(4)..)
++                    .and_then(|tail| <[u8; 4]>::try_from(tail).ok())
++                    .map_or(0, |tail| (u32::from_le_bytes(tail) as usize).min(64 * 1024));
++                read(flate2::read::MultiGzDecoder::new(&body[..]), capacity)?
++            },
++            "deflate" => read(flate2::read::ZlibDecoder::new(&body[..]), 0).or_else(|_| read(flate2::read::DeflateDecoder::new(&body[..]), 0))?,
++            "br" => read(brotli::Decompressor::new(&body[..], 4096), 0)?,
++            "zstd" => read(zstd::stream::read::Decoder::new(&body[..]).map_err(|e| format!("invalid zstd response: {e}"))?, 0)?,
+             other => return Err(format!("unsupported response Content-Encoding: {other}")),
+         };
+     }

@@ -1,0 +1,31 @@
+{
+  "median": {
+    "before": {
+      "rps": 3878.3333333333335,
+      "steadyCpuPercent": 59.98441880907286,
+      "avgCpuPercentDuringLoad": 58.57792104859429,
+      "cpuMicrosecondsPerRequest": 152.26472425153992,
+      "peakCpuPercent": 75.33100072530976,
+      "avgRssMiBDuringLoad": 161.8402979651163,
+      "peakRssMiB": 175.078125
+    },
+    "after": {
+      "rps": 3878.3777777777777,
+      "steadyCpuPercent": 60.692561394573055,
+      "avgCpuPercentDuringLoad": 59.560425577508774,
+      "cpuMicrosecondsPerRequest": 154.8512591319295,
+      "peakCpuPercent": 75.02194153777351,
+      "avgRssMiBDuringLoad": 160.64444040697674,
+      "peakRssMiB": 174.375
+    }
+  },
+  "reductionPercent": {
+    "rps": -0.0011459676264147234,
+    "steadyCpuPercent": -1.1805442139135813,
+    "avgCpuPercentDuringLoad": -1.6772608370642317,
+    "cpuMicrosecondsPerRequest": -1.6987092007710647,
+    "peakCpuPercent": 0.4102682621504261,
+    "avgRssMiBDuringLoad": 0.7389121085264683,
+    "peakRssMiB": 0.40160642570281624
+  }
+}

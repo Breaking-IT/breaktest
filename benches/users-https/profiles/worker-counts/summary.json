@@ -1,0 +1,23 @@
+{
+  "default": {
+    "steadyCpuPercent": 47.37971559127621,
+    "cpuMicrosecondsPerRequest": 196.950204546293,
+    "rps": 2330.4333333333334,
+    "avgRssMiBDuringLoad": 154.52650669642856,
+    "peakRssMiB": 171.1875
+  },
+  "one": {
+    "steadyCpuPercent": 38.77587691481483,
+    "cpuMicrosecondsPerRequest": 168.87558939472734,
+    "rps": 2330.6,
+    "avgRssMiBDuringLoad": 128.05803571428572,
+    "peakRssMiB": 137.96875
+  },
+  "four": {
+    "steadyCpuPercent": 46.234649410835104,
+    "cpuMicrosecondsPerRequest": 195.14395009757123,
+    "rps": 2329.7833333333333,
+    "avgRssMiBDuringLoad": 133.25627790178572,
+    "peakRssMiB": 146.078125
+  }
+}

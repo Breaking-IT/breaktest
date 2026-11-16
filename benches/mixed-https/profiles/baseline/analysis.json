@@ -1,0 +1,454 @@
+{
+  "runningSamples": 7787,
+  "sampleWeightMs": 7787.0,
+  "categoriesPercent": {
+    "gzip decoding": 40.49056119172981,
+    "socket/event-loop syscalls": 21.61294465134198,
+    "other HTTP/runtime/system": 21.202003338898166,
+    "TLS/crypto": 7.602414280210608,
+    "scripting/V8": 5.650443046102478,
+    "assertions": 1.4126107615256196,
+    "regex": 1.1814562732759728,
+    "UTF-8 validation": 0.8475664569153718
+  },
+  "topSelfPercent": [
+    [
+      "0x1938e6858",
+      30.11429305252344
+    ],
+    [
+      "__sendto",
+      9.32323102606909
+    ],
+    [
+      "kevent",
+      8.539874149223065
+    ],
+    [
+      "inflate",
+      5.136766405547707
+    ],
+    [
+      "_platform_memmove",
+      4.674457429048414
+    ],
+    [
+      "__recvfrom",
+      3.749839476049827
+    ],
+    [
+      "ring_core_0_17_14__aes_gcm_dec_kernel",
+      2.324386798510338
+    ],
+    [
+      "mach_absolute_time",
+      2.2858610504687302
+    ],
+    [
+      "_RNvMs_NtNtCsmmsTQEpHCZ_5tokio7runtime4timeNtNtB4_6handle6Handle15process_at_time",
+      2.2858610504687302
+    ],
+    [
+      "_RNvXst_NtNtCsedRpiqSkYaQ_4core3str7patternReNtB5_7Pattern15is_contained_in",
+      1.2841916013869268
+    ],
+    [
+      "_xzm_free_main",
+      1.245665853345319
+    ],
+    [
+      "_xzm_xzone_malloc_tiny",
+      1.245665853345319
+    ],
+    [
+      "_RNvNtNtCsedRpiqSkYaQ_4core3str8converts9from_utf8",
+      0.8475664569153718
+    ],
+    [
+      "0x1938e29cc",
+      0.8218826248876333
+    ],
+    [
+      "_RNvNtNtNtCsmmsTQEpHCZ_5tokio7runtime4task5waker11wake_by_val",
+      0.7705149608321561
+    ],
+    [
+      "_RNCNCNvMs5_NtCs2ufWY27YED3_9bt_engine4httpNtB9_6Client4once0s1_0Bb_",
+      0.6806215487350713
+    ],
+    [
+      "_platform_memcmp",
+      0.6549377167073328
+    ],
+    [
+      "_RNCNvMNtNtCs2ufWY27YED3_9bt_engine4exec4flowNtB6_4User3run0B8_",
+      0.5907281366379864
+    ],
+    [
+      "_RNvXs0_NvNtNtNtCsmmsTQEpHCZ_5tokio7runtime4time5entry1__NtB7_10TimerEntryNtNtNtCsedRpiqSkYaQ_4core3ops4drop4Drop4drop",
+      0.5907281366379864
+    ],
+    [
+      "<deduplicated_symbol>",
+      0.5522023885963786
+    ],
+    [
+      "_RNvMNtNtCsgO2xSe8GhwG_9crc32fast11specialized7aarch64NtB2_5State6update",
+      0.52651855656864
+    ],
+    [
+      "_platform_memset",
+      0.475150892513163
+    ],
+    [
+      "clock_gettime",
+      0.4237832284576859
+    ],
+    [
+      "__bzero",
+      0.41094131244381665
+    ],
+    [
+      "_RNCNCNCNCNvNtCs2ufWY27YED3_9bt_engine6runner3runsh_0s0_0s0_0s1_0Bb_",
+      0.41094131244381665
+    ],
+    [
+      "_RNvNtNtCsbEJEjVP4THg_14regex_automata6hybrid6search8find_fwd",
+      0.34673173237447025
+    ],
+    [
+      "_RINvNtNtNtCsmmsTQEpHCZ_5tokio7runtime4task3raw4pollNCNCNCNCNvNtCs2ufWY27YED3_9bt_engine6runner3runsh_0s0_0s0_0s1_0INtNtCs26gtQGs340n_5alloc4sync3ArcNtNtNtB8_4task5local6SharedEEBZ_",
+      0.34673173237447025
+    ],
+    [
+      "_RNCNvMNtNtCs2ufWY27YED3_9bt_engine4exec7requestNtB6_4User7request0B8_",
+      0.333889816360601
+    ],
+    [
+      "_RNvMs2_NtNtCsbEJEjVP4THg_14regex_automata3dfa7onepassNtB5_3DFA20try_search_slots_imp",
+      0.3210479003467317
+    ],
+    [
+      "_xzm_xzone_malloc_small_freelist",
+      0.2953640683189932
+    ],
+    [
+      "xzm_malloc_zone_size",
+      0.2825221523051239
+    ],
+    [
+      "ring_core_0_17_14__aes_gcm_enc_kernel",
+      0.2825221523051239
+    ],
+    [
+      "_RNCNvMs1_NtCs2ufWY27YED3_9bt_engine4leanNtB7_8LeanConn7receive0B9_",
+      0.26968023629125465
+    ],
+    [
+      "_RNvXs3_NtNtCsedRpiqSkYaQ_4core4hash3sipINtB5_6HasherNtB5_11Sip13RoundsENtB7_6Hasher5writeCs2ufWY27YED3_9bt_engine",
+      0.26968023629125465
+    ],
+    [
+      "Builtins_JSEntry",
+      0.24399640426351613
+    ],
+    [
+      "_RNvNtNtCsbEJEjVP4THg_14regex_automata6hybrid6search8find_rev",
+      0.24399640426351613
+    ],
+    [
+      "_malloc_zone_malloc",
+      0.23115448824964682
+    ],
+    [
+      "xzm_malloc_zone_malloc_type_realloc",
+      0.21831257223577757
+    ],
+    [
+      "_RNvMs2_NtCsfvYIj9wNSv7_4idna5uts46NtB5_5Uts4617process_innermost",
+      0.21831257223577757
+    ],
+    [
+      "_RNvMNtNtNtNtCskP2HG43Jt7g_3std3sys3pal4unix4timeNtB2_8Timespec12sub_timespec",
+      0.21831257223577757
+    ]
+  ],
+  "topInclusivePercent": [
+    [
+      "_pthread_start",
+      100.0
+    ],
+    [
+      "thread_start",
+      100.0
+    ],
+    [
+      "_RNvNvMs0_NtNtNtCskP2HG43Jt7g_3std3sys6thread4unixNtB7_6Thread3new12thread_start",
+      99.97431616797226
+    ],
+    [
+      "_RNSNvYNCINvNtNtCskP2HG43Jt7g_3std6thread9lifecycle15spawn_uncheckedNCNCNvNtCs2ufWY27YED3_9bt_engine6runner3runsh_0s0_0NtNtB1b_7metrics8RecorderEs_0INtNtNtCsedRpiqSkYaQ_4core3ops8function6FnOnceuE9call_once6vtableB1b_",
+      99.89726467188905
+    ],
+    [
+      "_RINvNtNtCskP2HG43Jt7g_3std3sys9backtrace28___rust_begin_short_backtraceNCNCNvNtCs2ufWY27YED3_9bt_engine6runner3runsh_0s0_0NtNtB1f_7metrics8RecorderEB1f_",
+      99.87158083986131
+    ],
+    [
+      "_RNCINvMs2_NtNtCsmmsTQEpHCZ_5tokio4task5localNtB8_8LocalSet9run_untilNCNCNCNvNtCs2ufWY27YED3_9bt_engine6runner3runsh_0s0_0s0_0E0B1e_",
+      85.98946962886863
+    ],
+    [
+      "_RNvMs2_NtNtCsmmsTQEpHCZ_5tokio4task5localNtB5_8LocalSet4tick",
+      85.8738923847438
+    ],
+    [
+      "_RINvNtNtNtCsmmsTQEpHCZ_5tokio7runtime4task3raw4pollNCNCNCNCNvNtCs2ufWY27YED3_9bt_engine6runner3runsh_0s0_0s0_0s1_0INtNtCs26gtQGs340n_5alloc4sync3ArcNtNtNtB8_4task5local6SharedEEBZ_",
+      85.62989598048028
+    ],
+    [
+      "_RNCNCNCNCNvNtCs2ufWY27YED3_9bt_engine6runner3runsh_0s0_0s0_0s1_0Bb_",
+      85.27032233209195
+    ],
+    [
+      "_RNCNvMNtCs2ufWY27YED3_9bt_engine6runnerNtB4_6Worker9iteration0B6_",
+      83.42108642609477
+    ],
+    [
+      "_RNCNvMNtNtCs2ufWY27YED3_9bt_engine4exec4flowNtB6_4User9iteration0B8_",
+      83.33119301399769
+    ],
+    [
+      "_RNCNvMNtNtCs2ufWY27YED3_9bt_engine4exec4flowNtB6_4User3run0B8_",
+      83.16424810581738
+    ],
+    [
+      "_RNCNvMNtNtCs2ufWY27YED3_9bt_engine4exec7requestNtB6_4User7request0B8_",
+      75.89572364196738
+    ],
+    [
+      "_RNCNCNvMs5_NtCs2ufWY27YED3_9bt_engine4httpNtB9_6Client4once0s1_0Bb_",
+      66.91922434827276
+    ],
+    [
+      "_RNvNtCs2ufWY27YED3_9bt_engine4http6decode",
+      40.49056119172981
+    ],
+    [
+      "_RNvXs8_NtNtCscP9j6ccfF9W_6flate22gz4readINtB5_14MultiGzDecoderRShENtNtCskP2HG43Jt7g_3std2io4Read4readCs2ufWY27YED3_9bt_engine",
+      37.524078592526
+    ],
+    [
+      "_RINvNtCscP9j6ccfF9W_6flate23zio4readINtNtB4_9bufreader9BufReaderRShENtNtB4_3mem10DecompressECs2ufWY27YED3_9bt_engine",
+      36.959034287915756
+    ],
+    [
+      "_RNvMs8_NtNtCscP9j6ccfF9W_6flate23ffi1cNtB5_7Inflate16decompress_inner",
+      36.92050853987415
+    ],
+    [
+      "0x1938e6858",
+      30.11429305252344
+    ],
+    [
+      "_RNvMs1_NtNtNtCsmmsTQEpHCZ_5tokio7runtime9scheduler14current_threadNtB5_7Context4park",
+      13.20148966225761
+    ],
+    [
+      "_RNvMs1_NtNtNtCsmmsTQEpHCZ_5tokio7runtime9scheduler14current_threadNtB5_7Context13park_internal",
+      13.162963914216
+    ],
+    [
+      "_RNCNvMs1_NtCs2ufWY27YED3_9bt_engine4leanNtB7_8LeanConn7receive0B9_",
+      12.341081289328368
+    ],
+    [
+      "_RNCNvMs1_NtCs2ufWY27YED3_9bt_engine4leanNtB7_8LeanConn5write0B9_",
+      10.72299987158084
+    ],
+    [
+      "_RNvMNtNtCsmmsTQEpHCZ_5tokio7runtime4timeNtB2_6Driver13park_internal",
+      9.965326826762553
+    ],
+    [
+      "_RNCNvMs1_NtCs2ufWY27YED3_9bt_engine4leanNtB7_8LeanConn9flush_tls0B9_",
+      9.68280467445743
+    ],
+    [
+      "_RNvMs_NtCs8pGmypcSWqh_6rustls6vecbufNtB4_14ChunkVecBuffer8write_to",
+      9.657120842429691
+    ],
+    [
+      "_RNvMNtNtNtCsmmsTQEpHCZ_5tokio3net3tcp6streamNtB2_9TcpStream9try_write",
+      9.348914858096828
+    ],
+    [
+      "__sendto",
+      9.32323102606909
+    ],
+    [
+      "_RNvMNtNtNtCsmmsTQEpHCZ_5tokio7runtime2io6driverNtB2_6Driver4turn",
+      8.989341209708488
+    ],
+    [
+      "kevent",
+      8.539874149223065
+    ],
+    [
+      "inflate",
+      6.7676897393091044
+    ],
+    [
+      "_RNvMs_NtCs2ufWY27YED3_9bt_engine4execNtB4_4User11script_with",
+      5.586233466033132
+    ],
+    [
+      "_RNvMs1_NtCs2ufWY27YED3_9bt_engine6scriptNtB5_6Engine3run",
+      5.573391550019262
+    ],
+    [
+      "v8::Function::Call(v8::Isolate*, v8::Local<v8::Context>, v8::Local<v8::Value>, int, v8::Local<v8::Value>*)",
+      4.841402337228715
+    ],
+    [
+      "_platform_memmove",
+      4.674457429048414
+    ],
+    [
+      "v8::internal::Execution::Call(v8::internal::Isolate*, v8::internal::DirectHandle<v8::internal::Object>, v8::internal::DirectHandle<v8::internal::Object>, v8::base::Vector<v8::internal::DirectHandle<v8::internal::Object> const>)",
+      4.648773597020676
+    ],
+    [
+      "v8::internal::(anonymous namespace)::Invoke(v8::internal::Isolate*, v8::internal::(anonymous namespace)::InvokeParams const&)",
+      4.597405932965199
+    ],
+    [
+      "Builtins_JSEntry",
+      4.366251444715552
+    ],
+    [
+      "_RNvMNtNtNtCsmmsTQEpHCZ_5tokio3net3tcp6streamNtB2_9TcpStream8try_read",
+      3.8397328881469113
+    ],
+    [
+      "Builtins_JSEntryTrampoline",
+      3.801207140105304
+    ],
+    [
+      "__recvfrom",
+      3.788365224091435
+    ],
+    [
+      "_RNvMs_NtCs2ufWY27YED3_9bt_engine4execNtB4_4User8evaluate",
+      3.672787979966611
+    ],
+    [
+      "_RNvMs8_NtCs8pGmypcSWqh_6rustls4connINtB5_14ConnectionCoreNtNtNtB7_6client11client_conn20ClientConnectionDataE19process_new_packetsCs2ufWY27YED3_9bt_engine",
+      3.557210735841788
+    ],
+    [
+      "_RNvMs_NtNtCsmmsTQEpHCZ_5tokio7runtime4timeNtNtB4_6handle6Handle15process_at_time",
+      3.133427507384102
+    ],
+    [
+      "_realloc",
+      3.0820598433286244
+    ],
+    [
+      "_RNvMNtNtNtNtCskP2HG43Jt7g_3std3sys3pal4unix4timeNtB2_8Timespec3now",
+      2.850905355078978
+    ],
+    [
+      "_malloc_zone_realloc",
+      2.761011942981893
+    ],
+    [
+      "clock_gettime",
+      2.748170026968024
+    ],
+    [
+      "xzm_malloc_zone_malloc_type_realloc",
+      2.709644278926416
+    ],
+    [
+      "_RNvMNtCs8pGmypcSWqh_6rustls12record_layerNtB2_11RecordLayer16decrypt_incoming",
+      2.6968023629125466
+    ],
+    [
+      "_RNvXs3_NtNtNtCs8pGmypcSWqh_6rustls6crypto4ring5tls13NtB5_21Tls13MessageDecrypterNtNtB9_6cipher16MessageDecrypter7decrypt",
+      2.683960446898677
+    ],
+    [
+      "_RNvMNtNtCs2ufWY27YED3_9bt_engine4exec7requestNtB4_4User7prepare",
+      2.671118530884808
+    ],
+    [
+      "_RNvNtNtCs3rBwN92IyDf_4ring4aead7aes_gcm4open",
+      2.5683832027738536
+    ],
+    [
+      "ring_core_0_17_14__aes_gcm_dec_kernel",
+      2.324386798510338
+    ],
+    [
+      "mach_absolute_time",
+      2.2858610504687302
+    ],
+    [
+      "clock_gettime_nsec_np",
+      2.234493386413253
+    ],
+    [
+      "_RNvMs5_NtCs26gtQGs340n_5alloc7raw_vecNtB5_11RawVecInner11finish_growCs2ufWY27YED3_9bt_engine",
+      2.157441890330037
+    ],
+    [
+      "_RNvMs3_NtNtNtCs8pGmypcSWqh_6rustls4msgs8deframer7buffersNtB5_17DeframerVecBuffer4read",
+      2.1445999743161677
+    ],
+    [
+      "_RNvMCs3V3LdBA86od_3urlNtB2_12ParseOptions5parse",
+      1.720816745858482
+    ],
+    [
+      "_RNvMs2_NtCs2ufWY27YED3_9bt_engine4leanNtB5_6Parser4feed",
+      1.6951329138307436
+    ]
+  ],
+  "coresPercent": {
+    "CPU 3 (E Core)": 17.375112366765123,
+    "CPU 1 (E Core)": 17.22100937459869,
+    "CPU 2 (E Core)": 17.15679979452934,
+    "CPU 0 (E Core)": 16.681648902016182,
+    "CPU 10 (P Core)": 5.727494542185694,
+    "CPU 9 (P Core)": 5.663284962116348,
+    "CPU 11 (P Core)": 4.520354436881982,
+    "CPU 12 (P Core)": 3.9424682162578653,
+    "CPU 13 (P Core)": 3.659946063952742,
+    "CPU 4 (P Core)": 2.0418646462052137,
+    "CPU 5 (P Core)": 1.720816745858482,
+    "CPU 6 (P Core)": 1.669449081803005,
+    "CPU 7 (P Core)": 1.3612430974701426,
+    "CPU 8 (P Core)": 1.2585077693591884
+  },
+  "threadsPercent": {
+    "bt (0x2ed30c8) (bt, pid: 84548)": 7.525362784127392,
+    "bt (0x2ed30d1) (bt, pid: 84548)": 7.448311288044176,
+    "bt (0x2ed30cf) (bt, pid: 84548)": 7.38410170797483,
+    "bt (0x2ed30cc) (bt, pid: 84548)": 7.255682547836137,
+    "bt (0x2ed30c7) (bt, pid: 84548)": 7.2171567997945285,
+    "bt (0x2ed30cb) (bt, pid: 84548)": 7.152947219725184,
+    "bt (0x2ed30c9) (bt, pid: 84548)": 7.127263387697444,
+    "bt (0x2ed30d4) (bt, pid: 84548)": 7.088737639655837,
+    "bt (0x2ed30d2) (bt, pid: 84548)": 7.075895723641967,
+    "bt (0x2ed30cd) (bt, pid: 84548)": 7.063053807628098,
+    "bt (0x2ed30ce) (bt, pid: 84548)": 6.998844227558752,
+    "bt (0x2ed30d0) (bt, pid: 84548)": 6.973160395531012,
+    "bt (0x2ed30d3) (bt, pid: 84548)": 6.883266983433928,
+    "bt (0x2ed30ca) (bt, pid: 84548)": 6.703480159239758,
+    "bt-script-watchdog (0x2ed30b3) (bt, pid: 84548)": 0.038525748041607806,
+    "bt (0x2ed30d5) (bt, pid: 84548)": 0.038525748041607806,
+    "V8 DefaultWorke (0x2ed30a6) (bt, pid: 84548)": 0.01284191601386927,
+    "V8 DefaultWorke (0x2ed30a5) (bt, pid: 84548)": 0.01284191601386927
+  }
+}

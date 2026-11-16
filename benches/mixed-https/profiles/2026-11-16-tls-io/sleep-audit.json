@@ -1,0 +1,14 @@
+[
+  {
+    "directory": "benches/mixed-https/profiles/2026-11-16-tls-io",
+    "startEpoch": 1794824165.2871823,
+    "endEpoch": 1794824289.36166,
+    "sleepEvents": []
+  },
+  {
+    "directory": "benches/mixed-https/results/2026-11-16-tls-serial-control",
+    "startEpoch": 1794823028.9336846,
+    "endEpoch": 1794823152.5694995,
+    "sleepEvents": []
+  }
+]

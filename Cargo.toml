@@ -27,3 +27,11 @@ opt-level = 3
 lto = "thin"
 codegen-units = 1
 panic = "abort"
+
+# Keep debug builds small: every worktree gets its own target/, and full
+# debug info for all dependencies was most of its size.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

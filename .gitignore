@@ -5,3 +5,6 @@ __pycache__/
 
 # Local agent bridge discovery, credentials and captured context
 /.bt/
+
+# Local agent worktrees (contain independent checkouts and build artifacts)
+/.claude/worktrees/

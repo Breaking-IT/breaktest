@@ -1,0 +1,22 @@
+{
+  "full": {
+    "steadyCpuPercent": 51.98716203340231,
+    "cpuMicrosecondsPerRequest": 217.24901674747213,
+    "rps": 2330.7
+  },
+  "no-regex": {
+    "steadyCpuPercent": 51.62974280664636,
+    "cpuMicrosecondsPerRequest": 214.46741565358417,
+    "rps": 2330.6499999999996
+  },
+  "no-script": {
+    "steadyCpuPercent": 50.47274177886425,
+    "cpuMicrosecondsPerRequest": 211.32867382744507,
+    "rps": 2330.6833333333334
+  },
+  "stored-gzip": {
+    "steadyCpuPercent": 29.336308288039348,
+    "cpuMicrosecondsPerRequest": 128.33473723259505,
+    "rps": 2330.8166666666666
+  }
+}

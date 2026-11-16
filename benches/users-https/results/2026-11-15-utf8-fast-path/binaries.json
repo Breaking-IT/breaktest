@@ -1,0 +1,10 @@
+{
+  "before": {
+    "path": "/tmp/bt-utf8-comparison/bt-before",
+    "sha256": "9dd0027dd67d16671838dae90179f39971903959c49d1c81cf4aa84e03c25679"
+  },
+  "after": {
+    "path": "/tmp/bt-utf8-comparison/bt-after",
+    "sha256": "f2b30f418ef13941be5500af5d4c0079eca12ef642a6d49acbace456b1aa21e6"
+  }
+}

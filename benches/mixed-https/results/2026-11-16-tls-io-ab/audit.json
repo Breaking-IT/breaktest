@@ -1,0 +1,75 @@
+{
+  "runs": [
+    {
+      "variant": "before",
+      "repetition": 1,
+      "startEpoch": 1794823188.8174386,
+      "endEpoch": 1794823312.0328176,
+      "sleepEvents": [],
+      "swapinPages": 416,
+      "swapoutPages": 0
+    },
+    {
+      "variant": "after",
+      "repetition": 1,
+      "startEpoch": 1794823348.3644137,
+      "endEpoch": 1794823472.2049499,
+      "sleepEvents": [],
+      "swapinPages": 472,
+      "swapoutPages": 0
+    },
+    {
+      "variant": "after",
+      "repetition": 2,
+      "startEpoch": 1794823508.5309112,
+      "endEpoch": 1794823631.7355762,
+      "sleepEvents": [],
+      "swapinPages": 2642,
+      "swapoutPages": 0
+    },
+    {
+      "variant": "before",
+      "repetition": 2,
+      "startEpoch": 1794823667.9858372,
+      "endEpoch": 1794823791.201975,
+      "sleepEvents": [],
+      "swapinPages": 3254,
+      "swapoutPages": 0
+    },
+    {
+      "variant": "before",
+      "repetition": 3,
+      "startEpoch": 1794823827.5383852,
+      "endEpoch": 1794823950.7801986,
+      "sleepEvents": [],
+      "swapinPages": 688,
+      "swapoutPages": 0
+    },
+    {
+      "variant": "after",
+      "repetition": 3,
+      "startEpoch": 1794823986.9526663,
+      "endEpoch": 1794824110.2084534,
+      "sleepEvents": [],
+      "swapinPages": 1133,
+      "swapoutPages": 0
+    }
+  ],
+  "identicalWorkloadHashes": {
+    "source-plan.yaml": "d0c74e9824cb2a84103373ad30a0afd80a6edfa01c0b7214048e8db8759bcab8",
+    "payload.gz": "be6e3d23de73810d2dc28ac55e5506a52f6fdc5a89eedc9b228bd1875d361daf",
+    "small.gz": "329e408baee8bec067641f89c1804109781216b2d94749a71b40b46079ccc0ef",
+    "tiny.gz": "d35b45a1ffe54b7076ea097c7d1846d37b317db2762474eb2bf2f6f25f2a4c5e",
+    "asset-01.bin": "329e408baee8bec067641f89c1804109781216b2d94749a71b40b46079ccc0ef",
+    "asset-02.bin": "c7f7cee4e1258846d6101961ba98294d9b7d179bbb27e809ecf1b64d4337f4da",
+    "asset-03.bin": "712093c1f92bd5aa22a9df68d4c8d0c910c6c75ef7f8ab75be5ab3f1104c9283",
+    "asset-04.bin": "45ff4715f65695c70fd58df88a6bb8337d9af6851837f6fa048b75a3c048b50c",
+    "asset-05.bin": "792bad66754664f8c130b81f4a485b0916be1fd680b7b3f525ff1b0aa4035171",
+    "asset-06.bin": "46dbfe5ed580be281ff37e8eecefdac62206e5c8234eff657b3e88fd363b9885",
+    "asset-07.bin": "be6e3d23de73810d2dc28ac55e5506a52f6fdc5a89eedc9b228bd1875d361daf",
+    "asset-08.bin": "66a14407fa9b81b3c9556be8dbdeb3fd84011c0cbfc6d1861bdbe4fa84f31bc6",
+    "asset-09.bin": "41580c86edf5018275c03015c2d9e308a8d75421e33b455ed0ec4e5625d094cc",
+    "asset-10.bin": "7a193111c6cee70780ca7d0c000f46409c4b0b0f2b18b7b85ae9ad2bea42478d"
+  },
+  "totalRequests": 2720484
+}

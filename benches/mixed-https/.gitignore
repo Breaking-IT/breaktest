@@ -1,0 +1,10 @@
+__pycache__/
+classes/
+decode-probe/target/
+
+# Large generated artifacts; raw sample logs are retained as .gz archives.
+*.trace/
+*.jtl
+simulation.log
+variant-*.gz
+decode-probe/target/

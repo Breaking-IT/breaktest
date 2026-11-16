@@ -1,0 +1,32 @@
+[
+  {
+    "tool": "bt",
+    "tag": "run-1-bt",
+    "requests": 69920,
+    "served": 69920,
+    "errors": 0,
+    "maxUsers": 2500,
+    "rps": 2330.6666666666665,
+    "wallSeconds": 30.032290875038598,
+    "cpuSeconds": 13.753123,
+    "cpuMicrosecondsPerRequest": 196.69798340961097,
+    "avgCpuPercent": 45.79445190253847,
+    "steadyCpuPercent": 45.619916087581906,
+    "avgCpuPercentDuringLoad": 45.62462519385545,
+    "peakCpuPercent": 52.97316374536021,
+    "avgRssMiBDuringLoad": 155.08175223214286,
+    "peakRssMiB": 170.703125,
+    "clientConnections": 2500,
+    "command": [
+      "/private/tmp/bt-regex-comparison/bt-after",
+      "run",
+      "/Users/jvangaalen/git/breakingit/breaktest-rs/benches/users-https/results/2026-11-15-regex-early-stop/round-3-after/run-1-bt.yaml",
+      "--test",
+      "many",
+      "--insecure",
+      "--quiet",
+      "--events"
+    ],
+    "problems": []
+  }
+]

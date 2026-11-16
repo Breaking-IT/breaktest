@@ -1,0 +1,12 @@
+   Compiling bt-engine v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/crates/bt-engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.00s
+     Running tests/http3.rs (target/debug/deps/http3-f888a42b49622db0)
+
+running 4 tests
+test validation_stats_keep_tls_and_endpoints_on_reused_connections ... ok
+test https_goes_through_a_proxy_tunnel_and_a_request_can_pick_its_version ... ok
+test a_plan_can_ask_for_http3 ... ok
+test an_advertised_http3_is_used_for_the_next_connection ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.44s
+

@@ -1,0 +1,32 @@
+[
+  {
+    "tool": "bt",
+    "tag": "run-1-bt",
+    "requests": 69921,
+    "served": 69921,
+    "errors": 0,
+    "maxUsers": 2500,
+    "rps": 2330.7,
+    "wallSeconds": 30.023099042009562,
+    "cpuSeconds": 15.469591999999999,
+    "cpuMicrosecondsPerRequest": 221.24386092876244,
+    "avgCpuPercent": 51.52563357418335,
+    "steadyCpuPercent": 52.81904455670751,
+    "avgCpuPercentDuringLoad": 51.42076411388879,
+    "peakCpuPercent": 57.15353004371953,
+    "avgRssMiBDuringLoad": 161.34681919642858,
+    "peakRssMiB": 178.40625,
+    "clientConnections": 2500,
+    "command": [
+      "/Users/jvangaalen/git/breakingit/breaktest-rs/target/release/bt",
+      "run",
+      "/Users/jvangaalen/git/breakingit/breaktest-rs/benches/users-https/profiles/ablations/round-2-full/run-1-bt.yaml",
+      "--test",
+      "many",
+      "--insecure",
+      "--quiet",
+      "--events"
+    ],
+    "problems": []
+  }
+]

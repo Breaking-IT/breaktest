@@ -200,6 +200,50 @@ fn regex_templates_join_groups() {
 }
 
 #[test]
+fn limited_regex_selection_preserves_fallbacks_and_fancy_templates() {
+    let summary = run("limited-regex", &plan(r#"
+      - request:
+          name: Select
+          path: /page
+          extract:
+            first: {regex: 'id=(\d+)&'}
+            third: {regex: '(?<=id=)(\d+)(?=&)', which: 3}
+            missing: {regex: 'id=(\d+)&', which: 4, default: absent}
+            optional: {regex: 'id=(?:(22)|\d+)&'}
+            absentOptional: {regex: 'id=(?:(22)|\d+)&', which: 2, default: absent}
+            template: {regex: '(?<=id=)(\d)(\d)(?=&)', template: '$2$-$1$', which: 2}
+            templates: {regex: '(?<=id=)(\d+)(?=&)', template: '[$1$]', which: all, compat: jmeterNames}
+            randomTemplate: {regex: '(?<=id=)(\d+)(?=&)', template: '[$1$]', which: random}
+          assert:
+            - {equals: '11', in: {variable: first}}
+            - {equals: '33', in: {variable: third}}
+            - {equals: absent, in: {variable: missing}}
+            - {equals: '22', in: {variable: optional}}
+            - {equals: absent, in: {variable: absentOptional}}
+            - {equals: '2-2', in: {variable: template}}
+            - {equals: '3', in: {variable: templates_matchNr}}
+            - {equals: '[33]', in: {variable: templates_3}}
+            - {regex: '^\[(11|22|33)\]$', in: {variable: randomTemplate}}
+      - request:
+          name: Fewer templates
+          path: /one
+          extract:
+            templates: {regex: '(?<=id=)(\d+)(?=&)', template: '[$1$]', which: all, compat: jmeterNames}
+          assert:
+            - {equals: '1', in: {variable: templates_matchNr}}
+            - {equals: '[99]', in: {variable: templates_1}}
+      - request:
+          name: Removed numbered templates
+          path: /echo
+          headers: {Old: '${templates_3}'}
+          assert: [{jsonpath: $.old, equals: '${templates_3}'}]
+"#));
+    for name in ["Select", "Fewer templates", "Removed numbered templates"] {
+        passed(&summary, name);
+    }
+}
+
+#[test]
 fn which_match_and_jmeter_names() {
     let summary = run("which", &plan(r#"
       - request:

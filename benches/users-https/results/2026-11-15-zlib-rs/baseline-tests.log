@@ -1,0 +1,12 @@
+   Compiling bt-engine v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/crates/bt-engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.53s
+     Running unittests src/lib.rs (target/debug/deps/bt_engine-37d16a6b6f117391)
+
+running 4 tests
+test http::decoding_tests::gzip_preserves_multiple_members_and_alias ... ok
+test http::decoding_tests::gzip_rejects_corrupt_truncated_and_trailing_data ... ok
+test http::decoding_tests::decodes_supported_encodings_and_stacked_headers ... ok
+test http::decoding_tests::gzip_enforces_decoded_limit_across_members ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 43 filtered out; finished in 0.38s
+

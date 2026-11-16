@@ -1,0 +1,56 @@
+[
+  {
+    "original": "results/2026-11-15-native-zlib-three-tools/run-1-gatling-gatling/users-20261115203432636/simulation.log",
+    "archive": "results/2026-11-15-native-zlib-three-tools/run-1-gatling-gatling/users-20261115203432636/simulation.log.gz",
+    "originalBytes": 1589250,
+    "originalSha256": "418eeafbf39cc329187cf60ce54674e22c0085d2fe45b60848529ab003d2d6f2"
+  },
+  {
+    "original": "results/2026-11-15-native-zlib-three-tools/run-3-gatling-gatling/users-20261115203651610/simulation.log",
+    "archive": "results/2026-11-15-native-zlib-three-tools/run-3-gatling-gatling/users-20261115203651610/simulation.log.gz",
+    "originalBytes": 1589250,
+    "originalSha256": "8d1421e28f119f17653fee24b19499c9b011c66bf238efe6096a06a5273e2429"
+  },
+  {
+    "original": "results/2026-11-15-native-zlib-three-tools/run-2-gatling-gatling/users-20261115203542653/simulation.log",
+    "archive": "results/2026-11-15-native-zlib-three-tools/run-2-gatling-gatling/users-20261115203542653/simulation.log.gz",
+    "originalBytes": 1589030,
+    "originalSha256": "e448b0649dd7a1900280ab276735061554348681fc82ddefdfc2a37488aae7a8"
+  },
+  {
+    "original": "results/2026-11-15-scripted-2500-drained/run-1-gatling-gatling/users-20261115192119434/simulation.log",
+    "archive": "results/2026-11-15-scripted-2500-drained/run-1-gatling-gatling/users-20261115192119434/simulation.log.gz",
+    "originalBytes": 1588172,
+    "originalSha256": "298bb73601cbed5c5a247a90149b2ef839c7e8cd69a3be0402a4a94b7757a151"
+  },
+  {
+    "original": "results/2026-11-15-scripted-2500-drained/run-3-gatling-gatling/users-20261115192338143/simulation.log",
+    "archive": "results/2026-11-15-scripted-2500-drained/run-3-gatling-gatling/users-20261115192338143/simulation.log.gz",
+    "originalBytes": 1588458,
+    "originalSha256": "8eb2269e499d47144bb8e4e1edb075cd200e76d27a58a9ab87c19cdb0a9e5d1a"
+  },
+  {
+    "original": "results/2026-11-15-scripted-2500-drained/run-2-gatling-gatling/users-20261115192229411/simulation.log",
+    "archive": "results/2026-11-15-scripted-2500-drained/run-2-gatling-gatling/users-20261115192229411/simulation.log.gz",
+    "originalBytes": 1588326,
+    "originalSha256": "c8ad933498a66a4734258781eb6fe5669a6597044fb7299f5cca4d4d1cd10c80"
+  },
+  {
+    "original": "results/2026-11-15-zlib-rs-three-tools/run-1-gatling-gatling/users-20261115195051116/simulation.log",
+    "archive": "results/2026-11-15-zlib-rs-three-tools/run-1-gatling-gatling/users-20261115195051116/simulation.log.gz",
+    "originalBytes": 1588458,
+    "originalSha256": "0a9ccfbdb38b83bff119b10ed42067b0e80e896be31c4f166285b0e0e55f26c5"
+  },
+  {
+    "original": "results/2026-11-15-zlib-rs-three-tools/run-3-gatling-gatling/users-20261115195310277/simulation.log",
+    "archive": "results/2026-11-15-zlib-rs-three-tools/run-3-gatling-gatling/users-20261115195310277/simulation.log.gz",
+    "originalBytes": 1588194,
+    "originalSha256": "cc6c3155d1521b9c8be9830c9924a9b1eca9a3e07daee8701ff80788df8a38e1"
+  },
+  {
+    "original": "results/2026-11-15-zlib-rs-three-tools/run-2-gatling-gatling/users-20261115195201063/simulation.log",
+    "archive": "results/2026-11-15-zlib-rs-three-tools/run-2-gatling-gatling/users-20261115195201063/simulation.log.gz",
+    "originalBytes": 1587512,
+    "originalSha256": "53ffa7844f221d380c036776c8579d70030263930cc55c11c1413e1b6b383193"
+  }
+]

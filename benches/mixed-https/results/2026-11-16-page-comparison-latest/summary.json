@@ -1,0 +1,64 @@
+{
+  "median": {
+    "bt": {
+      "rps": 3946.3478260869565,
+      "steadyRps": 4008.572795828472,
+      "avgCpuPercentDuringLoad": 28.186102120247913,
+      "steadyCpuPercent": 24.391780265755468,
+      "peakCpuPercent": 46.74884186844373,
+      "cpuMicrosecondsPerRequest": 74.44626375842346,
+      "avgRssMiBDuringLoad": 404.8575917119565,
+      "peakRssMiB": 483.40625,
+      "steadyCpuMicrosecondsPerRequest": 60.84903906731796
+    },
+    "k6": {
+      "rps": 3947.478260869565,
+      "steadyRps": 4000.740354511064,
+      "avgCpuPercentDuringLoad": 80.11070612951602,
+      "steadyCpuPercent": 65.84263462481861,
+      "peakCpuPercent": 204.1459405041251,
+      "cpuMicrosecondsPerRequest": 206.43821482068904,
+      "avgRssMiBDuringLoad": 5074.891126336898,
+      "peakRssMiB": 6536.90625,
+      "steadyCpuMicrosecondsPerRequest": 164.6168530763786
+    },
+    "gatling": {
+      "rps": 3947.704347826087,
+      "steadyRps": 4000.0838171939295,
+      "avgCpuPercentDuringLoad": 64.89795646747149,
+      "steadyCpuPercent": 55.9486091170124,
+      "peakCpuPercent": 261.9085197058138,
+      "cpuMicrosecondsPerRequest": 181.02898493259318,
+      "avgRssMiBDuringLoad": 1070.8972039473683,
+      "peakRssMiB": 1127.515625,
+      "steadyCpuMicrosecondsPerRequest": 139.8685919443071
+    },
+    "locust": {
+      "rps": 3511.24347826087,
+      "steadyRps": 3821.1859262508365,
+      "avgCpuPercentDuringLoad": 66.47690456946788,
+      "steadyCpuPercent": 63.767781556889084,
+      "peakCpuPercent": 87.45564632316277,
+      "cpuMicrosecondsPerRequest": 197.0422345112471,
+      "avgRssMiBDuringLoad": 2203.5780460858587,
+      "peakRssMiB": 3540.609375,
+      "steadyCpuMicrosecondsPerRequest": 168.54057362322942
+    },
+    "jmeter": {
+      "rps": 3865.965217391304,
+      "steadyRps": 4001.9850248528146,
+      "avgCpuPercentDuringLoad": 122.29193605885071,
+      "steadyCpuPercent": 70.51096411220125,
+      "peakCpuPercent": 582.1180899846014,
+      "cpuMicrosecondsPerRequest": 325.0803421459096,
+      "avgRssMiBDuringLoad": 4859.015709918478,
+      "peakRssMiB": 5813.453125,
+      "steadyCpuMicrosecondsPerRequest": 175.37477161754154
+    }
+  },
+  "provenance": {
+    "bt": "Three after runs from 2026-11-16-tls-memory-ab; includes TLS/read-buffer and idle-buffer optimizations.",
+    "otherEngines": "Unchanged from 2026-11-16-page-comparison; not rerun for this update.",
+    "method": "Same page workload, 4000 users, 115 seconds scheduled, 26-second ramp, 52-second steady window; BreakTest workers remain 14."
+  }
+}

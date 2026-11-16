@@ -1,0 +1,6 @@
+{
+  "version": "1.2.12",
+  "path": "/usr/lib/libz.1.dylib",
+  "libzSys": "1.1.29",
+  "workers": "default 14, no override"
+}

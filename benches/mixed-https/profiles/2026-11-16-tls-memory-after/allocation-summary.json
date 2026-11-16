@@ -1,0 +1,246 @@
+{
+  "topStacks": [
+    {
+      "count": 35415,
+      "bytes": 201774080,
+      "tail": [
+        "0x104588f14 (bt-after) _RNCNCNvMs5_NtCs2ufWY27YED3_9bt_engine4httpNtB9_6Client4once0s1_0Bb_",
+        "0x1046089bc (bt-after) _RNvNtCs2ufWY27YED3_9bt_engine4lean20prepare_tls_for_idle",
+        "0x104afea58 (bt-after) _RNvMs3_NtNtNtCs8pGmypcSWqh_6rustls4msgs8deframer7buffersNtB5_17DeframerVecBuffer4read",
+        "0x182ba5358 (libsystem_malloc.dylib) _realloc",
+        "0x182ba4b2c (libsystem_malloc.dylib) _malloc_zone_realloc "
+      ],
+      "deframer": true
+    },
+    {
+      "count": 1,
+      "bytes": 134217728,
+      "tail": [
+        "0x1059aefd0 (bt-after) v8::internal::SegmentedTable<v8::internal::wasm::WasmCodePointerTableEntry, 134217728ul>::Initialize()",
+        "0x104d9b2d4 (bt-after) v8::base::VirtualAddressSpace::AllocateSubspace(unsigned long, unsigned long, unsigned long, v8::PagePermissions, std::__Cr::optional<int>, std::__Cr::optional<v8::SharedMemoryHandle>)",
+        "0x104d9c8fc (bt-after) v8::base::OS::CreateAddressSpaceReservation(void*, unsigned long, unsigned long, v8::base::OS::MemoryPermission, std::__Cr::optional<v8::SharedMemoryHandle>)",
+        "0x104d9c174 (bt-after) v8::base::OS::Allocate(void*, unsigned long, unsigned long, v8::base::OS::MemoryPermission, std::__Cr::optional<v8::SharedMemoryHandle>)",
+        "0x182d39a04 (libsystem_kernel.dylib) mmap "
+      ],
+      "deframer": false
+    },
+    {
+      "count": 36000,
+      "bytes": 46080000,
+      "tail": [
+        "0x10459146c (bt-after) _RNCNvMNtNtCs2ufWY27YED3_9bt_engine4exec7requestNtB6_4User7request0B8_",
+        "0x1045826cc (bt-after) _RNCNCNvMs5_NtCs2ufWY27YED3_9bt_engine4httpNtB9_6Client4once0s1_0Bb_",
+        "0x1045a912c (bt-after) _RNCNvMs5_NtCs2ufWY27YED3_9bt_engine4httpNtB7_6Client7connect0B9_",
+        "0x104597a44 (bt-after) _RNCNvMs2_NtCs2ufWY27YED3_9bt_engine4leanNtB7_8LeanConn7connect0B9_",
+        "0x182ba4630 (libsystem_malloc.dylib) _malloc_zone_malloc_instrumented_or_legacy "
+      ],
+      "deframer": false
+    },
+    {
+      "count": 28,
+      "bytes": 30048256,
+      "tail": [
+        "0x104448d78 (bt-after) _RNvCs5Tmlk3wPdZb_2bt4main",
+        "0x104452398 (bt-after) _RNvCs5Tmlk3wPdZb_2bt7execute",
+        "0x10460d314 (bt-after) _RNvNtCs2ufWY27YED3_9bt_engine6runner3run",
+        "0x104bde1cc (bt-after) _RNvMs0_NtNtNtCskP2HG43Jt7g_3std3sys6thread4unixNtB5_6Thread3new",
+        "0x182d7f0c8 (libsystem_pthread.dylib) _pthread_create "
+      ],
+      "deframer": false
+    },
+    {
+      "count": 36000,
+      "bytes": 27648000,
+      "tail": [
+        "0x1045a912c (bt-after) _RNCNvMs5_NtCs2ufWY27YED3_9bt_engine4httpNtB7_6Client7connect0B9_",
+        "0x104597910 (bt-after) _RNCNvMs2_NtCs2ufWY27YED3_9bt_engine4leanNtB7_8LeanConn7connect0B9_",
+        "0x104afadf4 (bt-after) _RNvMs2_NtNtNtCs8pGmypcSWqh_6rustls6client11client_conn10connectionNtB5_16ClientConnection3new",
+        "0x104afa488 (bt-after) _RNvMs2_NtNtCs8pGmypcSWqh_6rustls6client11client_connINtNtB9_4conn14ConnectionCoreNtB5_20ClientConnectionDataE10for_client",
+        "0x182ba4630 (libsystem_malloc.dylib) _malloc_zone_malloc_instrumented_or_legacy "
+      ],
+      "deframer": false
+    },
+    {
+      "count": 4529,
+      "bytes": 23188480,
+      "tail": [
+        "0x104588f14 (bt-after) _RNCNCNvMs5_NtCs2ufWY27YED3_9bt_engine4httpNtB9_6Client4once0s1_0Bb_",
+        "0x1046089bc (bt-after) _RNvNtCs2ufWY27YED3_9bt_engine4lean20prepare_tls_for_idle",
+        "0x104afea58 (bt-after) _RNvMs3_NtNtNtCs8pGmypcSWqh_6rustls4msgs8deframer7buffersNtB5_17DeframerVecBuffer4read",
+        "0x182ba5358 (libsystem_malloc.dylib) _realloc",
+        "0x182ba4b2c (libsystem_malloc.dylib) _malloc_zone_realloc "
+      ],
+      "deframer": true
+    },
+    {
+      "count": 36000,
+      "bytes": 23040000,
+      "tail": [
+        "0x1045e6d74 (bt-after) _RNvMs8_NtCs8pGmypcSWqh_6rustls4connINtB5_14ConnectionCoreNtNtNtB7_6client11client_conn20ClientConnectionDataE19process_new_packetsCs2ufWY27YED3_9bt_engine",
+        "0x104b3ea58 (bt-after) _RNvXs7_NtNtCs8pGmypcSWqh_6rustls6client5tls13NtB5_14ExpectFinishedINtNtB9_12common_state5StateNtNtB7_11client_conn20ClientConnectionDataE6handle",
+        "0x104b07720 (bt-after) _RNvMsa_NtNtCs8pGmypcSWqh_6rustls5tls1312key_scheduleNtB5_16KeyScheduleSuite13set_encrypter",
+        "0x104af8190 (bt-after) _RNvMs1_NtNtNtCs8pGmypcSWqh_6rustls6crypto4ring5tls13NtB5_13AeadAlgorithm9encrypter",
+        "0x182ba4630 (libsystem_malloc.dylib) _malloc_zone_malloc_instrumented_or_legacy "
+      ],
+      "deframer": false
+    },
+    {
+      "count": 36000,
+      "bytes": 23040000,
+      "tail": [
+        "0x1045e6d74 (bt-after) _RNvMs8_NtCs8pGmypcSWqh_6rustls4connINtB5_14ConnectionCoreNtNtNtB7_6client11client_conn20ClientConnectionDataE19process_new_packetsCs2ufWY27YED3_9bt_engine",
+        "0x104b3ea00 (bt-after) _RNvXs7_NtNtCs8pGmypcSWqh_6rustls6client5tls13NtB5_14ExpectFinishedINtNtB9_12common_state5StateNtNtB7_11client_conn20ClientConnectionDataE6handle",
+        "0x104b078cc (bt-after) _RNvMsa_NtNtCs8pGmypcSWqh_6rustls5tls1312key_scheduleNtB5_16KeyScheduleSuite16derive_decrypter",
+        "0x104af7fec (bt-after) _RNvMs1_NtNtNtCs8pGmypcSWqh_6rustls6crypto4ring5tls13NtB5_13AeadAlgorithm9decrypter",
+        "0x182ba4630 (libsystem_malloc.dylib) _malloc_zone_malloc_instrumented_or_legacy "
+      ],
+      "deframer": false
+    },
+    {
+      "count": 280,
+      "bytes": 22953984,
+      "tail": [
+        "0x1045adea0 (bt-after) _RNvMCsjNBlVTuMGiw_12hdrhistogramINtB2_9HistogramyE6resizeCs2ufWY27YED3_9bt_engine",
+        "0x10682512c (bt-after) _RINvNvMs2_NtCs26gtQGs340n_5alloc7raw_vecINtB8_11RawVecInnerpE7reserve21do_reserve_and_handleNtNtBa_5alloc6GlobalECs2ufWY27YED3_9bt_engine",
+        "0x10682651c (bt-after) _RNvMs5_NtCs26gtQGs340n_5alloc7raw_vecNtB5_11RawVecInner11finish_growCs2ufWY27YED3_9bt_engine",
+        "0x182ba5358 (libsystem_malloc.dylib) _realloc",
+        "0x182ba4b2c (libsystem_malloc.dylib) _malloc_zone_realloc "
+      ],
+      "deframer": false
+    },
+    {
+      "count": 36000,
+      "bytes": 18432000,
+      "tail": [
+        "0x104594a78 (bt-after) _RNCNvMNtNtNtCsmmsTQEpHCZ_5tokio3net3tcp6streamNtB4_9TcpStream11connect_mio0Cs2ufWY27YED3_9bt_engine",
+        "0x104c6c084 (bt-after) <deduplicated_symbol>",
+        "0x104c70d80 (bt-after) _RNvMNtNtNtCsmmsTQEpHCZ_5tokio7runtime2io16registration_setNtB2_15RegistrationSet8allocate",
+        "0x182ba5424 (libsystem_malloc.dylib) _posix_memalign",
+        "0x182ba4d2c (libsystem_malloc.dylib) _malloc_zone_memalign "
+      ],
+      "deframer": false
+    },
+    {
+      "count": 4000,
+      "bytes": 16384000,
+      "tail": [
+        "0x1045e0574 (bt-after) _RNvMs5_NtCs2ufWY27YED3_9bt_engine4httpNtB5_6Client7checkin",
+        "0x106826180 (bt-after) _RNvMs4_NtCs26gtQGs340n_5alloc7raw_vecINtB5_6RawVecNtNtCs2ufWY27YED3_9bt_engine4http4ConnE8grow_oneBQ_",
+        "0x10682651c (bt-after) _RNvMs5_NtCs26gtQGs340n_5alloc7raw_vecNtB5_11RawVecInner11finish_growCs2ufWY27YED3_9bt_engine",
+        "0x182ba5358 (libsystem_malloc.dylib) _realloc",
+        "0x182ba4b2c (libsystem_malloc.dylib) _malloc_zone_realloc "
+      ],
+      "deframer": false
+    },
+    {
+      "count": 26,
+      "bytes": 14270464,
+      "tail": [
+        "0x10457764c (bt-after) _RNCINvMs0_NtNtCskP2HG43Jt7g_3std4sync4onceNtB8_4Once9call_onceNCNvMs1_NtCs2ufWY27YED3_9bt_engine6scriptNtB16_6Engine3new0E0B18_",
+        "0x104da2354 (bt-after) v8::platform::DefaultPlatform::DefaultPlatform(int, v8::platform::IdleTaskSupport, std::__Cr::unique_ptr<v8::TracingController, std::__Cr::default_delete<v8::TracingController>>, v8::platform::PriorityMode)",
+        "0x104da32f4 (bt-after) v8::platform::DefaultWorkerThreadsTaskRunner::DefaultWorkerThreadsTaskRunner(unsigned int, double (*)(), v8::base::Thread::Priority)",
+        "0x104d9d210 (bt-after) v8::base::Thread::Start()",
+        "0x182d7f0c8 (libsystem_pthread.dylib) _pthread_create "
+      ],
+      "deframer": false
+    },
+    {
+      "count": 36000,
+      "bytes": 13824000,
+      "tail": [
+        "0x104597fc4 (bt-after) _RNCNvMs2_NtCs2ufWY27YED3_9bt_engine4leanNtB7_8LeanConn7connect0B9_",
+        "0x1045e6d74 (bt-after) _RNvMs8_NtCs8pGmypcSWqh_6rustls4connINtB5_14ConnectionCoreNtNtNtB7_6client11client_conn20ClientConnectionDataE19process_new_packetsCs2ufWY27YED3_9bt_engine",
+        "0x104b3f6f0 (bt-after) _RNvXs7_NtNtCs8pGmypcSWqh_6rustls6client5tls13NtB5_14ExpectFinishedINtNtB9_12common_state5StateNtNtB7_11client_conn20ClientConnectionDataE6handle",
+        "0x104b08d84 (bt-after) _RNvNtCs26gtQGs340n_5alloc5boxed14box_new_uninit",
+        "0x182ba4630 (libsystem_malloc.dylib) _malloc_zone_malloc_instrumented_or_legacy "
+      ],
+      "deframer": false
+    },
+    {
+      "count": 36000,
+      "bytes": 13824000,
+      "tail": [
+        "0x104597fc4 (bt-after) _RNCNvMs2_NtCs2ufWY27YED3_9bt_engine4leanNtB7_8LeanConn7connect0B9_",
+        "0x1045e6d74 (bt-after) _RNvMs8_NtCs8pGmypcSWqh_6rustls4connINtB5_14ConnectionCoreNtNtNtB7_6client11client_conn20ClientConnectionDataE19process_new_packetsCs2ufWY27YED3_9bt_engine",
+        "0x104b2f660 (bt-after) _RNvXs2_NtNtCs8pGmypcSWqh_6rustls6client5tls13NtB5_26ExpectCertificateOrCertReqINtNtB9_12common_state5StateNtNtB7_11client_conn20ClientConnectionDataE6handle",
+        "0x104b3b084 (bt-after) _RNvXs5_NtNtCs8pGmypcSWqh_6rustls6client5tls13NtB5_17ExpectCertificateINtNtB9_12common_state5StateNtNtB7_11client_conn20ClientConnectionDataE6handle",
+        "0x182ba4630 (libsystem_malloc.dylib) _malloc_zone_malloc_instrumented_or_legacy "
+      ],
+      "deframer": false
+    },
+    {
+      "count": 36000,
+      "bytes": 8064000,
+      "tail": [
+        "0x104aec0c4 (bt-after) _RNvMNtNtCs8pGmypcSWqh_6rustls4msgs7messageNtB2_14MessagePayload3new",
+        "0x104b2d430 (bt-after) _RNvXs1g_NtNtCs8pGmypcSWqh_6rustls4msgs9handshakeNtB6_23CertificatePayloadTls13NtNtB8_5codec5Codec4read",
+        "0x106849860 (bt-after) _RNvMs4_NtCs26gtQGs340n_5alloc7raw_vecINtB5_6RawVecNtNtNtCs8pGmypcSWqh_6rustls4msgs9handshake16CertificateEntryE8grow_oneBS_",
+        "0x106849b30 (bt-after) _RNvMs5_NtCs26gtQGs340n_5alloc7raw_vecNtB5_11RawVecInner11finish_growCs8pGmypcSWqh_6rustls",
+        "0x182ba4630 (libsystem_malloc.dylib) _malloc_zone_malloc_instrumented_or_legacy "
+      ],
+      "deframer": false
+    },
+    {
+      "count": 83,
+      "bytes": 6799360,
+      "tail": [
+        "0x1045adea0 (bt-after) _RNvMCsjNBlVTuMGiw_12hdrhistogramINtB2_9HistogramyE6resizeCs2ufWY27YED3_9bt_engine",
+        "0x10682512c (bt-after) _RINvNvMs2_NtCs26gtQGs340n_5alloc7raw_vecINtB8_11RawVecInnerpE7reserve21do_reserve_and_handleNtNtBa_5alloc6GlobalECs2ufWY27YED3_9bt_engine",
+        "0x10682651c (bt-after) _RNvMs5_NtCs26gtQGs340n_5alloc7raw_vecNtB5_11RawVecInner11finish_growCs2ufWY27YED3_9bt_engine",
+        "0x182ba5358 (libsystem_malloc.dylib) _realloc",
+        "0x182ba4b2c (libsystem_malloc.dylib) _malloc_zone_realloc "
+      ],
+      "deframer": false
+    },
+    {
+      "count": 753,
+      "bytes": 6168576,
+      "tail": [
+        "0x1045590c4 (bt-after) _RINvNtNtNtCsmmsTQEpHCZ_5tokio7runtime4task3raw4pollNCNCNCNCNvNtCs2ufWY27YED3_9bt_engine6runner3runsh_0s0_0s0_0s1_0INtNtCs26gtQGs340n_5alloc4sync3ArcNtNtNtB8_4task5local6SharedEEBZ_",
+        "0x10457cfa4 (bt-after) _RNCNCNCNCNvNtCs2ufWY27YED3_9bt_engine6runner3runsh_0s0_0s0_0s1_0Bb_",
+        "0x10458cef0 (bt-after) _RNCNvMNtCs2ufWY27YED3_9bt_engine6runnerNtB4_6Worker9iteration0B6_",
+        "0x10458fdd8 (bt-after) _RNCNvMNtNtCs2ufWY27YED3_9bt_engine4exec4flowNtB6_4User9iteration0B8_",
+        "0x182ba4630 (libsystem_malloc.dylib) _malloc_zone_malloc_instrumented_or_legacy "
+      ],
+      "deframer": false
+    },
+    {
+      "count": 4000,
+      "bytes": 6144000,
+      "tail": [
+        "0x104550924 (bt-after) _RINvNtNtCskP2HG43Jt7g_3std3sys9backtrace28___rust_begin_short_backtraceNCNCNvNtCs2ufWY27YED3_9bt_engine6runner3runsh_0s0_0NtNtB1f_7metrics8RecorderEB1f_",
+        "0x104578484 (bt-after) _RNCINvMs2_NtNtCsmmsTQEpHCZ_5tokio4task5localNtB8_8LocalSet9run_untilNCNCNCNvNtCs2ufWY27YED3_9bt_engine6runner3runsh_0s0_0s0_0E0B1e_",
+        "0x104533418 (bt-after) _RINvMs7_NtNtCsmmsTQEpHCZ_5tokio4task5localNtB6_7Context5spawnNCNCNCNCNvNtCs2ufWY27YED3_9bt_engine6runner3runsh_0s0_0s0_0s1_0EB19_",
+        "0x182ba5424 (libsystem_malloc.dylib) _posix_memalign",
+        "0x182ba4d2c (libsystem_malloc.dylib) _malloc_zone_memalign "
+      ],
+      "deframer": false
+    },
+    {
+      "count": 23,
+      "bytes": 6029312,
+      "tail": [
+        "0x105059c84 (bt-after) v8::internal::MemoryAllocator::AllocateUninitializedChunkAt(v8::internal::BaseSpace*, unsigned long, v8::internal::Executability, unsigned long, v8::internal::PageSize, v8::internal::AllocationHint)",
+        "0x1050599bc (bt-after) v8::internal::MemoryAllocator::AllocateAlignedMemory(unsigned long, unsigned long, unsigned long, v8::internal::AllocationSpace, v8::internal::Executability, void*, v8::internal::VirtualMemory*, v8::internal::PageSize, v8::internal::AllocationHint)",
+        "0x1054ab078 (bt-after) v8::internal::VirtualMemory::VirtualMemory(v8::PageAllocator*, unsigned long, v8::PageAllocator::AllocationHint, unsigned long, v8::PageAllocator::Permission)",
+        "0x104d9c174 (bt-after) v8::base::OS::Allocate(void*, unsigned long, unsigned long, v8::base::OS::MemoryPermission, std::__Cr::optional<v8::SharedMemoryHandle>)",
+        "0x182d39a04 (libsystem_kernel.dylib) mmap "
+      ],
+      "deframer": false
+    },
+    {
+      "count": 4000,
+      "bytes": 5120000,
+      "tail": [
+        "0x10459146c (bt-after) _RNCNvMNtNtCs2ufWY27YED3_9bt_engine4exec7requestNtB6_4User7request0B8_",
+        "0x1045826cc (bt-after) _RNCNCNvMs5_NtCs2ufWY27YED3_9bt_engine4httpNtB9_6Client4once0s1_0Bb_",
+        "0x1045a912c (bt-after) _RNCNvMs5_NtCs2ufWY27YED3_9bt_engine4httpNtB7_6Client7connect0B9_",
+        "0x104597a44 (bt-after) _RNCNvMs2_NtCs2ufWY27YED3_9bt_engine4leanNtB7_8LeanConn7connect0B9_",
+        "0x182ba4630 (libsystem_malloc.dylib) _malloc_zone_malloc_instrumented_or_legacy "
+      ],
+      "deframer": false
+    }
+  ],
+  "deframerLiveBytes": 225249280,
+  "deframerLiveAllocations": 40000
+}

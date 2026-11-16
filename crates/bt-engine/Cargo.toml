@@ -12,7 +12,7 @@ bt-writer-csv = { path = "../bt-writer-csv" }
 bytes = "1"
 encoding_rs = "0.8"
 fastrand = "2"
-flate2 = "1"
+flate2 = { version = "1", default-features = false, features = ["zlib", "runtime_detection"] }
 h3 = "0.0.8"
 h3-quinn = "0.0.10"
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }

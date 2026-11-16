@@ -1,0 +1,136 @@
+   Compiling bt-engine v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/crates/bt-engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.53s
+     Running unittests src/lib.rs (target/debug/deps/bt_engine-afac37b1c04d0954)
+
+running 49 tests
+test exec::response_text_tests::valid_utf8_stays_borrowed ... ok
+test exec::request::tests::the_cut_never_splits_a_character ... ok
+test functions::tests::registry_matches ... ok
+test exec::request::tests::a_body_is_shown_in_the_character_set_it_was_sent_in ... ok
+test exec::response_text_tests::malformed_utf8_preserves_lossy_replacement ... ok
+test hpack::tests::huffman_rejects_bad_padding_and_round_trips_every_byte ... ok
+test http::coalescing_tests::timing_phases_exclude_client_overhead_from_response_time ... ok
+test hpack::tests::rfc7541_c6_responses_with_eviction ... ok
+test hpack::tests::rfc7541_c4_requests_with_huffman ... ok
+test functions::tests::invalid_inputs_do_not_panic ... ok
+test hpack::tests::encoder_output_round_trips_and_indexes_repeats ... ok
+test http::decoding_tests::gzip_preserves_multiple_members_and_alias ... ok
+test http::decoding_tests::gzip_rejects_corrupt_truncated_and_trailing_data ... ok
+test lean::tests::body_without_length_ends_with_the_connection ... ok
+test lean::tests::content_length_body_in_one_read ... ok
+test lean::tests::head_and_body_split_at_every_byte ... ok
+test lean::tests::interim_response_is_skipped_and_close_is_honoured ... ok
+test metrics::attempt_tests::sample_events_carry_the_attempt_only_inside_a_retry ... ok
+test http::decoding_tests::decodes_supported_encodings_and_stacked_headers ... ok
+test program::workload::tests::closed_stages_ramp_hold_and_ramp_down ... ok
+test program::workload::tests::limiter_spaces_turns ... ok
+test program::workload::tests::rate_schedule_inverts_ramps_and_holds_the_last_rate ... ok
+test metrics::timing_tests::live_and_final_aggregates_use_network_samples_across_worker_merges ... ok
+test http::coalescing_tests::certificate_check_requires_trust_and_handles_wildcards ... ok
+test script::tests::per_user_script_state_stays_small ... ok
+test functions::tests::jmeter_equivalents ... ok
+test script::tests::uses_request_finds_the_name_only ... ok
+test script::web::tests::hmac_matches_rfc_4231_and_2202 ... ok
+test settings::tests::basic_credentials_are_base64 ... ok
+test settings::tests::digest_answer_matches_the_rfc_example ... ok
+test settings::tests::proxy_exclusions_match_names_and_suffixes ... ok
+test http::coalescing_tests::proxy_and_client_certificate_connections_are_not_coalesced ... ok
+test xpath::tests::declared_namespaces ... ok
+test http::coalescing_tests::route_and_destination_mismatches_do_not_share_connections ... ok
+test http::coalescing_tests::parallel_origins_share_a_warmed_connection_and_reset_starts_fresh ... ok
+test script::tests::a_script_that_does_not_compile_is_named ... ok
+test script::tests::scripts_read_and_write_the_users_variables ... ok
+test script::tests::purchased_ticket_translation_uses_nested_html_and_preserves_leading_zeroes ... ok
+test http::coalescing_tests::certificate_mismatch_never_coalesces_even_in_insecure_mode ... ok
+test xpath::tests::fragments_and_bad_input ... ok
+test xpath::tests::default_namespace_is_ignored_without_namespaces ... ok
+test xpath::tests::any_namespace_wildcard ... ok
+test xpath::tests::xpath2_functions ... ok
+test http::coalescing_tests::coalesces_verified_names_with_and_without_connection_limits_or_capture ... ok
+test http::coalescing_tests::misdirected_post_retries_once_then_keeps_a_dedicated_connection ... ok
+test http::lean_h2_tests::a_server_going_away_costs_a_new_connection_not_an_error ... ok
+test http::lean_h2_tests::large_bodies_flow_both_ways ... ok
+test http::decoding_tests::gzip_enforces_decoded_limit_across_members ... ok
+test http::lean_h2_tests::many_requests_keep_header_compression_in_step ... ok
+
+test result: ok. 49 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.25s
+
+     Running tests/end_to_end.rs (target/debug/deps/end_to_end-0f3a69b4ddab3f87)
+
+running 14 tests
+test header_groups_merge_in_order_case_insensitively_before_request_headers ... ok
+test uploads_and_character_sets_go_out_as_a_browser_sends_them ... ok
+test authorization_and_cache_work_per_user ... ok
+test native_extractors_and_brotli_need_no_javascript ... ok
+test new_user_each_iteration_loses_the_session ... ok
+test whole_flow_runs_without_errors ... ok
+test templates_call_functions_and_evaluate_expressions ... ok
+test csv_contains_every_request_and_transaction ... ok
+test scripts_hooks_and_conditions_run_per_user ... ok
+test failures_are_counted_with_their_reason ... ok
+test runtime_think_time_waits_in_runs_but_not_validation ... ok
+test native_transaction_delay_and_pacing_exclude_waits_from_transaction_sample ... ok
+test proxy_fixed_hosts_keep_alive_and_connect_timeout ... ok
+test duration_pacing_and_open_model_hold_their_rate ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.02s
+
+     Running tests/extract_assert.rs (target/debug/deps/extract_assert-9fbee2595af7ddb8)
+
+running 14 tests
+test regex_templates_join_groups ... ok
+test required_and_default ... ok
+test assertions_pass ... ok
+test redirects_are_followed_only_when_asked ... ok
+test check_reports_wrong_use ... ok
+test extractors_run_in_order_and_read_variables ... ok
+test which_match_and_jmeter_names ... ok
+test xpath_namespaces_wildcards_and_functions ... ok
+test limited_regex_selection_preserves_fallbacks_and_fancy_templates ... ok
+test review_fixes ... ok
+test java_regular_expressions ... ok
+test extract_sources ... ok
+test review_fixes_conditions_and_time_box ... ok
+test assertions_fail_with_clear_messages ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.32s
+
+     Running tests/retry.rs (target/debug/deps/retry-bcd29eea3ad2707c)
+
+running 16 tests
+test check_rejects_wrong_use ... ok
+test end_if_failed_user_stops_the_user_after_its_teardown ... ok
+test plans_without_retry_have_no_attempt_column ... ok
+test end_if_failed_acts_under_on_error_continue_and_is_never_reached_under_stop ... ok
+test stop_inside_a_retry_is_not_a_failure_and_loop_control_passes_through ... ok
+test end_if_failed_iteration_skips_the_rest_of_a_failed_iteration_only ... ok
+test a_retry_that_passed_is_not_a_failure_of_the_iteration ... ok
+test nested_report_last_keeps_inner_attempts_of_the_outer_last_attempt_only ... ok
+test report_last_records_only_the_last_attempt ... ok
+test success_on_a_retry_runs_the_steps_again_and_numbers_the_attempts ... ok
+test all_attempts_failing_ends_each_attempt_at_its_first_failure_then_applies_on_error ... ok
+test end_if_failed_test_stops_the_test ... ok
+test background_failures_do_not_count_for_end_if_failed ... ok
+test a_transaction_around_a_retry_takes_the_last_attempt_and_all_the_time ... ok
+test retries_in_parallel_branches_and_a_failing_branch_ends_the_attempt ... ok
+test waits_grow_with_backoff_and_random_waits_stay_in_range ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.54s
+
+     Running tests/wp1_requests.rs (target/debug/deps/wp1_requests-3ef38af4b7e4b121)
+
+running 11 tests
+test invalid_request_options_are_rejected_before_running ... ok
+test implicit_connection_gate_covers_flow_containers_fragments_and_lifecycle ... ok
+test ignored_failure_still_stops_the_user_when_requested ... ok
+test discard_still_allows_analysis_and_scoped_proxy_source_and_hosts_work ... ok
+test scoped_auth_and_fixed_hosts_override_defaults_without_changing_other_requests ... ok
+test negotiated_https_h1_preserves_casing_on_the_first_request ... ok
+test keep_on_error_buffers_only_error_status_when_no_analysis_needs_the_body ... ok
+test header_names_are_preserved_and_last_spelling_wins ... ok
+test reporting_is_applied_after_hooks_and_assertions_without_disabling_error_actions ... ok
+test parallel_http2_uses_one_connection_and_is_not_limited_to_h1_slots ... ok
+test h1_connection_limit_excludes_queue_from_timeout_and_timing ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.39s
+

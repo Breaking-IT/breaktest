@@ -1,0 +1,4 @@
+   Compiling bt-engine v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/crates/bt-engine)
+   Compiling bt-agent v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/crates/bt-agent)
+   Compiling bt-cli v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/crates/bt-cli)
+    Finished `release` profile [optimized] target(s) in 34.12s

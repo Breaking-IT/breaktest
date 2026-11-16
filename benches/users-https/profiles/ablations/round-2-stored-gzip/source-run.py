@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""BreakTest vs k6 vs Gatling with many users: each user one HTTPS GET per second on its own
+keep-alive connection, against the local HTTPS mock. Average and peak CPU and memory of the
+client process, sampled every 0.5 s; totals from wait4.
+
+    python3 benches/users-https/run.py --out DIR --gatling-classes DIR --gatling-classpath FILE \
+        [--users 2500] [--seconds 30] [--ramp 5] [--repeats 3] [--tools bt,k6,gatling]
+
+No tool gets a CPU limit: each uses the machine as it would by default.
+"""
+import gzip, hashlib, random, resource, shutil
+import argparse, json, os, pathlib, platform, re, ssl, statistics, subprocess, threading, time, urllib.request
+
+HERE = pathlib.Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+# Gatling's own launcher options, plus what Java 24+ needs for Netty.
+JVM = ["-Xmx1G", "-XX:+UseG1GC", "-XX:+ParallelRefProcEnabled", "-XX:MaxInlineLevel=20", "-XX:MaxTrivialSize=12",
+       "--add-opens=java.base/java.nio=ALL-UNNAMED", "--add-opens=java.base/jdk.internal.misc=ALL-UNNAMED",
+       "--add-opens=java.base/java.lang=ALL-UNNAMED", "--sun-misc-unsafe-memory-access=allow",
+       "--enable-native-access=ALL-UNNAMED"]
+
+
+def cpu_seconds(text):
+    """`ps -o time` as seconds: [[dd-]hh:]mm:ss.cc."""
+    days, _, rest = text.strip().rpartition("-")
+    parts = [float(p) for p in rest.split(":")]
+    seconds = 0.0
+    for part in parts:
+        seconds = seconds * 60 + part
+    return seconds + (int(days) * 86400 if days else 0)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--out", type=pathlib.Path, required=True)
+    parser.add_argument("--users", type=int, default=2500)
+    parser.add_argument("--seconds", type=int, default=30)
+    parser.add_argument("--ramp", type=int, default=5, help="seconds over which users start (0: all at once)")
+    parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--tools", default="bt,k6,gatling")
+    parser.add_argument("--gatling-classes", type=pathlib.Path)
+    parser.add_argument("--gatling-classpath", type=pathlib.Path)
+    a = parser.parse_args()
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (min(65536, hard), hard))
+    if not 0 <= a.ramp < a.seconds or a.users < 1 or a.repeats < 1:
+        parser.error("require users/repeats > 0 and 0 <= ramp < seconds")
+    tools = tuple(a.tools.split(","))
+    out = a.out.resolve()
+    out.mkdir(parents=True, exist_ok=False)
+    ctx = ssl._create_unverified_context()
+    base = "https://127.0.0.1:18443"
+
+    def control(path):
+        with urllib.request.urlopen(base + path, context=ctx, timeout=5) as r:
+            return r.read()
+
+    # Deterministic text with repeated records and varied values: not 64 KiB of one byte.
+    rng = random.Random(20261115)
+    body = b"token=benchmark-token-0123456789\n"
+    while len(body) < 65536:
+        body += ("record type=benchmark value=" + ''.join(rng.choices('abcdef0123456789', k=64)) + "\n").encode()
+    body = body[:65536 - len(b'\nEND-OF-PAYLOAD')] + b'\nEND-OF-PAYLOAD'
+    payload = gzip.compress(body, mtime=0)
+    (out / 'payload.txt').write_bytes(body)
+    (out / 'payload.gz').write_bytes(payload)
+    serverlog = open(out / "server.log", "w")
+    server = subprocess.Popen([str(ROOT / "target/release/examples/mock_https"), "18443", str(out / "payload.gz")], stdout=serverlog, stderr=subprocess.STDOUT)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("K6_", "BT_", "BREAKTEST_", "JAVA_OPTS", "JDK_JAVA_OPTIONS", "GOMAXPROCS"))}
+    env["K6_NO_USAGE_REPORT"] = "true"
+    metadata = {
+        "platform": platform.platform(), "machine": platform.machine(),
+        "k6": subprocess.check_output(["k6", "version"], text=True).strip(),
+        "gatling": "3.14.3 (Java DSL), " + subprocess.run(["java", "-version"], capture_output=True, text=True).stderr.splitlines()[0],
+        "gitHead": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
+        "users": a.users, "seconds": a.seconds, "rampSeconds": a.ramp, "requestsPerUserPerSecond": 1,
+        "http": "HTTPS HTTP/1.1 keep-alive, one connection per user", "payloadBytes": len(body), "gzipBytes": len(payload), "bodyRetention": "decoded for assertions and regex in every tool",
+        "cpuLimits": "none (bt default workers, k6 default GOMAXPROCS, JVM all processors)",
+        "sampling": "ps every 0.5 s: CPU time and RSS of the client process; totals and peak RSS from wait4",
+        "gatlingJvm": JVM,
+    }
+    if platform.system() == "Darwin":
+        metadata["hardware"] = subprocess.check_output(["sysctl", "-n", "machdep.cpu.brand_string", "hw.ncpu", "hw.memsize"], text=True).strip().splitlines()
+    metadata['gitStatus'] = subprocess.check_output(['git', 'status', '--short'], cwd=ROOT, text=True)
+    metadata['power'] = subprocess.check_output(['pmset', '-g', 'batt'], text=True) if platform.system() == 'Darwin' else None
+    metadata['backgroundProcesses'] = subprocess.check_output(['ps', '-axo', 'pid,pcpu,comm'], text=True)
+    if a.gatling_classpath:
+        shutil.copy2(a.gatling_classpath, out / 'gatling-classpath.txt')
+    (out / "metadata.json").write_text(json.dumps(metadata, indent=2))
+    artifacts = [ROOT / 'target/release/bt', ROOT / 'target/release/examples/mock_https', HERE / 'plan.yaml', HERE / 'k6.js', HERE / 'src/Users.java', HERE / 'run.py', out / 'payload.gz']
+    (out / 'sha256.json').write_text(json.dumps({str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in artifacts}, indent=2))
+    for source in ('k6.js', 'plan.yaml', 'run.py'):
+        shutil.copy2(HERE / source, out / ('source-' + source))
+    shutil.copy2(HERE / 'src/Users.java', out / 'Users.java')
+    records = []
+
+    def command(tool, tag):
+        if tool == "k6":
+            return ["k6", "run", "--quiet", "--no-usage-report", str(HERE / "k6.js")], env | {
+                "USERS": str(a.users), "SECONDS": str(a.seconds), "RAMP": f"{a.ramp}s", "BASE_URL": base,
+                "SUMMARY_FILE": str(out / f"{tag}-summary.json")}
+        if tool == "gatling":
+            classpath = f"{a.gatling_classes.resolve()}:{a.gatling_classpath.read_text().strip()}"
+            return ["java", *JVM, f"-Dusers={a.users}", f"-Dseconds={a.seconds}", f"-Dramp={a.ramp}", f"-Dbase={base}",
+                    "-cp", classpath, "io.gatling.app.Gatling", "-s", "Users", "-rf", str(out / f"{tag}-gatling"), "-nr"], env
+        plan = (HERE / "plan.yaml").read_text().replace("USERS", str(a.users)).replace("RAMP", f"{a.ramp}s").replace("SECONDS", f"{a.seconds}s")
+        path = out / f"{tag}.yaml"
+        path.write_text(plan)
+        return [str(ROOT / "target/release/bt"), "run", str(path), "--test", "many", "--insecure", "--quiet", "--events"], env
+
+    def run(tool, tag):
+        control("/__reset")
+        cmd, runenv = command(tool, tag)
+        samples, polls = [], [0]
+        with open(out / f"{tag}.stdout", "w") as stdout, open(out / f"{tag}.stderr", "w") as stderr:
+            start = time.monotonic()
+            p = subprocess.Popen(cmd, stdout=stdout, stderr=stderr, env=runenv, cwd=out)
+            done = threading.Event()
+
+            def sample():
+                next_poll = start + 1
+                while not done.is_set():
+                    now = time.monotonic()
+                    ps = subprocess.run(["ps", "-o", "rss=,time=", "-p", str(p.pid)], capture_output=True, text=True).stdout.split()
+                    served = None
+                    if now >= next_poll:
+                        try:
+                            served = sum(json.loads(control("/__stats"))["counts"])
+                            polls[0] += 1
+                        except Exception:
+                            pass
+                        next_poll += 1
+                    if len(ps) == 2:
+                        cpu = cpu_seconds(ps[1])
+                        # macOS ps can observe the exiting zombie with zero RSS/time.
+                        # Never interpret that reset as negative CPU consumption.
+                        if int(ps[0]) > 0 and (not samples or cpu >= samples[-1]["cpuSeconds"]):
+                            samples.append({"t": now - start, "rssMiB": int(ps[0]) / 1024, "cpuSeconds": cpu, "served": served})
+                    done.wait(0.5)
+
+            sampler = threading.Thread(target=sample, daemon=True)
+            sampler.start()
+            _, status, usage = os.wait4(p.pid, 0)
+            elapsed = time.monotonic() - start
+            done.set()
+            sampler.join()
+            code = os.waitstatus_to_exitcode(status)
+        if code:
+            raise RuntimeError(f"{tag} failed ({code}); inspect its stderr")
+        stats = json.loads(control("/__stats"))
+        served = stats["counts"][0]
+        if tool == "k6":
+            metrics = json.loads((out / f"{tag}-summary.json").read_text())["metrics"]
+            requests = metrics["http_reqs"]["values"]["count"]
+            errors = metrics["http_req_failed"]["values"]["passes"]
+            if metrics.get('checks', {}).get('values', {}).get('fails', 0):
+                raise RuntimeError(f'{tag}: failed assertions')
+            vus = metrics["vus_max"]["values"]["max"]
+        elif tool == "gatling":
+            text = (out / f"{tag}.stdout").read_text()
+            total, ok, ko = re.findall(r"> Global\s+\|\s+([\d,]+)\s+\|\s+([\d,]+)\s+\|\s+([\d,]+)", text)[-1]
+            requests, errors, vus = int(total.replace(",", "")), int(ko.replace(",", "")), a.users
+        else:
+            events = [json.loads(line) for line in (out / f"{tag}.stdout").read_text().splitlines() if line.startswith("{")]
+            summary = next(e for e in reversed(events) if e.get("type") == "summary")
+            requests, errors = summary["requests"], summary["errors"]
+            vus = max((e.get("users", 0) for e in events if e.get("type") == "tick"), default=a.users)
+        # CPU per 1-second window, as cores in use (100% = one core).
+        windows = []
+        for i in range(2, len(samples)):
+            j = max(k for k in range(i) if samples[i]["t"] - samples[k]["t"] >= 0.95) if any(samples[i]["t"] - samples[k]["t"] >= 0.95 for k in range(i)) else None
+            if j is not None:
+                windows.append((samples[i]["t"], (samples[i]["cpuSeconds"] - samples[j]["cpuSeconds"]) / (samples[i]["t"] - samples[j]["t"]) * 100))
+        # The load phase: from the first second the server saw requests to the last.
+        served_at = []
+        previous = 0
+        for sample in samples:
+            if sample['served'] is not None:
+                if sample['served'] > previous:
+                    served_at.append(sample['t'])
+                previous = sample['served']
+        first, last = (min(served_at), max(served_at)) if served_at else (0, elapsed)
+        load_cpu = [c for t, c in windows if first <= t <= last]
+        load_rss = [s["rssMiB"] for s in samples if first <= s["t"] <= last]
+        cpu = usage.ru_utime + usage.ru_stime
+        steady = [c for t, c in windows if first + 14 <= t <= first + 24]
+        client_connections = stats["connections"] - polls[0] - 1
+        record = {
+            "tool": tool, "tag": tag, "requests": requests, "served": served, "errors": errors, "maxUsers": vus,
+            "rps": requests / a.seconds, "wallSeconds": elapsed, "cpuSeconds": cpu,
+            "cpuMicrosecondsPerRequest": cpu / max(requests, 1) * 1e6,
+            "avgCpuPercent": cpu / elapsed * 100,
+            "steadyCpuPercent": statistics.mean(steady) if steady else 0,
+            "avgCpuPercentDuringLoad": statistics.mean(load_cpu) if load_cpu else None,
+            "peakCpuPercent": max((c for _, c in windows), default=None),
+            "avgRssMiBDuringLoad": statistics.mean(load_rss) if load_rss else None,
+            "peakRssMiB": usage.ru_maxrss / (1024 ** 2 if platform.system() == "Darwin" else 1024),
+            "clientConnections": client_connections, "command": cmd,
+        }
+        (out / f"{tag}-samples.json").write_text(json.dumps(samples))
+        problems = []
+        if errors:
+            problems.append(f"{errors} errors")
+        if served != requests:
+            problems.append(f"client counted {requests}, server {served}")
+        if client_connections != a.users:
+            problems.append(f"{client_connections} client connections for {a.users} users")
+        record["problems"] = problems
+        records.append(record)
+        (out / "runs.json").write_text(json.dumps(records, indent=2))
+        if problems:
+            raise RuntimeError(f"Invalid run {tag}: {problems}")
+        shown = ("tool", "tag", "requests", "errors", "rps", "avgCpuPercentDuringLoad", "peakCpuPercent", "avgRssMiBDuringLoad", "peakRssMiB", "clientConnections", "problems")
+        print(json.dumps({k: (round(record[k], 1) if isinstance(record[k], float) else record[k]) for k in shown}), flush=True)
+
+    try:
+        for _ in range(100):
+            if server.poll() is not None:
+                raise RuntimeError("HTTPS mock exited; check server.log")
+            try:
+                control("/__stats")
+                break
+            except Exception:
+                time.sleep(0.1)
+        else:
+            raise RuntimeError("HTTPS mock did not become ready")
+        for repetition in range(a.repeats):
+            order = tools[repetition % len(tools):] + tools[:repetition % len(tools)]
+            for tool in order:
+                run(tool, f"run-{repetition + 1}-{tool}")
+                time.sleep(3)  # let closed connections drain from the mock
+        keys = ("steadyCpuPercent", "requests", "errors", "rps", "cpuSeconds", "cpuMicrosecondsPerRequest", "avgCpuPercent", "avgCpuPercentDuringLoad", "peakCpuPercent", "avgRssMiBDuringLoad", "peakRssMiB")
+        median = {tool: {k: statistics.median(r[k] for r in records if r["tool"] == tool and r[k] is not None) for k in keys} for tool in tools}
+        (out / "summary.json").write_text(json.dumps({"metadata": metadata, "median": median}, indent=2))
+        print("COMPLETE " + json.dumps(median), flush=True)
+    finally:
+        server.terminate()
+        server.wait(timeout=10)
+        serverlog.close()
+
+
+if __name__ == "__main__":
+    main()

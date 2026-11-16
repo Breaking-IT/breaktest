@@ -1,0 +1,3 @@
+   Compiling bt-decode-probe v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/benches/users-https/decode-probe)
+    Finished `release` profile [optimized] target(s) in 2.64s
+     Running `benches/users-https/decode-probe/target/release/examples/buffer_paths benches/users-https/results/2026-11-15-scripted-2500-drained/payload.gz`

@@ -1,0 +1,10 @@
+     Locking 8 packages to latest Rust 1.98.1 compatible versions
+   Compiling crc32fast v1.5.5
+   Compiling cfg-if v1.0.5
+   Compiling adler2 v2.0.1
+   Compiling simd-adler32 v0.3.10
+   Compiling simdutf8 v0.1.5
+   Compiling miniz_oxide v0.9.1
+   Compiling flate2 v1.1.11
+   Compiling bt-decode-probe v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/benches/users-https/decode-probe)
+    Finished `release` profile [optimized] target(s) in 3.84s

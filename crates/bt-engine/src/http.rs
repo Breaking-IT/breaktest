@@ -1343,6 +1343,52 @@ mod decoding_tests {
     use super::*;
     use std::io::Write;
     fn unpack(encoding:&str,data:Vec<u8>)->Result<Bytes,String>{let mut h=HeaderMap::new();h.insert(CONTENT_ENCODING,encoding.parse().unwrap());decode(&h,Bytes::from(data))}
+    fn gzip(plain: &[u8]) -> Vec<u8> {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(plain).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn gzip_preserves_multiple_members_and_alias() {
+        let mut encoded = gzip(b"first ");
+        encoded.extend(gzip(b""));
+        encoded.extend(gzip("Café 🦀".as_bytes()));
+        for encoding in ["gzip", "x-gzip"] {
+            assert_eq!(unpack(encoding, encoded.clone()).unwrap().as_ref(), "first Café 🦀".as_bytes());
+        }
+    }
+
+    #[test]
+    fn gzip_rejects_corrupt_truncated_and_trailing_data() {
+        let encoded = gzip(b"response body");
+        let mut bad_crc = encoded.clone();
+        let crc_at = bad_crc.len() - 8;
+        bad_crc[crc_at] ^= 1;
+        let mut bad_size = encoded.clone();
+        let size_at = bad_size.len() - 4;
+        bad_size[size_at] ^= 1;
+        let mut bad_second_member = gzip(b"valid first member");
+        bad_second_member.extend(&bad_crc);
+        let mut trailing = encoded.clone();
+        trailing.extend_from_slice(b"not another gzip member");
+        for bytes in [bad_crc, bad_size, encoded[..encoded.len() - 1].to_vec(), encoded[..12].to_vec(), bad_second_member, trailing] {
+            assert!(unpack("gzip", bytes).unwrap_err().contains("compressed response is damaged"));
+        }
+    }
+
+    #[test]
+    fn gzip_enforces_decoded_limit_across_members() {
+        let at_limit = vec![b'x'; BODY_LIMIT];
+        let encoded = gzip(&at_limit);
+        assert_eq!(unpack("gzip", encoded.clone()).unwrap().as_ref(), at_limit);
+        let mut over_limit = encoded;
+        over_limit.extend(gzip(b"x"));
+        assert!(unpack("gzip", over_limit).unwrap_err().contains("decoded response exceeds the body limit"));
+        let too_large = gzip(&vec![b'x'; BODY_LIMIT + 1]);
+        assert!(unpack("gzip", too_large).unwrap_err().contains("decoded response exceeds the body limit"));
+    }
+
     #[test]
     fn decodes_supported_encodings_and_stacked_headers() {
         let plain=b"<html>Ticket AB00123 &amp; decoded response</html>";

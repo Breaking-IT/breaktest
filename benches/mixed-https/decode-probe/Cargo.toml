@@ -1,0 +1,18 @@
+[package]
+name = "bt-mixed-decode-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+[workspace]
+[dependencies]
+flate2 = {version = "=1.1.11", default-features = false, features = ["runtime_detection"]}
+libdeflate-sys = "=1.26.1"
+simdutf8 = "=0.1.5"
+[features]
+default = ["flate2/zlib"]
+ng = ["flate2/zlib-ng-compat"]
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"

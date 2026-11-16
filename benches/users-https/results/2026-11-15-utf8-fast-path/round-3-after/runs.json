@@ -1,0 +1,32 @@
+[
+  {
+    "tool": "bt",
+    "tag": "run-1-bt",
+    "requests": 69923,
+    "served": 69923,
+    "errors": 0,
+    "maxUsers": 2500,
+    "rps": 2330.766666666667,
+    "wallSeconds": 30.0361214170116,
+    "cpuSeconds": 14.546153,
+    "cpuMicrosecondsPerRequest": 208.03101983610543,
+    "avgCpuPercent": 48.42886602449767,
+    "steadyCpuPercent": 50.32328573953019,
+    "avgCpuPercentDuringLoad": 48.43073907237587,
+    "peakCpuPercent": 59.10351784064638,
+    "avgRssMiBDuringLoad": 156.46400669642858,
+    "peakRssMiB": 169.953125,
+    "clientConnections": 2500,
+    "command": [
+      "/private/tmp/bt-utf8-comparison/bt-after",
+      "run",
+      "/Users/jvangaalen/git/breakingit/breaktest-rs/benches/users-https/results/2026-11-15-utf8-fast-path/round-3-after/run-1-bt.yaml",
+      "--test",
+      "many",
+      "--insecure",
+      "--quiet",
+      "--events"
+    ],
+    "problems": []
+  }
+]

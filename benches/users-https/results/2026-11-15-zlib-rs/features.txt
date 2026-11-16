@@ -1,0 +1,73 @@
+flate2 v1.1.11
+└── zip v2.6.1
+    ├── zip feature "_deflate-any"
+    │   ├── zip feature "deflate-flate2"
+    │   │   └── zip feature "deflate"
+    │   │       ├── bt-import v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/crates/bt-import)
+    │   │       │   └── bt-import feature "default"
+    │   │       │       ├── bt-agent v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/crates/bt-agent)
+    │   │       │       │   └── bt-agent feature "default"
+    │   │       │       │       └── bt-cli v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/crates/bt-cli)
+    │   │       │       │           └── bt-cli feature "default" (command-line)
+    │   │       │       └── bt-cli v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/crates/bt-cli) (*)
+    │   │       └── bt-plan v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/crates/bt-plan)
+    │   │           └── bt-plan feature "default"
+    │   │               ├── bt-agent v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/crates/bt-agent) (*)
+    │   │               ├── bt-cli v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/crates/bt-cli) (*)
+    │   │               ├── bt-engine v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/crates/bt-engine)
+    │   │               │   └── bt-engine feature "default"
+    │   │               │       ├── bt-agent v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/crates/bt-agent) (*)
+    │   │               │       └── bt-cli v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/crates/bt-cli) (*)
+    │   │               ├── bt-import v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/crates/bt-import) (*)
+    │   │               └── bt-recorder v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/crates/bt-recorder)
+    │   │                   └── bt-recorder feature "default"
+    │   │                       ├── bt-agent v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/crates/bt-agent) (*)
+    │   │                       ├── bt-cli v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/crates/bt-cli) (*)
+    │   │                       └── bt-import v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/crates/bt-import) (*)
+    │   └── zip feature "deflate-zopfli"
+    │       └── zip feature "deflate" (*)
+    ├── zip feature "deflate" (*)
+    ├── zip feature "deflate-flate2" (*)
+    ├── zip feature "deflate-zopfli" (*)
+    ├── zip feature "flate2"
+    │   └── zip feature "deflate" (*)
+    └── zip feature "zopfli"
+        └── zip feature "deflate-zopfli" (*)
+├── flate2 feature "any_impl"
+│   ├── flate2 feature "any_zlib"
+│   │   └── flate2 feature "zlib-rs"
+│   │       └── bt-engine v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/crates/bt-engine) (*)
+│   ├── flate2 feature "miniz_oxide"
+│   │   └── flate2 feature "rust_backend"
+│   │       ├── zip feature "deflate" (*)
+│   │       └── flate2 feature "default"
+│   │           ├── bt-recorder v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/crates/bt-recorder) (*)
+│   │           └── ureq v3.5.1
+│   │               ├── ureq feature "_ring"
+│   │               │   └── ureq feature "rustls"
+│   │               │       └── ureq feature "default"
+│   │               │           └── bt-writer-db v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/crates/bt-writer-db)
+│   │               │               └── bt-writer-db feature "default"
+│   │               │                   ├── bt-cli v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/crates/bt-cli) (*)
+│   │               │                   └── bt-engine v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/crates/bt-engine) (*)
+│   │               ├── ureq feature "_rustls"
+│   │               │   └── ureq feature "rustls-no-provider"
+│   │               │       └── ureq feature "rustls" (*)
+│   │               ├── ureq feature "_tls"
+│   │               │   └── ureq feature "rustls-no-provider" (*)
+│   │               ├── ureq feature "default" (*)
+│   │               ├── ureq feature "gzip"
+│   │               │   └── ureq feature "default" (*)
+│   │               ├── ureq feature "rustls" (*)
+│   │               ├── ureq feature "rustls-no-provider" (*)
+│   │               └── ureq feature "rustls-webpki-roots"
+│   │                   └── ureq feature "rustls" (*)
+│   └── flate2 feature "rust_backend" (*)
+├── flate2 feature "any_zlib" (*)
+├── flate2 feature "default" (*)
+├── flate2 feature "miniz_oxide" (*)
+├── flate2 feature "runtime_detection"
+│   └── bt-engine v0.0.0 (/Users/jvangaalen/git/breakingit/breaktest-rs/crates/bt-engine) (*)
+│   └── flate2 feature "default" (*)
+├── flate2 feature "rust_backend" (*)
+└── flate2 feature "zlib-rs" (*)
