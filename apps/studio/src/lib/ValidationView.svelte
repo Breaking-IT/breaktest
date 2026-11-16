@@ -1,0 +1,100 @@
+<script lang="ts">
+  // What the validation window shows, as the floating panel in the Studio window and as a
+  // window of its own: a toolbar (start and stop, what a failure does, think time, how the
+  // results are laid out) over the results. It only reads `state`; what the user does goes out
+  // through `send`, so the same view works on the main window's state and on a copy of it.
+  import type { Snippet } from "svelte";
+  import Dropdown from "./Dropdown.svelte";
+  import Results from "./Results.svelte";
+  import type { Backend, Sample } from "./backend";
+  import type { RequestEdit, RequestEditResult } from "./response-actions";
+  import { readView, storeView, type ValidationCommand, type ValidationOptions, type ValidationState } from "./validation-state";
+
+  let {
+    state: run,
+    api,
+    send,
+    initialPick = -1,
+    onRequestEdit,
+    controls,
+  }: {
+    /** Changes a request of the plan from what a response shows (a check, an extractor). */
+    onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>;
+    state: ValidationState;
+    api: Backend | null;
+    send: (command: ValidationCommand) => void;
+    /** The place in the results of the request to show selected at first. */
+    initialPick?: number;
+    /** The window's own buttons (detach, attach, close), at the end of the toolbar. */
+    controls?: Snippet;
+  } = $props();
+
+  const mod = navigator.platform.includes("Mac") ? "⌘" : "Ctrl+";
+  let prefs = $state(readView(localStorage));
+  $effect(() => storeView(localStorage, $state.snapshot(prefs)));
+
+  let results = $state<Results>();
+  /** The place in the results of the selected request, or -1. */
+  export function pickedIndex(): number {
+    return results?.pickedIndex() ?? -1;
+  }
+
+  const setOptions = (change: Partial<ValidationOptions>) => send({ type: "options", options: { ...run.options, ...change } });
+  function navigate(sample: Sample) {
+    const index = run.samples.indexOf(sample);
+    if (index >= 0) send({ type: "navigate", index });
+  }
+  const blocked = $derived(run.busy ? "A load run is going on" : run.planPath === null ? "No plan is open" : "");
+  const status = $derived.by(() => {
+    if (run.run === 0) return "";
+    const counts = `${run.requests} ${run.requests === 1 ? "request" : "requests"}${run.failed ? ` · ${run.failed} failed` : ""}`;
+    if (run.running) return `${run.stopping ? "Stopping" : run.agent ? "Validating from chat" : "Running"} · ${counts}`;
+    return `${run.exitCode === 0 && !run.failed ? "Passed" : run.failed ? "Failed" : "Ended"} · ${counts}`;
+  });
+</script>
+
+<div class="validation">
+  <div class="toolbar" data-drag-handle>
+    {#if run.running}
+      <button class="run" onclick={() => send({ type: "stop" })} disabled={run.stopping} title="Stop the validation">■ {run.stopping ? "Finishing…" : "Stop"} <kbd>{mod}.</kbd></button>
+    {:else}
+      <button class="run primary" onclick={() => send({ type: "start" })} disabled={!!blocked} title={blocked || "Run every flow once"}>▶ Start <kbd>{mod}↵</kbd></button>
+    {/if}
+    <Dropdown aria-label="When a request fails during validation" title="What a failed request does to the validation" value={run.options.onError} onchange={(value) => setOptions({ onError: value === "stop" ? "stop" : "continue" })} disabled={run.running} options={[{ value: "continue", label: "continue on error" }, { value: "stop", label: "stop on error" }]} />
+    <label class="check" class:off={run.running} title="Wait as the plan says: think steps, transaction delays and pacing, retry waits and throttle steps. Off, the validation runs without waiting."><input type="checkbox" checked={run.options.thinkTime} disabled={run.running} onchange={(event) => setOptions({ thinkTime: event.currentTarget.checked })} /> Think time</label>
+    <span class="status" class:bad={run.failed > 0 && !run.running} role="status">{run.notice || status}</span>
+    <span class="spacer"></span>
+    <label class="check" title="Keep the newest result in view while the validation runs. Scrolling up pauses it; scrolling back to the bottom takes it up again."><input type="checkbox" bind:checked={prefs.autoScroll} /> Auto-scroll</label>
+    <div class="layout" role="group" aria-label="Layout of the results">
+      <button class:on={prefs.layout === "side"} aria-pressed={prefs.layout === "side"} onclick={() => (prefs.layout = "side")} title="Results beside the details" aria-label="Results beside the details"><span class="glyph side" aria-hidden="true"></span></button>
+      <button class:on={prefs.layout === "stacked"} aria-pressed={prefs.layout === "stacked"} onclick={() => (prefs.layout = "stacked")} title="Results above the details" aria-label="Results above the details"><span class="glyph stacked" aria-hidden="true"></span></button>
+    </div>
+    {@render controls?.()}
+  </div>
+  <div class="body">
+    <Results bind:this={results} {api} plan={run.planPath} onNavigate={navigate} {onRequestEdit} mode="validate" pending={run.pending} phase={run.phase} running={run.running} samples={run.samples} ticks={[]} summary={run.summary} logs={run.logs} exitCode={run.exitCode} seconds={run.seconds} run={run.run} layout={prefs.layout} bind:split={prefs.split[prefs.layout]} autoScroll={prefs.autoScroll} {initialPick} />
+  </div>
+</div>
+
+<style>
+  .validation { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; background: var(--panel); }
+  .toolbar { flex: none; display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 5px 10px; background: var(--raised); border-bottom: 1px solid var(--line); font-size: 12px; min-width: 0; }
+  .toolbar button, .toolbar :global(.dropdown) { font-size: 12px; }
+  .run { min-width: 96px; justify-content: center; }
+  .check { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; color: var(--text); }
+  .check.off { color: var(--dim); }
+  .check input { accent-color: var(--accent); margin: 0; padding: 0; }
+  .status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); font-variant-numeric: tabular-nums; }
+  .status.bad { color: var(--bad); }
+  .spacer { flex: 1; }
+  .layout { display: flex; }
+  .layout button { padding: 4px 7px; border-radius: 0; }
+  .layout button:first-child { border-radius: 6px 0 0 6px; }
+  .layout button:last-child { border-radius: 0 6px 6px 0; border-left: 0; }
+  .layout button.on { background: var(--select); color: var(--accent); }
+  .glyph { display: block; width: 14px; height: 11px; border: 1.5px solid currentColor; border-radius: 2px; position: relative; }
+  .glyph::after { content: ""; position: absolute; background: currentColor; }
+  .glyph.side::after { left: 50%; top: 0; bottom: 0; width: 1.5px; transform: translateX(-50%); }
+  .glyph.stacked::after { top: 50%; left: 0; right: 0; height: 1.5px; transform: translateY(-50%); }
+  .body { flex: 1; min-height: 0; }
+</style>

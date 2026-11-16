@@ -1,5 +1,8 @@
 <script lang="ts">
-  // The results dock: every request of a validation run, or the live picture of a load run.
+  // The results of a run: every request of a validation (in the validation window), or the
+  // live picture of a load run (in the dock).
+  import ValidationList from "./ValidationList.svelte";
+  import { clampSplit } from "./validation-state";
   import TimingBar from "./TimingBar.svelte";
   import LiveChart from "./LiveChart.svelte";
   import MessageBody from "./MessageBody.svelte";
@@ -22,8 +25,27 @@
     exitCode,
     api = null,
     plan = null,
+    layout = "side",
+    split = $bindable(52),
+    autoScroll = true,
+    seconds = 0,
+    run = 1,
+    initialPick = -1,
     onRequestEdit,
-  }: { onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } = $props();
+  }: { onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
+    /** Validation: the list beside the details, or above them. */
+    layout?: "side" | "stacked";
+    /** Validation: the list's share of the room, in percent. */
+    split?: number;
+    /** Validation: the list follows the newest result. */
+    autoScroll?: boolean;
+    /** Validation: how long the run has taken. */
+    seconds?: number;
+    /** Validation: the number of the run shown (0: none yet). */
+    run?: number;
+    /** Validation: the place in `samples` of the request to show selected at first. */
+    initialPick?: number;
+  } = $props();
 
   let picked = $state<Sample | null>(null);
   let tab = $state<'request' | 'response' | 'variables' | 'metadata'>('response');
@@ -83,34 +105,54 @@
   // The charts move smoothly between reports; the tiles show the reports' exact numbers.
   const rates = $derived(series.map((s) => ({ t: s.second, v: s.rate })));
   const averages = $derived(series.map((s) => ({ t: s.second, v: s.avg })));
+
+  // The validation window moves between the Studio window and a window of its own: the
+  // selection goes with it, as the request's place in `samples`.
+  export function pickedIndex(): number {
+    return picked ? samples.indexOf(picked) : -1;
+  }
+  let restored = false;
+  $effect(() => {
+    if (restored || initialPick < 0 || samples.length <= initialPick) return;
+    restored = true;
+    const item = samples[initialPick];
+    if (!("flow" in item)) picked = item;
+  });
+
+  // The divider between the list and the details: dragged, or moved with the arrow keys.
+  let splitHost = $state<HTMLDivElement>();
+  function dragSplit(event: PointerEvent) {
+    if (event.button !== 0 || !splitHost) return;
+    event.preventDefault();
+    const target = event.currentTarget as HTMLElement;
+    const box = splitHost.getBoundingClientRect();
+    // A narrow window shows the list above the details whatever the layout says.
+    const vertical = getComputedStyle(splitHost).flexDirection === "column";
+    target.setPointerCapture(event.pointerId);
+    const move = (e: PointerEvent) => { split = clampSplit(vertical ? ((e.clientY - box.top) / box.height) * 100 : ((e.clientX - box.left) / box.width) * 100); };
+    const finish = () => { target.removeEventListener("pointermove", move); target.removeEventListener("pointerup", finish); target.removeEventListener("pointercancel", finish); target.removeEventListener("lostpointercapture", finish); };
+    target.addEventListener("pointermove", move);
+    target.addEventListener("pointerup", finish);
+    target.addEventListener("pointercancel", finish);
+    target.addEventListener("lostpointercapture", finish);
+  }
+  function keySplit(event: KeyboardEvent) {
+    const step = ["ArrowLeft", "ArrowUp"].includes(event.key) ? -2 : ["ArrowRight", "ArrowDown"].includes(event.key) ? 2 : 0;
+    if (!step) return;
+    event.preventDefault();
+    split = clampSplit(split + step);
+  }
 </script>
 
 <div class="results">
   {#if mode === null}
-    <p class="empty dim">Validate <kbd>⌘↵</kbd> runs every flow once and shows each request. Run <kbd>⌘R</kbd> starts the load.</p>
+    <p class="empty dim">Run <kbd>⌘R</kbd> starts the load and shows it here. Validate <kbd>⌘↵</kbd> runs every flow once and shows each request in the validation window.</p>
   {:else if mode === "validate"}
-    <div class="split">
+    <div class="split" class:stacked={layout === "stacked"} bind:this={splitHost} style:--split="{split}%">
       <div class="list">
-        {#each groups as group (group.id)}
-          <section class="waterfall-group" aria-label={`${group.name} waterfall`}>
-            <div class="flow">{group.flow}</div>
-            <button class="group-heading ghost" class:picked={picked === group.transaction} disabled={!group.transaction} onclick={() => { if (group.transaction) { picked = group.transaction; tab = 'metadata'; } }}>
-              <strong>{group.name}</strong><span class="dim">{group.requests.length} {group.requests.length === 1 ? 'request' : 'requests'} · {ms(group.transaction?.ms ?? group.span)}{group.timed ? '' : ' · not on a shared time axis'}</span>
-            </button>
-            {#each group.requests as item}
-              <button class="sample ghost" class:picked={picked === item} onclick={() => (picked = item)} ondblclick={() => onNavigate(item)} title={`${item.name} · ${item.status ? `HTTP ${item.status} · ` : ''}${ms(item.ms)}${group.timed ? ` · Starts +${ms((item.startMs ?? group.start) - group.start)}` : ''} · Double-click to open in the editor`}>
-                <span class="mark" class:bad={!item.ok}>{item.ok ? '✓' : '✕'}</span>
-                <span class="name" class:bad={!item.ok}>{item.name}</span>
-                <span class="waterfall-cell"><TimingBar segments={phases(item)} total={item.ms} offset={group.timed ? (item.startMs ?? group.start) - group.start : 0} scale={group.span} compact label={ms(item.ms)} /></span>
-              </button>
-            {/each}
-          </section>
-        {/each}
-        {#if running}<div class="dim pad" role="status">{pending.length ? `Waiting for ${pending.length} request(s): ${pending.slice(0, 4).join(", ")}` : samples.length ? "Executing flow…" : phase} · {(last?.seconds ?? 0).toFixed(0)} s · {samples.filter(s => "kind" in s && s.kind === "request").length} completed</div>{/if}
-        {#if logs.length}<details class="pad"><summary>Engine log ({logs.length})</summary><pre>{logs.slice(-30).join("\n")}</pre></details>{/if}
-        {#if !running}<div class="pad">{exitCode === 0 ? "Validation finished" : `Validation ended (exit ${exitCode ?? "unknown"})`}</div>{/if}
-        {#if !running && samples.length === 0}<div class="dim pad">Nothing ran. {logs.at(-1) ?? ""}</div>{/if}
+        <ValidationList {samples} {picked} onPick={(sample, transaction) => { picked = sample; if (transaction) tab = 'metadata'; }} {onNavigate} {running} {pending} {phase} {logs} {exitCode} seconds={last?.seconds ?? seconds} {run} {autoScroll} />
       </div>
+      <button class="split-divider" aria-label="Resize the result list" title="Drag to resize; arrow keys adjust" onpointerdown={dragSplit} onkeydown={keySplit}></button>
       <div class="detail">
         {#if picked}
           <h4>{picked.name} <span class="dim">{picked.url ?? ""}</span></h4>
@@ -215,12 +257,6 @@
   .recorded-actions button { font-size:12px; }
   .rec-id { font-family:var(--mono); }
   .changed-count { margin-left:6px; padding:0 5px; border-radius:999px; font-size:10px; background:color-mix(in srgb,var(--warn) 30%,transparent); }
-  .sample, .group-heading { -webkit-user-select: text; user-select: text; }
-  .waterfall-group { padding-bottom:4px; border-bottom:1px solid var(--line); }
-  .group-heading { display:flex; justify-content:space-between; width:100%; gap:12px; padding:3px 12px; text-align:left; border-radius:0; }
-  .group-heading:disabled { opacity:1; color:var(--text); }
-  .group-heading span { font-size:11px; }
-  .waterfall-cell { min-width:0; }
   .inspector-tabs { display:flex; flex-wrap:wrap; gap:4px; border-bottom:1px solid var(--line); position:sticky; top:-10px; z-index:1; background:var(--panel); margin-bottom:12px; padding-top:6px; }
   .inspector-tabs button { border-radius:4px 4px 0 0; padding:9px 14px; }
   .inspector-tabs [aria-selected=true] { color:var(--accent); border-bottom:2px solid var(--accent); background:var(--raised); }
@@ -230,7 +266,6 @@
   .timing-legend b { font:11px var(--mono); }
   .timing-note { font-size:11px; line-height:1.5; }
   h4 { overflow-wrap:anywhere; }
-  @media(max-width:900px) { .split { grid-template-columns:minmax(320px, 1fr) minmax(280px, 1fr); } }
 
   .response-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 
@@ -252,9 +287,50 @@
   }
 
   .split {
-    display: grid;
-    grid-template-columns: minmax(450px, 52%) minmax(300px, 1fr);
+    display: flex;
     height: 100%;
+    min-height: 0;
+  }
+
+  .split.stacked {
+    flex-direction: column;
+  }
+
+  .split > .list {
+    flex: 0 0 var(--split, 52%);
+    min-width: 0;
+    min-height: 0;
+    height: auto;
+    overflow: hidden;
+  }
+
+  .split > .detail {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
+    height: auto;
+  }
+
+  .split-divider {
+    flex: none;
+    width: 6px;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: var(--bg);
+    cursor: col-resize;
+    touch-action: none;
+  }
+
+  .split.stacked > .split-divider {
+    width: auto;
+    height: 6px;
+    cursor: row-resize;
+  }
+
+  .split-divider:hover,
+  .split-divider:focus-visible {
+    background: var(--accent);
   }
 
   .list,
@@ -264,56 +340,8 @@
     height: 100%;
   }
 
-  .list {
-    border-right: 1px solid var(--line);
-  }
-
-  .flow {
-    padding: 5px 12px 0;
-    font-weight: 600;
-    color: var(--dim);
-    font-size: 11px;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-  }
-
-  .sample {
-    width: 100%;
-    border-radius: 0;
-    display: grid;
-    grid-template-columns: 12px minmax(80px, 1fr) minmax(150px, 52%);
-    gap: 8px;
-    align-items: center;
-    padding: 2px 12px;
-    font-size: 12px;
-  }
-
-
-
-  .sample:hover {
-    background: var(--raised);
-    border-color: transparent;
-  }
-
-  .sample.picked {
-    background: var(--select);
-  }
-
-  .mark {
-    color: var(--ok);
-    width: 12px;
-  }
-
   .bad {
     color: var(--bad);
-  }
-
-  .name {
-    flex: 1;
-    text-align: left;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
   }
 
   .detail {
@@ -428,8 +456,7 @@
     margin-right: 4px;
   }
   @container (max-width:700px) {
-    .split { display:flex; flex-direction:column; }
-    .list { height:42%; min-height:140px; border-right:none; border-bottom:1px solid var(--line); }
-    .detail { flex:1; min-height:0; height:auto; }
+    .split { flex-direction:column; }
+    .split > .split-divider { width:auto; height:6px; cursor:row-resize; }
   }
 </style>

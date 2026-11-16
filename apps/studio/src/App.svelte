@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { timed, measure } from "./lib/perf";
   import { reconcile, outlineMemory, moveInOutline, removeFromOutline, duplicateInOutline, insertInOutline, toggleInOutline } from "./lib/outline-edit";
-  import { backend, isPreview, nodeKey, fileNodes, type FileEntry, type Backend, type Checked, type ImportNote, type JmxImported, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
+  import { backend, isPreview, nodeKey, fileNodes, type FileEntry, type Backend, type Checked, type EngineEvent, type ImportNote, type JmxImported, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
   import { groupNotes, noteTarget } from "./lib/jmx-report";
   import { newProjectFiles } from "./lib/new-project";
   import { createIncluded, uninclude, type ManifestState } from "./lib/manifest-edit";
@@ -27,6 +27,10 @@
   import Outline from "./lib/Outline.svelte";
   import Inspector from "./lib/Inspector.svelte";
   import Results from "./lib/Results.svelte";
+  import ValidationPanel from "./lib/ValidationPanel.svelte";
+  import ValidationView from "./lib/ValidationView.svelte";
+  import { applyAction, emptyValidation, isCommand, onErrorPolicy, Publisher, readOptions, storeOptions, windowTitle, type Action, type ValidationCommand, type LogEvent, type ReplyMessage, type StateMessage, type ValidationState } from "./lib/validation-state";
+  import { canDetach, closeValidationWindow, focusMainWindow, mainLink, openValidationWindow, type Link } from "./lib/validation-link";
   import Dropdown from "./lib/Dropdown.svelte";
   import Palette, { type Command } from "./lib/Palette.svelte";
   import {inlineScriptFiles} from "./lib/script-storage";
@@ -49,8 +53,6 @@
   let api = $state.raw<Backend | undefined>();
   let yamlEditor = $state<Editor>();
   let workspace = $state<Workspace>();
-  let pending = $state<string[]>([]);
-  let phase = $state("");
 
   // The plan: the YAML text is the single source of truth for both views. In a project the
   // editor holds one of its files at a time: `path` and `text` are that file, `plan` is the
@@ -76,9 +78,6 @@
   let view = $state<"yaml" | "ui">("yaml");
   let searchOpen = $state(false);
   let onError = $state("plan");
-  // Validation either shows every failure or stops at the first one, whatever the plan says.
-  let validateOnError = $state<"continue" | "stop">(localStorage.getItem("bt-validate-on-error") === "stop" ? "stop" : "continue");
-  $effect(() => localStorage.setItem("bt-validate-on-error", validateOnError));
   // The files beside the plan, for the explorer's file tree.
   let files = $state<FileEntry[]>([]);
   // Flags set by hand from the explorer's menu; they clear when the plan changes.
@@ -90,19 +89,163 @@
   let selected = $state<OutlineNode | null>(null);
   let message = $state("");
 
-  // The run in the dock.
+  // The run the engine is on, or was on last: a validation shows in the validation window,
+  // a load run in the dock.
   let runMode = $state<"validate" | "run" | null>(null);
+  /** What the dock shows: the last load run, once there was one. */
+  let dockMode = $state<"run" | null>(null);
   let running = $state(false);
   let csv = $state<string | null>(null);
   let engineInfo = $state("");
   let stopping = $state(false);
-  let samples = $state<(Sample | { flow: string })[]>([]);
   let ticks = $state<Tick[]>([]);
   let summary = $state<Summary | null>(null);
   let logs = $state<string[]>([]);
   let exitCode = $state<number | null | undefined>(undefined);
   // The list of tests that Run drops down when the plan has more than one.
   let runMenuOpen = $state(false);
+  const NONE: never[] = [];
+
+  // The validation window. Its state lives here, in the window that owns the engine: the
+  // floating panel shows it, and a detached window shows a copy that follows it
+  // (validation-state.ts). Everything that changes it goes through `dispatch`.
+  let validation = $state<ValidationState>(emptyValidation(readOptions(localStorage)));
+  let validationOpen = $state(false);
+  let validationDetached = $state(canDetach && localStorage.getItem("bt-validation-detached") === "1");
+  /** The selected request, by its place in the results, while the window moves or is hidden. */
+  let validationPick = $state(-1);
+  let validationView = $state<ValidationView>();
+  const publisher = new Publisher();
+  let validationLink: Link<StateMessage | ReplyMessage> | undefined;
+  /** A detached window has a snapshot and takes the actions that follow it. */
+  let replicaLive = false;
+  function dispatch(action: Action) {
+    applyAction(validation, action);
+    if (replicaLive) validationLink?.send(publisher.actions([action]));
+  }
+  function sendSnapshot() {
+    validationLink?.send(publisher.snapshot($state.snapshot(validation) as ValidationState, validationPick));
+  }
+  // What the engine reports comes in one message each; the list takes them a few at a time.
+  let eventQueue: (EngineEvent | LogEvent)[] = [];
+  let flushTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastFlush = 0;
+  const FLUSH_MS = 40;
+  function queueValidation(event: EngineEvent | LogEvent) {
+    eventQueue.push(event);
+    // Not only a timer: a window behind another may run its timers late, and then the next
+    // event takes the waiting ones along.
+    const wait = FLUSH_MS - (performance.now() - lastFlush);
+    if (wait <= 0) flushValidation();
+    else flushTimer ??= setTimeout(flushValidation, wait);
+  }
+  function flushValidation() {
+    clearTimeout(flushTimer); flushTimer = undefined;
+    lastFlush = performance.now();
+    if (!eventQueue.length) return;
+    const events = eventQueue;
+    eventQueue = [];
+    dispatch({ type: "events", events });
+  }
+  function setDetached(on: boolean) {
+    validationDetached = on;
+    localStorage.setItem("bt-validation-detached", on ? "1" : "0");
+    if (!on) replicaLive = false;
+  }
+  /** Shows the validation window: the floating panel, or the window of its own. */
+  function openValidation() {
+    if (path === null) return;
+    if (!validationDetached) { validationOpen = true; return; }
+    // The preview's second tab stays where it is; the desktop window comes to the front.
+    if (isPreview && replicaLive) return;
+    void openValidationWindow(windowTitle(validation.planName)).catch((error) => { message = String(error); setDetached(false); validationOpen = true; });
+  }
+  function closeValidation() {
+    validationPick = validationView?.pickedIndex() ?? -1;
+    validationOpen = false;
+  }
+  function toggleValidation() {
+    if (validationOpen && !validationDetached) closeValidation();
+    else openValidation();
+  }
+  function detach() {
+    validationPick = validationView?.pickedIndex() ?? -1;
+    setDetached(true);
+    validationOpen = false;
+    void openValidationWindow(windowTitle(validation.planName)).catch((error) => { message = String(error); setDetached(false); validationOpen = true; });
+  }
+  /** The detached window comes back as the floating panel: asked for there, or closed. */
+  function reattach(pick: number) {
+    if (!validationDetached) return;
+    setDetached(false);
+    validationPick = pick;
+    validationOpen = path !== null;
+    void closeValidationWindow().catch(() => {});
+  }
+  /** An edit of a request asked for in the floating panel: one that shows the request in the
+   * editor hides the panel, which is in front of it. */
+  async function editFromPanel(edit: RequestEdit): Promise<RequestEditResult> {
+    const result = await editRequest(edit);
+    if (result.ok && edit.show) closeValidation();
+    return result;
+  }
+  /** What the user does in the validation window, here or in the detached one. */
+  function handleCommand(command: ValidationCommand) {
+    switch (command.type) {
+      case "start": void start(true); break;
+      case "stop": void stop(); break;
+      case "options":
+        storeOptions(localStorage, command.options);
+        dispatch({ type: "patch", fields: { options: command.options } });
+        break;
+      case "navigate": {
+        const item = validation.samples[command.index];
+        if (!item || "flow" in item || !item.sourcePath) break;
+        navigateSample(item);
+        if (validationDetached) void focusMainWindow().catch(() => {});
+        else closeValidation();
+        break;
+      }
+      case "hello":
+        setDetached(true);
+        replicaLive = true;
+        if (validationOpen) closeValidation();
+        sendSnapshot();
+        validationPick = -1;
+        break;
+      case "bye": reattach(-1); break;
+      case "edit": {
+        const { id, edit } = command;
+        void editRequest(edit).catch((error): RequestEditResult => ({ ok: false, message: String(error) })).then((result) => {
+          validationLink?.send({ kind: "reply", id, result });
+          // The request shows in the editor: that is in this window.
+          if (result.ok && edit.show) void focusMainWindow().catch(() => {});
+        });
+        break;
+      }
+      case "attach": reattach(command.pick); break;
+    }
+  }
+  // The validation window names the plan and knows when the engine is busy with a load run.
+  $effect(() => {
+    const fields = { planName: checked.name ?? fileName, planPath: plan, busy: running && runMode !== "validate" };
+    untrack(() => {
+      const changed = Object.fromEntries(Object.entries(fields).filter(([key, value]) => validation[key as keyof typeof fields] !== value));
+      if (Object.keys(changed).length) dispatch({ type: "patch", fields: changed });
+    });
+  });
+  // Another plan: the results of the one before are not its results.
+  let validationPlan: string | null = null;
+  $effect(() => {
+    const current = plan;
+    untrack(() => {
+      if (current === validationPlan) return;
+      validationPlan = current;
+      if (!(running && runMode === "validate")) dispatch({ type: "clear" });
+      if (current === null) validationOpen = false;
+    });
+  });
+  const lastSummary = $derived(runMode === "validate" ? validation.summary : summary);
 
   async function syncAgent() {
     if (isPreview || !path) return;
@@ -112,7 +255,7 @@
    * unsaved text of the project's other files. */
   function snapshotNow() {
     const dirtyFiles = Object.fromEntries(Object.entries(others).filter(([, o]) => o.text !== o.saved).map(([file, o]) => [file, o.text]));
-    return { path: plan, file: path, text, dirtyFiles, revision, selected, checked, validation: { samples: samples.slice(-100), logs: logs.slice(-100), summary, running, agent: agentRun, mode: runMode } };
+    return { path: plan, file: path, text, dirtyFiles, revision, selected, checked, validation: { samples: validation.samples.slice(-100), logs: (runMode === "validate" ? validation.logs : logs).slice(-100), summary: lastSummary, running, agent: agentRun, mode: runMode } };
   }
   $effect(() => {
     if (isPreview || !path) return;
@@ -161,19 +304,25 @@
     void listen<{path:string;result:{state:string;events:any[];exit:string|null}}>("bt-agent-validation", ({payload}) => {
       if (payload.path !== plan) return;
       const result = payload.result;
-      workspace?.showResults(); runMode = "validate"; agentRun = true;
-      samples = result.events.filter(e=>e.type==="sample"||e.type==="flow").map(e=>e.type==="flow"?{flow:e.name}:e);
-      summary = [...result.events].reverse().find(e=>e.type==="summary") ?? null;
-      logs = result.events.filter(e=>e.type==="stderr"||e.type==="stdout").map(e=>e.message);
+      // The chat's validation shows in the validation window, which is not opened for it:
+      // Results in the top bar shows it.
+      runMode = "validate"; agentRun = true;
       running = result.state === "running" || result.state === "draining";
-      phase = running ? "Validating from chat…" : "Validation from chat finished";
-      if (!running) exitCode = result.exit?.includes("status: 0") ? 0 : 1;
-      pending = []; ticks = [];
+      dispatch({
+        type: "replace",
+        samples: result.events.filter(e=>e.type==="sample"||e.type==="flow").map(e=>e.type==="flow"?{flow:e.name}:e),
+        summary: [...result.events].reverse().find(e=>e.type==="summary") ?? null,
+        logs: result.events.filter(e=>e.type==="stderr"||e.type==="stdout").map(e=>e.message),
+        running,
+        phase: running ? "Validating from chat…" : "Validation from chat finished",
+        exitCode: running ? null : result.exit?.includes("status: 0") ? 0 : 1,
+      });
     }).then(keep);
     void listen<string>("menu", ({ payload }) => menuAction(payload)).then(keep);
     void listen<{path:string;running:boolean}>("bt-agent-chat", ({payload}) => {
       if (payload.path === plan && !payload.running && agentRun && running) {
-        running = false; phase = "Agent finished; last validation output shown"; exitCode = undefined;
+        running = false;
+        dispatch({ type: "patch", fields: { running: false, phase: "Agent finished; last validation output shown" } });
       }
     }).then(keep);
     return () => {disposed = true;for(const off of removers)off();};
@@ -564,35 +713,47 @@
     if (next !== null) { event.preventDefault(); items[next].focus(); }
   }
 
-  /** Validate runs every flow once; a load run runs `test`. */
+  /** Validate runs every flow once, in the validation window; a load run runs `test`. */
+  let starting = false;
   async function start(validate: boolean, test: string | null = null) {
     runMenuOpen = false;
-    if (!api || path === null || running) return;
+    if (validate) openValidation();
+    if (!api || path === null || running || starting) return;
     if (!validate && !test) { runPressed(); return; }
-    if (errors.length) {
-      message = `Fix ${errors.length} error${errors.length > 1 ? "s" : ""} first`;
-      return;
-    }
-    if (dirty && !(await save())) return; // the engine reads the file
-    workspace?.showResults();
-    agentRun = false;
-    pending = [];
-    phase = "Starting standalone engine…";
-    runMode = validate ? "validate" : "run";
-    samples = [];
-    ticks = [];
-    summary = null;
-    logs = [];
-    exitCode = undefined;
-    running = true;
-    stopping = false;
-    engineInfo = "";
+    // Why nothing starts is said where the user is looking: in the validation window too.
+    const refuse = (why: string) => { message = why; if (validate) dispatch({ type: "patch", fields: { notice: why } }); };
+    if (errors.length) { refuse(`Fix ${errors.length} error${errors.length > 1 ? "s" : ""} first`); return; }
+    starting = true;
     try {
-      await api.start(plan!, validate ? null : test, validate, csv, validate ? (validateOnError === "stop" ? "stopTest" : "continue") : onError==="plan"?null:onError);
+      if (dirty && !(await save())) { if (validate) dispatch({ type: "patch", fields: { notice: "The plan could not be saved" } }); return; } // the engine reads the file
+      agentRun = false;
+      runMode = validate ? "validate" : "run";
+      running = true;
+      stopping = false;
+      engineInfo = "";
+    } finally { starting = false; }
+    if (validate) {
+      eventQueue = [];
+      dispatch({ type: "reset", phase: "Starting standalone engine…", agent: false });
+    } else {
+      workspace?.showResults();
+      dockMode = "run";
+      ticks = [];
+      summary = null;
+      logs = [];
+      exitCode = undefined;
+    }
+    try {
+      await api.start(plan!, validate ? null : test, validate, csv, validate ? onErrorPolicy(validation.options) : onError==="plan"?null:onError, validate && validation.options.thinkTime);
     } catch (error) {
       running = false;
-      logs = [String(error)];
-      exitCode = 1;
+      if (validate) {
+        dispatch({ type: "events", events: [{ type: "log", line: String(error) }] });
+        dispatch({ type: "exit", code: 1 });
+      } else {
+        logs = [String(error)];
+        exitCode = 1;
+      }
     }
   }
 
@@ -600,11 +761,16 @@
     try {
       if (agentRun && path) {
         await Promise.all(["codex", "claude"].map(agent => invoke("agent_stop", {path: plan, agent})));
-        running = false; phase = "Validation stopped with chat";
+        running = false;
+        dispatch({ type: "patch", fields: { running: false, phase: "Validation stopped with chat" } });
       } else await api?.stop();
       stopping = true;
+      if (validation.running) dispatch({ type: "patch", fields: { stopping: true } });
     }
-    catch (error) { logs.push(String(error)); }
+    catch (error) {
+      if (runMode === "validate") dispatch({ type: "events", events: [{ type: "log", line: String(error) }] });
+      else logs.push(String(error));
+    }
   }
   async function chooseCsv() {
     try { const picked = await api?.pickCsv(); if (picked) csv = picked; }
@@ -1026,6 +1192,7 @@
     { id: "search-plan", title: "Search / Replace", hint: "text in every file of the plan", keys: `${mod}⇧F`, run: () => (searchOpen = true) },
     { id: "flag-plan", title: "Flag elements", hint: "highlight what matches a pattern in the plan explorer", run: openFlags },
     { id: "validate", title: "Validate", hint: "run every flow once and show each request", keys: `${mod}↵`, run: () => start(true) },
+    ...(path ? [{ id: "validation-window", title: "Show validation window", hint: "the requests of the last validation, without starting one", run: openValidation }] : []),
     { id: "run", title: "Run", hint: "start the load of a test", keys: `${mod}R`, run: runPressed },
     { id: "stop", title: "Stop", keys: `${mod}.`, run: stop },
     { id: "save", title: "Save", hint: "the file in the editor", keys: `${mod}S`, run: saveCurrent },
@@ -1049,9 +1216,11 @@
   ]);
 
   function keydown(event: KeyboardEvent) {
-    if ((event.target as HTMLElement)?.closest(".agent-chat")) return;
+    // A key can come from something that is no element (the window, the document).
+    const origin = event.target instanceof Element ? event.target : null;
+    if (origin?.closest(".agent-chat")) return;
     const command = event.metaKey || event.ctrlKey;
-    const typing = (event.target as HTMLElement)?.closest("input, select, textarea, .cm-editor, .dropdown") !== null;
+    const typing = !!origin?.closest("input, select, textarea, .cm-editor, .dropdown");
     if (command) {
       // The same ids as the application menu, which shows these shortcuts.
       if (event.shiftKey && event.key.toLowerCase() === "f") { event.preventDefault(); runMenu("find-replace", "keyboard"); return; }
@@ -1067,8 +1236,11 @@
     } else if (event.key === "?" && !typing) {
       help = true;
     } else if (event.key === "Escape") {
+      // The floating validation panel hides when nothing else takes the key.
+      const other = help || runMenuOpen || typing || palette || importing || rulesOpen || recordingsOpen || jmxOpen || notes.length > 0;
       help = false;
       if (runMenuOpen) closeRunMenu();
+      if (!other && validationOpen && !validationDetached) closeValidation();
     }
   }
 
@@ -1078,20 +1250,21 @@
     api.agents().then((found) => { agents = found; translator = found.includes("claude") ? "claude" : (found[0] ?? ""); }).catch(() => {});
     api.onEvent((event) => {
       if (event.type === "engine") engineInfo = `${event.path} · PID ${event.pid}`;
-      else if (event.type === "phase") phase = event.message;
-      else if (event.type === "requestStart") pending.push(event.name);
-      else if (event.type === "sample") {
-        samples.push(event);
-        if (event.kind === "request") { const i = pending.indexOf(event.name); if (i >= 0) pending.splice(i, 1); }
-      }
-      else if (event.type === "flow") samples.push({ flow: event.name });
+      else if (runMode === "validate") queueValidation(event);
       else if (event.type === "tick") ticks.push(event);
       else if (event.type === "summary") summary = event;
     });
-    api.onLog((line) => logs.push(line));
+    api.onLog((line) => { if (runMode === "validate") queueValidation({ type: "log", line }); else logs.push(line); });
     api.onExit((code) => {
       running = false;
-      exitCode = code;
+      if (runMode === "validate") { flushValidation(); dispatch({ type: "exit", code }); }
+      else exitCode = code;
+    });
+    // The detached validation window: what it asks for, and that it was closed. One that is
+    // still there from before this window loaded gets the state as it is now.
+    void mainLink((command) => { if (isCommand(command)) handleCommand(command); }, () => reattach(-1)).then((link) => {
+      validationLink = link;
+      if (validationDetached) { replicaLive = true; sendSnapshot(); }
     });
     const initial = await api.initialPath();
     if (initial && /\.har$/i.test(initial)) {
@@ -1118,9 +1291,9 @@
         <button class:on={view === "ui"} onclick={() => (view = "ui")} role="tab" aria-selected={view === "ui"}>UI</button>
         <button class:on={view === "yaml"} onclick={() => (view = "yaml")} role="tab" aria-selected={view === "yaml"}>YAML</button>
       </div>
-      <div class="joined" title="Validate runs every flow once. Choose whether it carries on after a failed request or stops at the first one.">
-        <button onclick={() => start(true)} disabled={running}>Validate <kbd>{mod}↵</kbd></button>
-        <Dropdown class="joined-end" aria-label="When a request fails during validation" bind:value={validateOnError} disabled={running} options={[{ value: "continue", label: "continue on error" }, { value: "stop", label: "stop on error" }]} />
+      <div class="joined">
+        <button onclick={() => start(true)} disabled={running} title="Runs every flow once and shows each request in the validation window">Validate <kbd>{mod}↵</kbd></button>
+        <button class="joined-end" class:on={validationOpen && !validationDetached} aria-pressed={validationOpen && !validationDetached} onclick={toggleValidation} title={validationDetached ? "Bring the validation window to the front" : "Show or hide the validation window, without starting a validation"}>Results{#if validation.running}<span class="dim" aria-label="running"> ◌</span>{:else if validation.failed}<span class="bad" aria-label={`${validation.failed} failed`}> ✕ {validation.failed}</span>{:else if validation.run && validation.exitCode === 0}<span class="ok" aria-label="passed"> ✓</span>{/if}</button>
       </div>
       {#if running}
         <button onclick={stop} disabled={stopping}>{stopping ? "Finishing…" : "Stop"} <kbd>{mod}.</kbd></button>
@@ -1149,7 +1322,7 @@
       <span title={engineInfo || "Validate and Run launch the standalone bt process"}>{isPreview ? "Preview engine (simulated)" : engineInfo || "Standalone bt engine"}</span>
       <span class="spacer"></span>
       <label class="run-error">Run on error <Dropdown aria-label="On error during a load run" bind:value={onError} disabled={running} unset={onError === "plan"} title="What a user does after a failed request in a load run" options={[{ value: "plan", label: "as each flow says" }, { value: "continue", label: "continue" }, { value: "stop", label: "end the iteration" }, { value: "stopUser", label: "stop the user" }, { value: "stopTest", label: "stop the test" }]} /></label>
-      {#if summary?.csv?.error}<span class="bad" title={summary.csv.error}>CSV incomplete: {summary.csv.error}</span>{:else if summary?.csv?.rows !== undefined}<span>{summary.csv.rows} CSV rows saved</span>{/if}
+      {#if lastSummary?.csv?.error}<span class="bad" title={lastSummary.csv.error}>CSV incomplete: {lastSummary.csv.error}</span>{:else if lastSummary?.csv?.rows !== undefined}<span>{lastSummary.csv.rows} CSV rows saved</span>{/if}
       <button onclick={chooseCsv} disabled={running}>CSV results…</button>
       <span class="csv-path" title={csv ?? "CSV output is off"}>{csv ?? "Off"}</span>
       {#if csv}<button class="ghost" disabled={running} onclick={() => csv = null} aria-label="Disable CSV output">×</button>{/if}
@@ -1205,7 +1378,7 @@
         {#if !textView}<div class="pane"><Inspector node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} api={api!} planPath={plan!} onEdit={changed} outline={checked.outline} planText={activeFile === "" ? text : others[plan!]?.text ?? ""} folder={base} files={(function all(list: FileEntry[]): string[] { return list.flatMap((f) => f.dir ? all(f.children) : [f.path]); })(files)} onOpenFile={(file) => void openFile(file)} onSelectPath={(target) => void selectPath(target)} onFilesChanged={() => void refreshFiles()} /></div>{/if}
       {/snippet}
       {#snippet chat()}<Assistant path={plan!} preview={isPreview} sync={syncAgent} onClose={()=>assistantOpen=false} onUndo={lastAgentEdit?.after===text ? ()=>{changed(lastAgentEdit!.before);lastAgentEdit=null;} : undefined} />{/snippet}
-      {#snippet results()}<Results {api} {plan} onNavigate={navigateSample} onRequestEdit={editRequest} mode={runMode} {pending} {phase} {running} {samples} {ticks} {summary} {logs} {exitCode} />{/snippet}
+      {#snippet results()}<Results {api} {plan} onNavigate={navigateSample} onRequestEdit={editRequest} mode={dockMode} pending={NONE} phase="" running={running && runMode === "run"} samples={NONE} {ticks} {summary} {logs} {exitCode} />{/snippet}
     </Workspace>
     <footer class="status">
       <button class="ghost" onclick={nextProblem} disabled={checked.diagnostics.length === 0}>
@@ -1222,6 +1395,17 @@
 </div>
 
 {#if searchOpen && path}<PlanSearch nodes={checked.outline} {selected} {activeFile} project={!!root} {revision} loadFiles={planFiles} onEditFiles={editFiles} onGo={goToHit} onClose={() => (searchOpen = false)} />{/if}
+
+{#if validationOpen && !validationDetached && path}
+  <ValidationPanel onClose={closeValidation}>
+    <ValidationView bind:this={validationView} state={validation} api={api ?? null} send={handleCommand} initialPick={validationPick} onRequestEdit={editFromPanel}>
+      {#snippet controls()}
+        <span title={canDetach ? "Move the validation into a window of its own" : "A window of its own needs the desktop app: the browser preview has only this panel"}><button onclick={detach} disabled={!canDetach}>Detach</button></span>
+        <button class="ghost" onclick={closeValidation} aria-label="Hide the validation window" title="Hide (Esc). A validation goes on; Results in the top bar shows it again.">×</button>
+      {/snippet}
+    </ValidationView>
+  </ValidationPanel>
+{/if}
 
 {#if palette}<Palette {commands} onClose={() => (palette = false)} />{/if}
 
@@ -1366,6 +1550,8 @@
   .run-menu button { justify-content: space-between; gap: 16px; border: 0; padding: 6px 10px; }
   .run-menu .dim { color: var(--dim); font-size: 11px; }
   .joined button { border-radius: 6px 0 0 6px; }
+  .joined button.joined-end { border-radius: 0 6px 6px 0; border-left: 0; }
+  .joined button.on { background: var(--select); }
   .joined :global(.dropdown.joined-end) { border-radius: 0 6px 6px 0; border-left: 0; background: var(--raised); font-size: 12px; padding-top: 4px; padding-bottom: 4px; }
 
   .bar {
