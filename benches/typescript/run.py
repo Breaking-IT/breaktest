@@ -21,6 +21,35 @@ def cpu(text):
     days,_,text=text.rpartition('-');value=0.
     for part in text.split(':'):value=value*60+float(part)
     return value+(int(days)*86400 if days else 0)
+def add_yaml_baseline_arguments(parser):
+    parser.add_argument('--yaml-baseline',type=pathlib.Path,help='compare this baseline binary with --binary, using YAML for both')
+    parser.add_argument('--baseline-revision',help='git commit used to build --yaml-baseline; required with that option')
+
+def comparison_setup(parser,args):
+    if bool(args.yaml_baseline)!=bool(args.baseline_revision):
+        parser.error('--yaml-baseline and --baseline-revision must be supplied together')
+    current=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
+    binary=args.binary.resolve()
+    if args.yaml_baseline:
+        try:baseline=subprocess.check_output(['git','rev-parse','--verify',args.baseline_revision+'^{commit}'],cwd=ROOT,text=True,stderr=subprocess.PIPE).strip()
+        except subprocess.CalledProcessError:parser.error('--baseline-revision must identify a commit available in this repository')
+        variants={'baseline':{'path':args.yaml_baseline.resolve(),'frontend':'yaml','revision':baseline},'current':{'path':binary,'frontend':'yaml','revision':current}}
+    else:
+        variants={kind:{'path':binary,'frontend':kind,'revision':current} for kind in ['yaml','typescript']}
+    digests={}
+    for kind,variant in variants.items():
+        if not variant['path'].is_file():parser.error(f'{kind} binary does not exist: {variant["path"]}')
+        if variant['path'] not in digests:digests[variant['path']]=sha(variant['path'])
+        variant['sha256']=digests[variant['path']]
+    labels=list(variants)
+    metadata={'comparisonMode':'yaml-revision-ab' if args.yaml_baseline else 'frontend-ab','binaries':variants,
+              'currentRevision':current,'baselineRevision':variants['baseline']['revision'] if args.yaml_baseline else None,
+              'relativePercentDefinition':f'100 * ({labels[1]} / {labels[0]} - 1)'}
+    return variants,labels,metadata
+
+def clock_discontinuity(wall_start,monotonic_start):
+    return abs((time.time()-wall_start)-(time.monotonic()-monotonic_start))>5
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out',type=pathlib.Path,required=True)
@@ -33,7 +62,9 @@ def main():
     parser.add_argument('--workers',type=int,default=4)
     parser.add_argument('--cooldown',type=float,default=15)
     parser.add_argument('--warmup-seconds',type=int,default=35)
+    add_yaml_baseline_arguments(parser)
     args=parser.parse_args()
+    variants,labels,comparison_metadata=comparison_setup(parser,args)
     assert args.users>0 and args.pairs>0 and args.seconds>args.ramp>=0
     out=args.out.resolve();out.mkdir(parents=True,exist_ok=False)
     binary=args.binary.resolve();server_binary=args.server.resolve()
@@ -49,8 +80,9 @@ def main():
         path=out/f'asset-{i}.bin';path.write_bytes(gzip.compress(data,mtime=0) if compressed else data);assets.append([str(path),compressed])
     (out/'assets.json').write_text(json.dumps(assets))
     yaml=(ROOT/'benches/mixed-https/plan.yaml').read_text().replace("version: '1.1'","version: '2'")
-    ts=(HERE/'mixed.ts').read_text()
-    (out/'source-yaml.yaml').write_text(yaml);(out/'source-typescript.ts').write_text(ts)
+    ts=(HERE/'mixed.ts').read_text() if not args.yaml_baseline else None
+    (out/'source-yaml.yaml').write_text(yaml)
+    if ts is not None:(out/'source-typescript.ts').write_text(ts)
     ctx=ssl._create_unverified_context()
     def control(path):
         with urllib.request.urlopen('https://127.0.0.1:18443'+path,context=ctx,timeout=5) as r:return r.read()
@@ -62,15 +94,18 @@ def main():
     metadata={'platform':platform.platform(),'machine':platform.machine(),'args':vars(args)|{'out':str(out),'binary':str(binary),'server':str(server_binary)},
               'gitHead':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),
               'gitStatus':subprocess.check_output(['git','status','--short'],cwd=ROOT,text=True),
-              'rustc':subprocess.check_output(['rustc','-Vv'],text=True),'binarySha256':sha(binary),'serverSha256':sha(server_binary),
+              'rustc':subprocess.check_output(['rustc','-Vv'],text=True),'binarySha256':variants[labels[-1]]['sha256'],'serverSha256':sha(server_binary),
               'sourceHashes':{str(p.relative_to(ROOT)):sha(p) for p in source_paths},'lockSha256':sha(ROOT/'Cargo.lock'),
               'harnessSha256':sha(pathlib.Path(__file__)),'httpVersion':'2','requestsPerIteration':26,'pacingSeconds':26,
               'measurement':'wait4 user+system CPU, maxrss; ps every 0.5s; server audit and protocol counters',
               'backgroundProcesses':subprocess.check_output(['ps','-axo','pid,pcpu,comm'],text=True)}
+    metadata.update(comparison_metadata)
+    metadata['yamlTemplateSha256']=hashlib.sha256(yaml.encode()).hexdigest()
+    metadata['planIdentity']='same YAML template and substitutions; absolute DEADLINE is generated for each run' if args.yaml_baseline else 'matched frontend plans'
     (out/'metadata.json').write_text(json.dumps(metadata,indent=2,default=str))
     capture_source(out)
     (out/'source.diff').write_bytes(subprocess.check_output(['git','diff','--binary'],cwd=ROOT))
-    records=[]
+    records=[];yaml_inputs={}
     def run(kind,index,warmup=False):
         seconds=args.warmup_seconds if warmup else args.seconds
         ramp=min(args.ramp,max(0,seconds-5))
@@ -85,13 +120,17 @@ def main():
                 except Exception:time.sleep(.1)
             else:raise RuntimeError('fixture did not start')
             deadline=int((time.time()+seconds)*1000)
-            source=(yaml if kind=='yaml' else ts).replace('HARDSTOP',f'{seconds+15}s').replace('USERS',str(args.users)).replace('RAMP',f'{ramp}s').replace('DEADLINE',str(deadline))
-            plan=run_dir/('plan.yaml' if kind=='yaml' else 'breaktest.config.ts');plan.write_text(source)
-            cmd=[str(binary),'--format','json','run',str(plan),'--test','many','--workers',str(args.workers),'--insecure','--quiet']
+            frontend=variants[kind]['frontend']
+            normalized=(yaml if frontend=='yaml' else ts).replace('HARDSTOP',f'{seconds+15}s').replace('USERS',str(args.users)).replace('RAMP',f'{ramp}s')
+            normalized_sha=hashlib.sha256(normalized.encode()).hexdigest()
+            if args.yaml_baseline and yaml_inputs.setdefault((warmup,index),normalized_sha)!=normalized_sha:raise RuntimeError('YAML inputs differ within a revision pair')
+            source=normalized.replace('DEADLINE',str(deadline))
+            plan=run_dir/('plan.yaml' if frontend=='yaml' else 'breaktest.config.ts');plan.write_text(source)
+            cmd=[str(variants[kind]['path']),'--format','json','run',str(plan),'--test','many','--workers',str(args.workers),'--insecure','--quiet']
             (run_dir/'command.json').write_text(json.dumps(cmd))
             with open(run_dir/'stdout.jsonl','w') as stdout,open(run_dir/'stderr.txt','w') as stderr:
                 proc=subprocess.Popen(cmd,stdout=stdout,stderr=stderr)
-                samples=[];started=time.monotonic()
+                samples=[];started=time.monotonic();wall_start=time.time()
                 while True:
                     pid,status,usage=os.wait4(proc.pid,os.WNOHANG)
                     if pid:
@@ -100,11 +139,15 @@ def main():
                         rows=subprocess.check_output(['ps','-o','rss=,time=','-p',str(proc.pid)],text=True).split()
                         if len(rows)==2:samples.append({'seconds':time.monotonic()-started,'rssMiB':int(rows[0])/1024,'cpuSeconds':cpu(rows[1])})
                     except subprocess.CalledProcessError:pass
+                    if clock_discontinuity(wall_start,started):
+                        proc.kill();os.wait4(proc.pid,0);raise RuntimeError('host sleep/clock discontinuity invalidated the run')
                     if time.monotonic()-started>seconds+35:
                         proc.kill();os.wait4(proc.pid,0);raise RuntimeError('run exceeded hard deadline')
                     time.sleep(.5)
                 elapsed=time.monotonic()-started
+            if clock_discontinuity(wall_start,started):raise RuntimeError('host sleep/clock discontinuity invalidated the run')
             (run_dir/'resources.json').write_text(json.dumps(samples))
+            (run_dir/'usage.json').write_text(json.dumps({'userSeconds':usage.ru_utime,'systemSeconds':usage.ru_stime,'maxRssRaw':usage.ru_maxrss,'maxRssUnit':'bytes' if platform.system()=='Darwin' else 'KiB','elapsedSeconds':elapsed,'wallSeconds':time.time()-wall_start,'exitCode':proc.returncode},indent=2))
             if proc.returncode:raise RuntimeError(f'{tag} failed ({proc.returncode}): '+(run_dir/'stderr.txt').read_text()[-6000:])
             events=[json.loads(line) for line in (run_dir/'stdout.jsonl').read_text().splitlines() if line.startswith('{')]
             summary=next((v for v in reversed(events) if v.get('type')=='summary'),None)
@@ -115,7 +158,7 @@ def main():
                 raise RuntimeError(f'correctness/protocol audit failed: {summary} {audit}')
             if audit['auditedUsers']!=args.users:raise RuntimeError('not every configured user reached audited requests')
             steady=[s['rssMiB'] for s in samples if ramp+5<=s['seconds']<=seconds]
-            record={'kind':kind,'index':index,'warmup':warmup,'requests':count,'errors':summary['errors'],'seconds':elapsed,
+            record={'kind':kind,'frontend':frontend,'binarySha256':variants[kind]['sha256'],'revision':variants[kind]['revision'],'planSha256':sha(plan),'normalizedPlanSha256':normalized_sha,'index':index,'warmup':warmup,'requests':count,'errors':summary['errors'],'seconds':elapsed,'wallSeconds':time.time()-wall_start,
                     'cpuSeconds':usage.ru_utime+usage.ru_stime,'cpuUsPerRequest':(usage.ru_utime+usage.ru_stime)*1e6/count,
                     'averageRssMiB':statistics.mean(steady or [s['rssMiB'] for s in samples]),
                     'peakRssMiB':usage.ru_maxrss/(1024*1024 if platform.system()=='Darwin' else 1024),
@@ -127,14 +170,14 @@ def main():
             try:server.wait(timeout=5)
             except subprocess.TimeoutExpired:server.kill();server.wait()
             log.close()
-    for kind in ['yaml','typescript']:run(kind,0,True);time.sleep(args.cooldown)
+    for kind in labels:run(kind,0,True);time.sleep(args.cooldown)
     for index in range(1,args.pairs+1):
-        for kind in (['yaml','typescript'] if index%2 else ['typescript','yaml']):
+        for kind in (labels if index%2 else labels[::-1]):
             run(kind,index);time.sleep(args.cooldown)
     measured=[r for r in records if not r['warmup']]
     fields=['cpuUsPerRequest','averageRssMiB','peakRssMiB','requests']
-    medians={kind:{field:statistics.median(r[field] for r in measured if r['kind']==kind) for field in fields} for kind in ['yaml','typescript']}
-    tails={kind:{name:statistics.median(row['p99Ms'] for run in measured if run['kind']==kind for row in run['summary']['rows'] if row['kind']=='request' and row['name']==name) for name in sorted({row['name'] for run in measured if run['kind']==kind for row in run['summary']['rows'] if row['kind']=='request'})} for kind in ['yaml','typescript']}
-    result={'requestP99Ms':tails,'medians':medians,'relativePercent':{f:100*(medians['typescript'][f]/medians['yaml'][f]-1) for f in fields}}
+    medians={kind:{field:statistics.median(r[field] for r in measured if r['kind']==kind) for field in fields} for kind in labels}
+    tails={kind:{name:statistics.median(row['p99Ms'] for run in measured if run['kind']==kind for row in run['summary']['rows'] if row['kind']=='request' and row['name']==name) for name in sorted({row['name'] for run in measured if run['kind']==kind for row in run['summary']['rows'] if row['kind']=='request'})} for kind in labels}
+    result={'requestP99Ms':tails,'medians':medians,'relativePercent':{f:100*(medians[labels[1]][f]/medians[labels[0]][f]-1) for f in fields},'comparisonMode':comparison_metadata['comparisonMode'],'relativePercentDefinition':comparison_metadata['relativePercentDefinition']}
     (out/'comparison.json').write_text(json.dumps(result,indent=2));print(json.dumps(result,indent=2))
 if __name__=='__main__':main()
