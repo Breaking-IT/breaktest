@@ -46,6 +46,8 @@ export type ValidationState = {
   busy: boolean;
   /** Why the last Start did nothing. */
   notice: string;
+  /** The plan was edited after the run shown started: its results are of the plan before. */
+  stale: boolean;
 };
 
 export type Action =
@@ -55,17 +57,17 @@ export type Action =
   | { type: "exit"; code: number | null }
   /** A run reported whole, as the agent chat's validations are. */
   | { type: "replace"; samples: ValidationItem[]; logs: string[]; summary: Summary | null; running: boolean; phase: string; exitCode: number | null }
-  | { type: "patch"; fields: Partial<Pick<ValidationState, "options" | "planName" | "planPath" | "busy" | "notice" | "stopping" | "running" | "phase">> };
+  | { type: "patch"; fields: Partial<Pick<ValidationState, "options" | "planName" | "planPath" | "busy" | "notice" | "stale" | "stopping" | "running" | "phase">> };
 
 export const MAX_LOG_LINES = 500;
 
 export function emptyValidation(options: ValidationOptions = { onError: "continue", thinkTime: false }): ValidationState {
-  return { run: 0, running: false, stopping: false, agent: false, phase: "", pending: [], samples: [], logs: [], summary: null, exitCode: null, seconds: 0, requests: 0, failed: 0, options, planName: "", planPath: null, busy: false, notice: "" };
+  return { run: 0, running: false, stopping: false, agent: false, phase: "", pending: [], samples: [], logs: [], summary: null, exitCode: null, seconds: 0, requests: 0, failed: 0, options, planName: "", planPath: null, busy: false, notice: "", stale: false };
 }
 
 function clearResults(state: ValidationState) {
   state.pending = []; state.samples = []; state.logs = []; state.summary = null;
-  state.exitCode = null; state.seconds = 0; state.requests = 0; state.failed = 0; state.notice = "";
+  state.exitCode = null; state.seconds = 0; state.requests = 0; state.failed = 0; state.notice = ""; state.stale = false;
 }
 
 function count(state: ValidationState) {
@@ -121,7 +123,7 @@ export function applyAction(state: ValidationState, action: Action): void {
       break;
     case "replace":
       // The same run reported again keeps its number: the list keeps what was expanded.
-      if (!state.agent || state.run === 0 || action.samples.length < state.samples.length) state.run++;
+      if (!state.agent || state.run === 0 || action.samples.length < state.samples.length) { state.run++; state.stale = false; }
       state.agent = true; state.stopping = false; state.pending = []; state.notice = "";
       state.samples = action.samples; state.logs = action.logs.slice(-MAX_LOG_LINES); state.summary = action.summary;
       state.running = action.running; state.phase = action.phase; state.exitCode = action.exitCode;
@@ -143,6 +145,13 @@ export function statusText(run: ValidationState): string {
   if (run.running) return `${run.stopping ? "Stopping" : run.agent ? "Validating from chat" : "Running"} · ${counts}`;
   return `${run.exitCode === 0 && !run.failed ? "Passed" : run.failed ? "Failed" : "Ended"} · ${counts}`;
 }
+
+/** Whether the results shown are of a plan that was edited since: `startedAt` and `now` count
+ * the plan's edits, at the start of the run shown and now. */
+export function planChangedSince(state: { run: number }, startedAt: number, now: number): boolean {
+  return state.run > 0 && now !== startedAt;
+}
+export const STALE_HINT = "Plan changed since this run";
 
 /** Why Start did nothing while the plan has errors; empty once it has none. */
 export function errorsNotice(errors: number): string {

@@ -8,7 +8,7 @@
   import Results from "./Results.svelte";
   import type { Backend, Sample } from "./backend";
   import type { RequestEdit, RequestEditResult } from "./response-actions";
-  import { readView, statusText, storeView, type ViewCommand, type ValidationOptions, type ValidationState } from "./validation-state";
+  import { readView, STALE_HINT, statusText, storeView, type ViewCommand, type ValidationOptions, type ValidationState } from "./validation-state";
 
   let {
     state: run,
@@ -61,6 +61,7 @@
     <Dropdown aria-label="When a request fails during validation" title="What a failed request does to the validation" value={run.options.onError} onchange={(value) => setOptions({ onError: value === "stop" ? "stop" : "continue" })} disabled={run.running} options={[{ value: "continue", label: "continue on error" }, { value: "stop", label: "stop on error" }]} />
     <label class="check" class:off={run.running} title="Wait as the plan says: think steps, transaction delays and pacing, retry waits and throttle steps. Off, the validation runs without waiting."><input type="checkbox" checked={run.options.thinkTime} disabled={run.running} onchange={(event) => setOptions({ thinkTime: event.currentTarget.checked })} /> Think time</label>
     <span class="status" role="status">{#if run.notice}<span class="notice">{run.notice}</span>{/if}{#if run.notice && status}<span aria-hidden="true"> · </span>{/if}<span class:bad={run.failed > 0 && !run.running}>{status}</span></span>
+    {#if run.stale && run.run > 0}<span class="stale" role="note" title="The plan was edited after this validation started: these are the results of the plan as it was. Validate again to see the plan as it is now.">{STALE_HINT}</span>{/if}
     <span class="spacer"></span>
     <label class="check" title="Keep the newest result in view while the validation runs. Scrolling up pauses it; scrolling back to the bottom takes it up again."><input type="checkbox" bind:checked={prefs.autoScroll} /> Auto-scroll</label>
     <div class="layout" role="group" aria-label="Layout of the results">
@@ -85,6 +86,7 @@
   .status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); font-variant-numeric: tabular-nums; }
   .status .bad { color: var(--bad); }
   .status .notice { color: var(--warn); }
+  .stale { flex: none; white-space: nowrap; padding: 1px 7px; border-radius: 999px; color: var(--text); background: color-mix(in srgb, var(--warn) 28%, transparent); }
   .spacer { flex: 1; }
   .layout { display: flex; }
   .layout button { padding: 4px 7px; border-radius: 0; }

@@ -29,7 +29,7 @@
   import Results from "./lib/Results.svelte";
   import ValidationPanel from "./lib/ValidationPanel.svelte";
   import ValidationView from "./lib/ValidationView.svelte";
-  import { applyAction, emptyValidation, errorsNotice, Host, isCommand, lightState, NO_PICK, onErrorPolicy, pickAfter, pickIn, Publisher, readOptions, SnapshotGate, storeOptions, windowTitle, type Action, type PickRef, type ValidationCommand, type LogEvent, type ValidationState } from "./lib/validation-state";
+  import { applyAction, emptyValidation, errorsNotice, planChangedSince, Host, isCommand, lightState, NO_PICK, onErrorPolicy, pickAfter, pickIn, Publisher, readOptions, SnapshotGate, storeOptions, windowTitle, type Action, type PickRef, type ValidationCommand, type LogEvent, type ValidationState } from "./lib/validation-state";
   import { canDetach, closeValidationWindow, focusMainWindow, mainLink, openValidationWindow, type Link, type MainMessage } from "./lib/validation-link";
   import Dropdown from "./lib/Dropdown.svelte";
   import Palette, { type Command } from "./lib/Palette.svelte";
@@ -116,6 +116,9 @@
   let validationPick = $state<PickRef>(NO_PICK);
   let validationView = $state<ValidationView>();
   const currentPick = (): PickRef => ({ run: validation.run, index: validationView?.pickedIndex() ?? -1 });
+  /** Counts the edits of the plan's text, and what it was when the validation shown started. */
+  let planEdits = $state(0);
+  let editsAtRun = 0;
   const publisher = new Publisher();
   /** The detached window's session: open from when this window opens it until it is back. */
   const host = new Host();
@@ -126,6 +129,8 @@
     const run = validation.run;
     applyAction(validation, action);
     validationPick = pickAfter(validationPick, action, run, validation.run);
+    // A new run is of the plan as it is now.
+    if (validation.run !== run || action.type === "reset") editsAtRun = planEdits;
     // The detached window gets the results as light rows: their bodies stay here.
     if (replicaLive && host.session !== null) void validationLink?.send(publisher.actions(host.session, [action]));
   }
@@ -258,6 +263,14 @@
     untrack(() => {
       const changed = Object.fromEntries(Object.entries(fields).filter(([key, value]) => validation[key as keyof typeof fields] !== value));
       if (Object.keys(changed).length) dispatch({ type: "patch", fields: changed });
+    });
+  });
+  // The results are of the plan as it was when the run started: an edit since is said there.
+  $effect(() => {
+    const edits = planEdits;
+    untrack(() => {
+      const stale = planChangedSince(validation, editsAtRun, edits);
+      if (stale !== validation.stale) dispatch({ type: "patch", fields: { stale } });
     });
   });
   // "Fix 2 errors first" follows the plan's errors, and goes when there are none left.
@@ -457,7 +470,7 @@
   function changed(next: string) {
     // The editor hands back the text it was given: nothing changed, nothing to check.
     if (next === text) return;
-    flags = []; revision++;
+    flags = []; revision++; planEdits++;
     text = next;
     checkRound++;
     clearTimeout(checkTimer);
@@ -1175,7 +1188,7 @@
       const abs = absOf(file);
       const saved = others[abs]?.saved ?? await api!.readFile(abs);
       others[abs] = { text: next, saved };
-      flags = []; revision++;
+      flags = []; revision++; planEdits++;
     }
     clearTimeout(checkTimer); await recheck();
   }
