@@ -1,8 +1,10 @@
 # TypeScript migration: current plan
 
 Updated 2026-11-16. **Gate 2: REVISE. Stop feature expansion.** The implementation exists,
-but measured performance fails the agreed budgets and the substantial-recording Studio
-gate has not passed. YAML remains the production baseline and must not be retired.
+but memory/throughput acceptance and the substantial-recording Studio gate remain open.
+CPU acceptance was explicitly amended by the user: **at least 20% lower CPU per successful
+request than Gatling** on equivalent workloads; a fresh comparison is still required.
+YAML remains the production baseline and must not be retired.
 
 The [steering review](typescript/STEERING-REVIEW.md) determines the order below. Work already
 implemented beyond earlier gates is retained for review; its existence does not waive those
@@ -19,12 +21,14 @@ gates or authorize further producers, forms, packaging or compatibility features
    HTTPS YAML fixtures against baseline HEAD and the isolated implementation. Existing
    same-binary TS/YAML comparisons cannot detect regressions introduced into shared native
    code. Explain or fix shared-code regressions before trusting either column.
-3. **Profile and reduce measured runtime costs.** Use Instruments or samply and allocation
-   evidence. Investigate promise hooks/context propagation, JSON conversion and shape-cache
-   cloning, native-only response handles, ownership tracking and settlement batching in the
-   order set by the review. Treat suspected costs as hypotheses until profiled. Recheck
-   correctness and measure cheap native-only requests after each bounded change, then mixed
-   HTTPS. Preserve the recorded budgets; if they remain unattainable, document revise/stop.
+3. **Measure TypeScript against Gatling before further CPU optimization.** Require at least
+   20% lower CPU per successful request on equivalent audited mixed-HTTPS and cheap-request
+   workloads, using fresh alternating pairs. Report steady and startup-inclusive CPU,
+   throughput, memory and dispersion; pin versions and protocol. YAML-relative CPU failures
+   remain recorded diagnostics. If the Gatling CPU gate passes, defer further CPU work.
+   Otherwise profile the suspected promise, JSON, response-handle and ownership costs before
+   bounded changes; preserve execution contracts and remeasure. Memory and other gates still
+   need their own disposition. See the [CPU amendment](typescript/GATE-0-REVIEW.md).
 4. **Run the actual Studio gate.** Use a real recording of hundreds of requests, such as
    `stl_lotkopen`, through recorder → TypeScript → Studio edits → validation → comparison.
    Exercise correlation, reordering, imported helper extraction, variables and formatting;
@@ -41,7 +45,8 @@ controlled run is active. Validate each implementation change before its measure
 ## Current evidence
 
 - Five paired mixed-HTTPS runs: **+26.9% CPU/request, +38.2% average RSS and +42.4% peak RSS**
-  versus YAML in the same binary. All three corresponding gates fail.
+  versus YAML in the same binary. These failed the original budgets; CPU acceptance now
+  uses Gatling, while RSS failures remain.
 - Cheap native-only HTTP: roughly **+76% CPU/request** and **54% of YAML throughput** at the
   measured unpaced operating point. The throughput point is not a saturation plateau.
 - A completed TypeScript-only 30-minute soak passes the local RSS-growth limit. It does not
@@ -50,7 +55,7 @@ controlled run is active. Validate each implementation change before its measure
   TS example checks**. These prove neither the missing real Studio gate nor performance.
 
 See [results and exact revision limits](../benches/typescript/RESULTS.md) and
-[fixed acceptance budgets](typescript/GATE-0-REVIEW.md). Linux x86-64/ARM, independent
+[acceptance budgets and explicit CPU amendment](typescript/GATE-0-REVIEW.md). Linux x86-64/ARM, independent
 scheduler/arrival metrics and other unmeasured acceptance cases remain required.
 
 ## Document ownership

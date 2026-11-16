@@ -26,18 +26,32 @@ Gate 2 decision: **REVISE**. No new product features until the ordered evidence 
   strict checks for four maintained TypeScript examples, optimized CLI build: all pass.
   Verification logs and original binaries are preserved in the local safety directory.
 
-## 2. Historical YAML comparison — next
+## 2. Historical YAML comparison — primary cases complete
 
-Build the original main commit and compare identical YAML in baseline/current binaries,
-with pinned fixtures, release flags, warmups and five alternating pairs. Measure cheap
-native-only HTTP first, then mixed HTTPS. Do not infer unchanged YAML performance from
-same-binary frontend comparisons.
+Five alternating pairs compare baseline `4c9f321` with the isolated implementation using
+frozen release binaries and identical YAML. Cheap native-only CPU/request medians differ
+by +1.03%; mixed HTTPS by -0.03%. Mixed average RSS differs by +0.46% and peak RSS by
++0.49%. These primary measurements show no large shared-path regression; small differences
+must be read with the individual-run variation, not as proof of zero regression.
 
-## 3. Runtime cost experiments — not started
+Raw evidence is in `benches/typescript/results/2026-11-16-head-yaml-ab-{cheap,mixed}`.
+Additional hook/body/saturation comparisons are running and are not yet acceptance evidence.
 
-Profile first; use [RUNTIME-COST-EXPERIMENTS.md](RUNTIME-COST-EXPERIMENTS.md).
-Each change must preserve contracts, pass focused tests and improve the cheap workload
-before a mixed run. Do not treat the four cost hypotheses as quantified profiles.
+## 3. Gatling CPU gate — comparison pending
+
+On 2026-11-16 the user explicitly accepted **at least 20% lower CPU per successful request
+than Gatling** as the CPU criterion. This prospectively replaces YAML-relative CPU blockers;
+original failed results remain historical failures. See the amendment in
+[GATE-0-REVIEW.md](GATE-0-REVIEW.md) for equivalent-work and repeatability requirements.
+A passing CPU comparison permits deferring further CPU optimization. Existing Gatling and
+TypeScript numbers from separate batches/protocols do not establish that pass.
+The existing Gatling simulation uses HTTP/1.1 while the TS fixture enforces HTTP/2;
+prepare equivalent protocol settings before comparing. Its historical forced shutdown
+also produced cleanup exceptions; require a clean drain with an outer safety deadline.
+
+Runtime cost experiments have not started. Keep
+[RUNTIME-COST-EXPERIMENTS.md](RUNTIME-COST-EXPERIMENTS.md) as follow-up if the new CPU gate
+passes, or use it to guide profiling if it fails. Do not call cost hypotheses measured causes.
 
 ## 4. Substantial-recording Studio gate — not run
 
@@ -49,5 +63,7 @@ successful responses. No private recording data is committed here.
 
 ## 5. Gate decision — pending evidence
 
-Failed CPU/RSS budgets remain failed. Passing tests and a local memory-growth soak do not
-permit proceeding to feature expansion or YAML retirement. Keep numeric budgets unchanged.
+Original CPU/RSS budget failures remain recorded. The user-authorized CPU amendment above
+is the current CPU gate; RSS and other requirements have not been waived. Passing tests,
+a CPU comparison or a local memory-growth soak alone does not permit feature expansion or
+YAML retirement. Review the remaining gates explicitly before proceeding.
