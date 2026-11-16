@@ -311,7 +311,7 @@ fn first_argument(code: &str) -> String {
     code[..end].trim().to_owned()
 }
 
-fn looks_secret(relative: &str, bytes: &[u8]) -> bool {
+pub(crate) fn looks_secret(relative: &str, bytes: &[u8]) -> bool {
     let extension = Path::new(relative).extension().map(|e| e.to_string_lossy().to_ascii_lowercase());
     if extension.is_some_and(|e| SECRET_EXTENSIONS.contains(&e.as_str())) {
         return true;
