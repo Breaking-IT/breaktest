@@ -733,7 +733,7 @@ JMeter: Constant Throughput Timer placed inside a controller
 ```
 Users pass this step at most at the rate, so the steps after it in the same loop run at most
 that often. Shared by every user that runs the step (across the flows of a test) unless
-`scope: user`. Validation runs do not wait.
+`scope: user`. Validation runs do not wait, unless run with `bt validate --think-time`.
 
 ### Load from the command line
 JMeter: `-J` properties read by the thread group (`${__P(users)}`)
@@ -1373,9 +1373,10 @@ once with one user, whether the plan has tests or not; `--test` limits it to the
 that test. Each flow runs under its own `profile`, or the default one; `--profile` replaces
 both. It does not add a test to the YAML.
 
-A validation run skips all think time, `think` steps, transaction `delay` and `pacing` and retry
-waits, and runs as fast as it can. `bt validate --think-time` waits for them as a load run
-would (a `maxRate` limit is still not waited for). Studio's `start` command takes an optional
+A validation run skips all think time, `think` steps, transaction `delay`, `pacing`, retry
+waits and `throttle` steps, and runs as fast as it can. `bt validate --think-time` waits for all
+of these as a load run would. A workload's `maxRate` is never applied to a validation run, with
+or without `--think-time`: validation runs the flows, not the test's workloads. Studio's `start` command takes an optional
 `thinkTime` for this; the interface has no switch for it yet.
 
 With `--events`, each request's `sample` event carries the request as sent: `method`, `url`,

@@ -5,7 +5,7 @@
   import { backend, isPreview, nodeKey, fileNodes, type FileEntry, type Backend, type Checked, type ImportNote, type JmxImported, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
   import { groupNotes, noteTarget } from "./lib/jmx-report";
   import { newProjectFiles } from "./lib/new-project";
-  import { ensureIncluded } from "./lib/project-include";
+  import { createIncluded, uninclude, type ManifestState } from "./lib/manifest-edit";
   import { elements, moveNode, insertNode, insertFileOf, planLevel, toggleEnabled, canDisable, removeNode, duplicateNode, setDefaultProfile, newItemFile, type Placement } from "./lib/plan-edit";
   import Recordings from "./lib/Recordings.svelte";
   import PlanSearch from "./lib/PlanSearch.svelte";
@@ -145,6 +145,15 @@
       // Read the saved files again rather than dropping their buffers: the plan's buffer is
       // what a flow file's screen reads its profiles and tests from.
       await reloadSaved(others, payload.files, (file) => api!.readFile(file));
+      // The file in the editor too, when it has no unsaved change (the agent writes the
+      // manifest shown here when it adds a file to `include`).
+      const shown = path;
+      if (shown && payload.files.includes(shown) && text === savedText) {
+        try {
+          const fresh = await api.readFile(shown);
+          if (path === shown && text === savedText && fresh !== text) { changed(fresh); savedText = fresh; }
+        } catch { /* gone: the next check says so */ }
+      }
       clearTimeout(checkTimer); void recheck(); void refreshFiles();
     }).then(keep);
     void listen<{path:string;result:{state:string;events:any[];exit:string|null}}>("bt-agent-validation", ({payload}) => {
@@ -650,25 +659,21 @@
     } catch (error) { message = String(error); }
   }
 
-  /** Makes the project's manifest include `file` (its folder goes into the `include` list)
-   * when it does not yet: a file the manifest does not include is not read. A manifest
-   * without unsaved changes is saved with the list; one with changes keeps them unsaved. */
-  async function includeInManifest(file: string) {
+  /** The project's manifest as Studio holds it, for an edit of its `include` list. */
+  function manifestState(): ManifestState {
+    const manifest = plan!;
+    return activeFile === ""
+      ? { editor: { text, saved: savedText }, read: () => api!.readFile(manifest) }
+      : { kept: others[manifest], read: () => api!.readFile(manifest) };
+  }
+
+  /** Stores an edit of the manifest: a manifest without unsaved changes is saved with it; one
+   * with changes keeps them, and the edit, unsaved. */
+  async function storeManifest(next: string, save: boolean) {
     if (!api || !plan) return;
-    if (activeFile === "") {
-      const next = ensureIncluded(text, file);
-      if (next === null) return;
-      const clean = text === savedText;
-      changed(next);
-      if (clean) { await api.save(plan, next); savedText = next; }
-      return;
-    }
-    const kept = others[plan];
-    const current = kept ? kept.text : await api.readFile(plan);
-    const next = ensureIncluded(current, file);
-    if (next === null) return;
-    if (!kept || kept.text === kept.saved) await api.save(plan, next);
-    if (kept) others[plan] = { text: next, saved: kept.text === kept.saved ? next : kept.saved };
+    if (save) await api.save(plan, next);
+    if (activeFile === "") { changed(next); if (save) savedText = next; }
+    else if (others[plan]) others[plan] = { text: next, saved: save ? next : others[plan].saved };
   }
 
   /** In a project a new flow, shared transaction or shared header set is a new file in
@@ -680,8 +685,9 @@
     let id = stem, number = 1;
     while (taken.has(`${folder}/${id}.yaml`)) id = `${stem}${++number}`;
     try {
-      await api.save(`${root}/${folder}/${id}.yaml`, body);
-      await includeInManifest(`${folder}/${id}.yaml`);
+      // A file the manifest does not include is not read: the include edit is worked out
+      // first, and when the manifest cannot take it the file is not written.
+      await createIncluded(manifestState(), `${folder}/${id}.yaml`, () => api!.save(`${root}/${folder}/${id}.yaml`, body), storeManifest);
       clearTimeout(checkTimer); await recheck(); await refreshFiles();
       const node = checked.outline.find((n) => n.file === `${folder}/${id}.yaml`);
       if (node) await select(node);
@@ -814,9 +820,12 @@
         if (path === target) await switchFile("");
         delete others[target];
         await api.deleteFile(target);
+        // An `include` entry that names just this file would name nothing: it goes too.
+        const unlisted = root ? await uninclude(manifestState(), node.file!, storeManifest) : "none";
         selected = null;
         await refreshFiles(); clearTimeout(checkTimer); await recheck();
-        message = `Deleted ${node.file}${await orphanNote()}`;
+        const note = unlisted === "removed" ? "; removed from include" : unlisted === "none" ? "" : `; remove it from include in breaktest.yaml by hand (${unlisted})`;
+        message = `Deleted ${node.file}${note}${await orphanNote()}`;
         return;
       }
       await editIn(node.file ?? "", node);
