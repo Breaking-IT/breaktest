@@ -31,7 +31,8 @@
   const request = $derived(recorded ? diffRequest(recorded, sample) : null);
   const total = $derived((diff?.differences ?? 0) + (request?.differences ?? 0));
   const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
-  const bodyCount = (body: BodyDiff) => body.same === true ? "same" : body.same === false ? (body.lines ? `${plural(changes(body.lines), "line")} differ` : "differs") : "not compared";
+  const differ = (n: number, word: string) => `${plural(n, word)} ${n === 1 ? "differs" : "differ"}`;
+  const bodyCount = (body: BodyDiff) => body.same === true ? "same" : body.same === false ? (body.lines ? differ(changes(body.lines), "line") : "differs") : "not compared";
   const bodyFormat = (body: BodyDiff) => body.format === "text" ? "" : ` · laid out as ${body.format === "markup" ? "XML / HTML" : body.format === "json" ? "JSON, keys sorted" : "form fields"}`;
 </script>
 
@@ -74,14 +75,14 @@
         </div>
         {#if !request.line.origin.same}<p class="dim small">Host: recorded <span class="mono">{request.line.origin.recorded || "—"}</span>, this run <span class="mono">{request.line.origin.run || "—"}</span>. Another base URL changes it; not counted.</p>{/if}
         {#if request.line.query.rows.length}
-          <h5>Query parameters <span class="count">{request.line.query.counted === 0 ? "same" : `${plural(request.line.query.counted, "parameter")} differ`}</span></h5>
+          <h5>Query parameters <span class="count">{request.line.query.counted === 0 ? "same" : differ(request.line.query.counted, "parameter")}</span></h5>
           <HeaderDiffTable diff={request.line.query} label="Query parameters, recorded against this run" noun="parameter" />
         {/if}
-        <h5>Headers <span class="count">{request.headers.counted === 0 ? "same" : `${plural(request.headers.counted, "header")} differ`}</span></h5>
+        <h5>Headers <span class="count">{request.headers.counted === 0 ? "same" : differ(request.headers.counted, "header")}</span></h5>
         <HeaderDiffTable diff={request.headers} label="Request headers, recorded against this run" />
         <h5>Body <span class="count">{bodyCount(request.body)}{bodyFormat(request.body)}</span></h5>
         {#each request.body.notes as note}<p class="note">{note}</p>{/each}
-        {#if request.body.lines}<DiffView lines={request.body.lines} {layout} label="Request body, recorded against this run" />{/if}
+        {#if request.body.lines?.length}<DiffView lines={request.body.lines} {layout} label="Request body, recorded against this run" />{/if}
 
         <h4>Response <span class="count">{diff.differences === 0 ? "as recorded" : `${plural(diff.differences, "difference")}`}</span></h4>
         <h5>Status</h5>
@@ -91,12 +92,12 @@
           <span class={diff.status.same ? "ok" : "bad"}>{diff.status.same ? "✓ same" : "✕ differs"}</span>
         </div>
 
-        <h5>Headers <span class="count">{diff.headerTable.counted === 0 ? "same" : `${plural(diff.headerTable.counted, "header")} differ`}</span></h5>
+        <h5>Headers <span class="count">{diff.headerTable.counted === 0 ? "same" : differ(diff.headerTable.counted, "header")}</span></h5>
         <HeaderDiffTable diff={diff.headerTable} label="Response headers, recorded against this run" />
 
         <h5>Body <span class="count">{bodyCount(diff.body)}{bodyFormat(diff.body)}</span></h5>
         {#each diff.body.notes as note}<p class="note">{note}</p>{/each}
-        {#if diff.body.lines}<DiffView lines={diff.body.lines} {layout} label="Response body, recorded against this run" />{/if}
+        {#if diff.body.lines?.length}<DiffView lines={diff.body.lines} {layout} label="Response body, recorded against this run" />{/if}
       {:else}
         <RecordedMessage {recorded} side={view} {actions} />
       {/if}

@@ -332,7 +332,7 @@ export function applyAddition(text: string, path: (string | number)[], addition:
   const name = uniqueName(addition.name, taken);
   if (isMap(map)) map.set(name, doc.createNode(addition.value));
   else request.set("extract", doc.createNode({ [name]: addition.value }));
-  return { text: writeYaml(doc), message: `Extractor \`${name}\` added.`, name };
+  return { text: writeYaml(doc), message: `Extractor “${name}” added.`, name };
 }
 
 // ---- From what is on screen to what the response has ---------------------------------------
