@@ -263,13 +263,25 @@ include: [flows/, shared/headers/, shared/transactions/]
   it starts with `*`).
 - A **single file**: `flows/browse.yaml`.
 
+A YAML file is one whose name ends in `.yaml` or `.yml`, in any case (`UP.YAML` too). A folder
+or pattern leaves out hidden files, whose name starts with `.` (`flows/.draft.yaml`), and does
+not look into hidden folders; `bt check` warns for each hidden YAML file such an entry leaves
+out (`not-included`). A hidden file is read when an entry names it. These rules are the same
+for files on disk, unsaved text in Studio and files in a packed project (`.btz`).
+
 Entries are relative to `breaktest.yaml` and stay inside the project folder: an absolute path
-or one with `..` is an error (`include-path`). A file that several entries name is read once.
+or one with `..` is an error (`include-path`). So is a file or folder that is a link leading
+outside the project folder (links that stay inside it are fine). A file that several entries
+name is read once. `breaktest.yaml` itself is never one of its files: folders and patterns
+(`'**/*.yaml'`) leave it out, and an entry naming it is an error (`include-path`). On a file
+system that ignores case, an entry is read with the names on disk: `flows/Main.yaml` names the
+file `flows/main.yaml`, whose id is `main`, and `Flows/` the folder `flows/`.
 
 What an included file is, is decided by where it is: a file in a `flows/` folder is a flow, in
 `shared/headers/` a header set, in `shared/transactions/` a shared transaction. A file somewhere
 else says it itself with its schema line, which also wins over the folder:
-`# yaml-language-server: $schema=.../flow.schema.json` (`flow`, `headers` or `fragment`). An
+`# yaml-language-server: $schema=.../flow.schema.json` (`flow`, `headers` or `fragment`; a
+`#...` or `?...` after the file name is allowed). An
 included file that is neither is an error naming the file (`include-kind`). The id is the file
 name without its extension; an id that is also written in `breaktest.yaml`, or in another
 included file, is an error.
@@ -287,7 +299,15 @@ Nothing is read that `include` does not cover:
 
 Writers put `include` after `description`, on one line when it is short. Tools that add a file
 to a project (Studio's new flow / header set / shared transaction, HAR import into a project,
-the agent's `file_create`) add the file's folder to the list when no entry covers it.
+the agent's `file_create`) change the list only when no entry covers the new file, and never
+widen it: when no entry names anything in the file's folder they add the folder (`flows/`);
+when entries already name single files or patterns there (`flows/checkout-*.yaml`), they add
+the file itself (`flows/new.yaml`), so files left out on purpose stay out. A hidden new file is
+added by name. `include:` without a value (or `null`) becomes the list. Deleting a file in
+Studio or with the agent's `file_delete` removes an entry that names exactly that file; folder
+and pattern entries stay. These tools change the manifest as text, so its comments, alignment,
+indentation and line ends stay as they are; when the list is written in a way they cannot
+change safely, they say so and change nothing (Studio then does not create the file).
 
 There is no converter from projects written before `include` existed: add
 `include: [flows/, shared/headers/, shared/transactions/]` to their `breaktest.yaml`.
