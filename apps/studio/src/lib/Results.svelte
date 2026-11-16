@@ -7,7 +7,7 @@
   import TimingBar from "./TimingBar.svelte";
   import LiveChart from "./LiveChart.svelte";
   import MessageBody from "./MessageBody.svelte";
-  import { phases, waterfalls } from "./result-timing";
+  import { phases } from "./result-timing";
   import RecordedView from "./RecordedView.svelte";
   import VariablesTable from "./VariablesTable.svelte";
   import type { Backend, Sample, Summary, Tick } from "./backend";
@@ -73,7 +73,6 @@
   // The recording of the picked request, shown over the results: compared with the run, or on its own.
   let recordedView = $state<'diff' | 'response' | null>(null);
   const tabNames = { request: 'Request', response: 'Response', variables: 'Variables', metadata: 'Metadata' };
-  const groups = $derived(waterfalls(samples));
   const tabs = ['request', 'response', 'variables', 'metadata'] as const;
   function tabKey(event: KeyboardEvent) {
     const index = tabs.indexOf(tab);
