@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parse } from 'yaml';
-import { applyAddition, assertionFor, buildRegex, engineHeaders, escapeRegex, jsonPathAt, jsonPathExtractor, rawOffsets, regexExtractor, selectionInHead, suggestName, uniqueName, variableName } from '../src/lib/response-actions.ts';
+import { applyAddition, assertionFor, bodySelection, jsRegex, buildRegex, engineHeaders, escapeRegex, jsonPathAt, jsonPathExtractor, regexExtractor, selectionInHead, suggestName, uniqueName, variableName, type ResponseSelection } from '../src/lib/response-actions.ts';
+import { prettyJson } from '../src/lib/format-body.ts';
 
 /** The text a proposal captures, read the way the engine reads it: first match, group 1. */
-const captured = (text: string, regex: string) => new RegExp(regex, 'u').exec(text)?.[1];
+const captured = (text: string, regex: string) => jsRegex(regex).exec(text)?.[1];
 const count = (text: string, regex: string) => [...text.matchAll(new RegExp(regex, 'gu'))].length;
 const select = (text: string, part: string, from = 0) => { const start = text.indexOf(part, from); assert.ok(start >= 0, `${part} in text`); return [start, start + part.length] as const; };
 
@@ -89,13 +90,13 @@ test('a header value: the expression starts at the header name, in lower case, a
   const value = 'session=abc123; Path=/';
   const [start, end] = select(value, 'abc123');
   const proposal = regexExtractor({ part: 'header', name: 'Set-Cookie', value, start, end, lines })!;
-  assert.deepEqual(proposal.value, { from: 'headers', regex: 'set-cookie: session=([^;\\r\\n]+);' });
+  assert.deepEqual(proposal.value, { from: 'headers', regex: '(?m)^set-cookie: session=([^;\\r\\n]+);' });
   const text = engineHeaders(lines);
   assert.equal(captured(text, proposal.value.regex as string), 'abc123');
   assert.equal(proposal.name, 'session');
   // The whole value: the group ends at the line end, which `.` in the engine would cross.
   const whole = regexExtractor({ part: 'header', name: 'Content-Type', value: 'text/html', start: 0, end: 9, lines })!;
-  assert.equal(whole.value.regex, 'content-type: ([^\\r\\n]+)');
+  assert.equal(whole.value.regex, '(?m)^content-type: ([^\\r\\n]+)');
   assert.equal(captured(text, whole.value.regex as string), 'text/html');
 });
 
@@ -213,7 +214,11 @@ test('a selection in a body laid out for reading maps back to the body as receiv
   const shown = '{\n  "a": "x",\n  "b": "x",\n  "c": "y"\n}';
   const second = shown.indexOf('"x"', shown.indexOf('"b"')) + 1;
   const inRaw = raw.indexOf('x', raw.indexOf('"b"'));
-  assert.deepEqual(rawOffsets(shown, raw, second, second + 1), { start: inRaw, end: inRaw + 1 });
-  assert.deepEqual(rawOffsets(raw, raw, 2, 4), { start: 2, end: 4 });
-  assert.equal(rawOffsets(shown, raw, 0, 3), null, 'white space the layout added');
+  const at = (s: ResponseSelection | null) => s && s.part === 'body' ? { start: s.start, end: s.end } : null;
+  // A layout without a map (Prettier's): the same occurrence, as often in both.
+  assert.deepEqual(at(bodySelection(shown, raw, null, second, second + 1, '')), { start: inRaw, end: inRaw + 1 });
+  assert.deepEqual(at(bodySelection(raw, raw, null, 2, 4, '')), { start: 2, end: 4 });
+  assert.equal(bodySelection(shown, raw, null, 1, 4, ''), null, 'white space the layout added');
+  // With the map of the JSON layout.
+  assert.deepEqual(at(bodySelection(shown, raw, prettyJson(raw), second, second + 1, '')), { start: inRaw, end: inRaw + 1 });
 });

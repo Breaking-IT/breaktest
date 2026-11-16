@@ -40,7 +40,7 @@
   import Backdrop from "./lib/Backdrop.svelte";
   import { readRecentPlans, storeRecentPlans, type RecentPlan } from "./lib/recent-plans";
   import type { EditorProject } from "./lib/yaml-refs";
-  import { applyAddition, type RequestEdit, type RequestEditResult } from "./lib/response-actions";
+  import { applyAddition, locateRequest, PLAN_CHANGED, type RequestEdit, type RequestEditResult } from "./lib/response-actions";
   import { showRequestTab } from "./lib/inspector-tab";
 
   let recentPlans = $state<RecentPlan[]>(readRecentPlans());
@@ -1102,34 +1102,46 @@
    * edit does, so undo works. */
   async function editRequest(edit: RequestEdit): Promise<RequestEditResult> {
     const target = edit.target;
-    const find = () => findNode(checked.outline, "sourcePath" in target ? planKey(target.sourcePath) : nodeKey({ file: target.file || undefined, path: target.path }));
-    const node = find();
-    if (!node || node.kind !== "request") return { ok: false, message: "The request is no longer at that place in the plan; validate again." };
-    let message = "";
-    if (edit.add) {
-      try {
-        if ((node.file ?? "") !== activeFile) await switchFile(node.file ?? "");
-        const done = applyAddition(text, node.path, edit.add);
+    try {
+      // The plan's files are found through the outline: it must be that of the text.
+      for (let tries = 0; tries < 5 && !outlineCurrent(); tries++) { clearTimeout(checkTimer); await recheck(); }
+      if (!outlineCurrent()) return { ok: false, message: "Wait for the outline to finish updating." };
+      const place = "sourcePath" in target ? planPlace(target.sourcePath) : { file: target.file, path: target.path };
+      if (place.file !== activeFile) await switchFile(place.file);
+      if (place.file !== activeFile) return { ok: false, message: PLAN_CHANGED };
+      // In the file as it is now: the request the run sent, wherever it went, or nothing.
+      const found = "sourcePath" in target ? locateRequest(text, place.path, target) : { ok: true as const, path: place.path };
+      if (!found.ok) return found;
+      let message = "";
+      if (edit.add) {
+        const done = applyAddition(text, found.path, edit.add);
         changed(done.text);
         message = done.message;
-      } catch (error) { return { ok: false, message: error instanceof Error ? error.message : String(error) }; }
-    }
-    if (edit.show) {
-      clearTimeout(checkTimer); await recheck();
-      await select(find() ?? node);
-      view = "ui";
-      showRequestTab(edit.show);
-    }
-    return { ok: true, message };
+      }
+      if (edit.show) {
+        clearTimeout(checkTimer); await recheck();
+        const node = findNode(checked.outline, nodeKey({ file: place.file || undefined, path: found.path }));
+        if (!node) return { ok: false, message: PLAN_CHANGED };
+        await select(node);
+        view = "ui";
+        showRequestTab(edit.show);
+      }
+      return { ok: true, message };
+    } catch (error) { return { ok: false, message: error instanceof Error ? error.message : String(error) }; }
   }
 
-  /** The node key of a place in the plan as the engine names it (`flows.<id>.steps…`,
-   * `shared.transactions.<id>.steps…`), which in a project may be in the item's own file. */
-  function planKey(target: string[]): string {
+  /** The file and the path in it of a place in the plan as the engine names it
+   * (`flows.<id>.steps…`, `shared.transactions.<id>.steps…`): in a project, the item's own file. */
+  function planPlace(target: string[]): { file: string; path: string[] } {
     const shared = target[0] === "shared";
     const [id, ...rest] = target.slice(shared ? 2 : 1);
     const owner = root && checked.outline.find((n) => n.file && ((target[0] === "flows" && n.kind === "flow" && n.detail === id) || (shared && target[1] === "transactions" && n.kind === "fragment" && n.label === id)));
-    return owner ? nodeKey({ file: owner.file, path: rest }) : target.join("/");
+    return owner ? { file: owner.file ?? "", path: rest } : { file: "", path: target };
+  }
+  /** The node key of a place in the plan as the engine names it. */
+  function planKey(target: string[]): string {
+    const place = planPlace(target);
+    return nodeKey({ file: place.file || undefined, path: place.path });
   }
 
   /** Opens a file beside the plan in the editor, as picking it in the file tree does. */
