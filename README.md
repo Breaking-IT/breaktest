@@ -136,6 +136,18 @@ Importing a HAR recording as a plan (`--info` only lists its hosts):
 bt import-har recording.har --out plan.yaml --host shop.example.com --delay as-recorded
 ```
 
+The pause between transactions is written as numbers by default. With `--think-variables` it
+refers to profile variables instead, so the think time of the whole script is changed in one
+place, or per profile: `--delay random --min-ms 5000 --max-ms 25000 --think-variables` writes
+`delay: {random: {min: "${thinkMin}", max: "${thinkMax}"}}` in every transaction and defines
+`thinkMin: 5s` and `thinkMax: 25s` in the plan's profile (`fixed` uses `thinkTime`).
+`--think-min-var`, `--think-max-var` and `--think-var` rename them (and imply the option). The
+variables hold durations with a unit, such as `5s` or 1500ms. The option is not offered for
+`as-recorded` and `none`. The Studio wizard has the same checkbox, "Use variables for think
+time", and when a recording is added to a project the variables go into its default profile;
+one the profile defines already keeps its value, and a manifest that cannot be edited safely is
+left alone with a note saying what to add by hand.
+
 Correlation rules turn values the server hands out (session tokens, ViewStates, CSRF tokens,
 OAuth codes) into extractors and variables; `--correlations` lists them, `--no-correlate`
 leaves them out. A curl command, or a recording made through the proxy, becomes a plan the

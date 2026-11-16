@@ -668,6 +668,74 @@ fn validate_waits_for_think_time_only_with_think_time() {
     std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
 
+/// A HAR of two transactions, ten seconds apart, whose requests go to the fixture server.
+fn two_transaction_har(plan: &std::path::Path) -> std::path::PathBuf {
+    let text = std::fs::read_to_string(plan).unwrap();
+    let start = text.find("http://127.0.0.1:").unwrap();
+    let base = &text[start..start + text[start..].find('\'').unwrap()];
+    let entry = |second: u32, path: &str| serde_json::json!({
+        "startedDateTime": format!("2026-11-10T10:00:{second:02}.000Z"), "time": 10.0, "serverIPAddress": "127.0.0.1",
+        "request": {"method": "GET", "url": format!("{base}{path}"), "headers": []},
+        "response": {"status": 200, "headers": [], "content": {"mimeType": "text/plain", "text": "ok"}},
+    });
+    let har = plan.with_file_name("recording.har");
+    std::fs::write(&har, serde_json::json!({"log": {"entries": [entry(0, "/one"), entry(10, "/two")]}}).to_string()).unwrap();
+    har
+}
+
+#[test]
+fn imported_think_time_variables_drive_the_pause_under_think_time() {
+    let (plan, _) = fixture();
+    let har = two_transaction_har(&plan);
+    let out = plan.with_file_name("imported.yaml");
+    let import = |extra: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("import-har").arg(&har).arg("--out").arg(&out).args(extra).output().unwrap();
+        (output.status.success(), String::from_utf8_lossy(&output.stderr).into_owned())
+    };
+    let validate = |extra: &[&str]| {
+        let started = Instant::now();
+        let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&out).args(extra).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        started.elapsed()
+    };
+    // Equal minimum and maximum make the random pause exact: the variables decide it.
+    let (ok, stderr) = import(&["--delay", "random", "--min-ms", "1000", "--max-ms", "1000", "--think-variables"]);
+    assert!(ok && stderr.contains("`thinkMin` (1s) and `thinkMax` (1s)"), "{stderr}");
+    let yaml = std::fs::read_to_string(&out).unwrap();
+    assert!(yaml.contains("variables:\n      thinkMin: 1s\n      thinkMax: 1s") && yaml.contains("${thinkMin}"), "{yaml}");
+    let skipped = validate(&[]);
+    assert!(skipped < Duration::from_millis(900), "default validation waited {skipped:?}");
+    let one = validate(&["--think-time"]);
+    assert!(one >= Duration::from_millis(950) && one < Duration::from_millis(2800), "pause of 1s took {one:?}");
+    // Changing the profile's variables changes the pause, the flow stays as it is.
+    std::fs::write(&out, yaml.replace("thinkMin: 1s", "thinkMin: 3s").replace("thinkMax: 1s", "thinkMax: 3s")).unwrap();
+    let three = validate(&["--think-time"]);
+    assert!(three >= Duration::from_millis(2950) && three < Duration::from_secs(8), "pause of 3s took {three:?}");
+    // Gaussian with renamed variables, and a fixed pause with its own name.
+    let (ok, stderr) = import(&["--delay", "gaussian", "--min-ms", "2000", "--max-ms", "2000", "--think-min-var", "shortest", "--think-max-var", "longest"]);
+    assert!(ok, "{stderr}");
+    let yaml = std::fs::read_to_string(&out).unwrap();
+    assert!(yaml.contains("shortest: 2s") && yaml.contains("${longest}") && !yaml.contains("thinkMin"), "{yaml}");
+    let two = validate(&["--think-time"]);
+    assert!(two >= Duration::from_millis(1950) && two < Duration::from_secs(6), "{two:?}");
+    let (ok, stderr) = import(&["--delay", "fixed", "--fixed-ms", "1500", "--think-var", "wait"]);
+    assert!(ok, "{stderr}");
+    let yaml = std::fs::read_to_string(&out).unwrap();
+    assert!(yaml.contains("wait: 1500ms") && yaml.contains("delay: \"${wait}\""), "{yaml}");
+    let fixed = validate(&["--think-time"]);
+    assert!(fixed >= Duration::from_millis(1450) && fixed < Duration::from_secs(5), "{fixed:?}");
+    std::fs::write(&out, yaml.replace("wait: 1500ms", "wait: 2s")).unwrap();
+    assert!(validate(&["--think-time"]) >= Duration::from_millis(1950));
+    // Refusals: a bad name, a range the wrong way round, a mode without a range.
+    let (ok, stderr) = import(&["--delay", "random", "--think-min-var", "2fast"]);
+    assert!(!ok && stderr.contains("`2fast`"), "{stderr}");
+    let (ok, stderr) = import(&["--delay", "random", "--min-ms", "9000", "--max-ms", "1000", "--think-variables"]);
+    assert!(!ok && stderr.contains("longer than the maximum"), "{stderr}");
+    let (ok, stderr) = import(&["--delay", "none", "--think-variables"]);
+    assert!(!ok && stderr.contains("only apply"), "{stderr}");
+    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
+}
+
 #[test]
 fn validate_waits_for_throttle_steps_only_with_think_time() {
     let (plan, _) = fixture();

@@ -7,6 +7,7 @@
   import type { Backend, CorrelationProposal, HarAnalysis, HarOptions } from "./backend";
   import { correlationChoice, groupProposals, groupState, setGroup } from "./correlation-review";
   import { flowIdFor } from "./app-menu";
+  import { DEFAULT_THINK_NAMES, thinkChoice, thinkOffered, thinkProblem } from "./think-time";
 
   let { api, initial = null, project = null, flows = [], beforeImport, onClose, onImported }: {
     api: Backend;
@@ -44,6 +45,9 @@
   let fixedMs = $state(1000);
   let minMs = $state(5000);
   let maxMs = $state(25000);
+  // Think time as profile variables instead of numbers in every transaction.
+  let thinkOn = $state(false);
+  let thinkNames = $state({ ...DEFAULT_THINK_NAMES });
   let uploads = $state<"saveFiles" | "referenceOnly" | "recordedBody">("saveFiles");
   let out = $state("");
 
@@ -62,6 +66,7 @@
       addIndex,
       idleSeconds,
       delay: delay === "asRecorded" ? { mode: delay, percent } : delay === "fixed" ? { mode: delay, ms: fixedMs } : delay === "none" ? { mode: delay } : { mode: delay, minMs, maxMs },
+      thinkVariables: thinkChoice(delay, thinkOn, thinkNames),
       uploads,
       correlation: correlationChoice(proposals, chosenCorrelations, ruleFiles),
       includeSecFetch,
@@ -188,7 +193,11 @@
   }
 
   const chosen = $derived(Object.entries(hosts).filter(([, on]) => on).map(([host]) => host));
-  const rangeProblem = $derived((delay === "random" || delay === "gaussian") && minMs > maxMs ? "The shortest pause cannot be longer than the longest." : "");
+  const rangeProblem = $derived(
+    (delay === "random" || delay === "gaussian") && minMs > maxMs
+      ? "The shortest pause cannot be longer than the longest."
+      : thinkProblem(delay, thinkOn, thinkNames),
+  );
   const fileName = $derived(harPath?.split(/[\\/]/).pop() ?? "");
 
   async function choose() {
@@ -375,8 +384,20 @@
           {:else if delay === "random" || delay === "gaussian"}
             <label class="row"><span>Minimum delay (ms)</span><input type="number" min="0" bind:value={minMs} /></label>
             <label class="row"><span>Maximum delay (ms)</span><input type="number" min="0" bind:value={maxMs} /></label>
-            {#if rangeProblem}<p class="bad small">{rangeProblem}</p>{/if}
           {/if}
+          {#if thinkOffered(delay)}
+            <label class="check" title="The pause refers to variables defined in the plan's profile, so the think time can be changed in one place or per profile"><input type="checkbox" bind:checked={thinkOn} /> Use variables for think time</label>
+            {#if thinkOn}
+              {#if delay === "fixed"}
+                <label class="row"><span>Variable for the delay</span><input type="text" bind:value={thinkNames.fixed} spellcheck="false" aria-label="Variable for the delay" /></label>
+              {:else}
+                <label class="row"><span>Variable for the minimum</span><input type="text" bind:value={thinkNames.min} spellcheck="false" aria-label="Variable for the minimum delay" /></label>
+                <label class="row"><span>Variable for the maximum</span><input type="text" bind:value={thinkNames.max} spellcheck="false" aria-label="Variable for the maximum delay" /></label>
+              {/if}
+              <p class="dim small">The profile defines {delay === "fixed" ? "it" : "them"} with the values above, as durations such as 5s or 1500ms; change {delay === "fixed" ? "it" : "them"} there to change the think time of the whole script.</p>
+            {/if}
+          {/if}
+          {#if rangeProblem}<p class="bad small">{rangeProblem}</p>{/if}
         </fieldset>
 
         {#if analysis.uploads.length}
