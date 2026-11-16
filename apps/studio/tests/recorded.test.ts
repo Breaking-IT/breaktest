@@ -93,7 +93,8 @@ test('status, header and body differences are found and counted', () => {
   assert.equal(diff.status.same, false);
   assert.deepEqual(diff.headers.filter((l) => l.op !== 'same').map((l) => `${l.op} ${l.text}`), ['removed date: Tue, 10 Nov 2026 10:00:00 GMT', 'removed x-shop: 1', 'added x-shop: 2']);
   assert.deepEqual(diff.body.lines!.filter((l) => l.op !== 'same').map((l) => `${l.op} ${l.text}`), ['removed   "user": "anna"', 'added   "user": "bob"']);
-  assert.equal(diff.differences, 1 + 2 + 2);
+  // x-shop changed: one header; the date is expected to differ.
+  assert.equal(diff.differences, 1 + 1 + 2);
 });
 
 test('a JSON recording answered with an HTML error page is compared as received', () => {

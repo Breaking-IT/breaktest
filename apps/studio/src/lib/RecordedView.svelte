@@ -1,11 +1,15 @@
 <script lang="ts">
-  // What was recorded for a request, on its own or against the response of a validation run.
+  // What was recorded for a request, on its own or against the request and response of a
+  // validation run.
   import DiffView from "./DiffView.svelte";
-  import MessageBody from "./MessageBody.svelte";
+  import HeaderDiffTable from "./HeaderDiffTable.svelte";
+  import RecordedMessage from "./RecordedMessage.svelte";
   import type { Backend, Sample } from "./backend";
-  import { changes, diffRecording, volatileHeader, type Recorded, type RecordedBody } from "./recorded";
+  import { changes, diffRecording, type BodyDiff, type Recorded } from "./recorded";
+  import { diffRequest } from "./request-compare";
+  import type { ResponseActions } from "./response-actions";
 
-  let { api, plan, sample, initial = "diff", onClose }: { api: Backend; plan: string; sample: Sample; initial?: "diff" | "response" | "request"; onClose: () => void } = $props();
+  let { api, plan, sample, initial = "diff", onClose, actions }: { api: Backend; plan: string; sample: Sample; initial?: "diff" | "response" | "request"; onClose: () => void; actions?: ResponseActions } = $props();
 
   // svelte-ignore state_referenced_locally
   let view = $state<"diff" | "response" | "request">(initial);
@@ -24,12 +28,12 @@
   $effect(() => { dialog?.focus(); });
 
   const diff = $derived(recorded ? diffRecording(recorded, { status: sample.status, responseHeaders: sample.responseHeaders, responseBody: sample.responseBody, decodedBytes: sample.responseStats?.decodedBytes }) : null);
-  const headerChanges = $derived(diff ? changes(diff.headers) : 0);
-  const size = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1048576 ? `${(bytes / 1024).toFixed(1)} KiB` : `${(bytes / 1048576).toFixed(1)} MiB`);
-  const bodyText = (body: RecordedBody | null): string | null => !body ? null : body.text !== undefined ? body.text : null;
-  const bodyNote = (body: RecordedBody | null): string => !body ? "" : body.binary ? `Binary body: ${size(body.size)}${body.mimeType ? ` of ${body.mimeType}` : ""}. It is kept in the store as a file and not shown here.` : body.omitted ? `The body (${size(body.size)}) is not in the store: ${body.omitted}.` : body.truncated ? `The body is ${size(body.size)}; its start is shown.` : "";
-  const timings = $derived(recorded?.timings ? ["total", "blocked", "dns", "connect", "ssl", "send", "wait", "receive"].filter((phase) => recorded!.timings![phase] !== undefined).map((phase) => [phase, recorded!.timings![phase]] as const) : []);
-  const ms = (value: number) => (value >= 1000 ? `${(value / 1000).toFixed(2)} s` : `${value.toFixed(value >= 10 ? 0 : 1)} ms`);
+  const request = $derived(recorded ? diffRequest(recorded, sample) : null);
+  const total = $derived((diff?.differences ?? 0) + (request?.differences ?? 0));
+  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+  const differ = (n: number, word: string) => `${plural(n, word)} ${n === 1 ? "differs" : "differ"}`;
+  const bodyCount = (body: BodyDiff) => body.same === true ? "same" : body.same === false ? (body.lines ? differ(changes(body.lines), "line") : "differs") : "not compared";
+  const bodyFormat = (body: BodyDiff) => body.format === "text" ? "" : ` · laid out as ${body.format === "markup" ? "XML / HTML" : body.format === "json" ? "JSON, keys sorted" : "form fields"}`;
 </script>
 
 <div class="backdrop" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
@@ -49,12 +53,12 @@
       {#if error}
         <p class="bad" role="alert">{error}</p>
         <p class="dim">The request names the recording <span class="mono">{sample.rec}</span>, but the store beside the plan does not have it. Recordings are written when a HAR file is imported.</p>
-      {:else if !recorded || !diff}
+      {:else if !recorded || !diff || !request}
         <p class="dim" role="status">Reading the recording…</p>
       {:else if view === "diff"}
-        <div class="summary" class:differs={diff.differences > 0}>
-          <strong>{diff.differences === 0 ? "This run answered as recorded" : `${diff.differences} difference${diff.differences === 1 ? "" : "s"} from the recording`}</strong>
-          <span class="dim small">{diff.differences === 0 && headerChanges ? "Only headers that change with every run differ." : "Headers that change with every run (dates, cookies, ids) are shown dimmed and not counted."}</span>
+        <div class="summary" class:differs={total > 0}>
+          <strong>{total === 0 ? "This run sent and got what was recorded" : `${plural(total, "difference")} from the recording`}</strong>
+          <span class="dim small">{request.differences} in the request, {diff.differences} in the response. Values that change with every run (dates, cookies, ids) are shown dimmed and not counted.</span>
           <span class="spacer"></span>
           <div class="views small" role="group" aria-label="Layout">
             <button class:on={layout === "split"} aria-pressed={layout === "split"} onclick={() => (layout = "split")}>Side by side</button>
@@ -62,6 +66,25 @@
           </div>
         </div>
 
+        <h4>Request <span class="count">{request.differences === 0 ? "as recorded" : `${plural(request.differences, "difference")}`}</span></h4>
+        <h5>Request line</h5>
+        <div class="status request-line" class:differs={!request.line.same}>
+          <span><span class="dim">Recorded</span> <b>{request.line.method.recorded} {request.line.path.recorded}</b></span>
+          <span><span class="dim">This run</span> <b>{request.line.method.run} {request.line.path.run}</b></span>
+          <span class={request.line.same ? "ok" : "bad"}>{request.line.same ? "✓ same" : `✕ ${[!request.line.method.same && "method", !request.line.path.same && "path", request.line.query.rows.some((row) => row.state !== "same") && "query"].filter(Boolean).join(", ")} differ${request.line.method.same && request.line.path.same ? "s" : ""}`}</span>
+        </div>
+        {#if !request.line.origin.same}<p class="dim small">Host: recorded <span class="mono">{request.line.origin.recorded || "—"}</span>, this run <span class="mono">{request.line.origin.run || "—"}</span>. Another base URL changes it; not counted.</p>{/if}
+        {#if request.line.query.rows.length}
+          <h5>Query parameters <span class="count">{request.line.query.counted === 0 ? "same" : differ(request.line.query.counted, "parameter")}</span></h5>
+          <HeaderDiffTable diff={request.line.query} label="Query parameters, recorded against this run" noun="parameter" />
+        {/if}
+        <h5>Headers <span class="count">{request.headers.counted === 0 ? "same" : differ(request.headers.counted, "header")}</span></h5>
+        <HeaderDiffTable diff={request.headers} label="Request headers, recorded against this run" />
+        <h5>Body <span class="count">{bodyCount(request.body)}{bodyFormat(request.body)}</span></h5>
+        {#each request.body.notes as note}<p class="note">{note}</p>{/each}
+        {#if request.body.lines?.length}<DiffView lines={request.body.lines} {layout} label="Request body, recorded against this run" />{/if}
+
+        <h4>Response <span class="count">{diff.differences === 0 ? "as recorded" : `${plural(diff.differences, "difference")}`}</span></h4>
         <h5>Status</h5>
         <div class="status" class:differs={!diff.status.same}>
           <span><span class="dim">Recorded</span> <b>{diff.status.recorded}</b></span>
@@ -69,27 +92,14 @@
           <span class={diff.status.same ? "ok" : "bad"}>{diff.status.same ? "✓ same" : "✕ differs"}</span>
         </div>
 
-        <h5>Headers <span class="count">{headerChanges === 0 ? "same" : `${headerChanges} line${headerChanges === 1 ? "" : "s"} differ`}</span></h5>
-        <DiffView lines={diff.headers} {layout} label="Response headers, recorded against this run" dim={volatileHeader} />
-        <p class="dim small">Names are in lower case and sorted, so order and case are not differences.</p>
+        <h5>Headers <span class="count">{diff.headerTable.counted === 0 ? "same" : differ(diff.headerTable.counted, "header")}</span></h5>
+        <HeaderDiffTable diff={diff.headerTable} label="Response headers, recorded against this run" />
 
-        <h5>Body <span class="count">{diff.body.same === true ? "same" : diff.body.same === false ? (diff.body.lines ? `${changes(diff.body.lines)} line${changes(diff.body.lines) === 1 ? "" : "s"} differ` : "differs") : "not compared"}{#if diff.body.format !== "text"} · laid out as {diff.body.format === "markup" ? "XML / HTML" : diff.body.format === "json" ? "JSON, keys sorted" : "form fields"}{/if}</span></h5>
+        <h5>Body <span class="count">{bodyCount(diff.body)}{bodyFormat(diff.body)}</span></h5>
         {#each diff.body.notes as note}<p class="note">{note}</p>{/each}
-        {#if diff.body.lines}<DiffView lines={diff.body.lines} {layout} label="Response body, recorded against this run" />{/if}
+        {#if diff.body.lines?.length}<DiffView lines={diff.body.lines} {layout} label="Response body, recorded against this run" />{/if}
       {:else}
-        {@const side = view === "request" ? recorded.request : recorded.response}
-        <dl class="facts">
-          {#if view === "request"}
-            <div class="wide"><dt>Request</dt><dd>{recorded.request.method} {recorded.request.url}</dd></div>
-          {:else}
-            <div><dt>Status</dt><dd>{recorded.response.status} {recorded.response.statusText ?? ""}</dd></div>
-          {/if}
-          {#if side.httpVersion}<div><dt>Protocol</dt><dd>{side.httpVersion}</dd></div>{/if}
-          {#if side.body}<div><dt>Body</dt><dd>{size(side.body.size)}{side.body.mimeType ? ` · ${side.body.mimeType}` : ""}</dd></div>{/if}
-          {#if view === "response"}{#each timings as [phase, value]}<div><dt>{phase === "total" ? "Time" : phase}</dt><dd>{ms(value)}</dd></div>{/each}{/if}
-        </dl>
-        {#if bodyNote(side.body)}<p class="note">{bodyNote(side.body)}</p>{/if}
-        {#key view}<MessageBody label={view === "request" ? "Recorded request" : "Recorded response"} headers={side.headers.join("\n")} body={bodyText(side.body)} />{/key}
+        <RecordedMessage {recorded} side={view} {actions} />
       {/if}
     </div>
   </div>
@@ -114,10 +124,7 @@
   .status { display: flex; gap: 24px; align-items: center; padding: 6px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); font: 12px var(--mono); }
   .status.differs { background: color-mix(in srgb, var(--bad) 10%, var(--bg)); }
   .note { margin: 0 0 6px; padding: 6px 10px; border-radius: 6px; background: color-mix(in srgb, var(--warn) 12%, transparent); font-size: 12px; }
-  .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px 16px; margin: 0 0 10px; padding: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
-  .facts dt { color: var(--dim); font-size: 11px; text-transform: capitalize; }
-  .facts dd { margin: 2px 0 0; font: 12px/1.5 var(--mono); overflow-wrap: anywhere; }
-  .facts .wide { grid-column: 1 / -1; }
+  h4 { margin: 22px 0 0; padding-top: 10px; border-top: 1px solid var(--line); font-size: 13px; }
   .small { font-size: 12px; }
   .mono { font-family: var(--mono); }
   .ok { color: var(--ok); }
