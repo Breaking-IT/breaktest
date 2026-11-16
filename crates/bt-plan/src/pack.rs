@@ -341,7 +341,7 @@ fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) {
 }
 
 /// Glob match on `/`-separated paths: `*` and `?` within one part, `**` across parts.
-fn matches(pattern: &str, path: &str) -> bool {
+pub(crate) fn matches(pattern: &str, path: &str) -> bool {
     fn parts(pattern: &[&str], path: &[&str]) -> bool {
         match (pattern.first(), path.first()) {
             (None, None) => true,

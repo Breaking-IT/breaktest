@@ -5,6 +5,7 @@ import { parseDocument, isMap, isSeq, Document } from "yaml";
 import { recIds, type Recorded, type RecordedStatus, type Variable } from "./recorded.ts";
 import { largePlan } from "./large-plan.ts";
 import { parsed } from "./yaml-cache.ts";
+import { includeCovers, includeEntries } from "./project-include.ts";
 
 export type Diagnostic = { severity: "error" | "warning"; code: string; message: string; file: string; line: number; column: number; path: string };
 /** `path` is the place inside `file`: relative to the project folder, empty for the plan file.
@@ -444,7 +445,7 @@ function previewBackend(): Backend {
   // `?project` in the address opens a project folder instead: breaktest.yaml with the tests
   // and profiles, and the flows as files of their own.
   const project = new Map<string, string>([
-    [`${PREVIEW_PROJECT}/breaktest.yaml`, EXAMPLE.replace(/\nflows:\n[\s\S]*$/, "\n")],
+    [`${PREVIEW_PROJECT}/breaktest.yaml`, EXAMPLE.replace(/\nflows:\n[\s\S]*$/, "\n").replace("\ndescription: Browsing and checkout\n", "\ndescription: Browsing and checkout\ninclude: [flows/, shared/headers/, shared/transactions/]\n")],
     [`${PREVIEW_PROJECT}/flows/browse.yaml`, "name: Browse\nsteps:\n  - request: {name: Homepage, path: /api/home}\n  - think: 2s\n"],
     [`${PREVIEW_PROJECT}/flows/checkout.yaml`, "name: Purchase\nsteps:\n  - request: {name: Pay, method: POST, path: /api/checkout, useHeaders: [client]}\n"],
     [`${PREVIEW_PROJECT}/shared/headers/client.yaml`, "Accept: application/json\nX-Api-Version: \"2\"\nContent-Type: application/json\n"],
@@ -454,7 +455,13 @@ function previewBackend(): Backend {
     const text = (file: string) => buffers[file] ?? project.get(file) ?? "";
     const checked = check(text(manifest));
     const relocate = (node: OutlineNode, file: string): OutlineNode => ({ ...node, file, path: node.path.slice(2), children: node.children.map((child) => relocate(child, file)) });
-    for (const file of [...project.keys()].filter((f) => f.startsWith(`${PREVIEW_PROJECT}/flows/`))) {
+    // Only what the manifest includes is read; a file it leaves out is a warning.
+    const entries = includeEntries(text(manifest));
+    const included = (file: string) => includeCovers(entries, file.slice(PREVIEW_PROJECT.length + 1));
+    for (const file of [...project.keys()].filter((f) => /\/(flows|shared\/headers|shared\/transactions)\/[^/]+\.ya?ml$/.test(f) && !included(f))) {
+      checked.diagnostics.push({ severity: "warning", code: "not-included", message: `\`${file.slice(PREVIEW_PROJECT.length + 1)}\` is not included by breaktest.yaml, so it is not read`, file: manifest, line: 1, column: 1, path: "include" });
+    }
+    for (const file of [...project.keys()].filter((f) => f.startsWith(`${PREVIEW_PROJECT}/flows/`) && included(f))) {
       const id = file.replace(/^.*\/|\.yaml$/g, "");
       const doc = parseDocument(text(file));
       if (doc.errors.length) continue;
@@ -462,7 +469,7 @@ function previewBackend(): Backend {
       if (flow) checked.outline.unshift({ ...relocate(flow, file.slice(PREVIEW_PROJECT.length + 1)), section: "flows" });
     }
     // A shared header set file is the whole set: its keys are the header names.
-    for (const file of [...project.keys()].filter((f) => f.startsWith(`${PREVIEW_PROJECT}/shared/headers/`))) {
+    for (const file of [...project.keys()].filter((f) => f.startsWith(`${PREVIEW_PROJECT}/shared/headers/`) && included(f))) {
       const doc = parseDocument(text(file));
       if (doc.errors.length) continue;
       const count = isMap(doc.contents) ? doc.contents.items.length : 0;

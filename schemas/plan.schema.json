@@ -19,6 +19,13 @@
         "null"
       ]
     },
+    "include": {
+      "description": "The files of a project, in its `breaktest.yaml`: folders (`flows/`: every YAML file\ndirectly in it), patterns (`flows/checkout-*.yaml`) and single files, relative to this\nfile. A file in `flows/` is a flow, in `shared/headers/` a header set and in\n`shared/transactions/` a shared transaction; its id is its file name. A file that no\nentry includes is not read.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "seed": {
       "description": "Optional reproducible per-user seed for native flow choices and random functions.",
       "type": [
@@ -47,7 +54,7 @@
       "$ref": "#/$defs/Shared"
     },
     "flows": {
-      "description": "What a user does, keyed by id. In a project, also one file per flow in `flows/`.",
+      "description": "What a user does, keyed by id. In a project, also one included file per flow in `flows/`.",
       "type": "object",
       "additionalProperties": {
         "$ref": "#/$defs/Flow"
@@ -846,7 +853,7 @@
       ]
     },
     "Shared": {
-      "description": "What flows share. In a project, also one file per item in `shared/headers/` and\n`shared/transactions/`.",
+      "description": "What flows share. In a project, also one included file per item in `shared/headers/` and\n`shared/transactions/`.",
       "type": "object",
       "properties": {
         "headers": {

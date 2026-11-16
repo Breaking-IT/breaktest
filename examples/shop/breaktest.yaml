@@ -4,12 +4,14 @@
 #   bt check examples/shop
 #   bt run examples/shop --test smoke
 #
-# This file holds the project-wide parts: tests and profiles. Each flow is a file in flows/,
-# each shared header set a file in shared/headers/, each shared transaction a file in
-# shared/transactions/. Paths are relative to this folder.
+# This file holds the project-wide parts: tests and profiles, and `include` names the files
+# that belong to the project. Each flow is a file in flows/, each shared header set a file in
+# shared/headers/, each shared transaction a file in shared/transactions/. A file that
+# `include` does not cover is not read. Paths are relative to this folder.
 version: 3
 name: Shop
 description: Browsing and checkout for the example shop
+include: [flows/, shared/headers/, shared/transactions/]
 
 # Tests: how many users run which flows, and for how long. `bt run --test <name>` picks one.
 tests:

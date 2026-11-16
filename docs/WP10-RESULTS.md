@@ -16,7 +16,8 @@ read/write/probes, and schema/function/feature/script references. `--allow-load`
 `run_start`; `--allow-scripts` permits trusted scripts in validation or script probes.
 Neither option is enabled by default. Script execution is **not an OS sandbox**.
 
-Projects (a folder with `breaktest.yaml`, flows in `flows/`, shared blocks in `shared/`):
+Projects (a folder with `breaktest.yaml`, flows in `flows/`, shared blocks in `shared/`; since
+then the manifest names them with `include`, see PLAN-FORMAT-V3.md):
 `plan_open` takes the folder and lists its files; the node, patch, search and correlation
 tools take `file` to work on one of them, with paths inside that file; `file_create` and
 `file_delete` add and remove flow and shared block files. Checks, file-reference preflight

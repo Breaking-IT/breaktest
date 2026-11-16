@@ -8,9 +8,10 @@ use serde::de::DeserializeOwned;
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 
-/// The file that makes a folder a project. Flows sit beside it in `flows/`, shared header sets
-/// in `shared/headers/` and shared transactions in `shared/transactions/`, one per file; every
-/// relative path in the project is resolved from its folder.
+/// The file that makes a folder a project. Its `include` list names the files that belong to
+/// the project: flows in `flows/`, shared header sets in `shared/headers/` and shared
+/// transactions in `shared/transactions/`, one per file. Nothing is read that it does not
+/// include. Every relative path in the project is resolved from its folder.
 pub const MANIFEST: &str = "breaktest.yaml";
 
 /// Unsaved editor text, by file path, read instead of the file on disk.
@@ -319,46 +320,55 @@ pub fn load_buffers(path: &Path, buffers: Buffers) -> Loaded {
     loaded.plan = loaded.decode::<Plan>(root_file);
     if let Some(dir) = root
         && let Some(mut plan) = loaded.plan.take() {
-        let flow_files = yaml_files(&dir.join("flows"), &loaded.buffers);
-        let header_files = yaml_files(&dir.join("shared").join("headers"), &loaded.buffers);
-        let shared_files = yaml_files(&dir.join("shared").join("transactions"), &loaded.buffers);
-        // Version 2 kept shared blocks directly in `shared/`; say where they go now.
-        for (file, _) in yaml_files(&dir.join("shared"), &loaded.buffers) {
+        let (included, mut covered) = included_files(&mut loaded, &dir, &plan.include);
+        for (file, kind) in included {
+            let Some(id) = file.file_stem().map(|stem| stem.to_string_lossy().into_owned()) else { continue };
             let index = loaded.open(&file);
-            loaded.report(Severity::Error, "shared-layout", index, &[], "a file directly in `shared/` is not read; put a shared transaction in `shared/transactions/` and a header set in `shared/headers/`");
-        }
-        for (file, id) in flow_files {
-            let index = loaded.open(&file);
-            // A flow file that cannot be read still exists: workloads naming it are not wrong.
-            let flow = loaded.decode::<Flow>(index).unwrap_or_else(|| { loaded.unreadable.push(id.clone()); Flow::empty() });
-            if plan.flows.contains_key(&id) {
-                loaded.report(Severity::Error, "duplicate-flow", index, &[], format!("flow `{id}` is also written in {MANIFEST}; a flow id is used once"));
-                continue;
+            match kind {
+                Kind::Flow => {
+                    // A flow file that cannot be read still exists: workloads naming it are not wrong.
+                    let flow = loaded.decode::<Flow>(index).unwrap_or_else(|| { loaded.unreadable.push(id.clone()); Flow::empty() });
+                    if plan.flows.contains_key(&id) {
+                        loaded.report(Severity::Error, "duplicate-flow", index, &[], format!("flow `{id}` is also written in {MANIFEST} or in another included file; a flow id is used once"));
+                        continue;
+                    }
+                    loaded.origins.push(Origin { prefix: vec!["flows".into(), id.clone()], file: index });
+                    plan.flows.insert(id, flow);
+                }
+                Kind::Headers => {
+                    let headers = loaded.decode::<IndexMap<String, String>>(index).unwrap_or_default();
+                    if plan.shared.headers.contains_key(&id) {
+                        loaded.report(Severity::Error, "duplicate-headers", index, &[], format!("header set `{id}` is also written in {MANIFEST} or in another included file; an id is used once"));
+                        continue;
+                    }
+                    loaded.origins.push(Origin { prefix: vec!["shared".into(), "headers".into(), id.clone()], file: index });
+                    plan.shared.headers.insert(id, headers);
+                }
+                Kind::Fragment => {
+                    let fragment = loaded.decode::<Fragment>(index).unwrap_or_else(|| { loaded.unreadable.push(id.clone()); Fragment { steps: Vec::new() } });
+                    if plan.shared.transactions.contains_key(&id) {
+                        loaded.report(Severity::Error, "duplicate-fragment", index, &[], format!("shared transaction `{id}` is also written in {MANIFEST} or in another included file; an id is used once"));
+                        continue;
+                    }
+                    loaded.origins.push(Origin { prefix: vec!["shared".into(), "transactions".into(), id.clone()], file: index });
+                    plan.shared.transactions.insert(id, fragment);
+                }
             }
-            loaded.origins.push(Origin { prefix: vec!["flows".into(), id.clone()], file: index });
-            plan.flows.insert(id, flow);
         }
-        for (file, id) in header_files {
-            let index = loaded.open(&file);
-            let headers = loaded.decode::<IndexMap<String, String>>(index).unwrap_or_default();
-            if plan.shared.headers.contains_key(&id) {
-                loaded.report(Severity::Error, "duplicate-headers", index, &[], format!("header set `{id}` is also written in {MANIFEST}; an id is used once"));
-                continue;
+        // Nothing is read that the manifest does not include: say which files that leaves out.
+        covered.sort();
+        for folder in PROJECT_FOLDERS {
+            for file in yaml_files(&dir.join(folder), &loaded.buffers, false) {
+                if covered.binary_search(&file).is_err() {
+                    let relative = slashed(file.strip_prefix(&dir).unwrap_or(&file));
+                    loaded.report(Severity::Warning, "not-included", 0, &["include".to_owned()], format!("`{relative}` is not included by {MANIFEST}, so it is not read; add `{folder}/` or the file to `include`"));
+                }
             }
-            loaded.origins.push(Origin { prefix: vec!["shared".into(), "headers".into(), id.clone()], file: index });
-            plan.shared.headers.insert(id, headers);
-        }
-        for (file, id) in shared_files {
-            let index = loaded.open(&file);
-            let fragment = loaded.decode::<Fragment>(index).unwrap_or_else(|| { loaded.unreadable.push(id.clone()); Fragment { steps: Vec::new() } });
-            if plan.shared.transactions.contains_key(&id) {
-                loaded.report(Severity::Error, "duplicate-fragment", index, &[], format!("shared transaction `{id}` is also written in {MANIFEST}; an id is used once"));
-                continue;
-            }
-            loaded.origins.push(Origin { prefix: vec!["shared".into(), "transactions".into(), id.clone()], file: index });
-            plan.shared.transactions.insert(id, fragment);
         }
         loaded.plan = Some(plan);
+    } else if let Some(plan) = &loaded.plan
+        && !plan.include.is_empty() {
+        loaded.report(Severity::Error, "include-not-project", 0, &["include".to_owned()], format!("`include` is read only in a project's {MANIFEST}; this plan is a single file"));
     }
     let mut pending = Vec::new();
     if let Some(plan) = &loaded.plan {
@@ -378,26 +388,137 @@ pub fn load_buffers(path: &Path, buffers: Buffers) -> Loaded {
     loaded
 }
 
-/// The YAML files directly in `dir`, by name, with their id (the name without extension).
-/// Files only in `buffers` (new, not saved yet) count too.
-fn yaml_files(dir: &Path, buffers: &Buffers) -> Vec<(PathBuf, String)> {
+/// The folders of a project whose files are flows, header sets and shared transactions.
+pub const PROJECT_FOLDERS: [&str; 3] = ["flows", "shared/headers", "shared/transactions"];
+
+/// What an included file is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind { Flow, Headers, Fragment }
+
+/// The schema a file's `$schema=` modeline names, as editors read it:
+/// `# yaml-language-server: $schema=../schemas/flow.schema.json`.
+fn modeline(text: &str) -> Option<&'static str> {
+    let mut end = text.len().min(600);
+    while !text.is_char_boundary(end) { end -= 1; }
+    let head = &text[..end];
+    let rest = &head[head.find("$schema=")? + "$schema=".len()..];
+    let value = rest.split_whitespace().next()?;
+    let name = value.rsplit(['/', '\\']).next()?.strip_suffix(".schema.json")?;
+    ["plan", "flow", "fragment", "headers"].into_iter().find(|kind| *kind == name)
+}
+
+/// What a file is: its `$schema=` modeline says, else the folder it is in.
+fn kind_of(file: &Path, text: Option<&str>) -> Result<Kind, String> {
+    match text.and_then(modeline) {
+        Some("flow") => return Ok(Kind::Flow),
+        Some("headers") => return Ok(Kind::Headers),
+        Some("fragment") => return Ok(Kind::Fragment),
+        Some(_) => return Err("its `$schema` line says it is a whole plan, and a project has one plan: its manifest".to_owned()),
+        None => {}
+    }
+    let folder = file.parent().map(slashed).unwrap_or_default();
+    let within = |name: &str| folder == name || folder.ends_with(&format!("/{name}"));
+    if within("shared/transactions") { Ok(Kind::Fragment) }
+    else if within("shared/headers") { Ok(Kind::Headers) }
+    else if within("flows") { Ok(Kind::Flow) }
+    else { Err("a flow is in `flows/`, a header set in `shared/headers/` and a shared transaction in `shared/transactions/`; or the file says what it is with a `# yaml-language-server: $schema=.../flow.schema.json` line (`flow`, `headers` or `fragment`)".to_owned()) }
+}
+
+fn slashed(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+/// The files the manifest's `include` entries name, in that order, each once, with what they
+/// are; and every file an entry covers, also those whose kind is unknown.
+fn included_files(loaded: &mut Loaded, dir: &Path, include: &[String]) -> (Vec<(PathBuf, Kind)>, Vec<PathBuf>) {
+    let mut out: Vec<(PathBuf, Kind)> = Vec::new();
+    let mut covered: Vec<PathBuf> = Vec::new();
+    for (index, entry) in include.iter().enumerate() {
+        let at = ["include".to_owned(), index.to_string()];
+        let files = match include_matches(dir, entry, &loaded.buffers) {
+            Ok(files) => files,
+            Err(message) => {
+                loaded.report(Severity::Error, "include-path", 0, &at, message);
+                continue;
+            }
+        };
+        if files.is_empty() {
+            loaded.report(Severity::Warning, "include-empty", 0, &at, format!("include `{entry}` matches no file"));
+        }
+        for file in files {
+            if covered.contains(&file) { continue; }
+            covered.push(file.clone());
+            let text = loaded.buffers.get(&file).cloned().or_else(|| crate::archive::read_to_string(&file).ok());
+            match kind_of(file.strip_prefix(dir).unwrap_or(&file), text.as_deref()) {
+                Ok(kind) => out.push((file, kind)),
+                Err(why) => {
+                    let relative = slashed(file.strip_prefix(dir).unwrap_or(&file));
+                    loaded.report(Severity::Error, "include-kind", 0, &at, format!("cannot tell what included file `{relative}` is: {why}"));
+                }
+            }
+        }
+    }
+    (out, covered)
+}
+
+/// The files one `include` entry names: a folder (every YAML file directly in it), a pattern
+/// (`flows/checkout-*.yaml`, `**` across folders) or one file.
+fn include_matches(dir: &Path, entry: &str, buffers: &Buffers) -> Result<Vec<PathBuf>, String> {
+    let text = entry.replace('\\', "/");
+    let drive = text.as_bytes().get(1) == Some(&b':');
+    if text.trim().is_empty() {
+        return Err("an include is a folder, a pattern or a file, for example `flows/`".to_owned());
+    }
+    if text.starts_with('/') || drive || Path::new(entry).is_absolute() || text.split('/').any(|part| part == "..") {
+        return Err(format!("include `{entry}` must stay inside the project folder: a path relative to {MANIFEST}, without `..`"));
+    }
+    let parts: Vec<&str> = text.split('/').filter(|part| !part.is_empty() && *part != ".").collect();
+    let relative = parts.join("/");
+    let is_pattern = |part: &str| part.contains(['*', '?']);
+    if let Some(first) = parts.iter().position(|part| is_pattern(part)) {
+        // Only the folder before the first wildcard is listed.
+        let base = parts[..first].iter().fold(dir.to_path_buf(), |path, part| path.join(part));
+        let deep = first + 1 < parts.len() || parts[first].contains("**");
+        return Ok(yaml_files(&base, buffers, deep).into_iter().filter(|file| crate::pack::matches(&relative, &slashed(file.strip_prefix(dir).unwrap_or(file)))).collect());
+    }
+    let path = normalise(&dir.join(&relative));
+    let folder = yaml_files(&path, buffers, false);
+    if text.ends_with('/') || relative.is_empty() || !folder.is_empty() || is_folder(&path) {
+        return Ok(folder);
+    }
+    Ok(if buffers.contains_key(&path) || crate::archive::is_file(&path) { vec![path] } else { Vec::new() })
+}
+
+fn is_folder(path: &Path) -> bool {
+    match crate::archive::find(path) {
+        Some((archive, folder)) => archive.files().any(|file| file.strip_prefix(folder.as_str()).is_some_and(|rest| rest.starts_with('/'))),
+        None => path.is_dir(),
+    }
+}
+
+/// The YAML files directly in `dir` (or anywhere under it when `deep`), sorted by path.
+/// Files only in `buffers` (new, not saved yet) count too; hidden files and folders do not.
+fn yaml_files(dir: &Path, buffers: &Buffers, deep: bool) -> Vec<PathBuf> {
+    fn walk(dir: &Path, deep: bool, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if entry.file_name().to_string_lossy().starts_with('.') { continue; }
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => if deep { walk(&path, deep, out) },
+                _ => if path.is_file() { out.push(path) },
+            }
+        }
+    }
     let dir = normalise(dir);
-    let on_disk: Vec<PathBuf> = match crate::archive::find(&dir) {
+    let inside = |rest: &Path| deep || rest.components().count() == 1;
+    let mut found: Vec<PathBuf> = Vec::new();
+    match crate::archive::find(&dir) {
         // A packed project: its files under this folder of the archive.
-        Some((archive, folder)) => archive.files()
-            .filter(|f| f.strip_prefix(&folder).and_then(|rest| rest.strip_prefix('/')).is_some_and(|name| !name.contains('/')))
-            .map(|f| archive.path.join(f))
-            .collect(),
-        None => std::fs::read_dir(&dir).into_iter().flatten().filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_file()).collect(),
-    };
-    let on_disk = on_disk.into_iter();
-    let buffered = buffers.keys().filter(|p| p.parent() == Some(dir.as_path())).cloned();
-    let mut files: Vec<(PathBuf, String)> = on_disk
-        .map(|p| normalise(&p))
-        .chain(buffered)
-        .filter(|p| p.extension().is_some_and(|x| x == "yaml" || x == "yml"))
-        .filter_map(|p| { let id = p.file_stem()?.to_string_lossy().into_owned(); Some((p, id)) })
-        .collect();
+        Some((archive, folder)) => found.extend(archive.files().map(|file| archive.path.join(file)).filter(|file| !folder.starts_with("..") && file.strip_prefix(archive.path.join(&folder)).is_ok_and(inside))),
+        None => walk(&dir, deep, &mut found),
+    }
+    found.extend(buffers.keys().filter(|file| file.strip_prefix(&dir).is_ok_and(inside)).cloned());
+    let mut files: Vec<PathBuf> = found.iter().map(|file| normalise(file)).filter(|file| file.extension().is_some_and(|x| x == "yaml" || x == "yml")).collect();
     files.sort();
     files.dedup();
     files
