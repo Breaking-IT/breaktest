@@ -113,7 +113,7 @@ impl<'p> User<'p> {
                 let pause = wait.pick(&mut self.rng.borrow_mut());
                 let pause = Duration::try_from_secs_f64(pause.as_secs_f64() * factor).unwrap_or(Duration::MAX);
                 factor *= retry.backoff;
-                if !self.verbose && !pause.is_zero() {
+                if !self.skips_pauses() && !pause.is_zero() {
                     self.sleep(pause).await;
                 }
             }

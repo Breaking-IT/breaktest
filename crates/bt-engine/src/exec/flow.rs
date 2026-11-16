@@ -89,7 +89,7 @@ impl<'p> User<'p> {
     ) -> Result<(), Abort> {
         match self.pause_duration(delay) {
             Ok(duration) => {
-                if !self.verbose {
+                if !self.skips_pauses() {
                     self.sleep(duration.saturating_sub(elapsed)).await;
                 }
                 Ok(())

@@ -55,6 +55,10 @@ enum Command {
         plan: PathBuf,
         #[command(flatten)]
         target: Target,
+        /// Wait for think steps, transaction delays and pacing as a load run would.
+        /// By default a validation run skips them and runs as fast as possible.
+        #[arg(long)]
+        think_time: bool,
     },
     /// Run the test named by `--test` and print the results.
     Run {
@@ -354,11 +358,11 @@ fn main() -> ExitCode {
             }
         }
         Command::Check { plan, strict } => check(&plan, format, strict),
-        Command::Validate { plan, mut target } => { target.events |= matches!(format, Format::Json); execute(&plan, target, None, true, true, None, Default::default()) },
+        Command::Validate { plan, mut target, think_time } => { target.events |= matches!(format, Format::Json); execute(&plan, target, None, true, true, None, Default::default(), think_time) },
         Command::Run { plan, mut target, workers, quiet, store, load } => {
             target.events |= matches!(format, Format::Json);
             let overrides = bt_engine::program::Overrides { users: load.users, ramp_up: load.ramp_up, duration: load.duration, rate: load.rate, workload: load.workload };
-            execute(&plan, target, workers, false, quiet, Some(store), overrides)
+            execute(&plan, target, workers, false, quiet, Some(store), overrides, false)
         }
         Command::ImportJmx { jmx, out, report, dry_run } => {
             let out = out.unwrap_or_else(|| jmx.with_extension(""));
@@ -686,7 +690,7 @@ fn writer(store: Store) -> Result<Option<bt_writer_db::Config>, String> {
     Ok(Some(bt_writer_db::Config { url, run_id, token, location: store.location, node_name, response_bodies: store.response_bodies }))
 }
 
-fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, validate: bool, quiet: bool, store: Option<Store>, overrides: bt_engine::program::Overrides) -> ExitCode {
+fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, validate: bool, quiet: bool, store: Option<Store>, overrides: bt_engine::program::Overrides, think_time: bool) -> ExitCode {
     let csv_stdout = target.csv.as_deref() == Some(std::path::Path::new("-"));
     if csv_stdout && target.events {
         eprintln!("--csv - cannot be combined with --events: stdout must contain only CSV");
@@ -719,6 +723,7 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
                 eprintln!("error: {message}");
                 return ExitCode::FAILURE;
             }
+            program.think_time = think_time;
             std::sync::Arc::new(program)
         },
         Err(errors) => {

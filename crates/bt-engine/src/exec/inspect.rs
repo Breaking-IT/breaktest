@@ -8,12 +8,19 @@
 
 use super::*;
 use std::sync::atomic::AtomicU64;
+use super::request::SHOWN_BODY;
 
 /// How many variable snapshots were taken in this process. Stays 0 in load runs.
 pub static SNAPSHOTS: AtomicU64 = AtomicU64::new(0);
 
 /// A variable's value in an event is cut at this many bytes.
 const VALUE_LIMIT: usize = 4096;
+
+/// Whether a body (cut at a limit, so possibly in the middle of a character) is not text in
+/// `encoding`: only checked for UTF-8, the default; other character sets show as text.
+pub(super) fn is_binary(bytes: &[u8], encoding: Option<&'static encoding_rs::Encoding>) -> bool {
+    encoding.is_none_or(|e| e == encoding_rs::UTF_8) && std::str::from_utf8(bytes).is_err_and(|e| e.error_len().is_some())
+}
 
 /// A user's variables by name, sorted.
 type Snapshot = Vec<(String, String)>;
@@ -52,7 +59,7 @@ impl User<'_> {
 
     /// Hands the variables after `request`, and which of them it set or changed, to the
     /// request's event.
-    pub(super) fn inspect_after(&self, request: &Request) {
+    pub(super) fn inspect_after(&self, request: &Request, sent: Option<&crate::http::Prepared>) {
         let after = self.snapshot();
         let mut recorder = self.recorder.borrow_mut();
         let before = recorder.inspect.before.remove(&(self.id, request as *const Request as usize)).unwrap_or_default();
@@ -73,6 +80,21 @@ impl User<'_> {
             .collect();
         let mut shown = serde_json::Map::new();
         shown.insert("variables".into(), variables.into());
+        // The request as sent: its method, and a body that is not text in the request's
+        // character set as base64 (the event's `requestBody` is then absent).
+        if let Some(sent) = sent {
+            shown.insert("method".into(), sent.method.as_str().into());
+            if !sent.body.is_empty() {
+                shown.insert("requestBodySize".into(), sent.body.len().into());
+                if sent.body.len() > SHOWN_BODY {
+                    shown.insert("requestBodyTruncated".into(), true.into());
+                }
+                if is_binary(&sent.body[..sent.body.len().min(SHOWN_BODY)], request.encoding) {
+                    use base64::Engine as _;
+                    shown.insert("requestBodyBase64".into(), base64::engine::general_purpose::STANDARD.encode(&sent.body[..sent.body.len().min(SHOWN_BODY)]).into());
+                }
+            }
+        }
         if let Some(rec) = &request.rec {
             shown.insert("rec".into(), (&**rec).into());
         }
