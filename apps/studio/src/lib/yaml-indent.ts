@@ -2,6 +2,7 @@
 // the file's own indent width, always with spaces (YAML does not allow tabs for indentation).
 import {EditorSelection, type ChangeSpec, type EditorState} from '@codemirror/state';
 import type {Command} from '@codemirror/view';
+import {hiddenLinesAfter} from './yaml-rec-hide.ts';
 
 /** The indent width a YAML text uses: the smallest step between nested lines (2 if none). */
 export function indentWidth(text: string): number {
@@ -18,7 +19,7 @@ export function indentWidth(text: string): number {
 
 /** The changes that shift every line touched by `ranges` by `width` spaces, in (`dir` 1) or out
  * (-1). A range ending at the very start of a line leaves that line alone, as editors do. */
-export function shiftLines(text: string, ranges: readonly {from: number; to: number}[], width: number, dir: 1 | -1): {from: number; to: number; insert: string}[] {
+export function shiftLines(text: string, ranges: readonly {from: number; to: number}[], width: number, dir: 1 | -1, attached: (lineEnd: number) => number[] = () => []): {from: number; to: number; insert: string}[] {
   const starts = new Set<number>();
   for (const range of ranges) {
     const lineStart = (pos: number) => text.lastIndexOf('\n', pos - 1) + 1;
@@ -30,6 +31,11 @@ export function shiftLines(text: string, ranges: readonly {from: number; to: num
       if (next < 0) break;
       at = next + 1;
     }
+  }
+  // Lines hidden in the editor (a recording id) go with the line they are shown on.
+  for (const start of [...starts]) {
+    const end = text.indexOf('\n', start);
+    for (const hidden of attached(end < 0 ? text.length : end)) starts.add(hidden);
   }
   const multiLine = starts.size > 1;
   const changes: {from: number; to: number; insert: string}[] = [];
@@ -53,7 +59,7 @@ function shift(dir: 1 | -1): Command {
     const state: EditorState = view.state;
     if (state.readOnly) return false;
     const text = state.doc.toString();
-    const changes = shiftLines(text, state.selection.ranges, indentWidth(text), dir);
+    const changes = shiftLines(text, state.selection.ranges, indentWidth(text), dir, (lineEnd) => hiddenLinesAfter(state, lineEnd));
     if (!changes.length) return true;
     const set = state.changes(changes as ChangeSpec[]);
     // A caret at the start of an indented line moves with the text.
