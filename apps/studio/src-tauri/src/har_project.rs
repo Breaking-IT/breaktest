@@ -256,12 +256,13 @@ pub fn har_import_project(path: String, manifest: String, flow: String, mut opti
     }
     let text = format!("# Imported from the HAR recording {source}.\n{}", bt_plan::write::yaml(&body));
     writes.push((flow_file.clone(), text.into_bytes()));
-    // The manifest reads only what it includes: the folders of the new files go into its list.
+    // The manifest reads only what it includes: the new files go into its list (their folder,
+    // unless the list names single files or patterns in it).
     let mut included = manifest_text.clone();
     for file in std::iter::once(format!("flows/{flow}.yaml")).chain(sets.iter().map(|(id, _)| format!("shared/headers/{id}.yaml"))) {
-        if let Some(next) = bt_plan::include::ensure(&included, &file)? {
-            notes.push(format!("`{}/` added to `include` in {}", file.rsplit_once('/').map_or("", |(folder, _)| folder), bt_plan::load::MANIFEST));
-            included = next;
+        if let Some(entry) = bt_plan::include::entry_for(&bt_plan::include::entries(&included), &file) {
+            included = bt_plan::include::add(&included, &entry)?;
+            notes.push(format!("`{entry}` added to `include` in {}", bt_plan::load::MANIFEST));
         }
     }
     write_all(&writes)?;
@@ -393,18 +394,24 @@ mod tests {
         let before = std::fs::read_to_string(&manifest).unwrap().replace("include: [flows/, shared/headers/, shared/transactions/]", "include: [flows/browse.yaml, flows/checkout.yaml, shared/headers/api.yaml, shared/headers/json.yaml, shared/transactions/]  # by hand");
         assert!(before.contains("# by hand"));
         std::fs::write(&manifest, &before).unwrap();
+        // A flow left out on purpose stays out.
+        std::fs::write(dir.join("flows/old.yaml"), "steps: [{request: {name: Old, path: /old}}]\n").unwrap();
         assert_eq!(errors(&manifest), Vec::<String>::new());
         let imported = har_import_project(har.to_string_lossy().into(), manifest.to_string_lossy().into(), "recorded".into(), bt_recorder::har::Options::default()).unwrap();
         let after = std::fs::read_to_string(&manifest).unwrap();
-        assert_eq!(after, before.replace("shared/transactions/]  # by hand", "shared/transactions/, flows/, shared/headers/]  # by hand"), "only the list changed");
-        assert!(imported.notes.iter().any(|note| note.contains("`flows/` added to `include`")), "{:?}", imported.notes);
+        // The list names single files, so the new files are named too.
+        assert_eq!(after, before.replace("shared/transactions/]  # by hand", "shared/transactions/, flows/recorded.yaml, shared/headers/recorded-recorded-common.yaml]  # by hand"), "only the list changed");
+        assert!(imported.notes.iter().any(|note| note.contains("`flows/recorded.yaml` added to `include`")), "{:?}", imported.notes);
+        assert!(imported.notes.iter().any(|note| note.contains("`shared/headers/recorded-recorded-common.yaml` added to `include`")), "{:?}", imported.notes);
         let checked = bt_plan::check(&manifest);
-        assert!(checked.diagnostics.iter().all(|d| d.code != "not-included"), "{:?}", checked.diagnostics.iter().map(|d| d.to_string()).collect::<Vec<_>>());
+        let not_included: Vec<String> = checked.diagnostics.iter().filter(|d| d.code == "not-included").map(|d| d.message.clone()).collect();
+        assert!(not_included.len() == 1 && not_included[0].contains("flows/old.yaml"), "{not_included:?}");
         let plan = checked.plan.unwrap();
         assert!(plan.flows.contains_key("recorded") && plan.shared.headers.contains_key("recorded-recorded-common"));
-        // A second import finds the folders included: the manifest stays as it is.
+        assert!(!plan.flows.contains_key("old"));
+        // A second import names its files too.
         har_import_project(har.to_string_lossy().into(), manifest.to_string_lossy().into(), "again".into(), bt_recorder::har::Options::default()).unwrap();
-        assert_eq!(std::fs::read_to_string(&manifest).unwrap(), after);
+        assert_eq!(std::fs::read_to_string(&manifest).unwrap(), after.replace("recorded-recorded-common.yaml]", "recorded-recorded-common.yaml, flows/again.yaml, shared/headers/again-recorded-common.yaml]"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

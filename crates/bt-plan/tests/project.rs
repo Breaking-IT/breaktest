@@ -243,3 +243,99 @@ fn unsaved_files_count_for_an_include() {
     assert_eq!(loaded.plan.unwrap().flows.keys().collect::<Vec<_>>(), ["new"]);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn the_manifest_is_never_one_of_its_own_files() {
+    let dir = scratch("self", &format!("{HEAD}include: ['**/*.yaml', '*.yaml']\n"), &[("flows/main.yaml", FLOW), ("parts/x.yaml", "# yaml-language-server: $schema=../schemas/flow.schema.json#/definitions/Flow\nsteps:\n  - request: {name: X, path: /x}\n")]);
+    let loaded = checked(&dir);
+    // A `$schema` line with a fragment after the file name says what the file is too.
+    assert!(loaded.diagnostics.iter().all(|d| d.code == "include-empty"), "{:?}", codes(&loaded));
+    assert_eq!(loaded.plan.as_ref().unwrap().flows.keys().collect::<Vec<_>>(), ["main", "x"]);
+    std::fs::write(dir.join("breaktest.yaml"), format!("{HEAD}include: [flows/, breaktest.yaml]\n")).unwrap();
+    let loaded = checked(&dir);
+    let found = codes(&loaded);
+    assert_eq!(found.iter().map(|(code, _)| *code).collect::<Vec<_>>(), ["include-path"], "{found:?}");
+    assert!(found[0].1.contains("is breaktest.yaml itself"), "{found:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn hidden_files_are_read_only_when_named() {
+    let dir = scratch("hidden", &format!("{HEAD}include: [flows/, 'shared/**/*.yaml']\n"), &[
+        ("flows/main.yaml", FLOW), ("flows/.hidden.yaml", FLOW), ("shared/transactions/.draft.yaml", FLOW), ("flows/.git/x.yaml", FLOW),
+    ]);
+    let loaded = checked(&dir);
+    assert_eq!(loaded.plan.as_ref().unwrap().flows.keys().collect::<Vec<_>>(), ["main"]);
+    let found = codes(&loaded);
+    assert_eq!(found.iter().map(|(code, _)| *code).collect::<Vec<_>>(), ["not-included", "include-empty", "not-included"], "{found:?}");
+    assert!(found[0].1.contains("`flows/.hidden.yaml` is not included") && found[0].1.contains("starts with `.`"), "{found:?}");
+    assert!(found[2].1.contains("`shared/transactions/.draft.yaml`"), "{found:?}");
+    assert_eq!(loaded.skipped.iter().map(|s| (s.code, s.path.ends_with("flows/.hidden.yaml"))).collect::<Vec<_>>(), [("not-included", true), ("not-included", false)]);
+    // Named, it is read.
+    std::fs::write(dir.join("breaktest.yaml"), format!("{HEAD}include: [flows/, flows/.hidden.yaml]\n")).unwrap();
+    let loaded = checked(&dir);
+    assert!(loaded.diagnostics.is_empty(), "{:?}", codes(&loaded));
+    assert_eq!(loaded.plan.as_ref().unwrap().flows.keys().collect::<Vec<_>>(), ["main", ".hidden"]);
+    // An unsaved hidden file is left out the same way.
+    std::fs::write(dir.join("breaktest.yaml"), format!("{HEAD}include: [flows/]\n")).unwrap();
+    let mut buffers = Buffers::new();
+    buffers.insert(dir.join("flows/.new.yaml"), FLOW.into());
+    buffers.insert(dir.join("flows/.cache/deep.yaml"), FLOW.into());
+    let loaded = quiet(check_buffers(&dir, buffers));
+    assert_eq!(loaded.plan.as_ref().unwrap().flows.keys().collect::<Vec<_>>(), ["main"]);
+    assert_eq!(codes(&loaded).iter().filter(|(code, message)| *code == "not-included" && message.contains("`flows/.new.yaml`")).count(), 1, "{:?}", codes(&loaded));
+    // And so is one in a packed project.
+    let archive = dir.with_extension("btz");
+    let files: std::collections::BTreeMap<String, Vec<u8>> = ["flows/main.yaml", "flows/.hidden.yaml"].map(|f| (f.to_owned(), FLOW.as_bytes().to_vec())).into();
+    std::fs::write(&archive, bt_plan::archive::write("breaktest.yaml", format!("{HEAD}include: [flows/]\n").as_bytes(), &files, None, "test").unwrap()).unwrap();
+    let loaded = checked(&archive);
+    assert_eq!(loaded.plan.as_ref().unwrap().flows.keys().collect::<Vec<_>>(), ["main"]);
+    assert!(codes(&loaded).iter().any(|(code, message)| *code == "not-included" && message.contains("`flows/.hidden.yaml`")), "{:?}", codes(&loaded));
+    std::fs::remove_file(archive).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn yaml_extensions_and_names_ignore_case_like_the_file_system() {
+    let dir = scratch("case", &format!("{HEAD}include: [flows/]\n"), &[("flows/UP.YAML", FLOW), ("flows/main.Yml", FLOW)]);
+    let loaded = checked(&dir);
+    assert!(loaded.diagnostics.is_empty(), "{:?}", codes(&loaded));
+    assert_eq!(loaded.plan.as_ref().unwrap().flows.keys().collect::<Vec<_>>(), ["UP", "main"]);
+    // Only a file system that ignores case finds `main.Yml` for `Main.yml`.
+    if dir.join("flows/MAIN.YML").exists() {
+        std::fs::write(dir.join("breaktest.yaml"), format!("{HEAD}include: [flows/Main.yml, Flows/UP.yaml]\n")).unwrap();
+        let loaded = checked(&dir);
+        assert!(loaded.diagnostics.is_empty(), "{:?}", codes(&loaded));
+        assert_eq!(loaded.plan.as_ref().unwrap().flows.keys().collect::<Vec<_>>(), ["main", "UP"]);
+        std::fs::write(dir.join("breaktest.yaml"), format!("{HEAD}include: [Flows/]\n")).unwrap();
+        let loaded = checked(&dir);
+        assert!(loaded.diagnostics.is_empty(), "{:?}", codes(&loaded));
+        assert_eq!(loaded.plan.as_ref().unwrap().flows.len(), 2);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn links_stay_inside_the_project() {
+    let dir = scratch("links", &format!("{HEAD}include: [flows/]\n"), &[("flows/main.yaml", FLOW), ("parts/flows/inside.yaml", FLOW)]);
+    let outside = dir.with_extension("outside");
+    let _ = std::fs::remove_dir_all(&outside);
+    std::fs::create_dir_all(outside.join("flows")).unwrap();
+    std::fs::write(outside.join("flows/x.yaml"), FLOW).unwrap();
+    std::os::unix::fs::symlink(outside.join("flows/x.yaml"), dir.join("flows/evil.yaml")).unwrap();
+    std::os::unix::fs::symlink("../parts/flows/inside.yaml", dir.join("flows/linked.yaml")).unwrap();
+    std::os::unix::fs::symlink(outside.join("flows"), dir.join("away")).unwrap();
+    let loaded = checked(&dir);
+    assert_eq!(loaded.plan.as_ref().unwrap().flows.keys().collect::<Vec<_>>(), ["linked", "main"]);
+    let found = codes(&loaded);
+    assert_eq!(found.iter().map(|(code, _)| *code).collect::<Vec<_>>(), ["include-path"], "{found:?}");
+    assert!(found[0].1.contains("`flows/evil.yaml` leads outside the project folder"), "{found:?}");
+    std::fs::write(dir.join("breaktest.yaml"), format!("{HEAD}include: [away/, 'away/*.yaml', flows/main.yaml]\n")).unwrap();
+    let loaded = checked(&dir);
+    assert_eq!(loaded.plan.as_ref().unwrap().flows.keys().collect::<Vec<_>>(), ["main"]);
+    let found = codes(&loaded);
+    assert_eq!(found.iter().filter(|(code, message)| *code == "include-path" && message.contains("leads outside")).count(), 2, "{found:?}");
+    std::fs::remove_dir_all(outside).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
