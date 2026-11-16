@@ -346,7 +346,7 @@ fn main() -> ExitCode {
                 Err(e) => { eprintln!("{e}"); ExitCode::FAILURE }
             }
         }
-        Command::Guide {} => { match format { Format::Text => print!("{}", bt_agent::GUIDE), Format::Json => println!("{}", serde_json::json!({"guide":bt_agent::GUIDE})) }; ExitCode::SUCCESS }
+        Command::Guide {} => { match format { Format::Text => print!("{}{}", bt_agent::GUIDE, bt_agent::REFERENCE), Format::Json => println!("{}", serde_json::json!({"guide":format!("{}{}", bt_agent::GUIDE, bt_agent::REFERENCE)})) }; ExitCode::SUCCESS }
         Command::InitAgent { directory, allow_scripts } => {
             match std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| bt_agent::init_agent(&directory, &exe, allow_scripts)) {
                 Ok(v) => { println!("{v}"); ExitCode::SUCCESS }

@@ -1326,6 +1326,27 @@ Validation uses the current buffer even when unsaved, and shares captured output
 the agent and Studio's results panel. See [agent chat](AGENT-CHAT.md) for setup and
 verification, and [WP10 results](WP10-RESULTS.md) for the core MCP tool inventory.
 
+### Reading a validation run
+Agent clients cut long tool results, and the failure is nearly always at the end of a run, so
+the server never hands back the raw events at once. `run_status` is a digest of a few KB: counts,
+`firstFailure` (error, status, method, URL, `rec`, start of the response body), `failures`,
+`summary` rows with errors, `unfinishedRequest` (a request the run ended in), the engine's own
+messages (`log`) and the last events. Each event has an `index`: `run_events` lists lines
+(`failedOnly`, `query`, `type`, `from`/`limit`), `run_event` reads one with its bodies in windows
+(`maxBodyBytes`, `bodyOffset`) and the variables after the request, `response_search` returns
+snippets per field in run order. The capture keeps the whole run: wire detail is dropped first
+from passed requests (past 48 MiB), failures and the end are kept; Studio's Results panel gets
+the events within its bridge limit, failures' detail first.
+
+`recorded_compare` compares the run with the store of recordings: without `index`, every request
+whose status, path or redirect differs from its recording, in run order; with `index`, method,
+path, query, status, header and body differences, and `staleValues`: values the request sent
+that an earlier request's recorded response returned but its response in this run did not,
+with that request's place and the value the run returned instead. `recorded_get` reads a
+recording. `guide` returns the full agent reference (syntax, tools, repair recipe); its plan
+example is checked by a test. `feature_doc` without topic and `schema` without `definition`
+return contents lists.
+
 
 ### Imported string replacement and CSV column selection
 
