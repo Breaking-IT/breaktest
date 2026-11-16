@@ -5,7 +5,7 @@
 
 use bt_engine::{Options, Summary};
 use bytes::Bytes;
-use http_body_util::Full;
+use http_body_util::{BodyExt, Full};
 use hyper::{Response, service::service_fn};
 use hyper_util::rt::TokioIo;
 use std::path::PathBuf;
@@ -86,11 +86,16 @@ fn fixture_with(defaults: &str, body: &str) -> Fixture {
                                 log.lock().unwrap().push((r.uri().to_string(), cookie));
                                 let slow = r.uri().path() == "/slow";
                                 let response = respond(r.uri().path());
+                                let echo = if r.uri().path() == "/echo" { Some(r.into_body()) } else { None };
                                 async move {
                                     if slow {
                                         tokio::time::sleep(std::time::Duration::from_secs(10))
                                             .await;
                                     }
+                                    let response = if let Some(body) = echo {
+                                        Response::builder().header("content-type", "application/json")
+                                            .body(Full::new(body.collect().await.unwrap().to_bytes())).unwrap()
+                                    } else { response };
                                     Ok::<_, std::convert::Infallible>(response)
                                 }
                             }),
@@ -678,4 +683,18 @@ fn rejection_settled_by_another_user_keeps_its_original_owner() {
     let summary=run(&f);
     assert_eq!(summary.script_errors,1);assert_eq!(summary.errors(),0);
     assert_eq!(paths(&f),vec!["/rejector-done"]);
+}
+
+#[test]
+fn cached_request_templates_preserve_changing_bodies_and_header_values() {
+    let f=js(r#"
+        for(let n=0;n<3;n++) {
+            const text=String(n).repeat(16384);
+            const r=await vu.post('/echo',{json:{n,text},headers:{Cookie:'n='+n},response:'keep',check:{status:200}});
+            if(r.json().n!==n||r.json().text!==text)throw new Error('cached request body is stale');
+        }
+    "#);
+    let summary=run(&f);assert_clean(&summary);assert_eq!(summary.requests(),3);
+    let seen=f.seen.lock().unwrap();
+    assert_eq!(seen.iter().map(|(_,cookie)|cookie.as_str()).collect::<Vec<_>>(),vec!["n=0","n=1","n=2"]);
 }
