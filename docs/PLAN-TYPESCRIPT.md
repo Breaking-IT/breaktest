@@ -1,0 +1,70 @@
+# TypeScript migration: current plan
+
+Updated 2026-11-16. **Gate 2: REVISE. Stop feature expansion.** The implementation exists,
+but measured performance fails the agreed budgets and the substantial-recording Studio
+gate has not passed. YAML remains the production baseline and must not be retired.
+
+The [steering review](typescript/STEERING-REVIEW.md) determines the order below. Work already
+implemented beyond earlier gates is retained for review; its existence does not waive those
+gates or authorize further producers, forms, packaging or compatibility features.
+
+## Required order
+
+1. **Isolate the implementation in reviewable history.** Work on the dedicated
+   `breaktest-rs-typescript-gate2` checkout. Create logical loader, runtime, CLI, Studio and
+   producer commits; preserve unrelated changes in the original checkout. Remove incidental
+   formatter churn. Preserve prototype evidence through a referenced commit rather than a
+   large tracked tarball. Record the source/binary identities used by each comparison.
+2. **Check the YAML path before optimizing TypeScript.** Run identical cheap-HTTP and mixed-
+   HTTPS YAML fixtures against baseline HEAD and the isolated implementation. Existing
+   same-binary TS/YAML comparisons cannot detect regressions introduced into shared native
+   code. Explain or fix shared-code regressions before trusting either column.
+3. **Profile and reduce measured runtime costs.** Use Instruments or samply and allocation
+   evidence. Investigate promise hooks/context propagation, JSON conversion and shape-cache
+   cloning, native-only response handles, ownership tracking and settlement batching in the
+   order set by the review. Treat suspected costs as hypotheses until profiled. Recheck
+   correctness and measure cheap native-only requests after each bounded change, then mixed
+   HTTPS. Preserve the recorded budgets; if they remain unattainable, document revise/stop.
+4. **Run the actual Studio gate.** Use a real recording of hundreds of requests, such as
+   `stl_lotkopen`, through recorder → TypeScript → Studio edits → validation → comparison.
+   Exercise correlation, reordering, imported helper extraction, variables and formatting;
+   preserve comments, recording IDs and result attribution. Include repeated helpers,
+   same-line requests, nested transactions and unsupported code. Revision guards must reject
+   stale edits. Record the observed workflow and failures, not just AST unit-test results.
+5. **Review Gate 2 again.** Decide proceed, revise or stop from the baseline comparison,
+   profiles, performance measurements and real Studio evidence. A missing measurement or
+   platform is an unmet gate. Only an explicit proceed decision reopens later phase work.
+
+Do not run builds, tests or competing benchmark workloads on a measurement host while a
+controlled run is active. Validate each implementation change before its measured run.
+
+## Current evidence
+
+- Five paired mixed-HTTPS runs: **+26.9% CPU/request, +38.2% average RSS and +42.4% peak RSS**
+  versus YAML in the same binary. All three corresponding gates fail.
+- Cheap native-only HTTP: roughly **+76% CPU/request** and **54% of YAML throughput** at the
+  measured unpaced operating point. The throughput point is not a saturation plateau.
+- A completed TypeScript-only 30-minute soak passes the local RSS-growth limit. It does not
+  establish a paired YAML comparison or overturn CPU/RSS cost failures.
+- The existing verification snapshot is **464 Rust tests, 308 Studio tests and four strict
+  TS example checks**. These prove neither the missing real Studio gate nor performance.
+
+See [results and exact revision limits](../benches/typescript/RESULTS.md) and
+[fixed acceptance budgets](typescript/GATE-0-REVIEW.md). Linux x86-64/ARM, independent
+scheduler/arrival metrics and other unmeasured acceptance cases remain required.
+
+## Document ownership
+
+- [Design](typescript/DESIGN.md): rationale, authoring model and architectural boundaries.
+- [Implementation status](typescript/IMPLEMENTATION.md): package inventory, verified behavior
+  and outstanding acceptance. Update that page rather than duplicating status here.
+- [Execution contract](typescript/EXECUTION-CONTRACT.md): authoritative lifecycle, error,
+  ownership, after-hook and response-lifetime semantics.
+- [Phase 0 signatures](typescript/api.d.ts) and [current declarations](../packages/breaktest/index.d.ts):
+  contract fixture and implemented authoring surface respectively.
+- [Baseline provenance](typescript/BASELINE.md), [integration review](typescript/INTEGRATION-REVIEW.md)
+  and [steering review](typescript/STEERING-REVIEW.md): evidence and required follow-up.
+
+YAML retirement (TS-15) stays on hold until runtime, project, producer and Studio parity,
+all required performance gates and the exact retirement revision are accepted. Temporary
+dual-format support enables comparison; it is not a commitment to permanent dual authoring.
