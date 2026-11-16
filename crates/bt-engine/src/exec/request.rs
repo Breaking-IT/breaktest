@@ -1,6 +1,7 @@
 //! Sending a request: preparing it, sending, recording the result.
 
 use super::*;
+use super::inspect::is_binary;
 
 /// Form encoding of already-encoded bytes: letters, digits and `*-._` stay, a space becomes
 /// `+`, everything else `%XX`.
@@ -20,7 +21,7 @@ pub(super) fn quote(text: &str) -> String {
 }
 
 /// How much of a body the results keep: 64 KiB.
-const SHOWN_BODY: usize = 64 * 1024;
+pub(super) const SHOWN_BODY: usize = 64 * 1024;
 
 /// The character set a `Content-Type` value names (`text/html; charset=ISO-8859-1`), when it
 /// names one this build knows.
@@ -236,7 +237,7 @@ impl<'p> User<'p> {
         let texts = if (!ok && self.recorder.borrow().rows.is_some()) || inspect {
             // A validation run for the Studio: the variables as this request left them.
             if inspect && report {
-                self.inspect_after(request);
+                self.inspect_after(request, prepared.as_ref());
             }
             let url = prepared.as_ref().map(|p| p.url.to_string()).unwrap_or_default();
             // What really went over the wire when the client kept it; otherwise put together
@@ -263,7 +264,7 @@ impl<'p> User<'p> {
                 let charset = response.as_ref().and_then(|r| r.headers.get(http::header::CONTENT_TYPE)).and_then(|v| v.to_str().ok()).and_then(charset_of);
                 (
                     response.as_ref().filter(|r| !r.body.is_empty()).map(|r| decode_text(&r.body, charset.unwrap_or(encoding_rs::UTF_8), SHOWN_BODY)),
-                    prepared.as_ref().filter(|p| !p.body.is_empty()).map(|p| decode_text(&p.body, request.encoding.unwrap_or(encoding_rs::UTF_8), SHOWN_BODY)),
+                    prepared.as_ref().filter(|p| !p.body.is_empty() && !is_binary(&p.body[..p.body.len().min(SHOWN_BODY)], request.encoding)).map(|p| decode_text(&p.body, request.encoding.unwrap_or(encoding_rs::UTF_8), SHOWN_BODY)),
                 )
             } else {
                 (

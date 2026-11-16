@@ -1367,7 +1367,19 @@ When variables are inferred from the header, the existing exact-width check rema
 `bt validate plan.yaml` (including Studio’s Validate action) runs each flow of the plan
 once with one user, whether the plan has tests or not; `--test` limits it to the flows of
 that test. Each flow runs under its own `profile`, or the default one; `--profile` replaces
-both. It does not add a test to the YAML. Load runs always need `--test`, which must name
+both. It does not add a test to the YAML.
+
+A validation run skips all think time, `think` steps, transaction `delay` and `pacing` and retry
+waits, and runs as fast as it can. `bt validate --think-time` waits for them as a load run
+would (a `maxRate` limit is still not waited for). Studio's `start` command takes an optional
+`thinkTime` for this; the interface has no switch for it yet.
+
+With `--events`, each request's `sample` event carries the request as sent: `method`, `url`,
+`requestHeaders` (the head as it went on the wire: request line, or HTTP/2 pseudo-headers,
+then one `name: value` per line in order, repeats and cookies included), `requestBody` (text
+in the request's character set, at most the first 64 KiB), `requestBodySize` (bytes),
+`requestBodyTruncated` (only when cut) and, for a body that is not UTF-8 text,
+`requestBodyBase64` (first 64 KiB) with `requestBody` null. Load runs always need `--test`, which must name
 an existing test.
 
 ## Pack a plan (WP16)
