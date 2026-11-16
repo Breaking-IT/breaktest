@@ -14,9 +14,11 @@ const containers = new Set(["flow", "fragment", "transaction", "parallel", "back
 export function movable(node: TreeNode): boolean {
   // A flow or shared block that is a whole file of a project has nowhere to move to.
   if (!node.path.length) return false;
+  if (node.path[0] === "@ts") return ["request", "transaction", "parallel", "think"].includes(node.kind);
   return [...named, "workload"].includes(node.kind) || /^\d+$/.test(node.path.at(-2) ?? "");
 }
 export function accepts(source: TreeNode, target: TreeNode, placement: Placement): boolean {
+  if (source.path[0] === "@ts" || target.path[0] === "@ts") return source.path[0] === "@ts" && target.path[0] === "@ts" && placement !== "inside" && movable(source) && movable(target);
   if (!movable(source) || source.path.every((s, i) => target.path[i] === s)) return false;
   if (named.includes(source.kind)) return placement !== "inside" && source.kind === target.kind;
   if (source.kind === "workload") return placement === "inside" ? target.kind === "test" : target.kind === "workload";
@@ -161,6 +163,7 @@ export function insertFileOf(target: { file?: string | null } | null, kind: stri
   return planLevel(kind) ? "" : target?.file ?? "";
 }
 export function canInsert(target: TreeNode | null): boolean {
+  if (target?.path[0] === "@ts") return false;
   return !!target && (containers.has(target.kind) || target.kind === "if" || /^\d+$/.test(target.path.at(-2) ?? ""));
 }
 /** `flow` is the flow a new test starts with (in a project flows are files, not in this text). */
@@ -210,6 +213,7 @@ export const elementGroups = [
   {label: 'Data and configuration', kinds: ['csv', 'set', 'counter', 'random', 'include', 'call']},
 ];
 export function canDisable(node: TreeNode | null): boolean {
+  if (node?.path[0] === "@ts") return false;
   return !!node && /^\d+$/.test(node.path.at(-2) ?? '') && node.kind !== 'workload';
 }
 export function toggleEnabled(text: string, node: TreeNode): string {
@@ -226,6 +230,7 @@ export function toggleEnabled(text: string, node: TreeNode): string {
 
 /** Whether a node can be taken out of its file: steps, workloads and named items. */
 export function canRemove(node: TreeNode | null): boolean {
+  if (node?.path[0] === "@ts") return false;
   if (!node || !node.path.length) return false;
   if (node.kind === "workload") return true;
   if (named.includes(node.kind)) return node.path.length === collectionOf[node.kind].length + 1;
@@ -249,6 +254,7 @@ export function removeNode(text: string, node: TreeNode): string {
 }
 /** Whether a node can be copied in place: any step. */
 export function canDuplicate(node: TreeNode | null): boolean {
+  if (node?.path[0] === "@ts") return false;
   return !!node && /^\d+$/.test(node.path.at(-2) ?? "");
 }
 /** Puts a copy of a step right after it. The copy's requests carry no `rec`: a recording

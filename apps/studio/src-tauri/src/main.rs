@@ -402,9 +402,9 @@ mod project_tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
-    fn a_project_folder_opens_at_its_manifest_and_checks_unsaved_files() {
+    fn a_legacy_project_opens_and_checks_unsaved_files() {
         let shop = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/shop");
-        let opened = open_plan(shop.to_string_lossy().into_owned()).unwrap();
+        let opened = open_plan(shop.join("breaktest.yaml").to_string_lossy().into_owned()).unwrap();
         assert!(opened.path.ends_with("breaktest.yaml"), "{}", opened.path);
         assert!(opened.checked.diagnostics.is_empty(), "{:?}", opened.checked.diagnostics);
         assert!(opened.checked.root.is_some());

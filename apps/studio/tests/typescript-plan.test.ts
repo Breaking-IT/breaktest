@@ -1,0 +1,74 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { typescriptOutline, editTypeScriptProperty, replaceTypeScriptNode, moveTypeScriptStatement } from "../src/lib/typescript-plan.ts";
+const source = `import { flow } from "breaktest";
+export default flow({name: "Recorded"}, async vu => {
+  // First request comment
+  await vu.get("/one", { name: "One", rec: "r1", after(response, sample) { sample.fail("bad"); } });
+  await vu.parallel([
+    () => vu.get("/two", {name: "Two"}),
+    async () => { await vu.get("/three", {name: "Three"}); }
+  ], {concurrency: 2});
+  await Promise.all([vu.get("/four")]);
+});`;
+test("structured TypeScript outline preserves after/parallel and unsupported code", () => {
+  const checked=typescriptOutline(source);
+  assert.equal(checked.diagnostics.length,0);
+  const flow=checked.outline[0];
+  assert.equal(flow.kind,"flow"); assert.equal(flow.children[0].kind,"request");
+  assert.equal(flow.children[0].children[0].label,"After response");
+  assert.equal(flow.children[1].children.length,2);
+  assert.equal(flow.children[2].kind,"code");
+});
+test("property edit preserves surrounding comments and rejects stale/unsafe edits", () => {
+  const node=typescriptOutline(source).outline[0].children[0];
+  const next=editTypeScriptProperty(source,source,node,"name",'"Renamed"');
+  assert.ok(next.includes('// First request comment')); assert.ok(next.includes('rec: "r1"'));
+  assert.ok(next.includes('sample.fail("bad")'));
+  assert.throws(()=>editTypeScriptProperty(source+'\n',source,node,"name",'"New"'),/changed/);
+  const spread=source.replace('name: "One",','...options, name: "One",');
+  assert.throws(()=>editTypeScriptProperty(spread,spread,typescriptOutline(spread).outline[0].children[0],"name",'"New"'),/Computed/);
+});
+test("after code edits and same-line calls use independent spans", () => {
+  const node=typescriptOutline(source).outline[0].children[0].children[0];
+  const next=replaceTypeScriptNode(source,source,node,'after(response, sample) { sample.fail("changed"); }');
+  assert.ok(next.includes('sample.fail("changed")'));
+  const line='export default flow({}, async vu => { await vu.get("/a", {}); await vu.get("/b", {}); });';
+  const nodes=typescriptOutline(line).outline[0].children;
+  assert.notDeepEqual(nodes[0].path,nodes[1].path);
+});
+test("substantial recording reorders sibling requests without losing comments or IDs", () => {
+  const recording='export default flow({name:"Large"}, async vu => {\n'+Array.from({length:300},(_,i)=>`// Request ${i}\nawait vu.get("/${i}", {name:"Request ${i}", rec:"r${i}"});`).join('\n')+'\n});';
+  const nodes=typescriptOutline(recording).outline[0].children;
+  assert.equal(nodes.length,300);
+  const moved=moveTypeScriptStatement(recording,recording,nodes[0],nodes[299],"after");
+  assert.equal(typescriptOutline(moved).outline[0].children.length,300);
+  assert.ok(moved.indexOf('rec:"r299"') < moved.indexOf('rec:"r0"'));
+  assert.ok(moved.includes('// Request 0'));
+});
+
+test("runtime call spans use UTF-8 bytes and reject stale source hashes", async () => {
+  const {locateTypeScriptCall}=await import('../src/lib/typescript-plan.ts');
+  const source='// café\nexport default flow({}, async vu => { await vu.get("/a", {}); await vu.get("/b", {}); });';
+  const call='vu.get("/b", {})', start=source.indexOf(call);
+  const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(source))),b=>b.toString(16).padStart(2,'0')).join('');
+  const path=['@ts','flow.ts',String(new TextEncoder().encode(source.slice(0,start)).length),String(new TextEncoder().encode(source.slice(0,start+call.length)).length),hash];
+  assert.equal((await locateTypeScriptCall(source,path))?.label,'GET "/b"');
+  assert.equal(await locateTypeScriptCall(source+'\n',path),null);
+});
+
+test("recorded response selections add native rules while preserving comments and after", async()=>{
+  const {addTypeScriptResponseRule}=await import('../src/lib/typescript-plan.ts');
+  let text=source, node=typescriptOutline(text).outline[0].children[0];
+  text=addTypeScriptResponseRule(text,text,node,{kind:'assert',value:{contains:'Expected'},label:'body check'}).text;
+  node=typescriptOutline(text).outline[0].children[0];
+  text=addTypeScriptResponseRule(text,text,node,{kind:'extract',name:'token',value:{jsonpath:'$.token'},label:'token'}).text;
+  assert.ok(text.includes('"check"')||text.includes('check:'));assert.ok(text.includes('$.token'));
+  assert.ok(text.includes('// First request comment'));assert.ok(text.includes('sample.fail("bad")'));
+  assert.equal(typescriptOutline(text).diagnostics.length,0);
+});
+test("try catch finally and switch expose nested native requests", () => {
+  const result=typescriptOutline(`export default flow({},async vu=>{try{await vu.get('/a')}catch(error){await vu.get('/b')}finally{switch(vu.iteration){case 1: await vu.get('/c');break;default:{await vu.get('/d')}}}})`);
+  const all=(nodes:any[]):any[]=>nodes.flatMap(n=>[n,...all(n.children)]);
+  assert.equal(all(result.outline).filter(n=>n.kind==='request').length,4);
+});
