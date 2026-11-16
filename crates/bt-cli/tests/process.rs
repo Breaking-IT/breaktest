@@ -669,6 +669,25 @@ fn validate_waits_for_think_time_only_with_think_time() {
 }
 
 #[test]
+fn validate_waits_for_throttle_steps_only_with_think_time() {
+    let (plan, _) = fixture();
+    // Three passes of a 1/s throttle step: the second and third wait a second each.
+    let yaml = std::fs::read_to_string(&plan).unwrap().replace("      - transaction:", "      - repeat: {count: 3, steps: [{throttle: 1/s}]}\n      - transaction:");
+    std::fs::write(&plan, yaml).unwrap();
+    let run = |extra: &[&str]| {
+        let started = Instant::now();
+        let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).args(extra).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        started.elapsed()
+    };
+    let skipped = run(&[]);
+    assert!(skipped < Duration::from_millis(1500), "default validation waited {skipped:?}");
+    let honoured = run(&["--think-time"]);
+    assert!(honoured >= Duration::from_millis(1900), "--think-time did not wait for the throttle step: {honoured:?}");
+    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn validation_events_carry_the_request_as_sent() {
     let (plan, _) = fixture();
     let yaml = std::fs::read_to_string(&plan).unwrap().replace(

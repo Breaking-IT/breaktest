@@ -55,8 +55,9 @@ enum Command {
         plan: PathBuf,
         #[command(flatten)]
         target: Target,
-        /// Wait for think steps, transaction delays and pacing as a load run would.
-        /// By default a validation run skips them and runs as fast as possible.
+        /// Wait for think time, `think` steps, transaction delays, pacing, retry waits and
+        /// `throttle` steps as a load run would. A workload's `maxRate` is never applied to a
+        /// validation run. By default a validation run skips them all and runs as fast as possible.
         #[arg(long)]
         think_time: bool,
     },
