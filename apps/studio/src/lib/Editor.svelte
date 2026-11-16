@@ -20,12 +20,16 @@
   import { tags } from "@lezer/highlight";
   import { collapseNamed, namedYamlFolding, revealLine } from "./yaml-fold";
   import type { Diagnostic } from "./backend";
+  import { diagnosticRange, hideRecordingIds, setShowRecordingIds } from "./yaml-rec-hide";
+  import { showRecordingIds, storeShowRecordingIds } from "./yaml-rec";
 
   // `project` (optional) lets hover, go-to-definition and completion see the other files of a
   // project and open them; without it the editor works on its own text only.
   let { text, diagnostics, onChange, project }: { text: string; diagnostics: Diagnostic[]; onChange: (text: string) => void; project?: EditorProject } = $props();
 
   let host: HTMLDivElement;
+  // Recording ids (`rec: h3b0`) are hidden in the text unless turned on; the file keeps them.
+  let showIds = $state(showRecordingIds());
   let view: EditorView | undefined;
   const readOnly = new Compartment();
   /** Escape ends a completion snippet or closes the completion list and nothing more. Without
@@ -106,6 +110,7 @@
           indentation.of(unitFor(text)),
           Prec.high(keymap.of(yamlIndentKeys)),
           namedYamlFolding,
+          hideRecordingIds(showIds),
           theme,
           syntaxHighlighting(colours),
           readOnly.of(EditorState.readOnly.of(false)),
@@ -140,13 +145,16 @@
 
   $effect(() => {
     if (!view) return;
-    const doc = view.state.doc;
+    const doc = view.state.doc, editor = view;
+    void showIds; // shown again where they point once the ids are shown or hidden
     const marks: Mark[] = diagnostics
       .filter((d) => d.line >= 1 && d.line <= doc.lines)
       .map((d) => {
         const line = doc.line(d.line);
-        const from = Math.min(line.from + Math.max(d.column - 1, 0), line.to);
-        return { from, to: Math.max(line.to, from), severity: d.severity, message: d.message, source: d.code };
+        const at = Math.min(line.from + Math.max(d.column - 1, 0), line.to);
+        // A diagnostic about a hidden recording id is shown on the line of its request.
+        const { from, to, hidden } = diagnosticRange(editor.state, at, Math.max(line.to, at));
+        return { from, to, severity: d.severity, message: hidden ? `${d.message} (line ${d.line}: recording id, hidden)` : d.message, source: d.code };
       });
     view.dispatch(setDiagnostics(view.state, marks));
   });
@@ -160,6 +168,12 @@
     if (focus) view.focus();
   }
 
+  function toggleIds() {
+    showIds = !showIds;
+    storeShowRecordingIds(showIds);
+    view?.dispatch({ effects: setShowRecordingIds.of(showIds) });
+  }
+
   export function focus() {
     view?.focus();
   }
@@ -171,6 +185,7 @@
     <button class="ghost" onclick={() => { if (view) { unfoldAll(view); view.dispatch({ effects: collapseNamed(view.state) }); } }}>Collapse all</button>
     <button class="ghost" onclick={() => { if (view) { unfoldAll(view); view.dispatch({ effects: collapseNamed(view.state, true) }); } }}>Collapse requests</button>
     <button class="ghost" onclick={() => { if (view) unfoldAll(view); }}>Expand all</button>
+    <label class="toggle" title="Requests imported from a HAR keep the id of their recording (rec: …). Hidden ids stay in the file."><input type="checkbox" checked={showIds} onchange={toggleIds} /> Show recording ids</label>
     <span>Collapsed steps keep their names</span>
   </div>
   <div class="editor" bind:this={host}></div>
@@ -180,6 +195,8 @@
   .yaml-editor { height: 100%; display: flex; flex-direction: column; min-height: 0; }
   .fold-toolbar { flex: none; display: flex; gap: 6px; align-items: center; padding: 4px 8px; border-bottom: 1px solid var(--line); overflow-x: auto; }
   .fold-toolbar button { font-size: 11px; padding: 3px 6px; }
+  .fold-toolbar .toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--dim); white-space: nowrap; cursor: pointer; }
+  .fold-toolbar .toggle input { accent-color: var(--accent); margin: 0; }
   .fold-toolbar span { font-size: 11px; color: var(--dim); margin-left: auto; white-space: nowrap; }
   :global(.cm-foldPlaceholder) { color: var(--accent); background: var(--select); border: 1px solid var(--line); font: inherit; padding: 0 6px; border-radius: 4px; }
   .editor {

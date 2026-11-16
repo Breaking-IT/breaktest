@@ -8,7 +8,7 @@ export function largePlan(requests: number): string {
   for (let t = 0; t * 5 < requests; t++) {
     out.push("      - transaction:", `          name: T${t}`, "          steps:");
     for (let i = t * 5; i < Math.min(requests, t * 5 + 5); i++) {
-      out.push("            - request:", `                name: R${i}`, `                path: /api/item/${i}`, "                headers:", "                  accept: application/json", `                  x-index: "${i}"`, "            - think: 1s");
+      out.push("            - request:", `                name: R${i}`, `                path: /api/item/${i}`, `                rec: ${(i * 2654435761 >>> 0).toString(36).slice(-4)}`, "                headers:", "                  accept: application/json", `                  x-index: "${i}"`, "            - think: 1s");
     }
   }
   return out.join("\n") + "\n";
