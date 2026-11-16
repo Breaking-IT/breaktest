@@ -1,13 +1,58 @@
 # BreakTest Engine
 
 A performance testing tool built for low memory and low CPU per request: a headless Rust
-engine (HTTP/1.1, HTTP/2, HTTP/3), git-friendly YAML plans with JavaScript for the logic YAML
-cannot express, results written to BreakTest DB and CSV, and a Tauri Studio on top.
+engine (HTTP/1.1, HTTP/2, HTTP/3), TypeScript-authored flows with native requests and checks,
+results written to BreakTest DB and CSV, and a Studio editor. YAML remains available while
+the TypeScript migration passes its correctness and performance gates.
 
 The command is `bt`. BreakTest is the platform; this is its engine and Studio.
 
 The plan and the decisions behind it are in [docs/PLAN.md](docs/PLAN.md); what comes next is in
 [docs/PLAN-NEXT.md](docs/PLAN-NEXT.md).
+
+## TypeScript authoring
+
+A project uses `breaktest.config.ts` with profiles and tests, plus imported `flow()` modules.
+See [the complete purchase example](examples/typescript) and
+[the implementation status and limitations](docs/typescript/IMPLEMENTATION.md).
+
+Migration performance gates have **not passed**. Five paired mixed-HTTPS runs measured
+TypeScript at +26.9% CPU/request, +38.2% average RSS and +42.4% peak RSS against the YAML
+path in the same binary. See [measured results and revision limits](benches/typescript/RESULTS.md);
+cheap-request and sustained-memory measurements are still in progress.
+
+```sh
+cargo build -p bt-cli
+bt check examples/typescript
+bt check examples/typescript --typecheck  # requires the project's TypeScript compiler
+bt studio examples/typescript           # browser Studio; assets must be built into bt
+bt validate examples/typescript --test smoke
+bt pack examples/typescript --output purchase.btz
+```
+
+Set the example's URL to a local test service before validation. `bt check` parses and
+checks imports without executing configuration; `--typecheck` additionally runs `tsc`.
+Resolved configuration is validated when running or packing. `bt init-types DIR` writes
+editor declarations and a `tsconfig.json` without overwriting existing files. The engine
+strips TypeScript itself; Node is not needed to execute a project.
+
+Use `vu.parallel([() => vu.get(...), ...])` for engine-owned concurrency. `Promise.all()`
+remains ordinary JavaScript composition. A synchronous `after(response, sample)` callback
+can call `sample.fail("reason")` to fail the original request before its result is published.
+Native-only requests need no response assignment; response data is accessed lazily. Body
+reads require `response: "keep"` and explicit `response.text()` or `response.json()`.
+
+`env(name, fallback)` sees explicit CLI configuration parameters, not ambient environment
+variables. These are non-secret build inputs and are serialized. Declare runtime secrets
+with `secrets: ["API_KEY"]` in the project, supply them with `--secrets runtime-secrets.json`,
+and read them with `vu.secret("API_KEY")`. Config-only `secret("API_KEY")` creates a native
+parameter reference for supported profile fields. Packed projects contain binding names,
+not their runtime values. The maintained [shop](examples/shop/README.md) and
+[uploads](examples/uploads/README.md) examples include TypeScript counterparts; historical
+YAML inputs remain in place for comparison.
+
+The status table below records the original YAML-engine work; the separate TypeScript
+implementation report tracks migration acceptance and remaining gaps.
 
 ## Status
 
@@ -33,7 +78,7 @@ require `--allow-scripts` and load runs require `--allow-load`.
 ## Try it
 
 ```bash
-cargo run -p bt-cli -- check examples/shop/shop.yaml
+cargo run -p bt-cli -- check examples/shop
 ```
 
 ```bash
