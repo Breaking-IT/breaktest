@@ -251,7 +251,7 @@ fn engine() -> PathBuf {
 }
 
 #[tauri::command]
-fn start(app: AppHandle, running: State<Running>, path: String, test: Option<String>, validate: bool, insecure: bool, csv: Option<String>, on_error: Option<String>) -> Result<(), String> {
+fn start(app: AppHandle, running: State<Running>, path: String, test: Option<String>, validate: bool, insecure: bool, csv: Option<String>, on_error: Option<String>, think_time: Option<bool>) -> Result<(), String> {
     let mut slot = running.0.lock().unwrap();
     if slot.is_some() {
         return Err("a run is already in progress or draining results".into());
@@ -267,6 +267,7 @@ fn start(app: AppHandle, running: State<Running>, path: String, test: Option<Str
         command.arg("--insecure");
     }
     if let Some(policy) = on_error { command.args(["--on-error", &policy]); }
+    if validate && think_time == Some(true) { command.arg("--think-time"); }
     let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("cannot start the engine ({}): {e}", engine.display()))?;
     let stdout = child.stdout.take().expect("stdout");
     let stderr = child.stderr.take().expect("stderr");

@@ -649,3 +649,50 @@ fn validation_events_carry_the_variables_after_each_request_and_what_it_changed(
     assert!(transaction.get("variables").is_none() && transaction.get("rec").is_none());
     std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn validate_waits_for_think_time_only_with_think_time() {
+    let (plan, _) = fixture();
+    let yaml = std::fs::read_to_string(&plan).unwrap().replace("      - transaction:", "      - think: 3s\n      - transaction:");
+    std::fs::write(&plan, yaml).unwrap();
+    let run = |extra: &[&str]| {
+        let started = Instant::now();
+        let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).args(extra).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        started.elapsed()
+    };
+    let skipped = run(&[]);
+    assert!(skipped < Duration::from_millis(2500), "default validation waited {skipped:?}");
+    let honoured = run(&["--think-time"]);
+    assert!(honoured >= Duration::from_secs(3), "--think-time did not wait: {honoured:?}");
+    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn validation_events_carry_the_request_as_sent() {
+    let (plan, _) = fixture();
+    let yaml = std::fs::read_to_string(&plan).unwrap().replace(
+        "- request: {name: Home, path: /}",
+        "- request: {name: Home, method: POST, path: /submit, headers: {X-Sent: hello}, body: 'a=1&b=2'}\n            - request: {name: Bin, method: POST, path: /bin, body: {file: bin.dat}}",
+    );
+    std::fs::write(&plan, yaml).unwrap();
+    std::fs::write(plan.parent().unwrap().join("bin.dat"), [0xff, 0x00, 0x80]).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).arg("--events").output().unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    let samples: Vec<serde_json::Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).filter(|e: &serde_json::Value| e["type"] == "sample" && e["kind"] == "request").collect();
+    assert_eq!(samples.len(), 2, "{text}{}", String::from_utf8_lossy(&output.stderr));
+    let first = &samples[0];
+    assert_eq!(first["method"], "POST");
+    assert!(first["url"].as_str().unwrap().ends_with("/submit"));
+    let head = first["requestHeaders"].as_str().unwrap().to_lowercase();
+    assert!(head.starts_with("post /submit http/1.1"), "{head}");
+    assert!(head.contains("x-sent: hello"), "{head}");
+    assert_eq!(first["requestBody"], "a=1&b=2");
+    assert_eq!(first["requestBodySize"], 7);
+    assert!(first.get("requestBodyBase64").is_none());
+    let binary = &samples[1];
+    assert!(binary["requestBody"].is_null());
+    assert_eq!(binary["requestBodyBase64"], "/wCA");
+    assert_eq!(binary["requestBodySize"], 3);
+    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
+}

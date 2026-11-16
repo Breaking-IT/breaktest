@@ -53,6 +53,14 @@ export type Sample = {
   responseHeaders: string | null;
   responseBody: string | null;
   requestBody?: string | null;
+  /** Validation runs: the request method as sent. */
+  method?: string | null;
+  /** Validation runs: size in bytes of the request body as sent (absent without a body). */
+  requestBodySize?: number | null;
+  /** Validation runs: `requestBody` holds only the first 64 KiB of a larger body. */
+  requestBodyTruncated?: boolean | null;
+  /** Validation runs: a body that is not UTF-8 text, as base64 (first 64 KiB); `requestBody` is then null. */
+  requestBodyBase64?: string | null;
   protocol?: string | null;
   /** The `rec` id of the request: its recording is in the store beside the plan. */
   rec?: string | null;
@@ -152,7 +160,7 @@ export interface Backend {
   /** Asks a yes/no question before something that cannot be undone. */
   confirm(message: string): Promise<boolean>;
   save(path: string, text: string): Promise<void>;
-  start(path: string, test: string | null, validate: boolean, csv: string | null, onError: string | null): Promise<void>;
+  start(path: string, test: string | null, validate: boolean, csv: string | null, onError: string | null, thinkTime?: boolean): Promise<void>;
   stop(): Promise<void>;
   onEvent(handler: (event: EngineEvent) => void): void;
   onLog(handler: (line: string) => void): void;
@@ -223,7 +231,7 @@ async function tauriBackend(): Promise<Backend> {
     deleteFile: (path) => invoke("delete_file", { path }),
     confirm: (message) => dialog.ask(message, { kind: "warning" }),
     save: (path, text) => invoke("save_plan", { path, text }),
-    start: (path, test, validate, csv, onError) => invoke("start", { path, test, validate, csv, onError, insecure: false }),
+    start: (path, test, validate, csv, onError, thinkTime = false) => invoke("start", { path, test, validate, csv, onError, thinkTime, insecure: false }),
     stop: () => invoke("stop"),
     onEvent: (handler) => void listen<EngineEvent>("bt-event", (e) => handler(e.payload)),
     onLog: (handler) => void listen<string>("bt-log", (e) => handler(e.payload)),
@@ -545,7 +553,7 @@ function previewBackend(): Backend {
     deleteFile: async (path) => { files.delete(path.replace(/^\.?\//, "")); },
     confirm: async (message) => window.confirm(message),
     save: async (path, text) => { if (path.startsWith(`${PREVIEW_PROJECT}/`)) { project.set(path, text); return; } if (path !== "preview.yaml") files.set(path.replace(/^\.?\//, ""), text); },
-    start: async (_path, _test, validate) => {
+    start: async (_path, _test, validate, _csv, _onError, _thinkTime = false) => {
       clearInterval(timer);
       if (validate) {
         onEvent({ type: "flow", name: "Browse" });

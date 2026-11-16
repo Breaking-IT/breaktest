@@ -34,6 +34,8 @@ pub use workload::*;
 pub struct Program {
     pub name: String,
     pub params: std::collections::HashMap<String, String>,
+    /// Validation runs skip think time, delays and pacing unless this is set.
+    pub think_time: bool,
     /// Variable name per slot.
     pub vars: Vec<String>,
     pub flows: IndexMap<String, Flow>,
@@ -349,6 +351,7 @@ pub fn compile_for(loaded: &Loaded, target: &Target) -> Result<Program, Vec<Stri
         response_timeout: http.response_timeout.map(|d| d.0).unwrap_or(RESPONSE_TIMEOUT),
         http_version: http.version.unwrap_or(m::HttpVersion::Auto),
         params: Default::default(),
+        think_time: false,
         csv_sources: if c.csv_sources == 0 { 0 } else { c.csv_sources + 1 },
         user_turns: c.user_turns,
         background: c.background,
