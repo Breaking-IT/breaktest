@@ -41,12 +41,6 @@ pub struct HttpSettings {
     /// Credentials sent to servers that ask for them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auth: Vec<Auth>,
-    /// Give every user a browser-like cache: unchanged resources are not fetched again.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache: Option<bool>,
-    /// Honor cache freshness headers (default true); false always revalidates.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cache_expires: Option<bool>,
     /// Certificate this client presents to servers that ask for one (mutual TLS).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_certificate: Option<ClientCertificate>,
@@ -74,8 +68,6 @@ impl HttpSettings {
             proxy: self.proxy.clone().or_else(|| base.proxy.clone()),
             hosts,
             auth: if self.auth.is_empty() { base.auth.clone() } else { self.auth.clone() },
-            cache: self.cache.or(base.cache),
-            cache_expires: self.cache_expires.or(base.cache_expires),
             client_certificate: self.client_certificate.clone().or_else(|| base.client_certificate.clone()),
         }
     }

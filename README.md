@@ -19,7 +19,7 @@ The plan and the decisions behind it are in [docs/PLAN.md](docs/PLAN.md); what c
 | 3. Scripting | JavaScript on V8 runs: `script` steps, `before`/`after` hooks, `if`, `while`. WP6 adds `result` for samples, response verdicts in `after` hooks, `crypto`, dates, `files`, `vu`, `cookies`, `xml`, `shared`, `stop`, browser-style globals (`atob`, `URL`, `TextEncoder`) and a script time limit (`scripts.timeout` on a profile); types in the Studio's `bt.d.ts` |
 | 4. BreakTest DB writer | `bt run --db-url ...` writes requests, transactions, failed-request details and virtual users, verified by reading a run back from the real store. CSV samples can be written alongside the DB sink using `--csv`. Live aggregates stream to Studio. Not yet: generator CPU/memory metrics |
 | 5. HTTP/3 | Works: `version: "3"` forces it, `auto` upgrades after a server advertises it (Alt-Svc). Uses quinn and h3 untuned: about 69 KB per user |
-| 6. Studio | [WP9](docs/WP9-RESULTS.md) adds forms for WP1–WP5 settings, workload stages, nested assertions, extractors, native step menus and function hints. First version runs: outline, YAML-mode with live checks, UI-mode forms that write back to the YAML, Validate with a request inspector, Run with live results, shortcuts and a command palette. A Settings form for connections, proxy, fixed host addresses, authorization, cache and client certificate; a light/dark/system theme switch; a HAR import wizard, collapsible outline branches, resizable panels and docked/floating results. Drag/drop reorders steps and moves them between groups; request forms use tabs and YAML folds keep step names visible. Right-click inserts supported steps and creates new test plans. Not yet: multi-file editing, installers |
+| 6. Studio | [WP9](docs/WP9-RESULTS.md) adds forms for WP1–WP5 settings, workload stages, nested assertions, extractors, native step menus and function hints. First version runs: outline, YAML-mode with live checks, UI-mode forms that write back to the YAML, Validate with a request inspector, Run with live results, shortcuts and a command palette. A Settings form for connections, proxy, fixed host addresses, authorization and client certificate; a light/dark/system theme switch; a HAR import wizard, collapsible outline branches, resizable panels and docked/floating results. Drag/drop reorders steps and moves them between groups; request forms use tabs and YAML folds keep step names visible. Right-click inserts supported steps and creates new test plans. Not yet: multi-file editing, installers |
 | 7. Recorder | [WP8](docs/FEATURES.md#recording-curl-import-and-correlation-wp8): HAR import (`bt import-har`, and the wizard in the Studio), curl import (`bt import-curl`, Studio paste box), the recording proxy (`bt record`, HTTP/1.1 and HTTP/2, local CA, Studio Record tab with transaction markers), and correlation: 81 predefined rules applied by HAR, recording and BreakTest-archive JMX import, a review step in the wizard, custom rule files, generic candidates off by default. Not yet: WebSocket recording |
 
 ## Coding agents
@@ -168,12 +168,12 @@ profiles:
       proxy: { url: http://proxy.example.com:3128, username: u, password: p, exclude: [localhost, .internal] }
       hosts: { shop.example.com: 10.0.0.5 }          # fixed address instead of DNS
       auth: [{ url: https://shop.example.com/admin, username: anna, password: secret, mechanism: digest }]
-      cache: true                                    # per user: conditional requests, max-age
       clientCertificate: { cert: certs/client.pem, key: certs/client.key }
 ```
 
-A response a user still holds fresh in its cache is not requested again and is reported with
-status 304. Embedded resources are not fetched.
+There is no browser cache: every request is sent as written, every time. Recorded headers
+such as `If-None-Match`, `If-Modified-Since` and `Cache-Control` are sent as they are; the
+engine adds, drops and interprets none of them. Embedded resources are not fetched.
 
 `bt check` reads a plan and the files it includes and reports everything it can find wrong
 without running it, each with file, line and column. `--format json` gives the same list to

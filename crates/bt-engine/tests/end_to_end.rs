@@ -431,7 +431,7 @@ tests:
 }
 
 #[test]
-fn authorization_and_cache_work_per_user() {
+fn authorization_works_per_user() {
     let yaml = r#"
 version: 3
 name: Managers
@@ -439,7 +439,6 @@ profiles:
   local:
     http:
       baseUrl: BASE
-      cache: true
       auth:
         - {url: BASE/auth/basic, username: '${user}', password: secret}
         - {url: BASE/auth/digest, username: anna, password: secret, mechanism: digest}
@@ -450,10 +449,6 @@ flows:
       - request: {name: Basic, path: /auth/basic, assert: [{jsonpath: $.user, equals: anna}]}
       - request: {name: Digest, path: /auth/digest, assert: [{jsonpath: $.user, equals: anna}]}
       - request: {name: Digest again, path: /auth/digest, assert: [{status: 200}]}
-      - request: {name: Tag first, path: /cached/tag, assert: [{status: 200}]}
-      - request: {name: Tag again, path: /cached/tag, assert: [{status: 304}]}
-      - request: {name: Fresh first, path: /cached/fresh, assert: [{status: 200}]}
-      - request: {name: Fresh again, path: /cached/fresh, assert: [{status: 304}]}
       - request: {name: No credentials here, path: /api/home, assert: [{status: 200}]}
 tests:
   one: {duration: 30s, flows: [{flow: main, loops: 1}]}
@@ -461,7 +456,71 @@ tests:
     .replace("BASE", &server());
     let summary = run("managers", &yaml, options());
     assert_eq!(summary.errors(), 0, "{summary}");
-    assert_eq!(summary.requests(), 8);
+    assert_eq!(summary.requests(), 4);
+}
+
+/// BreakTest does not emulate a browser cache: every request reaches the server as written,
+/// every iteration. Conditional headers are ordinary headers; none are added or dropped.
+#[test]
+fn conditional_requests_are_sent_as_written_every_iteration() {
+    let yaml = r#"
+version: 3
+name: As recorded
+profiles:
+  local:
+    http: {baseUrl: BASE}
+flows:
+  main:
+    steps:
+      - request: {name: Tag without validator, path: /conditional/tag, assert: [{status: 200}]}
+      - request: {name: Tag again without validator, path: /conditional/tag, assert: [{status: 200}]}
+      - request: {name: Tag with validator, path: /conditional/tag, headers: {If-None-Match: '"v1"'}, assert: [{status: 304}]}
+      - request: {name: Fresh, path: /conditional/fresh, assert: [{status: 200}]}
+      - request: {name: Fresh again, path: /conditional/fresh, assert: [{status: 200}]}
+      - request:
+          name: Headers as written
+          path: /headers
+          headers: {If-None-Match: '"v1"', If-Modified-Since: 'Tue, 10 Nov 2026 10:00:00 GMT', Cache-Control: max-age=0}
+          assert:
+            - {jsonpath: "$['if-none-match']", equals: '"v1"'}
+            - {jsonpath: "$['if-modified-since']", equals: 'Tue, 10 Nov 2026 10:00:00 GMT'}
+            - {jsonpath: "$['cache-control']", equals: max-age=0}
+      - request:
+          name: Nothing added
+          path: /headers
+          assert:
+            - {not: {jsonpath: "$['if-none-match']"}}
+            - {not: {jsonpath: "$['if-modified-since']"}}
+tests:
+  one: {duration: 30s, flows: [{flow: main, loops: 3}]}
+"#
+    .replace("BASE", &server());
+    let summary = run("as-recorded", &yaml, options());
+    assert_eq!(summary.errors(), 0, "{summary}");
+    for name in ["Tag without validator", "Tag again without validator", "Tag with validator", "Fresh", "Fresh again", "Headers as written", "Nothing added"] {
+        assert_eq!(count(&summary, Kind::Request, name), (3, 0), "{name}\n{summary}");
+    }
+}
+
+/// The browser-cache settings were removed; a plan that still has one says what to do.
+#[test]
+fn removed_cache_settings_fail_with_a_clear_message() {
+    let plans = [
+        ("profiles.local.http.cache", "profiles:\n  local:\n    http: {baseUrl: http://x.test, cache: true}\nflows:\n  main:\n    steps:\n      - request: {path: /}\n", "cache"),
+        ("profiles.local.http.cacheExpires", "profiles:\n  local:\n    http: {baseUrl: http://x.test, cacheExpires: false}\nflows:\n  main:\n    steps:\n      - request: {path: /}\n", "cacheExpires"),
+        ("flows.main.overrides.http.cache", "profiles:\n  local:\n    http: {baseUrl: http://x.test}\nflows:\n  main:\n    overrides: {http: {cache: true}}\n    steps:\n      - request: {path: /}\n", "cache"),
+        ("flows.main.overrides.http.cacheExpires", "profiles:\n  local:\n    http: {baseUrl: http://x.test}\nflows:\n  main:\n    overrides: {http: {cacheExpires: true}}\n    steps:\n      - request: {path: /}\n", "cacheExpires"),
+        ("flows.main.steps[0].request.cache", "profiles:\n  local:\n    http: {baseUrl: http://x.test}\nflows:\n  main:\n    steps:\n      - request: {path: /, cache: false}\n", "cache"),
+        ("flows.main.steps[0].request.cacheExpires", "profiles:\n  local:\n    http: {baseUrl: http://x.test}\nflows:\n  main:\n    steps:\n      - request: {path: /, cacheExpires: false}\n", "cacheExpires"),
+    ];
+    for (place, body, key) in plans {
+        let yaml = format!("version: 3\nname: Old\n{body}tests:\n  one: {{duration: 1s, flows: [{{flow: main, loops: 1}}]}}\n");
+        let loaded = bt_plan::check_text(std::path::Path::new("/tmp/bt-removed-cache.yaml"), &yaml);
+        let expected = format!("`{key}` was removed: BreakTest no longer emulates a browser cache; delete this key");
+        let found = loaded.diagnostics.iter().find(|d| d.severity == bt_plan::Severity::Error && d.message == expected);
+        let found = found.unwrap_or_else(|| panic!("{place}: no clear error; got {:?}", loaded.diagnostics));
+        assert_eq!(found.path, place, "{place}");
+    }
 }
 
 #[test]

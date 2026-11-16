@@ -366,20 +366,6 @@
             "type": "string"
           }
         },
-        "cache": {
-          "description": "Override the profile's browser-cache setting for this request.",
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "cacheExpires": {
-          "description": "Honor cache freshness headers (default true); false always revalidates.",
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
         "response": {
           "description": "Response body retention: discard, keep, or keepOnError. Omitted: keep only for analysis/validation.",
           "anyOf": [

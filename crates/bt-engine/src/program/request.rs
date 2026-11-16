@@ -159,7 +159,7 @@ impl Compiler<'_> {
         let needs_body = extract.iter().any(Extractor::needs_body) || checks.iter().any(Check::needs_body);
         let needs_wire = extract.iter().any(Extractor::needs_wire) || checks.iter().any(Check::needs_wire);
         let flow_route = self.contexts[self.context].route.clone();
-        let route = if r.proxy.is_some() || r.source_address.is_some() || !r.hosts.is_empty() || r.cache.is_some() || r.cache_expires.is_some() {
+        let route = if r.proxy.is_some() || r.source_address.is_some() || !r.hosts.is_empty() {
             let mut settings = (*flow_route).clone();
             if let Some(proxy) = &r.proxy {
                 match crate::settings::ProxySetting::parse(&proxy.url, proxy.username.as_deref(), proxy.password.as_deref(), &proxy.exclude) {
@@ -168,8 +168,6 @@ impl Compiler<'_> {
             }
             if let Some(source) = &r.source_address { settings.source = source.parse().ok(); }
             settings.hosts.extend(r.hosts.iter().filter_map(|(name,address)| address.parse().ok().map(|ip| (name.clone(),ip))));
-            if let Some(cache) = r.cache { settings.cache = cache; }
-            if let Some(expires) = r.cache_expires { settings.cache_expires = expires; }
             let route = self.routes.iter().find(|known| ***known == settings).cloned().unwrap_or_else(|| { let route = Arc::new(settings); self.routes.push(route.clone()); route });
             Some(route)
         } else if !Arc::ptr_eq(&flow_route, &self.contexts[0].route) {
@@ -237,8 +235,6 @@ impl Compiler<'_> {
             source: http.source_address.as_deref().and_then(|a| a.parse().ok()),
             proxy,
             hosts: http.hosts.iter().filter_map(|(name,address)| address.parse().ok().map(|ip| (name.clone(),ip))).collect(),
-            cache: http.cache.unwrap_or(false),
-            cache_expires: http.cache_expires.unwrap_or(true),
         }
     }
 }

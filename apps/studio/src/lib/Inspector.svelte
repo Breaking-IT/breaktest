@@ -308,7 +308,7 @@
         {/each}
       </div>
       <div class="tab-panel" role="tabpanel" id="request-panel-Advanced" aria-labelledby="request-tab-Advanced" hidden={requestTab !== "Advanced"}>
-      <SchemaForm {text} path={base} {onEdit} only={["response", "report", "encoding", "timeout", "connectTimeout", "keepAlive", "version", "followRedirects", "cache", "cacheExpires", "sourceAddress", "proxy", "hosts", "auth"]}/>
+      <SchemaForm {text} path={base} {onEdit} only={["response", "report", "encoding", "timeout", "connectTimeout", "keepAlive", "version", "followRedirects", "sourceAddress", "proxy", "hosts", "auth"]}/>
 
       </div>
     {:else if node.kind === "headerProfile"}
