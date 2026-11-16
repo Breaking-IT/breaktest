@@ -5,3 +5,5 @@ pub mod curl;
 pub mod har;
 pub mod proxy;
 pub mod recorded;
+
+pub mod typescript;
