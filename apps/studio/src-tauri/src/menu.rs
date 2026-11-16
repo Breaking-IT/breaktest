@@ -18,6 +18,17 @@ struct Handles {
     items: HashMap<String, MenuItem<Wry>>,
 }
 
+const MAIN: &str = "main";
+
+/// Chosen while the detached validation window has the keys: whether the action leaves that
+/// window in front. Validate and Stop are what that window is for, and saving and the
+/// appearance need nothing looked at. Everything else shows something in the main window (the
+/// palette, the editor, a dialog, the load run's results), so that window comes to the front
+/// first: the action then happens where the user sees it.
+fn stays_in_validation_window(id: &str) -> bool {
+    matches!(id, "validate" | "stop" | "save" | "save-all") || id.starts_with("theme-")
+}
+
 /// One item: id, label and shortcut (`CmdOrCtrl+…`), as the keyboard shortcuts of the window.
 const FILE: &[(&str, &str, Option<&str>)] = &[
     ("new-project", "New Project…", None),
@@ -133,7 +144,14 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     menu.append(&help)?;
     app.set_menu(menu)?;
     app.on_menu_event(|app, event| {
-        let _ = app.emit("menu", event.id().as_ref());
+        let id = event.id().as_ref();
+        // The menu is the application's, whichever window has the keys. Its actions are the
+        // main window's: only that one hears them.
+        let from_validation = app.get_webview_window(crate::validation_window::LABEL).is_some_and(|window| window.is_focused().unwrap_or(false));
+        if from_validation && !stays_in_validation_window(id) {
+            crate::validation_window::focus_main(app.clone());
+        }
+        let _ = app.emit_to(MAIN, "menu", id);
     });
     *app.state::<MenuState>().0.lock().unwrap() = Some(Handles { recent, items: all });
     Ok(())
@@ -183,4 +201,35 @@ pub fn menu_state(state: tauri::State<MenuState>, has_plan: bool, running: bool,
         item.set_enabled(enabled).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_what_the_validation_window_is_for_leaves_it_in_front() {
+        for id in ["validate", "stop", "save", "save-all", "theme-dark", "theme-system"] {
+            assert!(stays_in_validation_window(id), "{id}");
+        }
+        for id in ["palette", "toggle-mode", "run", "open-plan", "import-har", "find-replace", "shortcuts", "close-project", "csv-results", "recent:0", "correlation-rules"] {
+            assert!(!stays_in_validation_window(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn every_item_with_a_shortcut_is_routed_on_purpose() {
+        // A new shortcut is either one the validation window keeps, or one that brings the main
+        // window forward: this lists which, so that adding one is a decision.
+        let keep = ["validate", "stop", "save", "save-all"];
+        let forward = ["open-plan", "import-har", "import-jmx", "find-replace", "palette", "toggle-mode", "run"];
+        for list in [FILE, FILE_AFTER_RECENT, IMPORT, SAVE, EDIT, VIEW, THEMES, RUN, RUN_MORE, TOOLS, HELP] {
+            for (id, _, keys) in list {
+                if keys.is_some() {
+                    assert!(keep.contains(id) || forward.contains(id), "{id} has a shortcut and no route");
+                    assert_eq!(stays_in_validation_window(id), keep.contains(id), "{id}");
+                }
+            }
+        }
+    }
 }

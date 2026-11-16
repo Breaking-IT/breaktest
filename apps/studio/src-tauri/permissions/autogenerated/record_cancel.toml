@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-record-cancel"
+description = "Enables the record_cancel command without any pre-configured scope."
+commands.allow = ["record_cancel"]
+
+[[permission]]
+identifier = "deny-record-cancel"
+description = "Denies the record_cancel command without any pre-configured scope."
+commands.deny = ["record_cancel"]

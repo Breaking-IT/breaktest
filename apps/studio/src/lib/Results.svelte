@@ -1,8 +1,9 @@
 <script lang="ts">
   // The results of a run: every request of a validation (in the validation window), or the
   // live picture of a load run (in the dock).
+  import { untrack } from "svelte";
   import ValidationList from "./ValidationList.svelte";
-  import { clampSplit } from "./validation-state";
+  import { clampSplit, restoredPick } from "./validation-state";
   import TimingBar from "./TimingBar.svelte";
   import LiveChart from "./LiveChart.svelte";
   import MessageBody from "./MessageBody.svelte";
@@ -32,6 +33,7 @@
     run = 1,
     initialPick = -1,
     onRequestEdit,
+    details,
   }: { onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
     /** Validation: the list beside the details, or above them. */
     layout?: "side" | "stacked";
@@ -45,9 +47,28 @@
     run?: number;
     /** Validation: the place in `samples` of the request to show selected at first. */
     initialPick?: number;
+    /** Validation, in the detached window: `samples` are light rows, and the details of one
+     * come from here: `get` gives them when they are there, `want` asks for them. */
+    details?: { get(row: Sample, index: number): Sample | null; want(row: Sample, index: number): void };
   } = $props();
 
-  let picked = $state<Sample | null>(null);
+  // The selected result, by its place in `samples`: the same result when the list is replaced
+  // by a newer copy of itself.
+  let pickedAt = $state(-1);
+  const picked = $derived.by((): Sample | null => {
+    const item = pickedAt >= 0 ? samples[pickedAt] : undefined;
+    return item && !("flow" in item) ? item : null;
+  });
+  /** What the details show: the result itself, or (for a light row) what `details` has of it. */
+  const detail = $derived(picked && details ? details.get(picked, pickedAt) : picked);
+  // Details that are not there are asked for, and again while they do not come.
+  $effect(() => {
+    if (!picked || !details || detail) return;
+    const source = details, row = picked, at = pickedAt;
+    untrack(() => source.want(row, at));
+    const again = setInterval(() => source.want(row, at), 2000);
+    return () => clearInterval(again);
+  });
   let tab = $state<'request' | 'response' | 'variables' | 'metadata'>('response');
   // The recording of the picked request, shown over the results: compared with the run, or on its own.
   let recordedView = $state<'diff' | 'response' | null>(null);
@@ -64,9 +85,18 @@
   const bytes = (value: number | null) => value == null ? "Unavailable" : `${value.toLocaleString()} B`;
   const tlsLabel = (value: string | null) => value?.replace("TLSv1_", "TLS 1.") ?? "None";
 
-  // A new run starts with nothing picked.
+  // A new run starts with nothing picked: the place selected in the run before is another
+  // request in this one.
+  let shownRun = untrack(() => run);
+  let restored = false;
   $effect(() => {
-    if (samples.length === 0) { picked = null; recordedView = null; }
+    const current = run, none = samples.length === 0;
+    untrack(() => {
+      if (current === shownRun && !none) return;
+      if (current !== shownRun) restored = true;
+      shownRun = current;
+      pickedAt = -1; recordedView = null;
+    });
   });
 
   const ms = (value: number) => (value >= 1000 ? `${(value / 1000).toFixed(2)} s` : value >= 10 ? `${value.toFixed(0)} ms` : `${value.toFixed(1)} ms`);
@@ -108,14 +138,14 @@
   // The validation window moves between the Studio window and a window of its own: the
   // selection goes with it, as the request's place in `samples`.
   export function pickedIndex(): number {
-    return picked ? samples.indexOf(picked) : -1;
+    return picked ? pickedAt : -1;
   }
-  let restored = false;
+  // Only once, and never over a result the user selected meanwhile.
   $effect(() => {
     if (restored || initialPick < 0 || samples.length <= initialPick) return;
+    const at = restoredPick(initialPick, untrack(() => pickedAt), samples);
     restored = true;
-    const item = samples[initialPick];
-    if (!("flow" in item)) picked = item;
+    if (at >= 0) pickedAt = at;
   });
 
   // The divider between the list and the details: dragged, or moved with the arrow keys.
@@ -149,41 +179,44 @@
   {:else if mode === "validate"}
     <div class="split" class:stacked={layout === "stacked"} bind:this={splitHost} style:--split="{split}%">
       <div class="list">
-        <ValidationList {samples} {picked} onPick={(sample, transaction) => { picked = sample; if (transaction) tab = 'metadata'; }} {onNavigate} {running} {pending} {phase} {logs} {exitCode} seconds={last?.seconds ?? seconds} {run} {autoScroll} />
+        <ValidationList {samples} {picked} onPick={(sample, transaction) => { pickedAt = samples.indexOf(sample); restored = true; if (transaction) tab = 'metadata'; }} {onNavigate} {running} {pending} {phase} {logs} {exitCode} seconds={last?.seconds ?? seconds} {run} {autoScroll} />
       </div>
       <button class="split-divider" aria-label="Resize the result list" title="Drag to resize; arrow keys adjust" onpointerdown={dragSplit} onkeydown={keySplit}></button>
       <div class="detail">
-        {#if picked}
-          <h4>{picked.name} <span class="dim">{picked.url ?? ""}</span></h4>
-          {#if picked.error}<pre class="error">{picked.error}</pre>{/if}
-          {#if picked.kind === 'request' && picked.rec && api && plan}
+        {#if picked && !detail}
+          <h4>{picked.name}</h4>
+          <p class="dim pad">Loading what was sent and received…</p>
+        {:else if detail}
+          <h4>{detail.name} <span class="dim">{detail.url ?? ""}</span></h4>
+          {#if detail.error}<pre class="error">{detail.error}</pre>{/if}
+          {#if detail.kind === 'request' && detail.rec && api && plan}
             <div class="recorded-actions">
               <button onclick={() => (recordedView = 'diff')} title="Status, headers and body of the recorded response beside this run's">Compare with recording</button>
               <button class="ghost" onclick={() => (recordedView = 'response')} title="The request and response as they were recorded">View recording</button>
-              <span class="dim">rec <span class="rec-id">{picked.rec}</span></span>
+              <span class="dim">rec <span class="rec-id">{detail.rec}</span></span>
             </div>
           {/if}
           <div class="inspector-tabs" role="tablist" aria-label="Request inspector">
-            {#each tabs as name}<button class="ghost" role="tab" id={`inspector-${name}`} aria-controls="inspector-panel" aria-selected={tab === name} tabindex={tab === name ? 0 : -1} onclick={() => tab = name} onkeydown={tabKey}>{tabNames[name]}{#if name === 'variables' && picked.variables?.some((v) => v.changed)}<span class="changed-count" title="Variables this request set or changed">{picked.variables.filter((v) => v.changed).length}</span>{/if}</button>{/each}
+            {#each tabs as name}<button class="ghost" role="tab" id={`inspector-${name}`} aria-controls="inspector-panel" aria-selected={tab === name} tabindex={tab === name ? 0 : -1} onclick={() => tab = name} onkeydown={tabKey}>{tabNames[name]}{#if name === 'variables' && detail.variables?.some((v) => v.changed)}<span class="changed-count" title="Variables this request set or changed">{detail.variables.filter((v) => v.changed).length}</span>{/if}</button>{/each}
           </div>
           <div id="inspector-panel" role="tabpanel" aria-labelledby={`inspector-${tab}`} tabindex="0">
-            {#key picked}
+            {#key detail}
               {#if tab === 'metadata'}
-                <div class="response-heading"><h5>Response timing</h5><strong>{ms(picked.ms)}</strong></div>
-                <TimingBar segments={phases(picked)} total={picked.ms} />
-                <div class="timing-legend">{#each phases(picked) as part}<span title={`${part.label}: ${part.ms.toFixed(3)} ms`}><i style:background={part.color}></i>{part.label} <b>{ms(part.ms)}</b></span>{/each}</div>
-                <p class="timing-note dim">{picked.kind === 'transaction' ? 'Transaction wall time; requests below share their own time axis.' : 'Network phases are shown sequentially. Client overhead is excluded. Setup gaps and earlier exchanges are aggregated when present.'}</p>
-                {#if picked.responseStats}
-                  {@const stats = picked.responseStats}
+                <div class="response-heading"><h5>Response timing</h5><strong>{ms(detail.ms)}</strong></div>
+                <TimingBar segments={phases(detail)} total={detail.ms} />
+                <div class="timing-legend">{#each phases(detail) as part}<span title={`${part.label}: ${part.ms.toFixed(3)} ms`}><i style:background={part.color}></i>{part.label} <b>{ms(part.ms)}</b></span>{/each}</div>
+                <p class="timing-note dim">{detail.kind === 'transaction' ? 'Transaction wall time; requests below share their own time axis.' : 'Network phases are shown sequentially. Client overhead is excluded. Setup gaps and earlier exchanges are aggregated when present.'}</p>
+                {#if detail.responseStats}
+                  {@const stats = detail.responseStats}
               <dl class="response-stats" title="Network timing phases add up to total response time (subject to rounding). Client overhead and connection-pool queue time are excluded.">
                 <div><dt>DNS</dt><dd>{timing(stats.dnsMs)}</dd></div>
                 <div><dt>Connection</dt><dd>{stats.reused ? "Reused" : timing(stats.connectionMs)}</dd></div>
-                <div><dt>SSL / TLS</dt><dd>{stats.reused ? "Reused" : picked.protocol === "HTTP/3" ? "Included in QUIC" : timing(stats.sslMs)}</dd></div>
+                <div><dt>SSL / TLS</dt><dd>{stats.reused ? "Reused" : detail.protocol === "HTTP/3" ? "Included in QUIC" : timing(stats.sslMs)}</dd></div>
                 <div title={`Sending the request and waiting for the first response byte (complete headers for HTTP/2 and HTTP/3), excluding connection setup and setup gaps. Cumulative TTFB: ${ms(stats.ttfbMs)}`}><dt>Send / wait</dt><dd>{ms(stats.waitMs ?? Math.max(0, stats.ttfbMs - (stats.dnsMs ?? 0) - (stats.connectionMs ?? 0) - (stats.sslMs ?? 0) - (stats.gapMs ?? 0)))}</dd></div>
                 <div><dt>Receive</dt><dd>{ms(stats.receiveMs)}</dd></div>
                 <div title="Time between the measured setup phases and starting request transmission; included in response time"><dt>Setup gaps</dt><dd>{ms(stats.gapMs ?? 0)}</dd></div>
                 {#if stats.priorMs}<div title="Network time spent on earlier redirect, authentication or retry exchanges"><dt>Earlier exchanges</dt><dd>{ms(stats.priorMs)}</dd></div>{/if}
-                <div title="First required network operation (DNS, connection, or request send) through the last response byte; excludes client overhead"><dt>Total response</dt><dd>{ms(picked.ms)}</dd></div>
+                <div title="First required network operation (DNS, connection, or request send) through the last response byte; excludes client overhead"><dt>Total response</dt><dd>{ms(detail.ms)}</dd></div>
                 <div title="Request preparation, before scripts, pool lookup and decoding after receiving the body. Excluded from total response time."><dt>Client overhead (excluded)</dt><dd>{timing(stats.overheadMs)}</dd></div>
                 <div class="wide"><dt>Source → destination</dt><dd>{stats.source ?? "Unavailable"} → {stats.destination ?? "Unavailable"}</dd></div>
                 <div class="wide"><dt>Size · {stats.compression ? "compressed / decompressed" : "received / decoded"}</dt><dd>{bytes(stats.encodedBytes)} / {bytes(stats.decodedBytes)}{#if stats.compression} · {stats.compression}{#if stats.decodedBytes !== null && stats.decodedBytes > 0} ({((stats.encodedBytes / stats.decodedBytes - 1) * 100).toFixed(1)}%){/if}{/if}</dd></div>
@@ -191,12 +224,12 @@
               </dl>
                 {:else}<p class="dim">Detailed network timings are not available for this sample.</p>{/if}
               {:else if tab === 'variables'}
-                {#if picked.kind === 'transaction'}<p class="dim">Variables are shown per request: select one of the transaction's requests.</p>
-                {:else}<VariablesTable variables={picked.variables} />{/if}
+                {#if detail.kind === 'transaction'}<p class="dim">Variables are shown per request: select one of the transaction's requests.</p>
+                {:else}<VariablesTable variables={detail.variables} />{/if}
               {:else}
                 {#key tab}
-                  <h5>{picked.protocol ?? 'HTTP'} · {tab === 'request' ? picked.sent : picked.received} bytes</h5>
-                  <MessageBody label={tab === 'request' ? 'Request data' : 'Response data'} headers={tab === 'request' ? picked.requestHeaders : picked.responseHeaders} body={tab === 'request' ? picked.requestBody : picked.responseBody} actions={tab === 'response' ? responseActionsFor(picked, onRequestEdit) : undefined} bodyTruncated={(picked.responseStats?.decodedBytes ?? 0) > 65536} />
+                  <h5>{detail.protocol ?? 'HTTP'} · {tab === 'request' ? detail.sent : detail.received} bytes</h5>
+                  <MessageBody label={tab === 'request' ? 'Request data' : 'Response data'} headers={tab === 'request' ? detail.requestHeaders : detail.responseHeaders} body={tab === 'request' ? detail.requestBody : detail.responseBody} actions={tab === 'response' ? responseActionsFor(detail, onRequestEdit) : undefined} bodyTruncated={(detail.responseStats?.decodedBytes ?? 0) > 65536} />
                 {/key}
               {/if}
             {/key}
@@ -249,7 +282,7 @@
     </div>
   {/if}
 </div>
-{#if recordedView && picked?.rec && api && plan}<RecordedView {api} {plan} sample={picked} initial={recordedView} onClose={() => (recordedView = null)} actions={responseActionsFor(picked, onRequestEdit)} />{/if}
+{#if recordedView && detail?.rec && api && plan}<RecordedView {api} {plan} sample={detail} initial={recordedView} onClose={() => (recordedView = null)} actions={responseActionsFor(detail, onRequestEdit)} />{/if}
 
 <style>
   .recorded-actions { display:flex; align-items:center; gap:8px; margin:0 0 8px; font-size:12px; }

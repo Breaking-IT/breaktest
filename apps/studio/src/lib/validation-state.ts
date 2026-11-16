@@ -2,10 +2,12 @@
 //
 // The main Studio window owns the run: it starts and stops the engine and turns what the
 // engine reports into `Action`s, which `applyAction` writes into its `ValidationState`. A
-// detached validation window holds a copy of that state. The main window sends it a snapshot
-// when it says hello, and after that the same actions, numbered; the copy applies them with
-// the same `applyAction`, and asks for a new snapshot when a number is missing. The detached
-// window never talks to the engine: what the user does there goes back as a `ValidationCommand`.
+// detached validation window holds a copy of that state, with the results as light rows. The
+// main window sends it a snapshot when it says hello, and after that the same actions,
+// numbered; the copy applies them with the same `applyAction`, keeps those that arrive early
+// until the ones before them are there, and asks for a new snapshot only when one stays
+// missing. The detached window never talks to the engine: what the user does there goes back
+// as a `ValidationCommand`, and the details of a result it shows it asks the main window for.
 
 import type { EngineEvent, Sample, Summary } from "./backend.ts";
 import type { RequestEdit, RequestEditResult } from "./response-actions.ts";
@@ -44,6 +46,8 @@ export type ValidationState = {
   busy: boolean;
   /** Why the last Start did nothing. */
   notice: string;
+  /** The plan was edited after the run shown started: its results are of the plan before. */
+  stale: boolean;
 };
 
 export type Action =
@@ -53,17 +57,17 @@ export type Action =
   | { type: "exit"; code: number | null }
   /** A run reported whole, as the agent chat's validations are. */
   | { type: "replace"; samples: ValidationItem[]; logs: string[]; summary: Summary | null; running: boolean; phase: string; exitCode: number | null }
-  | { type: "patch"; fields: Partial<Pick<ValidationState, "options" | "planName" | "planPath" | "busy" | "notice" | "stopping" | "running" | "phase">> };
+  | { type: "patch"; fields: Partial<Pick<ValidationState, "options" | "planName" | "planPath" | "busy" | "notice" | "stale" | "stopping" | "running" | "phase">> };
 
 export const MAX_LOG_LINES = 500;
 
 export function emptyValidation(options: ValidationOptions = { onError: "continue", thinkTime: false }): ValidationState {
-  return { run: 0, running: false, stopping: false, agent: false, phase: "", pending: [], samples: [], logs: [], summary: null, exitCode: null, seconds: 0, requests: 0, failed: 0, options, planName: "", planPath: null, busy: false, notice: "" };
+  return { run: 0, running: false, stopping: false, agent: false, phase: "", pending: [], samples: [], logs: [], summary: null, exitCode: null, seconds: 0, requests: 0, failed: 0, options, planName: "", planPath: null, busy: false, notice: "", stale: false };
 }
 
 function clearResults(state: ValidationState) {
   state.pending = []; state.samples = []; state.logs = []; state.summary = null;
-  state.exitCode = null; state.seconds = 0; state.requests = 0; state.failed = 0; state.notice = "";
+  state.exitCode = null; state.seconds = 0; state.requests = 0; state.failed = 0; state.notice = ""; state.stale = false;
 }
 
 function count(state: ValidationState) {
@@ -119,7 +123,7 @@ export function applyAction(state: ValidationState, action: Action): void {
       break;
     case "replace":
       // The same run reported again keeps its number: the list keeps what was expanded.
-      if (!state.agent || state.run === 0 || action.samples.length < state.samples.length) state.run++;
+      if (!state.agent || state.run === 0 || action.samples.length < state.samples.length) { state.run++; state.stale = false; }
       state.agent = true; state.stopping = false; state.pending = []; state.notice = "";
       state.samples = action.samples; state.logs = action.logs.slice(-MAX_LOG_LINES); state.summary = action.summary;
       state.running = action.running; state.phase = action.phase; state.exitCode = action.exitCode;
@@ -132,80 +136,410 @@ export function applyAction(state: ValidationState, action: Action): void {
   }
 }
 
-// ---- Between the windows ----------------------------------------------------------------
+// ---- What the window says beside its buttons ---------------------------------------------
 
-/** From the main window to the detached one. `seq` numbers the action messages; a snapshot
- * carries the number of the last one it includes. `pick` is the place in `samples` of the
- * request that was selected where the window came from. */
+/** How the run shown went: empty while there is nothing to show. */
+export function statusText(run: ValidationState): string {
+  if (run.run === 0) return "";
+  const counts = `${run.requests} ${run.requests === 1 ? "request" : "requests"}${run.failed ? ` · ${run.failed} failed` : ""}`;
+  if (run.running) return `${run.stopping ? "Stopping" : run.agent ? "Validating from chat" : "Running"} · ${counts}`;
+  return `${run.exitCode === 0 && !run.failed ? "Passed" : run.failed ? "Failed" : "Ended"} · ${counts}`;
+}
+
+/** Whether the results shown are of a plan that was edited since: `startedAt` and `now` count
+ * the plan's edits, at the start of the run shown and now. */
+export function planChangedSince(state: { run: number }, startedAt: number, now: number): boolean {
+  return state.run > 0 && now !== startedAt;
+}
+export const STALE_HINT = "Plan changed since this run";
+
+/** Why Start did nothing while the plan has errors; empty once it has none. */
+export function errorsNotice(errors: number): string {
+  return errors > 0 ? `Fix ${errors} error${errors > 1 ? "s" : ""} first` : "";
+}
+
+// ---- The selected request ----------------------------------------------------------------
+
+/** The selected request while the window moves or is hidden: its place in `samples`, and the
+ * run it is a request of. */
+export type PickRef = { run: number; index: number };
+export const NO_PICK: PickRef = { run: 0, index: -1 };
+
+/** The place in `samples` a pick names, or -1: a pick of another run, past the end or on a
+ * flow's line names nothing. */
+export function pickIn(state: { run: number; samples: ValidationItem[] }, pick: PickRef): number {
+  if (pick.run !== state.run || state.run === 0 || !Number.isInteger(pick.index) || pick.index < 0 || pick.index >= state.samples.length) return -1;
+  return "flow" in state.samples[pick.index] ? -1 : pick.index;
+}
+
+/** The pick after an action: a new run, or none, has nothing selected. */
+export function pickAfter(pick: PickRef, action: Action, runBefore: number, runAfter: number): PickRef {
+  return action.type === "reset" || action.type === "clear" || runBefore !== runAfter ? NO_PICK : pick;
+}
+
+/** What a result view selects when it has a place to restore (`initial`, -1 for none): only
+ * while nothing is selected, and only a result that is there. -1: leave the selection. */
+export function restoredPick(initial: number, current: number, samples: ValidationItem[]): number {
+  if (current >= 0 || initial < 0 || initial >= samples.length || "flow" in samples[initial]) return -1;
+  return initial;
+}
+
+// ---- Between the windows ----------------------------------------------------------------
+//
+// What crosses is light: a result goes as the row the list draws (name, outcome, timing), not
+// with its headers, bodies and variables. Those stay with the main window, which hands out one
+// result's details when the detached window asks for them (`details`).
+
+/** A result as the list and its waterfall need it. Typed as a `Sample`, of which it has only
+ * these fields: what shows a request's details takes them from the main window. */
+export type LightSample = Sample & { light: true };
+export const isLight = (sample: Sample): sample is LightSample => (sample as { light?: unknown }).light === true;
+
+const round = (value: number) => Math.round(value * 1000) / 1000;
+/** The timing phases the waterfall draws; those that took no time are left out. */
+const TIMING = ["priorMs", "dnsMs", "connectionMs", "sslMs", "gapMs", "waitMs", "receiveMs"] as const;
+
+export function lightSample(sample: Sample): LightSample {
+  if (isLight(sample)) return sample;
+  const row: Record<string, unknown> = { type: "sample", light: true, kind: sample.kind, name: sample.name, ok: sample.ok, status: sample.status, ms: round(sample.ms) };
+  if (sample.startMs != null) row.startMs = round(sample.startMs);
+  if (sample.transactionStartMs != null) row.transactionStartMs = round(sample.transactionStartMs);
+  if (sample.transactionId != null) row.transactionId = sample.transactionId;
+  if (sample.transaction != null) row.transaction = sample.transaction;
+  const stats = sample.responseStats;
+  if (stats) {
+    const timing: Record<string, number> = {};
+    for (const key of TIMING) { const value = stats[key]; if (value) timing[key] = round(value); }
+    // Without its own number the wait is worked out from the time to the first byte.
+    if (stats.waitMs == null && stats.ttfbMs) timing.ttfbMs = round(stats.ttfbMs);
+    row.responseStats = timing;
+  }
+  return row as unknown as LightSample;
+}
+
+const lightItem = (item: ValidationItem): ValidationItem => ("flow" in item ? { flow: item.flow } : lightSample(item));
+/** Plain data of what may be a reactive object. */
+const plain = <T>(value: T): T => JSON.parse(JSON.stringify(value));
+
+/** The state as it crosses: plain data, its results as light rows. `state` may be reactive. */
+export function lightState(state: ValidationState): ValidationState {
+  const { samples, ...rest } = state;
+  return { ...plain(rest), samples: samples.map(lightItem) };
+}
+
+/** An action as it crosses: plain data, its results as light rows. */
+export function lightAction(action: Action): Action {
+  switch (action.type) {
+    case "events": return { type: "events", events: action.events.map((event) => (event.type === "sample" ? lightSample(event) : plain(event))) };
+    case "replace": return { ...plain({ ...action, samples: [] }), samples: action.samples.map(lightItem) };
+    default: return plain(action);
+  }
+}
+
+/** From the main window to the detached one. `session` is the main window's number for this
+ * opening of the detached window; `seq` numbers the action messages, and a snapshot carries
+ * the number of the last one it includes. `pick` is the place in `samples` of the request
+ * that was selected where the window came from. */
 export type StateMessage =
-  | { kind: "snapshot"; seq: number; state: ValidationState; pick?: number }
-  | { kind: "actions"; seq: number; actions: Action[] };
+  | { kind: "snapshot"; session: number; seq: number; state: ValidationState; pick?: number }
+  | { kind: "actions"; session: number; seq: number; actions: Action[] };
+type ActionsMessage = Extract<StateMessage, { kind: "actions" }>;
 /** The main window's answer to an `edit` command, by the command's `id`. Not numbered: it is
  * no part of the state. */
 export type ReplyMessage = { kind: "reply"; id: number; result: RequestEditResult };
+/** The main window's answer to a `details` command: the whole result at that place of that
+ * run, or null when there is none. */
+export type DetailsMessage = { kind: "details"; run: number; index: number; sample: Sample | null };
 
-/** From the detached window to the main one. */
-export type ValidationCommand =
-  /** The window is there (opened, or loaded again) and needs a snapshot. */
-  | { type: "hello" }
-  /** The window is going away. */
-  | { type: "bye" }
+/** What the validation view itself asks for, in the panel and in the detached window. */
+export type ViewCommand =
   | { type: "start" }
   | { type: "stop" }
   | { type: "options"; options: ValidationOptions }
   /** Show the request at this place in `samples` in the editor. */
-  | { type: "navigate"; index: number }
-  /** Back into the main window as its floating panel. */
-  | { type: "attach"; pick: number }
+  | { type: "navigate"; index: number };
+
+/** From the detached window to the main one. */
+export type ValidationCommand =
+  | ViewCommand
+  /** The window is there (opened, or loaded again), or lost messages: it needs a snapshot.
+   * `client` names this load of the window; `have` is the number of the last message in its
+   * copy, -1 without one. */
+  | { type: "hello"; client: string; have: number }
+  /** The window is going away. */
+  | { type: "bye" }
+  /** Back into the main window as its floating panel, with the request selected in `run`. */
+  | { type: "attach"; pick: number; run: number }
   /** Change a request of the plan (add a check or an extractor, show it in the editor): the
    * plan is the main window's. The answer comes back as a `ReplyMessage` with this `id`. */
-  | { type: "edit"; id: number; edit: RequestEdit };
+  | { type: "edit"; id: number; edit: RequestEdit }
+  /** The whole result at this place of this run. The answer is a `DetailsMessage`. */
+  | { type: "details"; run: number; index: number };
+/** A command on the wire says which session it belongs to: null before the window has one. */
+export type WireCommand = ValidationCommand & { session: number | null };
+
+/** Time, as the two ends use it: the tests bring their own. */
+export type Clock = { now(): number; /** Runs `run` after `ms`; the result cancels it. */ after(ms: number, run: () => void): () => void };
+export const realClock: Clock = {
+  now: () => Date.now(),
+  after: (ms, run) => { const timer = setTimeout(run, ms); return () => clearTimeout(timer); },
+};
 
 /** The main window's side: numbers what it sends. */
 export class Publisher {
   seq = 0;
-  /** `state` must be plain data (not a reactive proxy): it is copied between windows. */
-  snapshot(state: ValidationState, pick?: number): StateMessage {
-    return pick !== undefined && pick >= 0 ? { kind: "snapshot", seq: this.seq, state, pick } : { kind: "snapshot", seq: this.seq, state };
+  /** `state` must be what `lightState` gives: it is copied between windows. */
+  snapshot(session: number, state: ValidationState, pick = -1): StateMessage {
+    return pick >= 0 ? { kind: "snapshot", session, seq: this.seq, state, pick } : { kind: "snapshot", session, seq: this.seq, state };
   }
-  actions(actions: Action[]): StateMessage {
-    return { kind: "actions", seq: ++this.seq, actions };
+  actions(session: number, actions: Action[]): StateMessage {
+    return { kind: "actions", session, seq: ++this.seq, actions: actions.map(lightAction) };
   }
 }
 
-/** The detached window's side: its copy, and the number of the last message in it. */
-export type Replica = { state: ValidationState | null; seq: number };
+/** The main window's sessions: one for each time it opens the detached window. What comes
+ * from a window of another session, or after the session was closed, is not taken. */
+export class Host {
+  /** The session that is open, or null. */
+  session: number | null = null;
+  private next: number;
+  /** Numbers start at the time, so that a main window loaded again does not reuse one. */
+  constructor(first: number = Date.now()) { this.next = first; }
+  /** Opens a session (the one that is open stays). */
+  open(): number {
+    return (this.session ??= this.next++);
+  }
+  close(): void { this.session = null; }
+  /** What to do with a command from the wire. `take`: it is of the open session. `join`: no
+   * session is open and a window that has none asks for one, which only a main window that
+   * does not open the window itself allows (`mayJoin`: the browser preview, where the second
+   * tab is opened by hand). `ignore`: of an old session, or of a window that was closed. */
+  admit(command: WireCommand, mayJoin = false): "take" | "join" | "ignore" {
+    if (this.session === null) return mayJoin && command.type === "hello" && command.session === null ? "join" : "ignore";
+    // A hello may come from a window that has no session yet, or (a main window loaded
+    // again) an older one: the snapshot it gets tells it the session.
+    if (command.type === "hello") return "take";
+    return command.session === this.session ? "take" : "ignore";
+  }
+}
+
+/** Sends the main window's snapshots: one at a time, never two within `interval`, however
+ * many windows ask and however often. A window that asks again for the snapshot that is on
+ * its way to it is not sent another. */
+export class SnapshotGate {
+  /** Snapshots sent: for the tests and for measuring. */
+  sent = 0;
+  private busy = false;
+  private queued = false;
+  private cancel: (() => void) | null = null;
+  private last = -Infinity;
+  private asker = "";
+  private sentTo = "";
+  private sentSeq = -1;
+  private send: () => { seq: number; done?: Promise<unknown> | void };
+  private clock: Clock;
+  private interval: number;
+  private grace: number;
+  /** `send` sends a snapshot and says its number, and when it has left (`done`). */
+  constructor(send: () => { seq: number; done?: Promise<unknown> | void }, clock: Clock = realClock, interval = 1000, grace = 2500) {
+    this.send = send; this.clock = clock; this.interval = interval; this.grace = grace;
+  }
+  /** A window asks for a snapshot: `client` and `have` as in its `hello`. */
+  request(client: string, have: number): void {
+    // What it lacks is in the snapshot sent to it a moment ago, which it does not have yet.
+    if (client === this.sentTo && have < this.sentSeq && (this.busy || this.clock.now() - this.last < this.grace)) return;
+    this.asker = client;
+    if (this.busy) { this.queued = true; return; }
+    if (this.cancel) return;
+    this.schedule();
+  }
+  /** Forgets what was asked for and sent: the session ended. */
+  reset(): void {
+    this.cancel?.(); this.cancel = null; this.queued = false; this.sentTo = ""; this.sentSeq = -1;
+  }
+  private schedule() {
+    const wait = this.last + this.interval - this.clock.now();
+    if (wait <= 0) this.fire();
+    else this.cancel = this.clock.after(wait, () => { this.cancel = null; this.fire(); });
+  }
+  private fire() {
+    this.busy = true; this.queued = false; this.last = this.clock.now(); this.sentTo = this.asker;
+    const finish = () => { this.busy = false; if (this.queued && !this.cancel) { this.queued = false; this.schedule(); } };
+    let done: Promise<unknown> | void;
+    try {
+      const sending = this.send();
+      this.sentSeq = sending.seq; this.sent++;
+      done = sending.done;
+    } catch { finish(); return; }
+    if (done) void done.then(finish, finish); else finish();
+  }
+}
+
+/** The detached window's copy: the state, the number of the last message in it, and the main
+ * window's session it is a copy of. */
+export type Replica = { state: ValidationState | null; seq: number; session: number | null };
 export function emptyReplica(): Replica {
-  return { state: null, seq: -1 };
+  return { state: null, seq: -1, session: null };
 }
 
-/** Takes a message into the copy. `resync`: a message is missing (or there is no snapshot
- * yet), and the caller asks for a snapshot; `ignored`: the copy already has it. */
-export function receive(replica: Replica, message: StateMessage): "applied" | "ignored" | "resync" {
-  if (message.kind === "snapshot") {
-    replica.state = message.state;
-    replica.seq = message.seq;
-    return "applied";
+export const FOLLOW = {
+  /** After the first `hello` without an answer; doubles up to `maxAsk`. */
+  firstAsk: 1000,
+  maxAsk: 8000,
+  /** How long a missing message may be late before a snapshot is asked for. */
+  gapWait: 300,
+  /** Messages kept while one before them is missing. */
+  maxBuffered: 256,
+};
+
+/** The detached window's side. It says `hello` until it has a snapshot; messages that arrive
+ * ahead of what it has (before the snapshot, or out of order) wait, and are applied once the
+ * one before them is there. Only a message that stays missing makes it ask again, and then
+ * less and less often. */
+export class Follower {
+  /** Names this load of the window in its `hello`s. */
+  readonly client: string;
+  /** How often it said `hello`: for the tests and for measuring. */
+  hellos = 0;
+  private replica: Replica;
+  private post: (command: WireCommand) => void;
+  private clock: Clock;
+  private buffer = new Map<number, ActionsMessage>();
+  private cancel: (() => void) | null = null;
+  private delay = FOLLOW.firstAsk;
+  private stopped = false;
+  /** `replica` is written in place (it may be a reactive object). */
+  constructor(replica: Replica, post: (command: WireCommand) => void, clock: Clock = realClock, client: string = Math.random().toString(36).slice(2)) {
+    this.replica = replica; this.post = post; this.clock = clock; this.client = client;
   }
-  if (!replica.state) return "resync";
-  if (message.seq <= replica.seq) return "ignored";
-  if (message.seq !== replica.seq + 1) return "resync";
-  for (const action of message.actions) applyAction(replica.state, action);
-  replica.seq = message.seq;
-  return "applied";
+  /** Asks for the first snapshot, again (less and less often) until it comes. */
+  start(): void {
+    if (!this.stopped && !this.cancel) this.ask();
+  }
+  /** The window goes away or back into the main window: nothing is asked for or taken any more. */
+  stop(): void {
+    this.stopped = true; this.cancel?.(); this.cancel = null; this.buffer.clear();
+  }
+  get ended(): boolean { return this.stopped; }
+  /** Sends a command, as one of this window's session. */
+  send(command: ValidationCommand): void {
+    if (!this.stopped) this.post({ ...command, session: this.replica.session });
+  }
+  /** Messages that wait for one before them. */
+  get waiting(): number { return this.buffer.size; }
+
+  /** Takes a message from the main window. `buffered`: it waits for what comes before it. */
+  take(message: StateMessage): "applied" | "ignored" | "buffered" {
+    if (this.stopped) return "ignored";
+    const replica = this.replica;
+    if (replica.session !== null && message.session < replica.session) return "ignored";
+    if (message.kind === "snapshot") {
+      // Older than the copy (the actions after it overtook it): taking it would lose what
+      // they brought.
+      if (replica.state && message.session === replica.session && message.seq <= replica.seq) return "ignored";
+      replica.state = message.state; replica.seq = message.seq; replica.session = message.session;
+      for (const [seq, waiting] of this.buffer) if (waiting.session !== message.session || seq <= message.seq) this.buffer.delete(seq);
+      this.drain();
+      this.cancel?.(); this.cancel = null;
+      // Still a message missing: it may yet come; if not, ask again, later than last time.
+      if (this.needs()) this.wait(this.delay); else this.delay = FOLLOW.firstAsk;
+      return "applied";
+    }
+    if (replica.state && message.session === replica.session) {
+      if (message.seq <= replica.seq) return "ignored";
+      if (message.seq === replica.seq + 1) {
+        this.apply(message);
+        this.drain();
+        if (!this.needs()) { this.cancel?.(); this.cancel = null; this.delay = FOLLOW.firstAsk; }
+        return "applied";
+      }
+    }
+    this.buffer.set(message.seq, message);
+    // The oldest go first: after them is a hole that only a snapshot fills.
+    while (this.buffer.size > FOLLOW.maxBuffered) this.buffer.delete(Math.min(...this.buffer.keys()));
+    if (!this.cancel) this.wait(FOLLOW.gapWait);
+    return "buffered";
+  }
+
+  private apply(message: ActionsMessage) {
+    for (const action of message.actions) applyAction(this.replica.state!, action);
+    this.replica.seq = message.seq;
+  }
+  private drain() {
+    for (let next = this.buffer.get(this.replica.seq + 1); next && next.session === this.replica.session; next = this.buffer.get(this.replica.seq + 1)) {
+      this.buffer.delete(next.seq);
+      this.apply(next);
+    }
+  }
+  /** Without a snapshot, or with messages that wait for a missing one. */
+  private needs(): boolean {
+    return !this.replica.state || this.buffer.size > 0;
+  }
+  private wait(ms: number) {
+    this.cancel = this.clock.after(ms, () => { this.cancel = null; if (this.needs()) this.ask(); });
+  }
+  private ask() {
+    this.hellos++;
+    this.post({ type: "hello", client: this.client, have: this.replica.state ? this.replica.seq : -1, session: this.replica.session });
+    this.wait(this.delay);
+    this.delay = Math.min(this.delay * 2, FOLLOW.maxAsk);
+  }
+}
+
+/** The details of results the detached window got from the main window, by run and place:
+ * the last ones looked at. A result that is asked for is not asked for again for a moment. */
+export class DetailsCache {
+  private kept = new Map<string, Sample>();
+  private asked = new Map<string, number>();
+  private max: number;
+  private retryMs: number;
+  private now: () => number;
+  constructor(max = 100, retryMs = 1500, now: () => number = () => Date.now()) { this.max = max; this.retryMs = retryMs; this.now = now; }
+  /** The details of the result that `row` is the light row of, when they are here. Details
+   * of another result (the run was reported anew) are not. */
+  get(run: number, index: number, row: Sample): Sample | undefined {
+    const key = `${run}:${index}`;
+    const found = this.kept.get(key);
+    if (!found) return undefined;
+    if (found.name !== row.name || found.kind !== row.kind || round(found.ms) !== round(row.ms)) { this.kept.delete(key); return undefined; }
+    return found;
+  }
+  /** The command that asks for a result's details, or null when it was sent a moment ago. */
+  ask(run: number, index: number): ValidationCommand | null {
+    const key = `${run}:${index}`, now = this.now();
+    const before = this.asked.get(key);
+    if (before !== undefined && now - before < this.retryMs) return null;
+    this.asked.set(key, now);
+    return { type: "details", run, index };
+  }
+  /** Takes an answer; false when it brought nothing. */
+  take(message: DetailsMessage): boolean {
+    const key = `${message.run}:${message.index}`;
+    this.asked.delete(key);
+    if (!message.sample) return false;
+    // Taken last: kept longest.
+    this.kept.delete(key); this.kept.set(key, message.sample);
+    while (this.kept.size > this.max) this.kept.delete(this.kept.keys().next().value!);
+    return true;
+  }
+  get size(): number { return this.kept.size; }
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
 
 /** What came over the wire is data: only a well-formed message is taken. */
 export function isStateMessage(value: unknown): value is StateMessage {
-  if (!isObject(value) || !Number.isInteger(value.seq)) return false;
+  if (!isObject(value) || !Number.isInteger(value.seq) || !Number.isInteger(value.session)) return false;
   if (value.kind === "snapshot") return isObject(value.state) && Array.isArray(value.state.samples) && isObject(value.state.options);
   return value.kind === "actions" && Array.isArray(value.actions) && value.actions.every((action) => isObject(action) && typeof action.type === "string");
 }
 
 export function isReplyMessage(value: unknown): value is ReplyMessage {
   return isObject(value) && value.kind === "reply" && Number.isInteger(value.id) && isObject(value.result) && typeof value.result.ok === "boolean" && typeof value.result.message === "string";
+}
+
+export function isDetailsMessage(value: unknown): value is DetailsMessage {
+  return isObject(value) && value.kind === "details" && Number.isInteger(value.run) && Number.isInteger(value.index) && (value.sample === null || (isObject(value.sample) && typeof value.sample.name === "string"));
 }
 
 /** The detached window's edits that wait for the main window's answer. An edit that gets no
@@ -238,14 +572,18 @@ export function isOptions(value: unknown): value is ValidationOptions {
   return isObject(value) && (value.onError === "continue" || value.onError === "stop") && typeof value.thinkTime === "boolean";
 }
 
-export function isCommand(value: unknown): value is ValidationCommand {
-  if (!isObject(value)) return false;
+/** A well-formed command from the wire: one that says its session. */
+export function isCommand(value: unknown): value is WireCommand {
+  if (!isObject(value) || !(value.session === null || Number.isInteger(value.session))) return false;
+  const place = (at: unknown) => Number.isInteger(at) && (at as number) >= 0;
   switch (value.type) {
-    case "hello": case "bye": case "start": case "stop": return true;
+    case "bye": case "start": case "stop": return true;
+    case "hello": return typeof value.client === "string" && Number.isInteger(value.have);
     case "options": return isOptions(value.options);
-    case "navigate": return Number.isInteger(value.index) && (value.index as number) >= 0;
-    case "attach": return Number.isInteger(value.pick);
+    case "navigate": return place(value.index);
+    case "attach": return Number.isInteger(value.pick) && Number.isInteger(value.run);
     case "edit": return Number.isInteger(value.id) && isObject(value.edit) && isObject(value.edit.target);
+    case "details": return Number.isInteger(value.run) && place(value.index);
     default: return false;
   }
 }

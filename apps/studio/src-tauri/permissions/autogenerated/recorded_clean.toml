@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-recorded-clean"
+description = "Enables the recorded_clean command without any pre-configured scope."
+commands.allow = ["recorded_clean"]
+
+[[permission]]
+identifier = "deny-recorded-clean"
+description = "Denies the recorded_clean command without any pre-configured scope."
+commands.deny = ["recorded_clean"]
