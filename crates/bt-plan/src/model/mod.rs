@@ -40,7 +40,7 @@ pub struct Plan {
     pub description: Option<String>,
     /// The files of a project, in its `breaktest.yaml`: folders (`flows/`: every YAML file
     /// directly in it), patterns (`flows/checkout-*.yaml`) and single files, relative to this
-    /// file. A file in `flows/` is a flow, in `shared/headers/` a header set and in
+    /// file; hidden files (`.name.yaml`) only when named. A file in `flows/` is a flow, in `shared/headers/` a header set and in
     /// `shared/transactions/` a shared transaction; its id is its file name. A file that no
     /// entry includes is not read.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
