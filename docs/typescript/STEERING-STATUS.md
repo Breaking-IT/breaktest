@@ -61,10 +61,13 @@ reporting and clean drains replace the old protocol/reporting/shutdown mismatche
 See [results, method and raw evidence](../../benches/typescript/GATLING-RESULTS.md).
 The controlled measurement window has ended and its processes have exited.
 
-All four runtime costs have been source-reviewed but **none has been optimized or
-individually profiled**. These results do not justify deferring all CPU work. Use
-[RUNTIME-COST-EXPERIMENTS.md](RUNTIME-COST-EXPERIMENTS.md) to profile cheap requests and
-choose a bounded optimization while preserving execution contracts.
+The four bounded cost reductions are now implemented in `7b9660f` and tested. The user's
+requested short retest shows lower memory but no demonstrated CPU improvement: prior/new
+TS CPU +2.3% with peak RSS -25.3%; fresh new-TS/Gatling steady CPU +3.9%. A native promise
+hook remains for rejection ownership/after enforcement; no hook-free await claim is made.
+See [short results and implementation limits](../../benches/typescript/RUNTIME-QUICK-RESULTS.md).
+The short controlled window has ended. Individual cost attribution remains unprofiled;
+these diagnostics do not clear Gate 2 or replace the longer acceptance measurements.
 
 ## 4. Substantial-recording Studio gate — assigned to Claude
 

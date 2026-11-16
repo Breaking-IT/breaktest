@@ -1,17 +1,26 @@
 # Runtime cost experiments — Gate 2 revision
 
-This is a source review and experiment plan, not performance evidence. No CPED
-implementation, profiler run, build or test was performed for this review. The four
-cost mechanisms identified in [the steering review](STEERING-REVIEW.md) are hypotheses
-about contributions; their presence in source does not establish their relative cost.
-The execution contract remains binding throughout these experiments.
+This document preserves the original source review and experiment constraints. The four
+cost mechanisms are source-confirmed, but their individual CPU contributions remain
+unprofiled. The execution contract remains binding.
 
-Status after the user's 2026-11-16 CPU amendment: all four mechanisms have been reviewed
-in source; none has been optimized or individually profiled. The fresh TS/Gatling
-comparison uses the unchanged frozen implementation. It takes priority over the experiment
-sequence below. If the amended CPU gate passes, further CPU optimization may be deferred;
-otherwise use these experiments to guide measured changes. See
-[GATE-0-REVIEW.md](GATE-0-REVIEW.md) for the current criterion. The original YAML-relative
+## Implemented experiment — 2026-11-16
+
+Commit `7b9660f` implements bounded reductions for all four costs: CPED with native promise
+ownership/after bookkeeping instead of JS hooks; direct option transfer and shared immutable
+request checks/extractors; no response wrapper for compiler-proven unused requests without
+`after`; and native pending-operation cleanup without extra `.then` callbacks. A native
+promise hook remains, so V8's hook-free await fast path is not claimed. Nested scope drains
+still retain pending-promise sets. Assigned/composed/after responses remain live and lazy.
+
+The user's requested short retest shows about 25% lower peak RSS versus the prior runtime,
+but no CPU improvement in that five-second paired case (+2.3%). A fresh 20-second Gatling
+comparison puts new TS steady CPU about 3.9% higher, not 20% lower. These are directional
+experiments, not acceptance runs. See [implementation, tests and results](../../benches/typescript/RUNTIME-QUICK-RESULTS.md).
+No mechanism-specific profile or ablation has been completed; further attribution is needed.
+
+The explicit user amendment in [GATE-0-REVIEW.md](GATE-0-REVIEW.md) remains authoritative:
+20% lower CPU/request than Gatling, with correctness and repeatability. Original YAML-relative
 CPU budgets are historical diagnostics, not current CPU blockers.
 
 ## Required sequence
@@ -52,7 +61,7 @@ Report exclusive and inclusive stack costs distinctly; do not sum overlapping in
 frames. If instrumentation is subsequently necessary, use aggregate counters or sampled
 tracing in a dedicated profiling build, not per-request logging in the measured binary.
 
-## CPED feasibility from the installed V8 sources
+## Original CPED feasibility review from the installed V8 sources
 
 The version examined is `v8` **152.2.0**, installed under
 `/Users/jvangaalen/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/v8-152.2.0`.

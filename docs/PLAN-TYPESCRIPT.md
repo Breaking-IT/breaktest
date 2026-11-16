@@ -59,6 +59,12 @@ controlled run is active. Validate each implementation change before its measure
 
 ## Current evidence
 
+- Runtime cost reductions are implemented and contract-tested in `7b9660f`. The requested
+  short retest shows **25.3% lower peak RSS**, but no CPU gain versus prior TS (+2.3%).
+  New TS steady CPU remains **3.9% above Gatling** in two short pairs. These diagnostics
+  are not acceptance evidence; see [the results and remaining limits](../benches/typescript/RUNTIME-QUICK-RESULTS.md).
+  The longer measurements below concern the prior runtime.
+
 - Fresh five-pair TS/Gatling comparison: **7.16 million measured requests, zero errors**.
   Mixed median CPU/request is **33.8% lower overall, 24.1% lower steady**; two paired
   steady comparisons miss 20%. Cheap is **29.5% lower overall but 5.9% higher steady**.
