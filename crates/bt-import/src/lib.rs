@@ -6,6 +6,7 @@
 
 pub mod convert;
 pub mod jmx;
+pub mod k6;
 pub mod registry;
 pub mod report;
 

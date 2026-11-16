@@ -1,0 +1,467 @@
+//! Conservative k6 source converter. It does not execute k6 and diagnoses unsupported APIs.
+use oxc_allocator::Allocator;
+use oxc_ast::{
+    AstKind,
+    ast::{ExportDefaultDeclarationKind, Statement},
+};
+use oxc_ast_visit::Visit;
+use oxc_parser::Parser;
+use oxc_span::{GetSpan, SourceType};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Debug)]
+pub struct Converted {
+    pub source: String,
+    pub notes: Vec<String>,
+}
+#[derive(Clone)]
+struct Function {
+    start: usize,
+    params: usize,
+    end: usize,
+    name: Option<String>,
+    asynchronous: bool,
+    main: bool,
+}
+struct Scan<'s> {
+    source: &'s str,
+    functions: Vec<Function>,
+    stack: Vec<usize>,
+    calls: Vec<(usize, usize, String, Vec<(usize, usize)>, Option<usize>)>,
+    env: Vec<(usize, usize, &'static str)>,
+    main: Option<(usize, usize)>,
+    edits: Vec<(usize, usize, String)>,
+    errors: Vec<String>,
+    imports: Vec<(usize, usize)>,
+    module_bindings: HashSet<String>,
+}
+impl<'a> Visit<'a> for Scan<'_> {
+    fn enter_node(&mut self, kind: AstKind<'a>) {
+        match kind {
+            AstKind::Function(f) => {
+                let id = self.functions.len();
+                self.functions.push(Function {
+                    start: f.span.start as usize,
+                    params: f.params.span.start as usize,
+                    end: f.span.end as usize,
+                    name: f.id.as_ref().map(|id| id.name.to_string()),
+                    asynchronous: f.r#async,
+                    main: self.main.is_some_and(|(s, e)| {
+                        s == f.span.start as usize && e == f.span.end as usize
+                    }),
+                });
+                self.stack.push(id);
+            }
+            AstKind::ArrowFunctionExpression(f) => {
+                let id = self.functions.len();
+                self.functions.push(Function {
+                    start: f.span.start as usize,
+                    params: f.params.span.start as usize,
+                    end: f.span.end as usize,
+                    name: None,
+                    asynchronous: f.r#async,
+                    main: false,
+                });
+                self.stack.push(id);
+            }
+            AstKind::CallExpression(c) => {
+                let span = c.callee.span();
+                let args = c
+                    .arguments
+                    .iter()
+                    .map(|a| {
+                        let s = a.span();
+                        (s.start as usize, s.end as usize)
+                    })
+                    .collect();
+                self.calls.push((
+                    c.span.start as usize,
+                    c.span.end as usize,
+                    self.source[span.start as usize..span.end as usize].to_string(),
+                    args,
+                    self.stack.last().copied(),
+                ));
+            }
+            AstKind::BindingIdentifier(id) => {
+                if ["http", "group", "sleep", "check"].contains(&id.name.as_str())
+                    && !self
+                        .imports
+                        .iter()
+                        .any(|(s, e)| *s <= id.span.start as usize && *e >= id.span.end as usize)
+                {
+                    self.errors.push(format!(
+                        "Shadowed k6 binding {} requires manual conversion",
+                        id.name
+                    ));
+                }
+            }
+            AstKind::AssignmentExpression(a) => {
+                let span = a.left.span();
+                let target = &self.source[span.start as usize..span.end as usize];
+                let root = target.split(['.', '[']).next().unwrap_or(target);
+                if self.module_bindings.contains(root) {
+                    self.errors.push(format!(
+                        "Mutable module state {root} must move to vu.state before conversion"
+                    ));
+                }
+            }
+            AstKind::UpdateExpression(a) => {
+                let span = a.argument.span();
+                let target = &self.source[span.start as usize..span.end as usize];
+                let root = target.split(['.', '[']).next().unwrap_or(target);
+                if self.module_bindings.contains(root) {
+                    self.errors.push(format!(
+                        "Mutable module state {root} must move to vu.state before conversion"
+                    ));
+                }
+            }
+            AstKind::IdentifierReference(id) => match id.name.as_str() {
+                "__ENV" => self
+                    .env
+                    .push((id.span.start as usize, id.span.end as usize, "__env")),
+                "__VU" => self
+                    .env
+                    .push((id.span.start as usize, id.span.end as usize, "vu.id")),
+                "__ITER" => {
+                    self.env
+                        .push((id.span.start as usize, id.span.end as usize, "vu.iteration"))
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    fn leave_node(&mut self, kind: AstKind<'a>) {
+        if matches!(
+            kind,
+            AstKind::Function(_) | AstKind::ArrowFunctionExpression(_)
+        ) {
+            self.stack.pop();
+        }
+    }
+}
+pub fn convert(source: &str) -> Result<Converted, Vec<String>> {
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, source, SourceType::mjs()).parse();
+    if !parsed.diagnostics.is_empty() {
+        return Err(parsed.diagnostics.iter().map(ToString::to_string).collect());
+    }
+    let mut scan = Scan {
+        source,
+        functions: vec![],
+        stack: vec![],
+        calls: vec![],
+        env: vec![],
+        main: None,
+        edits: vec![],
+        errors: vec![],
+        imports: vec![],
+        module_bindings: HashSet::new(),
+    };
+    for statement in &parsed.program.body {
+        match statement {
+            Statement::ImportDeclaration(import) => {
+                scan.imports
+                    .push((import.span.start as usize, import.span.end as usize));
+                let written = &source[import.span.start as usize..import.span.end as usize];
+                if written.contains(" as ") || written.contains("* as") {
+                    scan.errors
+                        .push("Aliased k6 imports require manual conversion".into());
+                }
+                let module = import.source.value.as_str().unwrap_or_default();
+                if module == "k6/http" && !written.contains("import http ") {
+                    scan.errors
+                        .push("HTTP import must use the name http".into());
+                }
+                if module == "k6" {
+                    let names = written.split('{').nth(1).and_then(|s| s.split('}').next());
+                    if names.is_none()
+                        || names.is_some_and(|names| {
+                            names
+                                .split(',')
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .any(|name| !["group", "sleep", "check"].contains(&name))
+                        })
+                    {
+                        scan.errors.push("Only group, sleep and check imports are recognized from k6; other APIs require manual conversion".into());
+                    }
+                }
+                if !["k6", "k6/http"].contains(&module) {
+                    scan.errors.push(format!(
+                        "Unsupported k6 import {module}; convert it manually"
+                    ));
+                }
+                scan.edits.push((
+                    import.span.start as usize,
+                    import.span.end as usize,
+                    String::new(),
+                ));
+            }
+            Statement::ExportDefaultDeclaration(default) => {
+                if !matches!(
+                    default.declaration,
+                    ExportDefaultDeclarationKind::FunctionDeclaration(_)
+                ) {
+                    scan.errors
+                        .push("Default export must be a function declaration".into());
+                }
+                let span = default.declaration.span();
+                scan.main = Some((span.start as usize, span.end as usize));
+                scan.edits.push((default.span.start as usize,span.start as usize,"export const convertedFlow = flow({name: 'Imported k6', onError: 'continue'}, ".into()));
+                scan.edits
+                    .push((span.end as usize, span.end as usize, ");".into()));
+            }
+            Statement::ExportDeclaration(export) => {
+                let span = export.declaration.span();
+                let text = &source[span.start as usize..span.end as usize];
+                if text.starts_with("function handleSummary") {
+                    scan.edits.push((
+                        export.span.start as usize,
+                        export.span.end as usize,
+                        String::new(),
+                    ));
+                } else if text.starts_with("const options")
+                    || text.starts_with("let options")
+                    || text.starts_with("var options")
+                {
+                    scan.edits.push((
+                        export.span.start as usize,
+                        span.start as usize,
+                        String::new(),
+                    ));
+                } else {
+                    scan.errors
+                        .push("Exported helpers or module state require manual conversion".into());
+                }
+            }
+            Statement::VariableDeclaration(declaration) => {
+                for d in &declaration.declarations {
+                    if d.init.as_ref().is_some_and(|value| {
+                        matches!(
+                            value,
+                            oxc_ast::ast::Expression::ObjectExpression(_)
+                                | oxc_ast::ast::Expression::ArrayExpression(_)
+                        )
+                    }) {
+                        scan.errors.push("Mutable module state objects/arrays must move to vu.state before conversion".into());
+                    }
+                    let span = d.id.span();
+                    let name = &source[span.start as usize..span.end as usize];
+                    if name
+                        .chars()
+                        .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+                    {
+                        scan.module_bindings.insert(name.into());
+                    } else {
+                        scan.errors
+                            .push("Module destructuring requires manual state review".into());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if scan.main.is_none() {
+        scan.errors.push("Missing default flow function".into());
+    }
+    scan.visit_program(&parsed.program);
+    for (_, _, callee, _, _) in &scan.calls {
+        let root = callee.split(['.', '[']).next().unwrap_or(callee);
+        if scan.module_bindings.contains(root) && callee != root {
+            scan.errors.push(format!(
+                "Method access on module state {root} requires manual mutation review"
+            ));
+        }
+    }
+    let helpers: HashMap<_, _> = scan
+        .functions
+        .iter()
+        .enumerate()
+        .filter_map(|(i, f)| {
+            f.name
+                .clone()
+                .filter(|n| n != "handleSummary")
+                .map(|n| (n, i))
+        })
+        .collect();
+    let mut asynchronous: HashSet<usize> = HashSet::new();
+    let io = |name: &str| name.starts_with("http.") || matches!(name, "sleep" | "group");
+    for (_, _, callee, _, owner) in &scan.calls {
+        if io(callee) {
+            if let Some(owner) = owner {
+                asynchronous.insert(*owner);
+            } else {
+                scan.errors
+                    .push("k6 HTTP/sleep/group at module scope is unsupported".into());
+            }
+        }
+        if callee == "check" {
+            scan.errors.push("Convert k6 check() to native check options or after(response,sample) before importing; post-request checks cannot change an already published sample".into());
+        }
+    }
+    loop {
+        let mut changed = false;
+        for (_, _, callee, _, owner) in &scan.calls {
+            if let Some(target) = helpers.get(callee) {
+                if asynchronous.contains(target) {
+                    if let Some(owner) = owner {
+                        changed |= asynchronous.insert(*owner);
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for (index, function) in scan.functions.iter().enumerate() {
+        if function.main || asynchronous.contains(&index) {
+            if !function.asynchronous {
+                scan.edits
+                    .push((function.start, function.start, "async ".into()));
+            }
+            if function.main || function.name.is_some() {
+                let at = function.params + 1;
+                let empty = source[at..].trim_start().starts_with(')');
+                scan.edits
+                    .push((at, at, if empty { "vu".into() } else { "vu, ".into() }));
+            }
+        }
+    }
+    for (start, end, callee, args, owner) in &scan.calls {
+        if scan.edits.iter().any(|(s, e, _)| s < start && e >= end) {
+            continue;
+        }
+        let async_call = io(callee)
+            || helpers
+                .get(callee)
+                .is_some_and(|id| asynchronous.contains(id));
+        if !async_call {
+            continue;
+        }
+        if owner.is_none() {
+            continue;
+        }
+        let callee_end = *start + callee.len();
+        if callee.starts_with("http.") {
+            let method = &callee[5..];
+            if method == "batch" {
+                scan.edits
+                    .push((*start, callee_end, "await __batch".into()));
+                scan.edits
+                    .push((callee_end + 1, callee_end + 1, "vu, ".into()));
+            } else if ["get", "head", "delete", "options", "post", "put", "patch"].contains(&method)
+            {
+                scan.edits
+                    .push((*start, callee_end, "await __request".into()));
+                scan.edits.push((
+                    callee_end + 1,
+                    callee_end + 1,
+                    format!(
+                        "vu, {}, ",
+                        serde_json::to_string(&method.to_uppercase()).unwrap()
+                    ),
+                ));
+            } else {
+                scan.errors.push(format!("Unsupported HTTP API {callee}"));
+            }
+        } else if callee == "sleep" {
+            scan.edits
+                .push((*start, callee_end, "await __sleep".into()));
+            scan.edits
+                .push((callee_end + 1, callee_end + 1, "vu, ".into()));
+        } else if callee == "group" {
+            scan.edits
+                .push((*start, callee_end, "await vu.transaction".into()));
+            if let Some((a, b)) = args.get(1) {
+                if let Some((index, _)) = scan
+                    .functions
+                    .iter()
+                    .enumerate()
+                    .find(|(_, f)| f.start == *a && f.end == *b)
+                {
+                    if !asynchronous.contains(&index) && !scan.functions[index].asynchronous {
+                        scan.edits.push((*a, *a, "async ".into()));
+                    }
+                } else {
+                    scan.errors
+                        .push("group callback must be an inline function".into());
+                }
+            }
+        } else {
+            scan.edits.push((*start, *start, "await ".into()));
+            scan.edits.push((
+                callee_end + 1,
+                callee_end + 1,
+                if args.is_empty() {
+                    "vu".into()
+                } else {
+                    "vu, ".into()
+                },
+            ));
+        }
+    }
+    let environment_edits: Vec<_> = scan
+        .env
+        .into_iter()
+        .filter(|(start, end, _)| !scan.edits.iter().any(|(s, e, _)| s < start && e >= end))
+        .map(|(s, e, v)| (s, e, v.to_string()))
+        .collect();
+    scan.edits.extend(environment_edits);
+    if !scan.errors.is_empty() {
+        scan.errors.sort();
+        scan.errors.dedup();
+        return Err(scan.errors);
+    }
+    scan.edits.sort_by_key(|(s, e, _)| (*s, *e));
+    let mut out = String::new();
+    let mut cursor = 0;
+    for (start, end, replacement) in scan.edits {
+        if start < cursor {
+            return Err(vec![
+                "Overlapping source conversion; simplify script first".into(),
+            ]);
+        }
+        out.push_str(&source[cursor..start]);
+        out.push_str(&replacement);
+        cursor = end;
+    }
+    out.push_str(&source[cursor..]);
+    let prefix = "// @ts-nocheck — migrated JavaScript compatibility output; add application types before enabling strict checking.\nimport { flow, defineProject, env } from 'breaktest';\nconst __env = new Proxy({}, {get: (_, key) => env(String(key), '')});\n";
+    let notes=vec!["Review converted workload, TLS settings and thresholds: unsupported options are rejected at configuration load rather than silently ignored".into(),"handleSummary is omitted; use BreakTest native reports".into(),"Output retains JavaScript compatibility with explicit @ts-nocheck; add application types before strict type checking".into()];
+    Ok(Converted {
+        source: format!(
+            "{prefix}{out}\n{HELPERS}\nexport default defineProject({{name:'Imported k6',tests:__tests(typeof options === 'undefined' ? {{}} : options,convertedFlow)}});\n"
+        ),
+        notes,
+    })
+}
+const HELPERS: &str = r#"
+function __params(p = {}) {
+  for (const key of Object.keys(p)) if (!['headers','tags','timeout','responseType'].includes(key)) throw new Error('Unsupported k6 request option: '+key);
+  if (p.tags && Object.keys(p.tags).some(key=>key!=='name')) throw new Error('Custom k6 tags require manual conversion');
+  return {headers:p.headers,name:p.tags?.name,timeout:p.timeout,response:p.responseType==='none'||options.discardResponseBodies?'discard':'keep'};
+}
+async function __request(vu, method, url, bodyOrParams, params) {
+  const bodyMethod=['POST','PUT','PATCH'].includes(method);
+  const response=await vu.request(method,url,{...__params(bodyMethod?params:bodyOrParams),...(bodyMethod?{body:bodyOrParams}:{})});
+  return new Proxy(response,{get(target,key){if(key==='body')return target.text();const value=Reflect.get(target,key);return typeof value==='function'?value.bind(target):value;}});
+}
+function __sleep(vu,seconds){return vu.sleep(`${Number(seconds)*1000}ms`);}
+function __batch(vu,requests){if(!Array.isArray(requests))throw new Error('Named k6 batches require manual conversion');return vu.parallel(requests.map(item=>()=>typeof item==='string'?__request(vu,'GET',item):Array.isArray(item)?__request(vu,item[0],item[1],item[2],item[3]):__request(vu,item.method||'GET',item.url,['POST','PUT','PATCH'].includes(item.method)?item.body:item.params,item.params)),{concurrency:options.batch||20});}
+function __tests(options,flow) {
+  for(const key of Object.keys(options))if(!['vus','duration','scenarios','discardResponseBodies','batch','thresholds','insecureSkipTLSVerify','batchPerHost'].includes(key))throw new Error('Unsupported k6 option: '+key);
+  if(options.thresholds&&Object.keys(options.thresholds).length)throw new Error('k6 thresholds require explicit native threshold configuration before this project can run');
+  if(options.insecureSkipTLSVerify)throw new Error('Remove insecureSkipTLSVerify after selecting the explicit BreakTest TLS verification setting');
+  if(options.batchPerHost)throw new Error('k6 batchPerHost requires explicit per-host policy review');
+  const tests={};
+  const scenarios=options.scenarios||{default:{executor:'constant-vus',vus:options.vus||1,duration:options.duration||'30s'}};
+  for(const [name,s]of Object.entries(scenarios)){
+    for(const key of Object.keys(s))if(!['executor','vus','duration'].includes(key))throw new Error('Unsupported k6 scenario option: '+key);
+    if(s.executor!=='constant-vus')throw new Error('Unsupported k6 executor: '+s.executor);
+    tests[name]={duration:s.duration,flows:[{flow,stages:[{users:s.vus}]}]};
+  }
+  return tests;
+}
+"#;
