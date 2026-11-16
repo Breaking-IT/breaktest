@@ -15,34 +15,73 @@ export function phases(sample: Sample): Phase[] {
   ].map(([key, label, ms, color]) => ({ key: String(key), label: String(label), ms: Math.max(0, Number(ms)), color: String(color) })).filter(p => p.ms > 0);
 }
 
-export type WaterfallGroup = { id: string; flow: string; name: string; requests: Sample[]; transaction?: Sample; start: number; span: number; timed: boolean };
-export function waterfalls(samples: (Sample | { flow: string })[]): WaterfallGroup[] {
-  const groups: WaterfallGroup[] = [];
-  const active = new Map<string, WaterfallGroup>();
-  let flow = '', flowIndex = 0;
-  for (const item of samples) {
-    if ('flow' in item) { flow = item.flow; flowIndex++; active.clear(); continue; }
-    const key = `${flowIndex}:${item.transactionId ?? item.transaction ?? (item.kind === 'transaction' ? item.name : 'ungrouped')}`;
-    let group = active.get(key);
-    if (!group) {
-      group = { id: `${key}:${groups.length}`, flow, name: item.kind === 'transaction' ? item.name : item.transaction ?? 'Requests', requests: [], start: 0, span: 1, timed: true };
-      active.set(key, group); groups.push(group);
+/** The requests of one transaction (or the requests outside any) on a shared time axis.
+ * `flowStart` marks the first group of a flow. */
+export type WaterfallGroup = { id: string; flow: string; flowStart?: boolean; name: string; requests: Sample[]; transaction?: Sample; start: number; span: number; timed: boolean };
+
+/** Orders a group's requests and works out its time axis. */
+function settle(group: WaterfallGroup) {
+  group.requests.sort((a, b) => (a.startMs ?? 0) - (b.startMs ?? 0));
+  group.timed = group.requests.every(r => r.startMs != null);
+  const starts = group.requests.map(r => r.startMs ?? 0);
+  // The engine sends the transaction origin on each request, so the live
+  // waterfall keeps its true origin before the transaction completes.
+  group.start = group.transaction?.startMs
+    ?? group.requests.find(r => r.transactionStartMs != null)?.transactionStartMs
+    ?? starts.reduce((min, value) => Math.min(min, value), starts[0] ?? 0);
+  const end = group.requests.reduce((max, r) => Math.max(max, (r.startMs ?? 0) + r.ms),
+    group.transaction?.startMs != null ? group.transaction.startMs + group.transaction.ms : group.start);
+  group.span = Math.max(1, end - group.start);
+}
+
+/** Groups a growing list of results. Each `sync` reads only the items added since the one
+ * before, and gives a list in which the groups that did not change are the same objects: a
+ * list drawn from it redraws only the groups that got a result. With nothing new it gives
+ * the same list back. */
+export class WaterfallBuilder {
+  private source: unknown = null;
+  private count = 0;
+  private flow = '';
+  private flowIndex = 0;
+  private flowStart = true;
+  private active = new Map<string, number>();
+  private groups: WaterfallGroup[] = [];
+
+  sync(samples: (Sample | { flow: string })[]): WaterfallGroup[] {
+    // Another list, or one that lost items, is another run.
+    if (samples !== this.source || samples.length < this.count) {
+      this.source = samples; this.count = 0; this.flow = ''; this.flowIndex = 0; this.flowStart = true;
+      this.active.clear(); this.groups = [];
     }
-    if (item.kind === 'transaction') { group.transaction = item; active.delete(key); }
-    else group.requests.push(item);
+    const length = samples.length;
+    if (length === this.count) return this.groups;
+    const groups = this.groups.slice();
+    const touched = new Set<number>();
+    for (let i = this.count; i < length; i++) {
+      const item = samples[i];
+      if ('flow' in item) { this.flow = item.flow; this.flowIndex++; this.flowStart = true; this.active.clear(); continue; }
+      const key = `${this.flowIndex}:${item.transactionId ?? item.transaction ?? (item.kind === 'transaction' ? item.name : 'ungrouped')}`;
+      let index = this.active.get(key);
+      if (index === undefined) {
+        index = groups.length;
+        groups.push({ id: `${key}:${index}`, flow: this.flow, flowStart: this.flowStart, name: item.kind === 'transaction' ? item.name : item.transaction ?? 'Requests', requests: [], start: 0, span: 1, timed: true });
+        this.flowStart = false;
+        this.active.set(key, index);
+        touched.add(index);
+      } else if (!touched.has(index)) {
+        groups[index] = { ...groups[index], requests: groups[index].requests.slice() };
+        touched.add(index);
+      }
+      const group = groups[index];
+      if (item.kind === 'transaction') { group.transaction = item; this.active.delete(key); }
+      else group.requests.push(item);
+    }
+    this.count = length;
+    for (const index of touched) settle(groups[index]);
+    return (this.groups = groups);
   }
-  for (const group of groups) {
-    group.requests.sort((a, b) => (a.startMs ?? 0) - (b.startMs ?? 0));
-    group.timed = group.requests.every(r => r.startMs != null);
-    const starts = group.requests.map(r => r.startMs ?? 0);
-    // The engine sends the transaction origin on each request, so the live
-    // waterfall keeps its true origin before the transaction completes.
-    group.start = group.transaction?.startMs
-      ?? group.requests.find(r => r.transactionStartMs != null)?.transactionStartMs
-      ?? starts.reduce((min, value) => Math.min(min, value), starts[0] ?? 0);
-    const end = group.requests.reduce((max, r) => Math.max(max, (r.startMs ?? 0) + r.ms),
-      group.transaction?.startMs != null ? group.transaction.startMs + group.transaction.ms : group.start);
-    group.span = Math.max(1, end - group.start);
-  }
-  return groups;
+}
+
+export function waterfalls(samples: (Sample | { flow: string })[]): WaterfallGroup[] {
+  return new WaterfallBuilder().sync(samples);
 }

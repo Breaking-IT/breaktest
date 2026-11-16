@@ -1,0 +1,174 @@
+<script lang="ts">
+  // The result list of a validation: each transaction with its requests on a shared time axis.
+  // A transaction that finished without a failure collapses to one row; the list follows the
+  // newest result while the run goes on, unless the user scrolled away from it.
+  import { untrack } from "svelte";
+  import { SvelteMap } from "svelte/reactivity";
+  import TimingBar from "./TimingBar.svelte";
+  import { phases, WaterfallBuilder } from "./result-timing";
+  import { failed,followAfterScroll, follows, groupStatus, isCollapsed, type Follow } from "./validation-list";
+  import type { Sample } from "./backend";
+
+  let {
+    samples,
+    picked,
+    onPick,
+    onNavigate,
+    running,
+    pending,
+    phase,
+    logs,
+    exitCode,
+    seconds = 0,
+    run = 1,
+    autoScroll = true,
+  }: {
+    samples: (Sample | { flow: string })[];
+    picked: Sample | null;
+    /** A request, or a transaction (then `transaction` is true). */
+    onPick: (sample: Sample, transaction: boolean) => void;
+    onNavigate: (sample: Sample) => void;
+    running: boolean;
+    pending: string[];
+    phase: string;
+    logs: string[];
+    exitCode: number | null | undefined;
+    seconds?: number;
+    /** The number of the run shown; 0 before the first. A new number forgets what was expanded by hand. */
+    run?: number;
+    autoScroll?: boolean;
+  } = $props();
+
+  const ms = (value: number) => (value >= 1000 ? `${(value / 1000).toFixed(2)} s` : value >= 10 ? `${value.toFixed(0)} ms` : `${value.toFixed(1)} ms`);
+
+  // Only the groups that got a result are new objects, so only their rows are drawn again.
+  const builder = new WaterfallBuilder();
+  const groups = $derived(builder.sync(samples));
+  const completed = $derived(groups.reduce((sum, group) => sum + group.requests.length, 0));
+
+  // What the user expanded or collapsed by hand, by group; the rule decides for the others.
+  const manual = new SvelteMap<string, boolean>();
+  $effect(() => { run; untrack(() => manual.clear()); });
+  function setAll(collapsed: boolean) {
+    for (const group of groups) manual.set(group.id, collapsed);
+  }
+
+  let scroller = $state<HTMLDivElement>();
+  let follow = $state.raw<Follow>({ paused: false, top: 0 });
+  function toBottom() {
+    if (!scroller) return;
+    scroller.scrollTop = scroller.scrollHeight;
+    follow = { paused: false, top: scroller.scrollTop };
+  }
+  function scrolled() {
+    if (!scroller) return;
+    follow = followAfterScroll(follow, { top: scroller.scrollTop, height: scroller.scrollHeight, viewport: scroller.clientHeight });
+  }
+  // New results (and the end of the run) bring the bottom into view; expanding a row does not.
+  // Results that were already there when the list opened are shown from their top.
+  let wasRunning = false;
+  let heightBefore = 0;
+  $effect(() => {
+    groups; pending.length;
+    const live = running || wasRunning;
+    wasRunning = running;
+    if (!live || !scroller) return;
+    const list = scroller;
+    untrack(() => {
+      // The user may have scrolled since the last result, and that scroll not been reported
+      // yet: where the list is now decides, so a result never pulls them back down. The
+      // bottom is that of before these results: someone who scrolled back to it follows again.
+      follow = followAfterScroll(follow, { top: list.scrollTop, height: Math.min(heightBefore || list.scrollHeight, list.scrollHeight), viewport: list.clientHeight });
+      if (follows(autoScroll, follow)) toBottom();
+      heightBefore = list.scrollHeight;
+    });
+  });
+  // The wheel turned upward is the user leaving the bottom, whatever arrives meanwhile.
+  function wheel(event: WheelEvent) {
+    if (event.deltaY < 0 && scroller && scroller.scrollHeight > scroller.clientHeight) follow = { paused: true, top: scroller.scrollTop };
+  }
+  // Switched on again: back to the newest row.
+  let wasAuto = untrack(() => autoScroll);
+  $effect(() => {
+    const on = autoScroll;
+    if (on && !wasAuto) untrack(() => { if (running) toBottom(); else follow = { ...follow, paused: false }; });
+    wasAuto = on;
+  });
+  // A new run starts at its top, following.
+  $effect(() => { run; untrack(() => { follow = { paused: false, top: 0 }; }); });
+  const away = $derived(autoScroll && follow.paused && running);
+</script>
+
+<div class="vlist">
+  {#if groups.length}
+    <div class="tools">
+      <span class="dim">{groups.length} {groups.length === 1 ? "group" : "groups"} · {completed} {completed === 1 ? "request" : "requests"}</span>
+      <span class="spacer"></span>
+      <button class="ghost" onclick={() => setAll(false)} title="Show the requests of every transaction">Expand all</button>
+      <button class="ghost" onclick={() => setAll(true)} title="Show every transaction as one row">Collapse all</button>
+    </div>
+  {/if}
+  <div class="rows" bind:this={scroller} onscroll={scrolled} onwheel={wheel}>
+    {#each groups as group (group.id)}
+      {@const collapsed = isCollapsed(group, manual)}
+      {@const status = groupStatus(group, running)}
+      <section class="waterfall-group" class:collapsed aria-label={`${group.name} waterfall`}>
+        {#if group.flowStart !== false && group.flow}<div class="flow">{group.flow}</div>{/if}
+        <div class="group-heading" class:picked={picked !== null && picked === group.transaction}>
+          <button class="ghost twist" aria-expanded={!collapsed} aria-label={`${collapsed ? "Expand" : "Collapse"} ${group.name}`} title={collapsed ? "Show the requests" : "Hide the requests"} onclick={() => manual.set(group.id, !collapsed)}>{collapsed ? "▸" : "▾"}</button>
+          <button class="ghost group-name" disabled={!group.transaction} title={group.transaction ? "Show the transaction's timing" : undefined} onclick={() => { if (group.transaction) onPick(group.transaction, true); }} ondblclick={() => manual.set(group.id, !collapsed)}>
+            <span class="mark" class:bad={status === "failed"} class:live={status === "running"} aria-label={status === "failed" ? "Failed" : status === "running" ? "Running" : "Passed"}>{status === "failed" ? "✕" : status === "running" ? "◌" : "✓"}</span>
+            <strong class:bad={status === "failed"}>{group.name}</strong>
+            <span class="dim summary">{group.requests.length} {group.requests.length === 1 ? "request" : "requests"}{#if failed(group)} · <span class="bad">{group.requests.filter((r) => !r.ok).length} failed</span>{/if} · {ms(group.transaction?.ms ?? group.span)}{group.timed ? "" : " · not on a shared time axis"}</span>
+          </button>
+        </div>
+        {#if !collapsed}
+          {#each group.requests as item}
+            <button class="sample ghost" class:picked={picked === item} onclick={() => onPick(item, false)} ondblclick={() => onNavigate(item)} title={`${item.name} · ${item.status ? `HTTP ${item.status} · ` : ""}${ms(item.ms)}${group.timed ? ` · Starts +${ms((item.startMs ?? group.start) - group.start)}` : ""} · Double-click to open in the editor`}>
+              <span class="mark" class:bad={!item.ok}>{item.ok ? "✓" : "✕"}</span>
+              <span class="name" class:bad={!item.ok}>{item.name}</span>
+              <span class="waterfall-cell"><TimingBar segments={phases(item)} total={item.ms} offset={group.timed ? (item.startMs ?? group.start) - group.start : 0} scale={group.span} compact label={ms(item.ms)} /></span>
+            </button>
+          {/each}
+        {/if}
+      </section>
+    {/each}
+    {#if running}<div class="dim pad" role="status">{pending.length ? `Waiting for ${pending.length} request(s): ${pending.slice(0, 4).join(", ")}` : samples.length ? "Executing flow…" : phase} · {seconds.toFixed(0)} s · {completed} completed</div>{/if}
+    {#if logs.length}<details class="pad"><summary>Engine log ({logs.length})</summary><pre>{logs.slice(-30).join("\n")}</pre></details>{/if}
+    {#if run === 0 && !running && samples.length === 0}<div class="dim pad">Start runs every flow once and shows each request here.</div>
+    {:else if !running}<div class="pad">{exitCode === 0 ? "Validation finished" : `Validation ended (exit ${exitCode ?? "unknown"})`}</div>
+      {#if samples.length === 0}<div class="dim pad">Nothing ran. {logs.at(-1) ?? ""}</div>{/if}
+    {/if}
+  </div>
+  {#if away}<button class="latest" onclick={toBottom} title="Follow the newest result again">↓ Newest</button>{/if}
+</div>
+
+<style>
+  .vlist { position: relative; display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; }
+  .tools { flex: none; display: flex; align-items: center; gap: 4px; padding: 2px 6px 2px 12px; border-bottom: 1px solid var(--line); font-size: 11px; }
+  .tools button { font-size: 11px; padding: 1px 6px; }
+  .spacer { flex: 1; }
+  .rows { flex: 1; min-height: 0; overflow: auto; }
+  .pad { padding: 14px; }
+  .sample, .group-name { -webkit-user-select: text; user-select: text; }
+  .waterfall-group { padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+  .waterfall-group.collapsed { padding-bottom: 0; }
+  .flow { padding: 5px 12px 0; font-weight: 600; color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; }
+  .group-heading { display: flex; align-items: stretch; }
+  .group-heading.picked { background: var(--select); }
+  .twist { flex: none; width: 24px; justify-content: center; padding: 3px 0 3px 6px; border-radius: 0; color: var(--dim); font-size: 11px; }
+  .group-name { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 6px; padding: 3px 12px 3px 2px; text-align: left; border-radius: 0; }
+  .group-name:disabled { opacity: 1; color: var(--text); }
+  .group-name strong { overflow: hidden; text-overflow: ellipsis; }
+  .summary { margin-left: auto; padding-left: 12px; font-size: 11px; font-variant-numeric: tabular-nums; }
+  .waterfall-cell { min-width: 0; }
+  .sample { width: 100%; border-radius: 0; display: grid; grid-template-columns: 12px minmax(80px, 1fr) minmax(150px, 52%); gap: 8px; align-items: center; padding: 2px 12px 2px 30px; font-size: 12px; content-visibility: auto; contain-intrinsic-size: auto 22px; }
+  .sample:hover { background: var(--raised); border-color: transparent; }
+  .sample.picked { background: var(--select); }
+  .mark { color: var(--ok); width: 12px; flex: none; }
+  .mark.live { color: var(--dim); }
+  .bad { color: var(--bad); }
+  .name { flex: 1; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  pre { margin: 0; font: 12px/1.5 var(--mono); white-space: pre-wrap; word-break: break-all; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+  .latest { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); font-size: 11px; padding: 3px 10px; border-radius: 999px; background: var(--accent); border-color: var(--accent); color: var(--accent-text); box-shadow: 0 4px 14px #0005; }
+</style>
