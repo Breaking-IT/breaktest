@@ -273,6 +273,28 @@ URL that answered. JMX import writes `followRedirects: true` on every sampler th
 or automatically redirects; HAR and curl imports write the setting in the profile's `http`
 when the recording followed redirects.
 
+### HAR import: think time as variables
+The pause between transactions is a transaction `delay`. By default the import writes it as
+numbers; with `--think-variables` (Studio: "Use variables for think time") for the modes
+`fixed`, `random` and `gaussian` it writes templates and defines the variables in the profile:
+```yaml
+profiles:
+  recorded:
+    variables: {thinkMin: 5s, thinkMax: 25s}   # durations with a unit: 5s, 1500ms
+flows:
+  recorded:
+    steps:
+      - transaction:
+          delay: {random: {min: "${thinkMin}", max: "${thinkMax}"}}   # fixed: delay: "${thinkTime}"
+```
+The engine renders the templates at every pause, so changing a variable in a profile changes
+the think time of the whole script (`bt validate --think-time` honours it too). Names default to
+`thinkMin`, `thinkMax` and `thinkTime`; `--think-min-var`, `--think-max-var` and `--think-var`
+rename them. A name must be a template variable name, the two names differ, and min is at most
+max. Into an existing project the variables go into the default profile's `variables` (text
+preserved); a variable it already defines keeps its value and the import notes say so; other
+profiles need the variables too to run with them.
+
 ### Response retention and reporting
 JMeter: HTTPSampler response processing mode and `Sampler.ignore_policy`.
 ```yaml

@@ -185,6 +185,79 @@ fn options_change_hosts_names_pauses_and_uploads() {
     assert_eq!(check(&gaussian.yaml, &gaussian.files), Vec::<String>::new());
 }
 
+fn think_plan(delay: Delay, names: Option<har::ThinkVariables>) -> har::Converted {
+    let options = Options { delay, think_variables: names, ..Options::default() };
+    har::check_think_variables(&options).unwrap();
+    har::convert(&har::parse(&recording()).unwrap(), &options)
+}
+
+fn profile_variables(yaml: &str) -> serde_json::Value {
+    bt_plan::source::Source::parse(yaml).ok().unwrap().value["profiles"]["recorded"]["variables"].clone()
+}
+
+#[test]
+fn think_time_variables_replace_the_numbers_and_are_defined_in_the_profile() {
+    let random = think_plan(Delay::Random { min_ms: 5000, max_ms: 25000 }, Some(Default::default()));
+    assert_eq!(random.transactions, 2);
+    assert!(random.yaml.contains("delay: {random: {min: \"${thinkMin}\", max: \"${thinkMax}\"}}"), "{}", random.yaml);
+    assert!(!random.yaml.contains("5000ms"), "{}", random.yaml);
+    assert_eq!(profile_variables(&random.yaml), json!({"thinkMin": "5s", "thinkMax": "25s"}));
+    assert_eq!(random.variables, vec![("thinkMin".to_owned(), "5s".to_owned()), ("thinkMax".to_owned(), "25s".to_owned())]);
+    assert_eq!(check(&random.yaml, &random.files), Vec::<String>::new());
+    // Parsed back: the template form of a random delay.
+    let plan = bt_plan::check_text(&std::env::temp_dir().join("think-random.yaml"), &random.yaml).plan.unwrap();
+    assert!(matches!(&plan.flows["recorded"].steps[1], bt_plan::model::Step::Transaction(t) if matches!(&t.delay, Some(bt_plan::model::Think::Dynamic(bt_plan::model::DynamicDelay::Random(_))))));
+
+    let gaussian = think_plan(Delay::Gaussian { min_ms: 1500, max_ms: 4000 }, Some(har::ThinkVariables { min: "pause.short".into(), max: "pause_long".into(), ..Default::default() }));
+    assert!(gaussian.yaml.contains("delay: {gaussian: {min: \"${pause.short}\", max: \"${pause_long}\"}}"), "{}", gaussian.yaml);
+    assert_eq!(profile_variables(&gaussian.yaml), json!({"pause.short": "1500ms", "pause_long": "4s"}));
+    assert_eq!(check(&gaussian.yaml, &gaussian.files), Vec::<String>::new());
+
+    let fixed = think_plan(Delay::Fixed { ms: 2000 }, Some(Default::default()));
+    assert!(fixed.yaml.contains("delay: \"${thinkTime}\""), "{}", fixed.yaml);
+    assert_eq!(profile_variables(&fixed.yaml), json!({"thinkTime": "2s"}));
+    assert_eq!(check(&fixed.yaml, &fixed.files), Vec::<String>::new());
+    let custom = think_plan(Delay::Fixed { ms: 750 }, Some(har::ThinkVariables { fixed: "wait".into(), ..Default::default() }));
+    assert!(custom.yaml.contains("delay: \"${wait}\"") && profile_variables(&custom.yaml) == json!({"wait": "750ms"}), "{}", custom.yaml);
+    assert!(random.notes.iter().any(|n| n.contains("`thinkMin` (5s) and `thinkMax` (25s)")), "{:?}", random.notes);
+
+    // Without the option nothing changes: numbers in the transactions, no variables.
+    let plain = think_plan(Delay::Random { min_ms: 5000, max_ms: 25000 }, None);
+    assert!(plain.yaml.contains("min: 5000ms") && !plain.yaml.contains("variables:") && plain.variables.is_empty());
+}
+
+#[test]
+fn a_single_transaction_has_no_pause_and_so_no_variables() {
+    let options = Options { delay: Delay::Random { min_ms: 1000, max_ms: 2000 }, think_variables: Some(Default::default()), idle_seconds: 60, ..Options::default() };
+    let converted = har::convert(&har::parse(&recording()).unwrap(), &options);
+    assert_eq!(converted.transactions, 1);
+    assert!(!converted.yaml.contains("variables:") && converted.variables.is_empty());
+    assert!(converted.notes.iter().any(|n| n.contains("single transaction")), "{:?}", converted.notes);
+}
+
+#[test]
+fn think_time_variable_names_and_ranges_are_checked() {
+    let with = |delay: Delay, names: har::ThinkVariables| har::check_think_variables(&Options { delay, think_variables: Some(names), ..Options::default() });
+    let range = Delay::Random { min_ms: 1000, max_ms: 2000 };
+    assert!(with(range.clone(), Default::default()).is_ok());
+    for bad in ["", "1abc", "has space", "a}b", "${x}", "é"] {
+        let error = with(range.clone(), har::ThinkVariables { min: bad.into(), ..Default::default() }).unwrap_err();
+        assert!(error.contains("minimum think time") && error.contains(&format!("`{bad}`")), "{bad}: {error}");
+        assert!(with(range.clone(), har::ThinkVariables { max: bad.into(), ..Default::default() }).unwrap_err().contains("maximum"), "{bad}");
+        assert!(with(Delay::Fixed { ms: 1 }, har::ThinkVariables { fixed: bad.into(), ..Default::default() }).is_err(), "{bad}");
+    }
+    // A name the fixed mode does not use is not checked there.
+    assert!(with(Delay::Fixed { ms: 1 }, har::ThinkVariables { min: "1 bad".into(), ..Default::default() }).is_ok());
+    let same = with(range.clone(), har::ThinkVariables { min: "t".into(), max: "t".into(), ..Default::default() }).unwrap_err();
+    assert!(same.contains("different variables"), "{same}");
+    let order = with(Delay::Gaussian { min_ms: 3000, max_ms: 1000 }, Default::default()).unwrap_err();
+    assert!(order.contains("3s") && order.contains("longer than the maximum (1s)"), "{order}");
+    for delay in [Delay::None, Delay::AsRecorded { percent: 50 }] {
+        assert!(with(delay, Default::default()).unwrap_err().contains("only apply"));
+    }
+    assert!(har::check_think_variables(&Options { delay: Delay::None, ..Options::default() }).is_ok(), "off is always fine");
+}
+
 #[test]
 fn recorder_markers_decide_the_transactions() {
     let json = json!({"log": {"entries": [

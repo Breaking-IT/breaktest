@@ -79,7 +79,9 @@ export type HarAnalysis = { requests: number; hosts: [string, number][]; uploads
 export type HarDelay = { mode: "asRecorded"; percent: number } | { mode: "fixed"; ms: number } | { mode: "random" | "gaussian"; minMs: number; maxMs: number } | { mode: "none" };
 /** Which correlations a HAR import applies: rules unless `noRules`, generic candidates when `generic`, and the ids switched by hand. */
 export type CorrelationChoice = { noRules: boolean; generic: boolean; skip: string[]; include: string[]; ruleFiles: string[] };
-export type HarOptions = { name: string; hosts: string[] | null; ignoreErrors: boolean; addIndex: boolean; idleSeconds: number; delay: HarDelay; uploads: "saveFiles" | "referenceOnly" | "recordedBody"; correlation?: CorrelationChoice; includeSecFetch?: boolean; recordIds?: boolean };
+/** Profile variables for the think time: `min` and `max` with random and gaussian, `fixed` with fixed. They hold durations such as `5s`. */
+export type ThinkVariables = { min: string; max: string; fixed: string };
+export type HarOptions = { name: string; hosts: string[] | null; ignoreErrors: boolean; addIndex: boolean; idleSeconds: number; delay: HarDelay; thinkVariables?: ThinkVariables | null; uploads: "saveFiles" | "referenceOnly" | "recordedBody"; correlation?: CorrelationChoice; includeSecFetch?: boolean; recordIds?: boolean };
 /** A value from a response that later requests send, and the extractor that takes it. */
 export type CorrelationProposal = { id: string; rule: string; group: string; name: string; variable: string; value: string; source: number; sourceLabel: string; targets: number[]; targetLabels: string[]; generic: boolean; enabled: boolean; extract: Record<string, unknown> };
 export type HarImported = { path: string; requests: number; transactions: number; notes: string[] };
@@ -424,6 +426,16 @@ class LineIndex {
 
 let previewRules: unknown = null;
 
+/** What the real importer says about think time variables (browser preview only). */
+function previewThinkNotes(options: HarOptions): string[] {
+  const names = options.thinkVariables;
+  const delay = options.delay;
+  if (!names || (delay.mode !== "fixed" && delay.mode !== "random" && delay.mode !== "gaussian")) return [];
+  const text = (ms: number) => (ms >= 1000 && ms % 1000 === 0 ? `${ms / 1000}s` : `${ms}ms`);
+  const list = delay.mode === "fixed" ? `\`${names.fixed}\` (${text(delay.ms)})` : `\`${names.min}\` (${text(delay.minMs)}) and \`${names.max}\` (${text(delay.maxMs)})`;
+  return [`the pause between transactions is set by the profile variables ${list}; change them there or per profile (durations, e.g. 5s or 1500ms)`];
+}
+
 function previewBackend(): Backend {
   const scripts=new Map<string,string>();
   // The preview's files beside the plan, kept in memory: imported and created files show up.
@@ -535,7 +547,7 @@ function previewBackend(): Backend {
     },
     pickSavePlan: async (suggested) => suggested,
     harAnalyze: async () => ({ requests: 42, hosts: [["shop.example.com", 31], ["api.example.com", 8], ["cdn.example.net", 3]], uploads: ["photo.png"], explicitTransactions: false }),
-    harImport: async (_path, out) => ({ path: out, requests: 39, transactions: 4, notes: ["3 request(s) were answered from the browser cache or never sent, and are left out"] }),
+    harImport: async (_path, out, options) => ({ path: out, requests: 39, transactions: 4, notes: ["3 request(s) were answered from the browser cache or never sent, and are left out", ...previewThinkNotes(options)] }),
     harCorrelations: async (_path, options) => [
       { id: "aspnet-viewstate@3:1", rule: "aspnet-viewstate", group: "ASP.NET", name: "ASP.NET ViewState", variable: "aspnet_viewstate", value: "/wEPDwUKMTY3NzE5MjIzOWRk", source: 3, sourceLabel: "GET /login.aspx", targets: [4], targetLabels: ["POST /login.aspx"], generic: false, enabled: true, extract: { regex: "(?i)<input…" } },
       { id: "oauth-access-token@7:1", rule: "oauth-access-token", group: "OAuth", name: "OAuth access token", variable: "oauth_access_token", value: "eyJhbGciOiJIUzI1NiJ9.e30.sig", source: 7, sourceLabel: "POST /oauth/token", targets: [8, 9, 12], targetLabels: ["GET /api/cart", "GET /api/orders", "POST /api/orders"], generic: false, enabled: true, extract: { jsonpath: "$.access_token" } },
@@ -546,7 +558,7 @@ function previewBackend(): Backend {
     recordedRead: async (_plan, id) => { const found = store.get(id); if (!found) throw new Error(`cannot read preview.recorded/${id}.json: no such file`); return found; },
     recordedStatus: async (_plan, buffers) => previewStatus(buffers),
     recordedClean: async (_plan, buffers) => { const orphaned = previewStatus(buffers).orphaned; orphaned.forEach((id) => store.delete(id)); return orphaned; },
-    harImportProject: async (_path, manifest, flow) => ({ path: `${manifest.replace(/[^/]*$/, "")}flows/${flow}.yaml`, flow, requests: 39, transactions: 4, notes: [`added as flow \`${flow}\``] }),
+    harImportProject: async (_path, manifest, flow, options) => ({ path: `${manifest.replace(/[^/]*$/, "")}flows/${flow}.yaml`, flow, requests: 39, transactions: 4, notes: [...previewThinkNotes(options), `added as flow \`${flow}\``] }),
     ruleFiles: async () => [],
     rulesLoad: async (project) => ({ builtin: { groups: [{ name: "OAuth", rules: [{ id: "oauth-access-token", name: "OAuth access token", variableName: "oauth_access_token", extractorType: "JSON_PATH", responseField: "BODY", expression: "$.access_token" }] }, { name: "ASP.NET", rules: [{ id: "aspnet-viewstate", name: "ASP.NET ViewState", variableName: "aspnet_viewstate", extractorType: "REGEX", responseField: "BODY", expression: "name=\"__VIEWSTATE\" value=\"([^\"]+)\"", template: "$1$" }] }] }, user: { path: "~/.bt/correlation-rules.json", data: previewRules }, project: project ? { path: `${project}/correlation-rules.json`, data: null } : null }),
     rulesSave: async (scope, project, data) => { if (scope === "user") previewRules = data; return scope === "user" ? "~/.bt/correlation-rules.json" : `${project}/correlation-rules.json`; },
