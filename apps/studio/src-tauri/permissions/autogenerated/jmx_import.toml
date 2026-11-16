@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-jmx-import"
+description = "Enables the jmx_import command without any pre-configured scope."
+commands.allow = ["jmx_import"]
+
+[[permission]]
+identifier = "deny-jmx-import"
+description = "Denies the jmx_import command without any pre-configured scope."
+commands.deny = ["jmx_import"]

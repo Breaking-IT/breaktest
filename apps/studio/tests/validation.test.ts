@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { WaterfallBuilder, waterfalls } from '../src/lib/result-timing.ts';
+import { phases, WaterfallBuilder, waterfalls } from '../src/lib/result-timing.ts';
 import { atBottom, autoCollapsed, failed, finished, followAfterScroll, follows, groupStatus, isCollapsed, type Follow } from '../src/lib/validation-list.ts';
-import { applyAction, emptyReplica, emptyValidation, isCommand, isReplyMessage, isStateMessage, MAX_LOG_LINES, onErrorPolicy, PendingEdits, Publisher, readOptions, readView, receive, storeOptions, storeView, windowTitle, type Action, type StateMessage } from '../src/lib/validation-state.ts';
+import { applyAction, DetailsCache, emptyReplica, emptyValidation, errorsNotice, FOLLOW, Follower, Host, isCommand, isDetailsMessage, isLight, isReplyMessage, isStateMessage, lightSample, lightState, MAX_LOG_LINES, NO_PICK, onErrorPolicy, PendingEdits, pickAfter, pickIn, Publisher, readOptions, readView, restoredPick, SnapshotGate, statusText, storeOptions, storeView, windowTitle, type Action, type Clock, type PickRef, type StateMessage, type WireCommand } from '../src/lib/validation-state.ts';
 import { validationEvents } from '../src/lib/mock-validation.ts';
 import type { EngineEvent, Sample } from '../src/lib/backend.ts';
 
@@ -207,13 +207,62 @@ test('the options survive a run and a clear; the plan and notice are patched in'
 /** What a message is after it crossed between two windows. */
 const wire = <T>(message: T): T => JSON.parse(JSON.stringify(message));
 
-/** The main window: a state, a publisher, and the messages it sent. */
-function mainWindow() {
+/** A clock the test moves: timers run when their time is reached. */
+function fakeClock() {
+  let now = 0, ids = 0;
+  let timers: { at: number; id: number; run: () => void }[] = [];
+  return {
+    now: () => now,
+    after(ms: number, run: () => void) { const timer = { at: now + ms, id: ids++, run }; timers.push(timer); return () => { timers = timers.filter((other) => other !== timer); }; },
+    advance(ms: number) {
+      const end = now + ms;
+      for (;;) {
+        const next = timers.filter((timer) => timer.at <= end).sort((a, b) => a.at - b.at || a.id - b.id)[0];
+        if (!next) break;
+        timers = timers.filter((timer) => timer !== next);
+        now = next.at;
+        next.run();
+      }
+      now = end;
+    },
+  };
+}
+
+/** The main window: a state, a publisher, an open session, and the messages it sent. */
+function mainWindow(clock: Clock = fakeClock()) {
   const state = emptyValidation();
   const publisher = new Publisher();
+  const host = new Host(100);
+  host.open();
   const sent: StateMessage[] = [];
-  return { state, publisher, sent, dispatch(action: Action) { applyAction(state, action); sent.push(wire(publisher.actions([action]))); }, snapshot: (pick?: number) => wire(publisher.snapshot(state, pick)) };
+  const snapshots: StateMessage[] = [];
+  const snapshot = (pick?: number) => wire(publisher.snapshot(host.session!, lightState(state), pick));
+  /** Called with each snapshot the gate sends; what it returns is when the snapshot has left. */
+  const hooks: { leaving?: (message: StateMessage) => Promise<void> | void } = {};
+  const gate = new SnapshotGate(() => { const message = snapshot(); snapshots.push(message); return { seq: message.seq, done: hooks.leaving?.(message) }; }, clock);
+  return {
+    state, publisher, host, sent, snapshots, gate, snapshot, hooks,
+    dispatch(action: Action) { applyAction(state, action); sent.push(wire(publisher.actions(host.session!, [action]))); },
+    /** A command from the wire, as App.svelte takes it. */
+    command(command: WireCommand, mayJoin = false): string {
+      const verdict = host.admit(command, mayJoin);
+      if (verdict === 'ignore') return verdict;
+      if (verdict === 'join') host.open();
+      if (command.type === 'hello') gate.request(command.client, command.have);
+      return verdict;
+    },
+  };
 }
+
+/** The detached window: its copy, its follower, and the commands it sent. */
+function detachedWindow(clock: Clock = fakeClock(), client = 'window-1') {
+  const replica = emptyReplica();
+  const commands: WireCommand[] = [];
+  const follower = new Follower(replica, (command) => commands.push(wire(command)), clock, client);
+  return { replica, commands, follower, hellos: () => commands.filter((command) => command.type === 'hello').length };
+}
+
+const request = (index: number): Sample => sample({ name: `request ${index}`, startMs: index * 10, requestHeaders: 'GET / HTTP/1.1\r\nhost: shop\r\n\r\n', responseHeaders: 'HTTP/1.1 200 OK\r\n\r\n', responseBody: 'x'.repeat(2000), requestBody: 'y'.repeat(500), variables: [{ name: 'token', value: 'abc', changed: true }] });
 
 test('a detached window that takes a snapshot and then the actions has the same state as the main window', () => {
   const main = mainWindow();
@@ -221,52 +270,446 @@ test('a detached window that takes a snapshot and then the actions has the same 
   main.dispatch({ type: 'reset', phase: 'Starting…', agent: false });
   main.dispatch({ type: 'events', events: engine().slice(0, 6) });
   // The window opens in the middle of the run.
-  const replica = emptyReplica();
-  assert.equal(receive(replica, main.sent.at(-1)!), 'resync', 'no snapshot yet: it asks for one');
-  assert.equal(receive(replica, main.snapshot(2)), 'applied');
-  assert.deepEqual(replica.state, main.state);
+  const { replica, follower } = detachedWindow();
+  assert.equal(follower.take(main.snapshot(2)), 'applied');
+  assert.deepEqual(replica.state, lightState(main.state));
+  assert.equal(replica.session, main.host.session);
   const from = main.sent.length;
   main.dispatch({ type: 'events', events: engine().slice(6) });
   main.dispatch({ type: 'exit', code: 1 });
   main.dispatch({ type: 'patch', fields: { options: { onError: 'stop', thinkTime: true } } });
   main.dispatch({ type: 'reset', phase: 'Starting…', agent: false });
-  for (const message of main.sent.slice(from)) assert.equal(receive(replica, message), 'applied');
-  assert.deepEqual(replica.state, wire(main.state));
+  for (const message of main.sent.slice(from)) assert.equal(follower.take(message), 'applied');
+  assert.deepEqual(replica.state, lightState(main.state));
   assert.equal(replica.state!.run, 2);
   assert.deepEqual(replica.state!.options, { onError: 'stop', thinkTime: true });
 });
 
-test('a message that arrives twice is ignored; a missing one asks for a new snapshot', () => {
-  const main = mainWindow();
+test('a message that arrives twice is ignored; one that arrives early waits for the one before it', () => {
+  const clock = fakeClock();
+  const main = mainWindow(clock);
   main.dispatch({ type: 'reset', phase: '', agent: false });
-  const replica = emptyReplica();
-  receive(replica, main.snapshot());
-  main.dispatch({ type: 'events', events: [sample({ name: 'a' })] });
-  main.dispatch({ type: 'events', events: [sample({ name: 'b' })] });
-  main.dispatch({ type: 'events', events: [sample({ name: 'c' })] });
-  const [a, b, c] = main.sent.slice(-3);
-  assert.equal(receive(replica, a), 'applied');
-  assert.equal(receive(replica, a), 'ignored');
-  assert.equal(receive(replica, c), 'resync', 'b did not arrive');
-  assert.equal(replica.state!.samples.length, 1, 'nothing of c was applied');
-  // The snapshot it asked for holds everything; the late b is then old.
-  assert.equal(receive(replica, main.snapshot()), 'applied');
-  assert.equal(receive(replica, b), 'ignored');
-  assert.deepEqual(replica.state, wire(main.state));
+  const { replica, follower, hellos } = detachedWindow(clock);
+  follower.take(main.snapshot());
+  for (const name of ['a', 'b', 'c', 'd']) main.dispatch({ type: 'events', events: [sample({ name })] });
+  const [a, b, c, d] = main.sent.slice(-4);
+  assert.equal(follower.take(a), 'applied');
+  assert.equal(follower.take(a), 'ignored');
+  // The desktop shell may deliver them out of order.
+  assert.equal(follower.take(d), 'buffered');
+  assert.equal(follower.take(c), 'buffered');
+  assert.equal(replica.state!.samples.length, 1, 'nothing of c or d was applied before b');
+  assert.equal(follower.take(b), 'applied');
+  assert.equal(follower.waiting, 0);
+  assert.deepEqual(replica.state, lightState(main.state));
+  clock.advance(60_000);
+  assert.equal(hellos(), 0, 'what came late was no reason to ask for a snapshot');
 });
 
-test('a main window that loaded again starts numbering anew, and its snapshot is taken', () => {
+test('only a message that stays missing asks for a snapshot, and then less and less often', () => {
+  const clock = fakeClock();
+  const main = mainWindow(clock);
+  const { replica, follower, commands, hellos } = detachedWindow(clock);
+  follower.take(main.snapshot());
+  for (const name of ['a', 'b', 'c']) main.dispatch({ type: 'events', events: [sample({ name })] });
+  const [a, , c] = main.sent.slice(-3);
+  follower.take(a);
+  assert.equal(follower.take(c), 'buffered', 'b did not arrive');
+  clock.advance(FOLLOW.gapWait - 1);
+  assert.equal(hellos(), 0, 'it may still come');
+  clock.advance(1);
+  assert.equal(hellos(), 1);
+  assert.deepEqual(commands.at(-1), { type: 'hello', client: 'window-1', have: 1, session: 100 });
+  // No answer: again after 1 s, 2 s, 4 s, 8 s, and from then every 8 s.
+  clock.advance(1000 + 2000 + 4000 + 8000);
+  assert.equal(hellos(), 5);
+  clock.advance(16_000);
+  assert.equal(hellos(), 7);
+  // The snapshot holds everything; the late c is then old, and nothing more is asked.
+  assert.equal(follower.take(main.snapshot()), 'applied');
+  assert.equal(follower.take(c), 'ignored');
+  assert.deepEqual(replica.state, lightState(main.state));
+  clock.advance(60_000);
+  assert.equal(hellos(), 7);
+});
+
+test('a window that joins a large run gets one snapshot, though the actions overtake it', () => {
+  // The storm: the snapshot is large and slow, the small action messages sent after it
+  // arrive first. Each of them used to ask for another snapshot.
+  const clock = fakeClock();
+  const main = mainWindow(clock);
+  main.dispatch({ type: 'reset', phase: '', agent: false });
+  for (let i = 0; i < 3000; i += 100) main.dispatch({ type: 'events', events: Array.from({ length: 100 }, (_, n) => request(i + n)) });
+  const window = detachedWindow(clock);
+  const toMain = () => { for (const command of window.commands.splice(0)) main.command(command); };
+  window.follower.start();
+  toMain();
+  assert.equal(main.snapshots.length, 1);
+  // The run goes on: 50 flushes, 40 ms apart, reach the window before the snapshot does.
+  const from = main.sent.length;
+  for (let i = 0; i < 50; i++) {
+    main.dispatch({ type: 'events', events: [request(3000 + i)] });
+    assert.equal(window.follower.take(main.sent.at(-1)!), 'buffered');
+    clock.advance(40);
+    toMain();
+  }
+  assert.equal(window.follower.hellos, 2, 'the hello, and one more after a second without an answer');
+  assert.equal(main.snapshots.length, 1, 'the snapshot is on its way: asking again sends no other');
+  assert.equal(window.follower.take(main.snapshots[0]), 'applied');
+  assert.equal(window.follower.waiting, 0);
+  assert.deepEqual(window.replica.state, lightState(main.state));
+  assert.equal(window.replica.seq, main.sent.at(-1)!.seq);
+  assert.equal(main.sent.length - from, 50);
+  clock.advance(60_000);
+  toMain();
+  assert.equal(window.follower.hellos, 2);
+  assert.equal(main.snapshots.length, 1);
+});
+
+test('a snapshot older than the copy is not taken', () => {
+  const main = mainWindow();
+  main.dispatch({ type: 'reset', phase: '', agent: false });
+  const { replica, follower } = detachedWindow();
+  follower.take(main.snapshot());
+  const old = main.snapshot();
+  main.dispatch({ type: 'events', events: [sample({ name: 'a' })] });
+  main.dispatch({ type: 'events', events: [sample({ name: 'b' })] });
+  for (const message of main.sent.slice(-2)) follower.take(message);
+  assert.equal(follower.take(old), 'ignored', 'it would take the two requests away again');
+  assert.equal(replica.state!.samples.length, 2);
+  assert.equal(replica.seq, 3);
+});
+
+test('the messages that wait are bounded; what was dropped is asked for again', () => {
+  const clock = fakeClock();
+  const main = mainWindow(clock);
+  const { replica, follower, hellos } = detachedWindow(clock);
+  follower.start();
+  const snapshot = main.snapshot();
+  for (let i = 0; i < FOLLOW.maxBuffered + 40; i++) {
+    main.dispatch({ type: 'events', events: [sample({ name: `r${i}` })] });
+    follower.take(main.sent.at(-1)!);
+  }
+  assert.equal(follower.waiting, FOLLOW.maxBuffered);
+  const asked = hellos();
+  assert.equal(follower.take(snapshot), 'applied');
+  assert.equal(replica.state!.samples.length, 0, 'the first 40 are gone: the rest cannot be applied');
+  clock.advance(2000);
+  assert.equal(hellos(), asked + 1);
+  assert.equal(follower.take(main.snapshot()), 'applied');
+  assert.deepEqual(replica.state, lightState(main.state));
+  assert.equal(follower.waiting, 0);
+});
+
+test('a main window that loaded again has a newer session, and its snapshot is taken', () => {
   const main = mainWindow();
   for (let i = 0; i < 5; i++) main.dispatch({ type: 'events', events: [sample({ name: `r${i}` })] });
-  const replica = emptyReplica();
-  receive(replica, main.snapshot());
+  const { replica, follower } = detachedWindow();
+  follower.take(main.snapshot());
   assert.equal(replica.seq, 5);
   const reloaded = mainWindow();
-  assert.equal(receive(replica, reloaded.snapshot()), 'applied');
+  reloaded.host.close();
+  reloaded.host.open();
+  assert.ok(reloaded.host.session! > main.host.session!);
+  assert.equal(follower.take(reloaded.snapshot()), 'applied', 'its numbers start anew');
   assert.equal(replica.seq, 0);
   reloaded.dispatch({ type: 'reset', phase: '', agent: false });
-  assert.equal(receive(replica, reloaded.sent[0]), 'applied');
-  assert.deepEqual(replica.state, wire(reloaded.state));
+  assert.equal(follower.take(reloaded.sent[0]), 'applied');
+  assert.deepEqual(replica.state, lightState(reloaded.state));
+  main.dispatch({ type: 'events', events: [sample({ name: 'late' })] });
+  assert.equal(follower.take(main.sent.at(-1)!), 'ignored', 'of the session before');
+  assert.equal(follower.take(main.snapshot()), 'ignored');
+});
+
+test('the main window sends one snapshot at a time, and never two within a second', async () => {
+  const clock = fakeClock();
+  const main = mainWindow(clock);
+  // Ten windows (or one that asks ten times under ten names) at once.
+  for (let i = 0; i < 10; i++) main.gate.request(`w${i}`, -1);
+  assert.equal(main.snapshots.length, 1);
+  clock.advance(999);
+  assert.equal(main.snapshots.length, 1);
+  clock.advance(1);
+  assert.equal(main.snapshots.length, 2, 'those that asked after the first share the second');
+  clock.advance(10_000);
+  assert.equal(main.snapshots.length, 2);
+  // A snapshot that is still leaving (the desktop shell's emit takes its time): none beside it.
+  let left = () => {};
+  main.hooks.leaving = () => new Promise<void>((resolve) => { left = resolve; });
+  main.gate.request('a', -1);
+  assert.equal(main.snapshots.length, 3);
+  for (let i = 0; i < 5; i++) { clock.advance(700); main.gate.request(`b${i}`, -1); }
+  assert.equal(main.snapshots.length, 3, 'not while one is on its way');
+  left();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(main.snapshots.length, 4, 'one for all that asked meanwhile');
+  assert.equal(main.gate.sent, 4);
+});
+
+test('a window that asks again for the snapshot on its way to it is not sent another; one that has it and lost messages is', () => {
+  const clock = fakeClock();
+  const main = mainWindow(clock);
+  for (let i = 0; i < 3; i++) main.dispatch({ type: 'events', events: [sample({ name: `r${i}` })] });
+  main.gate.request('w', -1);
+  assert.equal(main.snapshots.at(-1)!.seq, 3);
+  clock.advance(1000);
+  main.gate.request('w', -1);
+  clock.advance(1000);
+  assert.equal(main.snapshots.length, 1, 'its retry: what it lacks is in the snapshot it was sent');
+  // It has that snapshot (and more) and still asks: messages were lost.
+  main.gate.request('w', 5);
+  assert.equal(main.snapshots.length, 2);
+  // A snapshot that never arrived is sent again once it had its time.
+  clock.advance(2500);
+  main.gate.request('w', -1);
+  assert.equal(main.snapshots.length, 3);
+  // The same name after the session ended is a new window.
+  main.gate.reset();
+  clock.advance(1000);
+  main.gate.request('w', -1);
+  assert.equal(main.snapshots.length, 4);
+});
+
+test('a hello that arrives after Attach does not detach again', () => {
+  const clock = fakeClock();
+  const main = mainWindow(clock);
+  const window = detachedWindow(clock);
+  window.follower.start();
+  const hello = window.commands[0];
+  assert.equal(main.command(hello), 'take');
+  window.follower.take(main.snapshots[0]);
+  // A hello is on its way (a retry, or lost messages) when the user attaches.
+  main.dispatch({ type: 'events', events: [sample({ name: 'a' })] });
+  main.dispatch({ type: 'events', events: [sample({ name: 'b' })] });
+  window.follower.take(main.sent.at(-1)!);
+  clock.advance(FOLLOW.gapWait);
+  const stray = window.commands.at(-1)!;
+  assert.equal(stray.type, 'hello');
+  window.follower.send({ type: 'attach', pick: -1, run: 0 });
+  window.follower.stop();
+  assert.equal(main.command(window.commands.at(-1)!), 'take');
+  main.host.close();
+  assert.equal(main.command(stray), 'ignore', 'the window was closed: its hello opens nothing');
+  assert.equal(main.command(hello), 'ignore');
+  assert.equal(main.host.session, null);
+  // The window that went asks for nothing more and takes nothing more.
+  const sent = window.commands.length;
+  clock.advance(60_000);
+  window.follower.send({ type: 'start' });
+  assert.equal(window.commands.length, sent);
+  assert.equal(window.follower.take(main.snapshots[0]), 'ignored');
+});
+
+test('commands of a session before the one that is open are not taken', () => {
+  const main = mainWindow();
+  const first = main.host.session!;
+  main.host.close();
+  const second = main.host.open();
+  assert.notEqual(second, first);
+  assert.equal(main.host.open(), second, 'an open session stays');
+  for (const type of ['attach', 'bye', 'start', 'stop'] as const) {
+    const command = type === 'attach' ? { type, pick: 0, run: 1 } : { type };
+    assert.equal(main.host.admit({ ...command, session: first }), 'ignore', type);
+    assert.equal(main.host.admit({ ...command, session: null }), 'ignore', type);
+    assert.equal(main.host.admit({ ...command, session: second }), 'take', type);
+  }
+  // A hello is how a window learns the session: taken while one is open.
+  assert.equal(main.host.admit({ type: 'hello', client: 'w', have: -1, session: null }), 'take');
+  assert.equal(main.host.admit({ type: 'hello', client: 'w', have: 4, session: first }), 'take');
+  // The preview's second tab is opened by hand: only its first hello may open a session.
+  main.host.close();
+  assert.equal(main.host.admit({ type: 'hello', client: 'w', have: -1, session: null }), 'ignore');
+  assert.equal(main.host.admit({ type: 'hello', client: 'w', have: -1, session: null }, true), 'join');
+  assert.equal(main.host.admit({ type: 'hello', client: 'w', have: 4, session: second }, true), 'ignore');
+  assert.equal(main.host.admit({ type: 'start', session: null }, true), 'ignore');
+  assert.ok(new Host().open() > 1_000_000, 'numbered from the time: a main window loaded again does not reuse one');
+});
+
+test('the detached window says hello until it has a snapshot, less and less often', () => {
+  const clock = fakeClock();
+  const { follower, hellos, commands } = detachedWindow(clock);
+  follower.start();
+  follower.start();
+  assert.equal(hellos(), 1);
+  assert.deepEqual(commands[0], { type: 'hello', client: 'window-1', have: -1, session: null });
+  clock.advance(1000 + 2000 + 4000);
+  assert.equal(hellos(), 4);
+  clock.advance(60_000);
+  assert.equal(hellos(), 4 + 7, 'every 8 s, not every second');
+  const main = mainWindow(clock);
+  follower.take(main.snapshot());
+  clock.advance(60_000);
+  assert.equal(hellos(), 11);
+});
+
+// ---- Light rows, and details on demand ---------------------------------------------------
+
+test('what crosses has the rows of the list, not what was sent and received', () => {
+  const full = validationEvents({ requests: 40, stopOnError: false, thinkTime: false });
+  const main = mainWindow();
+  main.dispatch({ type: 'reset', phase: '', agent: false });
+  main.dispatch({ type: 'events', events: full });
+  for (const text of [JSON.stringify(main.snapshot()), JSON.stringify(main.sent)]) {
+    for (const heavy of ['responseBody', 'requestBody', 'requestHeaders', 'responseHeaders', 'variables', 'url', 'destination']) assert.equal(text.includes(heavy), false, heavy);
+  }
+  // The list draws the same from the rows as from the results themselves.
+  const rows = main.snapshot().state.samples;
+  const whole = waterfalls(main.state.samples), light = waterfalls(rows);
+  assert.deepEqual(light.map((g) => [g.id, g.name, g.flow, g.requests.length, g.timed, g.start, g.span]), whole.map((g) => [g.id, g.name, g.flow, g.requests.length, g.timed, g.start, g.span]));
+  assert.deepEqual(light.map(autoCollapsed), whole.map(autoCollapsed));
+  const near = (parts: { key: string; ms: number }[]) => parts.map((part) => [part.key, Math.round(part.ms * 1000) / 1000]);
+  main.state.samples.forEach((item, index) => {
+    const row = rows[index];
+    if ('flow' in item || 'flow' in row) { assert.deepEqual(row, item); return; }
+    assert.ok(isLight(row));
+    assert.deepEqual([row.name, row.ok, row.status, row.kind], [item.name, item.ok, item.status, item.kind]);
+    assert.deepEqual(near(phases(row)), near(phases(item)));
+  });
+  // Timing without a wait of its own is worked out from the time to the first byte, as before.
+  const old = sample({ ms: 30, responseStats: { dnsMs: 2, connectionMs: 3, sslMs: 4, source: null, destination: null, tlsVersion: null, reused: false, ttfbMs: 20, receiveMs: 10, totalMs: 30, encodedBytes: 1, decodedBytes: 1, compression: null } });
+  assert.deepEqual(near(phases(lightSample(old))), near(phases(old)));
+  const row = lightSample(old);
+  assert.equal(lightSample(row), row, 'a row stays a row');
+});
+
+test('a snapshot of 5,000 requests with bodies is small, and is plain data', () => {
+  const events = validationEvents({ requests: 5000, stopOnError: false, thinkTime: false });
+  // Each request with what a real one carries: headers, a 20 kB response, variables.
+  const heavy = events.map((event) => event.type === 'sample' && event.kind === 'request' ? { ...event, name: `GET /api/catalogue/products/${event.name}`, responseBody: 'x'.repeat(20_000), requestBody: 'y'.repeat(1_000), transaction: event.transaction && `Browse the catalogue: ${event.transaction}` } : event);
+  const main = mainWindow();
+  main.dispatch({ type: 'reset', phase: '', agent: false });
+  main.dispatch({ type: 'events', events: heavy });
+  assert.equal(main.state.requests, 5000);
+  const snapshot = main.publisher.snapshot(main.host.session!, lightState(main.state));
+  const bytes = JSON.stringify(snapshot).length;
+  const whole = JSON.stringify(main.state).length;
+  console.log(`snapshot of 5,000 requests (${main.state.samples.length} rows): ${(bytes / 1e6).toFixed(2)} MB as JSON, ${(bytes / main.state.samples.length).toFixed(0)} bytes a row; with bodies it was ${(whole / 1e6).toFixed(0)} MB`);
+  assert.ok(bytes < 2_000_000, `${bytes} bytes`);
+  assert.ok(whole > 50 * bytes);
+  assert.deepEqual(structuredClone(snapshot), snapshot);
+  assert.deepEqual(wire(snapshot), snapshot, 'nothing in it is lost as JSON');
+  assert.ok(isStateMessage(wire(snapshot)));
+  assert.ok(main.sent.every(isStateMessage));
+});
+
+test('a run reported whole crosses as rows too', () => {
+  const main = mainWindow();
+  const { replica, follower } = detachedWindow();
+  follower.take(main.snapshot());
+  main.dispatch({ type: 'replace', samples: [{ flow: 'main' }, request(1), request(2)], logs: ['a'], summary: null, running: false, phase: 'Validation from chat finished', exitCode: 0 });
+  assert.equal(JSON.stringify(main.sent.at(-1)).includes('responseBody'), false);
+  assert.equal(follower.take(main.sent.at(-1)!), 'applied');
+  assert.deepEqual(replica.state, lightState(main.state));
+  assert.deepEqual([replica.state!.requests, replica.state!.run, replica.state!.agent], [2, 1, true]);
+});
+
+test('the details of a result are asked for once, kept, and asked for again when they do not come', () => {
+  let now = 0;
+  const cache = new DetailsCache(3, 1500, () => now);
+  const full = request(7), row = lightSample(full);
+  assert.equal(cache.get(1, 7, row), undefined);
+  const command = cache.ask(1, 7);
+  assert.deepEqual(command, { type: 'details', run: 1, index: 7 });
+  assert.ok(isCommand(wire({ ...command, session: 100 })));
+  assert.equal(cache.ask(1, 7), null, 'asked a moment ago');
+  now = 1500;
+  assert.deepEqual(cache.ask(1, 7), command, 'no answer: asked again');
+  const answer = wire({ kind: 'details' as const, run: 1, index: 7, sample: full });
+  assert.ok(isDetailsMessage(answer));
+  assert.equal(isStateMessage(answer), false);
+  assert.equal(cache.take(answer), true);
+  assert.deepEqual(cache.get(1, 7, row), full);
+  assert.equal(cache.get(1, 7, row)!.responseBody!.length, 2000);
+  // Another run, or another result at that place (the run was reported anew): not these.
+  assert.equal(cache.get(2, 7, row), undefined);
+  assert.equal(cache.get(1, 7, lightSample(request(8))), undefined);
+  assert.equal(cache.get(1, 7, row), undefined, 'and they are dropped, to be asked for again');
+  // The main window has no such result (another run by now): nothing is kept.
+  assert.equal(cache.take({ kind: 'details', run: 1, index: 9, sample: null }), false);
+  assert.ok(isDetailsMessage({ kind: 'details', run: 1, index: 9, sample: null }));
+  // Only the last few are kept.
+  for (let i = 0; i < 10; i++) cache.take({ kind: 'details', run: 1, index: i, sample: request(i) });
+  assert.equal(cache.size, 3);
+  assert.equal(cache.get(1, 0, lightSample(request(0))), undefined);
+  assert.ok(cache.get(1, 9, lightSample(request(9))));
+  for (const bad of [null, {}, { kind: 'details', run: 1, index: 0 }, { kind: 'details', run: 'x', index: 0, sample: null }, { kind: 'details', run: 1, index: 0, sample: 'text' }]) assert.equal(isDetailsMessage(bad), false, JSON.stringify(bad));
+});
+
+// ---- The notice and the selection --------------------------------------------------------
+
+test('why nothing started shows beside how the results went, and goes with the errors', () => {
+  const state = emptyValidation();
+  assert.equal(statusText(state), '');
+  applyAction(state, { type: 'reset', phase: '', agent: false });
+  applyAction(state, { type: 'events', events: [sample({ name: 'a' }), sample({ name: 'b', ok: false })] });
+  assert.equal(statusText(state), 'Running · 2 requests · 1 failed');
+  applyAction(state, { type: 'exit', code: 1 });
+  applyAction(state, { type: 'patch', fields: { notice: errorsNotice(2) } });
+  assert.equal(state.notice, 'Fix 2 errors first');
+  assert.equal(statusText(state), 'Failed · 2 requests · 1 failed', 'the results still say how they went');
+  assert.equal(errorsNotice(1), 'Fix 1 error first');
+  assert.equal(errorsNotice(0), '', 'no errors left: nothing to say');
+  applyAction(state, { type: 'patch', fields: { notice: errorsNotice(0) } });
+  assert.equal(state.notice, '');
+  applyAction(state, { type: 'patch', fields: { notice: 'The plan could not be saved' } });
+  applyAction(state, { type: 'reset', phase: '', agent: false });
+  assert.equal(state.notice, '', 'a run that starts takes it away');
+  applyAction(state, { type: 'events', events: [sample({ name: 'a' })] });
+  applyAction(state, { type: 'exit', code: 0 });
+  assert.equal(statusText(state), 'Passed · 1 request');
+});
+
+test('the selection is of its run: a new run, or none, has nothing selected', () => {
+  const state = emptyValidation();
+  const act = (pick: PickRef, action: Action) => { const run = state.run; applyAction(state, action); return pickAfter(pick, action, run, state.run); };
+  applyAction(state, { type: 'reset', phase: '', agent: false });
+  applyAction(state, { type: 'events', events: [{ type: 'flow', name: 'main' }, sample({ name: 'a' }), sample({ name: 'b' })] });
+  let pick: PickRef = { run: state.run, index: 2 };
+  assert.equal(pickIn(state, pick), 2);
+  assert.equal(pickIn(state, { run: state.run, index: 0 }), -1, 'a flow line is no request');
+  assert.equal(pickIn(state, { run: state.run, index: 3 }), -1);
+  assert.equal(pickIn(state, NO_PICK), -1);
+  pick = act(pick, { type: 'events', events: [sample({ name: 'c' })] });
+  pick = act(pick, { type: 'exit', code: 0 });
+  pick = act(pick, { type: 'patch', fields: { planName: 'Shop' } });
+  assert.equal(pickIn(state, pick), 2, 'the run goes on and ends: the selection stays');
+  // Clear, then a new run: it is run 1 again, and its third result is another request.
+  pick = act(pick, { type: 'clear' });
+  assert.deepEqual(pick, NO_PICK);
+  act(pick, { type: 'reset', phase: '', agent: false });
+  applyAction(state, { type: 'events', events: [{ type: 'flow', name: 'main' }, sample({ name: 'x' }), sample({ name: 'y' })] });
+  assert.equal(state.run, 1);
+  assert.equal(pickIn(state, pick), -1);
+  assert.deepEqual(act({ run: 1, index: 2 }, { type: 'reset', phase: '', agent: false }), NO_PICK);
+  assert.equal(pickIn(state, { run: 1, index: 2 }), -1, 'of the run before');
+  // A run reported whole anew is another run.
+  applyAction(state, { type: 'events', events: [sample({ name: 'a' }), sample({ name: 'b' })] });
+  assert.deepEqual(act({ run: state.run, index: 1 }, { type: 'replace', samples: [sample({})], logs: [], summary: null, running: true, phase: '', exitCode: null }), NO_PICK);
+});
+
+test('a selection is restored only where nothing is selected, and stays the same result in a newer copy', () => {
+  const items = [{ flow: 'main' }, sample({ name: 'a' }), sample({ name: 'b' })];
+  assert.equal(restoredPick(2, -1, items), 2);
+  assert.equal(restoredPick(2, 1, items), -1, 'the user selected another meanwhile');
+  assert.equal(restoredPick(-1, -1, items), -1);
+  assert.equal(restoredPick(5, -1, items), -1, 'not there');
+  assert.equal(restoredPick(0, -1, items), -1, 'a flow line');
+  // The detached window's copy is replaced by a newer snapshot: the place names the same result.
+  const main = mainWindow();
+  main.dispatch({ type: 'reset', phase: '', agent: false });
+  main.dispatch({ type: 'events', events: [{ type: 'flow', name: 'main' }, sample({ name: 'a' }), sample({ name: 'b' })] });
+  const { replica, follower } = detachedWindow();
+  follower.take(main.snapshot(2));
+  const before = replica.state!.samples[2];
+  main.dispatch({ type: 'events', events: [sample({ name: 'c' })] });
+  main.dispatch({ type: 'events', events: [sample({ name: 'd' })] });
+  follower.take(main.sent.at(-1)!);
+  follower.take(main.snapshot());
+  const after = replica.state!.samples[2];
+  assert.notEqual(after, before, 'another object');
+  assert.deepEqual(after, before);
+  assert.equal(pickIn(replica.state!, { run: replica.state!.run, index: 2 }), 2);
+  assert.equal(replica.state!.samples.indexOf(before), -1, 'which is why the selection is kept by place, not by object');
 });
 
 test('the snapshot carries the selected request only when there is one', () => {
@@ -276,21 +719,11 @@ test('the snapshot carries the selected request only when there is one', () => {
   assert.equal(main.snapshot(3).pick, 3);
 });
 
-test('a message survives the copy between windows whole', () => {
-  const main = mainWindow();
-  main.dispatch({ type: 'reset', phase: '', agent: false });
-  main.dispatch({ type: 'events', events: engine() });
-  const snapshot = main.publisher.snapshot(main.state);
-  assert.deepEqual(structuredClone(snapshot), snapshot);
-  assert.deepEqual(wire(snapshot), snapshot, 'nothing in the state is lost as JSON');
-  assert.ok(isStateMessage(wire(snapshot)));
-  assert.ok(main.sent.every(isStateMessage));
-});
-
 test('only well-formed messages and commands are taken from the wire', () => {
-  for (const good of [{ type: 'hello' }, { type: 'bye' }, { type: 'start' }, { type: 'stop' }, { type: 'options', options: { onError: 'stop', thinkTime: false } }, { type: 'navigate', index: 0 }, { type: 'attach', pick: -1 }]) assert.equal(isCommand(wire(good)), true, JSON.stringify(good));
-  for (const bad of [null, 'start', {}, { type: 'run' }, { type: 'options' }, { type: 'options', options: { onError: 'never', thinkTime: false } }, { type: 'options', options: { onError: 'stop' } }, { type: 'navigate', index: -1 }, { type: 'navigate', index: 'x' }, { type: 'attach' }]) assert.equal(isCommand(bad), false, JSON.stringify(bad));
-  for (const bad of [null, {}, { kind: 'snapshot', seq: 0 }, { kind: 'snapshot', seq: 0, state: {} }, { kind: 'actions', seq: 1 }, { kind: 'actions', seq: 'x', actions: [] }, { kind: 'actions', seq: 1, actions: [1] }, { kind: 'other', seq: 1, actions: [] }]) assert.equal(isStateMessage(bad), false, JSON.stringify(bad));
+  const session = 100;
+  for (const good of [{ type: 'hello', client: 'w', have: -1, session: null }, { type: 'hello', client: 'w', have: 12, session }, { type: 'bye', session }, { type: 'start', session }, { type: 'stop', session }, { type: 'options', options: { onError: 'stop', thinkTime: false }, session }, { type: 'navigate', index: 0, session }, { type: 'attach', pick: -1, run: 0, session }, { type: 'details', run: 1, index: 3, session }]) assert.equal(isCommand(wire(good)), true, JSON.stringify(good));
+  for (const bad of [null, 'start', {}, { type: 'start' }, { type: 'start', session: 'x' }, { type: 'hello', session }, { type: 'hello', client: 'w', session }, { type: 'run', session }, { type: 'options', session }, { type: 'options', options: { onError: 'never', thinkTime: false }, session }, { type: 'options', options: { onError: 'stop' }, session }, { type: 'navigate', index: -1, session }, { type: 'navigate', index: 'x', session }, { type: 'attach', session }, { type: 'attach', pick: 1, session }, { type: 'details', run: 1, index: -1, session }, { type: 'details', index: 1, session }]) assert.equal(isCommand(bad), false, JSON.stringify(bad));
+  for (const bad of [null, {}, { kind: 'snapshot', seq: 0, session }, { kind: 'snapshot', seq: 0, session, state: {} }, { kind: 'snapshot', seq: 0, state: emptyValidation() }, { kind: 'actions', seq: 1, session }, { kind: 'actions', seq: 'x', session, actions: [] }, { kind: 'actions', seq: 1, session, actions: [1] }, { kind: 'actions', seq: 1, actions: [] }, { kind: 'other', seq: 1, session, actions: [] }]) assert.equal(isStateMessage(bad), false, JSON.stringify(bad));
 });
 
 // ---- Options and what is kept ------------------------------------------------------------
@@ -342,7 +775,8 @@ test('an edit asked for in the detached window is answered by its number', async
   const edits = new PendingEdits();
   const edit = { target: { sourcePath: ['flows', 'main', 'steps', '0'], name: 'home' }, show: 'Assertions' as const };
   const first = edits.ask(edit), second = edits.ask(edit);
-  assert.ok(isCommand(wire(first.command)));
+  assert.ok(isCommand(wire({ ...first.command, session: 100 })));
+  assert.equal(isCommand(wire(first.command)), false, 'a command on the wire says its session');
   const id = (command: typeof first.command) => (command.type === 'edit' ? command.id : -1);
   assert.notEqual(id(first.command), id(second.command));
   const reply = wire({ kind: 'reply' as const, id: id(second.command), result: { ok: true, message: 'Added' } });
@@ -363,6 +797,6 @@ test('an edit that gets no answer fails with a message', async () => {
 });
 
 test('malformed edits and answers are not taken', () => {
-  for (const bad of [{ type: 'edit' }, { type: 'edit', id: 1 }, { type: 'edit', id: 'a', edit: { target: {} } }, { type: 'edit', id: 1, edit: {} }]) assert.equal(isCommand(bad), false, JSON.stringify(bad));
+  for (const bad of [{ type: 'edit', session: 1 }, { type: 'edit', id: 1, session: 1 }, { type: 'edit', id: 'a', edit: { target: {} }, session: 1 }, { type: 'edit', id: 1, edit: {}, session: 1 }]) assert.equal(isCommand(bad), false, JSON.stringify(bad));
   for (const bad of [{ kind: 'reply' }, { kind: 'reply', id: 1, result: { ok: 'yes', message: '' } }, { kind: 'reply', id: 1, result: { ok: true } }]) assert.equal(isReplyMessage(bad), false, JSON.stringify(bad));
 });

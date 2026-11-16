@@ -2,7 +2,10 @@
 // says what goes over it). In the desktop app these are Tauri events; in a plain browser, for
 // interface work, a BroadcastChannel between two tabs of the preview.
 
-import type { ValidationCommand, ReplyMessage, StateMessage } from "./validation-state.ts";
+import type { DetailsMessage, ReplyMessage, StateMessage, WireCommand } from "./validation-state.ts";
+
+/** What the main window sends: the state, and its answers to `edit` and `details`. */
+export type MainMessage = StateMessage | ReplyMessage | DetailsMessage;
 
 const STATE_EVENT = "bt-validation-state";
 const COMMAND_EVENT = "bt-validation-command";
@@ -27,18 +30,19 @@ export function isValidationWindow(): boolean {
 export const canDetach = inTauri || query().has("detach");
 
 export type Link<Out> = {
-  send(message: Out): void;
+  /** Resolves once the message has left this window. */
+  send(message: Out): Promise<void>;
   /** Stops listening. */
   close(): void;
 };
 
-type Wire = { post(event: string, payload: unknown): void; on(event: string, handler: (payload: unknown) => void): Promise<() => void> };
+type Wire = { post(event: string, payload: unknown): Promise<void>; on(event: string, handler: (payload: unknown) => void): Promise<() => void> };
 
 async function wire(): Promise<Wire> {
   if (inTauri) {
     const { emit, listen } = await import("@tauri-apps/api/event");
     return {
-      post: (event, payload) => void emit(event, payload).catch(() => {}),
+      post: (event, payload) => emit(event, payload).catch(() => {}),
       on: (event, handler) => listen<unknown>(event, (e) => handler(e.payload)),
     };
   }
@@ -46,7 +50,7 @@ async function wire(): Promise<Wire> {
   const handlers = new Set<(message: { event: string; payload: unknown }) => void>();
   channel.onmessage = (e) => handlers.forEach((handler) => handler(e.data));
   return {
-    post: (event, payload) => channel.postMessage({ event, payload }),
+    post: async (event, payload) => channel.postMessage({ event, payload }),
     on: async (event, handler) => {
       const entry = (message: { event: string; payload: unknown }) => { if (message?.event === event) handler(message.payload); };
       handlers.add(entry);
@@ -56,14 +60,14 @@ async function wire(): Promise<Wire> {
 }
 
 /** The main window's end: sends state, hears commands and that the window was closed. */
-export async function mainLink(onCommand: (command: unknown) => void, onClosed: () => void): Promise<Link<StateMessage | ReplyMessage>> {
+export async function mainLink(onCommand: (command: unknown) => void, onClosed: () => void): Promise<Link<MainMessage>> {
   const { post, on } = await wire();
   const off = [await on(COMMAND_EVENT, onCommand), await on(CLOSED_EVENT, onClosed)];
   return { send: (message) => post(STATE_EVENT, message), close: () => off.forEach((stop) => stop()) };
 }
 
 /** The detached window's end: sends commands, hears state. */
-export async function replicaLink(onState: (message: unknown) => void): Promise<Link<ValidationCommand>> {
+export async function replicaLink(onState: (message: unknown) => void): Promise<Link<WireCommand>> {
   const { post, on } = await wire();
   const off = await on(STATE_EVENT, onState);
   return { send: (command) => post(COMMAND_EVENT, command), close: off };
