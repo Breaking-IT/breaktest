@@ -1,7 +1,7 @@
 <script lang="ts">
   // The menu for text selected in a response: copy it, or turn it into an assertion or an
   // extractor of the request. An extractor asks for its variable's name first.
-  import { assertionFor, jsonPathExtractor, regexExtractor, type RequestAddition, type ResponseActions, type ResponseSelection } from "./response-actions";
+  import { assertionFor, jsonPathExtractor, noContainsReason, regexExtractor, type RequestAddition, type ResponseActions, type ResponseSelection } from "./response-actions";
 
   let { x, y, selection, text, actions, onClose }: {
     x: number; y: number;
@@ -21,6 +21,7 @@
   let nameInput = $state<HTMLInputElement>();
 
   const assertion = $derived(assertionFor(selection, text));
+  const noContains = $derived(assertion ? null : noContainsReason(selection, text));
   const regex = $derived(selection.part === "headerName" ? null : regexExtractor(selection));
   const jsonpath = $derived(selection.part === "headerName" ? null : jsonPathExtractor(selection));
   const validName = $derived(!!draft && /^[A-Za-z_][A-Za-z0-9_]*$/.test(draft.name));
@@ -77,7 +78,8 @@
   {#if mode === "menu"}
     <div role="menu" tabindex="-1" aria-label="Selected text" onkeydown={menuKeys}>
       <button role="menuitem" onclick={copy}>Copy</button>
-      {#if assertion}<button role="menuitem" onclick={() => run(assertion, "Assertions")} disabled={busy}>{assertion.label}</button>{/if}
+      {#if assertion}<button role="menuitem" onclick={() => run(assertion, "Assertions")} disabled={busy}>{assertion.label}</button>
+      {:else if noContains}<button role="menuitem" disabled aria-describedby="no-contains" title={noContains}>Add assertion: contains…</button><p class="hint" id="no-contains">{noContains}</p>{/if}
       {#if regex}<button role="menuitem" onclick={startRegex}>Add regex extractor…</button>{/if}
       {#if jsonpath}<button role="menuitem" onclick={startJsonPath}>Add JSONPath extractor <span class="mono dim">{jsonpath.path}</span>…</button>{/if}
     </div>
@@ -112,6 +114,8 @@
   .note { margin: 0; padding: 4px 8px; border-radius: 5px; background: color-mix(in srgb, var(--warn) 12%, transparent); }
   .done { display: flex; align-items: center; gap: 8px; padding: 4px 8px; }
   .done button { margin-left: auto; font-size: 12px; white-space: nowrap; }
+  [role=menuitem]:disabled { color: var(--dim); cursor: default; }
+  .hint { margin: 0 10px 4px; color: var(--dim); font-size: 11px; white-space: normal; }
   .mono { font-family: var(--mono); }
   .dim { color: var(--dim); }
   .ok { color: var(--ok); }
