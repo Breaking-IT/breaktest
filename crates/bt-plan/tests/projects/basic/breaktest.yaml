@@ -1,5 +1,6 @@
 version: 3
 name: Basic project
+include: [flows/, shared/headers/, shared/transactions/]
 tests:
   load:
     duration: 10s

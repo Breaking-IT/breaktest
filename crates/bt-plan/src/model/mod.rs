@@ -38,6 +38,13 @@ pub struct Plan {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// The files of a project, in its `breaktest.yaml`: folders (`flows/`: every YAML file
+    /// directly in it), patterns (`flows/checkout-*.yaml`) and single files, relative to this
+    /// file. A file in `flows/` is a flow, in `shared/headers/` a header set and in
+    /// `shared/transactions/` a shared transaction; its id is its file name. A file that no
+    /// entry includes is not read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub include: Vec<String>,
     /// Optional reproducible per-user seed for native flow choices and random functions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
@@ -51,12 +58,12 @@ pub struct Plan {
     /// What flows share: header sets and transactions.
     #[serde(default, skip_serializing_if = "Shared::is_empty")]
     pub shared: Shared,
-    /// What a user does, keyed by id. In a project, also one file per flow in `flows/`.
+    /// What a user does, keyed by id. In a project, also one included file per flow in `flows/`.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub flows: Map<Flow>,
 }
 
-/// What flows share. In a project, also one file per item in `shared/headers/` and
+/// What flows share. In a project, also one included file per item in `shared/headers/` and
 /// `shared/transactions/`.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

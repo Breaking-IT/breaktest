@@ -254,7 +254,7 @@ fn check_reports_a_damaged_archive_and_a_plan_with_errors_is_not_packed() {
 fn project_folder_packs_and_runs_from_the_archive() {
     let (base, seen) = server();
     let dir = folder("project");
-    write(&dir, "breaktest.yaml", format!("version: 3\nname: Project\nprofiles: {{local: {{http: {{baseUrl: '{base}'}}}}}}\ntests:\n  smoke: {{duration: 30s, flows: [{{flow: main, loops: 1}}]}}\n"));
+    write(&dir, "breaktest.yaml", format!("version: 3\nname: Project\ninclude: [flows/, shared/headers/, shared/transactions/]\nprofiles: {{local: {{http: {{baseUrl: '{base}'}}}}}}\ntests:\n  smoke: {{duration: 30s, flows: [{{flow: main, loops: 1}}]}}\n"));
     write(&dir, "flows/main.yaml", "steps:\n  - csv: {file: data/users.csv}\n  - call: home\n");
     write(&dir, "shared/headers/id.yaml", "X-Shared: yes\n");
     write(&dir, "shared/transactions/home.yaml", "steps:\n  - request: {name: Home, path: '/home/${name}', useHeaders: [id]}\n");
