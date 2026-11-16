@@ -319,6 +319,7 @@ flows:
             - request:
                 name: Categories
                 path: /api/categories
+                rec: zz99
       - think: 2s
       - request:
           path: /api/products
@@ -333,6 +334,7 @@ flows:
           name: Pay
           method: POST
           path: /api/checkout
+          rec: c7d2
           useHeaders: [api, json]
           body:
             json:
@@ -454,8 +456,8 @@ function previewBackend(): Backend {
   // and profiles, and the flows as files of their own.
   const project = new Map<string, string>([
     [`${PREVIEW_PROJECT}/breaktest.yaml`, EXAMPLE.replace(/\nflows:\n[\s\S]*$/, "\n").replace("\ndescription: Browsing and checkout\n", "\ndescription: Browsing and checkout\ninclude: [flows/, shared/headers/, shared/transactions/]\n")],
-    [`${PREVIEW_PROJECT}/flows/browse.yaml`, "name: Browse\nsteps:\n  - request: {name: Homepage, path: /api/home}\n  - think: 2s\n"],
-    [`${PREVIEW_PROJECT}/flows/checkout.yaml`, "name: Purchase\nsteps:\n  - request: {name: Pay, method: POST, path: /api/checkout, useHeaders: [client]}\n"],
+    [`${PREVIEW_PROJECT}/flows/browse.yaml`, "name: Browse\nsteps:\n  - request: {name: Homepage, path: /api/home, rec: p3c6}\n  - think: 2s\n"],
+    [`${PREVIEW_PROJECT}/flows/checkout.yaml`, "name: Purchase\nsteps:\n  - request: {name: Pay, method: POST, path: /api/checkout, useHeaders: [client], rec: c7d2}\n"],
     [`${PREVIEW_PROJECT}/shared/headers/client.yaml`, "Accept: application/json\nX-Api-Version: \"2\"\nContent-Type: application/json\n"],
   ]);
   const manifest = `${PREVIEW_PROJECT}/breaktest.yaml`;
@@ -490,14 +492,18 @@ function previewBackend(): Backend {
   // The preview's store of recordings: one a request of the sample plan uses, one nothing uses.
   const store = new Map<string, Recorded>([
     ["p3c6", { version: 1, id: "p3c6", source: "shop.har", startedAt: "2026-11-10T10:00:00.000Z",
-      request: { method: "GET", url: "http://localhost:8080/api/home", httpVersion: "HTTP/1.1", headers: ["Host: localhost:8080", "Accept: application/json"], body: null },
+      request: { method: "GET", url: "http://localhost:8080/api/home?lang=en", httpVersion: "HTTP/1.1", headers: ["Host: localhost:8080", "User-Agent: Mozilla/5.0 Chrome/131", "Accept: application/json", "Accept-Language: en-GB"], body: null },
       response: { status: 200, statusText: "OK", httpVersion: "HTTP/1.1", headers: ["Content-Type: application/json", "Date: Tue, 10 Nov 2026 10:00:00 GMT", "X-Shop-Version: 41", "Content-Length: 118"], body: { mimeType: "application/json", size: 118, text: '{"user":{"id":7,"name":"anna"},"categories":["shoes","hats"],"csrf":"t-0a11","banner":{"title":"Autumn sale","until":"2026-11-30"}}' } },
       timings: { total: 48.2, dns: 1.1, connect: 9.4, send: 0.3, wait: 31.0, receive: 6.4 } }],
+    ["c7d2", { version: 1, id: "c7d2", source: "shop.har", startedAt: "2026-11-10T10:00:04.000Z",
+      request: { method: "POST", url: "http://localhost:8080/api/checkout", httpVersion: "HTTP/2", headers: [":authority: localhost:8080", "Accept: application/json", "Content-Type: application/json", "Cookie: session=s-41ab"], body: { mimeType: "application/json", size: 28, text: '{"email":"anna@example.com"}' } },
+      response: { status: 201, statusText: "Created", httpVersion: "HTTP/2", headers: ["Content-Type: application/json", "Location: /api/orders/ORD-778899", "Set-Cookie: cart=; Max-Age=0; Path=/"], body: { mimeType: "application/json", size: 74, text: '{"order":{"orderId":"ORD-778899","total":59.95},"message":"Thank you, anna"}' } },
+      timings: { total: 120.4, send: 0.4, wait: 110.2, receive: 9.8 } }],
     ["r5e9", { version: 1, id: "r5e9", source: "shop.har", request: { method: "GET", url: "http://localhost:8080/api/old", headers: [], body: null }, response: { status: 200, headers: [], body: { mimeType: "image/png", size: 20480, binary: true } } }],
   ]);
   const previewStatus = (buffers: Record<string, string>): RecordedStatus => {
     const used = recIds(Object.values(buffers)[0] ?? SAMPLE);
-    return { dir: "preview.recorded", stored: [...store.keys()].map((id) => [id, id === "p3c6" ? 913 : 20811]), orphaned: [...store.keys()].filter((id) => !used.includes(id)), missing: [...new Set(used)].filter((id) => !store.has(id)), shared: [...new Set(used.filter((id, i) => used.indexOf(id) !== i))], planErrors: false };
+    return { dir: "preview.recorded", stored: [...store.keys()].map((id) => [id, id === "p3c6" ? 913 : id === "c7d2" ? 1204 : 20811]), orphaned: [...store.keys()].filter((id) => !used.includes(id)), missing: [...new Set(used)].filter((id) => !store.has(id)), shared: [...new Set(used.filter((id, i) => used.indexOf(id) !== i))], planErrors: false };
   };
   return {
     readScript:async (_plan,reference)=>{if(!scripts.has(reference))throw new Error("Script file not found in browser preview");return scripts.get(reference)!;},
@@ -568,6 +574,8 @@ function previewBackend(): Backend {
           onEvent({ type: "sample", kind: "request", startMs: [0, 1, 12][i], transactionId: i < 2 ? 'preview-home' : null,
             responseStats: { dnsMs: i === 0 ? 0.3 : null, connectionMs: i === 0 ? 0.5 : null, sslMs: null, source: '127.0.0.1:53000', destination: '127.0.0.1:8080', tlsVersion: null, reused: i > 0, ttfbMs: 2 + i * 3, waitMs: i === 0 ? 1.1 : 2 + i * 3, gapMs: i === 0 ? 0.1 : 0, receiveMs: 1 + i * 1.2, totalMs: 3 + i * 4.2, overheadMs: 0.2, encodedBytes: 11, decodedBytes: 11, compression: null }, name, ok: i !== 2, status: i === 2 ? 500 : 200, ms: 3 + i * 4.2, sent: 120, received: 300 + i * 80, transaction: i < 2 ? "Open homepage" : null, error: i === 2 ? "status 500" : null, url: `http://localhost:8080/api/${name.toLowerCase().split(" ")[0]}`, requestHeaders: "GET /api/home HTTP/1.1\r\nhost: localhost:8080\r\naccept: application/json\r\n\r\n", requestBody: i === 2 ? '{"email":"anna@example.com"}' : null, protocol: "HTTP/1.1", responseHeaders: (i === 2 ? "HTTP/1.1 500 Internal Server Error" : "HTTP/1.1 200 OK") + "\r\ncontent-type: application/json\r\ncontent-length: 11\r\n\r\n", responseBody: i === 0 ? '{"user":{"name":"anna","id":7},"categories":["shoes","bags","hats"],"csrf":"t-91f2","banner":{"title":"Autumn sale","until":"2026-11-30"}}' : '{"ok":true}',
             rec: i === 0 ? "p3c6" : null,
+            sourcePath: new URLSearchParams(location.search).has("project") ? (i === 0 ? ["flows", "browse", "steps", "0", "request"] : null) : i < 2 ? ["flows", "browse", "steps", "0", "transaction", "steps", String(i), "request"] : ["flows", "browse", "steps", "2", "request"],
+            method: i === 2 ? "POST" : "GET",
             variables: [{ name: "baseUrl", value: "http://localhost:8080", changed: false }, { name: "category", value: i === 0 ? "" : "shoes", changed: i === 1 }, { name: "csrf", value: "t-91f2", changed: i === 0 }, ...(i === 2 ? [{ name: "productIds", value: "[101, 102, 103, 104]\nsecond line", changed: true }] : []), { name: "userId", value: "7", changed: i === 0 }] }),
         );
         onEvent({ type: "summary", seconds: 0.1, requests: 3, errors: 1, startupMs: 2.1, rows: [] });
