@@ -733,6 +733,16 @@ fn imported_think_time_variables_drive_the_pause_under_think_time() {
     assert!(!ok && stderr.contains("longer than the maximum"), "{stderr}");
     let (ok, stderr) = import(&["--delay", "none", "--think-variables"]);
     assert!(!ok && stderr.contains("only apply"), "{stderr}");
+    // A name the delay mode does not use is refused, not ignored.
+    let (ok, stderr) = import(&["--delay", "random", "--think-var", "wait"]);
+    assert!(!ok && stderr.contains("`--think-var` does not apply to the random delay"), "{stderr}");
+    let (ok, stderr) = import(&["--delay", "fixed", "--think-min-var", "a", "--think-max-var", "a"]);
+    assert!(!ok && stderr.contains("`--think-min-var` and `--think-max-var` do not apply to the fixed delay, which uses `--think-var`"), "{stderr}");
+    // A bad think variable in the profile is found by `bt check`, before anything runs.
+    std::fs::write(&out, yaml.replace("wait: 1500ms", "wait: '5'")).unwrap();
+    let check = Command::new(env!("CARGO_BIN_EXE_bt")).arg("check").arg(&out).output().unwrap();
+    let checked = String::from_utf8_lossy(&check.stdout).into_owned() + &String::from_utf8_lossy(&check.stderr);
+    assert!(!check.status.success() && checked.contains("`${wait}` is `5`") && checked.contains("needs a unit"), "{checked}");
     std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
 

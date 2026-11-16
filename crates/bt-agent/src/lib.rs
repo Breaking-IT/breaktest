@@ -146,7 +146,9 @@ in a project, `<plan>.recorded/` beside a single plan file). Comparing a failing
 its recording shows which header, cookie, query parameter or body value differs.
 Correlation: correlation_suggest (rule matches: OAuth, ASP.NET, JSF, CSRF, SAML, Keycloak, …),
 correlation_apply {sourcePath, variable, value, extractor, targetPaths}.
-Import: import_har, import_curl, import_jmx. Scripts: script_get, script_set, script_run.
+Import: import_har (optional delay: fixed/random/gaussian with thinkVariables, or thinkVar /
+thinkMinVar / thinkMaxVar to name them, to keep the think time in profile variables),
+import_curl, import_jmx. Scripts: script_get, script_set, script_run.
 Reference: guide, schema, functions, feature_doc, script_api.
 
 ## Fast repair recipe for a recorded script
@@ -302,6 +304,40 @@ fn string<'a>(v: &'a Value, k: &str) -> Result<&'a str> {
     v.get(k)
         .and_then(Value::as_str)
         .ok_or_else(|| format!("Missing string argument: {k}"))
+}
+/// The pause between transactions of a HAR import and its think-time variable names, from the
+/// arguments of `import_har`; as `bt import-har` with `--delay`, `--fixed-ms`, `--min-ms`,
+/// `--max-ms`, `--spread` and the `--think-*` options, with the same defaults and checks.
+fn har_delay(args: &Value) -> Result<(bt_recorder::har::Delay, Option<bt_recorder::har::ThinkVariables>)> {
+    use bt_recorder::har::Delay;
+    let number = |key: &str, default: u64| -> Result<u64> {
+        match args.get(key) {
+            None | Some(Value::Null) => Ok(default),
+            Some(value) => value.as_u64().ok_or_else(|| format!("`{key}` must be a whole number of milliseconds")),
+        }
+    };
+    let name = |key: &str| -> Result<Option<String>> {
+        match args.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(text)) => Ok(Some(text.clone())),
+            Some(_) => Err(format!("`{key}` must be a variable name")),
+        }
+    };
+    let (min_ms, max_ms) = (number("minMs", 5000)?, number("maxMs", 25000)?);
+    let delay = match args.get("delay").and_then(Value::as_str).unwrap_or("asRecorded") {
+        "asRecorded" => Delay::AsRecorded { percent: u32::try_from(number("spread", 50)?).map_err(err)? },
+        "fixed" => Delay::Fixed { ms: number("fixedMs", 1000)? },
+        "random" => Delay::Random { min_ms, max_ms },
+        "gaussian" => Delay::Gaussian { min_ms, max_ms },
+        "none" => Delay::None,
+        other => return Err(format!("`delay` is asRecorded, fixed, random, gaussian or none, not `{other}`")),
+    };
+    let on = match args.get("thinkVariables") {
+        None | Some(Value::Null) => false,
+        Some(value) => value.as_bool().ok_or("`thinkVariables` must be true or false")?,
+    };
+    let names = bt_recorder::har::think_variable_names(&delay, on, (name("thinkMinVar")?, "thinkMinVar"), (name("thinkMaxVar")?, "thinkMaxVar"), (name("thinkVar")?, "thinkVar"))?;
+    Ok((delay, names))
 }
 fn path_arg(v: &Value, k: &str) -> Result<Vec<String>> {
     v.get(k)
@@ -1291,6 +1327,7 @@ impl Server {
         let source = self.resolve(string(args, "path")?, false)?;
         let text = read(&source)?;
         Ok(if name == "import_har" {
+            let (delay, think_variables) = har_delay(args)?;
             let har = bt_recorder::har::parse(&text)?;
             let options = bt_recorder::har::Options {
                 name: source
@@ -1298,13 +1335,16 @@ impl Server {
                     .unwrap_or_default()
                     .to_string_lossy()
                     .into_owned(),
+                delay,
+                think_variables,
                 ..Default::default()
             };
+            bt_recorder::har::check_think_variables(&options)?;
             let result = bt_recorder::har::convert(&har, &options);
             (
                 result.yaml,
                 result.files,
-                json!({"requests":result.requests,"transactions":result.transactions,"notes":result.notes,"correlations":result.correlations}),
+                json!({"requests":result.requests,"transactions":result.transactions,"notes":result.notes,"correlations":result.correlations,"variables":result.variables}),
             )
         } else {
             // The current converter can read absolute paths even with source_dir=None.
@@ -1988,8 +2028,8 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         ),
         tool(
             "import_har",
-            "Convert a HAR inside the plan folder. Without out, preview only; with out, create a new folder. May read recorded credentials.",
-            json!({"path":s,"out":s}),
+            "Convert a HAR inside the plan folder. Without out, preview only; with out, create a new folder. May read recorded credentials. delay sets the pause between transactions (asRecorded with spread %, default 50; fixed with fixedMs, default 1000; random or gaussian with minMs/maxMs, default 5000/25000; none). thinkVariables writes the pause as profile variables (thinkMin/thinkMax for random and gaussian, thinkTime for fixed) so it can be changed in one place; thinkMinVar/thinkMaxVar (random, gaussian) and thinkVar (fixed) rename them and imply thinkVariables. A name the delay does not use is an error.",
+            json!({"path":s,"out":s,"delay":{"type":"string","enum":["asRecorded","fixed","random","gaussian","none"]},"spread":{"type":"integer","minimum":0},"fixedMs":{"type":"integer","minimum":0},"minMs":{"type":"integer","minimum":0},"maxMs":{"type":"integer","minimum":0},"thinkVariables":{"type":"boolean"},"thinkMinVar":s,"thinkMaxVar":s,"thinkVar":s}),
             &["path"],
         ),
         tool(

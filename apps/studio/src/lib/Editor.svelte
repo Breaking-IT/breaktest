@@ -22,10 +22,14 @@
   import type { Diagnostic } from "./backend";
   import { diagnosticRange, hideRecordingIds, setShowRecordingIds } from "./yaml-rec-hide";
   import { showRecordingIds, storeShowRecordingIds } from "./yaml-rec";
+  import { undo as undoCommand, redo as redoCommand, isolateHistory } from "@codemirror/commands";
+  import { Transaction } from "@codemirror/state";
+  import { switchFile } from "./editor-files";
 
   // `project` (optional) lets hover, go-to-definition and completion see the other files of a
   // project and open them; without it the editor works on its own text only.
-  let { text, diagnostics, onChange, project }: { text: string; diagnostics: Diagnostic[]; onChange: (text: string) => void; project?: EditorProject } = $props();
+  // `file` names the document: each file keeps its own editor state and undo history.
+  let { text, diagnostics, onChange, project, file = "" }: { text: string; diagnostics: Diagnostic[]; onChange: (text: string) => void; project?: EditorProject; file?: string } = $props();
 
   let host: HTMLDivElement;
   // Recording ids (`rec: h3b0`) are hidden in the text unless turned on; the file keeps them.
@@ -127,18 +131,41 @@
         ],
       }),
     });
+    shownFile = file;
+    blank = view.state;
     return () => { clearTimeout(refreshTimer); view?.destroy(); };
   });
+
+  /** The states of the files that are not in the editor, by file; a file seen for the first
+   * time starts from the first state (its settings), without its history. */
+  const states = new Map<string, EditorState>();
+  let shownFile = "";
+  let blank: EditorState | undefined;
+  /** Whether the next change from outside is an undo step of its own (an explorer edit). */
+  let isolateNext = false;
+  const fresh = (doc: string) => blank!.update({ changes: { from: 0, to: blank!.doc.length, insert: doc }, effects: indentation.reconfigure(unitFor(doc)), annotations: Transaction.addToHistory.of(false) }).state;
 
   // Text changed from outside (UI-mode edit, file opened): replace only the part that differs,
   // so the cursor, folds and the syntax tree outside it stay as they are.
   $effect(() => {
     if (!view) return;
+    const target = file;
+    if (target !== shownFile) {
+      // Another file: its own state and history come back, with what changed in it meanwhile.
+      const next = switchFile(states, shownFile, view.state, target, text, fresh);
+      shownFile = target;
+      view.setState(next.state);
+      view.dispatch({ effects: setShowRecordingIds.of(showIds) });
+      if (next.change) view.dispatch({ changes: next.change, annotations: external.of(true) });
+      return;
+    }
     const current = view.state.doc.toString();
     if (text === current) return;
     const change = textChange(current, text);
     const unit = unitFor(text), effects = indentWidth(text) === indentWidth(current) ? [] : [indentation.reconfigure(unit)];
-    timed("editor-update", () => view!.dispatch({ changes: change, effects, annotations: external.of(true) }));
+    const annotations = isolateNext ? [external.of(true), isolateHistory.of("full")] : [external.of(true)];
+    isolateNext = false;
+    timed("editor-update", () => view!.dispatch({ changes: change, effects, annotations }));
   });
 
   $effect(() => { if (view && project) refreshKnown(view.state.doc.toString()); });
@@ -176,6 +203,22 @@
 
   export function focus() {
     view?.focus();
+  }
+
+  /** Undoes the last edit of the file in the editor, as ⌘Z in the editor does; false when
+   * there is nothing to undo. */
+  export function undo(): boolean {
+    return view ? undoCommand(view) : false;
+  }
+
+  export function redo(): boolean {
+    return view ? redoCommand(view) : false;
+  }
+
+  /** Makes the next change from outside an undo step of its own, not joined with typing or a
+   * form edit just before or after it (an explorer edit). */
+  export function isolateNextChange() {
+    isolateNext = true;
   }
 </script>
 

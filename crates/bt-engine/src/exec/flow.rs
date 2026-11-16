@@ -63,19 +63,36 @@ impl<'p> User<'p> {
     }
 
     pub(super) fn pause_duration(&self, delay: &RuntimeDelay) -> Result<Duration, String> {
+        // A template is named with what it became, so a bad think-time variable is easy to find.
+        let parse = |tpl: &Tpl, source: &str| {
+            let value = self.render(tpl);
+            bt_plan::duration::parse(&value).map(|d| (d, value.clone())).map_err(|error| {
+                let error = if value.trim().is_empty() {
+                    "it is empty".to_owned()
+                } else if bt_plan::duration::parse(&format!("{}s", value.trim())).is_ok() {
+                    format!("a duration needs a unit, e.g. {}s", value.trim())
+                } else {
+                    error
+                };
+                format!("think time `{source}` = `{value}`: {error}")
+            })
+        };
         match delay {
             RuntimeDelay::Static(d) => Ok(d.pick(&mut self.rng.borrow_mut())),
-            RuntimeDelay::Template(t) => bt_plan::duration::parse(&self.render(t)),
+            RuntimeDelay::Template(t, source) => parse(t, source).map(|(d, _)| d),
             RuntimeDelay::Range { min, max, gaussian } => {
-                let min = bt_plan::duration::parse(&self.render(min))?;
-                let max = bt_plan::duration::parse(&self.render(max))?;
-                if max < min {
-                    return Err("delay max must be at least min".into());
+                let (low, low_text) = parse(&min.0, &min.1)?;
+                let (high, high_text) = parse(&max.0, &max.1)?;
+                if high < low {
+                    return Err(format!(
+                        "think time max `{}` = `{high_text}` is below min `{}` = `{low_text}`",
+                        max.1, min.1
+                    ));
                 }
                 let delay = if *gaussian {
-                    Delay::Gaussian(min, max)
+                    Delay::Gaussian(low, high)
                 } else {
-                    Delay::Random(min, max)
+                    Delay::Random(low, high)
                 };
                 Ok(delay.pick(&mut self.rng.borrow_mut()))
             }
@@ -87,11 +104,14 @@ impl<'p> User<'p> {
         elapsed: Duration,
         tx: Option<&Tx>,
     ) -> Result<(), Abort> {
+        // A run that does not wait does not work out how long it would have waited, so a bad
+        // think-time value cannot fail a validation run that skips pauses.
+        if self.skips_pauses() {
+            return Ok(());
+        }
         match self.pause_duration(delay) {
             Ok(duration) => {
-                if !self.skips_pauses() {
-                    self.sleep(duration.saturating_sub(elapsed)).await;
-                }
+                self.sleep(duration.saturating_sub(elapsed)).await;
                 Ok(())
             }
             Err(error) => {

@@ -83,8 +83,30 @@ pub fn add(manifest: &str, variables: &[(String, String)]) -> Result<Added, Stri
         return Ok(Added { text: manifest.to_owned(), profile: name, added: Vec::new(), kept, profiles });
     }
 
-    let eol = if manifest.contains("\r\n") { "\r\n" } else { "\n" };
-    let mut lines: Vec<String> = manifest.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line).to_owned()).collect();
+    // Each line keeps its own ending; an inserted line gets the ending most lines have.
+    let crlf = manifest.matches("\r\n").count();
+    let eol = if crlf * 2 > manifest.matches('\n').count() { "\r\n" } else { "\n" };
+    let segments: Vec<&str> = manifest.split('\n').collect();
+    let mut ends: Vec<&str> = Vec::with_capacity(segments.len());
+    let mut lines: Vec<String> = Vec::with_capacity(segments.len());
+    for (i, segment) in segments.iter().enumerate() {
+        match segment.strip_suffix('\r') {
+            Some(content) if i + 1 < segments.len() => { lines.push(content.to_owned()); ends.push("\r\n"); }
+            _ => { lines.push((*segment).to_owned()); ends.push(if i + 1 < segments.len() { "\n" } else { "" }); }
+        }
+    }
+    // Inserts a line before line `at` (0-based); after a last line without an ending, that
+    // line gets one and the new line becomes the last.
+    let insert = |lines: &mut Vec<String>, ends: &mut Vec<&str>, at: usize, text: String| {
+        if at == lines.len() && at > 0 && ends[at - 1].is_empty() {
+            ends[at - 1] = eol;
+            lines.push(text);
+            ends.push("");
+        } else {
+            lines.insert(at, text);
+            ends.insert(at, eol);
+        }
+    };
     let line_of = |path: &[&str]| source.position(&path.iter().map(|part| (*part).to_owned()).collect::<Vec<_>>());
     let (profile_line, _) = line_of(&["profiles", name.as_str()]);
     let section = &top["profiles"][&name];
@@ -116,8 +138,23 @@ pub fn add(manifest: &str, variables: &[(String, String)]) -> Result<Added, Stri
             if child_indent.len() <= key_indent.len() {
                 return Err(unsafe_layout("the `variables`"));
             }
+            // After the whole value of the last variable: a nested mapping, a list or a block
+            // scalar continues on the lines indented deeper than the variable's key.
+            let mut end = last;
+            if !places.is_empty() {
+                for (index, line) in lines.iter().enumerate().skip(last) {
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    if indent_of(line).len() > child_indent.len() {
+                        end = index + 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
             for (at, (key, value)) in fresh.iter().enumerate() {
-                lines.insert(last + at, format!("{child_indent}{}", entry(key, value)));
+                insert(&mut lines, &mut ends, end + at, format!("{child_indent}{}", entry(key, value)));
             }
         } else {
             return Err(unsafe_layout("the `variables`"));
@@ -130,11 +167,13 @@ pub fn add(manifest: &str, variables: &[(String, String)]) -> Result<Added, Stri
         let mut next: Vec<usize> = top.keys().map(|key| line_of(&[key]).0).collect();
         next.extend(top["profiles"].as_object().into_iter().flatten().map(|(key, _)| line_of(&["profiles", key]).0));
         let next = next.into_iter().filter(|line| *line > profile_line).min();
-        let mut trailing = 0;
+        let mut trailing = Vec::new();
         let mut at = match next {
             Some(line) => line - 1,
             None => {
-                while lines.last().is_some_and(|line| line.trim().is_empty()) { lines.pop(); trailing += 1; }
+                while lines.last().is_some_and(|line| line.trim().is_empty()) {
+                    trailing.push((lines.pop().unwrap_or_default(), ends.pop().unwrap_or_default()));
+                }
                 lines.len()
             }
         };
@@ -144,11 +183,11 @@ pub fn add(manifest: &str, variables: &[(String, String)]) -> Result<Added, Stri
         }
         let mut block = vec![format!("{child_indent}variables:")];
         block.extend(fresh.iter().map(|(key, value)| format!("{child_indent}  {}", entry(key, value))));
-        for (offset, line) in block.into_iter().enumerate() { lines.insert(at + offset, line); }
-        for _ in 0..trailing { lines.push(String::new()); }
+        for (offset, line) in block.into_iter().enumerate() { insert(&mut lines, &mut ends, at + offset, line); }
+        for (line, end) in trailing.into_iter().rev() { lines.push(line); ends.push(end); }
     }
 
-    let text = lines.join(eol);
+    let text: String = lines.iter().zip(&ends).map(|(line, end)| format!("{line}{end}")).collect();
     let mut expected = source.value.clone();
     if let Some(Value::Object(profile)) = expected.get_mut("profiles").and_then(|p| p.get_mut(&name)) {
         let slot = profile.entry("variables").or_insert_with(|| Value::Object(Map::new()));
@@ -188,6 +227,33 @@ mod tests {
         assert_eq!(done.kept, vec![("thinkMin".to_owned(), "2s".to_owned())]);
         assert_eq!(done.added, vec!["thinkMax".to_owned()]);
         assert_eq!(done.text, "profiles:\r\n  local:\r\n    variables:\r\n      # think\r\n      thinkMin: 2s\r\n      user: me\r\n      thinkMax: 25s\r\n    http:\r\n      baseUrl: http://x\r\n");
+    }
+
+    #[test]
+    fn each_line_keeps_its_own_ending_and_new_lines_take_the_usual_one() {
+        // Mostly LF with one CRLF line: the CRLF line stays CRLF, the rest and the new lines LF.
+        let mixed = "profiles:\n  local:\r\n    variables:\n      user: me\n    http: {baseUrl: x}\n";
+        let done = add(mixed, &vars()).unwrap();
+        assert_eq!(done.text, "profiles:\n  local:\r\n    variables:\n      user: me\n      thinkMin: 5s\n      thinkMax: 25s\n    http: {baseUrl: x}\n");
+        // Mostly CRLF: new lines are CRLF, an LF line stays LF.
+        let mostly = "profiles:\r\n  local:\r\n    variables:\n      user: me\r\n    http: {baseUrl: x}\r\n";
+        let done = add(mostly, &vars()).unwrap();
+        assert_eq!(done.text, "profiles:\r\n  local:\r\n    variables:\n      user: me\r\n      thinkMin: 5s\r\n      thinkMax: 25s\r\n    http: {baseUrl: x}\r\n");
+        // No line end at the end of the file: the old last line gets one, the new last has none.
+        let done = add("profiles:\n  local:\n    http: {baseUrl: x}", &vars()).unwrap();
+        assert_eq!(done.text, "profiles:\n  local:\n    http: {baseUrl: x}\n    variables:\n      thinkMin: 5s\n      thinkMax: 25s");
+        let done = add("profiles:\n  local:\n    variables:\n      user: me", &vars()).unwrap();
+        assert_eq!(done.text, "profiles:\n  local:\n    variables:\n      user: me\n      thinkMin: 5s\n      thinkMax: 25s");
+    }
+
+    #[test]
+    fn new_variables_go_after_the_whole_value_of_the_last_one() {
+        let nested = "profiles:\n  local:\n    variables:\n      user: me\n      db:\n        host: h\n        port: 1\n\n    # next\n    http: {baseUrl: x}\n";
+        let done = add(nested, &vars()).unwrap();
+        assert_eq!(done.text, "profiles:\n  local:\n    variables:\n      user: me\n      db:\n        host: h\n        port: 1\n      thinkMin: 5s\n      thinkMax: 25s\n\n    # next\n    http: {baseUrl: x}\n");
+        let block = "profiles:\n  local:\n    variables:\n      note: |\n        line one\n\n        line two\n      list:\n        - a\n        - b\n";
+        let done = add(block, &vars()).unwrap();
+        assert_eq!(done.text, "profiles:\n  local:\n    variables:\n      note: |\n        line one\n\n        line two\n      list:\n        - a\n        - b\n      thinkMin: 5s\n      thinkMax: 25s\n");
     }
 
     #[test]

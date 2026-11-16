@@ -602,6 +602,15 @@ tests:
     let summary = run("dynamic-delay-invalid", &invalid, options());
     assert_eq!(count(&summary, Kind::Request, "Think time"), (1, 1));
     assert!(!summary.entries.contains_key(&(Kind::Request, "After pause".into())));
+    // The failure names the template and what it became.
+    let unitless = yaml.replace("pause: '120'", "pause: '5'").replace("'${pause}ms'", "'${pause}'");
+    let summary = run("dynamic-delay-unitless", &unitless, options());
+    let reasons = &summary.entries[&(Kind::Request, "Think time".to_owned())].reasons;
+    assert!(reasons.keys().any(|r| r.contains("`${pause}` = `5`") && r.contains("needs a unit, e.g. 5s")), "{reasons:?}");
+    // A validation run that skips pauses does not evaluate them, so a bad value cannot fail it.
+    let summary = run("dynamic-delay-invalid-validation", &unitless, Options { validate: true, ..options() });
+    assert_eq!(count(&summary, Kind::Request, "After pause"), (1, 0));
+    assert!(!summary.entries.contains_key(&(Kind::Request, "Think time".into())));
 }
 
 #[test]

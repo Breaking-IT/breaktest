@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SECTIONS, visibleRows, keyAction, rowAfterRemove, shownChildren, explorerKey, sectionRowId, type Row, type RowEnv } from '../src/lib/outline-nav.ts';
+import { SECTIONS, visibleRows, keyAction, rowAfterRemove, shownChildren, explorerKey, sectionRowId, undoKey, followSelection, afterDrag, type Cursor, type Row, type RowEnv } from '../src/lib/outline-nav.ts';
 import { nodeKey, type OutlineNode } from '../src/lib/backend.ts';
 
 const node = (kind: string, path: string[], children: OutlineNode[] = [], extra: Partial<OutlineNode> = {}): OutlineNode => ({ kind, label: path.at(-1)!, detail: '', path, line: 1, children, ...extra });
@@ -152,4 +152,35 @@ test('after deleting a collapsed node its hidden children do not count', () => {
 test('nothing left gives -1, and the heading ids are stable', () => {
   assert.equal(rowAfterRemove([], 0, []), -1);
   assert.equal(sectionRowId('flows'), 'section:flows');
+});
+
+test('undo shortcuts in the explorer', () => {
+  const key = (k: string, extra: Partial<{ metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean }> = {}) => undoKey({ key: k, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, ...extra });
+  assert.equal(key('z', { metaKey: true }), 'undo');
+  assert.equal(key('z', { ctrlKey: true }), 'undo');
+  assert.equal(key('Z', { metaKey: true, shiftKey: true }), 'redo');
+  assert.equal(key('Z', { ctrlKey: true, shiftKey: true }), 'redo');
+  assert.equal(key('y', { ctrlKey: true }), 'redo');
+  assert.equal(key('y', { metaKey: true }), null);
+  assert.equal(key('z'), null);
+  assert.equal(key('z', { metaKey: true, altKey: true }), null);
+  assert.equal(key('Backspace', { metaKey: true }), null);
+});
+
+test('after a drag the cursor goes where the selection says the element went', () => {
+  // Rows [A, B]; B was clicked last. A is dragged after B: A's new key is B's old one.
+  const A = 'flows/f/steps/0/request', B = 'flows/f/steps/1/request';
+  let state: Cursor = { cursor: B, committed: B, follow: false };
+  state = afterDrag(state, A, true);
+  assert.equal(state.cursor, A);
+  // The move selects A at its new place, which has the key B had: the cursor goes there, on
+  // the element the Inspector shows (it stayed on row 0, now B, before).
+  state = followSelection(state, B);
+  assert.deepEqual(state, { cursor: B, committed: B, follow: false });
+  // Without a move (dropped nowhere) the explorer's own selection leaves the cursor alone.
+  state = afterDrag({ cursor: B, committed: B, follow: false }, A, false);
+  assert.equal(followSelection(state, B).cursor, A);
+  // A selection made elsewhere moves the cursor; the explorer's own does not.
+  assert.equal(followSelection({ cursor: A, committed: A, follow: false }, B).cursor, B);
+  assert.equal(followSelection({ cursor: B, committed: A, follow: false }, A).cursor, B);
 });

@@ -4,14 +4,14 @@
   // rows (outline-nav.ts), Delete removes the element under it.
   import { onDestroy, tick, untrack } from "svelte";
   import { uidsOf } from "./outline-edit";
-  import { SECTIONS, visibleRows, keyAction, rowAfterRemove, sectionRowId, shownChildren } from "./outline-nav";
+  import { SECTIONS, visibleRows, keyAction, rowAfterRemove, sectionRowId, shownChildren, undoKey, followSelection, afterDrag, type Cursor } from "./outline-nav";
   import { nodeKey, type OutlineNode } from "./backend";
   import Dropdown from "./Dropdown.svelte";
   import type { FlagMark } from "./plan-flags";
   import { accepts, movable, planLevel, canInsert, canDisable, canRemove, canDuplicate, elements, elementGroups, type Placement } from "./plan-edit";
 
 
-  let { nodes, selected, onSelect, onMove, onAdd, onNew, flags = {}, onToggleFlag, onToggleEnabled, onRemove, onDefaultProfile, onDuplicate, current = true, remembered = [] }: { remembered?: OutlineNode[]; onDuplicate?: (node: OutlineNode) => void; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onNew: () => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onToggleEnabled: (node: OutlineNode) => void; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
+  let { nodes, selected, onSelect, onMove, onAdd, onNew, flags = {}, onToggleFlag, onToggleEnabled, onRemove, onDefaultProfile, onDuplicate, onUndo, current = true, remembered = [] }: { remembered?: OutlineNode[]; onDuplicate?: (node: OutlineNode) => void; onUndo?: (redo: boolean) => void | Promise<void>; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void | Promise<void>; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onNew: () => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onToggleEnabled: (node: OutlineNode) => void; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
   const fallback: Record<string, string> = { test: "tests", flow: "flows", fragment: "shared", headerProfile: "shared", profile: "profiles" };
   const sectionOf = (node: OutlineNode) => node.section ?? fallback[node.kind] ?? "files";
   /** Shared is organised in two groups: the reusable header sets and the shared transactions. */
@@ -81,11 +81,19 @@
   function release(event: PointerEvent) {
     if (!pending || event.pointerId !== pending.id) return;
     const target = flattened.find(node => key(node) === drop?.key);
+    const moved = !!(dragging && target && drop && current);
+    let done: void | Promise<void> = undefined;
     if (dragging && target && drop && current) {
-      onMove(dragging, target, drop.placement);
+      done = onMove(dragging, target, drop.placement);
       if (drop.placement === "inside") expanded[openKey(target)] = true;
     }
-    if (dragging) { cursor = key(dragging); focusTree(); }
+    if (dragging) {
+      // The moved element has a new key, which can be the one the selection had: once the
+      // move is done the cursor goes where the selection says it went.
+      apply(afterDrag(cursorState(), key(dragging), moved));
+      focusTree();
+      if (moved) void Promise.resolve(done).then(() => apply(followSelection(cursorState(), selected)));
+    }
     pending = null; dragging = null; drop = null;
   }
   function cancel() { pending = null; dragging = null; drop = null; }
@@ -142,6 +150,10 @@
   let cursor = $state(untrack(() => selected));
   /** The row last handed to onSelect, to tell a selection made elsewhere from our own. */
   let committed = untrack(() => selected);
+  /** Whether the next selection moves the cursor even when it is the row last handed over. */
+  let follow = false;
+  const cursorState = (): Cursor => ({ cursor, committed, follow });
+  function apply(next: Cursor) { cursor = next.cursor; committed = next.committed; follow = next.follow; }
   let timer: ReturnType<typeof setTimeout> | undefined;
   let removing = false;
   const rows = $derived(visibleRows(sections.map((section) => ({ id: section.id, nodes: section.nodes })), { key, isOpen, sectionOpen: (id) => expanded[sectionRowId(id)] ?? true }));
@@ -150,10 +162,16 @@
   // A selection made elsewhere (palette, search, the editor) moves the cursor with it.
   $effect(() => {
     const target = selected;
-    untrack(() => { if (target && target !== committed) { cursor = target; committed = target; } });
+    untrack(() => apply(followSelection(cursorState(), target)));
   });
   onDestroy(() => clearTimeout(timer));
   const focusTree = () => treeElement?.focus({ preventScroll: true });
+  /** The keyboard in the tree, with the cursor on the selected element (after an undo). */
+  export function focusSelection() {
+    apply(followSelection({ ...cursorState(), follow: true }, selected));
+    if (rowAt.has(cursor)) reveal(cursor);
+    focusTree();
+  }
   /** The cursor goes where the pointer clicked, and the keys work from there. */
   function pointAt(id: string) { clearTimeout(timer); timer = undefined; cursor = id; committed = id; focusTree(); }
   function onTreeFocus(event: FocusEvent) {
@@ -209,11 +227,20 @@
   }
   function onTreeKey(event: KeyboardEvent) {
     // Keys of something inside the tree (a field) are its own.
-    if (event.target !== treeElement || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.target !== treeElement) return;
+    // Undo and redo of plan edits work here as in the editor.
+    const history = undoKey(event);
+    if (history) {
+      event.preventDefault();
+      if (!dragging && onUndo) void onUndo(history === "redo");
+      return;
+    }
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
     const index = rowAt.get(cursor) ?? -1;
     if (event.key === "Delete" || event.key === "Backspace") {
       event.preventDefault();
-      if (!event.repeat) void removeAtCursor(index);
+      // Not while a row is held: the move would then work on the paths of before the delete.
+      if (!event.repeat && !pending && !dragging) void removeAtCursor(index);
       return;
     }
     if (event.key === "Enter" || event.key === " ") {
