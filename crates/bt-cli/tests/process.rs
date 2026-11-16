@@ -715,3 +715,19 @@ fn validation_events_carry_the_request_as_sent() {
     assert_eq!(binary["requestBodySize"], 3);
     std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn a_project_checks_the_same_from_inside_its_folder() {
+    let dir = std::env::temp_dir().join(format!("bt-process-relative-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("flows")).unwrap();
+    std::fs::write(dir.join("breaktest.yaml"), "version: 3\nname: P\ninclude: ['*/*.yaml', '**/*.yaml']\nprofiles: {local: {http: {baseUrl: 'http://localhost'}}}\n").unwrap();
+    std::fs::write(dir.join("flows/main.yaml"), "steps:\n  - request: {name: Home, path: /}\n").unwrap();
+    for (folder, target) in [(&dir, "breaktest.yaml"), (&dir, "./breaktest.yaml"), (&dir, "."), (&dir.join("flows"), "../breaktest.yaml")] {
+        let output = Command::new(env!("CARGO_BIN_EXE_bt")).current_dir(folder).arg("check").arg(target).args(["--format", "json"]).output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{target}: {text}{}", String::from_utf8_lossy(&output.stderr));
+        assert!(!text.contains("include-empty") && !text.contains("include-kind") && !text.contains("not-included"), "{target}: {text}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
