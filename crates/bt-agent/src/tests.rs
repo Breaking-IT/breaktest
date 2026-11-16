@@ -574,7 +574,7 @@ exec sleep 30"#,
     assert_eq!(fs::read_to_string(f.path.join("plan.yaml")).unwrap(), text);
     let deadline = Instant::now() + Duration::from_secs(2);
     let status = loop {
-        let status = server.call("run_status", &json!({})).unwrap();
+        let status = server.call("run_events", &json!({})).unwrap();
         if status["events"]
             .as_array()
             .unwrap()
@@ -603,6 +603,7 @@ exec sleep 30"#,
         .call("response_search", &json!({"query":"selected"}))
         .unwrap();
     assert_eq!(matches["matches"][0]["sourcePath"][3], "1");
+    assert_eq!(matches["matches"][0]["hits"][0]["field"], "responseBody");
     drop(server);
     assert!(!temporary.exists());
 }
@@ -726,7 +727,8 @@ fn studio_mcp_edits_acknowledge_live_buffer_and_relay_validation_output() {
     loop {
         let status = server.call("run_status", &json!({})).unwrap();
         if status["state"] == "finished" {
-            assert_eq!(status["events"][0]["name"], "live validation");
+            let events = server.call("run_events", &json!({})).unwrap();
+            assert_eq!(events["events"][0]["name"], "live validation");
             break;
         }
         assert!(Instant::now() < deadline);
@@ -957,8 +959,10 @@ fn project_with_studio_edits_live_file_saves_others_and_validates_the_whole() {
     };
     let plan = fs::read_to_string(&ran).unwrap();
     assert!(plan.contains("name: Live") && plan.contains("think: 7ms") && plan.contains("think: 9ms") && plan.contains("name: Renamed"), "{plan}");
-    assert_eq!(status["events"][0]["sourceFile"], "flows/main.yaml");
-    assert_eq!(status["events"][0]["sourceFilePath"], json!(["steps", "1", "think"]));
+    assert_eq!(status["state"], "finished");
+    let events = server.call("run_events", &json!({})).unwrap();
+    assert_eq!(events["events"][0]["sourceFile"], "flows/main.yaml");
+    assert_eq!(events["events"][0]["sourceFilePath"], json!(["steps", "1", "think"]));
     drop(server);
     done.store(true, Ordering::Relaxed);
     worker.join().unwrap();
@@ -989,4 +993,156 @@ fn packed_plan_opens_checks_and_validates_read_only() {
     }
     let argument = fs::read_to_string(f.path.join("args.txt")).unwrap();
     assert!(argument.trim().ends_with("shop.btz/plan.yaml"), "{argument}");
+}
+
+#[cfg(unix)]
+fn finished(server: &mut Server) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let status = server.call("run_status", &json!({})).unwrap();
+        if status["state"] == "finished" {
+            return status;
+        }
+        assert!(Instant::now() < deadline, "{status}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+/// A long run with large bodies: the failure and summary at the end still reach the agent, in a
+/// short answer, and the failing response can be read in windows.
+#[cfg(unix)]
+#[test]
+fn run_status_keeps_the_failure_at_the_end_of_a_long_run_and_stays_short() {
+    let f = Fixture::new();
+    f.write("plan.yaml", RUN_PLAN);
+    let body = "x".repeat(20_000);
+    let mut lines = String::new();
+    for i in 0..3000 {
+        lines.push_str(&format!("{}\n", json!({"type":"requestStart","name":format!("/page/{i}")})));
+        lines.push_str(&format!("{}\n", json!({"type":"sample","kind":"request","name":format!("/page/{i}"),"ok":true,"status":200,"url":format!("https://example.invalid/page/{i}"),"requestHeaders":"GET /page HTTP/1.1\nhost: example.invalid\n","responseBody":body,"sourcePath":["flows","main","steps","0"]})));
+    }
+    let failure = json!({"type":"sample","kind":"request","name":"/callback","ok":false,"status":400,"error":"assertion failed: status 400 not in [200]","url":"https://example.invalid/callback?code=OLD","requestHeaders":"GET /callback?code=OLD HTTP/1.1\nhost: example.invalid\n","responseHeaders":"HTTP/1.1 400 Bad Request\ncontent-type: text/plain\n","responseBody":format!("invalid_grant: code expired {}", "y".repeat(50_000)),"sourcePath":["flows","main","steps","0"]});
+    lines.push_str(&format!("{failure}\n"));
+    lines.push_str(&format!("{}\n", json!({"type":"summary","requests":3001,"errors":1,"seconds":1.0,"rows":[{"kind":"request","name":"/callback","count":1,"errors":1,"reasons":{"400":1}}]})));
+    f.write("events.jsonl", &lines);
+    let exe = fake_engine(&f, &format!("cat '{}'\necho 'engine: done' >&2\nexit 1", f.path.join("events.jsonl").display()));
+    let mut server = Server::new(&f.path, exe, false, false).unwrap();
+    server.call("plan_open", &json!({"path":"plan.yaml"})).unwrap();
+    server.call("validate", &json!({})).unwrap();
+    let status = finished(&mut server);
+    assert!(status.to_string().len() < 20_000, "digest too long: {}", status.to_string().len());
+    assert_eq!(status["counts"]["requests"], 3001);
+    assert_eq!(status["counts"]["requestsFailed"], 1);
+    let first = &status["firstFailure"];
+    assert_eq!(first["name"], "/callback");
+    assert_eq!(first["method"], "GET");
+    assert!(first["error"].as_str().unwrap().contains("status 400"));
+    assert!(first["responseBodyStart"]["text"].as_str().unwrap().starts_with("invalid_grant"));
+    assert_eq!(status["summary"]["errors"], 1);
+    assert!(status["log"].to_string().contains("engine: done"), "{status}");
+    let index = first["index"].as_u64().unwrap();
+    let event = server.call("run_event", &json!({"index":index,"maxBodyBytes":1000})).unwrap();
+    assert_eq!(event["responseBody"]["more"], true);
+    assert_eq!(event["responseBody"]["text"].as_str().unwrap().len(), 1000);
+    let next = server.call("run_event", &json!({"index":index,"parts":["response"],"bodyOffset":event["responseBody"]["nextOffset"]})).unwrap();
+    assert_eq!(next["responseBody"]["offset"], 1000);
+    let failures = server.call("run_events", &json!({"failedOnly":true})).unwrap();
+    assert_eq!(failures["events"].as_array().unwrap().len(), 1);
+    let page = server.call("run_events", &json!({"limit":5})).unwrap();
+    assert_eq!(page["events"].as_array().unwrap().len(), 5);
+    assert!(page.to_string().len() < 5_000);
+    let found = server.call("response_search", &json!({"query":"code=OLD"})).unwrap();
+    assert_eq!(found["matches"][0]["name"], "/callback");
+    assert!(found.to_string().len() < 10_000);
+}
+/// A run that ends during a request names that request.
+#[cfg(unix)]
+#[test]
+fn run_status_names_the_request_the_run_ended_in() {
+    let f = Fixture::new();
+    f.write("plan.yaml", RUN_PLAN);
+    let exe = fake_engine(&f, r#"printf '%s\n' '{"type":"requestStart","name":"/a"}' '{"type":"sample","kind":"request","name":"/a","ok":true,"status":200}' '{"type":"requestStart","name":"/callback"}'
+echo 'thread panicked' >&2
+exit 101"#);
+    let mut server = Server::new(&f.path, exe, false, false).unwrap();
+    server.call("plan_open", &json!({"path":"plan.yaml"})).unwrap();
+    server.call("validate", &json!({})).unwrap();
+    let status = finished(&mut server);
+    assert_eq!(status["unfinishedRequest"]["name"], "/callback", "{status}");
+    assert!(status["log"][0].as_str().unwrap().contains("panicked"));
+}
+/// A request made from a recording is compared with it: the divergence list leads with the
+/// first request that answered differently, and the detail names what was sent differently.
+#[cfg(unix)]
+#[test]
+fn recorded_compare_finds_the_first_divergence_and_what_differs() {
+    use bt_recorder::recorded::{self, Body, Recording};
+    let f = Fixture::new();
+    f.write("plan.yaml", "version: 3\nname: Test\nflows:\n  main:\n    steps:\n      - request: {url: 'https://example.invalid/login', rec: ga1}\n      - request: {url: 'https://example.invalid/callback', rec: gb2}\n");
+    let rec = |id: &str, url: &str, status: u16, headers: Vec<String>, body: &str| Recording {
+        version: recorded::VERSION,
+        id: id.into(),
+        request: recorded::Request { method: "GET".into(), url: url.into(), headers, ..Default::default() },
+        response: recorded::Response { status, headers: vec!["Content-Type: application/json".into(), "Date: then".into()], body: Some(Body::new("application/json", body.as_bytes().to_vec())), ..Default::default() },
+        ..Default::default()
+    };
+    recorded::save(&f.path.join("plan.recorded"), &[
+        rec("ga1", "https://example.invalid/login", 200, vec!["Accept: */*".into()], "{\"state\":\"st-rec-0001\"}"),
+        rec("gb2", "https://example.invalid/callback?code=REC&state=st-rec-0001", 302, vec!["Accept: */*".into(), "Cookie: sid=abc".into()], "{\"ok\":true,\"user\":\"me\"}"),
+    ]).unwrap();
+    let a = json!({"type":"sample","kind":"request","name":"/login","ok":true,"status":200,"rec":"ga1","url":"https://example.invalid/login","requestHeaders":"GET /login HTTP/1.1\naccept: */*\n","responseHeaders":"HTTP/1.1 200 OK\ncontent-type: application/json\ndate: now\n","responseBody":"{\"state\":\"st-run-0002\"}"});
+    let b = json!({"type":"sample","kind":"request","name":"/callback","ok":false,"status":400,"rec":"gb2","error":"status 400","url":"https://example.invalid/callback?code=REC&state=st-rec-0001","requestHeaders":"GET /callback?code=REC&state=st-rec-0001 HTTP/1.1\naccept: */*\n","responseHeaders":"HTTP/1.1 400 Bad Request\ncontent-type: application/json\n","responseBody":"{\"ok\":false,\"error\":\"bad state\"}"});
+    let exe = fake_engine(&f, &format!("printf '%s\\n' '{a}' '{b}'"));
+    let mut server = Server::new(&f.path, exe, false, false).unwrap();
+    server.call("plan_open", &json!({"path":"plan.yaml"})).unwrap();
+    server.call("validate", &json!({})).unwrap();
+    finished(&mut server);
+    let all = server.call("recorded_compare", &json!({})).unwrap();
+    assert_eq!(all["compared"], 2);
+    assert_eq!(all["divergences"].as_array().unwrap().len(), 1, "{all}");
+    assert_eq!(all["divergences"][0]["name"], "/callback");
+    assert_eq!(all["divergences"][0]["recordedStatus"], 302);
+    let one = server.call("recorded_compare", &json!({"index":1})).unwrap();
+    // The query value came from the recorded login response; this run's login returned another.
+    let stale = &one["staleValues"][0];
+    assert_eq!(stale["value"], "st-rec-0001", "{one}");
+    assert_eq!(stale["sentAs"], "query state");
+    assert_eq!(stale["recordedIn"]["index"], 0);
+    assert_eq!(stale["runValue"], "st-run-0002", "{one}");
+    assert_eq!(one["status"]["same"], false);
+    assert_eq!(one["requestHeaders"]["onlyRecorded"], json!(["cookie"]), "{one}");
+    assert!(one["responseBody"]["onlyRun"].to_string().contains("bad state"), "{one}");
+    // A changed response value is visible on the earlier request that passed.
+    let login = server.call("recorded_compare", &json!({"index":0})).unwrap();
+    assert!(login["responseBody"]["onlyRecorded"].to_string().contains("st-rec-0001"), "{login}");
+    assert_eq!(login["responseHeaders"]["changed"], json!([]), "date is noise: {login}");
+    let got = server.call("recorded_get", &json!({"index":1})).unwrap();
+    assert_eq!(got["response"]["status"], 302);
+    assert!(server.call("run_event", &json!({"index":1})).unwrap()["hasRecording"] == true);
+}
+/// The plan in the reference is valid: an agent copying it gets no schema errors.
+#[test]
+fn the_reference_plan_example_checks_clean() {
+    let f = Fixture::new();
+    fs::create_dir_all(f.path.join("data")).unwrap();
+    f.write("data/customers.csv", "user,pass\na,b\n");
+    let start = REFERENCE.find("```yaml\n").unwrap() + 8;
+    let end = start + REFERENCE[start..].find("```").unwrap();
+    let yaml = REFERENCE[start..end].replace("[...]", "[{think: 1ms}]").replace("{...}", "{}");
+    let checked = bt_plan::check_text(&f.path.join("plan.yaml"), &yaml);
+    let errors: Vec<String> = checked.diagnostics.iter().filter(|d| d.severity == bt_plan::Severity::Error).map(|d| d.to_string()).collect();
+    assert!(errors.is_empty(), "{errors:?}\n{yaml}");
+}
+#[test]
+fn feature_doc_and_schema_answer_in_parts() {
+    let mut server = Fixture::new().server();
+    let contents = server.call("feature_doc", &json!({})).unwrap();
+    assert!(contents.to_string().len() < 20_000);
+    assert!(contents["contents"].as_array().unwrap().iter().any(|h| h == "### Retry"));
+    let retry = server.call("feature_doc", &json!({"topic":"retry"})).unwrap();
+    assert!(retry["markdown"].as_str().unwrap().contains("times: 3"));
+    let list = server.call("schema", &json!({})).unwrap();
+    assert!(list.to_string().len() < 30_000);
+    let request = server.call("schema", &json!({"definition":"Request"})).unwrap();
+    assert!(request["schema"]["properties"]["rec"].is_object());
+    assert!(server.call("guide", &json!({})).unwrap()["markdown"].as_str().unwrap().contains("recorded_compare"));
 }
