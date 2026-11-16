@@ -7,6 +7,7 @@
   import RecordedView from "./RecordedView.svelte";
   import VariablesTable from "./VariablesTable.svelte";
   import type { Backend, Sample, Summary, Tick } from "./backend";
+  import { responseActionsFor, type RequestEdit, type RequestEditResult } from "./response-actions";
 
   let {
     onNavigate,
@@ -21,7 +22,8 @@
     exitCode,
     api = null,
     plan = null,
-  }: { api?: Backend | null; plan?: string | null; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } = $props();
+    onRequestEdit,
+  }: { onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } = $props();
 
   let picked = $state<Sample | null>(null);
   let tab = $state<'request' | 'response' | 'variables' | 'metadata'>('response');
@@ -153,7 +155,7 @@
               {:else}
                 {#key tab}
                   <h5>{picked.protocol ?? 'HTTP'} · {tab === 'request' ? picked.sent : picked.received} bytes</h5>
-                  <MessageBody label={tab === 'request' ? 'Request data' : 'Response data'} headers={tab === 'request' ? picked.requestHeaders : picked.responseHeaders} body={tab === 'request' ? picked.requestBody : picked.responseBody} />
+                  <MessageBody label={tab === 'request' ? 'Request data' : 'Response data'} headers={tab === 'request' ? picked.requestHeaders : picked.responseHeaders} body={tab === 'request' ? picked.requestBody : picked.responseBody} actions={tab === 'response' ? responseActionsFor(picked, onRequestEdit) : undefined} bodyTruncated={(picked.responseStats?.decodedBytes ?? 0) > 65536} />
                 {/key}
               {/if}
             {/key}
@@ -206,7 +208,7 @@
     </div>
   {/if}
 </div>
-{#if recordedView && picked?.rec && api && plan}<RecordedView {api} {plan} sample={picked} initial={recordedView} onClose={() => (recordedView = null)} />{/if}
+{#if recordedView && picked?.rec && api && plan}<RecordedView {api} {plan} sample={picked} initial={recordedView} onClose={() => (recordedView = null)} actions={responseActionsFor(picked, onRequestEdit)} />{/if}
 
 <style>
   .recorded-actions { display:flex; align-items:center; gap:8px; margin:0 0 8px; font-size:12px; }

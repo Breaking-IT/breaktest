@@ -4,6 +4,7 @@
 
 import { isMap, parseDocument, visit, type Node } from "yaml";
 import { writeYaml } from "./yaml-write.ts";
+import { diffHeaders, volatileName, type HeaderDiff } from "./header-diff.ts";
 
 /** A recorded body: its text, or what is known about it when it is binary or was not kept. */
 export type RecordedBody = { mimeType?: string; size: number; text?: string; truncated?: boolean; binary?: boolean; omitted?: string };
@@ -240,9 +241,8 @@ export function prettyBody(text: string, contentType: string): { text: string; f
 
 // ---- Headers -----------------------------------------------------------------------------
 
-/** Headers whose value is expected to differ from one run to the next. */
-const VOLATILE = new Set(["date", "age", "expires", "last-modified", "etag", "set-cookie", "cookie", "x-request-id", "x-correlation-id", "x-amzn-requestid", "x-amzn-trace-id", "cf-ray", "report-to", "nel", "server-timing", "content-length", "traceparent", "authorization"]);
-export const volatileHeader = (line: string): boolean => VOLATILE.has(line.slice(0, line.indexOf(":")).trim().toLowerCase());
+/** A header line whose value is expected to differ from one run to the next. */
+export const volatileHeader = (line: string): boolean => volatileName(line.slice(0, line.indexOf(":")).trim());
 
 /** A head as the run captured it (`HTTP/1.1 200 OK`, then `name: value` lines): its first
  * line and its headers. */
@@ -281,6 +281,8 @@ export type BodyDiff = { lines: DiffLine[] | null; format: BodyFormat; notes: st
 export type RecordingDiff = {
   status: { recorded: string; executed: string; same: boolean };
   headers: DiffLine[];
+  /** The headers lined up by name: added, removed and changed ones, order only as a hint. */
+  headerTable: HeaderDiff;
   body: BodyDiff;
   /** Changes that count: the status, headers that are not expected to differ, the body. */
   differences: number;
@@ -290,28 +292,44 @@ const kb = (bytes: number): string => bytes < 1024 ? `${bytes} B` : bytes < 1024
 const looksBinary = (text: string): boolean => text.includes("\u0000") || (text.match(/�/g)?.length ?? 0) > Math.max(8, text.length / 100);
 const binaryType = (type: string): boolean => /^(image|audio|video|font)\/|octet-stream|zip|gzip|pdf|protobuf|wasm/.test(type.toLowerCase()) && !/svg/.test(type);
 
-function diffBody(recorded: RecordedBody | null, recordedType: string, run: Executed, runType: string): BodyDiff {
+/** A body as a run sent or received it: its text (the start of a long one), its full size when
+ * known, and whether it is binary (then only its size is known). */
+export type RunBody = { text: string | null; size: number | null; type: string; binary?: boolean; truncated?: boolean };
+
+/** Multipart bodies carry a boundary made up anew for every message: the same parts with
+ * another boundary are the same body. */
+function sameBoundary(text: string, type: string): string {
+  const boundary = /boundary="?([^";]+)"?/i.exec(type)?.[1];
+  return boundary && /multipart\//i.test(type) ? text.split(boundary).join("BOUNDARY") : text;
+}
+
+/** A recorded body against the body of a run: line by line when both are text, laid out alike
+ * when both read as the same format; by size when either is binary. `what` names the body in
+ * the notes ("response body", "request body"). */
+export function compareBodies(recorded: RecordedBody | null, recordedType: string, run: RunBody, what = "response body"): BodyDiff {
   const notes: string[] = [];
-  const runText = run.responseBody ?? "";
-  const runSize = run.decodedBytes ?? null;
+  const runText = run.text ?? "";
+  const runSize = run.size;
+  const runType = run.type;
   const type = recorded?.mimeType || recordedType;
-  if (!recorded && !runText) return { lines: [], format: "text", notes: ["Neither the recording nor this run has a response body."], same: true };
+  const runEmpty = !runText && !run.binary && !runSize;
+  if (!recorded && runEmpty) return { lines: [], format: "text", notes: [`Neither the recording nor this run has a ${what}.`], same: true };
   if (recorded?.omitted) {
     return { lines: null, format: "text", notes: [`The recorded body (${kb(recorded.size)}) is not in the store: ${recorded.omitted}.`], same: null };
   }
-  if (recorded?.binary || binaryType(type) || binaryType(runType) || looksBinary(runText)) {
+  if (recorded?.binary || run.binary || binaryType(type) || binaryType(runType) || looksBinary(runText)) {
     const was = recorded ? `${kb(recorded.size)}${type ? ` of ${type}` : ""}` : "nothing";
     const now = runSize != null ? `${kb(runSize)}${runType ? ` of ${runType}` : ""}` : runText ? `a body${runType ? ` of ${runType}` : ""}` : "nothing";
-    const same = recorded && runSize != null ? recorded.size === runSize && (!type || !runType || type.split(";")[0].trim() === runType.split(";")[0].trim()) : null;
-    notes.push(`Binary body, compared by size and type only: recorded ${was}, this run ${now}.`);
+    const same = recorded && runSize != null ? recorded.size === runSize && (!type || !runType || type.split(";")[0].trim() === runType.split(";")[0].trim()) : !recorded && runEmpty ? true : !recorded || runEmpty ? false : null;
+    notes.push(`Binary body, compared by size and type only: recorded ${was}, this run ${now}${same === false && recorded && runSize != null && recorded.size !== runSize ? " (sizes differ)" : ""}.`);
     return { lines: null, format: "text", notes, same: same === true ? null : same };
   }
-  let left = recorded?.text ?? "", right = runText;
+  let left = sameBoundary(recorded?.text ?? "", type), right = sameBoundary(runText, runType);
   let pretty = true;
   if (recorded?.truncated) { notes.push(`The recorded body is ${kb(recorded.size)}; its first ${kb(left.length)} are compared.`); pretty = false; }
   // The run keeps the start of a long body: compare that much of both, as they are.
-  if ((runSize != null && runSize > RUN_BODY_LIMIT) || new TextEncoder().encode(right).length >= RUN_BODY_LIMIT) {
-    notes.push(`A validation run keeps the first ${kb(RUN_BODY_LIMIT)} of a response body${runSize != null ? ` (this one is ${kb(runSize)})` : ""}; that much of both is compared, as received.`);
+  if (run.truncated || (runSize != null && runSize > RUN_BODY_LIMIT) || new TextEncoder().encode(right).length >= RUN_BODY_LIMIT) {
+    notes.push(`A validation run keeps the first ${kb(RUN_BODY_LIMIT)} of a ${what}${runSize != null ? ` (this one is ${kb(runSize)})` : ""}; that much of both is compared, as it was sent or received.`);
     pretty = false;
     const cut = Math.min(left.length, right.length);
     if (left.length > right.length) left = left.slice(0, cut);
@@ -337,9 +355,11 @@ export function diffRecording(recorded: Recorded, run: Executed): RecordingDiff 
   const head = splitHead(run.responseHeaders);
   const status = { recorded: `${recorded.response.status}${recorded.response.statusText ? ` ${recorded.response.statusText}` : ""}`, executed: run.status ? String(run.status) : "no response", same: recorded.response.status === run.status };
   const headers = diffLines(normalHeaders(recorded.response.headers), normalHeaders(head.headers));
-  const body = diffBody(recorded.response.body, headerValue(recorded.response.headers, "content-type"), run, headerValue(head.headers, "content-type"));
-  const differences = (status.same ? 0 : 1) + headers.filter((line) => line.op !== "same" && !volatileHeader(line.text)).length + (body.same === false ? Math.max(1, body.lines ? changes(body.lines) : 1) : 0);
-  return { status, headers, body, differences };
+  const body = compareBodies(recorded.response.body, headerValue(recorded.response.headers, "content-type"), { text: run.responseBody, size: run.decodedBytes ?? null, type: headerValue(head.headers, "content-type") });
+  const headerTable = diffHeaders(recorded.response.headers, head.headers);
+  // A header counts once, also when its value changed (a removed and an added line).
+  const differences = (status.same ? 0 : 1) + headerTable.counted + (body.same === false ? Math.max(1, body.lines ? changes(body.lines) : 1) : 0);
+  return { status, headers, headerTable, body, differences };
 }
 
 // ---- Keeping `rec` ids in step with the plan --------------------------------------------
