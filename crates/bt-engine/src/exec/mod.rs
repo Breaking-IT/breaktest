@@ -106,6 +106,9 @@ impl Seen<'_> {
 type Step<'a> = Pin<Box<dyn Future<Output = Result<(), Abort>> + 'a>>;
 
 impl<'p> User<'p> {
+    /// A validation run does not wait for think time, delays or pacing, unless asked to.
+    pub(super) fn skips_pauses(&self) -> bool { self.verbose && !self.program.think_time }
+
     pub fn new(program: &'p Program, client: Client, recorder: Rc<RefCell<Recorder>>, on_error: OnError, scripts: Option<Rc<RefCell<crate::script::Engine>>>, id: u64, verbose: bool) -> User<'p> {
         User {
             program,
