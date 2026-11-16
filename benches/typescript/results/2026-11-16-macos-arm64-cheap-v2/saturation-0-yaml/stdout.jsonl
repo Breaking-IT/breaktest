@@ -1,0 +1,4 @@
+{"type":"phase","message":"Checking and compiling plan…"}
+{"type":"tick","seconds":1.017215417,"users":64,"requests":179701,"errors":0,"rows":[{"kind":"request","name":"GET","count":176959,"errors":0,"avgMs":0.35866314230980056,"maxMs":1.03}]}
+{"type":"tick","seconds":2.047847042,"users":64,"requests":363131,"errors":0,"rows":[{"kind":"request","name":"GET","count":178318,"errors":0,"avgMs":0.35622855236151146,"maxMs":4.122}]}
+{"type":"summary","seconds":2.843246959,"requests":500032,"errors":0,"scriptErrors":0,"rows":[{"kind":"request","name":"GET","count":500032,"errors":0,"avgMs":0.3604284245808268,"p50Ms":0.356,"p95Ms":0.436,"p99Ms":0.467,"maxMs":4.123,"perSecond":175866.5382256723,"reasons":{}}],"startupMs":1.306959,"csv":null,"written":null}

@@ -1,0 +1,13 @@
+{"type":"phase","message":"Checking and compiling plan…"}
+{"type":"tick","seconds":1.018732584,"users":510,"requests":2822,"errors":0,"rows":[{"kind":"request","name":"GET","count":2728,"errors":0,"avgMs":0.1299534457478006,"maxMs":0.865}]}
+{"type":"tick","seconds":2.039856375,"users":1000,"requests":10784,"errors":0,"rows":[{"kind":"request","name":"GET","count":7683,"errors":0,"avgMs":0.17630287648054144,"maxMs":1.989}]}
+{"type":"tick","seconds":3.073374125,"users":1000,"requests":20915,"errors":0,"rows":[{"kind":"request","name":"GET","count":9858,"errors":0,"avgMs":0.3119204706837087,"maxMs":1.371}]}
+{"type":"tick","seconds":4.109761167,"users":1000,"requests":31171,"errors":0,"rows":[{"kind":"request","name":"GET","count":9881,"errors":0,"avgMs":0.6017343386296933,"maxMs":3.479}]}
+{"type":"tick","seconds":5.1485967089999995,"users":1000,"requests":41171,"errors":0,"rows":[{"kind":"request","name":"GET","count":9650,"errors":0,"avgMs":0.6648020725388601,"maxMs":4.798}]}
+{"type":"tick","seconds":6.165370167,"users":1000,"requests":51171,"errors":0,"rows":[{"kind":"request","name":"GET","count":9805,"errors":0,"avgMs":0.8430184599694034,"maxMs":2.748}]}
+{"type":"tick","seconds":7.205448,"users":1000,"requests":61366,"errors":0,"rows":[{"kind":"request","name":"GET","count":9761,"errors":0,"avgMs":0.826963425878496,"maxMs":4.544}]}
+{"type":"tick","seconds":8.248674125,"users":1000,"requests":71502,"errors":0,"rows":[{"kind":"request","name":"GET","count":9931,"errors":0,"avgMs":0.9241429866075924,"maxMs":2.808}]}
+{"type":"tick","seconds":9.277294584,"users":1000,"requests":81502,"errors":0,"rows":[{"kind":"request","name":"GET","count":9729,"errors":0,"avgMs":1.0545111522253057,"maxMs":4.961}]}
+{"type":"tick","seconds":10.301458417,"users":904,"requests":91457,"errors":0,"rows":[{"kind":"request","name":"GET","count":9579,"errors":0,"avgMs":1.0840486480843512,"maxMs":3.541}]}
+{"type":"tick","seconds":11.331380125,"users":397,"requests":98244,"errors":0,"rows":[{"kind":"request","name":"GET","count":8121,"errors":0,"avgMs":0.8691063908385667,"maxMs":4.113}]}
+{"type":"summary","seconds":12.140986375,"requests":100000,"errors":0,"scriptErrors":0,"rows":[{"kind":"request","name":"GET","count":100000,"errors":0,"avgMs":0.7232458,"p50Ms":0.605,"p95Ms":1.758,"p99Ms":2.363,"maxMs":4.963,"perSecond":8236.563069201204,"reasons":{}}],"startupMs":4.567417,"csv":null,"written":null}

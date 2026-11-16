@@ -1,0 +1,2 @@
+{"type":"phase","message":"Checking and compiling plan…"}
+{"type":"summary","seconds":0.001750625,"requests":1,"errors":0,"scriptErrors":0,"rows":[{"kind":"request","name":"GET","count":1,"errors":0,"avgMs":0.266,"p50Ms":0.266,"p95Ms":0.266,"p99Ms":0.266,"maxMs":0.266,"perSecond":571.2245626561942,"reasons":{}}],"startupMs":10.568542,"csv":null,"written":null}

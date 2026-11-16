@@ -1,0 +1,22 @@
+{"type":"phase","message":"Checking and compiling plan…"}
+{"type":"tick","seconds":1.023786417,"users":64,"requests":93756,"errors":0,"rows":[{"kind":"request","name":"GET","count":91850,"errors":0,"avgMs":0.6811089167120304,"maxMs":2.95}]}
+{"type":"tick","seconds":2.064209417,"users":64,"requests":191776,"errors":0,"rows":[{"kind":"request","name":"GET","count":94773,"errors":0,"avgMs":0.6617787027950999,"maxMs":5.606}]}
+{"type":"tick","seconds":3.094185375,"users":64,"requests":288362,"errors":0,"rows":[{"kind":"request","name":"GET","count":93317,"errors":0,"avgMs":0.671598047515458,"maxMs":5.845}]}
+{"type":"tick","seconds":4.13122525,"users":64,"requests":383952,"errors":0,"rows":[{"kind":"request","name":"GET","count":92624,"errors":0,"avgMs":0.6760434120746243,"maxMs":6.54}]}
+{"type":"tick","seconds":5.1717485,"users":64,"requests":483608,"errors":0,"rows":[{"kind":"request","name":"GET","count":95610,"errors":0,"avgMs":0.6555345465955443,"maxMs":5.316}]}
+{"type":"tick","seconds":6.189384125,"users":64,"requests":573148,"errors":0,"rows":[{"kind":"request","name":"GET","count":88111,"errors":0,"avgMs":0.7110444893373131,"maxMs":5.664}]}
+{"type":"tick","seconds":7.208691833,"users":64,"requests":667593,"errors":0,"rows":[{"kind":"request","name":"GET","count":93128,"errors":0,"avgMs":0.6724248238982905,"maxMs":5.645}]}
+{"type":"tick","seconds":8.240183417,"users":64,"requests":764874,"errors":0,"rows":[{"kind":"request","name":"GET","count":93550,"errors":0,"avgMs":0.6696796044895778,"maxMs":5.86}]}
+{"type":"tick","seconds":9.277240375,"users":64,"requests":861516,"errors":0,"rows":[{"kind":"request","name":"GET","count":94013,"errors":0,"avgMs":0.6664841351727953,"maxMs":5.264}]}
+{"type":"tick","seconds":10.312483125,"users":64,"requests":958608,"errors":0,"rows":[{"kind":"request","name":"GET","count":93604,"errors":0,"avgMs":0.6692801910174779,"maxMs":5.516}]}
+{"type":"tick","seconds":11.329910917,"users":64,"requests":1051577,"errors":0,"rows":[{"kind":"request","name":"GET","count":92649,"errors":0,"avgMs":0.6763365497738778,"maxMs":5.361}]}
+{"type":"tick","seconds":12.358553667,"users":64,"requests":1146508,"errors":0,"rows":[{"kind":"request","name":"GET","count":92429,"errors":0,"avgMs":0.6781062004349284,"maxMs":5.874}]}
+{"type":"tick","seconds":13.395530125,"users":64,"requests":1243025,"errors":0,"rows":[{"kind":"request","name":"GET","count":92451,"errors":0,"avgMs":0.6778091745897827,"maxMs":7.416}]}
+{"type":"tick","seconds":14.430197,"users":64,"requests":1339494,"errors":0,"rows":[{"kind":"request","name":"GET","count":94148,"errors":0,"avgMs":0.6649776522071631,"maxMs":5.41}]}
+{"type":"tick","seconds":15.457893583,"users":64,"requests":1436506,"errors":0,"rows":[{"kind":"request","name":"GET","count":94262,"errors":0,"avgMs":0.6643671893233754,"maxMs":5.183}]}
+{"type":"tick","seconds":16.4953295,"users":64,"requests":1534247,"errors":0,"rows":[{"kind":"request","name":"GET","count":93624,"errors":0,"avgMs":0.6690577522857387,"maxMs":5.221}]}
+{"type":"tick","seconds":17.529266,"users":64,"requests":1630172,"errors":0,"rows":[{"kind":"request","name":"GET","count":93496,"errors":0,"avgMs":0.6702155172413793,"maxMs":5.523}]}
+{"type":"tick","seconds":18.557355958,"users":64,"requests":1724937,"errors":0,"rows":[{"kind":"request","name":"GET","count":91937,"errors":0,"avgMs":0.6811743150200681,"maxMs":5.17}]}
+{"type":"tick","seconds":19.574912,"users":64,"requests":1820546,"errors":0,"rows":[{"kind":"request","name":"GET","count":92908,"errors":0,"avgMs":0.6743767490420631,"maxMs":5.082}]}
+{"type":"tick","seconds":20.595508625,"users":64,"requests":1916921,"errors":0,"rows":[{"kind":"request","name":"GET","count":95895,"errors":0,"avgMs":0.6533001094947599,"maxMs":5.134}]}
+{"type":"summary","seconds":21.471251167,"requests":2000000,"errors":0,"scriptErrors":0,"rows":[{"kind":"request","name":"GET","count":2000000,"errors":0,"avgMs":0.6712115415,"p50Ms":0.631,"p95Ms":0.882,"p99Ms":0.963,"maxMs":7.419,"perSecond":93147.8088744953,"reasons":{}}],"startupMs":9.680708,"csv":null,"written":null}

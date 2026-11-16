@@ -1,0 +1,48 @@
+[
+  {
+    "case": "soak",
+    "kind": "typescript",
+    "index": 1,
+    "warmup": false,
+    "requests": 18000000,
+    "cpuUsPerRequest": 32.5941305,
+    "cpuSeconds": 586.694349,
+    "peakRssMiB": 201.921875,
+    "averageRssMiB": 190.71084630350194,
+    "seconds": 1836.4853155410383,
+    "wallSeconds": 1836.4997889995575,
+    "startupMs": 12.984292,
+    "summary": {
+      "type": "summary",
+      "seconds": 1836.155572792,
+      "requests": 18000000,
+      "errors": 0,
+      "scriptErrors": 0,
+      "rows": [
+        {
+          "kind": "request",
+          "name": "GET",
+          "count": 18000000,
+          "errors": 0,
+          "avgMs": 0.8524603453888888,
+          "p50Ms": 0.626,
+          "p95Ms": 2.191,
+          "p99Ms": 4.023,
+          "maxMs": 179.967,
+          "perSecond": 9803.090907286125,
+          "reasons": {}
+        }
+      ],
+      "startupMs": 12.984292,
+      "csv": null,
+      "written": null
+    },
+    "requestsPerSecond": 9803.090907286125,
+    "requestP99Ms": 4.023,
+    "soakEarlyMedianRssMiB": 191.828125,
+    "soakLateMedianRssMiB": 190.09375,
+    "soakGrowthMiB": -1.734375,
+    "soakBudgetMiB": 16,
+    "soakGrowthPass": true
+  }
+]
