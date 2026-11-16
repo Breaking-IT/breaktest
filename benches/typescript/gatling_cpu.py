@@ -27,8 +27,10 @@ def main():
     p.add_argument('--cases', nargs='+', choices=['mixed','cheap'], default=['mixed','cheap'])
     p.add_argument('--pairs',type=int,default=5)
     p.add_argument('--pilot',action='store_true')
+    p.add_argument('--quick',action='store_true',help='diagnostic cheap-only 20-second runs; not an acceptance gate')
     p.add_argument('--cooldown',type=float,default=10)
     a=p.parse_args()
+    if a.quick and (a.pilot or a.cases!=['cheap']):p.error('--quick requires --cases cheap without --pilot')
     out=a.out.resolve();out.mkdir(parents=True,exist_ok=False)
     soft,hard=resource.getrlimit(resource.RLIMIT_NOFILE);resource.setrlimit(resource.RLIMIT_NOFILE,(min(65536,hard),hard))
     paths=[a.binary,a.mixed_server,a.cheap_server,pathlib.Path(__file__),HERE/'run.py',HERE/'mixed.ts',*sorted((HERE/'gatling').glob('*.java')),*sorted(a.classes.glob('*.class')),a.classes/'gatling.conf',a.classes/'logback.xml']
@@ -38,7 +40,7 @@ def main():
               'gitStatus':subprocess.check_output(['git','status','--short'],cwd=ROOT,text=True),
               'java':subprocess.run(['java','-version'],capture_output=True,text=True).stderr,'jvm':JVM,
               'hashes':{str(v.resolve()):sha(v) for v in paths},'jars':{str(v):sha(v) for v in jars},
-              'method':'five alternating pairs after warmup; exact completed work; wait4 whole-process CPU and ps steady CPU; aggregate console reporting',
+              'method':f'{a.pairs} alternating pairs after warmup; exact completed work; wait4 whole-process CPU and ps steady CPU; aggregate console reporting',
               'cpuGate':'TS/Gatling <= 0.80 for full-run and steady medians; all paired ratios reported; noisy evidence inconclusive',
               'backgroundProcesses':subprocess.check_output(['ps','-axo','pid,pcpu,comm'],text=True)}
     write(out/'metadata.json',metadata)
@@ -62,7 +64,7 @@ def main():
     ctx=ssl._create_unverified_context();records=[]
     def measure(case,kind,index,warmup):
         mixed=case=='mixed';users=8 if a.pilot else (4000 if mixed else 1000)
-        loops=(1 if mixed else 30) if a.pilot else ((2 if warmup else 4) if mixed else (100 if warmup else 300))
+        loops=(1 if mixed else 30) if a.pilot else ((2 if warmup else 4) if mixed else ((50 if warmup else 200) if a.quick else (100 if warmup else 300)))
         ramp=0 if a.pilot else (26 if mixed else 2);workers=4 if mixed else 2
         expected=users*loops*(26 if mixed else 1);hard=ramp+loops*(26 if mixed else .1)+60
         base='https://127.0.0.1:18443' if mixed else 'http://127.0.0.1:18080'
@@ -125,7 +127,7 @@ def main():
             else:assert audit['requests']==count,audit
             first=next(s['seconds'] for s in samples if s['requests']>0)
             # Two complete mixed pacing cycles at all users, or 20 s cheap plateau.
-            begin=first+(30 if mixed else 5);end=begin+(52 if mixed else 20)
+            begin=first+(30 if mixed else 5);end=begin+(52 if mixed else (10 if a.quick else 20))
             steady=None;rate=None
             if not warmup and not a.pilot:
                 requests=interpolate(samples,'requests',end)-interpolate(samples,'requests',begin)
@@ -158,6 +160,6 @@ def main():
         medians={k:{f:statistics.median(vals) if (vals:=[r[f] for r in rows if r['kind']==k and r[f] is not None]) else None for f in fields} for k in ['typescript','gatling']}
         ratios={f:medians['typescript'][f]/medians['gatling'][f] if medians['gatling'][f] else None for f in fields}
         paired={f:[next(r[f] for r in rows if r['index']==i and r['kind']=='typescript')/next(r[f] for r in rows if r['index']==i and r['kind']=='gatling') for i in range(1,a.pairs+1)] for f in ['cpuUsPerRequest','steadyCpuUsPerRequest'] if ratios[f] is not None}
-        result[case]={'medians':medians,'tsOverGatling':ratios,'pairedRatios':paired,'cpuGate':'pilot only' if a.pilot else ('pass' if all(ratios[f]<=.8 and max(paired[f])<=.8 for f in paired) else 'not passed')}
+        result[case]={'medians':medians,'tsOverGatling':ratios,'pairedRatios':paired,'cpuGate':'diagnostic only' if a.quick else 'pilot only' if a.pilot else ('pass' if all(ratios[f]<=.8 and max(paired[f])<=.8 for f in paired) else 'not passed')}
     write(out/'comparison.json',result);print(json.dumps(result,indent=2),flush=True)
 if __name__=='__main__':main()

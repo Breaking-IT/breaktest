@@ -23,17 +23,21 @@ def cpu(text):
     return value+(int(days)*86400 if days else 0)
 def add_yaml_baseline_arguments(parser):
     parser.add_argument('--yaml-baseline',type=pathlib.Path,help='compare this baseline binary with --binary, using YAML for both')
+    parser.add_argument('--typescript-baseline',type=pathlib.Path,help='compare this baseline binary with --binary, using TypeScript for both')
     parser.add_argument('--baseline-revision',help='git commit used to build --yaml-baseline; required with that option')
 
 def comparison_setup(parser,args):
-    if bool(args.yaml_baseline)!=bool(args.baseline_revision):
-        parser.error('--yaml-baseline and --baseline-revision must be supplied together')
+    if args.yaml_baseline and args.typescript_baseline:parser.error('choose one baseline frontend')
+    baseline_binary=args.yaml_baseline or args.typescript_baseline
+    if bool(baseline_binary)!=bool(args.baseline_revision):
+        parser.error('a baseline binary and --baseline-revision must be supplied together')
     current=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
     binary=args.binary.resolve()
-    if args.yaml_baseline:
+    if baseline_binary:
         try:baseline=subprocess.check_output(['git','rev-parse','--verify',args.baseline_revision+'^{commit}'],cwd=ROOT,text=True,stderr=subprocess.PIPE).strip()
         except subprocess.CalledProcessError:parser.error('--baseline-revision must identify a commit available in this repository')
-        variants={'baseline':{'path':args.yaml_baseline.resolve(),'frontend':'yaml','revision':baseline},'current':{'path':binary,'frontend':'yaml','revision':current}}
+        frontend='yaml' if args.yaml_baseline else 'typescript'
+        variants={'baseline':{'path':baseline_binary.resolve(),'frontend':frontend,'revision':baseline},'current':{'path':binary,'frontend':frontend,'revision':current}}
     else:
         variants={kind:{'path':binary,'frontend':kind,'revision':current} for kind in ['yaml','typescript']}
     digests={}
@@ -42,8 +46,8 @@ def comparison_setup(parser,args):
         if variant['path'] not in digests:digests[variant['path']]=sha(variant['path'])
         variant['sha256']=digests[variant['path']]
     labels=list(variants)
-    metadata={'comparisonMode':'yaml-revision-ab' if args.yaml_baseline else 'frontend-ab','binaries':variants,
-              'currentRevision':current,'baselineRevision':variants['baseline']['revision'] if args.yaml_baseline else None,
+    metadata={'comparisonMode':('yaml-revision-ab' if args.yaml_baseline else 'typescript-revision-ab') if baseline_binary else 'frontend-ab','binaries':variants,
+              'currentRevision':current,'baselineRevision':variants['baseline']['revision'] if baseline_binary else None,
               'relativePercentDefinition':f'100 * ({labels[1]} / {labels[0]} - 1)'}
     return variants,labels,metadata
 
