@@ -10,8 +10,8 @@ fn codes(name: &str) -> Vec<(&'static str, usize, String)> {
 }
 
 #[test]
-fn example_plan_is_clean() {
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/shop");
+fn legacy_example_plan_is_clean() {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/shop/breaktest.yaml");
     let loaded = check(&example);
     let text: Vec<String> = loaded.diagnostics.iter().map(|d| d.to_string()).collect();
     assert!(text.is_empty(), "{}", text.join("\n"));

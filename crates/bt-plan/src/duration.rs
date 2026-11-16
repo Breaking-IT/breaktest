@@ -32,7 +32,10 @@ pub fn parse(text: &str) -> Result<Duration, String> {
             "" => return Err(format!("`{text}` has no unit; write for example {text}s or {text}ms")),
             other => return Err(format!("unknown unit `{other}` in `{text}`; use ms, s, m or h")),
         };
-        total += Duration::from_secs_f64(seconds);
+        let part = Duration::try_from_secs_f64(seconds)
+            .map_err(|_| format!("`{text}` is outside the supported duration range"))?;
+        total = total.checked_add(part)
+            .ok_or_else(|| format!("`{text}` is outside the supported duration range"))?;
         rest = tail;
     }
     Ok(total)
@@ -107,6 +110,8 @@ mod tests {
         assert!(parse_rate("fast").is_err());
         assert!(parse("10").unwrap_err().contains("no unit"));
         assert!(parse("10x").unwrap_err().contains("unknown unit"));
+        assert!(parse("9999999999999999999999999999999999999999999h").is_err());
+        assert!(parse("10000000000000000000s10000000000000000000s").is_err());
         assert_eq!(format(Duration::from_secs(90)), "1m30s");
         assert_eq!(format(Duration::from_millis(250)), "250ms");
     }

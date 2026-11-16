@@ -1,0 +1,151 @@
+/// <reference path="./native.d.ts" />
+/** BreakTest authoring API. Runtime capabilities are checked by the installed bt binary. */
+declare module "breaktest" {
+    import type * as Native from "breaktest/native";
+    type DurationPart = `${number}${"ms" | "s" | "m" | "min" | "h"}`;
+    /** Runtime validation also accepts longer unit sequences. */
+    export type Duration = "0" | DurationPart | `${DurationPart}${DurationPart}`
+        | `${DurationPart}${DurationPart}${DurationPart}`
+        | `${DurationPart}${DurationPart}${DurationPart}${DurationPart}`;
+    /** Uses the native per-user seeded random stream, including Gaussian sampling. */
+    export type SleepDelay = Duration | { fixed: Duration }
+        | { random: { min: Duration; max: Duration } }
+        | { gaussian: { min: Duration; max: Duration } };
+    export type OnError = "continue" | "stop" | "stopUser" | "stopTest";
+    export type Extractor = Native.Extract & { match?: number | "random" | "all" };
+    export type Extraction = Readonly<Record<string, Extractor>>;
+    export type Check = Native.Assert;
+    export interface SampleContext {
+        /** Add a failure; never clear an existing one. Valid only during after(). */
+        fail(message: string): void;
+    }
+    export interface Response<E extends Extraction = {}> {
+        readonly status: number;
+        /** Final verdict after native checks and after(). */
+        readonly ok: boolean;
+        /** Time to first byte and total received bytes. */
+        readonly latency: number;
+        readonly size: number;
+        /** Native HTTP duration in milliseconds, excluding after(). */
+        readonly duration: number;
+        readonly extracted: { readonly [K in keyof E]: string | undefined };
+        header(name: string): string | undefined;
+        text(): string;
+        /** Type parameter is not runtime schema validation. */
+        json<T = unknown>(): T;
+        /** Release body bytes and cached body representations early. Idempotent. */
+        releaseBody(): void;
+    }
+    export interface RequestOptions<E extends Extraction = {}> extends Omit<Native.Request, "method" | "url" | "path" | "before" | "after" | "assert" | "extract" | "body" | "response"> {
+        name?: string;
+        rec?: string;
+        query?: Readonly<Record<string, string>>;
+        report?: "always" | "onError" | "never";
+        headers?: Readonly<Record<string, string>>;
+        json?: unknown;
+        body?: Native.Body | Uint8Array;
+        extract?: E;
+        check?: Check | readonly Check[];
+        response?: "discard" | "keep";
+        /** undefined instead of void rejects async callbacks in checked TS. */
+        after?: (response: Response<E>, sample: SampleContext) => undefined;
+    }
+    export interface ParallelOptions { concurrency?: number }
+    export type Branch = () => unknown;
+    export type BranchResults<T extends readonly Branch[]> = {
+        -readonly [K in keyof T]: Awaited<ReturnType<T[K]>>;
+    };
+    export interface RetryOptions {
+        times: number;
+        wait?: Duration;
+        backoff?: number;
+        report?: "all" | "last";
+    }
+    export type RetryResult<T> =
+        | { readonly ok: true; readonly value: T }
+        | { readonly ok: false; readonly error: Error };
+    export interface BackgroundOptions {
+        /** Stable within a flow; reaching the same key applies ifRunning. */
+        key: string;
+        onIterationEnd?: "stop" | "cancel" | "wait" | "keep";
+        ifRunning?: "skip" | "restart" | "wait";
+        onError?: "continue" | "stop" | "endIteration" | "endIterationNow";
+        onTestEnd?: "stop" | "cancel";
+    }
+    export interface BackgroundHandle {
+        stop(mode?: "drain" | "cancel"): Promise<void>;
+        join(): Promise<void>;
+    }
+    export interface VU<S extends object = Record<string, unknown>> {
+        secret(name: string): string;
+        readonly id: number;
+        readonly iteration: number;
+        readonly state: S;
+        readonly log: Pick<Console, "debug" | "info" | "warn" | "error">;
+        get<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;
+        put<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;
+        patch<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;
+        delete<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;
+        post<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;
+        request<const E extends Extraction = {}>(method: string, url: string, options?: RequestOptions<E>): Promise<Response<E>>;
+        sleep(duration: SleepDelay): Promise<void>;
+        transaction<T>(name: string, body: () => Promise<T>): Promise<T>;
+        parallel<const T extends readonly Branch[]>(branches: T, options?: ParallelOptions): Promise<BranchResults<T>>;
+        retry<T>(options: RetryOptions, body: () => Promise<T>): Promise<RetryResult<T>>;
+        /** Starts registered background work; does not await its completion. */
+        background(options: BackgroundOptions, body: (vu: VU<S>) => Promise<void>): Promise<BackgroundHandle>;
+        stop(scope: "iteration" | "user" | "test"): never;
+    }
+    export interface FlowOptions<S extends object> {
+        name: string;
+        onError?: OnError;
+        profile?: string;
+        overrides?: Native.Overrides;
+        /** New mutable state object per user; no shared module object may be returned. */
+        state?: () => S;
+        setup?: (vu: VU<S>) => Promise<void>;
+        teardown?: (vu: VU<S>) => Promise<void>;
+    }
+    const flowBrand: unique symbol;
+    export interface Flow { readonly [flowBrand]: true }
+    export function flow<S extends object = Record<string, unknown>>(
+        options: FlowOptions<S>, body: (vu: VU<S>) => Promise<void>,
+    ): Flow;
+    export type Rate = number | `${number}/${"s" | "min" | "h"}`;
+    export type Stage = { users: number; rate?: never; rampTo?: never; ramp?: Duration; hold?: Duration }
+        | { users?: never; rate?: Rate; rampTo?: Rate; ramp?: Duration; hold?: Duration };
+    export type Workload = Omit<Native.Workload, "flow" | "stages"> & {
+        flow: Flow;
+        stages?: readonly Stage[];
+    };
+    export type Profile = Native.Profile;
+    export interface Project {
+        /** Required runtime bindings. Values are supplied separately and never packed. */
+        secrets?: readonly string[];
+        /** Additional project-relative files needed by dynamic runtime code. */
+        assets?: readonly string[];
+        name?: string;
+        seed?: number;
+        profiles?: Readonly<Record<string, Profile>>;
+        tests: Readonly<Record<string, {
+            duration: Duration;
+            profile?: string;
+            flows: readonly Workload[];
+            setup?: readonly Flow[];
+            teardown?: readonly Flow[];
+            order?: "together" | "sequence";
+        }>>;
+    }
+    export function defineProject(project: Project): Project;
+    export type CsvOptions = Omit<Native.Csv, "file">;
+    export interface CsvSource<Row> { next(vu: VU<any>): Readonly<Row> }
+    export function csv<Row = Record<string, string>>(path: string, options?: CsvOptions): CsvSource<Row>;
+    /** Only inputs explicitly supplied to configuration evaluation are visible. */
+    /** A native configuration template for profile/auth fields. In a flow use vu.secret(). */
+    export function secret(name: string): string;
+    export function env(name: string, fallback?: string): string;
+    export class TransportError extends Error { readonly code: string }
+    export class ScopeClosedError extends Error {}
+    export class BodyUnavailableError extends Error {}
+    export class ResponseExpiredError extends Error {}
+}
