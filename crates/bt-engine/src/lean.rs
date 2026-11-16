@@ -1,20 +1,21 @@
 //! A lean HTTP/1.1 connection.
 //!
-//! An idle connection holds no buffers. Reading goes through buffers borrowed from the worker
+//! Socket read buffers are borrowed from the worker
 //! thread's pool for the length of one read: only one connection on a thread is being read at
-//! any instant, so a few buffers serve every connection. A connection keeps bytes of its own
+//! any instant, so a few buffers serve every connection. TLS sessions retain their own internal
+//! buffers. The HTTP parser keeps bytes of its own
 //! only while a response head is split across reads, and a body only when a step asked for it.
 
 use http::{HeaderMap, HeaderName, HeaderValue};
 use rustls::pki_types::ServerName;
 use std::cell::RefCell;
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, IoSlice, Write};
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::net::TcpStream;
 
 /// Size of a pooled buffer: room for a full TLS record and more.
-const BUFFER: usize = 32 * 1024;
+const BUFFER: usize = 64 * 1024;
 const HEAD_LIMIT: usize = 64 * 1024;
 
 /// Buffers shared by every connection of one worker thread.
@@ -73,9 +74,31 @@ pub struct LeanConn {
 /// `io::Write` over a non-blocking socket: reports `WouldBlock` instead of waiting.
 struct TryWriter<'a>(&'a TcpStream);
 
+/// Let rustls prepare for the next read without supplying bytes or signalling EOF.
+struct PendingRead;
+
+impl io::Read for PendingRead {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        Err(io::ErrorKind::WouldBlock.into())
+    }
+}
+
+fn prepare_tls_for_idle(tls: &mut rustls::ClientConnection) {
+    // rustls 0.23 shrinks an empty deframer buffer when preparing its next read.
+    // Do that before pooling the connection, rather than retaining the last record's
+    // allocation throughout think time. WouldBlock neither supplies data nor marks EOF;
+    // any partial TLS record stays in rustls. This is a best-effort memory hint: a
+    // future rustls version may retain the allocation without affecting correctness.
+    let _ = tls.read_tls(&mut PendingRead);
+}
+
 impl Write for TryWriter<'_> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         self.0.try_write(data)
+    }
+
+    fn write_vectored(&mut self, data: &[IoSlice<'_>]) -> io::Result<usize> {
+        self.0.try_write_vectored(data)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -208,6 +231,11 @@ impl LeanConn {
             }
             if parser.done() {
                 self.closed = read.eof || !parser.keep_alive;
+                if !self.closed {
+                    if let Some(tls) = self.tls.as_mut() {
+                        prepare_tls_for_idle(tls);
+                    }
+                }
                 return Ok(Reply {
                     status: parser.status,
                     headers: parser.headers.take().unwrap_or_default(),
@@ -258,7 +286,6 @@ impl LeanConn {
             let fed = match self.tls.as_mut() {
                 None => feed(&net[..n]),
                 Some(tls) => {
-                    let mut plain = buffers.take();
                     let mut slice = &net[..n];
                     let mut outcome = Ok(());
                     'records: while outcome.is_ok() {
@@ -266,12 +293,19 @@ impl LeanConn {
                             outcome = tls.read_tls(&mut slice).map_err(|e| e.to_string()).and_then(|_| tls.process_new_packets().map(|_| ()).map_err(|e| e.to_string()));
                         }
                         loop {
-                            match tls.reader().read(&mut plain) {
-                                Ok(0) => {
+                            // Feed authenticated plaintext directly to the parser before
+                            // consuming it. No response data is cached or reused.
+                            let mut reader = tls.reader();
+                            match reader.fill_buf() {
+                                Ok([]) => {
                                     eof = true;
                                     break 'records;
                                 }
-                                Ok(m) => outcome = feed(&plain[..m]),
+                                Ok(plain) => {
+                                    let consumed = plain.len();
+                                    outcome = feed(plain);
+                                    reader.consume(consumed);
+                                }
                                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                                 Err(e) => outcome = Err(e.to_string()),
                             }
@@ -283,7 +317,6 @@ impl LeanConn {
                             break;
                         }
                     }
-                    buffers.put(plain);
                     outcome
                 }
             };
@@ -543,6 +576,75 @@ impl Parser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn idle_tls_read_preserves_partial_records_plaintext_and_future_reads() {
+        use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        for version in [&rustls::version::TLS13, &rustls::version::TLS12] {
+            for split in [0, 1, 4, 5, 100, 16383, 16420, 20000] {
+                let provider = Arc::new(rustls::crypto::ring::default_provider());
+                let mut roots = rustls::RootCertStore::empty();
+                roots.add(cert.cert.der().clone()).unwrap();
+                let client_config = rustls::ClientConfig::builder_with_provider(provider.clone())
+                    .with_protocol_versions(&[version]).unwrap()
+                    .with_root_certificates(roots).with_no_client_auth();
+                let server_config = rustls::ServerConfig::builder_with_provider(provider)
+                    .with_protocol_versions(&[version]).unwrap().with_no_client_auth()
+                    .with_single_cert(vec![cert.cert.der().clone()], PrivateKeyDer::Pkcs8(
+                        PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()))).unwrap();
+                let mut client = rustls::ClientConnection::new(Arc::new(client_config), "localhost".try_into().unwrap()).unwrap();
+                let mut server = rustls::ServerConnection::new(Arc::new(server_config)).unwrap();
+                for _ in 0..10 {
+                    let mut wire = Vec::new();
+                    while client.wants_write() { client.write_tls(&mut wire).unwrap(); }
+                    let mut input = wire.as_slice();
+                    while !input.is_empty() {
+                        server.read_tls(&mut input).unwrap(); server.process_new_packets().unwrap();
+                    }
+                    let mut wire = Vec::new();
+                    while server.wants_write() { server.write_tls(&mut wire).unwrap(); }
+                    let mut input = wire.as_slice();
+                    while !input.is_empty() {
+                        client.read_tls(&mut input).unwrap(); client.process_new_packets().unwrap();
+                    }
+                    if !client.is_handshaking() && !server.is_handshaking() && !client.wants_write() { break; }
+                }
+                assert!(!client.is_handshaking() && !server.is_handshaking());
+                // A partial post-handshake message must survive too.
+                if version.version == rustls::ProtocolVersion::TLSv1_3 { server.refresh_traffic_keys().unwrap(); }
+                for round in 0..2 {
+                    let body = vec![b'a' + round; 32768];
+                    server.writer().write_all(&body).unwrap();
+                    let mut wire = Vec::new();
+                    while server.wants_write() { server.write_tls(&mut wire).unwrap(); }
+                    let (first, rest) = wire.split_at(split);
+                    for part in [first, rest] {
+                        let mut input = part;
+                        while !input.is_empty() {
+                            client.read_tls(&mut input).unwrap(); client.process_new_packets().unwrap();
+                        }
+                        prepare_tls_for_idle(&mut client);
+                        prepare_tls_for_idle(&mut client);
+                    }
+                    let mut received = Vec::new();
+                    loop {
+                        let mut reader = client.reader();
+                        match reader.fill_buf() {
+                            Ok(bytes) => {
+                                assert!(!bytes.is_empty(), "idle hint must not signal EOF");
+                                let n = bytes.len(); received.extend_from_slice(bytes); reader.consume(n);
+                            }
+                            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                            Err(e) => panic!("{e}"),
+                        }
+                    }
+                    assert_eq!(received, body);
+                    prepare_tls_for_idle(&mut client);
+                }
+            }
+        }
+    }
 
     fn parse(pieces: &[&[u8]]) -> Parser {
         let mut parser = Parser::new(false, true);

@@ -213,12 +213,52 @@ impl<'p> User<'p> {
     /// Runs checks and extractors. Returns what failed, in the author's terms.
     /// Runs the request's assertions and extractors; returns what is wrong, if anything.
     fn evaluate(&self, request: &Request, response: &Response, elapsed: Duration, prepared: Option<&Prepared>) -> Vec<String> {
-        let seen = Seen { response, text: String::from_utf8_lossy(&response.body), json: std::cell::OnceCell::new(), elapsed, prepared };
+        let seen = Seen { response, text: response_text(&response.body), json: std::cell::OnceCell::new(), elapsed, prepared };
         let mut problems = Vec::new();
         // As in JMeter: extractors first, so assertions see what this response set.
         self.extract(request, &seen, &mut problems);
         self.check(request, &seen, &mut problems);
         problems
+    }
+}
+
+/// Most textual responses are valid UTF-8. Validate them using the faster checked path,
+/// retaining the standard replacement behavior for malformed response bodies.
+fn response_text(body: &[u8]) -> std::borrow::Cow<'_, str> {
+    match std::str::from_utf8(body) {
+        Ok(text) => std::borrow::Cow::Borrowed(text),
+        Err(_) => String::from_utf8_lossy(body),
+    }
+}
+
+#[cfg(test)]
+mod response_text_tests {
+    use super::response_text;
+    use std::borrow::Cow;
+
+    #[test]
+    fn valid_utf8_stays_borrowed() {
+        for text in ["", "ASCII response", "Café 日本語 🦀", "embedded\0nul"] {
+            assert!(matches!(response_text(text.as_bytes()), Cow::Borrowed(value) if value == text));
+        }
+        let large = "response body ".repeat(8192);
+        assert!(matches!(response_text(large.as_bytes()), Cow::Borrowed(value) if value.as_ptr() == large.as_ptr()));
+    }
+
+    #[test]
+    fn malformed_utf8_preserves_lossy_replacement() {
+        let cases: &[&[u8]] = &[
+            b"before\xffafter", b"\x80\xbf", b"\xc0\xaf", b"\xed\xa0\x80",
+            b"\xf4\x90\x80\x80", b"\xe2\x82", b"\xf0\x9f\xa6", b"\xe2(\xa1",
+        ];
+        for body in cases {
+            assert_eq!(response_text(body), String::from_utf8_lossy(body));
+            assert!(matches!(response_text(body), Cow::Owned(_)));
+        }
+        // Exercise malformed bytes at the end of a large otherwise-valid response.
+        let mut body = vec![b'a'; 65536];
+        body.extend_from_slice(b"\xf0\x9f");
+        assert_eq!(response_text(&body), String::from_utf8_lossy(&body));
     }
 }
 

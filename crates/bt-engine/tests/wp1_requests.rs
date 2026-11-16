@@ -186,3 +186,86 @@ fn implicit_connection_gate_covers_flow_containers_fragments_and_lifecycle() {
         assert_eq!(bt_engine::compile(&loaded).unwrap().http.max_connections_per_host, expected);
     }
 }
+
+#[test]
+fn tls_h1_fragmented_records_keep_discard_and_both_eof_styles() {
+    use bt_engine::http::{BodyMode, Client, Prepared, Tls, Versions};
+    use bytes::Bytes;
+    // Non-compressible binary data exercises many TLS records and rejects accidental text copying.
+    let mut state = 123456789u32;
+    let body: Vec<u8> = (0..192 * 1024).map(|_| {
+        state ^= state << 13; state ^= state >> 17; state ^= state << 5; state as u8
+    }).collect();
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    std::io::Write::write_all(&mut encoder, &body).unwrap();
+    let compressed = encoder.finish().unwrap();
+    for clean_close in [true, false] {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let expected = body.clone();
+        let compressed = compressed.clone();
+        let server = std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                tx.send(listener.local_addr().unwrap().port()).unwrap();
+                let (tcp, _) = listener.accept().await.unwrap();
+                let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls_config(b"http/1.1")));
+                let mut stream = acceptor.accept(tcp).await.unwrap();
+                for index in 0..5 {
+                    let mut head = Vec::new();
+                    while !head.ends_with(b"\r\n\r\n") {
+                        head.push(stream.read_u8().await.unwrap());
+                    }
+                    if index == 0 {
+                        let mut upload = vec![0; expected.len()];
+                        stream.read_exact(&mut upload).await.unwrap();
+                        assert_eq!(upload, expected);
+                    }
+                    let mut response = match index {
+                        0 => format!("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n", compressed.len()).into_bytes(),
+                        1 | 2 => format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", expected.len()).into_bytes(),
+                        3 => b"HTTP/1.1 503 Error\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec(),
+                        _ => b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_vec(),
+                    };
+                    if index == 0 { response.extend_from_slice(&compressed); }
+                    else if index == 3 {
+                        for chunk in expected.chunks(997) {
+                            response.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
+                            response.extend_from_slice(chunk); response.extend_from_slice(b"\r\n");
+                        }
+                        response.extend_from_slice(b"0\r\nX-Trailer: yes\r\n\r\n");
+                    } else { response.extend_from_slice(&expected); }
+                    // Deliberately split chunk framing and bodies across TLS records.
+                    for chunk in response.chunks(4093) {
+                        stream.write_all(chunk).await.unwrap();
+                        stream.flush().await.unwrap();
+                    }
+                }
+                if clean_close { stream.shutdown().await.unwrap(); }
+                else {
+                    let (mut tcp, _) = stream.into_inner();
+                    tcp.shutdown().await.unwrap(); // Preserve existing close-delimited raw-FIN behavior.
+                }
+            });
+        });
+        let url = format!("https://localhost:{}/", rx.recv().unwrap());
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let client = Client::new(Arc::new(Tls::new(Versions::Http11, true, None).unwrap()), Default::default(),
+                Arc::new(Default::default()), false, Duration::from_secs(5));
+            client.capture.set(true);
+            let mut request = Prepared { method: http::Method::POST, url: url.parse().unwrap(), headers: vec![],
+                body: Bytes::copy_from_slice(&body), keep_alive: true, connect_timeout: None, version: None,
+                credentials: None, header_names: None, route: None, response_timeout: Duration::from_secs(5), queued: Default::default() };
+            for (index, mode) in [BodyMode::Keep, BodyMode::Discard, BodyMode::OnError, BodyMode::OnError, BodyMode::Keep].into_iter().enumerate() {
+                let response = client.send(&mut request, mode, false).await.unwrap();
+                assert_eq!(response.status, if index == 3 {503} else {200});
+                if index == 1 || index == 2 { assert!(response.body.is_empty()); }
+                else { assert_eq!(response.body.as_ref(), body.as_slice()); }
+                assert!(response.received > body.len() as u64);
+                assert_eq!(response.stats.unwrap().reused, index > 0);
+                request.method = http::Method::GET; request.body = Bytes::new();
+            }
+        });
+        server.join().unwrap();
+    }
+}

@@ -42,11 +42,18 @@ impl<'p> User<'p> {
         for extractor in &request.extract {
             let text = self.input_text(extractor.from, seen);
             let mut found: Vec<String> = Vec::new();
+            // All/random and JMeter's numbered variables need the complete match set.
+            let limit = match extractor.which {
+                _ if extractor.jmeter_names => usize::MAX,
+                Which::First => 1,
+                Which::Nth(n) => n,
+                Which::All | Which::Random => usize::MAX,
+            };
             match &extractor.source {
                 Source::Regex(rx, group) => match self.pattern(rx) {
                     Ok(pattern) => {
                         let group = if pattern.captures_len() > *group { *group } else { 0 };
-                        pattern.group_of_each(&text, group, &mut found);
+                        pattern.group_of_up_to(&text, group, limit, &mut found);
                     }
                     Err(message) => {
                         problems.push(format!("extractor `{}`: {message}", self.program.vars[extractor.slot]));
@@ -54,7 +61,7 @@ impl<'p> User<'p> {
                     }
                 },
                 Source::RegexTemplate(rx, parts) => match self.pattern(rx) {
-                    Ok(pattern) => pattern.template_of_each(&text, parts, &mut found),
+                    Ok(pattern) => pattern.template_of_up_to(&text, parts, limit, &mut found),
                     Err(message) => {
                         problems.push(format!("extractor `{}`: {message}", self.program.vars[extractor.slot]));
                         continue;

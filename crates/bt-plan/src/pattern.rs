@@ -64,15 +64,26 @@ impl Pattern {
 
     /// Group `group` of every match, in order. Matches without that group are skipped.
     pub fn group_of_each(&self, text: &str, group: usize, out: &mut Vec<String>) {
+        self.group_of_up_to(text, group, usize::MAX, out);
+    }
+
+    /// Collects at most `limit` participating captures, without searching for a later match.
+    /// Missing optional groups do not count, matching `group_of_each` semantics.
+    pub fn group_of_up_to(&self, text: &str, group: usize, limit: usize, out: &mut Vec<String>) {
         match self {
-            Pattern::Plain(regex) => out.extend(regex.captures_iter(text).filter_map(|c| c.get(group).map(|m| m.as_str().to_owned()))),
-            Pattern::Fancy(regex) => out.extend(regex.captures_iter(text).map_while(Result::ok).filter_map(|c| c.get(group).map(|m| m.as_str().to_owned()))),
+            Pattern::Plain(regex) => out.extend(regex.captures_iter(text).filter_map(|c| c.get(group).map(|m| m.as_str().to_owned())).take(limit)),
+            Pattern::Fancy(regex) => out.extend(regex.captures_iter(text).map_while(Result::ok).filter_map(|c| c.get(group).map(|m| m.as_str().to_owned())).take(limit)),
         }
     }
 
     /// Every match written through a JMeter template (see [`parse_template`]). A group that
     /// took no part in the match adds nothing.
     pub fn template_of_each(&self, text: &str, parts: &[TemplatePart], out: &mut Vec<String>) {
+        self.template_of_up_to(text, parts, usize::MAX, out);
+    }
+
+    /// Formats at most `limit` matches, retaining empty optional template groups.
+    pub fn template_of_up_to(&self, text: &str, parts: &[TemplatePart], limit: usize, out: &mut Vec<String>) {
         let fill = |get: &dyn Fn(usize) -> Option<String>| -> String {
             parts.iter().map(|part| match part {
                 TemplatePart::Text(text) => text.clone(),
@@ -80,8 +91,8 @@ impl Pattern {
             }).collect()
         };
         match self {
-            Pattern::Plain(regex) => out.extend(regex.captures_iter(text).map(|c| fill(&|n| c.get(n).map(|m| m.as_str().to_owned())))),
-            Pattern::Fancy(regex) => out.extend(regex.captures_iter(text).map_while(Result::ok).map(|c| fill(&|n| c.get(n).map(|m| m.as_str().to_owned())))),
+            Pattern::Plain(regex) => out.extend(regex.captures_iter(text).map(|c| fill(&|n| c.get(n).map(|m| m.as_str().to_owned()))).take(limit)),
+            Pattern::Fancy(regex) => out.extend(regex.captures_iter(text).map_while(Result::ok).map(|c| fill(&|n| c.get(n).map(|m| m.as_str().to_owned()))).take(limit)),
         }
     }
 
@@ -319,6 +330,35 @@ mod tests {
         let mut out = Vec::new();
         Pattern::new(r"(\w)=(\d)(x)?").unwrap().template_of_each("a=1 b=2x", &parse_template("$2$_$1$$3$"), &mut out);
         assert_eq!(out, ["1_a", "2_bx"]);
+    }
+
+    #[test]
+    fn limited_captures_preserve_optional_groups_and_templates() {
+        for expression in [r"(a)?b", r"(?=a?b)(a)?b"] {
+            let pattern = Pattern::new(expression).unwrap();
+            let mut all = Vec::new();
+            pattern.group_of_each("b ab b ab ab", 1, &mut all);
+            assert_eq!(all, ["a", "a", "a"]);
+            for limit in [0, 1, 2, 3, 8] {
+                let mut found = Vec::new();
+                pattern.group_of_up_to("b ab b ab ab", 1, limit, &mut found);
+                assert_eq!(found, all.iter().take(limit).cloned().collect::<Vec<_>>());
+                let template = parse_template("[$1$]");
+                let mut found = Vec::new();
+                pattern.template_of_up_to("b ab b ab ab", &template, limit, &mut found);
+                assert_eq!(found, ["[]", "[a]", "[]", "[a]", "[a]"].into_iter().take(limit).collect::<Vec<_>>());
+            }
+        }
+    }
+
+    #[test]
+    fn limited_zero_width_matches_terminate() {
+        for expression in [r"()", r"(?=.)()"] {
+            let pattern = Pattern::new(expression).unwrap();
+            let mut found = Vec::new();
+            pattern.group_of_up_to("abc", 1, 2, &mut found);
+            assert_eq!(found, ["", ""]);
+        }
     }
 
     #[test]
