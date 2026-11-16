@@ -1,0 +1,300 @@
+# TypeScript execution contract — TS-00
+
+Status: Phase-0 design contract, 2026-11-16. This defines intended behaviour, not implemented
+runtime support. On conflicts, this contract supersedes older proposal sketches; the coordinator
+records review decisions and acceptance in GATE-0-REVIEW.md. It accompanies [the proposal](../PLAN-TYPESCRIPT.md),
+[API declarations](api.d.ts), and [type fixtures](examples/contract.ts). Inspected baseline
+HEAD: `4c9f32169172bb390be95b28a23ffe213fe3a1a1`; the working tree also contains unrelated
+benchmark changes. The declaration file covers the initial slice plus lifecycle interfaces;
+its configuration types intentionally cover the example subset, not every existing option.
+Deferred declaration surface includes request report filters, CSV/random/counters, advanced
+extractor match modes, HTTP configuration and open workloads. Their existing data semantics
+remain the migration baseline; TS-09/10/11 complete signatures before those features migrate.
+The lifecycle signatures included here reserve the required ownership/error boundaries.
+
+## Decisions and API boundary
+
+- Keep `await vu.sleep("1s")`. No implicit awaits and no blocking JavaScript sleep. Imported
+  `sleep` is deferred until implicit scope propagation is demonstrated.
+- `flow(options, body)` creates an opaque definition. Export it from a local module; config
+  references it by import. The loader registers module/export identity; anonymous computed
+  flow definitions in config are rejected until they can be given reproducible identities.
+- Request promises return lazy host-backed handles; assignments do not copy HTTP responses.
+- `after(response, sample)` is one general synchronous response hook. `sample.fail(message)`
+  monotonically adds a failure. There is no `sample.pass()` or separate `validate` hook.
+- `vu.parallel(callbacks, { concurrency })` owns a batch scope. `Promise.all` retains ordinary
+  JavaScript semantics and has no implicit batch scope.
+- `onError` is `continue | stop | stopUser | stopTest`; default `stop`. `stop` retains YAML's
+  meaning: end this iteration, not the user. The last two spellings expose existing compiled
+  engine outcomes explicitly rather than overloading `stop`.
+- No Node globals or arbitrary filesystem/network module capabilities. Local imports plus
+  the `breaktest` host module form the initial loader surface. Configuration inputs and asset
+  reads are explicit loader capabilities, separate from VU HTTP operations.
+
+## Ownership and lifecycle
+
+A worker owns a V8 context and module instances. Module objects are shared by its users.
+`const`, linting and freezing selected objects are not isolation guarantees. A flow's
+`state()` factory must return a fresh object per user; setup runs once before iterations,
+then each invocation gets fresh locals. `vu.state` persists until that user ends. Teardown
+runs once on normal/graceful user termination, including setup failure, with whatever state
+was initialized. State-factory failure prevents setup, teardown and user startup and is a
+run configuration error. Setup failure ends that user regardless of the flow continue policy.
+This includes a failed request, native check, manual after failure or an uncaught setup exception; catching a request
+rejection does not erase that failure. A setup retry that eventually succeeds restores the
+pre-attempt setup verdict just as it restores an enclosing transaction: recovered attempt
+failures do not themselves prevent user startup. An exhausted retry fails setup. Teardown
+failure records a lifecycle error but never retries teardown automatically.
+
+Every host operation captures immutable ownership at creation:
+`runId, workerId, userId, userGeneration, scopeId, iterationId, branchId, transactionAncestry,
+retryAncestry, sourceCallId`. Resolve the owning scope from the actual callback/continuation,
+not a single mutable global current user/transaction. `VU` instances are bound to a user;
+a saved instance used by a different user or ended scope rejects. Reusing state between
+workers is unsupported. Seeded RNG and CSV sharing remain explicit native services;
+`Math.random()` is not the seeded plan RNG.
+
+Scopes form a tree and transition `open → closing → closed`. Closing refuses new host
+operations, owns cleanup, then invalidates handles. No child may extend a closed parent except
+an explicitly registered background scope under its documented keep policy. Lifecycle hooks
+have distinct scopes, not a resurrected iteration scope. State mutations already made before
+failure are not rolled back. Awaited callback return values are ordinary JS values.
+
+## Error policy
+
+The table is for foreground requests outside retry. Checks and after failures are **sample
+failures**; transport and arbitrary JS failures are **rejections**. Sample failure is never
+made successful by catching a later rejection.
+
+| Event | continue | stop (default) | stopUser | stopTest |
+|---|---|---|---|---|
+| Successful response/checks/hook | Resolve response | Resolve response | Resolve response | Resolve response |
+| Failed native check, sample.fail, or caught hook exception | Finalize failed sample; resolve response | Finalize; latch end-iteration and reject | Finalize; latch stop-user and reject | Finalize; latch graceful stop-test and reject |
+| Transport failure, no usable response | Finalize failed request; reject TransportError; caller may catch and continue | Finalize; latch end-iteration and reject | Finalize; latch stop-user and reject | Finalize; latch graceful stop-test and reject |
+| JS exception outside a hook, caught by user | Ordinary JS catch; enclosing transaction crossing the exception remains failed | Same, unless a stop action is already latched | Same | Same |
+| JS exception escapes flow | Record flow diagnostic; end invocation and allow next iteration | Record diagnostic; next iteration | Record diagnostic; end user | Record diagnostic; stop test gracefully |
+| Explicit vu.stop(scope) or external cancellation | Requested scope action overrides policy | Same | Same | Same |
+| Unsafe V8 termination/recovery | Fail run, never silently resume potentially corrupted context | Same | Same | Same |
+
+A latched engine action cannot be undone by `catch`. Later host calls reject ScopeClosedError;
+the runner discards a nominally successful return from a scope already marked for termination.
+Flow/lifecycle diagnostics are execution errors, not fabricated HTTP samples. They count in
+run outcome independently of request reporting filters. A transaction crossed by an uncaught
+callback rejection is failed; catching inside its callback does not itself mark a transaction
+failed unless a child sample or explicit engine failure already did.
+
+A request inside retry first applies attempt policy: any failed request/check/hook or uncaught
+callback error ends the attempt, regardless of `onError`. Caught JS errors with no failed sample
+do not force retry. The failed-attempt latch prevents subsequent operations even if caught.
+After bounded cleanup, retry starts the next attempt. `times` means extra attempts;
+`wait` defaults zero, `backoff` defaults 1 and must be at least 1. On success return
+`{ ok: true, value }`. Exhaustion with `continue` returns `{ ok: false, error }`; other policies
+latch their action and reject. This avoids pretending a failed callback produced a generic T.
+
+`report: all` retains every attempt's finalized samples; `report: last` retains only the
+successful/final attempt. Earlier attempt results are buffered and dropped, never retracted
+from the writer. An enclosing transaction's failure state is restored to its pre-retry state
+between attempts; bytes also restore under `last`, as in current Rust retry logic. Therefore
+an eventually successful retry can leave its outer transaction successful despite earlier
+failed attempts, while all reported failed request samples remain failures.
+
+## After hook and writer boundary
+
+The order is request completion → native extraction/checks → after → finalization → recorder
+handoff → policy action → promise settlement. Recorder handoff may buffer/filter rather than
+write immediately (retry/report policy). Each attempted request is finalized once; a reportable
+sample is emitted at most once. No writer sees a provisional success that is revised later.
+
+- Run after exactly once with a usable response, even if native checks fail; skip it on a
+  transport failure with no usable response. Partial bodies from failed transfers are not
+  usable response handles in the initial API.
+- `sample.fail` appends bounded diagnostics and does not throw. It cannot edit status, timing,
+  body or prior failures. Hook exceptions append an `after-script error` diagnostic to the
+  same sample; invalid JSON access therefore fails that request, not a separate script sample.
+- Async callbacks are forbidden. API types use return `undefined`, not `void`, because TS
+  otherwise accepts async functions where a void callback is expected. Runtime checks remain
+  mandatory for unchecked JS and thenables. Do not invoke an identified async callback.
+- A callback that nevertheless returns a thenable has violated the synchronous contract.
+  Invalidate its scope token/sample context immediately. Suppress any delayed host operations
+  and observe promise rejection. Since its continuation can still mutate ordinary JS objects,
+  token invalidation alone is not isolation: fail/retire the affected worker and fail the run
+  if pending user code cannot be proved safely suppressed. Do not resume that worker silently.
+- Scheduling deferred JS work from a hook (including Promise.then/queueMicrotask while returning
+  undefined) is also forbidden. A return-type check cannot detect this. The runtime must track
+  microtasks created in hook scope or otherwise demonstrate safe suppression; if it cannot,
+  this is a failed feasibility gate, not a claim of isolated synchronous execution.
+- Host requests, sleep, parallel, background and retry are forbidden inside the hook, including
+  indirect calls through helpers. General-purpose means bounded response processing and state
+  updates. Logging is allowed. sample context expires on hook return; later fail calls throw
+  ScopeClosedError and cannot alter the frozen sample.
+- HTTP duration ends when native HTTP completes. `afterDuration` measures hook wall time
+  separately; transaction wall time includes hook processing. Queue and continuation delays
+  have separate diagnostics, not silently added to native HTTP response duration.
+- Request reporting filters govern publication, not truth: an unreported failed request still
+  fails its enclosing transaction, subject to retry restoration above.
+
+## Parallelism, deadlines and cancellation
+
+Branches are deferred callbacks. Optional concurrency is a positive integer; absent means all
+branches eligible. Invalid options fail before launching work. Empty input resolves `[]`.
+Concurrency counts active callbacks in this batch, not nested requests globally. Results keep
+input order, with tuple inference for literals. Each branch owns its operations and ancestry;
+parallel itself emits no transaction sample.
+
+The first observed callback rejection stops queued callbacks from launching, drains active
+branches, then rejects that error. Subsequent errors are observed and retained as diagnostics.
+A native/manual sample failure under `continue` is not a rejection. A latched control action
+wins over the branch error as the enclosing scope outcome, but does not automatically mean
+forced cancellation. Apply this cleanup matrix consistently to parallel and enclosing scopes:
+
+| Cause | Launch gate | Already active native work | Completion |
+|---|---|---|---|
+| Ordinary branch rejection | Close batch gate | Bounded drain | Reject first observed branch error after cleanup |
+| Local stop/end-iteration or stop-user policy | Close affected scope and descendants | Bounded drain | Apply latched iteration/user action after cleanup |
+| stopTest or external graceful stop | Close affected run scopes | Bounded drain | End run after cleanup and bounded teardown |
+| Forced user/test cancellation or background endIterationNow | Close affected scope and descendants | Cancel immediately, then bounded cancellation join | Apply forced action; teardown may be skipped when unsafe |
+| Drain deadline expires | Remains closed | Cancel immediately, then bounded cancellation join | Preserve original failure/control action and append timeout diagnostic |
+
+For ordinary branch rejection, only the batch launch gate closes: already-active callbacks
+may finish their awaited sequences within the drain deadline. For a latched scope stop,
+closing that scope forbids new requests from continuations; only already-dispatched native
+work and its safe finalization drain. Waiting or queued branches do not launch in either case.
+JavaScript Promise.all can reject earlier; enclosing scope cleanup still owns its operations.
+Unawaited operations at scope exit are diagnosed and drained/cancelled, never silently moved into a new iteration.
+
+Proposed initial numeric safety defaults (configuration contract, not measured performance):
+
+| Limit | Default | Behaviour |
+|---|---:|---|
+| Synchronous JS/after execution | 5 s per uninterrupted entry | Interrupt; finalize hook failure when safe, otherwise fail worker/run |
+| Closing-scope drain deadline | 5 s | No new work; cancel remaining native operations when deadline expires |
+| User teardown total deadline | 5 s | Cancel and record lifecycle error; no repeated teardown |
+| Forced native cancellation join | 1 s after cancellation | If resources cannot be safely released, fail run rather than detach work |
+| One response's explicitly retained body | 16 MiB | Fail request with retention-limit diagnostic; do not expose truncated successful body |
+| Compiled dynamic shape cache | 4096 entries per worker | Evict unused least-recently-used entries; live operations retain safe references |
+| Diagnostic messages | 64 per request, 4 KiB UTF-8 each | Append truncation indicator, preserve failed verdict |
+
+These limits are resolved run configuration (finite positive overrides), not arbitrary hidden
+constants. The loader validates them; pack records them. Microtask fairness needs a separate
+bounded scheduler design; the 5 s watchdog is a failure bound, not an acceptable scheduling
+pause or a claim that V8 already supports per-user interruption. Phase 1 must demonstrate it.
+
+Cancellation before native request dispatch produces an execution cancellation diagnostic,
+not an HTTP sample for unsent work. Once dispatched, cancellation finalizes one failed request
+with a cancellation diagnostic and the elapsed native time. If a response is complete but its
+hook is skipped due to cancellation, it cannot be finalized successful. Graceful stop permits
+already in-flight work/finalization to finish until the drain deadline, forbids new work, then
+runs teardown. Forced stop cancels operations and may skip JS finally/teardown if safe execution
+cannot be guaranteed; record that omission. Never promise arbitrary JS finally always runs.
+
+## Response handles
+
+The promise resolves a small read-only host handle. No body, header collection or extraction
+map is eagerly serialized into JS. Scalar getters read status/duration; header(name) converts
+one value; extracted.key converts one declared value. Native writer input remains in Rust.
+Enumeration of extracted values, if implemented, explicitly materializes accessed values.
+Missing extraction values are undefined; keys are inferred in the declaration API.
+
+Default `response: discard` retains no JS-readable body even if native checks or validation
+capture require bytes. Explicit `response: keep` preserves bytes for the hook and later flow.
+text() and json() materialize only their requested representation and cache it; repeated json()
+returns the same JS object, whose mutation never changes native bytes. No automatic deep copy
+or freeze of returned parsed JSON is promised. releaseBody() invalidates subsequent body reads
+and clears native/cached body references; explicit copies already saved by user code survive.
+
+Handles belong to their owner scope: foreground iteration, setup/teardown, or an explicit
+background branch. They expire when that scope closes (a kept background therefore owns its
+own lifetime across foreground iterations). All native-backed access after expiry throws
+ResponseExpiredError; already copied strings/objects remain ordinary JS values. Storing a
+handle in vu.state does not keep native memory alive. Keeping user-copied JSON in state is
+user-managed memory. Access without retention throws BodyUnavailableError.
+
+## Background compatibility
+
+The initial runtime slice need not implement background, but its ownership must allow it.
+Defaults mirror YAML: onIterationEnd stop; ifRunning skip; onError continue; onTestEnd stop.
+A stable explicit key identifies repeated starts. stop means finish the request in flight and
+start no more; cancel means immediate native cancellation; wait joins bounded completion;
+keep reparents under the user and may cross iterations. Restart drains old work before starting
+a replacement. No new background survives final user teardown. Error policies stop/endIteration/
+endIterationNow apply to the branch as currently defined; continue cannot resume after an uncaught
+JS exception, so that branch ends and records its diagnostic without aborting the foreground.
+Background callbacks and the foreground can interleave writes to the same vu.state. The runtime
+does not serialize these mutations or provide transactional state; users must avoid conflicting
+updates (use branch-local state or explicit coordination). This is within-user concurrency, not
+permission for cross-user access. A background callback uses its captured invocation/iteration
+identity for reporting, even if the foreground advances; it must not infer ownership from the
+user's mutable current iteration.
+
+Background work started in retry has its own branch scope and reporting, matching current Rust
+rather than inheriting a stale attempt. It must not use closed attempt handles.
+
+## Source and package interfaces
+
+These are serializable boundaries for loader, runtime, Studio and pack implementations:
+
+```ts
+interface SourceCall {
+    id: string;                 // deterministic within this source revision
+    module: string;             // normalized project-relative POSIX path
+    sourceSha256: string;
+    span: { startByte: number; endByte: number }; // UTF-8, half-open
+    recId?: string;             // stable recording identity, preserved by edits
+}
+interface OperationOrigin {
+    callId: string;
+    invocationId: string;       // unique within run, distinguishes repeated calls/loops
+    parentInvocationId?: string;
+    callerInvocationIds: string[]; // helper ancestry, outermost first
+}
+interface FlowReference {
+    module: string;
+    exportName: string;
+    sourceSha256: string;
+}
+interface PackageManifest {
+    schemaVersion: 1;
+    apiVersion: string;
+    engineVersion: string;
+    entryModule: string;
+    flows: Record<string, FlowReference>;
+    files: Array<{ path: string; sha256: string; role: "module" | "asset" | "sourceMap" }>;
+    resolvedConfig: unknown;    // validated against versioned Rust data schema
+    resolvedInputs: Record<string, string | number | boolean>;
+    runtimeBindings: Array<{ key: string; secret: boolean; required: boolean }>;
+}
+```
+
+Call IDs combine source hash/span/kind; they are not expected to survive arbitrary source edits.
+Recorder IDs provide cross-revision recording correspondence. A saved run carries its source
+revision/maps; Studio never blindly maps old line numbers onto a newer buffer. Before edits,
+check source hash/revision. Config evaluates once; workers receive validated data and load only
+flow modules. Packing lists dependencies explicitly, validates hashes and rejects path escapes
+or missing local imports. Secret values are never serialized into resolvedInputs/config;
+only binding references remain. Deployment bindings cannot silently change discovered flow/test
+identity; overrides revalidate against the same manifest. Arbitrary functions inside resolved
+configuration are rejected, except registered flow references lowered to FlowReference.
+
+## Deliberate YAML differences and review findings
+
+The inspected implementation is the evidence, not a promise that TS already behaves this way:
+
+| Current behaviour / location | TypeScript decision |
+|---|---|
+| model/workload.rs OnError exposes continue/stop; compiled program also has stop-user/test | Preserve stop = next iteration; add explicit stopUser/stopTest names |
+| exec/request.rs after_scripts permits response.ok=true to clear assertions | Monotonic sample.fail only; importer must reject/flag scripts that force a pass, never silently translate |
+| exec/request.rs gates transaction contribution with reporting | Report filtering must not hide failure from transaction outcome; documented intentional semantic correction |
+| exec/retry.rs buffers report:last attempts and restores enclosing transaction state | Preserve buffering/restoration; exactly-once finalization is distinct from writer emission |
+| YAML continue can execute the following step after transport failure | TS transport rejects; converter must emit catch where continuation is required |
+| YAML loop/step boundaries are interpreter-controlled | JS arbitrary loops require watchdog/fairness and may force worker/run failure |
+| YAML background keep can cross iterations | Branch-owned response lifetime survives only within the explicit background scope |
+
+Phase-0 validation: declaration/example compile with strict TypeScript, including expected
+errors for numeric sleep, started parallel promises, async hooks and nonexistent extraction
+keys. This is contract evidence only, not runtime parity evidence.
+
+Phase-1 feasibility questions remain: safe V8 interruption and microtask budgeting; suppressing
+invalid async hook continuations without shared-state contamination; low-allocation scope
+propagation and lazy host access; native request handoff that supports finalization before
+conditional writer emission. If these cannot meet the contract, return to review; do not
+silently weaken the contract in an implementation subtask.
