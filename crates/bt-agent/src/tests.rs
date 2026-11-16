@@ -791,7 +791,7 @@ fn stale_validation_temporaries_of_dead_servers_are_removed() {
     assert!(f.path.join("plan.yaml").exists());
 }
 
-const MANIFEST: &str = "version: 3\nname: Project\ntests:\n  smoke:\n    duration: 1m\n    flows:\n      - {flow: main, loops: 1}\n";
+const MANIFEST: &str = "version: 3\nname: Project\ninclude: [flows/, shared/transactions/]\ntests:\n  smoke:\n    duration: 1m\n    flows:\n      - {flow: main, loops: 1}\n";
 const MAIN_FLOW: &str = "# the main flow\nname: Main\nsteps:\n  - call: home\n  - think: 1ms\n";
 const HOME: &str = "steps:\n  - think: 2ms\n";
 fn project(f: &Fixture) {
@@ -845,7 +845,11 @@ fn project_tools_open_edit_create_and_delete_files() {
     // Shared transactions and header sets have their own folders; `shared/` itself holds none.
     assert!(server.call("file_create", &json!({"file":"shared/login.yaml","text":"steps: []\n"})).unwrap_err().contains("shared/transactions/<id>.yaml"));
     assert_eq!(server.call("file_create", &json!({"file":"shared/transactions/login.yaml","text":"steps:\n  - think: 1ms\n"})).unwrap()["status"], "created");
-    assert_eq!(server.call("file_create", &json!({"file":"shared/headers/api.yaml","text":"Accept: application/json\n"})).unwrap()["status"], "created");
+    // The manifest does not include `shared/headers/` yet: creating a file there adds it.
+    let created = server.call("file_create", &json!({"file":"shared/headers/api.yaml","text":"Accept: application/json\n"})).unwrap();
+    assert_eq!(created["status"], "created");
+    assert!(created["included"].as_str().unwrap().contains("shared/headers/"), "{created}");
+    assert!(fs::read_to_string(f.path.join("breaktest.yaml")).unwrap().contains("include: [flows/, shared/transactions/, shared/headers/]"));
     let listed = server.call("plan_open", &json!({"path":"."})).unwrap();
     let kinds: Vec<(&str, &str)> = listed["files"].as_array().unwrap().iter().map(|f| (f["file"].as_str().unwrap(), f["kind"].as_str().unwrap())).collect();
     assert!(kinds.contains(&("shared/transactions/login.yaml", "shared")) && kinds.contains(&("shared/headers/api.yaml", "headers")), "{kinds:?}");

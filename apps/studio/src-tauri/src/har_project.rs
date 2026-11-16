@@ -2,8 +2,9 @@
 //! header sets become `shared/headers/<id>-….yaml` (renamed so they cannot clash), and upload
 //! files go to `files/<id>/`, and what was recorded for each request goes to `recorded/`, by the
 //! request's `rec` id. The project's files (breaktest.yaml with its tests and profiles,
-//! the other flows and header sets) are left as they are, comments and all; the import works on
-//! the converted plan as data, so it follows whatever the recorder writes.
+//! the other flows and header sets) are left as they are, comments and all; only when the
+//! manifest's `include` does not cover a new file's folder is that folder added to the list.
+//! The import works on the converted plan as data, so it follows whatever the recorder writes.
 
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
@@ -255,7 +256,19 @@ pub fn har_import_project(path: String, manifest: String, flow: String, mut opti
     }
     let text = format!("# Imported from the HAR recording {source}.\n{}", bt_plan::write::yaml(&body));
     writes.push((flow_file.clone(), text.into_bytes()));
+    // The manifest reads only what it includes: the folders of the new files go into its list.
+    let mut included = manifest_text.clone();
+    for file in std::iter::once(format!("flows/{flow}.yaml")).chain(sets.iter().map(|(id, _)| format!("shared/headers/{id}.yaml"))) {
+        if let Some(next) = bt_plan::include::ensure(&included, &file)? {
+            notes.push(format!("`{}/` added to `include` in {}", file.rsplit_once('/').map_or("", |(folder, _)| folder), bt_plan::load::MANIFEST));
+            included = next;
+        }
+    }
     write_all(&writes)?;
+    if included != manifest_text {
+        // Written last: when it fails the project is as it was, the new files are just not read.
+        std::fs::write(manifest_path, &included).map_err(|e| format!("the files were added, but {manifest} could not be changed to include them ({e}); add `flows/` and `shared/headers/` to its `include` list"))?;
+    }
     notes.push(format!("added as flow `{flow}` (flows/{flow}.yaml); Validate runs it once, and a test's flows can name it to run it under load"));
     Ok(ProjectImported { path: flow_file.to_string_lossy().into_owned(), flow, requests: converted.requests, transactions: converted.transactions, notes })
 }
@@ -336,7 +349,8 @@ mod tests {
         assert!(flow.contains("useHeaders: [recorded-shop-recorded-common]"), "{flow}");
         let set = std::fs::read_to_string(dir.join("shared/headers/recorded-shop-recorded-common.yaml")).unwrap();
         assert!(set.starts_with("# ") && set.contains("\nAccept: application/json\n"), "{set}");
-        // The project's own files are left as they were, comments and all.
+        // The project's own files are left as they were, comments and all: the manifest
+        // includes both folders already.
         assert_eq!(std::fs::read_to_string(&manifest).unwrap(), before);
         assert_eq!(std::fs::read_to_string(dir.join("shared/headers/api.yaml")).unwrap(), api_before);
         assert_eq!(errors(&manifest), Vec::<String>::new());
@@ -366,6 +380,31 @@ mod tests {
         let single = dir.join("single.yaml");
         std::fs::write(&single, &before).unwrap();
         assert!(har_import_project(har.to_string_lossy().into(), single.to_string_lossy().into(), "other".into(), options).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn folders_the_manifest_does_not_include_are_added_to_it() {
+        let dir = project("include");
+        let har = dir.join("shop.har");
+        std::fs::write(&har, recording("https://shop.recorded.example")).unwrap();
+        let manifest = dir.join("breaktest.yaml");
+        // A manifest with comments that includes its flows one by one, and no header sets.
+        let before = std::fs::read_to_string(&manifest).unwrap().replace("include: [flows/, shared/headers/, shared/transactions/]", "include: [flows/browse.yaml, flows/checkout.yaml, shared/headers/api.yaml, shared/headers/json.yaml, shared/transactions/]  # by hand");
+        assert!(before.contains("# by hand"));
+        std::fs::write(&manifest, &before).unwrap();
+        assert_eq!(errors(&manifest), Vec::<String>::new());
+        let imported = har_import_project(har.to_string_lossy().into(), manifest.to_string_lossy().into(), "recorded".into(), bt_recorder::har::Options::default()).unwrap();
+        let after = std::fs::read_to_string(&manifest).unwrap();
+        assert_eq!(after, before.replace("shared/transactions/]  # by hand", "shared/transactions/, flows/, shared/headers/]  # by hand"), "only the list changed");
+        assert!(imported.notes.iter().any(|note| note.contains("`flows/` added to `include`")), "{:?}", imported.notes);
+        let checked = bt_plan::check(&manifest);
+        assert!(checked.diagnostics.iter().all(|d| d.code != "not-included"), "{:?}", checked.diagnostics.iter().map(|d| d.to_string()).collect::<Vec<_>>());
+        let plan = checked.plan.unwrap();
+        assert!(plan.flows.contains_key("recorded") && plan.shared.headers.contains_key("recorded-recorded-common"));
+        // A second import finds the folders included: the manifest stays as it is.
+        har_import_project(har.to_string_lossy().into(), manifest.to_string_lossy().into(), "again".into(), bt_recorder::har::Options::default()).unwrap();
+        assert_eq!(std::fs::read_to_string(&manifest).unwrap(), after);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -423,7 +462,7 @@ mod tests {
         std::fs::write(dir.join("flows/main.yaml"), "name: Main\nsteps:\n  - request: {path: /, useHeaders: [local-recorded-common]}\n").unwrap();
         std::fs::write(dir.join("shared/headers/local-recorded-common-2.yaml"), "# Mine\nX-Mine: \"1\"\n").unwrap();
         let manifest = dir.join("breaktest.yaml");
-        let text = "version: 3\nname: New\n\ntests:\n  load:\n    duration: 1m\n    flows:\n      - {flow: main, loops: 1}\n\nprofiles:\n  local:\n    default: true\n    http:\n      baseUrl: ${host}\n      followRedirects: true\n    variables:\n      host: http://localhost\n\nshared:\n  headers:\n    local-recorded-common: {X-Old: \"1\"}\n";
+        let text = "version: 3\nname: New\ninclude: [flows/, shared/headers/, shared/transactions/]\n\ntests:\n  load:\n    duration: 1m\n    flows:\n      - {flow: main, loops: 1}\n\nprofiles:\n  local:\n    default: true\n    http:\n      baseUrl: ${host}\n      followRedirects: true\n    variables:\n      host: http://localhost\n\nshared:\n  headers:\n    local-recorded-common: {X-Old: \"1\"}\n";
         std::fs::write(&manifest, text).unwrap();
         let har = dir.join("local.har");
         std::fs::write(&har, recording("http://localhost")).unwrap();

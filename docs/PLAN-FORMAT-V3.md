@@ -25,6 +25,7 @@ Writers (importers, Studio) write the keys in this order, so the short parts com
 version: 3
 name: Shop
 description: Browsing and checkout
+# include: [flows/, shared/headers/, shared/transactions/]   # only in a project's breaktest.yaml, see "include"
 seed: 42            # optional
 tests: {}
 profiles: {}
@@ -236,13 +237,60 @@ shared:
 A project folder follows the same organisation, one item per file, the file name being the id:
 
 ```
-breaktest.yaml                    version, name, tests, profiles
+breaktest.yaml                    version, name, include, tests, profiles
 flows/browse.yaml                 a flow
 shared/headers/api.yaml           a header set: a mapping of header name to value
 shared/transactions/home.yaml     a shared transaction: `steps:`
 ```
 
 Items may also be written in `breaktest.yaml` under `shared`; an id is used once.
+
+### `include`: the files of a project
+
+`breaktest.yaml` is the base file of a project, and it names the files that belong to it:
+
+```yaml
+version: 3
+name: Shop
+include: [flows/, shared/headers/, shared/transactions/]
+```
+
+- A **folder** (`flows/`; the trailing slash is optional when the folder exists) includes every
+  `*.yaml` / `*.yml` file directly in it, not those in folders below it. A file added to an
+  included folder is read without a change to the manifest.
+- A **pattern** includes the YAML files it matches: `flows/*.yaml`, `flows/checkout-*.yaml`;
+  `*` and `?` stay within one folder, `**` goes through folders (`'**/*.yaml'`, quoted because
+  it starts with `*`).
+- A **single file**: `flows/browse.yaml`.
+
+Entries are relative to `breaktest.yaml` and stay inside the project folder: an absolute path
+or one with `..` is an error (`include-path`). A file that several entries name is read once.
+
+What an included file is, is decided by where it is: a file in a `flows/` folder is a flow, in
+`shared/headers/` a header set, in `shared/transactions/` a shared transaction. A file somewhere
+else says it itself with its schema line, which also wins over the folder:
+`# yaml-language-server: $schema=.../flow.schema.json` (`flow`, `headers` or `fragment`). An
+included file that is neither is an error naming the file (`include-kind`). The id is the file
+name without its extension; an id that is also written in `breaktest.yaml`, or in another
+included file, is an error.
+
+Nothing is read that `include` does not cover:
+
+- A manifest without `include` holds only what is written in it.
+- A YAML file in `flows/`, `shared/headers/` or `shared/transactions/` that no entry includes
+  is not read; `bt check` warns for each one (`not-included`: "`flows/old.yaml` is not included
+  by breaktest.yaml").
+- An entry that matches no file is a warning (`include-empty`).
+- `include` is for a project's `breaktest.yaml`; in a single-file plan it is an error
+  (`include-not-project`). The `include: file.yaml` step, which puts the steps of a file in
+  place, is something else and works everywhere.
+
+Writers put `include` after `description`, on one line when it is short. Tools that add a file
+to a project (Studio's new flow / header set / shared transaction, HAR import into a project,
+the agent's `file_create`) add the file's folder to the list when no entry covers it.
+
+There is no converter from projects written before `include` existed: add
+`include: [flows/, shared/headers/, shared/transactions/]` to their `breaktest.yaml`.
 
 ## Requests
 

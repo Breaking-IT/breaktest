@@ -5,6 +5,7 @@
   import { backend, isPreview, nodeKey, fileNodes, type FileEntry, type Backend, type Checked, type ImportNote, type JmxImported, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
   import { groupNotes, noteTarget } from "./lib/jmx-report";
   import { newProjectFiles } from "./lib/new-project";
+  import { ensureIncluded } from "./lib/project-include";
   import { elements, moveNode, insertNode, insertFileOf, planLevel, toggleEnabled, canDisable, removeNode, duplicateNode, setDefaultProfile, newItemFile, type Placement } from "./lib/plan-edit";
   import Recordings from "./lib/Recordings.svelte";
   import PlanSearch from "./lib/PlanSearch.svelte";
@@ -649,8 +650,29 @@
     } catch (error) { message = String(error); }
   }
 
+  /** Makes the project's manifest include `file` (its folder goes into the `include` list)
+   * when it does not yet: a file the manifest does not include is not read. A manifest
+   * without unsaved changes is saved with the list; one with changes keeps them unsaved. */
+  async function includeInManifest(file: string) {
+    if (!api || !plan) return;
+    if (activeFile === "") {
+      const next = ensureIncluded(text, file);
+      if (next === null) return;
+      const clean = text === savedText;
+      changed(next);
+      if (clean) { await api.save(plan, next); savedText = next; }
+      return;
+    }
+    const kept = others[plan];
+    const current = kept ? kept.text : await api.readFile(plan);
+    const next = ensureIncluded(current, file);
+    if (next === null) return;
+    if (!kept || kept.text === kept.saved) await api.save(plan, next);
+    if (kept) others[plan] = { text: next, saved: kept.text === kept.saved ? next : kept.saved };
+  }
+
   /** In a project a new flow, shared transaction or shared header set is a new file in
-   * flows/, shared/transactions/ or shared/headers/. */
+   * flows/, shared/transactions/ or shared/headers/, which the manifest includes. */
   async function addFile(kind: string) {
     if (!api || !root) return;
     const { folder, stem, body } = newItemFile(kind);
@@ -659,6 +681,7 @@
     while (taken.has(`${folder}/${id}.yaml`)) id = `${stem}${++number}`;
     try {
       await api.save(`${root}/${folder}/${id}.yaml`, body);
+      await includeInManifest(`${folder}/${id}.yaml`);
       clearTimeout(checkTimer); await recheck(); await refreshFiles();
       const node = checked.outline.find((n) => n.file === `${folder}/${id}.yaml`);
       if (node) await select(node);

@@ -115,7 +115,7 @@ export const elements = [
   { kind: "include", label: "Include file", value: "steps.yaml" },
 ];
 /** The order writers keep for the keys of a plan file. */
-const topOrder = ["version", "name", "description", "seed", "tests", "profiles", "shared", "flows"];
+const topOrder = ["version", "name", "description", "include", "seed", "tests", "profiles", "shared", "flows"];
 /** Adds a missing top-level mapping at its place in that order. */
 function topLevel(doc: Document.Parsed, key: string) {
   if (doc.has(key) || !isMap(doc.contents)) return;
