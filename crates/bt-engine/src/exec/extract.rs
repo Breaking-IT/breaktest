@@ -56,14 +56,14 @@ impl<'p> User<'p> {
                         pattern.group_of_up_to(&text, group, limit, &mut found);
                     }
                     Err(message) => {
-                        problems.push(format!("extractor `{}`: {message}", self.program.vars[extractor.slot]));
+                        problems.push(format!("extractor `{}`: {message}", self.program.vars.get(extractor.slot).map(String::as_str).unwrap_or("flow extraction")));
                         continue;
                     }
                 },
                 Source::RegexTemplate(rx, parts) => match self.pattern(rx) {
                     Ok(pattern) => pattern.template_of_up_to(&text, parts, limit, &mut found),
                     Err(message) => {
-                        problems.push(format!("extractor `{}`: {message}", self.program.vars[extractor.slot]));
+                        problems.push(format!("extractor `{}`: {message}", self.program.vars.get(extractor.slot).map(String::as_str).unwrap_or("flow extraction")));
                         continue;
                     }
                 },
@@ -133,7 +133,7 @@ impl<'p> User<'p> {
             }
             match chosen.or_else(|| extractor.default.as_ref().map(|d| self.render(d))) {
                 Some(value) => self.set(extractor.slot, value),
-                None if extractor.required => problems.push(format!("extractor `{}` found nothing: {}", self.program.vars[extractor.slot], extractor.what)),
+                None if extractor.required => problems.push(format!("extractor `{}` found nothing: {}", self.program.vars.get(extractor.slot).map(String::as_str).unwrap_or("flow extraction"), extractor.what)),
                 None => {}
             }
         }
@@ -143,7 +143,7 @@ impl<'p> User<'p> {
     /// variables of an earlier, longer result are removed. Names the plan never refers to
     /// are kept only when a script could read them.
     fn jmeter_names(&self, slot: usize, found: &[String]) {
-        let name = &self.program.vars[slot];
+        let name = self.program.vars.get(slot).cloned().or_else(||self.js_names.borrow().get(&slot).cloned()).unwrap_or_else(||format!("flow:{slot}"));
         let keep_extra = !self.program.scripts.is_empty();
         let count_name = format!("{name}_matchNr");
         let before = self.get_named(&count_name).and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);

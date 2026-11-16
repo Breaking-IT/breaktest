@@ -2,6 +2,7 @@
 
 use super::*;
 
+#[derive(Clone)]
 pub struct Request {
     pub auth: Option<Vec<AuthRule>>,
     pub response: Option<m::ResponsePolicy>,
@@ -41,6 +42,7 @@ pub struct Request {
     pub after: Vec<usize>,
 }
 
+#[derive(Clone)]
 pub enum Body {
     None,
     Text(Tpl),
@@ -50,6 +52,7 @@ pub enum Body {
     Multipart { fields: Vec<(String, Tpl)>, files: Vec<Upload>, browser_compatible: bool },
 }
 
+#[derive(Clone)]
 pub struct Upload {
     pub name: String,
     pub filename: Tpl,
@@ -58,6 +61,7 @@ pub struct Upload {
     pub bytes: Bytes,
 }
 
+#[derive(Clone)]
 pub enum Json {
     Literal(serde_json::Value),
     Text(Tpl),

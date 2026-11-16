@@ -2354,6 +2354,7 @@ pub fn script_probe() -> Result<Value> {
         &runtime,
     )?;
     let call = bt_engine::script::Call {
+        params: None,
         vars: &vars,
         extra: &extra,
         slots: &slots,

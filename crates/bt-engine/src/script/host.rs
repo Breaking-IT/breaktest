@@ -8,6 +8,8 @@ use std::cell::Cell;
 
 pub(super) struct Host {
     pub(super) call: Cell<*const Call<'static>>,
+    /// PROTOTYPE: the ops queue of the flow whose JavaScript is running.
+    pub(super) flow: Cell<*const super::flow::FlowOps>,
     /// Set by `fail(message)`.
     pub(super) failure: RefCell<Option<String>>,
     /// Set by `stop.*()`; the script is terminated right after.
@@ -19,6 +21,26 @@ pub(super) struct Host {
 
 pub(super) fn host(scope: &v8::PinScope) -> Rc<Host> {
     scope.get_slot::<Rc<Host>>().expect("host").clone()
+}
+
+/// V8 reports rejection changes synchronously; JS records the promise's captured
+/// owner, not whichever user's native operation happened to enter the isolate.
+pub(super) extern "C" fn promise_rejected(message: v8::PromiseRejectMessage) {
+    let unhandled = match message.get_event() {
+        v8::PromiseRejectEvent::PromiseRejectWithNoHandler => true,
+        v8::PromiseRejectEvent::PromiseHandlerAddedAfterReject => false,
+        _ => return,
+    };
+    v8::callback_scope!(unsafe scope, &message);
+    v8::tc_scope!(let scope, scope);
+    let global = scope.get_current_context().global(scope);
+    let key = v8::String::new(scope, "__flowRejection").unwrap();
+    let Some(callback) = global.get(scope, key.into())
+        .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok()) else { return };
+    let reason = message.get_value().unwrap_or_else(|| v8::undefined(scope).into());
+    let flag = v8::Boolean::new(scope, unhandled);
+    let receiver = v8::undefined(scope).into();
+    callback.call(scope, receiver, &[message.get_promise().into(), reason, flag.into()]);
 }
 
 /// The call in progress. Only valid inside `Engine::evaluate`, which is the only place
@@ -100,6 +122,20 @@ pub(super) fn bytes_value<'s>(scope: &mut v8::PinScope<'s, '_>, bytes: Vec<u8>) 
 pub(super) fn text_array<'s>(scope: &mut v8::PinScope<'s, '_>, items: &[&str]) -> v8::Local<'s, v8::Value> {
     let elements: Vec<v8::Local<v8::Value>> = items.iter().map(|item| v8::String::new(scope, item).unwrap().into()).collect();
     v8::Array::new_with_elements(scope, &elements).into()
+}
+
+pub(super) fn secret_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+    let host = host(scope);
+    if host.call.get().is_null() { throw(scope, "secret bindings are available only during execution"); return; }
+    let name = arg(scope, &args, 0);
+    if name.is_empty() || !name.bytes().enumerate().all(|(i,b)| b.is_ascii_alphabetic() || b == b'_' || (i > 0 && b.is_ascii_digit())) {
+        throw_type(scope, "invalid secret binding name"); return;
+    }
+    let key = format!("__bt_secret_{name}");
+    match call(&host).params.and_then(|params| params.get(&key)) {
+        Some(value) => set_text(scope, &mut rv, value),
+        None => throw(scope, &format!("missing runtime secret binding: {name}")),
+    }
 }
 
 pub(super) fn get_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {

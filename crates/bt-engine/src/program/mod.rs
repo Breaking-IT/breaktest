@@ -88,6 +88,7 @@ pub struct Profile {
     pub data: Vec<CsvSource>,
 }
 
+#[derive(Clone)]
 pub struct AuthRule {
     pub prefix: Tpl,
     pub username: Tpl,
@@ -289,8 +290,18 @@ pub fn compile_for(loaded: &Loaded, target: &Target) -> Result<Program, Vec<Stri
         let variables = flow.overrides.iter().flat_map(|o| o.variables.iter()).map(|(key, value)| (c.slot(key), c.tpl(&value.as_text()))).collect();
         c.context = c.context_for(settings);
         let steps = c.steps(0, &flow.steps, &format!("flow `{id}`"), &["flows".into(), id.clone(), "steps".into()]);
-        let setup = c.steps(0, &flow.setup, id, &["flows".into(), id.clone(), "setup".into()]);
-        let teardown = c.steps(0, &flow.teardown, id, &["flows".into(), id.clone(), "teardown".into()]);
+        let mut setup = c.steps(0, &flow.setup, id, &["flows".into(), id.clone(), "setup".into()]);
+        let mut teardown = c.steps(0, &flow.teardown, id, &["flows".into(), id.clone(), "teardown".into()]);
+        if steps.iter().any(|n| matches!(n, Node::JsFlow(_))) {
+            let mut js_setup = c.steps(0, &flow.steps, id, &["flows".into(), id.clone(), "setup".into()]);
+            js_setup.retain(|n| matches!(n, Node::JsFlow(_)));
+            for n in &mut js_setup { if let Node::JsFlow(f)=n { f.phase="setup"; } }
+            setup.extend(js_setup);
+            let mut js_teardown = c.steps(0, &flow.steps, id, &["flows".into(), id.clone(), "teardown".into()]);
+            js_teardown.retain(|n| matches!(n, Node::JsFlow(_)));
+            for n in &mut js_teardown { if let Node::JsFlow(f)=n { f.phase="teardown"; } }
+            teardown.extend(js_teardown);
+        }
         let on_error = match flow.on_error.unwrap_or_default() {
             m::OnError::Stop => OnError::NextIteration,
             m::OnError::Continue => OnError::Continue,

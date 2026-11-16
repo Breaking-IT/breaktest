@@ -11,6 +11,7 @@ use sxd_xpath::function::{Error as FnError, Function};
 use sxd_xpath::nodeset::Node;
 use sxd_xpath::{Context, Factory, Value};
 
+#[derive(Clone)]
 pub struct XPathQuery {
     query: String,
     /// Prefixes given by the plan. Empty: the document's own prefixes are used and default
