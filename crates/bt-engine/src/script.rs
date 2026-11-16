@@ -203,8 +203,9 @@ impl Engine {
         if sources.iter().any(|s| s.kind == Kind::Flow) {
             isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
             isolate.set_promise_reject_callback(host::promise_rejected);
+            isolate.set_promise_hook(host::promise_initialized);
         }
-        let host = Rc::new(host::Host { call: Cell::new(std::ptr::null()), flow: Cell::new(std::ptr::null()), failure: RefCell::new(None), stop: Cell::new(None), runtime: runtime.clone(), appended: Cell::new(false) });
+        let host = Rc::new(host::Host { call: Cell::new(std::ptr::null()), flow: Cell::new(std::ptr::null()), failure: RefCell::new(None), stop: Cell::new(None), runtime: runtime.clone(), appended: Cell::new(false), after_scheduled: Cell::new(false) });
         isolate.set_slot(host.clone());
         let watch = runtime.watch(isolate.thread_safe_handle());
         let cached = runtime.code.get();
@@ -252,6 +253,7 @@ impl Engine {
             native!("__retryEnd", flow::retry_end_callback);
             native!("__flowPolicy", flow::policy_callback);
             native!("__flowDrain", flow::drain_callback);
+            native!("__flowTrack", flow::track_callback);
             native!("__flowCsv", flow::csv_callback);
             native!("__flowRead", flow::read_callback);
             native!("__flowStop", flow::stop_callback);
@@ -263,6 +265,14 @@ impl Engine {
             let mut context_scope = v8::ContextScope::new(scope, context);
             v8::scope!(let scope, &mut context_scope);
             v8::tc_scope!(let tc, scope);
+            // V8 propagates these values through await/then without JS before/after hooks.
+            let extras = context.get_extras_binding_object(tc);
+            for (public, builtin) in [("__flowContextGet", "getContinuationPreservedEmbedderData"), ("__flowContextSet", "setContinuationPreservedEmbedderData")] {
+                let key = v8::String::new(tc, builtin).unwrap();
+                let function = extras.get(tc, key.into()).ok_or("V8 context propagation is unavailable")?;
+                let name = v8::String::new(tc, public).unwrap();
+                context.global(tc).set(tc, name.into(), function);
+            }
             if sources.iter().any(|source| source.kind == Kind::Flow) {
                 // User finalizers schedule callbacks outside the owned VU lifecycle.
                 // Native weak handles use V8 finalizers directly, not this JS constructor.
@@ -325,15 +335,7 @@ impl Engine {
                     Some(_) => {}
                     None => return Err(format!("{}: unknown initialization failure", source.name)),
                 }
-                if index==0 && sources.iter().any(|s| s.kind == Kind::Flow) {
-                let global = context.global(tc);
-                let hook = |name: &str| {
-                    let key = v8::String::new(tc, name).unwrap();
-                    v8::Local::<v8::Function>::try_from(global.get(tc, key.into()).unwrap()).unwrap()
-                };
-                let init = hook("__flowPromiseInit"); let before = hook("__flowPromiseBefore"); let after = hook("__flowPromiseAfter");
-                tc.set_promise_hooks(Some(init), Some(before), Some(after), None);
-            }
+
             }
             (v8::Global::new(tc, context), functions)
         };

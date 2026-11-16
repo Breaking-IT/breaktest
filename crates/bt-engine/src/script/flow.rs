@@ -53,6 +53,7 @@ pub enum Op {
 #[derive(Default)]
 pub struct FlowOps {
     pub ops: RefCell<Vec<Op>>,
+    tracked: RefCell<HashMap<i32, Vec<TrackedOperation>>>,
     responses: RefCell<HashMap<u64, ResponseEntry>>,
     pub policy: Cell<Option<i32>>,
     pub drain_deadline: Cell<Option<Instant>>,
@@ -63,6 +64,12 @@ pub struct FlowOps {
     next_retry: Cell<i32>,
     vu: RefCell<Option<v8::Global<v8::Object>>>,
 }
+struct TrackedOperation {
+    promise: v8::Global<v8::Promise>,
+    owners: Vec<v8::Global<v8::Set>>,
+    attempt: Option<v8::Global<v8::Object>>,
+}
+
 pub struct NativeResponse {
     pub status: u16,
     pub duration: f64,
@@ -114,9 +121,51 @@ fn promise(
     rv: &mut v8::ReturnValue,
 ) -> Option<v8::Global<v8::PromiseResolver>> {
     let resolver = v8::PromiseResolver::new(scope)?;
+    // Native operations are observed by the executor even when user code forgets await.
+    // A user await/then still produces its own rejection as usual.
+    resolver.get_promise(scope).mark_as_handled();
     rv.set(resolver.get_promise(scope).into());
     Some(v8::Global::new(scope, resolver))
 }
+/// Scoped drains need the outstanding promises, but completion is already known natively.
+/// Remove them before settling, without allocating a JS .then and two cleanup closures.
+pub(super) fn track_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+    let Some(ops) = ops(scope) else { return };
+    let Ok(promise) = v8::Local::<v8::Promise>::try_from(args.get(0)) else { return };
+    let Ok(owners) = v8::Local::<v8::Array>::try_from(args.get(1)) else { return };
+    let mut tracked = Vec::with_capacity(owners.length() as usize);
+    for i in 0..owners.length() {
+        let Some(owner) = owners.get_index(scope, i).and_then(|v| v8::Local::<v8::Set>::try_from(v).ok()) else { continue };
+        owner.add(scope, promise.into());
+        tracked.push(v8::Global::new(scope, owner));
+    }
+    let attempt = v8::Local::<v8::Object>::try_from(args.get(2)).ok().map(|v| v8::Global::new(scope, v));
+    ops.tracked.borrow_mut().entry(promise.get_identity_hash().get()).or_default().push(TrackedOperation {
+        promise: v8::Global::new(scope, promise), owners: tracked, attempt,
+    });
+    rv.set(promise.into());
+}
+
+fn settle_tracking(scope: &mut v8::PinScope, ops: &FlowOps, promise: v8::Local<v8::Promise>, value: &Settle) {
+    let key = promise.get_identity_hash().get();
+    let mut tracked = ops.tracked.borrow_mut();
+    let Some(bucket) = tracked.get_mut(&key) else { return };
+    // Identity hashes can collide. Compare the actual promise before removing an owner.
+    let Some(index) = bucket.iter().position(|entry| v8::Local::new(scope, &entry.promise).strict_equals(promise.into())) else { return };
+    let entry = bucket.swap_remove(index);
+    if bucket.is_empty() { tracked.remove(&key); }
+    drop(tracked);
+    for owner in entry.owners { v8::Local::new(scope, &owner).delete(scope, promise.into()); }
+    if matches!(value, Settle::Reject(message) if message.contains("AttemptFailed")) {
+        if let Some(attempt) = entry.attempt {
+            let attempt = v8::Local::new(scope, &attempt);
+            let key = v8::String::new(scope, "failed").unwrap();
+            let value = v8::Boolean::new(scope, true);
+            attempt.set(scope, key.into(), value.into());
+        }
+    }
+}
+
 pub(super) fn drain_callback(
     scope: &mut v8::PinScope,
     args: v8::FunctionCallbackArguments,
@@ -146,9 +195,19 @@ pub(super) fn send_callback(
     };
     let method = host::arg(scope, &args, 0);
     let path = host::arg(scope, &args, 1);
-    let options = match serde_json::from_str(&host::arg(scope, &args, 2)) {
-        Ok(v) => v,
-        Err(_) => return host::throw(scope, "invalid request options"),
+    v8::tc_scope!(let scope, scope);
+    let input = v8::Local::new(scope, args.get(2));
+    let options = match request_json(scope, input, "", &mut Vec::new()) {
+        Ok(Some(value)) => value,
+        Ok(None) => { host::throw(scope, "invalid request options"); scope.rethrow(); return; },
+        Err(error) => {
+            if !scope.has_caught() {
+                if error.starts_with("BigInt") || error.starts_with("circular") { host::throw_type(scope, &error); }
+                else { host::throw(scope, &error); }
+            }
+            scope.rethrow();
+            return;
+        }
     };
     let after = v8::Local::<v8::Function>::try_from(args.get(3))
         .ok()
@@ -168,6 +227,105 @@ pub(super) fn send_callback(
         retry,
     });
 }
+/// Transfer JSON-compatible options directly, preserving getters, toJSON, omissions and
+/// array holes. No JSON text is allocated or parsed on the ordinary request path.
+fn request_json<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    mut value: v8::Local<'s, v8::Value>,
+    key: &str,
+    stack: &mut Vec<v8::Local<'s, v8::Object>>,
+) -> Result<Option<serde_json::Value>, String> {
+    use serde_json::Value as J;
+    if stack.len() >= 128 { return Err("request options exceed JSON nesting limit".into()); }
+    if value.is_object() || value.is_big_int() {
+        let object = value.to_object(scope).ok_or("cannot read request options")?;
+        let name = v8::String::new(scope, "toJSON").unwrap();
+        let method = object.get(scope, name.into()).ok_or("cannot read toJSON")?;
+        if let Ok(function) = v8::Local::<v8::Function>::try_from(method) {
+            let key = v8::String::new(scope, key).ok_or("request key is too large")?;
+            value = function.call(scope, value, &[key.into()]).ok_or("request toJSON failed")?;
+        }
+    }
+    if value.is_number_object() {
+        let n = value.number_value(scope).ok_or("invalid boxed number")?;
+        value = v8::Number::new(scope, n).into();
+    } else if value.is_string_object() {
+        value = value.to_string(scope).ok_or("invalid boxed string")?.into();
+    } else if value.is_boolean_object() {
+        let f = global_function(scope, "__flowBooleanValue");
+        let undefined = v8::undefined(scope).into();
+        value = f.call(scope, undefined, &[value]).ok_or("invalid boxed boolean")?;
+    }
+    if value.is_big_int() || value.is_big_int_object() { return Err("BigInt cannot be serialized as request JSON".into()); }
+    if value.is_null() { return Ok(Some(J::Null)); }
+    if value.is_undefined() || value.is_function() || value.is_symbol() { return Ok(None); }
+    if value.is_boolean() { return Ok(Some(J::Bool(value.boolean_value(scope)))); }
+    if value.is_string() { return Ok(Some(J::String(request_string(scope, value)?))); }
+    if value.is_number() {
+        let n = value.number_value(scope).ok_or("invalid number")?;
+        if n.is_finite() && n.abs() > 9_007_199_254_740_991.0 {
+            // Preserve JS's decimal spelling beyond the safe integer range.
+            return serde_json::from_str(&value.to_rust_string_lossy(scope)).map(Some).map_err(|e| e.to_string());
+        }
+        // JSON.stringify emits integral numbers without a fractional part. Keep that
+        // representation for native integer options and byte arrays as well.
+        if n.fract() == 0.0 {
+            if n >= i64::MIN as f64 && n < 9_223_372_036_854_775_808.0 { return Ok(Some(J::from(n as i64))); }
+            if n >= 0.0 && n < 18_446_744_073_709_551_616.0 { return Ok(Some(J::from(n as u64))); }
+        }
+        return Ok(Some(serde_json::Number::from_f64(n).map(J::Number).unwrap_or(J::Null)));
+    }
+    let object = v8::Local::<v8::Object>::try_from(value).map_err(|_| "unsupported request value")?;
+    // Raw JSON objects have a null prototype. Avoid the JS type probe for ordinary
+    // option objects, and never introduce a getPrototypeOf trap for user proxies.
+    if !value.is_proxy() && object.get_prototype(scope).is_some_and(|v| v.is_null()) {
+        let is_raw = global_function(scope, "__flowRawJSON");
+        let undefined = v8::undefined(scope).into();
+        if is_raw.call(scope, undefined, &[value]).is_some_and(|v| v.is_true()) {
+            let key = v8::String::new(scope, "rawJSON").unwrap();
+            let raw = object.get(scope, key.into()).ok_or("invalid raw JSON")?;
+            return serde_json::from_str(&raw.to_rust_string_lossy(scope)).map(Some).map_err(|e| e.to_string());
+        }
+    }
+    if stack.iter().any(|ancestor| ancestor.strict_equals(value)) { return Err("circular request options".into()); }
+    stack.push(object);
+    let result = if let Ok(array) = v8::Local::<v8::Array>::try_from(value) {
+        let mut items = Vec::with_capacity(array.length() as usize);
+        for index in 0..array.length() {
+            let value = array.get_index(scope, index).ok_or("cannot read request array")?;
+            items.push(request_json(scope, value, &index.to_string(), stack)?.unwrap_or(J::Null));
+        }
+        J::Array(items)
+    } else {
+        let names = object.get_own_property_names(scope, v8::GetPropertyNamesArgs {
+            mode: v8::KeyCollectionMode::OwnOnly,
+            key_conversion: v8::KeyConversionMode::ConvertToString,
+            ..Default::default()
+        }).ok_or("cannot enumerate request options")?;
+        let mut fields = serde_json::Map::new();
+        for index in 0..names.length() {
+            let key = names.get_index(scope, index).ok_or("cannot read request key")?;
+            let child = object.get(scope, key).ok_or("cannot read request property")?;
+            let key = request_string(scope, key)?;
+            if let Some(value) = request_json(scope, child, &key, stack)? { fields.insert(key, value); }
+        }
+        J::Object(fields)
+    };
+    stack.pop();
+    Ok(Some(result))
+}
+
+fn request_string(scope: &mut v8::PinScope, value: v8::Local<v8::Value>) -> Result<String, String> {
+    let text = value.to_rust_string_lossy(scope);
+    if text.contains('\u{fffd}') {
+        let string = value.to_string(scope).ok_or("invalid request string")?;
+        let mut units = vec![0u16; string.length()];
+        string.write_v2(scope, 0, &mut units, v8::WriteFlags::empty());
+        if char::decode_utf16(units).any(|c| c.is_err()) { return Err("invalid Unicode surrogate in request options".into()); }
+    }
+    Ok(text)
+}
+
 fn decode_sleep(source:&str)->Result<crate::program::Delay,String> {
     use bt_plan::model::ShapedDelay;
     use crate::program::Delay;
@@ -590,12 +748,13 @@ impl Engine {
                 let callback = v8::Local::new(tc, callback);
                 let after = global_function(tc, "__flowAfter");
                 let errors = v8::Array::new(tc, 0);
+                this.host.after_scheduled.set(false);
                 scheduled = match after.call(
                     tc,
                     undef,
                     &[callback.into(), response.into(), errors.into(), user],
                 ) {
-                    Some(v) => v.boolean_value(tc),
+                    Some(_) => this.host.after_scheduled.get(),
                     None => {
                         failures.push(exception_text(tc, 1, Some(this.prelude)));
                         true
@@ -631,6 +790,7 @@ impl Engine {
         }
         self.flow_enter(call, ops, |scope, _| {
             let resolver = v8::Local::new(scope, &resolver);
+            settle_tracking(scope, ops, resolver.get_promise(scope), &value);
             match value {
                 Settle::Reject(message) => {
                     let msg = v8::String::new(scope, &message).unwrap();
@@ -664,7 +824,8 @@ impl Engine {
         let promise = v8::Local::new(scope, promise);
         let unhandled = global_function(scope, "__flowUnhandled");
         let receiver = v8::undefined(scope).into();
-        if let Some(error) = unhandled.call(scope, receiver, &[promise.into()]) {
+        let owner = host::promise_owner(scope, promise);
+        if let Some(error) = unhandled.call(scope, receiver, &[promise.into(), owner]) {
             if !error.is_undefined() {
                 return FlowState::Failed(error.to_rust_string_lossy(scope));
             }

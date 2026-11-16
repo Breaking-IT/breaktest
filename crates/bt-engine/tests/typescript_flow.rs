@@ -597,3 +597,85 @@ fn shaped_sleeps_validate_ranges_and_skip_validation_pauses() {
     let summary=bt_engine::run(Arc::new(bt_engine::compile(&f.loaded).unwrap()),&options).unwrap();
     assert_clean(&summary);assert_eq!(summary.requests(),1);assert!(started.elapsed()<std::time::Duration::from_secs(2));
 }
+
+#[test]
+fn direct_request_options_preserve_json_conversion_and_exceptions() {
+    let f = js(r#"
+        let reads=0, conversions=0;
+        const query={integer:200,omit:undefined,nan:NaN,array:[undefined,,3],date:new Date('2020-01-01T00:00:00Z'),
+          large:1000000000000000100, boxed:new Boolean(false),
+          get getter(){reads++;return 'once';},custom:{toJSON(key){conversions++;return key;}}};
+        if(JSON.rawJSON)query.raw=JSON.rawJSON('123');
+        await vu.get('/done',{query,check:{status:200}});
+        if(reads!==1||conversions!==1)throw new Error('conversion repeated');
+        for(const value of [1n, '\uD800', (()=>{const x={};x.self=x;return x;})()]) {
+            let rejected=false;try{await vu.post('/never',{json:value});}catch(e){rejected=typeof value==='string'||e instanceof TypeError;}
+            if(!rejected)throw new Error('invalid JSON accepted or wrong error type');
+        }
+        let caught=false;
+        try{await vu.get('/never',{query:{get bad(){throw new Error('getter sentinel');}}});}
+        catch(e){caught=e.message==='getter sentinel';}
+        if(!caught)throw new Error('getter exception changed');
+    "#);
+    let s=run(&f);assert_clean(&s);assert_eq!(s.requests(),1);
+    let url=url::Url::parse(&format!("http://local{}",paths(&f)[0])).unwrap();
+    let values:std::collections::HashMap<_,_>=url.query_pairs().into_owned().collect();
+    assert_eq!(values["integer"],"200");assert!(!values.contains_key("omit"));
+    assert_eq!(values["nan"],"null");assert_eq!(values["array"],"[null,null,3]");
+    assert_eq!(values["date"],"2020-01-01T00:00:00.000Z");
+    assert_eq!(values["large"],"1000000000000000100");
+    assert_eq!(values["boxed"],"false");assert_eq!(values["custom"],"custom");
+    if let Some(raw)=values.get("raw"){assert_eq!(raw,"123");}
+}
+
+#[test]
+fn compiled_unused_requests_skip_handles_but_used_results_and_after_remain_live() {
+    let mut f=js("");
+    let yaml=std::fs::read_to_string(f.dir.join("plan.yaml")).unwrap();
+    let base=yaml.split("baseUrl: '").nth(1).unwrap().split('\'').next().unwrap();
+    let source=format!(r#"import {{flow,defineProject}} from 'breaktest';
+        export const main=flow({{onError:'continue'}},async vu=>{{
+            const factory=globalThis.__flowResponse;let wrappers=0;
+            globalThis.__flowResponse=(...args)=>{{wrappers++;return factory(...args);}};
+            try{{
+                await vu.get('/done');
+                const used=await vu.get('/json');
+                if(used.header('x-trace')!=='abc')throw new Error('used metadata missing');
+                await vu.get('/json',{{after(r,s){{if(r.status!==200)s.fail('status');}}}});
+                await Promise.all([vu.get('/done')]).then(([r])=>{{if(r.status!==200)throw new Error('composed handle missing');}});
+                await vu.get('/json').then(r=>{{if(r.status!==200)throw new Error('chained handle missing');}});
+                if(wrappers!==4)throw new Error('unexpected wrappers '+wrappers);
+                await vu.get('/missing',{{check:{{status:200}}}});
+            }}finally{{globalThis.__flowResponse=factory;}}
+        }});
+        export default defineProject({{profiles:{{local:{{http:{{baseUrl:{base}}}}}}},tests:{{test:{{duration:'10s',profile:'local',flows:[{{flow:main,loops:1}}]}}}}}});
+    "#,base=serde_json::to_string(base).unwrap());
+    let path=f.dir.join("breaktest.config.ts");std::fs::write(&path,source).unwrap();
+    let project=bt_plan::typescript::prepare(&path).unwrap();
+    let json=bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    f.loaded=project.resolve(&json).unwrap();
+    let s=run(&f);assert_eq!(s.requests(),6);assert_eq!(s.errors(),1,"{:?}",reasons(&s));
+    assert_eq!(s.script_errors,0);
+}
+
+#[test]
+fn rejection_settled_by_another_user_keeps_its_original_owner() {
+    let code=r#""use flow";
+        let creator=null, reject;
+        async function main(vu){
+            if(creator===null){
+                creator=vu.id;
+                new Promise((resolve,fail)=>{reject=fail;});
+                await vu.sleep('50ms');
+            }else{
+                reject(new Error('belongs to creator'));
+                await vu.sleep('5ms');
+                await vu.get('/rejector-done');
+            }
+        }
+    "#.replace('\n',"\n            ");
+    let f=fixture(&format!("flows:\n  main:\n    steps:\n      - script:\n          inline: |\n            {code}\ntests: {{test: {{duration: 1m, flows: [{{flow: main, stages: [{{users: 2}}], loops: 1}}]}}}}\n"));
+    let summary=run(&f);
+    assert_eq!(summary.script_errors,1);assert_eq!(summary.errors(),0);
+    assert_eq!(paths(&f),vec!["/rejector-done"]);
+}

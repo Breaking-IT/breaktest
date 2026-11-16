@@ -439,6 +439,7 @@ fn transpile(
         bindings::Bindings::discover(&parsed.program, original_semantic.semantic.scoping());
     let mut scanner = Scan {
         receivers,
+        discarded_calls: std::collections::HashSet::new(),
         source,
         module,
         edits: vec![],
@@ -515,6 +516,7 @@ fn transpile(
 }
 
 struct Scan<'s> {
+    discarded_calls: std::collections::HashSet<(u32, u32)>,
     receivers: bindings::Bindings<'s>,
     source: &'s str,
     module: &'s str,
@@ -528,6 +530,13 @@ struct Scan<'s> {
 impl<'a> Visit<'a> for Scan<'_> {
     fn enter_node(&mut self, kind: AstKind<'a>) {
         match kind {
+            AstKind::ExpressionStatement(statement) => {
+                if let oxc_ast::ast::Expression::AwaitExpression(awaited) = &statement.expression {
+                    if let oxc_ast::ast::Expression::CallExpression(call) = &awaited.argument {
+                        self.discarded_calls.insert((call.span.start, call.span.end));
+                    }
+                }
+            }
             AstKind::Function(_) | AstKind::ArrowFunctionExpression(_) => self.depth += 1,
             AstKind::BindingIdentifier(binding)
                 if binding.name.starts_with("__bt")
@@ -586,6 +595,7 @@ impl<'a> Visit<'a> for Scan<'_> {
                         .contains(&method)
                     {
                         let index = if method == "request" { 2 } else { 1 };
+                        let discard = self.discarded_calls.contains(&(span.start, span.end));
                         let origin = serde_json::to_string(&[
                             "@ts".to_owned(),
                             self.module.to_owned(),
@@ -599,13 +609,13 @@ impl<'a> Visit<'a> for Scan<'_> {
                                 let arg = argument.span();
                                 self.edits
                                     .push((arg.start as usize, "__btSourceOptions(".into()));
-                                self.edits.push((arg.end as usize, format!(", {origin})")));
+                                self.edits.push((arg.end as usize, format!(", {origin}, {discard})")));
                             }
                         } else if let Some(argument) = call.arguments.get(index - 1) {
                             if !matches!(argument, oxc_ast::ast::Argument::SpreadElement(_)) {
                                 self.edits.push((
                                     argument.span().end as usize,
-                                    format!(", __btSourceOptions(undefined, {origin})"),
+                                    format!(", __btSourceOptions(undefined, {origin}, {discard})"),
                                 ));
                             }
                         }
@@ -641,7 +651,7 @@ impl<'a> Visit<'a> for Scan<'_> {
 }
 
 const HOST: &str = r#"
-const __btSourceOptions = (options, source) => ({...options, __source:source});
+const __btSourceOptions = (options, source, discard) => ({...options, __source:source, __discard:discard});
 const __btSecretReferences = new Set();
 const __host = Object.freeze({
  secret(name) { if(typeof name!=="string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new Error("Invalid secret binding name"); __btSecretReferences.add(name); return "${param(__bt_secret_"+name+")}"; },

@@ -257,6 +257,7 @@ impl<'p> User<'p> {
                             );
                             continue;
                         }
+                        let discard = options.get("__discard").and_then(Value::as_bool).unwrap_or(false) && after.is_none();
                         let shape = self.flow_shape(flow, &method, &path, &options);
                         let attempt = attempts.get(&retry).map(|a| a.0.clone());
                         let tx = (tx >= 0)
@@ -268,9 +269,16 @@ impl<'p> User<'p> {
                             let shape=match shape{Ok(s)=>s,Err(e)=>return(resolver,Settle::Reject(e),None)};
                             if let Some(limit)=&self.max_rate{self.throttle(limit).await;}
                             let mut handle=None;
+                            let mut responded=false;
                             let mut sample_failed=false;
                             let mut hook=|response:&crate::http::Response,problems:&mut Vec<String>|{
                                 let hook_started=Instant::now();
+                                responded=true;
+                                if discard {
+                                    if shape.request.response==Some(bt_plan::model::ResponsePolicy::Keep) && response.body.len()>16*1024*1024 { problems.push("retained response exceeds 16 MiB limit".into()); }
+                                    sample_failed=!problems.is_empty();
+                                    return None;
+                                }
                                 let extracted=shape.extracted.iter().map(|(n,s)|(n.clone(),self.vars.borrow().get(*s).cloned().flatten())).collect();
                                 let keep=shape.request.response==Some(bt_plan::model::ResponsePolicy::Keep);
                                 if keep&&response.body.len()>16*1024*1024{problems.push("retained response exceeds 16 MiB limit".into());}
@@ -282,15 +290,15 @@ impl<'p> User<'p> {
                             {
                                 let mut vars=self.vars.borrow_mut();
                                 if vars.len()<=shape.last_slot{vars.resize(shape.last_slot+1,None);}
-                                for (name,slot) in &shape.extracted { vars[*slot]=None; self.js_names.borrow_mut().insert(*slot,name.clone()); }
+                                for (name,slot) in shape.extracted.iter() { vars[*slot]=None; self.js_names.borrow_mut().insert(*slot,name.clone()); }
                             }
                             let request=self.request_with_hook(&shape.request,tx.as_deref().or(outer),Some(&mut hook));
                             let result=match attempt.as_ref(){Some(a)=>a.clone().scope(request).await,None=>request.await};
-                            let failed=sample_failed||handle.is_none()||result.is_err();
+                            let failed=sample_failed||!responded||result.is_err();
                             let abort=if attempt.is_some(){None}else if failed {
                                 if flow.phase=="setup"{Some(Abort::StopUser)}else{match ops.policy.get(){Some(0)=>None,Some(1)=>Some(Abort::NextIteration),Some(2)=>Some(Abort::StopUser),Some(3)=>Some(Abort::StopTest),_=>result.err()}}
                             }else{None};
-                            let value=if attempt.is_some()&&failed{Settle::Reject("AttemptFailed: request failed in retry".into())}else{match (handle,abort){(Some(h),None)=>Settle::Response(h),(_,Some(_))=>Settle::Reject("request failed; flow error policy closed the scope".into()),(None,None)=>Settle::Reject("TransportError: HTTP request failed before a usable response".into())}};
+                            let value=if attempt.is_some()&&failed{Settle::Reject("AttemptFailed: request failed in retry".into())}else if discard&&responded&&abort.is_none(){Settle::Undefined}else{match (handle,abort){(Some(h),None)=>Settle::Response(h),(_,Some(_))=>Settle::Reject("request failed; flow error policy closed the scope".into()),(None,None)=>Settle::Reject("TransportError: HTTP request failed before a usable response".into())}};
                             (resolver,value,abort)
                         }));
                     }
@@ -498,6 +506,7 @@ impl<'p> User<'p> {
                     "report",
                     "rec",
                     "__source",
+                    "__discard",
                     "timeout",
                     "followRedirects",
                     "version",
@@ -515,36 +524,36 @@ impl<'p> User<'p> {
                 }
             }
         }
-        let mut structural = o.clone();
-        if let Some(m) = structural.as_object_mut() {
-            m.insert(
-                "__bodyKind".into(),
-                Value::String(
-                    if o.get("json").is_some() || o.pointer("/body/json").is_some() {
-                        "json"
-                    } else if o.pointer("/body/form").is_some() {
-                        "form"
-                    } else {
-                        "other"
-                    }
-                    .into(),
-                ),
-            );
-            for key in ["name", "body", "json", "query", "__source", "rec"] {
-                m.remove(key);
-            }
-            if let Some(h) = m.get_mut("headers").and_then(Value::as_object_mut) {
-                for v in h.values_mut() {
-                    *v = Value::Null;
-                }
+        let mut structural = serde_json::Map::new();
+        if let Some(fields) = o.as_object() {
+            for (key, value) in fields {
+                if ["name", "body", "json", "query", "__source", "__discard", "rec"].contains(&key.as_str()) { continue; }
+                let value = if key == "headers" {
+                    Value::Object(value.as_object().unwrap().keys().map(|k| (k.clone(), Value::Null)).collect())
+                } else { value.clone() };
+                structural.insert(key.clone(), value);
             }
         }
-        let cache_key = (flow.id, format!("{method}:{}", structural));
+        structural.insert("__bodyKind".into(), Value::String(if o.get("json").is_some() || o.pointer("/body/json").is_some() { "json" } else if o.pointer("/body/form").is_some() { "form" } else { "other" }.into()));
+        let structural = Value::Object(structural);
+        let cache_key = (flow.id, method.to_owned(), structural);
         let cached = FLOW_SHAPES.with(|c| c.borrow().get(&cache_key).cloned());
         let mut shape = if let Some(shape) = cached {
             shape
         } else {
-            let shape = self.compile_flow_shape(flow, method, path, o)?;
+            let mut shape = self.compile_flow_shape(flow, method, path, o)?;
+            // Cache a structural template, never the first request's dynamic payload.
+            // Assertions/extractors are shared immutable slices when the template is cloned.
+            shape.request.body = Body::None;
+            shape.request.url = Tpl::literal("");
+            shape.request.name = Tpl::literal("");
+            shape.request.source_path.clear();
+            shape.request.rec = None;
+            if let Some(headers) = o.get("headers").and_then(Value::as_object) {
+                for (name, value) in &mut shape.request.headers {
+                    if headers.keys().any(|key| name.as_str().eq_ignore_ascii_case(key)) { *value = Tpl::literal(""); }
+                }
+            }
             FLOW_SHAPES.with(|c| {
                 let mut c = c.borrow_mut();
                 if c.len() >= 4096 {
@@ -748,8 +757,8 @@ impl<'p> User<'p> {
             query: Vec::new(),
             headers,
             body,
-            extract: extract.clone(),
-            checks: checks.clone(),
+            extract: extract.clone().into(),
+            checks: checks.clone().into(),
             timeout: parse_duration(o.get("timeout"))?.or(t.timeout),
             follow_redirects: o
                 .get("followRedirects")
@@ -775,7 +784,7 @@ impl<'p> User<'p> {
         };
         Ok(Shape {
             request,
-            extracted,
+            extracted: extracted.into(),
             last_slot,
         })
     }
@@ -788,11 +797,11 @@ fn scalar(v: &Value) -> String {
 #[derive(Clone)]
 struct Shape {
     request: Request,
-    extracted: Vec<(String, usize)>,
+    extracted: Rc<[(String, usize)]>,
     last_slot: usize,
 }
 
-thread_local! {static FLOW_SHAPES:RefCell<std::collections::HashMap<(u64,String),Shape>>=RefCell::default();}
+thread_local! {static FLOW_SHAPES:RefCell<std::collections::HashMap<(u64,String,Value),Shape>>=RefCell::default();}
 fn flow_body(
     o: &Value,
     headers: &mut Vec<(http::HeaderName, Tpl)>,

@@ -39,7 +39,7 @@ impl<'p> User<'p> {
     }
 
     pub(super) fn extract(&self, request: &Request, seen: &Seen, problems: &mut Vec<String>) {
-        for extractor in &request.extract {
+        for extractor in request.extract.iter() {
             let text = self.input_text(extractor.from, seen);
             let mut found: Vec<String> = Vec::new();
             // All/random and JMeter's numbered variables need the complete match set.
