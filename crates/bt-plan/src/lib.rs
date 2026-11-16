@@ -4,6 +4,7 @@ pub mod archive;
 pub mod diag;
 pub mod duration;
 pub mod functions;
+pub mod include;
 pub mod load;
 pub mod model;
 pub mod outline;

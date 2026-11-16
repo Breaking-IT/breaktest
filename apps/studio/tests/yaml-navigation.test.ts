@@ -101,7 +101,7 @@ test('go to definition: every reference kind in examples/shop resolves', async (
   assert.deepEqual(await at('flows/browse.yaml', 'call: home', 7), ['sharedBlock', 'shared/transactions/home.yaml', 4]);
   assert.deepEqual(await at('', 'flow: checkout', 7), ['flow', 'flows/checkout.yaml', 2]);
   assert.deepEqual(await at('', '{flow: browse', 8), ['flow', 'flows/browse.yaml', 4]);
-  assert.deepEqual(await at('', 'profile: acceptance', 10), ['profile', '', 50]);
+  assert.deepEqual(await at('', 'profile: acceptance', 10), ['profile', '', 52]);
   assert.deepEqual(await at('flows/checkout.yaml', 'data/customers.csv', 2), ['file', 'data/customers.csv', 1]);
   assert.deepEqual(await at('flows/checkout.yaml', 'scripts/iban.js', 2), ['file', 'scripts/iban.js', 1]);
   assert.deepEqual(await at('flows/checkout.yaml', '${orderId}', 3), ['variable', 'flows/checkout.yaml', 24]);
@@ -155,7 +155,7 @@ test('hover shows header sets, static values and where other variables come from
   const at = (kind: any, name: string) => hoverInfo({kind, name, from: 0, to: 0}, index, 'flows/checkout.yaml', label);
   assert.deepEqual(at('headerSet', 'json'), {title: 'Header set json', lines: ['Defined in shared/headers/json.yaml:2'], code: 'Content-Type: application/json'});
   assert.deepEqual(at('headerSet', 'api'), {title: 'Header set api', lines: ['Defined in shared/headers/api.yaml:4'], code: 'Accept: application/json'});
-  assert.deepEqual(at('profile', 'acceptance'), {title: 'Profile acceptance', lines: ['Defined in breaktest.yaml:50'], code: 'baseUrl: https://shop.acceptance.example'});
+  assert.deepEqual(at('profile', 'acceptance'), {title: 'Profile acceptance', lines: ['Defined in breaktest.yaml:52'], code: 'baseUrl: https://shop.acceptance.example'});
   assert.deepEqual(at('flow', 'checkout'), {title: 'Flow checkout', lines: ['Defined in flows/checkout.yaml:2', 'Name: Purchase']});
   assert.deepEqual(at('sharedBlock', 'home').title, 'Shared transaction home');
   // Hover on a `useHeaders` item in the open file shows the set's headers.

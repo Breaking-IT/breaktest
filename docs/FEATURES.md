@@ -22,18 +22,23 @@ JMeter: <element or function>
 JMeter: one .jmx with its CSV files and scripts beside it
 ```
 shop/
-  breaktest.yaml                  # version, name, tests and profiles
+  breaktest.yaml                  # version, name, tests and profiles; `include` names the files below
   flows/checkout.yaml             # one flow per file: name, setup, steps, teardown; id = file name
   shared/headers/api.yaml         # one header set per file: header name to value; `useHeaders: [api]`
   shared/transactions/home.yaml   # one shared transaction per file: steps; run with `call: home`
   data/  scripts/  recordings/  responses/
 ```
 A folder with a `breaktest.yaml` is a project. `bt check shop`, `bt run shop --test load` and
-Studio's Open folder take the folder or its `breaktest.yaml`. Flows, shared header sets and
-shared transactions are found in `flows/`, `shared/headers/` and `shared/transactions/`, so
-adding one never touches the manifest; they can still be written inline in `breaktest.yaml`
-(under `flows` and `shared`), but an id is used once. A YAML file directly in `shared/` is
-not read and is reported (`shared-layout`). Every relative path in a project (CSV
+Studio's Open folder take the folder or its `breaktest.yaml`. The manifest names the files of
+the project: `include: [flows/, shared/headers/, shared/transactions/]`. An entry is a folder
+(every YAML file directly in it, so adding one never touches the manifest), a pattern
+(`flows/checkout-*.yaml`) or a single file, relative to the manifest and inside the project.
+A file in `flows/` is a flow, in `shared/headers/` a header set, in `shared/transactions/` a
+shared transaction (elsewhere, its `$schema` line says which). Nothing is read that `include`
+does not cover: `bt check` warns for each file in those folders that is left out
+(`not-included`) and for an entry that matches nothing (`include-empty`). Flows and shared
+blocks can still be written inline in `breaktest.yaml` (under `flows` and `shared`), but an id
+is used once. Every relative path in a project (CSV
 files, scripts, uploads, `include`) is resolved from the project folder, whichever file it is
 written in. Diagnostics point at the file and line where the problem is. A single YAML file
 plan still works as before. Editor schemas: `bt schema`, `bt schema --flow`,

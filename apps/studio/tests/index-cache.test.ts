@@ -21,7 +21,7 @@ test('the project index answers the same from its cache, and follows a changed C
 });
 
 test('loading the index again reads only files whose stamp changed', async () => {
-  const disk: Record<string, string> = { '': 'version: 3\nname: P\n', 'flows/a.yaml': flow(1), 'flows/b.yaml': flow(2), 'data/users.csv': 'email\n' };
+  const disk: Record<string, string> = { '': 'version: 3\nname: P\ninclude: [flows/]\n', 'flows/a.yaml': flow(1), 'flows/b.yaml': flow(2), 'data/users.csv': 'email\n' };
   const stamps: Record<string, number> = { 'flows/a.yaml': 1, 'flows/b.yaml': 1, 'data/users.csv': 1 };
   const reads: string[] = [];
   const project: EditorProject = {

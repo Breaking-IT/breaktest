@@ -1,10 +1,13 @@
 // Where things a plan refers to are defined: header sets, shared transactions, flows, profiles,
 // variables and files, across the files of a project (plan format version 3, see
 // docs/PLAN-FORMAT-V3.md). Every place a definition can live is listed once, in LOCATIONS /
-// FOLDERS / REFERENCE_KEYS below; adjust those when the format changes and hover,
-// go-to-definition and completion follow.
+// REFERENCE_KEYS below (and, for a project's one-item-per-file folders, in `fileKind` of
+// yaml-schema.ts); adjust those when the format changes and hover, go-to-definition and
+// completion follow.
 import {isMap, isScalar, isSeq, parseDocument, type Node as YamlNode} from 'yaml';
 import {parsed} from './yaml-cache.ts';
+import {fileKind} from './yaml-schema.ts';
+import {includeCovers, includeEntries, isPatternOrFolder} from './project-include.ts';
 
 /** Named things, as paths from a file's root (`*` is any key). */
 export const LOCATIONS = {
@@ -20,9 +23,6 @@ export const LOCATIONS = {
   /** Value files (.yaml/.json/.xml: values; .csv or `{file: ...}`: columns) of a profile. */
   valueFiles: [['profiles', '*', 'files']],
 } as const;
-/** Project folders holding one item per file; the id is the file name. A header set file is a
- * mapping of header name to value, a shared transaction file holds `steps:`. */
-export const FOLDERS = {flow: 'flows/', headerSet: 'shared/headers/', sharedBlock: 'shared/transactions/'} as const;
 /** Keys whose value (or list items) names something defined elsewhere. */
 export const REFERENCE_KEYS: Record<string, RefKind> = {
   useHeaders: 'headerSet', call: 'sharedBlock', include: 'file', flow: 'flow', profile: 'profile', file: 'file',
@@ -111,6 +111,8 @@ export function referenceAt(text: string, pos: number): Reference | null {
   if (template && template.from >= hit.node.range[0] && template.to <= hit.node.range[1] + 1) return template;
   if (hit.key || !isScalar(hit.node) || hit.node.value === null || hit.node.value === '') return null;
   const kind = refKindFor(hit.path);
+  // A project's `include: [flows/, flows/*.yaml]`: a folder or a pattern is no file to open.
+  if (hit.path.length === 2 && hit.path[0] === 'include' && isPatternOrFolder(String(hit.node.value))) return null;
   return kind ? {kind, name: kind === 'file' ? normalizePath(String(hit.node.value)) : String(hit.node.value), from: hit.node.range[0], to: hit.node.range[1]} : null;
 }
 
@@ -164,8 +166,15 @@ function outsideBraces(text: string, stop: string): number {
   }
   return -1;
 }
-/** The id of an item stored one per file in a FOLDERS folder. */
-const idOf = (file: string, folder: string) => file.slice(folder.length).replace(/\.ya?ml$/i, '');
+/** The id of an item stored one per file: the file name without its extension. */
+const idOf = (file: string) => file.slice(file.lastIndexOf('/') + 1).replace(/\.ya?ml$/i, '');
+/** What a project file other than the manifest defines as a whole, by its `$schema` line or
+ * its folder (as the engine decides it). */
+function wholeFileKind(file: string, source: string): 'flow' | 'sharedBlock' | 'headerSet' | null {
+  if (!file) return null;
+  const kind = fileKind(file, source);
+  return kind === 'flow' ? 'flow' : kind === 'fragment' ? 'sharedBlock' : kind === 'headers' ? 'headerSet' : null;
+}
 const scriptNames = (code: string) => [...code.matchAll(/vars\.(?:set|put|putObject)\(\s*["'`]([^"'`]+)["'`]/g)].map((m) => m[1]);
 const EXTRACTORS = ['regex', 'jsonpath', 'header', 'css', 'xpath', 'boundary', 'from'];
 
@@ -305,13 +314,12 @@ function indexFile(file: string, source: string, all: Record<string, string>): F
       return {file, from, to, line: lineOf(from), ...extra};
     };
     // A header set file is a plain mapping of header name to value: nothing else in it.
-    if (file.startsWith(FOLDERS.headerSet)) {
-      definitions.push(at(doc.contents, {kind: 'headerSet', name: idOf(file, FOLDERS.headerSet), headers: pairsOf(doc.contents), detail: file}));
+    const whole = wholeFileKind(file, source);
+    if (whole === 'headerSet') {
+      definitions.push(at(doc.contents, {kind: 'headerSet', name: idOf(file), headers: pairsOf(doc.contents), detail: file}));
       return finish();
     }
-    for (const kind of ['flow', 'sharedBlock'] as const) {
-      if (file.startsWith(FOLDERS[kind])) definitions.push(at(doc.contents, {kind, name: idOf(file, FOLDERS[kind]), value: kind === 'flow' && isMap(doc.contents) ? text(doc.contents.get('name', true)) : undefined, detail: file}));
-    }
+    if (whole) definitions.push(at(doc.contents, {kind: whole, name: idOf(file), value: whole === 'flow' && isMap(doc.contents) ? text(doc.contents.get('name', true)) : undefined, detail: file}));
     for (const kind of ['headerSet', 'sharedBlock', 'flow', 'profile'] as const) {
       for (const pattern of LOCATIONS[kind]) for (const {node} of nodesAt(doc.contents, pattern)) {
         if (!isMap(node)) continue;
@@ -335,7 +343,7 @@ function indexFile(file: string, source: string, all: Record<string, string>): F
       }
     }
     for (const pattern of LOCATIONS.overrideVariables) for (const {node, matched} of nodesAt(doc.contents, pattern)) {
-      const flow = matched[0] ?? (file.startsWith(FOLDERS.flow) ? idOf(file, FOLDERS.flow) : undefined);
+      const flow = matched[0] ?? (whole === 'flow' ? idOf(file) : undefined);
       if (!isMap(node) || !flow) continue;
       for (const pair of node.items) {
         const name = text(pair.key);
@@ -430,9 +438,9 @@ export type EditorProject = {
   open(file: string, line: number): void | Promise<void>;
 };
 
-/** Whether a project file is YAML the plan is made of (the plan, flows, shared header sets and
- * transactions). */
-export const isPlanYaml = (file: string) => file === '' || (/\.ya?ml$/i.test(file) && Object.values(FOLDERS).some((folder) => file.startsWith(folder)));
+/** Whether a project file is YAML the plan is made of: the plan itself, and the flows, shared
+ * header sets and transactions its `include` list (`entries`) covers. */
+export const isPlanYaml = (file: string, entries: string[]) => file === '' || (/\.ya?ml$/i.test(file) && includeCovers(entries, file));
 
 /** `include`d YAML files a project's YAML names. */
 function includes(yaml: Record<string, string>): string[] {
@@ -473,7 +481,10 @@ export async function loadIndex(project: EditorProject | undefined, current: str
     const read = async (names: string[], into: Record<string, string>) => {
       await Promise.all(names.filter((f) => into[f] === undefined).map(async (f) => { try { into[f] = await readStamped(project, f); } catch { /* skipped */ } }));
     };
-    await read(['', ...project.files.filter(isPlanYaml)], yaml);
+    // The manifest says which files belong to the project: nothing else is read.
+    await read([''], yaml);
+    const entries = includeEntries(yaml[''] ?? '');
+    await read(project.files.filter((f) => isPlanYaml(f, entries)), yaml);
     for (let depth = 0; depth < 3; depth++) await read(includes(yaml), yaml);
     await read(contentFiles(yaml), contents);
   }
