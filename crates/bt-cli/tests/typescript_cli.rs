@@ -1,0 +1,525 @@
+//! End-to-end checks use the real CLI, V8, HTTP executor and JSON writer boundary.
+use std::{
+    io::{Read, Write},
+    net::TcpListener,
+    path::PathBuf,
+    process::{Command, Output},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+struct Fixture {
+    dir: PathBuf,
+    base: String,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+impl Fixture {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "bt-cli-ts-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let thread = std::thread::spawn(move || {
+            while !flag.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((mut socket, _)) => {
+                        std::thread::spawn(move || {
+                            socket
+                                .set_read_timeout(Some(Duration::from_secs(3)))
+                                .unwrap();
+                            let mut bytes = Vec::new();
+                            let mut byte = [0];
+                            while socket.read(&mut byte).unwrap_or(0) > 0 {
+                                bytes.push(byte[0]);
+                                if bytes.ends_with(b"\r\n\r\n") {
+                                    break;
+                                }
+                            }
+                            let request = String::from_utf8_lossy(&bytes);
+                            let n = request
+                                .lines()
+                                .find_map(|l| {
+                                    l.to_lowercase()
+                                        .strip_prefix("content-length:")
+                                        .and_then(|s| s.trim().parse::<usize>().ok())
+                                })
+                                .unwrap_or(0);
+                            let mut body = vec![0; n];
+                            let _ = socket.read_exact(&mut body);
+                            let response = if request.starts_with("GET /secret") {
+                                if request
+                                    .to_ascii_lowercase()
+                                    .contains("authorization: bearer fixture-runtime-only-token")
+                                {
+                                    r#"{"authenticated":true}"#
+                                } else {
+                                    r#"{"authenticated":false}"#
+                                }
+                            } else if request.starts_with("POST ") {
+                                r#"{"id":"order1"}"#
+                            } else {
+                                r#"{"products":[{"id":"p1"}],"ok":true}"#
+                            };
+                            let _ = write!(
+                                socket,
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                response.len(),
+                                response
+                            );
+                        });
+                    }
+                    Err(_) => std::thread::sleep(Duration::from_millis(2)),
+                }
+            }
+        });
+        Self {
+            dir,
+            base,
+            stop,
+            thread: Some(thread),
+        }
+    }
+    fn write(&self, name: &str, source: &str) {
+        let path = self.dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, source).unwrap();
+    }
+    fn bt(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_bt"))
+            .args(args)
+            .current_dir(&self.dir)
+            .output()
+            .unwrap()
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.thread.take().unwrap().join().unwrap();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+fn summary(output: &Output) -> serde_json::Value {
+    assert!(
+        !String::from_utf8_lossy(&output.stderr).contains("panicked"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find(|v| v["type"] == "summary")
+        .unwrap_or_else(|| {
+            panic!(
+                "no summary: {} {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            )
+        })
+}
+#[test]
+fn real_ts_modules_events_after_parallel_and_packed_execution() {
+    let f = Fixture::new();
+    f.write("flows/purchase.ts",r#"import {flow} from 'breaktest'; export default flow({name:'Purchase',onError:'continue'},async vu=>{await vu.transaction('Browse',async()=>{const [r]=await vu.parallel([()=>vu.get('/products',{name:'Products',extract:{id:{jsonpath:'$.products[0].id'}},check:{status:200},after(r,s){if(r.extracted.id!=='p1')s.fail('bad id');}}),()=>vu.get('/categories',{name:'Categories',check:{status:200}})],{concurrency:2});await vu.post('/checkout',{name:'Checkout',json:{id:r.extracted.id},check:{status:200}});});});"#);
+    f.write("breaktest.config.ts",&format!("import {{defineProject}} from 'breaktest';import purchase from './flows/purchase';export default defineProject({{profiles:{{local:{{http:{{baseUrl:{:?},responseTimeout:'2s'}}}}}},tests:{{smoke:{{duration:'3s',profile:'local',flows:[{{flow:purchase,loops:1}}]}}}}}});",f.base));
+    let output = f.bt(&["--format", "json", "validate", ".", "--test", "smoke"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let s = summary(&output);
+    assert_eq!(s["requests"], 3);
+    assert_eq!(s["errors"], 0);
+    let packed = f.bt(&["pack", ".", "--output", "project.btz"]);
+    assert!(
+        packed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&packed.stderr)
+    );
+    let output = f.bt(&[
+        "--format",
+        "json",
+        "validate",
+        "project.btz",
+        "--test",
+        "smoke",
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(summary(&output)["requests"], 3);
+}
+#[test]
+fn hook_failure_is_original_request_failure_before_json_publication() {
+    let f = Fixture::new();
+    f.write("flow.ts",&format!("import {{flow}} from 'breaktest';export default flow({{name:'Manual',onError:'continue'}},async vu=>{{await vu.get({:?},{{name:'Cart',check:{{status:200}},after(r,s){{s.fail('manual validation failure');}}}});}});",format!("{}/cart",f.base)));
+    let output = f.bt(&["--format", "json", "validate", "flow.ts"]);
+    assert!(!output.status.success());
+    let s = summary(&output);
+    assert_eq!(s["requests"], 1);
+    assert_eq!(s["errors"], 1);
+    let events: Vec<serde_json::Value> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .filter(|v: &serde_json::Value| v["type"] == "sample" && v["kind"] == "request")
+        .collect();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["status"], 200);
+    assert_eq!(events[0]["ok"], false);
+    assert!(
+        events[0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("manual validation failure")
+    );
+}
+#[test]
+fn static_check_does_not_evaluate_configuration() {
+    let f = Fixture::new();
+    f.write(
+        "flow.ts",
+        "throw new Error('must not run');export default {}; ",
+    );
+    let output = f.bt(&["check", "flow.ts", "--strict"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn emitted_legacy_after_fails_same_native_request() {
+    let f = Fixture::new();
+    let yaml = format!(
+        "version: 3\nname: Imported\nprofiles:\n  local: {{http: {{baseUrl: {:?}}}}}\nflows:\n  main:\n    onError: continue\n    steps:\n      - request:\n          name: Imported cart\n          path: /cart\n          rec: recording-cart\n          after:\n            - script: {{inline: 'response.ok = false; response.message = \"cart invalid\";'}}\ntests:\n  smoke: {{duration: 3s, profile: local, flows: [{{flow: main, loops: 1}}]}}\n",
+        f.base
+    );
+    let source = bt_recorder::typescript::from_yaml(&yaml).unwrap();
+    f.write("breaktest.config.ts", &source);
+    let output = f.bt(&["--format", "json", "validate", ".", "--test", "smoke"]);
+    assert!(!output.status.success());
+    let s = summary(&output);
+    assert_eq!(s["requests"], 1);
+    assert_eq!(s["errors"], 1);
+    let events: Vec<serde_json::Value> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .filter(|v: &serde_json::Value| v["type"] == "sample" && v["kind"] == "request")
+        .collect();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["status"], 200);
+    assert_eq!(events[0]["ok"], false);
+    assert!(
+        events[0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("cart invalid"),
+        "{}",
+        events[0]
+    );
+}
+
+#[test]
+fn curl_and_supported_k6_output_execute() {
+    let f = Fixture::new();
+    let curl = f.bt(&[
+        "import-curl",
+        &format!("curl {}/cart", f.base),
+        "--out",
+        "curl.ts",
+    ]);
+    assert!(
+        curl.status.success(),
+        "{}",
+        String::from_utf8_lossy(&curl.stderr)
+    );
+    let result = f.bt(&["--format", "json", "validate", "curl.ts"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(summary(&result)["requests"], 1);
+    f.write("source.js", &format!("import http from 'k6/http'; export const options={{vus:1,duration:'1s'}};export default function(){{http.get({:?});}}", format!("{}/cart", f.base)));
+    let converted = f.bt(&["import-k6", "source.js", "--out", "k6.ts"]);
+    assert!(
+        converted.status.success(),
+        "{}",
+        String::from_utf8_lossy(&converted.stderr)
+    );
+    let result = f.bt(&["--format", "json", "validate", "k6.ts"]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(summary(&result)["requests"], 1);
+}
+
+#[test]
+fn browser_bridge_confines_files_and_rejects_stale_saves() {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Child, Stdio};
+    struct Server(Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let f = Fixture::new();
+    let source = "import {flow} from 'breaktest';export default flow({name:'Smoke'},async vu=>{});";
+    f.write("breaktest.config.ts", source);
+    let mut server = Server(
+        Command::new(env!("CARGO_BIN_EXE_bt"))
+            .args(["studio", ".", "--no-open"])
+            .current_dir(&f.dir)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut line = String::new();
+    BufReader::new(server.0.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let authority = line
+        .trim()
+        .strip_prefix("BreakTest Studio: http://")
+        .unwrap();
+    let call = |route: &str, host: &str, value: serde_json::Value| {
+        let mut socket = std::net::TcpStream::connect(authority).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let body = value.to_string();
+        write!(socket, "POST /api/{route} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        // A rejected Host can close before consuming the request body. Read the
+        // declared response, not EOF (which may legitimately be a TCP reset).
+        let mut reader = BufReader::new(socket);
+        let mut response = String::new();
+        let mut length = None;
+        loop {
+            let mut line = String::new();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            response.push_str(&line);
+            if line == "\r\n" { break; }
+            if let Some((name, value)) = line.split_once(':') {
+                if name.eq_ignore_ascii_case("content-length") {
+                    length = Some(value.trim().parse::<usize>().unwrap());
+                }
+            }
+        }
+        let mut body = vec![0; length.expect("response content length")];
+        reader.read_exact(&mut body).unwrap();
+        response.push_str(std::str::from_utf8(&body).unwrap());
+        response
+    };
+    assert!(
+        call(
+            "read_file",
+            "attacker.invalid",
+            serde_json::json!({"path":"breaktest.config.ts"})
+        )
+        .starts_with("HTTP/1.1 403")
+    );
+    let traversal = call(
+        "read_file",
+        authority,
+        serde_json::json!({"path":"../outside"}),
+    );
+    assert!(traversal.contains("parent-directory paths are not allowed"));
+    let saved = call(
+        "save_plan",
+        authority,
+        serde_json::json!({"path":"breaktest.config.ts","expected":source,"text":format!("{source}\n// edited")}),
+    );
+    assert!(saved.starts_with("HTTP/1.1 200"), "{saved}");
+    let stale = call(
+        "save_plan",
+        authority,
+        serde_json::json!({"path":"breaktest.config.ts","expected":source,"text":"lost edit"}),
+    );
+    assert!(stale.contains("file changed on disk"));
+    assert!(
+        std::fs::read_to_string(f.dir.join("breaktest.config.ts"))
+            .unwrap()
+            .ends_with("// edited")
+    );
+}
+
+#[test]
+fn emitted_variables_and_inline_scripts_preserve_native_values() {
+    let f = Fixture::new();
+    let yaml = format!(
+        r#"version: 3
+name: Variables
+profiles:
+  local:
+    http: {{baseUrl: {:?}}}
+    variables: {{prefix: /cart}}
+flows:
+  main:
+    onError: continue
+    steps:
+      - request:
+          name: Variables
+          path: '${{prefix}}/${{suffix}}'
+          before:
+            - script: {{inline: 'vars.put("suffix", "ready");'}}
+          after:
+            - script: {{inline: 'if (vars.get("prefix") !== "/cart" || vars.get("suffix") !== "ready") throw new Error("lost vars"); vars.put("result", "done");'}}
+      - request:
+          path: '/${{result}}'
+tests:
+  smoke: {{duration: 3s, profile: local, flows: [{{flow: main, loops: 1}}]}}
+"#,
+        f.base
+    );
+    f.write(
+        "breaktest.config.ts",
+        &bt_recorder::typescript::from_yaml(&yaml).unwrap(),
+    );
+    let output = f.bt(&["--format", "json", "validate", ".", "--test", "smoke"]);
+    assert!(
+        output.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let s = summary(&output);
+    assert_eq!(s["requests"], 2);
+    assert_eq!(s["errors"], 0);
+    assert_eq!(s["scriptErrors"], 0);
+    let events: Vec<serde_json::Value> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .filter(|v: &serde_json::Value| v["type"] == "sample" && v["kind"] == "request")
+        .collect();
+    assert!(events[0]["url"].as_str().unwrap().ends_with("/cart/ready"));
+    assert!(events[1]["url"].as_str().unwrap().ends_with("/done"));
+}
+
+#[test]
+fn secret_bindings_stay_out_of_pack_and_bind_at_execution() {
+    let f = Fixture::new();
+    f.write("breaktest.config.ts", &format!(r#"import {{flow,defineProject,secret}} from 'breaktest';
+export const main=flow({{name:'Secrets'}},async vu=>{{
+ await vu.get('/secret',{{check:{{jsonpath:'$.authenticated',equals:'true'}}}});
+ await vu.get('/secret',{{headers:{{Authorization:'Bearer '+vu.secret('TOKEN')}},check:{{jsonpath:'$.authenticated',equals:'true'}},after(r,s){{if(!vu.secret('TOKEN'))s.fail('missing hook binding');}}}});
+}});
+export default defineProject({{secrets:['TOKEN'],profiles:{{local:{{http:{{baseUrl:{:?}}},headers:{{Authorization:'Bearer '+secret('TOKEN')}}}}}},tests:{{smoke:{{duration:'3s',profile:'local',flows:[{{flow:main,loops:1}}]}}}}}});
+"#,f.base));
+    let missing = f.bt(&["validate", ".", "--test", "smoke"]);
+    assert!(!missing.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("missing runtime secret binding: TOKEN")
+    );
+    f.write(
+        "runtime-secrets.json",
+        r#"{"TOKEN":"fixture-runtime-only-token"}"#,
+    );
+    let result = f.bt(&[
+        "--format",
+        "json",
+        "validate",
+        ".",
+        "--test",
+        "smoke",
+        "--secrets",
+        "runtime-secrets.json",
+    ]);
+    assert!(
+        result.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(summary(&result)["requests"], 2);
+    let packed = f.bt(&["pack", ".", "--output", "secret-project.btz"]);
+    assert!(
+        packed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&packed.stderr)
+    );
+    let archive = bt_plan::archive::Archive::open(&f.dir.join("secret-project.btz")).unwrap();
+    for file in archive.manifest.files.keys() {
+        assert!(
+            !String::from_utf8_lossy(
+                archive
+                    .get(if file == "plan.yaml" {
+                        &archive.manifest.entry
+                    } else {
+                        file.strip_prefix("files/").unwrap()
+                    })
+                    .unwrap()
+            )
+            .contains("fixture-runtime-only-token"),
+            "secret embedded in {file}"
+        );
+    }
+    let missing = f.bt(&["validate", "secret-project.btz", "--test", "smoke"]);
+    assert!(!missing.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("missing runtime secret binding: TOKEN")
+    );
+    let result = f.bt(&[
+        "--format",
+        "json",
+        "validate",
+        "secret-project.btz",
+        "--test",
+        "smoke",
+        "--secrets",
+        "runtime-secrets.json",
+    ]);
+    assert!(
+        result.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(summary(&result)["requests"], 2);
+}
+
+#[test]
+fn uncaught_script_error_fails_cli_without_fabricating_http_request() {
+    let f = Fixture::new();
+    f.write("flow.ts","import {flow} from 'breaktest';export default flow({name:'Broken'},async vu=>{throw new Error('script-only failure');});");
+    let output = f.bt(&["--format", "json", "validate", "flow.ts"]);
+    assert!(!output.status.success());
+    let s = summary(&output);
+    assert_eq!(s["requests"], 0);
+    assert_eq!(s["errors"], 0);
+    assert_eq!(s["scriptErrors"], 1);
+    let events: Vec<serde_json::Value> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    assert!(events.iter().any(|event| {
+        event["type"] == "diagnostic"
+            && event["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("script-only failure")
+    }));
+    assert!(
+        !events
+            .iter()
+            .any(|event| event["type"] == "sample" && event["kind"] == "request")
+    );
+}
