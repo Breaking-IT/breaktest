@@ -16,6 +16,10 @@
   import HeaderTable from "./HeaderTable.svelte";
   import HeaderGroups from "./HeaderGroups.svelte";
   import type { OutlineNode } from "./backend";
+  import RecordedMessage from "./RecordedMessage.svelte";
+  import type { Recorded } from "./recorded";
+  import { applyAddition, type ResponseActions } from "./response-actions";
+  import { onRequestTab } from "./inspector-tab";
 
   let { node, text, onEdit, api, planPath, outline = [], planText = text, folder = "", files = [], onOpenFile = () => {}, onSelectPath = () => {}, onFilesChanged }: {
     api: Backend; planPath: string; node: OutlineNode | null; text: string; onEdit: (text: string) => void;
@@ -49,13 +53,42 @@
   const doc = $derived(parsed(text));
   const base = $derived(node ? segments(node.path) : []);
   let jsonError = $state("");
-  const requestTabs = ["Parameters", "Body", "Headers", "Assertions", "Extractors", "Scripts", "Advanced"];
+  const RECORDED_TABS = ["Recorded request", "Recorded response"];
+  // The recording of the request (its `rec` id), read from the store beside the plan.
+  const rec = $derived(node?.kind === "request" ? show(get("rec")) : "");
+  let recorded = $state<{ id: string; read: Recorded | null; error: string } | null>(null);
+  $effect(() => {
+    const id = rec, plan = planPath;
+    if (!id) { recorded = null; return; }
+    if (recorded?.id === id && (recorded.read || recorded.error)) return;
+    recorded = { id, read: null, error: "" };
+    api.recordedRead(plan, id).then((read) => { if (rec === id) recorded = { id, read, error: "" }; }, (problem) => { if (rec === id) recorded = { id, read: null, error: String(problem) }; });
+  });
+  const requestTabs = $derived(["Parameters", "Body", "Headers", "Assertions", "Extractors", "Scripts", "Advanced", ...(rec ? RECORDED_TABS : [])]);
+  const tabDisabled = (tab: string) => RECORDED_TABS.includes(tab) && !recorded?.read;
+  const tabId = (tab: string) => tab.replace(/\s+/g, "-");
   let requestTab = $state("Parameters");
+  // A tab that went away (no recording on this request) falls back to the first.
+  $effect(() => { if (!requestTabs.includes(requestTab) || (tabDisabled(requestTab) && recorded?.error)) requestTab = "Parameters"; });
+  // The results ask for a tab after adding an assertion or an extractor.
+  $effect(() => onRequestTab((tab) => { requestTab = tab; }));
+  /** Right-click on the recorded response: added to this request as the form tabs would. */
+  const responseActions: ResponseActions = {
+    add: async (addition) => {
+      try {
+        const done = applyAddition(text, base, addition);
+        if (done.text !== text) onEdit(done.text);
+        return { ok: true, message: done.message };
+      } catch (error) { return { ok: false, message: error instanceof Error ? error.message : String(error) }; }
+    },
+    show: (tab) => { requestTab = tab; },
+  };
   function tabKeys(event: KeyboardEvent) {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
-    const index = requestTabs.indexOf(requestTab);
-    requestTab = requestTabs[event.key === "Home" ? 0 : event.key === "End" ? requestTabs.length - 1 : (index + (event.key === "ArrowRight" ? 1 : -1) + requestTabs.length) % requestTabs.length];
+    const tabs = requestTabs.filter((tab) => !tabDisabled(tab));
+    const index = tabs.indexOf(requestTab);
+    requestTab = tabs[event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length];
     const parent = (event.currentTarget as HTMLElement).parentElement;
     queueMicrotask(() => parent?.querySelector<HTMLButtonElement>(`[aria-selected="true"]`)?.focus());
   }
@@ -239,7 +272,7 @@
 
       <div class="request-tabs" role="tablist" aria-label="Request settings">
         {#each requestTabs as tab}
-          <button role="tab" id={`request-tab-${tab}`} aria-controls={`request-panel-${tab}`} aria-selected={requestTab === tab} tabindex={requestTab === tab ? 0 : -1} class:active={requestTab === tab} onclick={() => requestTab = tab} onkeydown={tabKeys}>{tab}{#if tabCount(tab)}<span class="badge">{tabCount(tab)}</span>{/if}</button>
+          <button role="tab" id={`request-tab-${tabId(tab)}`} aria-controls={`request-panel-${tabId(tab)}`} aria-selected={requestTab === tab} tabindex={requestTab === tab ? 0 : -1} class:active={requestTab === tab} disabled={tabDisabled(tab)} title={RECORDED_TABS.includes(tab) ? (recorded?.error ? `Recording ${rec} not found in the store beside the plan` : recorded?.read ? `As recorded (rec ${rec}); right-click selected response text to add an assertion or extractor` : "Reading the recording…") : undefined} onclick={() => requestTab = tab} onkeydown={tabKeys}>{tab}{#if tabCount(tab)}<span class="badge">{tabCount(tab)}</span>{/if}</button>
         {/each}
       </div>
       <div class="tab-panel" role="tabpanel" id="request-panel-Parameters" aria-labelledby="request-tab-Parameters" hidden={requestTab !== "Parameters"}>
@@ -311,6 +344,12 @@
       <SchemaForm {text} path={base} {onEdit} only={["response", "report", "encoding", "timeout", "connectTimeout", "keepAlive", "version", "followRedirects", "sourceAddress", "proxy", "hosts", "auth"]}/>
 
       </div>
+      {#if recorded?.read && RECORDED_TABS.includes(requestTab)}
+        <div class="tab-panel recorded" role="tabpanel" id={`request-panel-${tabId(requestTab)}`} aria-labelledby={`request-tab-${tabId(requestTab)}`}>
+          <p class="dim note">As recorded{recorded.read.source ? ` in ${recorded.read.source}` : ""} · rec <code>{rec}</code>. Read-only{requestTab === "Recorded response" ? "; select text and right-click to add an assertion or an extractor" : ""}.</p>
+          <RecordedMessage recorded={recorded.read} side={requestTab === "Recorded request" ? "request" : "response"} actions={responseActions} />
+        </div>
+      {/if}
     {:else if node.kind === "headerProfile"}
       <p class="dim note">A shared header set. Requests add it with <code>useHeaders: [{node.label}]</code>, after the profile's headers and before their own.</p>
       <HeaderTable {text} path={base} title={node.label} onEdit={onEdit}/>

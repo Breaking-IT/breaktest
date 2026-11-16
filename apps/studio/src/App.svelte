@@ -36,6 +36,8 @@
   import Backdrop from "./lib/Backdrop.svelte";
   import { readRecentPlans, storeRecentPlans, type RecentPlan } from "./lib/recent-plans";
   import type { EditorProject } from "./lib/yaml-refs";
+  import { applyAddition, type RequestEdit, type RequestEditResult } from "./lib/response-actions";
+  import { showRequestTab } from "./lib/inspector-tab";
 
   let recentPlans = $state<RecentPlan[]>(readRecentPlans());
   let opening = $state(false);
@@ -889,6 +891,32 @@
     if(node)void select(node);
   }
 
+  /** An edit asked for by the results (an assertion or extractor from a response, or showing
+   * a request's tab): the request's file comes into the editor and the edit goes in as a form
+   * edit does, so undo works. */
+  async function editRequest(edit: RequestEdit): Promise<RequestEditResult> {
+    const target = edit.target;
+    const find = () => findNode(checked.outline, "sourcePath" in target ? planKey(target.sourcePath) : nodeKey({ file: target.file || undefined, path: target.path }));
+    const node = find();
+    if (!node || node.kind !== "request") return { ok: false, message: "The request is no longer at that place in the plan; validate again." };
+    let message = "";
+    if (edit.add) {
+      try {
+        if ((node.file ?? "") !== activeFile) await switchFile(node.file ?? "");
+        const done = applyAddition(text, node.path, edit.add);
+        changed(done.text);
+        message = done.message;
+      } catch (error) { return { ok: false, message: error instanceof Error ? error.message : String(error) }; }
+    }
+    if (edit.show) {
+      clearTimeout(checkTimer); await recheck();
+      await select(find() ?? node);
+      view = "ui";
+      showRequestTab(edit.show);
+    }
+    return { ok: true, message };
+  }
+
   /** The node key of a place in the plan as the engine names it (`flows.<id>.steps…`,
    * `shared.transactions.<id>.steps…`), which in a project may be in the item's own file. */
   function planKey(target: string[]): string {
@@ -1177,7 +1205,7 @@
         {#if !textView}<div class="pane"><Inspector node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} api={api!} planPath={plan!} onEdit={changed} outline={checked.outline} planText={activeFile === "" ? text : others[plan!]?.text ?? ""} folder={base} files={(function all(list: FileEntry[]): string[] { return list.flatMap((f) => f.dir ? all(f.children) : [f.path]); })(files)} onOpenFile={(file) => void openFile(file)} onSelectPath={(target) => void selectPath(target)} onFilesChanged={() => void refreshFiles()} /></div>{/if}
       {/snippet}
       {#snippet chat()}<Assistant path={plan!} preview={isPreview} sync={syncAgent} onClose={()=>assistantOpen=false} onUndo={lastAgentEdit?.after===text ? ()=>{changed(lastAgentEdit!.before);lastAgentEdit=null;} : undefined} />{/snippet}
-      {#snippet results()}<Results {api} {plan} onNavigate={navigateSample} mode={runMode} {pending} {phase} {running} {samples} {ticks} {summary} {logs} {exitCode} />{/snippet}
+      {#snippet results()}<Results {api} {plan} onNavigate={navigateSample} onRequestEdit={editRequest} mode={runMode} {pending} {phase} {running} {samples} {ticks} {summary} {logs} {exitCode} />{/snippet}
     </Workspace>
     <footer class="status">
       <button class="ghost" onclick={nextProblem} disabled={checked.diagnostics.length === 0}>
