@@ -1,35 +1,40 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseDocument } from 'yaml';
-import { addInclude, ensureIncluded, includeCovers, includeEntries } from '../src/lib/project-include.ts';
+import { readFileSync } from 'node:fs';
+import { addInclude, ensureIncluded, includeCovers, includeEntries, removeInclude } from '../src/lib/project-include.ts';
+import { fileKind, schemaModeline } from '../src/lib/yaml-schema.ts';
 import { newProjectFiles } from '../src/lib/new-project.ts';
 import { clearProjectIndex, loadIndex, namesOf, referenceAt, type EditorProject } from '../src/lib/yaml-refs.ts';
 
-test('folders, patterns and single files cover files by name', () => {
-  const entries = ['flows/', 'shared/headers', 'shared/transactions/log*.yaml', 'extra/one.yaml', './deep/**/*.yaml'];
-  for (const file of ['flows/browse.yaml', 'flows/a.yml', 'shared/headers/api.yaml', 'shared/transactions/login.yaml', 'extra/one.yaml', 'deep/a/b/c.yaml']) assert.ok(includeCovers(entries, file), file);
-  for (const file of ['flows/sub/x.yaml', 'flows/readme.md', 'shared/transactions/home.yaml', 'extra/two.yaml', 'flows.yaml']) assert.ok(!includeCovers(entries, file), file);
+// The engine's tests run the same cases (crates/bt-plan/src/include.rs): both sides must give
+// exactly these results.
+const cases = JSON.parse(readFileSync(new URL('../../../crates/bt-plan/src/include-cases.json', import.meta.url), 'utf8'));
+const outcome = (run: () => string | null) => { try { return run(); } catch { return 'error'; } };
+
+test('shared cases: covering files by name', () => {
+  for (const {entries, yes, no} of cases.covers) {
+    for (const file of yes) assert.ok(includeCovers(entries, file), `${entries} covers ${file}`);
+    for (const file of no) assert.ok(!includeCovers(entries, file), `${entries} does not cover ${file}`);
+  }
+});
+
+test('shared cases: adding, ensuring and removing entries give the engine text', () => {
+  for (const {manifest, entry, result} of cases.add) assert.equal(outcome(() => addInclude(manifest, entry)), result, `add ${entry} to ${JSON.stringify(manifest)}`);
+  for (const {manifest, file, result} of cases.ensure) assert.equal(outcome(() => ensureIncluded(manifest, file)), result, `ensure ${file} in ${JSON.stringify(manifest)}`);
+  for (const {manifest, file, result} of cases.remove) assert.equal(outcome(() => removeInclude(manifest, file)), result, `remove ${file} from ${JSON.stringify(manifest)}`);
+});
+
+test('shared cases: a $schema line says what a file is', () => {
+  for (const {text, kind} of cases.modeline) assert.equal(schemaModeline(text), kind, JSON.stringify(text));
+  assert.equal(fileKind('parts/x.yaml', cases.modeline[0].text), 'flow');
+});
+
+test('entries are read from the list', () => {
   assert.deepEqual(includeEntries('version: 3\ninclude: [flows/, "flows/*.yaml"]\n'), ['flows/', 'flows/*.yaml']);
   assert.deepEqual(includeEntries('version: 3\ninclude:\n  - flows/\n  - shared/headers/\n'), ['flows/', 'shared/headers/']);
   assert.deepEqual(includeEntries('version: 3\n'), []);
   assert.deepEqual(includeEntries('version: [3\n'), []);
-});
-
-test('an entry is added to the list, comments and layout kept', () => {
-  const flow = '# Project\nversion: 3\nname: Shop # the shop\ninclude: [flows/] # what is read\n\n# Tests\ntests: {}\n';
-  assert.equal(addInclude(flow, 'shared/headers/'), flow.replace('[flows/]', '[flows/, shared/headers/]'));
-  const block = 'version: 3\ninclude:\n  - flows/\n  # the rest\n  - shared/headers/\ntests: {}\n';
-  assert.equal(addInclude(block, 'flows/*.yml'), block.replace('  - shared/headers/\n', '  - shared/headers/\n  - flows/*.yml\n'));
-  const none = '# Project\nversion: 3\nname: Shop\n\n# Tests: who runs what\ntests: {}\n';
-  assert.equal(addInclude(none, 'flows/'), '# Project\nversion: 3\nname: Shop\ninclude: [flows/]\n\n# Tests: who runs what\ntests: {}\n');
-  assert.throws(() => addInclude('version: 3\ninclude: flows/\n', 'x/'));
-});
-
-test('the folder of a new file is included once', () => {
-  const first = ensureIncluded('version: 3\nname: P\n', 'flows/new.yaml')!;
-  assert.equal(first, 'version: 3\nname: P\ninclude: [flows/]\n');
-  assert.equal(ensureIncluded(first, 'flows/other.yaml'), null);
-  assert.equal(ensureIncluded(first, 'shared/headers/api.yaml'), 'version: 3\nname: P\ninclude: [flows/, shared/headers/]\n');
 });
 
 test('a new project includes its flows folder; a first shared file adds its folder', () => {

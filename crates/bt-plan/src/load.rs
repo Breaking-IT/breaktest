@@ -56,9 +56,21 @@ pub struct Loaded {
     /// Ids of flows and shared blocks whose file could not be read; they stand in empty.
     pub unreadable: Vec<String>,
     buffers: Buffers,
+    /// Files in a project that exist but are not read, with why: not included, hidden, of an
+    /// unknown kind, an id used twice, or leading outside the project.
+    pub skipped: Vec<Skipped>,
     /// Files the plan names (CSV, scripts, bodies, uploads, certificates), found by the
     /// checker; includes are in `files`. `bt pack` packs these.
     pub references: Vec<FileRef>,
+}
+
+/// A file of a project that is not read.
+#[derive(Debug, Clone)]
+pub struct Skipped {
+    pub path: PathBuf,
+    /// The diagnostic said about it, for example `not-included`.
+    pub code: &'static str,
+    pub reason: String,
 }
 
 /// A file named in a plan, as written there.
@@ -108,6 +120,10 @@ impl Loaded {
         let info = &self.files[file];
         let (line, column) = info.source.as_ref().map(|s| s.position(path)).unwrap_or((0, 0));
         self.diagnostics.push(Diagnostic { severity, code, message: message.into(), file: info.path.clone(), line, column, path: display_path(path) });
+    }
+
+    fn skip(&mut self, path: &Path, code: &'static str, reason: &str) {
+        self.skipped.push(Skipped { path: path.to_path_buf(), code, reason: reason.to_owned() });
     }
 
     fn open(&mut self, path: &Path) -> usize {
@@ -317,7 +333,7 @@ pub fn load_text(path: &Path, text: Option<&str>) -> Loaded {
 pub fn load_buffers(path: &Path, buffers: Buffers) -> Loaded {
     let path = resolve(path);
     let buffers = buffers.into_iter().map(|(p, t)| (normalise(&p), t)).collect();
-    let mut loaded = Loaded { plan: None, files: Vec::new(), fragments: IndexMap::new(), diagnostics: Vec::new(), root: None, origins: Vec::new(), unreadable: Vec::new(), buffers, references: Vec::new() };
+    let mut loaded = Loaded { plan: None, files: Vec::new(), fragments: IndexMap::new(), diagnostics: Vec::new(), root: None, origins: Vec::new(), unreadable: Vec::new(), buffers, skipped: Vec::new(), references: Vec::new() };
     // A plan archive opens at its entry plan (a packed project at its manifest).
     let path = match crate::archive::entry_path(&path) {
         Ok(entry) => entry,
@@ -342,7 +358,9 @@ pub fn load_buffers(path: &Path, buffers: Buffers) -> Loaded {
                     // A flow file that cannot be read still exists: workloads naming it are not wrong.
                     let flow = loaded.decode::<Flow>(index).unwrap_or_else(|| { loaded.unreadable.push(id.clone()); Flow::empty() });
                     if plan.flows.contains_key(&id) {
-                        loaded.report(Severity::Error, "duplicate-flow", index, &[], format!("flow `{id}` is also written in {MANIFEST} or in another included file; a flow id is used once"));
+                        let reason = format!("flow `{id}` is also written in {MANIFEST} or in another included file; a flow id is used once");
+                        loaded.skip(&file, "duplicate-flow", &reason);
+                        loaded.report(Severity::Error, "duplicate-flow", index, &[], reason);
                         continue;
                     }
                     loaded.origins.push(Origin { prefix: vec!["flows".into(), id.clone()], file: index });
@@ -351,7 +369,9 @@ pub fn load_buffers(path: &Path, buffers: Buffers) -> Loaded {
                 Kind::Headers => {
                     let headers = loaded.decode::<IndexMap<String, String>>(index).unwrap_or_default();
                     if plan.shared.headers.contains_key(&id) {
-                        loaded.report(Severity::Error, "duplicate-headers", index, &[], format!("header set `{id}` is also written in {MANIFEST} or in another included file; an id is used once"));
+                        let reason = format!("header set `{id}` is also written in {MANIFEST} or in another included file; an id is used once");
+                        loaded.skip(&file, "duplicate-headers", &reason);
+                        loaded.report(Severity::Error, "duplicate-headers", index, &[], reason);
                         continue;
                     }
                     loaded.origins.push(Origin { prefix: vec!["shared".into(), "headers".into(), id.clone()], file: index });
@@ -360,7 +380,9 @@ pub fn load_buffers(path: &Path, buffers: Buffers) -> Loaded {
                 Kind::Fragment => {
                     let fragment = loaded.decode::<Fragment>(index).unwrap_or_else(|| { loaded.unreadable.push(id.clone()); Fragment { steps: Vec::new() } });
                     if plan.shared.transactions.contains_key(&id) {
-                        loaded.report(Severity::Error, "duplicate-fragment", index, &[], format!("shared transaction `{id}` is also written in {MANIFEST} or in another included file; an id is used once"));
+                        let reason = format!("shared transaction `{id}` is also written in {MANIFEST} or in another included file; an id is used once");
+                        loaded.skip(&file, "duplicate-fragment", &reason);
+                        loaded.report(Severity::Error, "duplicate-fragment", index, &[], reason);
                         continue;
                     }
                     loaded.origins.push(Origin { prefix: vec!["shared".into(), "transactions".into(), id.clone()], file: index });
@@ -371,10 +393,12 @@ pub fn load_buffers(path: &Path, buffers: Buffers) -> Loaded {
         // Nothing is read that the manifest does not include: say which files that leaves out.
         covered.sort();
         for folder in PROJECT_FOLDERS {
-            for file in yaml_files(&dir.join(folder), &loaded.buffers, false) {
+            for file in yaml_files(&dir.join(folder), &loaded.buffers, false).files {
                 if covered.binary_search(&file).is_err() {
                     let relative = slashed(file.strip_prefix(&dir).unwrap_or(&file));
-                    loaded.report(Severity::Warning, "not-included", 0, &["include".to_owned()], format!("`{relative}` is not included by {MANIFEST}, so it is not read; add `{folder}/` or the file to `include`"));
+                    let reason = format!("`{relative}` is not included by {MANIFEST}, so it is not read; add `{folder}/` or the file to `include`");
+                    loaded.skip(&file, "not-included", &reason);
+                    loaded.report(Severity::Warning, "not-included", 0, &["include".to_owned()], reason);
                 }
             }
         }
@@ -410,12 +434,13 @@ enum Kind { Flow, Headers, Fragment }
 
 /// The schema a file's `$schema=` modeline names, as editors read it:
 /// `# yaml-language-server: $schema=../schemas/flow.schema.json`.
-fn modeline(text: &str) -> Option<&'static str> {
+pub fn modeline(text: &str) -> Option<&'static str> {
     let mut end = text.len().min(600);
     while !text.is_char_boundary(end) { end -= 1; }
     let head = &text[..end];
     let rest = &head[head.find("$schema=")? + "$schema=".len()..];
-    let value = rest.split_whitespace().next()?;
+    // A fragment (`#/...`) or query after the file name does not change the schema.
+    let value = rest.split_whitespace().next()?.split(['#', '?']).next()?;
     let name = value.rsplit(['/', '\\']).next()?.strip_suffix(".schema.json")?;
     ["plan", "flow", "fragment", "headers"].into_iter().find(|kind| *kind == name)
 }
@@ -446,37 +471,84 @@ fn slashed(path: &Path) -> String {
 fn included_files(loaded: &mut Loaded, dir: &Path, include: &[String]) -> (Vec<(PathBuf, Kind)>, Vec<PathBuf>) {
     let mut out: Vec<(PathBuf, Kind)> = Vec::new();
     let mut covered: Vec<PathBuf> = Vec::new();
+    let mut hidden: Vec<(PathBuf, usize)> = Vec::new();
+    let manifest = normalise(&dir.join(MANIFEST));
+    // Links may point anywhere inside the project, not out of it.
+    let root = std::fs::canonicalize(on_disk(dir)).ok();
+    let escapes = |path: &Path| -> Option<PathBuf> {
+        let root = root.as_ref()?;
+        let real = std::fs::canonicalize(on_disk(path)).ok().or_else(|| {
+            let parent = std::fs::canonicalize(on_disk(path.parent()?)).ok()?;
+            Some(parent.join(path.file_name()?))
+        })?;
+        (!real.starts_with(root)).then_some(real)
+    };
     for (index, entry) in include.iter().enumerate() {
         let at = ["include".to_owned(), index.to_string()];
-        let files = match include_matches(dir, entry, &loaded.buffers) {
-            Ok(files) => files,
+        let listing = match include_matches(dir, entry, &loaded.buffers) {
+            Ok(listing) => listing,
             Err(message) => {
                 loaded.report(Severity::Error, "include-path", 0, &at, message);
                 continue;
             }
         };
+        if let Some(real) = listing.folder.as_deref().and_then(escapes) {
+            loaded.report(Severity::Error, "include-path", 0, &at, format!("include `{entry}` leads outside the project folder (to {}); a link may point only inside the project", real.display()));
+            continue;
+        }
+        // The manifest is the project, not one of its files.
+        let files: Vec<PathBuf> = listing.files.into_iter().filter(|file| *file != manifest).collect();
+        hidden.extend(listing.hidden.into_iter().map(|file| (file, index)));
         if files.is_empty() {
             loaded.report(Severity::Warning, "include-empty", 0, &at, format!("include `{entry}` matches no file"));
         }
         for file in files {
             if covered.contains(&file) { continue; }
             covered.push(file.clone());
+            let relative = slashed(file.strip_prefix(dir).unwrap_or(&file));
+            if let Some(real) = escapes(&file) {
+                let reason = format!("included file `{relative}` leads outside the project folder (to {}); a link may point only inside the project", real.display());
+                loaded.skip(&file, "include-path", &reason);
+                loaded.report(Severity::Error, "include-path", 0, &at, reason);
+                continue;
+            }
             let text = loaded.buffers.get(&file).cloned().or_else(|| crate::archive::read_to_string(&file).ok());
             match kind_of(file.strip_prefix(dir).unwrap_or(&file), text.as_deref()) {
                 Ok(kind) => out.push((file, kind)),
                 Err(why) => {
-                    let relative = slashed(file.strip_prefix(dir).unwrap_or(&file));
-                    loaded.report(Severity::Error, "include-kind", 0, &at, format!("cannot tell what included file `{relative}` is: {why}"));
+                    let reason = format!("cannot tell what included file `{relative}` is: {why}");
+                    loaded.skip(&file, "include-kind", &reason);
+                    loaded.report(Severity::Error, "include-kind", 0, &at, reason);
                 }
             }
         }
     }
+    // A folder or pattern leaves hidden files out; say so, as they look included.
+    let mut said: Vec<PathBuf> = Vec::new();
+    for (file, index) in hidden {
+        if covered.contains(&file) || said.contains(&file) { continue; }
+        said.push(file.clone());
+        let relative = slashed(file.strip_prefix(dir).unwrap_or(&file));
+        let reason = format!("`{relative}` is not included by {MANIFEST}, so it is not read: its name starts with `.`, and a folder or pattern leaves hidden files out; name the file in `include` to read it");
+        loaded.skip(&file, "not-included", &reason);
+        loaded.report(Severity::Warning, "not-included", 0, &["include".to_owned(), index.to_string()], reason);
+    }
     (out, covered)
+}
+
+/// What an `include` entry lists.
+struct Listing {
+    /// The YAML files it names.
+    files: Vec<PathBuf>,
+    /// Hidden YAML files (`.name.yaml`) a folder or pattern leaves out.
+    hidden: Vec<PathBuf>,
+    /// The folder a folder entry or pattern lists.
+    folder: Option<PathBuf>,
 }
 
 /// The files one `include` entry names: a folder (every YAML file directly in it), a pattern
 /// (`flows/checkout-*.yaml`, `**` across folders) or one file.
-fn include_matches(dir: &Path, entry: &str, buffers: &Buffers) -> Result<Vec<PathBuf>, String> {
+fn include_matches(dir: &Path, entry: &str, buffers: &Buffers) -> Result<Listing, String> {
     let text = entry.replace('\\', "/");
     let drive = text.as_bytes().get(1) == Some(&b':');
     if text.trim().is_empty() {
@@ -486,55 +558,99 @@ fn include_matches(dir: &Path, entry: &str, buffers: &Buffers) -> Result<Vec<Pat
         return Err(format!("include `{entry}` must stay inside the project folder: a path relative to {MANIFEST}, without `..`"));
     }
     let parts: Vec<&str> = text.split('/').filter(|part| !part.is_empty() && *part != ".").collect();
-    let relative = parts.join("/");
     let is_pattern = |part: &str| part.contains(['*', '?']);
     if let Some(first) = parts.iter().position(|part| is_pattern(part)) {
         // Only the folder before the first wildcard is listed.
-        let base = parts[..first].iter().fold(dir.to_path_buf(), |path, part| path.join(part));
+        let base = real_case(dir, &parts[..first]);
         let deep = first + 1 < parts.len() || parts[first].contains("**");
-        return Ok(yaml_files(&base, buffers, deep).into_iter().filter(|file| crate::pack::matches(&relative, &slashed(file.strip_prefix(dir).unwrap_or(file)))).collect());
+        let pattern = base.strip_prefix(dir).map(slashed).unwrap_or_default().split('/').filter(|part| !part.is_empty()).chain(parts[first..].iter().copied()).collect::<Vec<_>>().join("/");
+        let listing = yaml_files(&base, buffers, deep);
+        let matching = |files: Vec<PathBuf>| files.into_iter().filter(|file| crate::pack::matches(&pattern, &slashed(file.strip_prefix(dir).unwrap_or(file)))).collect();
+        return Ok(Listing { files: matching(listing.files), hidden: matching(listing.hidden), folder: Some(base) });
     }
-    let path = normalise(&dir.join(&relative));
+    let path = real_case(dir, &parts);
     let folder = yaml_files(&path, buffers, false);
-    if text.ends_with('/') || relative.is_empty() || !folder.is_empty() || is_folder(&path) {
-        return Ok(folder);
+    if text.ends_with('/') || parts.is_empty() || !folder.files.is_empty() || !folder.hidden.is_empty() || is_folder(&path) {
+        return Ok(Listing { folder: Some(path), ..folder });
     }
-    Ok(if buffers.contains_key(&path) || crate::archive::is_file(&path) { vec![path] } else { Vec::new() })
+    if path == normalise(&dir.join(MANIFEST)) {
+        return Err(format!("include `{entry}` is {MANIFEST} itself: `include` names the other files of the project"));
+    }
+    let files = if buffers.contains_key(&path) || crate::archive::is_file(&path) { vec![path] } else { Vec::new() };
+    Ok(Listing { files, hidden: Vec::new(), folder: None })
+}
+
+/// `dir` joined with `parts`, each part spelled as the folder on disk spells it: on a file system
+/// that ignores case, `Flows/Main.yaml` is `flows/main.yaml`. Parts not on disk stay as written.
+fn real_case(dir: &Path, parts: &[&str]) -> PathBuf {
+    let mut path = normalise(dir);
+    for part in parts {
+        let name = if crate::archive::find(&path.join(part)).is_some() {
+            None
+        } else {
+            let names: Vec<String> = std::fs::read_dir(on_disk(&path)).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+            if names.iter().any(|name| name == part) { None } else { names.into_iter().find(|name| name.to_lowercase() == part.to_lowercase()) }
+        };
+        path.push(name.as_deref().unwrap_or(part));
+    }
+    path
+}
+
+/// A folder as the file system takes it: an empty path (the folder of a manifest named
+/// without one, `bt check breaktest.yaml`) is the current folder.
+fn on_disk(path: &Path) -> &Path {
+    if path.as_os_str().is_empty() { Path::new(".") } else { path }
 }
 
 fn is_folder(path: &Path) -> bool {
     match crate::archive::find(path) {
         Some((archive, folder)) => archive.files().any(|file| file.strip_prefix(folder.as_str()).is_some_and(|rest| rest.starts_with('/'))),
-        None => path.is_dir(),
+        None => on_disk(path).is_dir(),
     }
 }
 
-/// The YAML files directly in `dir` (or anywhere under it when `deep`), sorted by path.
-/// Files only in `buffers` (new, not saved yet) count too; hidden files and folders do not.
-fn yaml_files(dir: &Path, buffers: &Buffers, deep: bool) -> Vec<PathBuf> {
-    fn walk(dir: &Path, deep: bool, out: &mut Vec<PathBuf>) {
-        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if entry.file_name().to_string_lossy().starts_with('.') { continue; }
-            match entry.file_type() {
-                Ok(kind) if kind.is_dir() => if deep { walk(&path, deep, out) },
-                _ => if path.is_file() { out.push(path) },
-            }
-        }
-    }
+/// Whether a file name ends in `.yaml` or `.yml`, in any case.
+pub fn is_yaml(path: &Path) -> bool {
+    path.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("yaml") || x.eq_ignore_ascii_case("yml"))
+}
+
+/// The YAML files directly in `dir` (or anywhere under it when `deep`), sorted by path. Files
+/// only in `buffers` (new, not saved yet) and in a packed project count too. Hidden files and
+/// folders (named `.something`) are left out the same way for all of them: hidden files directly
+/// in a listed folder are returned apart, those in hidden folders not at all.
+fn yaml_files(dir: &Path, buffers: &Buffers, deep: bool) -> Listing {
     let dir = normalise(dir);
-    let inside = |rest: &Path| deep || rest.components().count() == 1;
     let mut found: Vec<PathBuf> = Vec::new();
     match crate::archive::find(&dir) {
         // A packed project: its files under this folder of the archive.
-        Some((archive, folder)) => found.extend(archive.files().map(|file| archive.path.join(file)).filter(|file| !folder.starts_with("..") && file.strip_prefix(archive.path.join(&folder)).is_ok_and(inside))),
-        None => walk(&dir, deep, &mut found),
+        Some((archive, folder)) => found.extend(archive.files().map(|file| archive.path.join(file)).filter(|file| !folder.starts_with("..") && file.strip_prefix(archive.path.join(&folder)).is_ok())),
+        None => {
+            fn walk(dir: &Path, deep: bool, out: &mut Vec<PathBuf>) {
+                for entry in std::fs::read_dir(on_disk(dir)).into_iter().flatten().flatten() {
+                    let path = dir.join(entry.file_name());
+                    match entry.file_type() {
+                        Ok(kind) if kind.is_dir() => if deep && !entry.file_name().to_string_lossy().starts_with('.') { walk(&path, deep, out) },
+                        _ => if path.is_file() { out.push(path) },
+                    }
+                }
+            }
+            walk(&dir, deep, &mut found);
+        }
     }
-    found.extend(buffers.keys().filter(|file| file.strip_prefix(&dir).is_ok_and(inside)).cloned());
-    let mut files: Vec<PathBuf> = found.iter().map(|file| normalise(file)).filter(|file| file.extension().is_some_and(|x| x == "yaml" || x == "yml")).collect();
-    files.sort();
-    files.dedup();
-    files
+    found.extend(buffers.keys().filter(|file| file.strip_prefix(&dir).is_ok()).cloned());
+    let mut listing = Listing { files: Vec::new(), hidden: Vec::new(), folder: None };
+    for file in found.iter().map(|file| normalise(file)) {
+        let Ok(rest) = file.strip_prefix(&dir) else { continue };
+        let names: Vec<String> = rest.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
+        let Some((name, folders)) = names.split_last() else { continue };
+        if !is_yaml(&file) || (!deep && !folders.is_empty()) || folders.iter().any(|folder| folder.starts_with('.')) { continue; }
+        if name.starts_with('.') { listing.hidden.push(file) } else { listing.files.push(file) }
+    }
+    for list in [&mut listing.files, &mut listing.hidden] {
+        list.sort();
+        list.dedup();
+    }
+    listing
 }
 
 fn load_fragment(loaded: &mut Loaded, from: usize, file: &str, at: &[String], stack: &mut Vec<PathBuf>) {

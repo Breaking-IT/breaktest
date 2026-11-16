@@ -3,9 +3,11 @@
 use super::*;
 
 impl User<'_> {
-    /// Waits for this user's next turn under a rate limit. A validation run does not wait.
+    /// Waits for this user's next turn under a rate limit. A validation run does not wait,
+    /// unless it waits for pauses (`bt validate --think-time`). A workload's `maxRate` never
+    /// reaches a validation run: its users carry none.
     pub(super) async fn throttle(&self, limit: &Throttle) {
-        if self.verbose {
+        if self.skips_pauses() {
             return;
         }
         let now = clock();

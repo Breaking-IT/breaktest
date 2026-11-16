@@ -13,11 +13,24 @@ export type Schema = Record<string, any>;
 export type FileKind = 'plan' | 'flow' | 'fragment' | 'headers';
 export const schemas: Record<FileKind, Schema> = {plan, flow, fragment, headers};
 
+/** The schema a file's `$schema=` modeline names, as the engine reads it (load.rs `modeline`):
+ * the file name of the first `$schema=` value in the first 600 characters, before any `#` or
+ * `?`, is `<kind>.schema.json`. */
+export function schemaModeline(text: string): FileKind | null {
+  const head = text.slice(0, 600);
+  const at = head.indexOf('$schema=');
+  if (at < 0) return null;
+  const value = (head.slice(at + '$schema='.length).trimStart().match(/^\S*/)?.[0] ?? '').split(/[#?]/)[0];
+  const name = value.split(/[/\\]/).pop() ?? '';
+  const kind = name.endsWith('.schema.json') ? name.slice(0, -'.schema.json'.length) : '';
+  return (['plan', 'flow', 'fragment', 'headers'] as const).find((k) => k === kind) ?? null;
+}
+
 /** Which schema a file follows: its `$schema=` modeline, else its folder in a project
  * (`flows/`, `shared/transactions/`, `shared/headers/`). */
 export function fileKind(file: string | undefined, text = ''): FileKind {
-  const modeline = text.slice(0, 600).match(/\$schema=\S*?\b(plan|flow|fragment|headers)\.schema\.json/);
-  if (modeline) return modeline[1] as FileKind;
+  const modeline = schemaModeline(text);
+  if (modeline) return modeline;
   if (file && /(^|\/)flows\/[^/]+\.ya?ml$/i.test(file)) return 'flow';
   if (file && /(^|\/)shared\/transactions\/[^/]+\.ya?ml$/i.test(file)) return 'fragment';
   if (file && /(^|\/)shared\/headers\/[^/]+\.ya?ml$/i.test(file)) return 'headers';

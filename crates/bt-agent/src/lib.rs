@@ -702,12 +702,13 @@ impl Server {
         let whole = bt_plan::model::Plan { include: Vec::new(), ..whole.clone() };
         self.file_problems(&plan, &bt_plan::write::yaml(&serde_json::to_value(&whole).map_err(err)?))
     }
-    /// The YAML files of the open project: the manifest, and the flows, shared transactions
-    /// and header sets it includes.
+    /// The YAML files of the open project, as Studio shows it (its unsaved text counts): the
+    /// manifest, the flows, shared transactions and header sets it reads, and then the files that
+    /// exist but are not read (`"loaded": false`), with the diagnostic code and why.
     fn project_files(&self) -> Vec<Value> {
         let Some(root) = &self.project else { return Vec::new() };
         let mut out = vec![json!({"file":bt_plan::load::MANIFEST,"kind":"manifest"})];
-        let loaded = bt_plan::load(&root.join(bt_plan::load::MANIFEST));
+        let loaded = self.checked(None).unwrap_or_else(|_| bt_plan::load(&root.join(bt_plan::load::MANIFEST)));
         for (section, kind) in [("flows", "flow"), ("transactions", "shared"), ("headers", "headers")] {
             let mut files: Vec<(String, String)> = loaded.origins.iter()
                 .filter(|origin| origin.prefix[origin.prefix.len() - 2] == section)
@@ -716,7 +717,27 @@ impl Server {
             files.sort();
             out.extend(files.into_iter().map(|(file, id)| json!({"file":file,"kind":kind,"id":id})));
         }
+        let base = loaded.root.clone().unwrap_or_default();
+        let mut skipped: Vec<(String, &str, &str)> = loaded.skipped.iter()
+            .map(|s| (s.path.strip_prefix(&base).unwrap_or(&s.path).to_string_lossy().replace('\\', "/"), s.code, s.reason.as_str()))
+            .collect();
+        skipped.sort();
+        skipped.dedup_by(|a, b| a.0 == b.0);
+        out.extend(skipped.into_iter().map(|(file, code, reason)| json!({"file":file,"loaded":false,"code":code,"reason":reason})));
         out
+    }
+    /// The manifest of the open project: its text as Studio shows it, and whether it may be
+    /// written on disk now. It may when Studio holds no change to it: not open there, or open
+    /// with the text that is on disk. Unsaved text in Studio is never written over.
+    fn manifest_doc(&self, root: &Path) -> Result<(PathBuf, String, bool)> {
+        let manifest = root.join(bt_plan::load::MANIFEST);
+        let (text, doc) = self.read_doc(&manifest)?;
+        let writable = match doc {
+            Doc::Disk => true,
+            Doc::Live => read(&manifest).is_ok_and(|saved| saved == text),
+            Doc::Unsaved => false,
+        };
+        Ok((manifest, text, writable))
     }
     /// Tells Studio that files changed on disk, so it shows them; best effort.
     fn notify_studio(&self, files: &[&Path]) {
@@ -771,12 +792,16 @@ impl Server {
         if path.exists() {
             return Err(format!("{file} already exists; edit it with the node tools and file: \"{file}\""));
         }
-        // A file the manifest does not include is not read: its folder goes into `include`.
-        let manifest = root.join(bt_plan::load::MANIFEST);
-        let (manifest_text, manifest_doc) = self.read_doc(&manifest)?;
-        let including = bt_plan::include::ensure(&manifest_text, file)?;
-        if including.is_some() && manifest_doc != Doc::Disk {
-            return Err(format!("{} does not include `{folder}/`, so {file} would not be read, and it has unsaved changes in Studio; add `{folder}/` to its `include` list with the node tools (or ask the user to save it), then retry", bt_plan::load::MANIFEST));
+        // A file the manifest does not include is not read: it goes into `include` (its folder,
+        // unless the list names single files or patterns there).
+        let (manifest, manifest_text, writable) = self.manifest_doc(&root)?;
+        let entry = bt_plan::include::entry_for(&bt_plan::include::entries(&manifest_text), file);
+        let including = match &entry {
+            Some(entry) => Some(bt_plan::include::add(&manifest_text, entry)?),
+            None => None,
+        };
+        if let Some(entry) = entry.as_ref().filter(|_| !writable) {
+            return Err(format!("{} does not include {file}, so it would not be read, and it has unsaved changes in Studio; add `{entry}` to its `include` list with the node tools (or ask the user to save it), then retry", bt_plan::load::MANIFEST));
         }
         let before = self.problems(None).unwrap_or_default();
         if let Some(next) = &including {
@@ -803,7 +828,7 @@ impl Server {
         }
         let loaded = self.checked(None)?;
         let diagnostics: Vec<_> = loaded.diagnostics.iter().filter(|d| d.file == path).collect();
-        Ok(json!({"status":"created","file":file,"included":including.map(|_| format!("added `{folder}/` to `include` in {}", bt_plan::load::MANIFEST)),"diagnostics":diagnostics}))
+        Ok(json!({"status":"created","file":file,"included":entry.map(|entry| format!("added `{entry}` to `include` in {}", bt_plan::load::MANIFEST)),"diagnostics":diagnostics}))
     }
     /// Removes a flow, shared transaction or header set file of a project.
     fn file_delete(&self, args: &Value) -> Result<Value> {
@@ -820,10 +845,26 @@ impl Server {
         if string(args, "expectedText")? != text {
             return Err("Document changed; read it again before deleting".into());
         }
+        // An `include` entry naming just this file would name nothing: it goes too. Folders
+        // and patterns stay.
+        let (manifest, manifest_text, writable) = self.manifest_doc(&root)?;
+        let unlisted = bt_plan::include::remove(&manifest_text, &relative).unwrap_or(None);
+        if unlisted.is_some() && !writable {
+            return Err(format!("{} names {relative} in its `include` list and has unsaved changes in Studio; remove the entry with the node tools (or ask the user to save it), then retry", bt_plan::load::MANIFEST));
+        }
         fs::remove_file(&path).map_err(err)?;
-        self.notify_studio(&[&path]);
+        if let Some(next) = &unlisted {
+            atomic_write(&manifest, next)?;
+            self.notify_studio(&[&manifest, &path]);
+        } else {
+            self.notify_studio(&[&path]);
+        }
         let loaded = self.checked(None)?;
-        Ok(json!({"status":"deleted","file":relative,"diagnostics":loaded.diagnostics}))
+        let mut deleted = json!({"status":"deleted","file":relative,"diagnostics":loaded.diagnostics});
+        if unlisted.is_some() {
+            deleted["included"] = json!(format!("removed `{relative}` from `include` in {}", bt_plan::load::MANIFEST));
+        }
+        Ok(deleted)
     }
     pub fn call(&mut self, name: &str, args: &Value) -> Result<Value> {
         match name {
@@ -906,7 +947,7 @@ impl Server {
                 let q = string(args, "query")?;
                 // In a project, without `file`: every file of it.
                 let files: Vec<PathBuf> = match (&self.project, args.get("file").and_then(Value::as_str)) {
-                    (Some(root), None) => self.project_files().iter().filter_map(|f| f["file"].as_str()).map(|f| root.join(f)).collect(),
+                    (Some(root), None) => self.project_files().iter().filter(|f| f["loaded"] != false).filter_map(|f| f["file"].as_str()).map(|f| root.join(f)).collect(),
                     _ => vec![self.target(args)?],
                 };
                 let mut matches = Vec::new();
@@ -1790,7 +1831,7 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
     let mut out = vec![
         tool(
             "plan_open",
-            "Open a plan inside the configured folder: a plan file, or a project (a folder with breaktest.yaml, or that file). Returns the latest Studio buffer or file text of the plan, or of `file` of a project; for a project also its files (manifest, flows/, shared/).",
+            "Open a plan inside the configured folder: a plan file, or a project (a folder with breaktest.yaml, or that file). Returns the latest Studio buffer or file text of the plan, or of `file` of a project; for a project also its files (manifest, flows/, shared/), and files that exist but are not read (`loaded: false`, with `code` and `reason`: not included by the manifest, an unknown kind, an id used twice).",
             json!({"path":s,"file":s}),
             &["path"],
         ),
@@ -1850,13 +1891,13 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         ),
         tool(
             "file_create",
-            "Project only: create a flow (flows/<id>.yaml: name, steps, setup, teardown), a shared transaction (shared/transactions/<id>.yaml: steps, run with `call: <id>`) or a header set (shared/headers/<id>.yaml: header names and values, added with `useHeaders: [<id>]`). The id is the file name. Returns the new file's diagnostics.",
+            "Project only: create a flow (flows/<id>.yaml: name, steps, setup, teardown), a shared transaction (shared/transactions/<id>.yaml: steps, run with `call: <id>`) or a header set (shared/headers/<id>.yaml: header names and values, added with `useHeaders: [<id>]`). The id is the file name. A file the manifest's `include` list does not cover is added to it (its folder, or the file when the list names single files or patterns in that folder). Returns the new file's diagnostics.",
             json!({"file":s,"text":s}),
             &["file", "text"],
         ),
         tool(
             "file_delete",
-            "Project only: delete a flow, shared transaction or header set file. expectedText is its current text. Tests, calls or requests that still name it show up in the returned diagnostics.",
+            "Project only: delete a flow, shared transaction or header set file. expectedText is its current text. An `include` entry naming exactly this file is removed from the manifest. Tests, calls or requests that still name it show up in the returned diagnostics.",
             json!({"file":s,"expectedText":s}),
             &["file", "expectedText"],
         ),

@@ -980,7 +980,8 @@ fn packed_plan_opens_checks_and_validates_read_only() {
     f.write("plan.yaml", &RUN_PLAN.replace("- think: 1ms", "- include: fragment.yaml"));
     bt_plan::pack::pack(&f.path.join("plan.yaml"), &bt_plan::pack::Options { output: Some(f.path.join("shop.btz")), ..Default::default() }).unwrap();
     fs::remove_file(f.path.join("fragment.yaml")).unwrap();
-    let exe = fake_engine(&f, "echo \"$2\" > args.txt");
+    // Written whole, then renamed into place: the test reads it as soon as it exists.
+    let exe = fake_engine(&f, "echo \"$2\" > args.tmp && mv args.tmp args.txt");
     let mut server = Server::new(&f.path, exe, false, false).unwrap();
     let opened = server.call("plan_open", &json!({"path":"shop.btz"})).unwrap();
     assert!(opened["text"].as_str().unwrap().contains("include: fragment.yaml"), "{opened}");
@@ -1149,4 +1150,107 @@ fn feature_doc_and_schema_answer_in_parts() {
     let request = server.call("schema", &json!({"definition":"Request"})).unwrap();
     assert!(request["schema"]["properties"]["rec"].is_object());
     assert!(server.call("guide", &json!({})).unwrap()["markdown"].as_str().unwrap().contains("recorded_compare"));
+}
+
+/// A Studio on the bridge that answers `snapshot` with what `snapshot` holds, and records
+/// every request. Stops when `done` is set.
+#[cfg(unix)]
+fn fake_studio(f: &Fixture, snapshot: Arc<Mutex<Value>>, requests: Arc<Mutex<Vec<Value>>>, done: Arc<std::sync::atomic::AtomicBool>) -> std::thread::JoinHandle<()> {
+    use std::net::TcpListener;
+    use std::os::unix::fs::PermissionsExt;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    fs::create_dir_all(f.path.join(".bt")).unwrap();
+    let discovery = f.path.join(".bt/studio.json");
+    fs::write(&discovery, json!({"port":listener.local_addr().unwrap().port(),"token":"test"}).to_string()).unwrap();
+    fs::set_permissions(&discovery, fs::Permissions::from_mode(0o600)).unwrap();
+    std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done.load(Ordering::Relaxed) && Instant::now() < deadline {
+            let Ok((mut stream, _)) = listener.accept() else {
+                std::thread::sleep(Duration::from_millis(2));
+                continue;
+            };
+            stream.set_nonblocking(false).unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap()).read_line(&mut line).unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            requests.lock().unwrap().push(request.clone());
+            let result = match request["method"].as_str().unwrap() {
+                "snapshot" => snapshot.lock().unwrap().clone(),
+                _ => json!({"status":"ok"}),
+            };
+            writeln!(stream, "{}", json!({"result":result})).unwrap();
+        }
+    })
+}
+
+#[test]
+fn new_files_do_not_widen_a_list_of_single_files() {
+    let f = Fixture::new();
+    project(&f);
+    f.write("breaktest.yaml", &MANIFEST.replace("include: [flows/, shared/transactions/]", "include: [flows/main.yaml, shared/transactions/]"));
+    f.write("flows/old.yaml", "steps:\n  - think: 1ms\n");
+    let mut server = f.server();
+    server.call("plan_open", &json!({"path":"."})).unwrap();
+    let created = server.call("file_create", &json!({"file":"flows/new.yaml","text":"steps:\n  - think: 1ms\n"})).unwrap();
+    assert_eq!(created["included"], "added `flows/new.yaml` to `include` in breaktest.yaml", "{created}");
+    let manifest = fs::read_to_string(f.path.join("breaktest.yaml")).unwrap();
+    assert!(manifest.contains("include: [flows/main.yaml, shared/transactions/, flows/new.yaml]"), "{manifest}");
+    let flows = bt_plan::check(&f.path).plan.unwrap().flows.keys().cloned().collect::<Vec<_>>();
+    assert_eq!(flows, ["main", "new"], "old.yaml stays out");
+    // The project's files: those read, then those that are not, with why.
+    let opened = server.call("plan_open", &json!({"path":"."})).unwrap();
+    let files = opened["files"].as_array().unwrap();
+    let names: Vec<&str> = files.iter().map(|f| f["file"].as_str().unwrap()).collect();
+    assert_eq!(names, ["breaktest.yaml", "flows/main.yaml", "flows/new.yaml", "shared/transactions/home.yaml", "flows/old.yaml"]);
+    assert_eq!(files[4]["loaded"], false);
+    assert_eq!(files[4]["code"], "not-included");
+    assert!(files[4]["reason"].as_str().unwrap().contains("is not included"), "{}", files[4]);
+    // Search looks only in what is read.
+    let found = server.call("plan_search", &json!({"query":"think"})).unwrap();
+    assert!(found["matches"].as_array().unwrap().iter().all(|m| m["file"] != "flows/old.yaml"), "{found}");
+    // Deleting a file the list names takes its entry out; a folder entry stays.
+    let text = fs::read_to_string(f.path.join("flows/new.yaml")).unwrap();
+    let deleted = server.call("file_delete", &json!({"file":"flows/new.yaml","expectedText":text})).unwrap();
+    assert_eq!(deleted["included"], "removed `flows/new.yaml` from `include` in breaktest.yaml", "{deleted}");
+    assert!(fs::read_to_string(f.path.join("breaktest.yaml")).unwrap().contains("include: [flows/main.yaml, shared/transactions/]\n"));
+    let home = fs::read_to_string(f.path.join("shared/transactions/home.yaml")).unwrap();
+    let deleted = server.call("file_delete", &json!({"file":"shared/transactions/home.yaml","expectedText":home})).unwrap();
+    assert!(deleted.get("included").is_none(), "{deleted}");
+    assert!(fs::read_to_string(f.path.join("breaktest.yaml")).unwrap().contains("include: [flows/main.yaml, shared/transactions/]\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_manifest_shown_in_studio_without_changes_takes_a_new_file() {
+    use std::sync::atomic::AtomicBool;
+    let f = Fixture::new();
+    project(&f);
+    let manifest = f.path.join("breaktest.yaml").canonicalize().unwrap();
+    // Studio shows the manifest, with the text that is on disk.
+    let snapshot = Arc::new(Mutex::new(json!({"path":manifest,"file":manifest,"text":MANIFEST,"dirtyFiles":{}})));
+    let (requests, done) = (Arc::new(Mutex::new(Vec::new())), Arc::new(AtomicBool::new(false)));
+    let worker = fake_studio(&f, snapshot.clone(), requests.clone(), done.clone());
+    let mut server = f.server();
+    assert_eq!(server.call("plan_open", &json!({"path":"."})).unwrap()["studio"], true);
+    let created = server.call("file_create", &json!({"file":"shared/headers/api.yaml","text":"Accept: application/json\n"})).unwrap();
+    assert_eq!(created["status"], "created", "{created}");
+    let on_disk = fs::read_to_string(&manifest).unwrap();
+    assert!(on_disk.contains("include: [flows/, shared/transactions/, shared/headers/]"), "{on_disk}");
+    assert!(requests.lock().unwrap().iter().any(|r| r["method"] == "files_changed" && r["params"]["files"][0] == json!(manifest)));
+    // Studio's unsaved text counts for the list of files: there the list leaves the headers out.
+    snapshot.lock().unwrap()["text"] = json!(on_disk.replace(", shared/headers/]", "]"));
+    let opened = server.call("plan_open", &json!({"path":"."})).unwrap();
+    let api = opened["files"].as_array().unwrap().iter().find(|f| f["file"] == "shared/headers/api.yaml").cloned().unwrap();
+    assert_eq!(api["loaded"], false, "{api}");
+    // With a change in Studio the manifest is not written, and the answer says so.
+    f.write("breaktest.yaml", MANIFEST);
+    snapshot.lock().unwrap()["text"] = json!(MANIFEST.replace("name: Project", "name: Changed"));
+    let refused = server.call("file_create", &json!({"file":"shared/headers/json.yaml","text":"Accept: application/json\n"})).unwrap_err();
+    assert!(refused.contains("has unsaved changes in Studio"), "{refused}");
+    assert!(!f.path.join("shared/headers/json.yaml").exists());
+    assert_eq!(fs::read_to_string(&manifest).unwrap(), MANIFEST);
+    done.store(true, Ordering::Relaxed);
+    worker.join().unwrap();
 }
