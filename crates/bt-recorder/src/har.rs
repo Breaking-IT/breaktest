@@ -295,6 +295,35 @@ impl Default for ThinkVariables {
     }
 }
 
+/// The think-time variable names a caller asked for: whether variables are on at all, and
+/// the names given for the shortest, longest and fixed pause, each with how the caller calls
+/// that option (`--think-min-var`, `thinkMinVar`) so an error names what was written. A name
+/// the delay mode does not use is an error, not silently ignored: `fixed` uses only the fixed
+/// name, `random` and `gaussian` only the shortest and longest. Giving any name turns
+/// variables on. The names themselves are checked by [`check_think_variables`].
+pub fn think_variable_names(delay: &Delay, on: bool, min: (Option<String>, &str), max: (Option<String>, &str), fixed: (Option<String>, &str)) -> Result<Option<ThinkVariables>, String> {
+    if !on && min.0.is_none() && max.0.is_none() && fixed.0.is_none() {
+        return Ok(None);
+    }
+    let unused: Vec<&str> = match delay {
+        Delay::Fixed { .. } => [&min, &max].iter().filter(|(v, _)| v.is_some()).map(|(_, flag)| *flag).collect(),
+        Delay::Random { .. } | Delay::Gaussian { .. } => [&fixed].iter().filter(|(v, _)| v.is_some()).map(|(_, flag)| *flag).collect(),
+        Delay::AsRecorded { .. } | Delay::None => Vec::new(),
+    };
+    if !unused.is_empty() {
+        let (mode, uses) = match delay {
+            Delay::Fixed { .. } => ("fixed", format!("`{}`", fixed.1)),
+            Delay::Gaussian { .. } => ("gaussian", format!("`{}` and `{}`", min.1, max.1)),
+            _ => ("random", format!("`{}` and `{}`", min.1, max.1)),
+        };
+        let names = unused.iter().map(|f| format!("`{f}`")).collect::<Vec<_>>().join(" and ");
+        let verb = if unused.len() == 1 { "does" } else { "do" };
+        return Err(format!("{names} {verb} not apply to the {mode} delay, which uses {uses}"));
+    }
+    let defaults = ThinkVariables::default();
+    Ok(Some(ThinkVariables { min: min.0.unwrap_or(defaults.min), max: max.0.unwrap_or(defaults.max), fixed: fixed.0.unwrap_or(defaults.fixed) }))
+}
+
 /// A duration as the plan writes it: whole seconds as `5s`, else milliseconds.
 pub fn duration_text(ms: u64) -> String {
     if ms >= 1000 && ms % 1000 == 0 { format!("{}s", ms / 1000) } else { format!("{ms}ms") }

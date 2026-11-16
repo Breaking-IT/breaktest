@@ -136,13 +136,16 @@ enum Command {
         /// defined in the plan's profile with the values of --min-ms/--max-ms/--fixed-ms.
         #[arg(long)]
         think_variables: bool,
-        /// Name of the variable for the shortest pause (implies --think-variables).
+        /// Name of the variable for the shortest pause with `random` and `gaussian` (implies
+        /// --think-variables; an error with another delay).
         #[arg(long, value_name = "NAME")]
         think_min_var: Option<String>,
-        /// Name of the variable for the longest pause (implies --think-variables).
+        /// Name of the variable for the longest pause with `random` and `gaussian` (implies
+        /// --think-variables; an error with another delay).
         #[arg(long, value_name = "NAME")]
         think_max_var: Option<String>,
-        /// Name of the variable for the pause with `fixed` (implies --think-variables).
+        /// Name of the variable for the pause with `fixed` (implies --think-variables; an error
+        /// with another delay).
         #[arg(long, value_name = "NAME")]
         think_var: Option<String>,
         /// Uploaded files: save them next to the plan, only refer to them, or keep the recorded body.
@@ -551,23 +554,28 @@ fn main() -> ExitCode {
             }
             let stem = har.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "recorded".into());
             let out = out.unwrap_or_else(|| har.with_extension("yaml"));
+            let delay = match delay {
+                DelayMode::AsRecorded => recorder::Delay::AsRecorded { percent: spread },
+                DelayMode::Fixed => recorder::Delay::Fixed { ms: fixed_ms },
+                DelayMode::Random => recorder::Delay::Random { min_ms, max_ms },
+                DelayMode::Gaussian => recorder::Delay::Gaussian { min_ms, max_ms },
+                DelayMode::None => recorder::Delay::None,
+            };
+            let think_variables = match recorder::think_variable_names(&delay, think_variables, (think_min_var, "--think-min-var"), (think_max_var, "--think-max-var"), (think_var, "--think-var")) {
+                Ok(names) => names,
+                Err(message) => {
+                    eprintln!("error: {message}");
+                    return ExitCode::FAILURE;
+                }
+            };
             let options = recorder::Options {
                 name: name.unwrap_or(stem),
                 hosts: if hosts.is_empty() { None } else { Some(hosts) },
                 ignore_errors: !keep_errors,
                 add_index,
                 idle_seconds: idle,
-                delay: match delay {
-                    DelayMode::AsRecorded => recorder::Delay::AsRecorded { percent: spread },
-                    DelayMode::Fixed => recorder::Delay::Fixed { ms: fixed_ms },
-                    DelayMode::Random => recorder::Delay::Random { min_ms, max_ms },
-                    DelayMode::Gaussian => recorder::Delay::Gaussian { min_ms, max_ms },
-                    DelayMode::None => recorder::Delay::None,
-                },
-                think_variables: (think_variables || think_min_var.is_some() || think_max_var.is_some() || think_var.is_some()).then(|| {
-                    let defaults = recorder::ThinkVariables::default();
-                    recorder::ThinkVariables { min: think_min_var.unwrap_or(defaults.min), max: think_max_var.unwrap_or(defaults.max), fixed: think_var.unwrap_or(defaults.fixed) }
-                }),
+                delay,
+                think_variables,
                 uploads: match uploads {
                     UploadMode::Save => recorder::Uploads::SaveFiles,
                     UploadMode::Reference => recorder::Uploads::ReferenceOnly,

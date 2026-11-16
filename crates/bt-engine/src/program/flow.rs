@@ -11,8 +11,9 @@ pub enum Delay {
 
 pub enum RuntimeDelay {
     Static(Delay),
-    Template(Tpl),
-    Range { min: Tpl, max: Tpl, gaussian: bool },
+    /// A template and the text it was written as, to name it when it is not a duration.
+    Template(Tpl, String),
+    Range { min: (Tpl, String), max: (Tpl, String), gaussian: bool },
 }
 
 pub enum Node {
@@ -363,15 +364,15 @@ impl Compiler<'_> {
         match value {
             m::Think::Fixed(d) => RuntimeDelay::Static(Delay::Fixed(d.0)),
             m::Think::Shaped(d) => RuntimeDelay::Static(delay(d)),
-            m::Think::Template(value) => RuntimeDelay::Template(self.tpl(value)),
+            m::Think::Template(value) => RuntimeDelay::Template(self.tpl(value), value.clone()),
             m::Think::Dynamic(d) => {
                 let (range, gaussian) = match d {
                     m::DynamicDelay::Random(r) => (r, false),
                     m::DynamicDelay::Gaussian(r) => (r, true),
                 };
                 RuntimeDelay::Range {
-                    min: self.tpl(&range.min),
-                    max: self.tpl(&range.max),
+                    min: (self.tpl(&range.min), range.min.clone()),
+                    max: (self.tpl(&range.max), range.max.clone()),
                     gaussian,
                 }
             }
