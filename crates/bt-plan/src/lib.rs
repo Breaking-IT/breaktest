@@ -10,6 +10,7 @@ pub mod model;
 pub mod outline;
 pub mod pack;
 pub mod pattern;
+pub mod profile_variables;
 pub mod source;
 pub mod template;
 pub mod validate;

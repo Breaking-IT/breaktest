@@ -9,7 +9,7 @@
 use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
-#[derive(serde::Serialize)]
+#[derive(Debug, serde::Serialize)]
 pub struct ProjectImported {
     /// The new flow file.
     pub path: String,
@@ -152,6 +152,7 @@ pub fn har_import_project(path: String, manifest: String, flow: String, mut opti
         return Err(format!("the project already has a flow `{flow}`; choose another id"));
     }
 
+    bt_recorder::har::check_think_variables(&options)?;
     let json = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {path}: {e}"))?;
     // New `rec` ids must differ from the ones the project's requests already carry, and from
     // every recording in the store: a flow that does not load (or unsaved editor text) can
@@ -265,10 +266,30 @@ pub fn har_import_project(path: String, manifest: String, flow: String, mut opti
             notes.push(format!("`{entry}` added to `include` in {}", bt_plan::load::MANIFEST));
         }
     }
+    // Think time variables: into the default profile, text-preserving. A variable the profile
+    // has keeps its value. A layout that cannot be edited safely leaves the manifest alone.
+    let mut variables_added = false;
+    if !converted.variables.is_empty() {
+        match bt_plan::profile_variables::add(&included, &converted.variables) {
+            Ok(done) => {
+                for (name, value) in &done.kept {
+                    notes.push(format!("the profile `{}` already defines `{name}` ({value}); it was kept, so the recorded think time is not used for it", done.profile));
+                }
+                if !done.added.is_empty() {
+                    let list: Vec<String> = done.added.iter().map(|name| format!("`{name}`")).collect();
+                    notes.push(format!("think time variables {} added to the variables of profile `{}`{}", list.join(", "), done.profile, if done.profiles > 1 { "; the project's other profiles do not define them, add them there to run with those" } else { "" }));
+                    variables_added = true;
+                }
+                included = done.text;
+            }
+            Err(error) => notes.push(format!("the flow uses think time variables, but {manifest} was not changed for them: {error}")),
+        }
+    }
     write_all(&writes)?;
     if included != manifest_text {
         // Written last: when it fails the project is as it was, the new files are just not read.
-        std::fs::write(manifest_path, &included).map_err(|e| format!("the files were added, but {manifest} could not be changed to include them ({e}); add `flows/` and `shared/headers/` to its `include` list"))?;
+        let missing = if variables_added { " and define the think time variables in the default profile" } else { "" };
+        std::fs::write(manifest_path, &included).map_err(|e| format!("the files were added, but {manifest} could not be changed to include them ({e}); add `flows/` and `shared/headers/` to its `include` list{missing}"))?;
     }
     notes.push(format!("added as flow `{flow}` (flows/{flow}.yaml); Validate runs it once, and a test's flows can name it to run it under load"));
     Ok(ProjectImported { path: flow_file.to_string_lossy().into_owned(), flow, requests: converted.requests, transactions: converted.transactions, notes })
@@ -412,6 +433,72 @@ mod tests {
         // A second import names its files too.
         har_import_project(har.to_string_lossy().into(), manifest.to_string_lossy().into(), "again".into(), bt_recorder::har::Options::default()).unwrap();
         assert_eq!(std::fs::read_to_string(&manifest).unwrap(), after.replace("recorded-recorded-common.yaml]", "recorded-recorded-common.yaml, flows/again.yaml, shared/headers/again-recorded-common.yaml]"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A recording of two transactions: the second starts ten seconds after the first.
+    fn two_transactions() -> String {
+        recording("https://shop.recorded.example").replace("10:00:01.000Z", "10:00:11.000Z")
+    }
+
+    fn think_options(min_ms: u64, max_ms: u64) -> bt_recorder::har::Options {
+        bt_recorder::har::Options { delay: bt_recorder::har::Delay::Random { min_ms, max_ms }, think_variables: Some(Default::default()), ..Default::default() }
+    }
+
+    #[test]
+    fn think_time_variables_go_into_the_default_profile_and_keep_the_manifest_text() {
+        let dir = project("think");
+        let har = dir.join("shop.har");
+        std::fs::write(&har, two_transactions()).unwrap();
+        let manifest = dir.join("breaktest.yaml");
+        let before = std::fs::read_to_string(&manifest).unwrap();
+        let imported = har_import_project(har.to_string_lossy().into(), manifest.to_string_lossy().into(), "recorded".into(), think_options(5000, 25000)).unwrap();
+        let after = std::fs::read_to_string(&manifest).unwrap();
+        // Only the two new lines of the default profile (`local`) are added; comments stay.
+        assert_eq!(before.lines().count() + 3, after.lines().count(), "{after}");
+        assert!(after.contains("    variables:\n      thinkMin: 5s\n      thinkMax: 25s\n  acceptance:"), "{after}");
+        assert!(after.starts_with(before.lines().next().unwrap()) && after.contains("# Environments: where requests go"));
+        assert!(imported.notes.iter().any(|n| n.contains("`thinkMin`, `thinkMax` added") && n.contains("profile `local`") && n.contains("other profiles")), "{:?}", imported.notes);
+        let flow = std::fs::read_to_string(dir.join("flows/recorded.yaml")).unwrap();
+        assert!(flow.contains("min: ${thinkMin}") && flow.contains("max: ${thinkMax}"), "{flow}");
+        assert_eq!(errors(&manifest), Vec::<String>::new());
+        let plan = bt_plan::check(&manifest).plan.unwrap();
+        assert_eq!(plan.profiles["local"].variables.len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_think_time_variable_the_profile_has_keeps_its_value() {
+        let dir = project("think-kept");
+        let har = dir.join("shop.har");
+        std::fs::write(&har, two_transactions()).unwrap();
+        let manifest = dir.join("breaktest.yaml");
+        let before = std::fs::read_to_string(&manifest).unwrap().replace("    headers:\n      User-Agent: BreakTest\n  acceptance:", "    variables:\n      thinkMin: 2s   # mine\n    headers:\n      User-Agent: BreakTest\n  acceptance:");
+        assert!(before.contains("# mine"));
+        std::fs::write(&manifest, &before).unwrap();
+        let imported = har_import_project(har.to_string_lossy().into(), manifest.to_string_lossy().into(), "recorded".into(), think_options(5000, 25000)).unwrap();
+        let after = std::fs::read_to_string(&manifest).unwrap();
+        assert_eq!(after, before.replace("thinkMin: 2s   # mine\n", "thinkMin: 2s   # mine\n      thinkMax: 25s\n"));
+        assert!(imported.notes.iter().any(|n| n.contains("already defines `thinkMin` (2s)") && n.contains("kept")), "{:?}", imported.notes);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_manifest_that_cannot_be_edited_safely_is_left_alone_with_a_note() {
+        let dir = project("think-refused");
+        let har = dir.join("shop.har");
+        std::fs::write(&har, two_transactions()).unwrap();
+        let manifest = dir.join("breaktest.yaml");
+        let before = std::fs::read_to_string(&manifest).unwrap().replace("    default: true\n    http:\n      baseUrl: http://localhost\n", "    default: true\n    variables: ~\n    http:\n      baseUrl: http://localhost\n");
+        std::fs::write(&manifest, &before).unwrap();
+        let imported = har_import_project(har.to_string_lossy().into(), manifest.to_string_lossy().into(), "recorded".into(), think_options(5000, 25000)).unwrap();
+        assert_eq!(std::fs::read_to_string(&manifest).unwrap(), before);
+        assert!(imported.notes.iter().any(|n| n.contains("was not changed") && n.contains("thinkMin: 5s, thinkMax: 25s")), "{:?}", imported.notes);
+        assert!(dir.join("flows/recorded.yaml").is_file());
+        // Names and ranges are checked before anything is written.
+        let bad = bt_recorder::har::Options { think_variables: Some(bt_recorder::har::ThinkVariables { min: "1 bad".into(), ..Default::default() }), ..think_options(5000, 25000) };
+        assert!(har_import_project(har.to_string_lossy().into(), manifest.to_string_lossy().into(), "second".into(), bad).unwrap_err().contains("1 bad"));
+        assert!(!dir.join("flows/second.yaml").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

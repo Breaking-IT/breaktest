@@ -275,6 +275,52 @@ pub enum Delay {
     None,
 }
 
+/// Names of the profile variables that hold the think time, for `Options::think_variables`.
+/// The variables are durations with a unit (`5s`, `1500ms`), written in the plan's default
+/// profile under `variables`; each pause is the template `"${name}"` of them.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ThinkVariables {
+    /// With `Random` and `Gaussian`: the variable of the shortest pause.
+    pub min: String,
+    /// With `Random` and `Gaussian`: the variable of the longest pause.
+    pub max: String,
+    /// With `Fixed`: the variable of the pause.
+    pub fixed: String,
+}
+
+impl Default for ThinkVariables {
+    fn default() -> Self {
+        ThinkVariables { min: "thinkMin".into(), max: "thinkMax".into(), fixed: "thinkTime".into() }
+    }
+}
+
+/// A duration as the plan writes it: whole seconds as `5s`, else milliseconds.
+pub fn duration_text(ms: u64) -> String {
+    if ms >= 1000 && ms % 1000 == 0 { format!("{}s", ms / 1000) } else { format!("{ms}ms") }
+}
+
+/// Whether the think-time variable options can be used: the delay is `Fixed`, `Random` or
+/// `Gaussian`, the names are variable names of the template language (and differ), and the
+/// shortest pause is not longer than the longest. Nothing is checked when the option is off.
+pub fn check_think_variables(options: &Options) -> Result<(), String> {
+    let Some(names) = &options.think_variables else { return Ok(()) };
+    let valid = |name: &str, what: &str| {
+        if bt_plan::template::is_name(name) { Ok(()) } else { Err(format!("`{name}` cannot be the {what} variable: start with a letter or _, then use letters, digits, _, - or .")) }
+    };
+    match &options.delay {
+        Delay::Fixed { .. } => valid(&names.fixed, "think time"),
+        Delay::Random { min_ms, max_ms } | Delay::Gaussian { min_ms, max_ms } => {
+            valid(&names.min, "minimum think time")?;
+            valid(&names.max, "maximum think time")?;
+            if names.min == names.max { return Err(format!("the minimum and maximum think time need different variables; both are `{}`", names.min)); }
+            if min_ms > max_ms { return Err(format!("the minimum think time ({}) is longer than the maximum ({})", duration_text(*min_ms), duration_text(*max_ms))); }
+            Ok(())
+        }
+        Delay::AsRecorded { .. } | Delay::None => Err("think time variables only apply to the fixed, random and gaussian delay modes".into()),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Uploads {
@@ -299,6 +345,10 @@ pub struct Options {
     /// A new transaction starts after this many seconds without requests.
     pub idle_seconds: u32,
     pub delay: Delay,
+    /// Write the pause between transactions as profile variables instead of numbers: the
+    /// pause refers to them and the profile defines them with the values of `delay`. Only
+    /// for `Fixed`, `Random` and `Gaussian`; see `check_think_variables`.
+    pub think_variables: Option<ThinkVariables>,
     pub uploads: Uploads,
     /// Which correlations to apply: rules by default, generic candidates when asked.
     pub correlation: crate::correlate::Choice,
@@ -313,7 +363,7 @@ pub struct Options {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { name: "Recorded".into(), hosts: None, ignore_errors: true, add_index: false, idle_seconds: 4, delay: Delay::AsRecorded { percent: 50 }, uploads: Uploads::SaveFiles, correlation: Default::default(), include_sec_fetch: true, record_ids: true, used_ids: Default::default() }
+        Options { name: "Recorded".into(), hosts: None, ignore_errors: true, add_index: false, idle_seconds: 4, delay: Delay::AsRecorded { percent: 50 }, think_variables: None, uploads: Uploads::SaveFiles, correlation: Default::default(), include_sec_fetch: true, record_ids: true, used_ids: Default::default() }
     }
 }
 
@@ -329,6 +379,9 @@ pub struct Converted {
     pub correlations: Vec<crate::correlate::AppliedCorrelation>,
     /// The `rec` id written on each request, with the index of its entry in the recording.
     pub recorded: Vec<(String, usize)>,
+    /// The profile variables the plan defines for the think time (name and duration), in the
+    /// default profile; empty unless `Options::think_variables` is set and a pause is written.
+    pub variables: Vec<(String, String)>,
 }
 
 /// A short id for a recorded exchange: a letter from `g` to `v` and hex digits, from a hash
@@ -468,6 +521,7 @@ fn split_url(url: &str) -> (&str, &str) {
 /// avoid every id the store already has a file for, and no recording in it is replaced; when
 /// the import fails, the recordings it added are removed again.
 pub fn import(har_path: &std::path::Path, out: &std::path::Path, options: &Options) -> Result<Converted, String> {
+    check_think_variables(options)?;
     let json = std::fs::read_to_string(har_path).map_err(|e| format!("cannot read {}: {e}", har_path.display()))?;
     let root = root(&json)?;
     drop(json);
@@ -700,6 +754,22 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
         let _ = writeln!(out, "      followRedirects: true");
     }
     write_connection(&mut out, connection);
+    // With variables, the think time lives here: one place to change it for the whole script.
+    let variables: Vec<(String, String)> = match (&options.think_variables, &options.delay) {
+        (Some(names), Delay::Fixed { ms }) if transactions.len() > 1 => vec![(names.fixed.clone(), duration_text(*ms))],
+        (Some(names), Delay::Random { min_ms, max_ms } | Delay::Gaussian { min_ms, max_ms }) if transactions.len() > 1 => vec![(names.min.clone(), duration_text(*min_ms)), (names.max.clone(), duration_text(*max_ms))],
+        _ => Vec::new(),
+    };
+    if options.think_variables.is_some() && variables.is_empty() {
+        notes.push("think time variables were not written: the recording has a single transaction, so there is no pause to set".into());
+    } else if !variables.is_empty() {
+        let list: Vec<String> = variables.iter().map(|(name, value)| format!("`{name}` ({value})")).collect();
+        notes.push(format!("the pause between transactions is set by the profile variables {}; change them there or per profile (durations, e.g. 5s or 1500ms)", list.join(" and ")));
+    }
+    if !variables.is_empty() {
+        let _ = writeln!(out, "    variables:");
+        for (name, value) in &variables { let _ = writeln!(out, "      {}: {}", scalar(name), scalar(value)); }
+    }
     if !groups.is_empty() {
         let _ = writeln!(out, "\nshared:\n  headers:");
         for (name, headers) in &groups {
@@ -718,6 +788,9 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
             let gap = transaction.gap_ms.round() as u64;
             let pause = match &options.delay {
                 Delay::None => None,
+                Delay::Fixed { .. } if options.think_variables.is_some() => options.think_variables.as_ref().map(|v| format!("\"${{{}}}\"", v.fixed)),
+                Delay::Random { .. } if options.think_variables.is_some() => options.think_variables.as_ref().map(|v| format!("{{random: {{min: \"${{{}}}\", max: \"${{{}}}\"}}}}", v.min, v.max)),
+                Delay::Gaussian { .. } if options.think_variables.is_some() => options.think_variables.as_ref().map(|v| format!("{{gaussian: {{min: \"${{{}}}\", max: \"${{{}}}\"}}}}", v.min, v.max)),
                 Delay::Fixed { ms } => Some(format!("{ms}ms")),
                 Delay::Random { min_ms, max_ms } => Some(format!("{{random: {{min: {min_ms}ms, max: {max_ms}ms}}}}")),
                 Delay::Gaussian { min_ms, max_ms } => Some(format!("{{gaussian: {{min: {min_ms}ms, max: {max_ms}ms}}}}")),
@@ -746,7 +819,7 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
             }
         }
     }
-    Converted { yaml: out, files, notes, requests: counter, transactions: transactions.len(), correlations: correlated.applied.correlations, recorded }
+    Converted { yaml: out, files, notes, requests: counter, transactions: transactions.len(), correlations: correlated.applied.correlations, recorded, variables }
 }
 
 /// The profile's `http` lines beyond the base URL and redirects.
