@@ -259,6 +259,25 @@ fn think_time_variable_names_and_ranges_are_checked() {
 }
 
 #[test]
+fn think_variable_names_must_match_the_delay_mode() {
+    let names = |delay: Delay, on: bool, min: Option<&str>, max: Option<&str>, fixed: Option<&str>| {
+        har::think_variable_names(&delay, on, (min.map(Into::into), "--think-min-var"), (max.map(Into::into), "--think-max-var"), (fixed.map(Into::into), "--think-var"))
+    };
+    let random = Delay::Random { min_ms: 1, max_ms: 2 };
+    let fixed = Delay::Fixed { ms: 1 };
+    assert_eq!(names(random.clone(), false, None, None, None), Ok(None));
+    assert_eq!(names(random.clone(), true, None, None, None), Ok(Some(Default::default())));
+    let given = names(Delay::Gaussian { min_ms: 1, max_ms: 2 }, false, Some("a"), Some("b"), None).unwrap().unwrap();
+    assert_eq!((given.min.as_str(), given.max.as_str()), ("a", "b"));
+    assert_eq!(names(fixed.clone(), false, None, None, Some("w")).unwrap().unwrap().fixed, "w");
+    let error = names(random.clone(), false, None, None, Some("wait")).unwrap_err();
+    assert!(error.contains("`--think-var` does not apply to the random delay, which uses `--think-min-var` and `--think-max-var`"), "{error}");
+    let error = names(fixed.clone(), true, Some("a"), Some("a"), None).unwrap_err();
+    assert!(error.contains("`--think-min-var` and `--think-max-var` do not apply to the fixed delay"), "{error}");
+    assert!(names(fixed, false, None, Some("b"), None).unwrap_err().contains("`--think-max-var` does not apply"));
+}
+
+#[test]
 fn recorder_markers_decide_the_transactions() {
     let json = json!({"log": {"entries": [
         entry("2026-11-10T10:00:00.000Z", 50.0, "GET", "https://shop.example.com/a", 200, json!({"_breaktest": {"transactionId": "t1", "transactionName": "Open shop"}})),

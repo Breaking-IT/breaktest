@@ -208,3 +208,32 @@ fn profile_file_problems_point_at_the_entry() {
     // Every variable the flow uses is set by some profile, file or column.
     assert_eq!(found.len(), 8, "{found:#?}");
 }
+
+/// A pause that is one `${name}` is checked against every profile that sets the variable.
+#[test]
+fn think_variables_are_checked_against_the_profiles() {
+    let plan = |profiles: &str, steps: &str| format!("version: 3\nname: Think\nprofiles:\n{profiles}flows:\n  main:\n    steps:\n{steps}      - request: {{url: 'http://localhost/'}}\ntests:\n  run:\n    duration: 1m\n    flows: [{{flow: main, loops: 1}}]\n");
+    let problems = |text: &str| -> Vec<String> {
+        bt_plan::check_text(Path::new("/nowhere/plan.yaml"), text).diagnostics.iter().map(|d| format!("{:?} {}: {}", d.severity, d.code, d.message)).collect()
+    };
+    let range = "      - think: {random: {min: '${thinkMin}', max: '${thinkMax}'}}\n";
+    // No unit.
+    let found = problems(&plan("  local:\n    default: true\n    variables: {thinkMin: 5, thinkMax: 10s}\n", range));
+    assert!(found.iter().any(|p| p.contains("think-duration") && p.contains("`${thinkMin}` is `5` in profile `local`") && p.contains("needs a unit, e.g. 5s")), "{found:?}");
+    // min above max, in one of two profiles.
+    let found = problems(&plan("  ok:\n    default: true\n    variables: {thinkMin: 1s, thinkMax: 2s}\n  bad:\n    variables: {thinkMin: 50s, thinkMax: 25s}\n", range));
+    assert_eq!(found.iter().filter(|p| p.contains("out-of-range")).count(), 1, "{found:?}");
+    assert!(found.iter().any(|p| p.contains("profile `bad`") && p.contains("`${thinkMin}` (`50s`)")), "{found:?}");
+    // A single variable as a whole pause, and a transaction's delay.
+    let found = problems(&plan("  local:\n    variables: {wait: soon}\n", "      - think: '${wait}'\n      - transaction: {name: T, delay: '${wait}', steps: [{think: 1s}]}\n"));
+    assert_eq!(found.iter().filter(|p| p.contains("think-duration") && p.contains("`${wait}` is `soon`")).count(), 2, "{found:?}");
+    // Good values, and variables set while the test runs, are not reported.
+    let found = problems(&plan("  local:\n    variables: {thinkMin: 1s, thinkMax: 2s}\n", range));
+    assert!(found.iter().all(|p| !p.contains("think-duration") && !p.contains("out-of-range")), "{found:?}");
+    let runtime = format!("      - set: {{thinkMin: '5'}}\n{range}");
+    let found = problems(&plan("  local:\n    variables: {thinkMin: 1s, thinkMax: 2s}\n", &runtime));
+    assert!(found.iter().all(|p| !p.contains("think-duration") && !p.contains("out-of-range")), "{found:?}");
+    // A template that is more than one variable is left to the run.
+    let found = problems(&plan("  local:\n    variables: {wait: '5'}\n", "      - think: '${wait}ms'\n"));
+    assert!(found.iter().all(|p| !p.contains("think-duration")), "{found:?}");
+}

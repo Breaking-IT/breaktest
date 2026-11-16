@@ -409,6 +409,35 @@ fn minimal_har() -> String {
     json!({"log":{"entries":[{"startedDateTime":"2026-01-01T00:00:00Z","time":2,"request":{"method":"GET","url":"https://example.invalid/hello","headers":[]},"response":{"status":200,"headers":[]},"timings":{"send":0,"wait":1,"receive":1}}]}}).to_string()
 }
 #[test]
+fn har_import_takes_the_delay_and_think_time_variables_of_the_cli() {
+    let f = Fixture::new();
+    let entry = |at: &str, path: &str| json!({"startedDateTime":at,"time":2,"request":{"method":"GET","url":format!("https://example.invalid/{path}"),"headers":[]},"response":{"status":200,"headers":[]},"timings":{"send":0,"wait":1,"receive":1}});
+    f.write("two.har", &json!({"log":{"entries":[entry("2026-01-01T00:00:00Z","one"),entry("2026-01-01T00:00:10Z","two")]}}).to_string());
+    let mut server = f.server();
+    let mut import = |args: Value| {
+        let mut call = json!({"path":"two.har"});
+        call.as_object_mut().unwrap().extend(args.as_object().unwrap().clone());
+        server.call("import_har", &call)
+    };
+    let random = import(json!({"delay":"random","minMs":1000,"maxMs":3000,"thinkVariables":true})).unwrap();
+    let yaml = random["yaml"].as_str().unwrap();
+    assert!(yaml.contains("${thinkMin}") && yaml.contains("thinkMax: 3s"), "{yaml}");
+    let fixed = import(json!({"delay":"fixed","fixedMs":1500,"thinkVar":"wait"})).unwrap();
+    assert!(fixed["yaml"].as_str().unwrap().contains("wait: 1500ms"), "{fixed}");
+    assert_eq!(fixed["report"]["variables"], json!([["wait", "1500ms"]]));
+    // The same refusals as the CLI.
+    let error = import(json!({"delay":"random","thinkVar":"wait"})).unwrap_err();
+    assert!(error.contains("`thinkVar` does not apply to the random delay"), "{error}");
+    let error = import(json!({"delay":"fixed","thinkMinVar":"a","thinkMaxVar":"a"})).unwrap_err();
+    assert!(error.contains("`thinkMinVar` and `thinkMaxVar` do not apply to the fixed delay"), "{error}");
+    assert!(import(json!({"thinkVariables":true})).unwrap_err().contains("only apply"));
+    assert!(import(json!({"delay":"random","thinkMinVar":"2bad"})).unwrap_err().contains("`2bad`"));
+    assert!(import(json!({"delay":"random","minMs":9000,"maxMs":1000,"thinkVariables":true})).unwrap_err().contains("longer than the maximum"));
+    assert!(import(json!({"delay":"sometimes"})).unwrap_err().contains("`sometimes`"));
+    // Without the options: the default delay, as before.
+    assert!(!import(json!({})).unwrap()["yaml"].as_str().unwrap().contains("thinkMin"));
+}
+#[test]
 fn har_preview_is_read_only_and_export_stays_in_root() {
     let f = Fixture::new();
     let outside = Fixture::new();
