@@ -24,7 +24,7 @@ impl<'p> User<'p> {
         if response.status >= 400 && !request.checks.iter().any(Check::tests_status) && !excluded() {
             problems.push(format!("status {}", response.status));
         }
-        for check in &request.checks {
+        for check in request.checks.iter() {
             for cond in &check.conds {
                 self.cond(cond, seen, problems);
             }

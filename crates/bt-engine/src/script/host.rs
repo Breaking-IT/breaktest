@@ -17,10 +17,39 @@ pub(super) struct Host {
     pub(super) runtime: Arc<Runtime>,
     /// Whether this engine queued appends that may not be written yet.
     pub(super) appended: Cell<bool>,
+    pub(super) after_scheduled: Cell<bool>,
 }
 
 pub(super) fn host(scope: &v8::PinScope) -> Rc<Host> {
     scope.get_slot::<Rc<Host>>().expect("host").clone()
+}
+
+fn promise_owner_key<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Private> {
+    let name = v8::String::new(scope, "breaktest.flow.promiseOwner").unwrap();
+    v8::Private::for_api(scope, Some(name))
+}
+
+pub(super) fn promise_owner<'s>(scope: &mut v8::PinScope<'s, '_>, promise: v8::Local<v8::Promise>) -> v8::Local<'s, v8::Value> {
+    let key = promise_owner_key(scope);
+    promise.get_private(scope, key).unwrap_or_else(|| v8::undefined(scope).into())
+}
+
+/// CPED propagates context; this native init bookkeeping retains original rejection
+/// ownership and strict after detection. No JS hook runs for promise events. A native
+/// hook remains installed, so hook-free await optimizations are not claimed.
+pub(super) extern "C" fn promise_initialized(kind: v8::PromiseHookType, promise: v8::Local<v8::Promise>, parent: v8::Local<v8::Value>) {
+    if kind != v8::PromiseHookType::Init { return; }
+    v8::callback_scope!(unsafe scope, promise);
+    let mut owner = scope.get_continuation_preserved_embedder_data();
+    if owner.is_null_or_undefined() {
+        if let Ok(parent) = v8::Local::<v8::Promise>::try_from(parent) { owner = promise_owner(scope, parent); }
+    }
+    if let Ok(context) = v8::Local::<v8::Object>::try_from(owner) {
+        let key = promise_owner_key(scope);
+        promise.set_private(scope, key, owner);
+        let hook = v8::String::new(scope, "hook").unwrap();
+        if context.get(scope, hook.into()).is_some_and(|v| v.is_true()) { host(scope).after_scheduled.set(true); }
+    }
 }
 
 /// V8 reports rejection changes synchronously; JS records the promise's captured
@@ -40,7 +69,8 @@ pub(super) extern "C" fn promise_rejected(message: v8::PromiseRejectMessage) {
     let reason = message.get_value().unwrap_or_else(|| v8::undefined(scope).into());
     let flag = v8::Boolean::new(scope, unhandled);
     let receiver = v8::undefined(scope).into();
-    callback.call(scope, receiver, &[message.get_promise().into(), reason, flag.into()]);
+    let owner = promise_owner(scope, message.get_promise());
+    callback.call(scope, receiver, &[message.get_promise().into(), reason, flag.into(), owner]);
 }
 
 /// The call in progress. Only valid inside `Engine::evaluate`, which is the only place

@@ -357,21 +357,9 @@ globalThis.__flowError = message => {
     return error;
 };
 // Async execution context follows promises, not a mutable property on a shared VU.
-const flowContexts = new WeakMap();
-let flowContext = null;
-const flowContextStack = [];
-let flowHookScheduled = false;
-globalThis.__flowPromiseInit = (promise, parent) => {
-    if (flowContext && flowContext.hook) flowHookScheduled = true;
-    flowContexts.set(promise, flowContext || flowContexts.get(parent));
-};
-globalThis.__flowPromiseBefore = promise => {
-    flowContextStack.push(flowContext);
-    flowContext = flowContexts.get(promise) || null;
-};
-globalThis.__flowPromiseAfter = () => { flowContext = flowContextStack.pop() || null; };
-globalThis.__flowRejection = (promise, reason, unhandled) => {
-    const context = flowContexts.get(promise);
+const flowContextGet = globalThis.__flowContextGet;
+const flowContextSet = globalThis.__flowContextSet;
+globalThis.__flowRejection = (promise, reason, unhandled, context) => {
     if (!context || context.root.closed) return;
     const rejected = context.root.rejections || (context.root.rejections = new Map());
     if (unhandled) {
@@ -382,24 +370,24 @@ globalThis.__flowRejection = (promise, reason, unhandled) => {
         rejected.set(promise, message);
     } else rejected.delete(promise);
 };
-globalThis.__flowUnhandled = promise => {
-    const rejected = flowContexts.get(promise)?.root.rejections;
+globalThis.__flowUnhandled = (promise, context) => {
+    const rejected = context?.root.rejections;
     if (!rejected) return undefined;
     // The executor itself consumes the root promise rejection.
     rejected.delete(promise);
     if (!rejected.size) return undefined;
     return rejected.values().next().value;
 };
-globalThis.__flowModuleStart=()=>{flowContext={root:{closed:false}};};
+globalThis.__flowModuleStart=()=>{flowContextSet({root:{closed:false}});};
 globalThis.__flowModuleEnd=()=>{
-    const root=flowContext?.root;
-    flowContext=null;
+    const root=flowContextGet()?.root;
+    flowContextSet(null);
     if(!root)return undefined;
     root.closed=true;
     return root.rejections?.values().next().value;
 };
 const flowScope = vu => {
-    const c = flowContext;
+    const c = flowContextGet();
     if (!c || c.vu !== vu || c.root.closed) throw __flowError("ScopeClosedError: flow scope is not active");
     if ((c.transactions || []).some(scope=>scope.closed)) throw __flowError("ScopeClosedError: transaction scope is closing");
     if (c.attempt && (c.attempt.failed || c.attempt.closed)) throw new Error("AttemptFailed: retry attempt ended");
@@ -424,12 +412,13 @@ const durationMs = value => {
     return total;
 };
 const flowTrack = (c, promise) => {
-    const owners=[c.root.pending,...(c.transactions||[]),...(c.attempt?[c.attempt.pending]:[])];
-    for(const pending of owners)pending.add(promise);
-    const clean=()=>{for(const pending of owners)pending.delete(promise);};
-    promise.then(clean,error=>{if(c.attempt&&text(error).includes("AttemptFailed"))c.attempt.failed=true;clean();});
-    return promise;
+    // The native executor already owns root work. Only nested scope drains need a list.
+    if (!(c.transactions?.length) && !c.attempt) return promise;
+    const owners=[...(c.transactions||[]),...(c.attempt?[c.attempt.pending]:[])];
+    return __flowTrack(promise, owners, c.attempt);
 };
+globalThis.__flowRawJSON = JSON.isRawJSON || (()=>false);
+globalThis.__flowBooleanValue = Function.prototype.call.bind(Boolean.prototype.valueOf);
 const FlowVu = freeze({
     request(method, path, opts) {
         const c = flowScope(this), o = opts || {};
@@ -437,7 +426,7 @@ const FlowVu = freeze({
         if (o.after && o.after.constructor.name === "AsyncFunction") throw new TypeError("after must be synchronous");
         const data = {...o}; delete data.after;
         if (data.body instanceof Uint8Array) data.body = Array.from(data.body);
-        const native = __send(text(method), text(path), JSON.stringify(data), o.after, c.tx, c.attempt ? c.attempt.id : -1);
+        const native = __send(text(method), text(path), data, o.after, c.tx, c.attempt ? c.attempt.id : -1);
         // Track the original promise; no forwarding promise is needed for native-only requests.
         return flowTrack(c,native);
     },
@@ -452,9 +441,9 @@ const FlowVu = freeze({
         const c = flowScope(this), t = __txBegin(text(name), c.tx, c.attempt ? c.attempt.id : -1);
         const owned = new Set(), nested = {...c, tx:t, transactions:[...(c.transactions || []), owned]};
         let pending, value, error, failed=false;
-        flowContext = nested;
+        flowContextSet(nested);
         try { pending = body(); } catch(e) { failed=true; error = e; }
-        finally { flowContext = c; }
+        finally { flowContextSet(c); }
         try { value = await pending; } catch(e) { failed=true; error = e; }
         owned.closed=true;
         if (owned.size) {
@@ -501,9 +490,9 @@ const FlowVu = freeze({
         for(let n=0;n<=times;n++) {
             const attempt={id:__retryBegin(n+1,report==="last"&&n<times,c.attempt?c.attempt.id:-1,c.tx),failed:false,pending:new Set()};
             let pending, value;
-            flowContext={...c,attempt};
+            flowContextSet({...c,attempt});
             try { pending=body(); } catch(e) { attempt.failed=true;error=e; }
-            finally {flowContext=c;}
+            finally {flowContextSet(c);}
             if(pending!==undefined) {try{value=await pending;}catch(e){attempt.failed=true;error=e;}}
             attempt.closed=true;
             if (attempt.pending.size) {
@@ -525,7 +514,7 @@ const FlowVu = freeze({
         throw new Error("ScopeClosedError: " + scope);
     },
     fail(message) { throw new Error(text(message)); },
-    secret(name) { const c=flowContext;if(!c||c.vu!==this||c.root.closed)throw __flowError("ScopeClosedError: flow scope is not active");return __secret(text(name)); },
+    secret(name) { const c=flowContextGet();if(!c||c.vu!==this||c.root.closed)throw __flowError("ScopeClosedError: flow scope is not active");return __secret(text(name)); },
     csv(path, options = {}) { flowScope(this); return JSON.parse(__flowCsv(text(path), JSON.stringify(options))); },
     cookies,
     log,
@@ -534,9 +523,9 @@ globalThis.__flowVu = id => Object.assign(Object.create(FlowVu), {id, iteration:
 globalThis.__flowChild = parent => Object.assign(Object.create(FlowVu), {id:parent.id,iteration:parent.iteration,state:parent.state,__initialized:true});
 const flowStates = new WeakSet();
 globalThis.__flowStart = (vu, main, iteration, phase) => {
-    const previous = flowContext;
-    const root = {closed:false, pending:new Set(), responses:new Set()};
-    flowContext = {vu, root, tx:-1, hook:false};
+    const previous = flowContextGet();
+    const root = {closed:false, responses:new Set()};
+    flowContextSet({vu, root, tx:-1, hook:false});
     vu.iteration = iteration;
     vu.__scope = root;
     try {
@@ -552,7 +541,7 @@ globalThis.__flowStart = (vu, main, iteration, phase) => {
         if (phase === "setup") return options.setup ? Promise.resolve(options.setup(vu)) : Promise.resolve();
         if (phase === "teardown") return options.teardown ? Promise.resolve(options.teardown(vu)) : Promise.resolve();
         return Promise.resolve(main(vu)).catch(error=>{root.closed=true;throw error;});
-    } finally { flowContext = previous; }
+    } finally { flowContextSet(previous); }
 };
 globalThis.__flowClose = vu => {
     const root=vu.__scope;
@@ -608,8 +597,8 @@ globalThis.__flowResponse = (id,vu) => {
     return freeze(response);
 };
 globalThis.__flowAfter = (callback, response, failures, vu) => {
-    const previous = flowContext;
-    flowContext = {vu,root:vu.__scope,hook:true}; flowHookScheduled = false;
+    const previous = flowContextGet();
+    flowContextSet({vu,root:vu.__scope,hook:true});
     let active = true;
     const sample = freeze({fail(message) {
         if (!active) throw __flowError("ScopeClosedError: sample is finalized");
@@ -619,6 +608,5 @@ globalThis.__flowAfter = (callback, response, failures, vu) => {
         const result = callback(response, sample);
         if (result && typeof result.then === "function") throw new Error("after returned a promise/thenable");
     } catch(e) { failures.push("after-script error: " + text(e)); }
-    finally { active = false; flowContext = previous; }
-    return flowHookScheduled;
+    finally { active = false; flowContextSet(previous); }
 };
