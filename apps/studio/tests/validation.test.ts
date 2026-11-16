@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { phases, WaterfallBuilder, waterfalls } from '../src/lib/result-timing.ts';
 import { atBottom, autoCollapsed, failed, finished, followAfterScroll, follows, groupStatus, isCollapsed, type Follow } from '../src/lib/validation-list.ts';
-import { applyAction, DetailsCache, emptyReplica, emptyValidation, errorsNotice, FOLLOW, Follower, Host, isCommand, isDetailsMessage, isLight, isReplyMessage, isStateMessage, lightSample, lightState, MAX_LOG_LINES, NO_PICK, onErrorPolicy, PendingEdits, pickAfter, pickIn, Publisher, readOptions, readView, restoredPick, SnapshotGate, statusText, storeOptions, storeView, windowTitle, type Action, type Clock, type PickRef, type StateMessage, type WireCommand } from '../src/lib/validation-state.ts';
+import { applyAction, DetailsCache, emptyReplica, emptyValidation, errorsNotice, FOLLOW, Follower, Host, isCommand, isDetailsMessage, isLight, isReplyMessage, isStateMessage, lightSample, lightState, MAX_LOG_LINES, NO_PICK, onErrorPolicy, PendingEdits, planChangedSince, pickAfter, pickIn, Publisher, readOptions, readView, restoredPick, SnapshotGate, statusText, storeOptions, storeView, windowTitle, type Action, type Clock, type PickRef, type StateMessage, type WireCommand } from '../src/lib/validation-state.ts';
 import { validationEvents } from '../src/lib/mock-validation.ts';
 import type { EngineEvent, Sample } from '../src/lib/backend.ts';
 
@@ -657,6 +657,34 @@ test('why nothing started shows beside how the results went, and goes with the e
   applyAction(state, { type: 'events', events: [sample({ name: 'a' })] });
   applyAction(state, { type: 'exit', code: 0 });
   assert.equal(statusText(state), 'Passed · 1 request');
+});
+
+test('results of a plan edited since the run say so, until the next run', () => {
+  const state = emptyValidation();
+  assert.equal(planChangedSince(state, 3, 4), false, 'no results: nothing to be stale');
+  applyAction(state, { type: 'reset', phase: '', agent: false });
+  applyAction(state, { type: 'events', events: [sample({ name: 'a' })] });
+  assert.equal(planChangedSince(state, 4, 4), false);
+  assert.equal(planChangedSince(state, 4, 5), true);
+  applyAction(state, { type: 'patch', fields: { stale: true } });
+  applyAction(state, { type: 'exit', code: 0 });
+  assert.equal(state.stale, true, 'the end of the run does not make its results current');
+  assert.equal(statusText(state), 'Passed · 1 request', 'and they still say how they went');
+  // It crosses to the detached window with the rest of the state.
+  assert.equal(lightState(state).stale, true);
+  applyAction(state, { type: 'reset', phase: '', agent: false });
+  assert.equal(state.stale, false, 'the next run is of the plan as it is');
+  applyAction(state, { type: 'patch', fields: { stale: true } });
+  applyAction(state, { type: 'clear' });
+  assert.equal(state.stale, false);
+  // A run reported whole: the same run growing stays stale, another one is not.
+  const report = (samples: Sample[]): Action => ({ type: 'replace', samples, logs: [], summary: null, running: true, phase: '', exitCode: null });
+  applyAction(state, report([sample({})]));
+  applyAction(state, { type: 'patch', fields: { stale: true } });
+  applyAction(state, report([sample({}), sample({})]));
+  assert.equal(state.stale, true);
+  applyAction(state, report([sample({})]));
+  assert.equal(state.stale, false);
 });
 
 test('the selection is of its run: a new run, or none, has nothing selected', () => {
