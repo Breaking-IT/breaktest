@@ -1,0 +1,8 @@
+{"type":"phase","message":"Checking and compiling plan…"}
+{"type":"tick","seconds":1.035451459,"users":518,"requests":2903,"errors":0,"rows":[{"kind":"request","name":"GET","count":2728,"errors":0,"avgMs":0.19024230205278594,"maxMs":2.585}]}
+{"type":"tick","seconds":2.064681542,"users":1000,"requests":11013,"errors":0,"rows":[{"kind":"request","name":"GET","count":7676,"errors":0,"avgMs":0.3233090151120375,"maxMs":2.779}]}
+{"type":"tick","seconds":3.094219084,"users":1000,"requests":21130,"errors":0,"rows":[{"kind":"request","name":"GET","count":9819,"errors":0,"avgMs":0.41337834810062124,"maxMs":3.347}]}
+{"type":"tick","seconds":4.130763209,"users":1000,"requests":31223,"errors":0,"rows":[{"kind":"request","name":"GET","count":9828,"errors":0,"avgMs":0.7892123524623524,"maxMs":4.906}]}
+{"type":"tick","seconds":5.159019917,"users":920,"requests":41193,"errors":0,"rows":[{"kind":"request","name":"GET","count":9707,"errors":0,"avgMs":1.0120788091068302,"maxMs":9.833}]}
+{"type":"tick","seconds":6.178080834,"users":412,"requests":48111,"errors":0,"rows":[{"kind":"request","name":"GET","count":7538,"errors":0,"avgMs":1.136589546298753,"maxMs":10.642}]}
+{"type":"summary","seconds":7.0184845,"requests":50000,"errors":0,"scriptErrors":0,"rows":[{"kind":"request","name":"GET","count":50000,"errors":0,"avgMs":0.69772638,"p50Ms":0.453,"p95Ms":2.109,"p99Ms":3.261,"maxMs":10.647,"perSecond":7124.045084091872,"reasons":{}}],"startupMs":8.13825,"csv":null,"written":null}

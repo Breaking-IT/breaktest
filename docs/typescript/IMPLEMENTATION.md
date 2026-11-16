@@ -5,7 +5,12 @@ migration plan or all parity/performance requirements have passed. The
 [package status table](#work-package-status-snapshot) distinguishes
 implemented code from outstanding acceptance for each package.
 
-The final integrated snapshot reports 464 passing Rust tests and 308 Studio tests, plus
+Runtime cost reductions are now implemented without changing the TypeScript API. The latest
+engine/plan and targeted flow tests pass; short paired measurements show a memory reduction
+but no demonstrated CPU gain. The native promise hook remains, so hook-free await is not
+claimed. See [the current experiment](../../benches/typescript/RUNTIME-QUICK-RESULTS.md).
+
+The pre-optimization final integrated snapshot reports 464 passing Rust tests and 308 Studio tests, plus
 frontend checking/build and strict TypeScript examples. The reviewed startup and seeded-sleep
 changes are included in the Rust verification. Five measured mixed-HTTPS pairs show
 +26.9% CPU/request, +38.2% average RSS and +42.4% peak RSS against YAML in the same binary:
