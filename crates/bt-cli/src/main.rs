@@ -130,6 +130,21 @@ enum Command {
         min_ms: u64,
         #[arg(long, default_value_t = 25000)]
         max_ms: u64,
+        /// Write the pause as profile variables instead of numbers, so the think time can be
+        /// changed in one place or per profile: `thinkMin` and `thinkMax` for `random` and
+        /// `gaussian`, `thinkTime` for `fixed`. They hold durations such as 5s or 1500ms and are
+        /// defined in the plan's profile with the values of --min-ms/--max-ms/--fixed-ms.
+        #[arg(long)]
+        think_variables: bool,
+        /// Name of the variable for the shortest pause (implies --think-variables).
+        #[arg(long, value_name = "NAME")]
+        think_min_var: Option<String>,
+        /// Name of the variable for the longest pause (implies --think-variables).
+        #[arg(long, value_name = "NAME")]
+        think_max_var: Option<String>,
+        /// Name of the variable for the pause with `fixed` (implies --think-variables).
+        #[arg(long, value_name = "NAME")]
+        think_var: Option<String>,
         /// Uploaded files: save them next to the plan, only refer to them, or keep the recorded body.
         #[arg(long, value_enum, default_value_t = UploadMode::Save)]
         uploads: UploadMode,
@@ -519,7 +534,7 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Command::ImportHar { har, out, info, name, hosts, keep_errors, add_index, idle, delay, spread, fixed_ms, min_ms, max_ms, uploads, correlations, no_correlate, correlate_generic, rule_files, skip, include } => {
+        Command::ImportHar { har, out, info, name, hosts, keep_errors, add_index, idle, delay, spread, fixed_ms, min_ms, max_ms, think_variables, think_min_var, think_max_var, think_var, uploads, correlations, no_correlate, correlate_generic, rule_files, skip, include } => {
             use bt_recorder::har as recorder;
             if info {
                 let analysis = std::fs::read_to_string(&har).map_err(|e| format!("cannot read {}: {e}", har.display())).and_then(|json| recorder::parse(&json)).map(|parsed| recorder::analyze(&parsed));
@@ -549,6 +564,10 @@ fn main() -> ExitCode {
                     DelayMode::Gaussian => recorder::Delay::Gaussian { min_ms, max_ms },
                     DelayMode::None => recorder::Delay::None,
                 },
+                think_variables: (think_variables || think_min_var.is_some() || think_max_var.is_some() || think_var.is_some()).then(|| {
+                    let defaults = recorder::ThinkVariables::default();
+                    recorder::ThinkVariables { min: think_min_var.unwrap_or(defaults.min), max: think_max_var.unwrap_or(defaults.max), fixed: think_var.unwrap_or(defaults.fixed) }
+                }),
                 uploads: match uploads {
                     UploadMode::Save => recorder::Uploads::SaveFiles,
                     UploadMode::Reference => recorder::Uploads::ReferenceOnly,
