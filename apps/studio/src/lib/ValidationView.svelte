@@ -8,7 +8,7 @@
   import Results from "./Results.svelte";
   import type { Backend, Sample } from "./backend";
   import type { RequestEdit, RequestEditResult } from "./response-actions";
-  import { readView, storeView, type ValidationCommand, type ValidationOptions, type ValidationState } from "./validation-state";
+  import { readView, statusText, storeView, type ViewCommand, type ValidationOptions, type ValidationState } from "./validation-state";
 
   let {
     state: run,
@@ -16,13 +16,16 @@
     send,
     initialPick = -1,
     onRequestEdit,
+    details,
     controls,
   }: {
+    /** A view of a copy with light rows: where the details of a result come from. */
+    details?: { get(row: Sample, index: number): Sample | null; want(row: Sample, index: number): void };
     /** Changes a request of the plan from what a response shows (a check, an extractor). */
     onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>;
     state: ValidationState;
     api: Backend | null;
-    send: (command: ValidationCommand) => void;
+    send: (command: ViewCommand) => void;
     /** The place in the results of the request to show selected at first. */
     initialPick?: number;
     /** The window's own buttons (detach, attach, close), at the end of the toolbar. */
@@ -45,12 +48,7 @@
     if (index >= 0) send({ type: "navigate", index });
   }
   const blocked = $derived(run.busy ? "A load run is going on" : run.planPath === null ? "No plan is open" : "");
-  const status = $derived.by(() => {
-    if (run.run === 0) return "";
-    const counts = `${run.requests} ${run.requests === 1 ? "request" : "requests"}${run.failed ? ` · ${run.failed} failed` : ""}`;
-    if (run.running) return `${run.stopping ? "Stopping" : run.agent ? "Validating from chat" : "Running"} · ${counts}`;
-    return `${run.exitCode === 0 && !run.failed ? "Passed" : run.failed ? "Failed" : "Ended"} · ${counts}`;
-  });
+  const status = $derived(statusText(run));
 </script>
 
 <div class="validation">
@@ -62,7 +60,7 @@
     {/if}
     <Dropdown aria-label="When a request fails during validation" title="What a failed request does to the validation" value={run.options.onError} onchange={(value) => setOptions({ onError: value === "stop" ? "stop" : "continue" })} disabled={run.running} options={[{ value: "continue", label: "continue on error" }, { value: "stop", label: "stop on error" }]} />
     <label class="check" class:off={run.running} title="Wait as the plan says: think steps, transaction delays and pacing, retry waits and throttle steps. Off, the validation runs without waiting."><input type="checkbox" checked={run.options.thinkTime} disabled={run.running} onchange={(event) => setOptions({ thinkTime: event.currentTarget.checked })} /> Think time</label>
-    <span class="status" class:bad={run.failed > 0 && !run.running} role="status">{run.notice || status}</span>
+    <span class="status" role="status">{#if run.notice}<span class="notice">{run.notice}</span>{/if}{#if run.notice && status}<span aria-hidden="true"> · </span>{/if}<span class:bad={run.failed > 0 && !run.running}>{status}</span></span>
     <span class="spacer"></span>
     <label class="check" title="Keep the newest result in view while the validation runs. Scrolling up pauses it; scrolling back to the bottom takes it up again."><input type="checkbox" bind:checked={prefs.autoScroll} /> Auto-scroll</label>
     <div class="layout" role="group" aria-label="Layout of the results">
@@ -72,7 +70,7 @@
     {@render controls?.()}
   </div>
   <div class="body">
-    <Results bind:this={results} {api} plan={run.planPath} onNavigate={navigate} {onRequestEdit} mode="validate" pending={run.pending} phase={run.phase} running={run.running} samples={run.samples} ticks={[]} summary={run.summary} logs={run.logs} exitCode={run.exitCode} seconds={run.seconds} run={run.run} layout={prefs.layout} bind:split={prefs.split[prefs.layout]} autoScroll={prefs.autoScroll} {initialPick} />
+    <Results bind:this={results} {details} {api} plan={run.planPath} onNavigate={navigate} {onRequestEdit} mode="validate" pending={run.pending} phase={run.phase} running={run.running} samples={run.samples} ticks={[]} summary={run.summary} logs={run.logs} exitCode={run.exitCode} seconds={run.seconds} run={run.run} layout={prefs.layout} bind:split={prefs.split[prefs.layout]} autoScroll={prefs.autoScroll} {initialPick} />
   </div>
 </div>
 
@@ -85,7 +83,8 @@
   .check.off { color: var(--dim); }
   .check input { accent-color: var(--accent); margin: 0; padding: 0; }
   .status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); font-variant-numeric: tabular-nums; }
-  .status.bad { color: var(--bad); }
+  .status .bad { color: var(--bad); }
+  .status .notice { color: var(--warn); }
   .spacer { flex: 1; }
   .layout { display: flex; }
   .layout button { padding: 4px 7px; border-radius: 0; }

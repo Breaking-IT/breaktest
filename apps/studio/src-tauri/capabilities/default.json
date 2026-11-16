@@ -1,7 +1,21 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "What the main window and the detached validation window may do",
-  "windows": ["main", "validation"],
-  "permissions": ["core:default", "dialog:default"]
+  "description": "What the main window may do: everything. The detached validation window has its own, smaller capability (validation.json).",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "dialog:default",
+    "allow-bridge-publish", "allow-bridge-proposals", "allow-bridge-resolve",
+    "allow-agent-list", "allow-agent-send", "allow-agent-chat-state", "allow-agent-new-chat", "allow-agent-stop",
+    "allow-open-plan", "allow-check-files", "allow-read-file", "allow-list-files", "allow-delete-file", "allow-save-plan", "allow-read-script", "allow-write-script", "allow-initial-path",
+    "allow-start", "allow-stop", "allow-note",
+    "allow-har-analyze", "allow-har-import", "allow-curl-import", "allow-har-correlations",
+    "allow-record-start", "allow-record-mark", "allow-record-status", "allow-record-stop", "allow-record-cancel",
+    "allow-jmx-import", "allow-translate-script", "allow-har-import-project",
+    "allow-recorded-read", "allow-recorded-status", "allow-recorded-clean",
+    "allow-rules-load", "allow-rules-save", "allow-rules-test", "allow-rules-files",
+    "allow-menu-recent", "allow-menu-state",
+    "allow-validation-window", "allow-validation-window-title", "allow-validation-window-close", "allow-focus-main"
+  ]
 }

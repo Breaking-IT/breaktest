@@ -91,12 +91,47 @@ mod tests {
         assert_eq!(shown_title(""), "Validation");
     }
 
+    const COMMANDS: &[&str] = include!("../app-commands.in");
+
+    fn capability(text: &str) -> (Vec<String>, Vec<String>) {
+        let capability: serde_json::Value = serde_json::from_str(text).unwrap();
+        let list = |key: &str| capability[key].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        (list("windows"), list("permissions"))
+    }
+    fn allow(command: &str) -> String {
+        format!("allow-{}", command.replace('_', "-"))
+    }
+
     #[test]
-    fn the_capability_covers_both_windows() {
-        // The detached window listens to and emits events and calls the Studio's commands: it
-        // needs the same permissions as the main window.
-        let capability: serde_json::Value = serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
-        let windows: Vec<&str> = capability["windows"].as_array().unwrap().iter().filter_map(|w| w.as_str()).collect();
-        assert!(windows.contains(&MAIN) && windows.contains(&LABEL), "{windows:?}");
+    fn the_build_knows_every_command_of_the_handler() {
+        // A command that is not in app-commands.in gets no permission, and no window may call it.
+        let main = include_str!("main.rs");
+        let start = main.find("generate_handler![").unwrap() + "generate_handler![".len();
+        let list = &main[start..start + main[start..].find(']').unwrap()];
+        let mut handled: Vec<&str> = list.split(',').map(|path| path.trim().rsplit("::").next().unwrap()).filter(|name| !name.is_empty()).collect();
+        let mut known = COMMANDS.to_vec();
+        handled.sort_unstable();
+        known.sort_unstable();
+        assert_eq!(handled, known);
+    }
+
+    #[test]
+    fn the_main_window_may_call_every_command() {
+        let (windows, permissions) = capability(include_str!("../capabilities/default.json"));
+        assert_eq!(windows, [MAIN]);
+        for command in COMMANDS {
+            assert!(permissions.contains(&allow(command)), "{command}");
+        }
+    }
+
+    #[test]
+    fn the_validation_window_may_call_only_what_it_uses() {
+        // It follows the main window over events, reads a recording for a request's details,
+        // titles itself and notes that it loaded. The engine, the plan, the files, the agent
+        // chat and the dialogs are the main window's.
+        let (windows, mut permissions) = capability(include_str!("../capabilities/validation.json"));
+        assert_eq!(windows, [LABEL]);
+        permissions.sort_unstable();
+        assert_eq!(permissions, ["allow-note", "allow-recorded-read", "allow-validation-window-title", "core:event:default"]);
     }
 }
