@@ -15,6 +15,7 @@ mod har_project;
 mod recorded;
 mod menu;
 mod rules;
+mod validation_window;
 
 use serde::Serialize;
 use std::io::{BufRead, BufReader, Write};
@@ -324,12 +325,14 @@ fn main() {
         .manage(record::Recorder::default())
         .manage(bridge::Bridge::default())
         .manage(menu::MenuState::default())
-        .setup(|app| { app.state::<bridge::Bridge>().start(app.handle().clone()).map_err(std::io::Error::other)?; menu::install(app.handle())?; Ok(()) })
+        .manage(validation_window::Closing::default())
+        .setup(|app| { app.state::<bridge::Bridge>().start(app.handle().clone()).map_err(std::io::Error::other)?; menu::install(app.handle())?; validation_window::install(app.handle()); Ok(()) })
         .on_page_load(|webview, payload| eprintln!("[page] {:?} {}", payload.event(), webview.url().map(|u| u.to_string()).unwrap_or_default()))
-        .invoke_handler(tauri::generate_handler![bridge::bridge_publish, bridge::bridge_proposals, bridge::bridge_resolve, bridge::chat::agent_list, bridge::chat::agent_send, bridge::chat::agent_chat_state, bridge::chat::agent_new_chat, bridge::chat::agent_stop, open_plan, check_files, read_file, list_files, delete_file, save_plan, read_script, write_script, initial_path, start, stop, note, har_analyze, har_import, curl_import, har_correlations, record::record_start, record::record_mark, record::record_status, record::record_stop, record::record_cancel, jmx_import, translate::translate_script, har_project::har_import_project, recorded::recorded_read, recorded::recorded_status, recorded::recorded_clean, rules::rules_load, rules::rules_save, rules::rules_test, rules::rules_files, menu::menu_recent, menu::menu_state])
+        .invoke_handler(tauri::generate_handler![bridge::bridge_publish, bridge::bridge_proposals, bridge::bridge_resolve, bridge::chat::agent_list, bridge::chat::agent_send, bridge::chat::agent_chat_state, bridge::chat::agent_new_chat, bridge::chat::agent_stop, open_plan, check_files, read_file, list_files, delete_file, save_plan, read_script, write_script, initial_path, start, stop, note, har_analyze, har_import, curl_import, har_correlations, record::record_start, record::record_mark, record::record_status, record::record_stop, record::record_cancel, jmx_import, translate::translate_script, har_project::har_import_project, recorded::recorded_read, recorded::recorded_status, recorded::recorded_clean, rules::rules_load, rules::rules_save, rules::rules_test, rules::rules_files, menu::menu_recent, menu::menu_state, validation_window::validation_window, validation_window::validation_window_title, validation_window::validation_window_close, validation_window::focus_main])
         .build(tauri::generate_context!())
         .expect("the Studio could not start")
         .run(|app, event| {
+            if matches!(event, tauri::RunEvent::ExitRequested { .. }) { validation_window::closing(app); }
             if matches!(event, tauri::RunEvent::Exit) { app.state::<bridge::Bridge>().cleanup(); }
         });
 }

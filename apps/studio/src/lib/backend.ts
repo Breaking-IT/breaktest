@@ -4,6 +4,7 @@
 import { parseDocument, isMap, isSeq, Document } from "yaml";
 import { recIds, type Recorded, type RecordedStatus, type Variable } from "./recorded.ts";
 import { largePlan } from "./large-plan.ts";
+import { streamValidation } from "./mock-validation.ts";
 import { parsed } from "./yaml-cache.ts";
 import { includeCovers, includeEntries } from "./project-include.ts";
 
@@ -345,6 +346,9 @@ flows:
 // measuring the studio on large plans.
 const LARGE = Number(new URLSearchParams(globalThis.location?.search ?? "").get("large")) || 0;
 const SAMPLE = LARGE > 0 ? largePlan(LARGE) : EXAMPLE;
+// `?stream=<requests>` (and `?large`) makes the preview's validation take its time: that many
+// requests, in transactions, arriving one after the other.
+const STREAM = Number(new URLSearchParams(globalThis.location?.search ?? "").get("stream")) || LARGE;
 
 export function previewOutline(doc: Document, text?: string): OutlineNode[] {
   const lines = new LineIndex(text ?? doc.toString());
@@ -440,6 +444,7 @@ function previewBackend(): Backend {
   let onEvent: (event: EngineEvent) => void = () => {};
   let onExit: (code: number | null) => void = () => {};
   let timer: ReturnType<typeof setInterval> | undefined;
+  let stopStream: (() => void) | undefined;
   const check = (text: string): Checked => {
     const doc = parsed(text);
     const lines = new LineIndex(text);
@@ -568,6 +573,11 @@ function previewBackend(): Backend {
     save: async (path, text) => { if (path.startsWith(`${PREVIEW_PROJECT}/`)) { project.set(path, text); return; } if (path !== "preview.yaml") files.set(path.replace(/^\.?\//, ""), text); },
     start: async (_path, _test, validate, _csv, _onError, _thinkTime = false) => {
       clearInterval(timer);
+      stopStream?.();
+      if (validate && STREAM > 0) {
+        stopStream = streamValidation((event) => onEvent(event), (code) => onExit(code), { requests: STREAM, stopOnError: _onError === "stopTest", thinkTime: _thinkTime });
+        return;
+      }
       if (validate) {
         onEvent({ type: "flow", name: "Browse" });
         names.forEach((name, i) =>
@@ -603,6 +613,7 @@ function previewBackend(): Backend {
     },
     stop: async () => {
       clearInterval(timer);
+      stopStream?.();
       onExit(null);
     },
     onEvent: (handler) => (onEvent = handler),
