@@ -1,28 +1,23 @@
 <script lang="ts">
-  // The plan as a tree, in sections: tests, flows, shared (header sets and transactions),
-  // profiles, files.
-  import { tick, untrack } from "svelte";
+  // The plan as a tree, in sections: tests, profiles, shared (header sets and transactions),
+  // flows, files. The tree takes the keyboard: the arrow keys move a cursor over the visible
+  // rows (outline-nav.ts), Delete removes the element under it.
+  import { onDestroy, tick, untrack } from "svelte";
   import { uidsOf } from "./outline-edit";
+  import { SECTIONS, visibleRows, keyAction, rowAfterRemove, sectionRowId, shownChildren } from "./outline-nav";
   import { nodeKey, type OutlineNode } from "./backend";
   import Dropdown from "./Dropdown.svelte";
   import type { FlagMark } from "./plan-flags";
   import { accepts, movable, planLevel, canInsert, canDisable, canRemove, canDuplicate, elements, elementGroups, type Placement } from "./plan-edit";
 
 
-  let { nodes, selected, onSelect, onMove, onAdd, onNew, flags = {}, onToggleFlag, onToggleEnabled, onRemove, onDefaultProfile, onDuplicate, current = true, remembered = [] }: { remembered?: OutlineNode[]; onDuplicate?: (node: OutlineNode) => void; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onNew: () => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onToggleEnabled: (node: OutlineNode) => void; onRemove: (node: OutlineNode) => void; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
-  const SECTIONS: { id: string; label: string; add?: string }[] = [
-    { id: "tests", label: "Tests", add: "test" },
-    { id: "flows", label: "Flows", add: "flow" },
-    { id: "shared", label: "Shared" },
-    { id: "profiles", label: "Profiles", add: "profile" },
-    { id: "files", label: "Files" },
-  ];
+  let { nodes, selected, onSelect, onMove, onAdd, onNew, flags = {}, onToggleFlag, onToggleEnabled, onRemove, onDefaultProfile, onDuplicate, current = true, remembered = [] }: { remembered?: OutlineNode[]; onDuplicate?: (node: OutlineNode) => void; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onNew: () => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onToggleEnabled: (node: OutlineNode) => void; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
   const fallback: Record<string, string> = { test: "tests", flow: "flows", fragment: "shared", headerProfile: "shared", profile: "profiles" };
   const sectionOf = (node: OutlineNode) => node.section ?? fallback[node.kind] ?? "files";
   /** Shared is organised in two groups: the reusable header sets and the shared transactions. */
   const group = (id: string, label: string, kind: string): OutlineNode => ({ kind: "sharedGroup", label, detail: id, path: ["@shared", id], section: "shared", line: 0, children: nodes.filter(node => node.kind === kind) });
   const addKind: Record<string, string> = { headers: "headers", transactions: "fragment" };
-  // Every section shows with a heading, Tests, Flows, Shared and Profiles even when empty.
+  // Every section shows with a heading, Tests, Profiles, Shared and Flows even when empty.
   const sections = $derived(SECTIONS.map(section => {
     const items = section.id === "shared" ? [group("headers", "Headers", "headerProfile"), group("transactions", "Transactions", "fragment")] : nodes.filter(node => sectionOf(node) === section.id);
     return { ...section, nodes: items, count: section.id === "shared" ? items.reduce((n, g) => n + g.children.length, 0) : items.length };
@@ -90,6 +85,7 @@
       onMove(dragging, target, drop.placement);
       if (drop.placement === "inside") expanded[openKey(target)] = true;
     }
+    if (dragging) { cursor = key(dragging); focusTree(); }
     pending = null; dragging = null; drop = null;
   }
   function cancel() { pending = null; dragging = null; drop = null; }
@@ -138,22 +134,101 @@
     const dead = Object.keys(current).filter(name => name.startsWith("#") && !live.has(Number(name.slice(1))));
     if (dead.length) untrack(() => { for (const name of dead) delete expanded[name]; });
   });
-  function navigate(event: KeyboardEvent, node: OutlineNode, depth: number) {
-    const row = event.currentTarget as HTMLElement;
-    if ((event.key === "Delete" || event.key === "Backspace") && current && removable(node)) { event.preventDefault(); onRemove(node); return; }
-    if (event.key === "ArrowRight" && node.children.length) { event.preventDefault(); expanded[openKey(node)] = true; }
-    if (event.key === "ArrowLeft") {
+  // --- The keyboard. The tree itself holds the focus (one tab stop); the row under the cursor is
+  // named by aria-activedescendant. The visible rows are derived once per change of the tree or
+  // of what is open, not per key press.
+  const instance = Math.random().toString(36).slice(2, 8);
+  let treeElement = $state<HTMLDivElement>();
+  let cursor = $state(untrack(() => selected));
+  /** The row last handed to onSelect, to tell a selection made elsewhere from our own. */
+  let committed = untrack(() => selected);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let removing = false;
+  const rows = $derived(visibleRows(sections.map((section) => ({ id: section.id, nodes: section.nodes })), { key, isOpen, sectionOpen: (id) => expanded[sectionRowId(id)] ?? true }));
+  const rowAt = $derived(new Map(rows.map((row, index) => [row.id, index])));
+  const domId = (id: string) => `ot-${instance}-${rowAt.get(id) ?? "x"}`;
+  // A selection made elsewhere (palette, search, the editor) moves the cursor with it.
+  $effect(() => {
+    const target = selected;
+    untrack(() => { if (target && target !== committed) { cursor = target; committed = target; } });
+  });
+  onDestroy(() => clearTimeout(timer));
+  const focusTree = () => treeElement?.focus({ preventScroll: true });
+  /** The cursor goes where the pointer clicked, and the keys work from there. */
+  function pointAt(id: string) { clearTimeout(timer); timer = undefined; cursor = id; committed = id; focusTree(); }
+  function onTreeFocus(event: FocusEvent) {
+    if (event.target === treeElement && !rowAt.has(cursor)) cursor = rowAt.has(selected) ? selected : rows[0]?.id ?? "";
+  }
+  // The rows' own buttons are not tab stops; where a click puts the focus on one, it goes to the tree.
+  function bounceFocus(event: FocusEvent) {
+    const target = event.target as HTMLElement;
+    if (target !== treeElement && target.matches?.("button[tabindex='-1']")) focusTree();
+  }
+  function reveal(id: string) {
+    void tick().then(() => {
+      const element = document.getElementById(domId(id));
+      (element?.querySelector(":scope > .item") ?? element)?.scrollIntoView({ block: "nearest", behavior: "instant" });
+    });
+  }
+  /** Shows the row in the editor, like a click does. */
+  function commit(id: string) {
+    clearTimeout(timer); timer = undefined;
+    const node = rows[rowAt.get(id) ?? -1]?.node;
+    if (!node || node.kind === "folder" || node.kind === "sharedGroup") return;
+    committed = id;
+    return onSelect(node);
+  }
+  /** While keys are held the cursor moves at once and the editor catches up when it rests: a
+   * big step or a file switch per repeat would make the keys lag. */
+  function moveTo(index: number) {
+    const row = rows[index];
+    if (!row) return;
+    cursor = row.id;
+    reveal(row.id);
+    clearTimeout(timer);
+    timer = setTimeout(() => { timer = undefined; void commit(row.id); }, 60);
+  }
+  function setOpen(index: number, open: boolean) {
+    const row = rows[index];
+    if (row) expanded[row.node ? openKey(row.node) : row.id] = open;
+  }
+  async function removeAtCursor(index: number) {
+    const node = rows[index]?.node;
+    if (!node || !current || !removable(node) || removing) return;
+    removing = true;
+    const before = rows;
+    clearTimeout(timer); timer = undefined;
+    try {
+      // The same action as the menu's Delete, with its question for a file.
+      await onRemove(node);
+      await tick();
+      if (rows.length >= before.length || rows.some((row) => row.node === node)) return;
+      const target = rowAfterRemove(before, index, rows);
+      if (target >= 0) { moveTo(target); await commit(rows[target].id); }
+    } finally { removing = false; focusTree(); }
+  }
+  function onTreeKey(event: KeyboardEvent) {
+    // Keys of something inside the tree (a field) are its own.
+    if (event.target !== treeElement || event.metaKey || event.ctrlKey || event.altKey) return;
+    const index = rowAt.get(cursor) ?? -1;
+    if (event.key === "Delete" || event.key === "Backspace") {
       event.preventDefault();
-      if (node.children.length && isOpen(node, depth)) expanded[openKey(node)] = false;
-      else (row.closest("li")?.parentElement?.closest("li")?.querySelector(".row") as HTMLElement | null)?.focus();
+      if (!event.repeat) void removeAtCursor(index);
+      return;
     }
-    if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+    if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
-      const rows = [...(row.closest(".outline-tree")?.querySelectorAll<HTMLElement>(".row") ?? [])];
-      const index = rows.indexOf(row);
-      const next = event.key === "Home" ? 0 : event.key === "End" ? rows.length - 1 : index + (event.key === "ArrowDown" ? 1 : -1);
-      rows[Math.max(0, Math.min(rows.length - 1, next))]?.focus();
+      const row = rows[index];
+      if (!row) return;
+      if (row.node && row.node.kind !== "folder" && row.node.kind !== "sharedGroup") void commit(row.id);
+      else if (row.open !== null) setOpen(index, !row.open);
+      return;
     }
+    if (!["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const action = keyAction(rows, index, event.key);
+    if (action?.type === "move") moveTo(action.to);
+    else if (action) setOpen(index, action.type === "open");
   }
 
   const icons: Record<string, string> = {
@@ -185,35 +260,35 @@
 <svelte:window onpointermove={movePointer} onpointerup={release} onpointercancel={cancel} onblur={cancel} onkeydown={(event) => { if (event.key === "Escape") { cancel(); menu = null; } }} />
 
 <div class="tree-tools"><button class="ghost" onclick={(event) => context(event, selectedNode ?? null)}>Add…</button><button class="ghost" onclick={() => all(true)}>Expand all</button><button class="ghost" onclick={() => all(false)}>Collapse all</button><button class="ghost" disabled={!outer || !selectedNode || !current} title="Move out: move the selected step before its enclosing controller" aria-label="Move out of the enclosing controller" onclick={() => { if (selectedNode && outer) onMove(selectedNode, outer, "before"); }}>↑</button></div>
-<!-- svelte-ignore a11y_no_static_element_interactions -->
-<div class="outline-tree" oncontextmenu={(event) => context(event, null)}>
+<div class="outline-tree" role="tree" tabindex="0" aria-label="Plan explorer" aria-activedescendant={rowAt.has(cursor) ? domId(cursor) : undefined} bind:this={treeElement} onkeydown={onTreeKey} onfocus={onTreeFocus} onfocusin={bounceFocus} oncontextmenu={(event) => context(event, null)}>
   {#each sections as section (section.id)}
     {@const open = expanded[`section:${section.id}`] ?? true}
-    <div class="section">
-      <button class="section-head ghost" aria-expanded={open} onclick={() => expanded[`section:${section.id}`] = !open}><span class="caret">{open ? "▾" : "▸"}</span>{section.label}{#if !open}{@render inside(flagsIn(section.id === "shared" ? section.nodes.flatMap((g) => g.children) : section.nodes))}{/if}<span class="count">{section.count}</span></button>
+    <div class="section" class:cursor={cursor === sectionRowId(section.id)} role="treeitem" tabindex="-1" id={domId(sectionRowId(section.id))} aria-level={1} aria-selected={cursor === sectionRowId(section.id)} aria-expanded={section.nodes.length ? open : undefined}>
+      <button class="section-head ghost" tabindex="-1" onclick={() => { pointAt(sectionRowId(section.id)); expanded[`section:${section.id}`] = !open; }}><span class="caret">{open ? "▾" : "▸"}</span>{section.label}{#if !open}{@render inside(flagsIn(section.id === "shared" ? section.nodes.flatMap((g) => g.children) : section.nodes))}{/if}<span class="count">{section.count}</span></button>
       {#if section.add}<button class="section-add ghost" disabled={!current} title="Add to {section.label}" aria-label="Add to {section.label}" onclick={() => onAdd(null, section.add!, "inside")}>+</button>{/if}
     </div>
     {#if open}{#if section.count || section.id === "shared"}{@render branch(section.nodes, 0)}{:else}<p class="section-empty">None yet</p>{/if}{/if}
   {/each}
 </div>
 {#snippet branch(items: OutlineNode[], depth: number)}
-  <ul>
+  <ul role={depth === 0 ? "none" : "group"}>
     {#each items as node (node.uid ?? key(node))}
       {@const mark = flags[key(node)]}
-      <li class:disabled-node={node.disabled}>
+      {@const shown = shownChildren(node)}
+      <li class:disabled-node={node.disabled} role="treeitem" tabindex="-1" id={domId(key(node))} aria-level={depth + 2} aria-selected={cursor === key(node)} aria-expanded={shown.length ? isOpen(node, depth) : undefined}>
         <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div class="item" class:flagged={!!mark?.colors.length} style:--flag={mark?.colors[0]} class:selected={selected === key(node)} class:dragging={dragging && key(dragging) === key(node)} class:drop-before={drop?.key === key(node) && drop.placement === "before"} class:drop-after={drop?.key === key(node) && drop.placement === "after"} class:drop-inside={drop?.key === key(node) && drop.placement === "inside"} data-outline-path={key(node)} oncontextmenu={(event) => context(event, node)}>
-          {#if node.children.length}
-            <button class="disclosure ghost" style:margin-left="{4 + depth * 14}px" aria-label="{isOpen(node, depth) ? 'Collapse' : 'Expand'} {node.label}" aria-expanded={isOpen(node, depth)} onclick={() => expanded[openKey(node)] = !isOpen(node, depth)}>{isOpen(node, depth) ? "▾" : "▸"}</button>
+        <div class="item" class:flagged={!!mark?.colors.length} style:--flag={mark?.colors[0]} class:selected={cursor === key(node)} class:dragging={dragging && key(dragging) === key(node)} class:drop-before={drop?.key === key(node) && drop.placement === "before"} class:drop-after={drop?.key === key(node) && drop.placement === "after"} class:drop-inside={drop?.key === key(node) && drop.placement === "inside"} data-outline-path={key(node)} oncontextmenu={(event) => context(event, node)}>
+          {#if shown.length}
+            <button class="disclosure ghost" tabindex="-1" style:margin-left="{4 + depth * 14}px" aria-label="{isOpen(node, depth) ? 'Collapse' : 'Expand'} {node.label}" aria-expanded={isOpen(node, depth)} onclick={() => { pointAt(key(node)); expanded[openKey(node)] = !isOpen(node, depth); }}>{isOpen(node, depth) ? "▾" : "▸"}</button>
           {:else}<span class="spacer" style:margin-left="{4 + depth * 14}px"></span>{/if}
-          <button draggable={false} onpointerdown={(event) => begin(event, node)} class="row ghost" class:top={depth === 0} aria-current={selected === key(node) ? "true" : undefined} onclick={(event) => { if (movedPointer && event.detail !== 0) return; if (node.kind === "folder" || node.kind === "sharedGroup") expanded[openKey(node)] = !isOpen(node, depth); else onSelect(node); }} onkeydown={(event) => navigate(event, node, depth)} ondblclick={() => { if (node.children.length && node.kind !== "folder") expanded[openKey(node)] = !isOpen(node, depth); }} title={`${labelOf(node)}${node.detail ? ' · ' + node.detail : ''}`}>
+          <button draggable={false} onpointerdown={(event) => begin(event, node)} class="row ghost" tabindex="-1" class:top={depth === 0} aria-current={selected === key(node) ? "true" : undefined} onclick={(event) => { if (movedPointer && event.detail !== 0) return; pointAt(key(node)); if (node.kind === "folder" || node.kind === "sharedGroup") expanded[openKey(node)] = !isOpen(node, depth); else void onSelect(node); }} ondblclick={() => { if (shown.length && node.kind !== "folder") expanded[openKey(node)] = !isOpen(node, depth); }} title={`${labelOf(node)}${node.detail ? ' · ' + node.detail : ''}`}>
             <span class="icon {node.kind}">{#if node.kind === "flow"}<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="4.6" r="3"/><path d="M2.2 14.5c0-3.3 2.6-5.4 5.8-5.4s5.8 2.1 5.8 5.4z"/></svg>{:else if node.kind === "test"}<svg viewBox="0 0 22 16" class="people" aria-hidden="true"><circle cx="4.6" cy="5.6" r="2.2"/><path d="M.6 14.5c0-2.6 1.7-4.2 4-4.2 1 0 1.9.3 2.6.9-.9 1-1.4 2.1-1.5 3.3z"/><circle cx="17.4" cy="5.6" r="2.2"/><path d="M21.4 14.5c0-2.6-1.7-4.2-4-4.2-1 0-1.9.3-2.6.9.9 1 1.4 2.1 1.5 3.3z"/><circle cx="11" cy="4.4" r="2.8"/><path d="M6.4 14.5c0-3 2-5 4.6-5s4.6 2 4.6 5z"/></svg>{:else}{icons[node.kind] ?? "·"}{/if}</span>
-            <span class="label">{labelOf(node)}</span>{#if node.kind === "profile" && node.detail === "default"}<span class="default-mark" title="Used by validation and by tests and flows that name no profile">default</span>{/if}{#if node.disabled}<span class="disabled-label">disabled</span>{/if}{#if mark?.colors.length}<span class="flag" role="img" aria-label="Flagged">{#each mark.colors as color}<span style:color={color}>⚑</span>{/each}</span>{/if}{#if !isOpen(node, depth)}{@render inside(node.kind === "sharedGroup" ? flagsIn(node.children) : mark?.inside ?? [])}{/if}
-            {#if node.children.length}<span class="count">{node.children.length}</span>{/if}
+            <span class="label">{labelOf(node)}</span>{#if node.kind === "profile" && node.detail === "default"}<span class="default-mark" title="Used by validation and by tests and flows that name no profile">default</span>{/if}{#if node.disabled}<span class="disabled-label">disabled</span>{/if}{#if mark?.colors.length}<span class="flag" role="img" aria-label="Flagged">{#each mark.colors as color}<span style:color={color}>⚑</span>{/each}</span>{/if}{#if !shown.length || !isOpen(node, depth)}{@render inside(node.kind === "sharedGroup" ? flagsIn(node.children) : mark?.inside ?? [])}{/if}
+            {#if shown.length}<span class="count">{shown.length}</span>{/if}
           </button>
           {#if node.kind === "sharedGroup"}<button class="group-add ghost" disabled={!current} title="Add a shared {node.detail === 'headers' ? 'header set' : 'transaction'}" aria-label="Add a shared {node.detail === 'headers' ? 'header set' : 'transaction'}" onclick={() => onAdd(null, addKind[node.detail], "inside")}>+</button>{/if}
         </div>
-        {#if node.children.length && isOpen(node, depth)}{@render branch(node.children, depth + 1)}{/if}
+        {#if shown.length && isOpen(node, depth)}{@render branch(shown, depth + 1)}{/if}
       </li>
     {/each}
   </ul>
@@ -267,6 +342,10 @@
   .add-menu strong, .add-menu label { padding: 4px 8px; }
   .add-menu :global(.dropdown) { max-width: 100%; }
   .tree-tools { flex-wrap: wrap; }
+  .outline-tree:focus { outline: none; }
+  .outline-tree:focus-visible .item.selected, .outline-tree:focus-visible .section.cursor { outline: 1px solid var(--accent); outline-offset: -1px; }
+  .section.cursor { background: var(--select); }
+  li:focus, .section:focus { outline: none; }
   ul {
     list-style: none;
     margin: 0;
