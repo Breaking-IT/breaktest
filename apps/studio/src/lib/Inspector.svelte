@@ -20,6 +20,7 @@
   import type { Recorded } from "./recorded";
   import { applyAddition, type ResponseActions } from "./response-actions";
   import { onRequestTab } from "./inspector-tab";
+  import { untrack } from "svelte";
 
   let { node, text, onEdit, api, planPath, outline = [], planText = text, folder = "", files = [], onOpenFile = () => {}, onSelectPath = () => {}, onFilesChanged }: {
     api: Backend; planPath: string; node: OutlineNode | null; text: string; onEdit: (text: string) => void;
@@ -58,11 +59,12 @@
   const rec = $derived(node?.kind === "request" ? show(get("rec")) : "");
   let recorded = $state<{ id: string; read: Recorded | null; error: string } | null>(null);
   $effect(() => {
-    const id = rec, plan = planPath;
+    const id = rec, plan = planPath, key = `${plan}\n${id}`;
     if (!id) { recorded = null; return; }
-    if (recorded?.id === id && (recorded.read || recorded.error)) return;
-    recorded = { id, read: null, error: "" };
-    api.recordedRead(plan, id).then((read) => { if (rec === id) recorded = { id, read, error: "" }; }, (problem) => { if (rec === id) recorded = { id, read: null, error: String(problem) }; });
+    // Read once per recording: an edit of the request does not read it again.
+    if (untrack(() => recorded?.id) === key) return;
+    recorded = { id: key, read: null, error: "" };
+    api.recordedRead(plan, id).then((read) => { if (untrack(() => recorded?.id) === key) recorded = { id: key, read, error: "" }; }, (problem) => { if (untrack(() => recorded?.id) === key) recorded = { id: key, read: null, error: String(problem) }; });
   });
   const requestTabs = $derived(["Parameters", "Body", "Headers", "Assertions", "Extractors", "Scripts", "Advanced", ...(rec ? RECORDED_TABS : [])]);
   const tabDisabled = (tab: string) => RECORDED_TABS.includes(tab) && !recorded?.read;
@@ -346,7 +348,7 @@
       </div>
       {#if recorded?.read && RECORDED_TABS.includes(requestTab)}
         <div class="tab-panel recorded" role="tabpanel" id={`request-panel-${tabId(requestTab)}`} aria-labelledby={`request-tab-${tabId(requestTab)}`}>
-          <p class="dim note">As recorded{recorded.read.source ? ` in ${recorded.read.source}` : ""} · rec <code>{rec}</code>. Read-only{requestTab === "Recorded response" ? "; select text and right-click to add an assertion or an extractor" : ""}.</p>
+          <p class="dim note">As recorded{recorded.read.source ? ` in ${recorded.read.source}` : ""} · rec <code>{rec}</code>. Read-only.</p>
           <RecordedMessage recorded={recorded.read} side={requestTab === "Recorded request" ? "request" : "response"} actions={responseActions} />
         </div>
       {/if}
