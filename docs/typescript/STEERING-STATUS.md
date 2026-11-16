@@ -35,7 +35,8 @@ by +1.03%; mixed HTTPS by -0.03%. Mixed average RSS differs by +0.46% and peak R
 must be read with the individual-run variation, not as proof of zero regression.
 
 Raw evidence is in `benches/typescript/results/2026-11-16-head-yaml-ab-{cheap,mixed}`.
-Additional hook/body/saturation comparisons are running and are not yet acceptance evidence.
+The optional hook/body/saturation series was interrupted to prioritize the fresh Gatling
+comparison; its partial results are retained and are not acceptance evidence.
 
 ## 3. Gatling CPU gate — comparison pending
 
