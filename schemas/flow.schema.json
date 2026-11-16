@@ -211,20 +211,6 @@
             "$ref": "#/$defs/Auth"
           }
         },
-        "cache": {
-          "description": "Give every user a browser-like cache: unchanged resources are not fetched again.",
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "cacheExpires": {
-          "description": "Honor cache freshness headers (default true); false always revalidates.",
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
         "clientCertificate": {
           "description": "Certificate this client presents to servers that ask for one (mutual TLS).",
           "anyOf": [
@@ -713,20 +699,6 @@
           "additionalProperties": {
             "type": "string"
           }
-        },
-        "cache": {
-          "description": "Override the profile's browser-cache setting for this request.",
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
-        "cacheExpires": {
-          "description": "Honor cache freshness headers (default true); false always revalidates.",
-          "type": [
-            "boolean",
-            "null"
-          ]
         },
         "response": {
           "description": "Response body retention: discard, keep, or keepOnError. Omitted: keep only for analysis/validation.",

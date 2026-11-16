@@ -61,7 +61,7 @@ pub struct Program {
     pub retry: bool,
     /// Whether any flow has an `endIfFailed` step: users then note failures per iteration.
     pub end_if_failed: bool,
-    /// Proxy, fixed host addresses, source address, keep-alive and cache.
+    /// Proxy, fixed host addresses, source address and keep-alive.
     pub http: Arc<crate::settings::HttpSettings>,
     /// Credentials by URL prefix, first match wins.
     pub auth: Vec<AuthRule>,

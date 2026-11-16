@@ -284,7 +284,9 @@ impl<'a> Converter<'a> {
                 scope.headers.extend(request::headers_of(element, "HeaderManager.headers"));
                 self.record(element, Outcome::Converted);
             }
-            "DNSCacheManager" | "AuthManager" | "CacheManager" => self.request_manager(element, scope),
+            "DNSCacheManager" | "AuthManager" => self.request_manager(element, scope),
+            // BreakTest sends every request as written; it does not emulate a browser cache.
+            "CacheManager" => self.record(element, Outcome::Unsupported("HTTP Cache Manager dropped: BreakTest does not emulate a browser cache, every request is sent as written".into())),
             "ConfigTestElement" => self.http_defaults(element, scope),
             "CookieManager" => {
                 self.cookies = true;
