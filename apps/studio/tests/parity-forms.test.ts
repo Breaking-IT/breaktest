@@ -181,3 +181,11 @@ test('the parallel limit shows the engine default and is written only when set',
   assert.equal(parseDocument(set).toJS().flows.browse.steps[0].parallel.maxConcurrency,4);
   assert.doesNotMatch(editFormValue(set,at,undefined,true),/maxConcurrency/);
 });
+
+test('a flow file of a project gets the same forms as a flow inside a plan',()=>{
+  const inFile=schemaVariants(schemaAt(['steps',3,'transaction','steps',1,'parallel']));
+  assert.equal(inFile.length,1);
+  assert.deepEqual(Object.keys(inFile[0].properties),['maxConcurrency','steps']);
+  assert.deepEqual(schemaAt(['steps',0,'parallel']),schemaAt(['flows','main','steps',0,'parallel']));
+  assert.deepEqual(schemaAt(['overrides','http']),schemaAt(['flows','main','overrides','http']));
+});
