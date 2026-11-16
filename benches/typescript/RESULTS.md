@@ -1,7 +1,9 @@
 # TypeScript implementation benchmark — 2026-11-16
 
-The local paired suites and retention soak are complete. Performance gates remain failed;
-this report is not migration acceptance.
+The local paired suites and retention soak are complete. This preserves the original
+YAML-relative results and failed targets; it is not migration acceptance. The user later
+changed CPU acceptance to at least 20% below Gatling. See the
+[fresh Gatling comparison](GATLING-RESULTS.md) and [historical YAML check](HISTORICAL-YAML.md).
 
 The comparison uses the former YAML/native-step execution path and the new TypeScript flow
 path in the same release binary. It isolates the frontend/runtime change from other native

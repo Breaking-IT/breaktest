@@ -38,23 +38,40 @@ Raw evidence is in `benches/typescript/results/2026-11-16-head-yaml-ab-{cheap,mi
 The optional hook/body/saturation series was interrupted to prioritize the fresh Gatling
 comparison; its partial results are retained and are not acceptance evidence.
 
-## 3. Gatling CPU gate — comparison pending
+## 3. Gatling CPU gate — measured, not cleared across workloads
 
 On 2026-11-16 the user explicitly accepted **at least 20% lower CPU per successful request
-than Gatling** as the CPU criterion. This prospectively replaces YAML-relative CPU blockers;
-original failed results remain historical failures. See the amendment in
-[GATE-0-REVIEW.md](GATE-0-REVIEW.md) for equivalent-work and repeatability requirements.
-A passing CPU comparison permits deferring further CPU optimization. Existing Gatling and
-TypeScript numbers from separate batches/protocols do not establish that pass.
-The existing Gatling simulation uses HTTP/1.1 while the TS fixture enforces HTTP/2;
-prepare equivalent protocol settings before comparing. Its historical forced shutdown
-also produced cleanup exceptions; require a clean drain with an outer safety deadline.
+than Gatling** as the CPU criterion. This replaces YAML-relative CPU blockers; original
+failed results remain historical failures. See the amendment in
+[GATE-0-REVIEW.md](GATE-0-REVIEW.md).
 
-Runtime cost experiments have not started. Keep
-[RUNTIME-COST-EXPERIMENTS.md](RUNTIME-COST-EXPERIMENTS.md) as follow-up if the new CPU gate
-passes, or use it to guide profiling if it fails. Do not call cost hypotheses measured causes.
+The fresh comparison completed five alternating pairs per case, after warmups, on the
+unchanged frozen implementation. **7.16 million measured requests, zero failures**.
+Mixed uses HTTP/2 for both engines; cheap uses HTTP/1.1. Fixed completed work, aggregate
+reporting and clean drains replace the old protocol/reporting/shutdown mismatches.
 
-## 4. Substantial-recording Studio gate — not run
+- Mixed median CPU/request: TS 107.22 vs Gatling 161.89 µs overall (**33.8% lower**);
+  steady 104.38 vs 137.55 µs (**24.1% lower**). Two steady pairs miss 20%; the median target
+  is met, but repeatability is inconclusive under the documented conservative pass rule.
+- Cheap median CPU/request: TS 36.46 vs Gatling 51.69 µs overall (**29.5% lower**);
+  steady 34.47 vs 32.55 µs (**5.9% higher**). The steady target is not met.
+- All pairs remain in the evidence. Desktop background activity and wide mixed variation
+  are disclosed; no favorable subset is used to declare acceptance.
+
+See [results, method and raw evidence](../../benches/typescript/GATLING-RESULTS.md).
+The controlled measurement window has ended and its processes have exited.
+
+All four runtime costs have been source-reviewed but **none has been optimized or
+individually profiled**. These results do not justify deferring all CPU work. Use
+[RUNTIME-COST-EXPERIMENTS.md](RUNTIME-COST-EXPERIMENTS.md) to profile cheap requests and
+choose a bounded optimization while preserving execution contracts.
+
+## 4. Substantial-recording Studio gate — assigned to Claude
+
+Claude owns this gate and the inspector/outline changes in `apps/studio/**`, working in
+a separate worktree based on `codex/typescript-gate2-revision`. Codex owns engine,
+declarations and benchmarks; cross-boundary changes must be requested. No heavy Claude
+work runs during controlled benchmarks, including gaps between clients.
 
 Read-only discovery found the original `stl_lotkopen.har` and an existing derivative
 project in Downloads: 505 used requests, eight transactions, all recording references

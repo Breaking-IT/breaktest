@@ -1,0 +1,86 @@
+{
+  "mixed": {
+    "medians": {
+      "typescript": {
+        "cpuUsPerRequest": 107.21532932692308,
+        "steadyCpuUsPerRequest": 104.3824695088469,
+        "steadyRps": 3999.8155234635415,
+        "averageRssMiB": 525.7479066985646,
+        "peakRssMiB": 661.578125
+      },
+      "gatling": {
+        "cpuUsPerRequest": 161.88719951923082,
+        "steadyCpuUsPerRequest": 137.54530882189417,
+        "steadyRps": 3999.866056374164,
+        "averageRssMiB": 632.8006130382776,
+        "peakRssMiB": 793.5
+      }
+    },
+    "tsOverGatling": {
+      "cpuUsPerRequest": 0.6622841685156634,
+      "steadyCpuUsPerRequest": 0.7588951626406288,
+      "steadyRps": 0.9999873663492951,
+      "averageRssMiB": 0.8308271134161537,
+      "peakRssMiB": 0.8337468494013862
+    },
+    "pairedRatios": {
+      "cpuUsPerRequest": [
+        0.6574252696405893,
+        0.7603177218230136,
+        0.7476126679536695,
+        0.4944558097805314,
+        0.6176805653332519
+      ],
+      "steadyCpuUsPerRequest": [
+        0.7636378067167039,
+        0.8926677141560878,
+        0.861374096169321,
+        0.4866155787921729,
+        0.7317277893538503
+      ]
+    },
+    "cpuGate": "not passed"
+  },
+  "cheap": {
+    "medians": {
+      "typescript": {
+        "cpuUsPerRequest": 36.459783333333334,
+        "steadyCpuUsPerRequest": 34.47257064196913,
+        "steadyRps": 9814.765030461143,
+        "averageRssMiB": 133.83184523809524,
+        "peakRssMiB": 192.1875
+      },
+      "gatling": {
+        "cpuUsPerRequest": 51.68861666666667,
+        "steadyCpuUsPerRequest": 32.54959366936365,
+        "steadyRps": 9932.609608337943,
+        "averageRssMiB": 271.6304563492063,
+        "peakRssMiB": 347.453125
+      }
+    },
+    "tsOverGatling": {
+      "cpuUsPerRequest": 0.7053735558151585,
+      "steadyCpuUsPerRequest": 1.0590783710586047,
+      "steadyRps": 0.9881355874716071,
+      "averageRssMiB": 0.4926982306654225,
+      "peakRssMiB": 0.5531321671088726
+    },
+    "pairedRatios": {
+      "cpuUsPerRequest": [
+        0.7371052351289742,
+        0.7435117880631864,
+        0.6949329695110802,
+        0.6411492190183715,
+        0.6825872363257286
+      ],
+      "steadyCpuUsPerRequest": [
+        1.1195684272181778,
+        1.0929048854728711,
+        1.0177224934518623,
+        0.9115234901370598,
+        1.0503112586343313
+      ]
+    },
+    "cpuGate": "not passed"
+  }
+}

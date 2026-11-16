@@ -1,0 +1,14 @@
+{
+  "time": 1794859789.093815,
+  "processes": [
+    "415  56.0 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer",
+    "1066  11.7 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/157.0.8103.38/Helpers/Google Chrome Helper (Aperitif).app/Contents/MacOS/Google Chrome Helper (Aperitif)",
+    "30837  79.7 /Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Versions/157.0.8103.38/Helpers/Google Chrome Helper (Aperitif Renderer).app/Contents/MacOS/Google Chrome Helper (Aperitif Renderer)",
+    "31170  17.6 /System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/com.apple.Virtualization.VirtualMachine",
+    "31977  18.1 /Users/jvangaalen/git/breakingit/typescript-steering-safety-20261116/binaries/mock_https",
+    "31978  37.3 /Users/jvangaalen/git/breakingit/typescript-steering-safety-20261116/binaries/bt-candidate-isolated",
+    "36941  19.0 /System/Library/ExtensionKit/Extensions/Storage.appex/Contents/MacOS/Storage",
+    "37065  70.7 /System/Library/PrivateFrameworks/StorageManagement.framework/PlugIns/StorageManagementService",
+    "37069 126.2 /System/Library/PrivateFrameworks/StorageManagement.framework/PlugIns/ApplicationsStorageExtension.appex/Contents/MacOS/ApplicationsStorageExtension"
+  ]
+}

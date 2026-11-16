@@ -6,6 +6,14 @@ cost mechanisms identified in [the steering review](STEERING-REVIEW.md) are hypo
 about contributions; their presence in source does not establish their relative cost.
 The execution contract remains binding throughout these experiments.
 
+Status after the user's 2026-11-16 CPU amendment: all four mechanisms have been reviewed
+in source; none has been optimized or individually profiled. The fresh TS/Gatling
+comparison uses the unchanged frozen implementation. It takes priority over the experiment
+sequence below. If the amended CPU gate passes, further CPU optimization may be deferred;
+otherwise use these experiments to guide measured changes. See
+[GATE-0-REVIEW.md](GATE-0-REVIEW.md) for the current criterion. The original YAML-relative
+CPU budgets are historical diagnostics, not current CPU blockers.
+
 ## Required sequence
 
 1. Preserve the implementation in isolated, reviewable git history, excluding unrelated
