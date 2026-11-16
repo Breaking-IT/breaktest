@@ -29,8 +29,8 @@
   import Results from "./lib/Results.svelte";
   import ValidationPanel from "./lib/ValidationPanel.svelte";
   import ValidationView from "./lib/ValidationView.svelte";
-  import { applyAction, emptyValidation, isCommand, onErrorPolicy, Publisher, readOptions, storeOptions, windowTitle, type Action, type ValidationCommand, type LogEvent, type ReplyMessage, type StateMessage, type ValidationState } from "./lib/validation-state";
-  import { canDetach, closeValidationWindow, focusMainWindow, mainLink, openValidationWindow, type Link } from "./lib/validation-link";
+  import { applyAction, emptyValidation, errorsNotice, planChangedSince, Host, isCommand, lightState, NO_PICK, onErrorPolicy, pickAfter, pickIn, Publisher, readOptions, SnapshotGate, storeOptions, windowTitle, type Action, type PickRef, type ValidationCommand, type LogEvent, type ValidationState } from "./lib/validation-state";
+  import { canDetach, closeValidationWindow, focusMainWindow, mainLink, openValidationWindow, type Link, type MainMessage } from "./lib/validation-link";
   import Dropdown from "./lib/Dropdown.svelte";
   import Palette, { type Command } from "./lib/Palette.svelte";
   import {inlineScriptFiles} from "./lib/script-storage";
@@ -112,20 +112,34 @@
   let validation = $state<ValidationState>(emptyValidation(readOptions(localStorage)));
   let validationOpen = $state(false);
   let validationDetached = $state(canDetach && localStorage.getItem("bt-validation-detached") === "1");
-  /** The selected request, by its place in the results, while the window moves or is hidden. */
-  let validationPick = $state(-1);
+  /** The selected request, by its run and place in the results, while the window moves or is hidden. */
+  let validationPick = $state<PickRef>(NO_PICK);
   let validationView = $state<ValidationView>();
+  const currentPick = (): PickRef => ({ run: validation.run, index: validationView?.pickedIndex() ?? -1 });
+  /** Counts the edits of the plan's text, and what it was when the validation shown started. */
+  let planEdits = $state(0);
+  let editsAtRun = 0;
   const publisher = new Publisher();
-  let validationLink: Link<StateMessage | ReplyMessage> | undefined;
-  /** A detached window has a snapshot and takes the actions that follow it. */
+  /** The detached window's session: open from when this window opens it until it is back. */
+  const host = new Host();
+  let validationLink: Link<MainMessage> | undefined;
+  /** A detached window asked for a snapshot and takes the actions that follow it. */
   let replicaLive = false;
   function dispatch(action: Action) {
+    const run = validation.run;
     applyAction(validation, action);
-    if (replicaLive) validationLink?.send(publisher.actions([action]));
+    validationPick = pickAfter(validationPick, action, run, validation.run);
+    // A new run is of the plan as it is now.
+    if (validation.run !== run || action.type === "reset") editsAtRun = planEdits;
+    // The detached window gets the results as light rows: their bodies stay here.
+    if (replicaLive && host.session !== null) void validationLink?.send(publisher.actions(host.session, [action]));
   }
-  function sendSnapshot() {
-    validationLink?.send(publisher.snapshot($state.snapshot(validation) as ValidationState, validationPick));
-  }
+  // One snapshot at a time, however often the detached window asks.
+  const snapshots = new SnapshotGate(() => {
+    if (host.session === null || !validationLink) return { seq: publisher.seq };
+    const message = publisher.snapshot(host.session, lightState(validation), pickIn(validation, validationPick));
+    return { seq: message.seq, done: validationLink.send(message) };
+  });
   // What the engine reports comes in one message each; the list takes them a few at a time.
   let eventQueue: (EngineEvent | LogEvent)[] = [];
   let flushTimer: ReturnType<typeof setTimeout> | undefined;
@@ -150,7 +164,9 @@
   function setDetached(on: boolean) {
     validationDetached = on;
     localStorage.setItem("bt-validation-detached", on ? "1" : "0");
-    if (!on) replicaLive = false;
+    // What a window of the session before still sends is not taken.
+    if (on) host.open();
+    else { host.close(); replicaLive = false; snapshots.reset(); }
   }
   /** Shows the validation window: the floating panel, or the window of its own. */
   function openValidation() {
@@ -161,7 +177,7 @@
     void openValidationWindow(windowTitle(validation.planName)).catch((error) => { message = String(error); setDetached(false); validationOpen = true; });
   }
   function closeValidation() {
-    validationPick = validationView?.pickedIndex() ?? -1;
+    validationPick = currentPick();
     validationOpen = false;
   }
   function toggleValidation() {
@@ -169,13 +185,13 @@
     else openValidation();
   }
   function detach() {
-    validationPick = validationView?.pickedIndex() ?? -1;
+    validationPick = currentPick();
     setDetached(true);
     validationOpen = false;
     void openValidationWindow(windowTitle(validation.planName)).catch((error) => { message = String(error); setDetached(false); validationOpen = true; });
   }
   /** The detached window comes back as the floating panel: asked for there, or closed. */
-  function reattach(pick: number) {
+  function reattach(pick: PickRef) {
     if (!validationDetached) return;
     setDetached(false);
     validationPick = pick;
@@ -188,6 +204,15 @@
     const result = await editRequest(edit);
     if (result.ok && edit.show) closeValidation();
     return result;
+  }
+  /** What the detached window sends: only of the session that is open. The browser preview's
+   * second tab is opened by hand, and its first hello detaches. */
+  function wireCommand(command: unknown) {
+    if (!isCommand(command)) return;
+    const verdict = host.admit(command, isPreview && canDetach);
+    if (verdict === "ignore") return;
+    if (verdict === "join") setDetached(true);
+    handleCommand(command);
   }
   /** What the user does in the validation window, here or in the detached one. */
   function handleCommand(command: ValidationCommand) {
@@ -207,23 +232,29 @@
         break;
       }
       case "hello":
-        setDetached(true);
+        if (host.session === null) break;
         replicaLive = true;
         if (validationOpen) closeValidation();
-        sendSnapshot();
-        validationPick = -1;
+        snapshots.request(command.client, command.have);
         break;
-      case "bye": reattach(-1); break;
+      case "bye": reattach(NO_PICK); break;
+      case "details": {
+        // The whole result, which the detached window has only the light row of.
+        const item = command.run === validation.run ? validation.samples[command.index] : undefined;
+        const sample = item && !("flow" in item) ? ($state.snapshot(item) as Sample) : null;
+        void validationLink?.send({ kind: "details", run: command.run, index: command.index, sample });
+        break;
+      }
       case "edit": {
         const { id, edit } = command;
         void editRequest(edit).catch((error): RequestEditResult => ({ ok: false, message: String(error) })).then((result) => {
-          validationLink?.send({ kind: "reply", id, result });
+          void validationLink?.send({ kind: "reply", id, result });
           // The request shows in the editor: that is in this window.
           if (result.ok && edit.show) void focusMainWindow().catch(() => {});
         });
         break;
       }
-      case "attach": reattach(command.pick); break;
+      case "attach": reattach({ run: command.run, index: command.pick }); break;
     }
   }
   // The validation window names the plan and knows when the engine is busy with a load run.
@@ -232,6 +263,25 @@
     untrack(() => {
       const changed = Object.fromEntries(Object.entries(fields).filter(([key, value]) => validation[key as keyof typeof fields] !== value));
       if (Object.keys(changed).length) dispatch({ type: "patch", fields: changed });
+    });
+  });
+  // The results are of the plan as it was when the run started: an edit since is said there.
+  $effect(() => {
+    const edits = planEdits;
+    untrack(() => {
+      const stale = planChangedSince(validation, editsAtRun, edits);
+      if (stale !== validation.stale) dispatch({ type: "patch", fields: { stale } });
+    });
+  });
+  // "Fix 2 errors first" follows the plan's errors, and goes when there are none left.
+  let noticeOfErrors = false;
+  $effect(() => {
+    const notice = errorsNotice(errors.length);
+    untrack(() => {
+      if (!noticeOfErrors) return;
+      // A run that started meanwhile took the notice away.
+      if (!validation.notice) noticeOfErrors = false;
+      else if (validation.notice !== notice) { noticeOfErrors = notice !== ""; dispatch({ type: "patch", fields: { notice } }); }
     });
   });
   // Another plan: the results of the one before are not its results.
@@ -420,7 +470,7 @@
   function changed(next: string) {
     // The editor hands back the text it was given: nothing changed, nothing to check.
     if (next === text) return;
-    flags = []; revision++;
+    flags = []; revision++; planEdits++;
     text = next;
     checkRound++;
     clearTimeout(checkTimer);
@@ -721,8 +771,11 @@
     if (!api || path === null || running || starting) return;
     if (!validate && !test) { runPressed(); return; }
     // Why nothing starts is said where the user is looking: in the validation window too.
-    const refuse = (why: string) => { message = why; if (validate) dispatch({ type: "patch", fields: { notice: why } }); };
-    if (errors.length) { refuse(`Fix ${errors.length} error${errors.length > 1 ? "s" : ""} first`); return; }
+    if (errors.length) {
+      message = errorsNotice(errors.length);
+      if (validate) { noticeOfErrors = true; dispatch({ type: "patch", fields: { notice: message } }); }
+      return;
+    }
     starting = true;
     try {
       if (dirty && !(await save())) { if (validate) dispatch({ type: "patch", fields: { notice: "The plan could not be saved" } }); return; } // the engine reads the file
@@ -1135,7 +1188,7 @@
       const abs = absOf(file);
       const saved = others[abs]?.saved ?? await api!.readFile(abs);
       others[abs] = { text: next, saved };
-      flags = []; revision++;
+      flags = []; revision++; planEdits++;
     }
     clearTimeout(checkTimer); await recheck();
   }
@@ -1274,9 +1327,9 @@
     });
     // The detached validation window: what it asks for, and that it was closed. One that is
     // still there from before this window loaded gets the state as it is now.
-    void mainLink((command) => { if (isCommand(command)) handleCommand(command); }, () => reattach(-1)).then((link) => {
+    void mainLink(wireCommand, () => reattach(NO_PICK)).then((link) => {
       validationLink = link;
-      if (validationDetached) { replicaLive = true; sendSnapshot(); }
+      if (validationDetached) { host.open(); replicaLive = true; snapshots.request("", -1); }
     });
     const initial = await api.initialPath();
     if (initial && /\.har$/i.test(initial)) {
@@ -1410,7 +1463,7 @@
 
 {#if validationOpen && !validationDetached && path}
   <ValidationPanel onClose={closeValidation}>
-    <ValidationView bind:this={validationView} state={validation} api={api ?? null} send={handleCommand} initialPick={validationPick} onRequestEdit={editFromPanel}>
+    <ValidationView bind:this={validationView} state={validation} api={api ?? null} send={handleCommand} initialPick={pickIn(validation, validationPick)} onRequestEdit={editFromPanel}>
       {#snippet controls()}
         <span title={canDetach ? "Move the validation into a window of its own" : "A window of its own needs the desktop app: the browser preview has only this panel"}><button onclick={detach} disabled={!canDetach}>Detach</button></span>
         <button class="ghost" onclick={closeValidation} aria-label="Hide the validation window" title="Hide (Esc). A validation goes on; Results in the top bar shows it again.">×</button>

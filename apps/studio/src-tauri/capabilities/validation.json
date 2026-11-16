@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "validation",
+  "description": "What the detached validation window may do: follow the main window over events, read a request's recording for its details, and set its own title. It shows a copy of the validation; the engine, the plan and the files are the main window's.",
+  "windows": ["validation"],
+  "permissions": ["core:event:default", "allow-note", "allow-recorded-read", "allow-validation-window-title"]
+}

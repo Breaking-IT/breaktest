@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-har-import-project"
+description = "Enables the har_import_project command without any pre-configured scope."
+commands.allow = ["har_import_project"]
+
+[[permission]]
+identifier = "deny-har-import-project"
+description = "Denies the har_import_project command without any pre-configured scope."
+commands.deny = ["har_import_project"]

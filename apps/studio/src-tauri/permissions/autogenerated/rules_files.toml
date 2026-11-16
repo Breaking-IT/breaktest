@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-rules-files"
+description = "Enables the rules_files command without any pre-configured scope."
+commands.allow = ["rules_files"]
+
+[[permission]]
+identifier = "deny-rules-files"
+description = "Denies the rules_files command without any pre-configured scope."
+commands.deny = ["rules_files"]

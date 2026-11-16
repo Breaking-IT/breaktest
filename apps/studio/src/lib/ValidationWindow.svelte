@@ -1,20 +1,25 @@
 <script lang="ts">
   // The validation window on its own, detached from the Studio window. It holds a copy of the
   // main window's validation state (validation-state.ts): a snapshot when it says hello, then
-  // the main window's actions. It never starts the engine itself; the buttons send commands.
+  // the main window's actions. The copy has the results as light rows; the details of the one
+  // that is selected come from the main window when asked for. It never starts the engine
+  // itself; the buttons send commands.
   import { onMount } from "svelte";
   import ValidationView from "./ValidationView.svelte";
-  import { backend, isPreview, type Backend } from "./backend";
-  import { emptyReplica, isReplyMessage, isStateMessage, PendingEdits, receive, windowTitle, type ValidationCommand, type Replica } from "./validation-state";
+  import { backend, isPreview, type Backend, type Sample } from "./backend";
+  import { DetailsCache, emptyReplica, Follower, isDetailsMessage, isReplyMessage, isStateMessage, PendingEdits, windowTitle, type ValidationCommand, type Replica, type WireCommand } from "./validation-state";
   import type { RequestEdit } from "./response-actions";
   import { closeSelf, replicaLink, titleValidationWindow, type Link } from "./validation-link";
 
   let api = $state.raw<Backend | null>(null);
   let copy = $state<Replica>(emptyReplica());
   let pick = $state(-1);
+  /** Back in the Studio window: this one shows nothing more. */
+  let ended = $state(false);
   let view = $state<ValidationView>();
-  let link: Link<ValidationCommand> | undefined;
-  const send = (command: ValidationCommand) => link?.send(command);
+  let link: Link<WireCommand> | undefined;
+  const follower = new Follower(copy, (command) => void link?.send(command));
+  const send = (command: ValidationCommand) => follower.send(command);
   // The plan is the main window's: an edit asked for here is made there, and answered.
   const edits = new PendingEdits();
   function requestEdit(edit: RequestEdit) {
@@ -22,6 +27,20 @@
     send(command);
     return answer;
   }
+  // The details of the results looked at: `arrived` counts the answers, so that what shows
+  // them is drawn again when one comes.
+  const cache = new DetailsCache();
+  let arrived = $state(0);
+  const details = {
+    get(row: Sample, index: number): Sample | null {
+      void arrived;
+      return cache.get(copy.state?.run ?? 0, index, row) ?? null;
+    },
+    want(_row: Sample, index: number) {
+      const command = cache.ask(copy.state?.run ?? 0, index);
+      if (command) send(command);
+    },
+  };
 
   // Appearance follows the Studio window's choice, also when it changes there.
   function theme() {
@@ -33,26 +52,24 @@
 
   onMount(() => {
     let closed = false;
-    let hello: ReturnType<typeof setInterval> | undefined;
     void backend.then((found) => { api = found; });
     void replicaLink((message) => {
       if (isReplyMessage(message)) { edits.settle(message); return; }
+      if (isDetailsMessage(message)) { if (cache.take(message)) arrived++; return; }
       if (!isStateMessage(message)) return;
       if (message.kind === "snapshot" && message.pick !== undefined && copy.state === null) pick = message.pick;
-      // A missed message: ask for the whole state again.
-      if (receive(copy, message) === "resync") send({ type: "hello" });
+      follower.take(message);
     }).then((opened) => {
       if (closed) { opened.close(); return; }
       link = opened;
-      send({ type: "hello" });
-      // The main window may still be loading: ask until it answers.
-      hello = setInterval(() => { if (copy.state) clearInterval(hello); else send({ type: "hello" }); }, 1000);
+      // The main window may still be loading: the follower asks until it answers.
+      follower.start();
     });
     // A tab of the browser preview says when it goes; the desktop shell tells the main window itself.
-    const leaving = () => { if (isPreview) send({ type: "bye" }); };
+    const leaving = () => { if (isPreview) send({ type: "bye" }); follower.stop(); };
     window.addEventListener("pagehide", leaving);
     window.addEventListener("storage", theme);
-    return () => { closed = true; clearInterval(hello); link?.close(); window.removeEventListener("pagehide", leaving); window.removeEventListener("storage", theme); };
+    return () => { closed = true; follower.stop(); link?.close(); window.removeEventListener("pagehide", leaving); window.removeEventListener("storage", theme); };
   });
 
   $effect(() => {
@@ -62,11 +79,17 @@
   });
 
   function attach() {
-    send({ type: "attach", pick: view?.pickedIndex() ?? -1 });
+    send({ type: "attach", pick: view?.pickedIndex() ?? -1, run: copy.state?.run ?? 0 });
+    // Nothing more is asked of the main window: a late hello would detach it again.
+    follower.stop();
+    ended = true;
     closeSelf();
   }
+  // In the desktop app ⌘↵ and ⌘. are the application menu's, which tells the main window
+  // whichever window has the keys: handling them here too would stop a run twice. The browser
+  // preview has no menu.
   function keydown(event: KeyboardEvent) {
-    if (!(event.metaKey || event.ctrlKey) || !copy.state) return;
+    if (!isPreview || !(event.metaKey || event.ctrlKey) || !copy.state || ended) return;
     if (event.key === "Enter") { event.preventDefault(); if (!copy.state.running) send({ type: "start" }); }
     else if (event.key === ".") { event.preventDefault(); if (copy.state.running) send({ type: "stop" }); }
   }
@@ -75,8 +98,10 @@
 <svelte:window onkeydown={keydown} />
 
 <div class="window">
-  {#if copy.state}
-    <ValidationView bind:this={view} state={copy.state} {api} {send} initialPick={pick} onRequestEdit={requestEdit}>
+  {#if ended}
+    <p class="dim waiting">The validation is shown in the Studio window again. This window can be closed.</p>
+  {:else if copy.state}
+    <ValidationView bind:this={view} state={copy.state} {api} {send} initialPick={pick} onRequestEdit={requestEdit} {details}>
       {#snippet controls()}
         <button onclick={attach} title="Back into the Studio window as its floating panel">Attach</button>
       {/snippet}

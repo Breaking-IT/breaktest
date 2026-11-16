@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-har-correlations"
+description = "Enables the har_correlations command without any pre-configured scope."
+commands.allow = ["har_correlations"]
+
+[[permission]]
+identifier = "deny-har-correlations"
+description = "Denies the har_correlations command without any pre-configured scope."
+commands.deny = ["har_correlations"]
