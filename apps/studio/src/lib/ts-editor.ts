@@ -2,9 +2,10 @@
 // signature help, and type diagnostics, for TypeScript and JavaScript files only. The service holds
 // the project's files; this keeps it told about them (the open file by changes, the others by
 // reading them), drops answers that arrive for an older text, and turns answers into editor UI.
-import { EditorView, ViewPlugin, hoverTooltip, showTooltip, type Tooltip, type ViewUpdate } from "@codemirror/view";
+import { idDisplay, scannedIds } from "./id-display.ts";
+import { Decoration, keymap, EditorView, ViewPlugin, hoverTooltip, showTooltip, type Tooltip, type ViewUpdate } from "@codemirror/view";
 import { StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
-import { autocompletion, startCompletion, type Completion, type CompletionContext, type CompletionResult, type CompletionSource } from "@codemirror/autocomplete";
+import { snippetCompletion, autocompletion, startCompletion, type Completion, type CompletionContext, type CompletionResult, type CompletionSource } from "@codemirror/autocomplete";
 import { syntaxTree } from "@codemirror/language";
 import type { TsClient } from "./ts-client.ts";
 import type { Completions, CompletionItem, Edit, Hover, Problem, Signature } from "./ts-service.ts";
@@ -17,6 +18,7 @@ export type EditorProject = {
   files: string[];
   /** Name shown for file ''. */
   mainLabel?: string;
+  open?(file: string, pos: number): Promise<void>;
   read(file: string): Promise<string>;
   /** What identifies a file's saved content (its path, size and time of change), when known:
    * a file whose stamp did not change is not read again. Files with unsaved text have none. */
@@ -109,11 +111,24 @@ export function docElement(display: string, documentation: string, tags: { name:
   const root = element("div", "cm-ts-doc");
   if (display) root.append(element("div", "cm-ts-sig", display));
   if (documentation) root.append(element("div", "cm-ts-text", documentation));
-  for (const t of tags) root.append(element("div", "cm-ts-tag", t.text ? `@${t.name} ${t.text}` : `@${t.name}`));
+  for (const t of tags) {
+    const tag = element("div", "cm-ts-tag");
+    tag.append(element("strong", "", t.name === "example" ? "Example" : t.name === "default" ? "Default" : "@" + t.name));
+    if (t.text) tag.append(" ", element(t.name === "example" ? "code" : "span", "", t.text));
+    root.append(tag);
+  }
   return root;
 }
 
 // ---- Completion ----------------------------------------------------------------------------
+
+export const flowSnippets: ReadonlyMap<string, string> = new Map([
+  ["extract", 'extract: { ${token}: { jsonpath: "${$.token}" } }'],
+  ["check", 'check: { status: ${1:200} }'],
+  ["transaction", 'transaction("${Name}", async () => {\n\t${}\n})'],
+  ["parallel", 'parallel([() => vu.get("${/}")])'],
+  ["retry", 'retry({ times: ${1:2} }, async () => vu.get("${/}"))'],
+]);
 
 function completionSource(client: TsClient, host: TsHost, ready: () => Promise<void>): CompletionSource {
   return async (context: CompletionContext): Promise<CompletionResult | null> => {
@@ -132,7 +147,11 @@ function completionSource(client: TsClient, host: TsHost, ready: () => Promise<v
     const inString = result.entries.length > 0 && result.entries.every((e) => e.kind === "string");
     return {
       from,
-      options: result.entries.map((entry) => completionOf(entry, client, host, name, context.pos)),
+      options: result.entries.flatMap((entry) => {
+        const plain = completionOf(entry, client, host, name, context.pos);
+        const template = flowSnippets.get(entry.name);
+        return template && ["method", "property"].includes(entry.kind) ? [plain, snippetCompletion(template, { ...plain, detail: "snippet" })] : [plain];
+      }),
       validFor: inString ? /^[\w$\-\/@]*$/ : /^[\w$]*$/,
     };
   };
@@ -233,6 +252,8 @@ function syncPlugin(client: TsClient, host: TsHost, ready: () => Promise<void>, 
     /** Tells the service the whole text of the open file (on opening it, and after a reset). */
     open() {
       this.name = host.name();
+      client.sent.delete(this.name);
+      client.stamps.delete(this.name);
       void client.files({ [this.name]: this.view.state.doc.toString() }).catch(() => {});
       this.schedule(60);
     }
@@ -260,6 +281,9 @@ function syncPlugin(client: TsClient, host: TsHost, ready: () => Promise<void>, 
       const name = this.name;
       try {
         await ready();
+        const ids = await client.ids(name);
+        if (this.dead || this.view.state.field(docVersion) !== version || host.name() !== name) return;
+        this.view.dispatch({ effects: scannedIds.of(ids) });
         const found = await client.diagnostics(name);
         if (this.dead || this.view.state.field(docVersion) !== version || host.name() !== name) return;
         host.problems(found);
@@ -300,24 +324,48 @@ export function projectSync(client: TsClient, host: TsHost) {
     const project = host.project();
     const active = host.name();
     const keep = new Set<string>([active]);
-    const changed: Record<string, string> = {};
-    if (project) {
-      await Promise.all(project.files.map(async (relative) => {
-        const named = relative || project.mainLabel;
-        if (!named || !isSource(named)) return;
-        const name = virtualName(named);
-        keep.add(name);
-        if (name === active) return;
-        const stamp = project.stamp?.(relative);
-        if (stamp !== undefined && client.stamps.get(name) === stamp && client.sent.has(name)) return;
-        let text: string;
-        try { text = await project.read(relative); } catch { return; }
-        if (stamp !== undefined) client.stamps.set(name, stamp); else client.stamps.delete(name);
-        if (client.sent.get(name) !== text) { client.sent.set(name, text); changed[name] = text; }
-      }));
+    let changed: Record<string, string> = {};
+    const stamps = new Map<string, string | undefined>();
+    function publish(retain?: string[]) {
+      for (const [name, text] of Object.entries(changed)) client.sent.set(name, text);
+      for (const [name, stamp] of stamps) {
+        if (stamp === undefined) client.stamps.delete(name); else client.stamps.set(name, stamp);
+      }
+      stamps.clear();
+      const sent = client.files(changed, retain);
+      changed = {};
+      return sent;
     }
+    async function read(relative: string, named: string, data: boolean) {
+      if (!project) return;
+      const name = virtualName(named);
+      keep.add(name);
+      if (name === active) return;
+      const stamp = project.stamp?.(relative);
+      if (stamp !== undefined && client.stamps.get(name) === stamp && client.sent.has(name)) return;
+      let text: string;
+      try { text = await project.read(relative); } catch { return; }
+      // Bound worker messages even for large datasets. Only complete records are examples.
+      if (data && text.length > 65536) text = text.slice(0, text.lastIndexOf("\n", 65535) + 1);
+      // Targets use CodeMirror offsets, including for files first read from disk.
+      if (text.includes("\r")) text = text.replace(/\r\n?/g, "\n");
+      stamps.set(name, stamp);
+      if (client.sent.get(name) !== text) changed[name] = text;
+    }
+    if (project) {
+      await Promise.all(project.files.map(async relative => {
+        const named = relative || project.mainLabel;
+        if (named && isSource(named)) await read(relative, named, false);
+      }));
+      if (host.name() !== active) return;
+      if (Object.keys(changed).length) await publish();
+      const data = await client.request<string[]>({op:"csvFiles"});
+      const listed = new Set(project.files);
+      await Promise.all(data.filter(name => listed.has(name)).map(name => read(name,name,true)));
+    }
+    if (host.name() !== active) return;
     for (const name of [...client.sent.keys()]) if (!keep.has(name)) { client.sent.delete(name); client.stamps.delete(name); }
-    await client.files(changed, [...keep]);
+    await publish([...keep]);
     last = Date.now();
   }
   return async (force = false) => {
@@ -326,6 +374,91 @@ export function projectSync(client: TsClient, host: TsHost) {
     running = run().catch(() => {}).finally(() => { running = null; });
     return running;
   };
+}
+
+const showDefinition = StateEffect.define<Tooltip | null>();
+const definitionTip = StateField.define<Tooltip | null>({
+  create: () => null,
+  update(value, tr) {
+    for (const e of tr.effects) if (e.is(showDefinition)) return e.value;
+    return tr.selection || tr.docChanged ? null : value;
+  },
+  provide: field => showTooltip.from(field),
+});
+
+function definitionNavigation(client: TsClient, host: TsHost, ready: () => Promise<void>) {
+  let latest = 0;
+  async function jump(view: EditorView, pos: number) {
+    const query = ++latest;
+    const file = host.name(), doc = view.state.doc, selection = view.state.selection;
+    await ready();
+    const { targets, hover } = await client.definition(file, pos);
+    if (query !== latest || file !== host.name() || doc !== view.state.doc || selection !== view.state.selection) return;
+    function choose(t: typeof targets[number]) {
+      if (doc !== view.state.doc || file !== host.name()) return;
+      view.dispatch({ effects: showDefinition.of(null) });
+      if (t.file !== file) { void host.project()?.open?.(t.file.slice(PROJECT.length + 1), t.pos); return; }
+      view.dispatch({ selection: { anchor: t.pos }, scrollIntoView: true });
+      view.focus();
+    }
+    if (targets.length === 1) { choose(targets[0]); return; }
+    if (!targets.length && !hover) return;
+    view.dispatch({ effects: showDefinition.of({ pos, above: true, create() {
+      const dom = hover ? docElement(hover.display, hover.documentation, hover.tags) : element("div", "cm-ts-doc");
+      for (const target of targets) {
+        const button = element("button", "cm-ts-origin", target.label);
+        button.onclick = () => choose(target);
+        dom.append(button);
+      }
+      dom.onkeydown = (event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          view.dispatch({ effects: showDefinition.of(null) });
+          view.focus();
+        }
+      };
+      return { dom, mount() { dom.querySelector("button")?.focus({preventScroll:true}); } };
+    } }) });
+  }
+  const run = (v: EditorView, pos: number) => { void jump(v,pos).catch(() => {}); return true; };
+  const modifier = (e: MouseEvent | KeyboardEvent) => /Mac|iPhone|iPad/.test(navigator.platform) ? e.metaKey : e.ctrlKey;
+  const link = StateEffect.define<{from: number; to: number} | null>();
+  const highlight = StateField.define({
+    create: () => Decoration.none,
+    update(prev, tr) {
+      for (const e of tr.effects) if (e.is(link)) return e.value ? Decoration.set([Decoration.mark({class:"cm-ts-link"}).range(e.value.from,e.value.to)]) : Decoration.none;
+      return tr.docChanged ? Decoration.none : prev;
+    }, provide: f => EditorView.decorations.from(f),
+  });
+  return [definitionTip, highlight, keymap.of([{ key: "F12", run: v => run(v,v.state.selection.main.head) },
+    { key: "Escape", run: v => { if (!v.state.field(definitionTip)) return false; v.dispatch({effects:showDefinition.of(null)}); return true; } }]),
+    ViewPlugin.fromClass(class {
+      pointer: {x:number;y:number} | null = null;
+      active = "";
+      readonly view: EditorView;
+      constructor(view: EditorView) {
+        this.view = view;
+        window.addEventListener("keydown",this.key);
+        window.addEventListener("keyup",this.key);
+        window.addEventListener("blur",this.clear);
+      }
+      key = (e: KeyboardEvent) => this.mark(modifier(e));
+      clear = () => this.mark(false);
+      mark(on: boolean) {
+        const pos = on && this.pointer ? this.view.posAtCoords(this.pointer) : null;
+        const tree = syntaxTree(this.view.state);
+        const nodes = pos == null ? [] : [tree.resolveInner(pos, 1), tree.resolveInner(pos, -1)];
+        const word = nodes.find(n => ["VariableName", "VariableDefinition", "PropertyName", "PropertyDefinition", "TypeName"].includes(n.name)
+          || (n.name === "String" && ["ImportDeclaration", "ExportDeclaration", "MemberExpression"].includes(n.parent?.name ?? "")));
+        const id = word ? word.from + "-" + word.to : "";
+        if (id !== this.active) { this.active = id; this.view.dispatch({effects:link.of(word ?? null)}); }
+      }
+      destroy() { window.removeEventListener("keydown",this.key); window.removeEventListener("keyup",this.key); window.removeEventListener("blur",this.clear); }
+    }, { eventHandlers: {
+      mousemove(e) { this.pointer = {x:e.clientX,y:e.clientY}; this.mark(modifier(e)); },
+      mouseleave() { this.pointer = null; this.clear(); },
+      mousedown(e,v) { const pos = modifier(e) && e.button === 0 ? v.posAtCoords({x:e.clientX,y:e.clientY}) : null; return pos != null && run(v,pos); }
+    } })];
 }
 
 /** The extensions of a TypeScript or JavaScript file: completion, hover, signature help and the
@@ -337,11 +470,13 @@ export function typescriptEditing(client: TsClient, host: TsHost): Extension {
   client.onReset = () => { void sync(true).then(() => resync.run()); };
   return [
     docVersion,
-    signatureField,
+    signatureField, idDisplay, definitionNavigation(client, host, ready),
     autocompletion({ override: [completionSource(client, host, ready)], activateOnTyping: true }),
     hoverSource(client, host, ready),
     syncPlugin(client, host, async () => { await sync(true); }, resync),
     EditorView.theme({
+      ".cm-ts-link": { textDecoration: "underline", cursor: "pointer" },
+      ".cm-ts-origin": { display: "block" },
       ".cm-ts-doc": { padding: "6px 9px", maxWidth: "560px", maxHeight: "260px", overflow: "auto", fontSize: "12px", lineHeight: "1.45" },
       ".cm-ts-sig": { fontFamily: "var(--mono)", whiteSpace: "pre-wrap", color: "var(--text)" },
       ".cm-ts-text": { marginTop: "5px", whiteSpace: "pre-wrap", color: "var(--dim)", fontFamily: "var(--sans)" },

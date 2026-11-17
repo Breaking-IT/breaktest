@@ -78,11 +78,13 @@ pub struct Extract {
     /// Regular expression; Perl and Java syntax (look-around, literal `{`) is accepted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub regex: Option<String>,
+    /// JSONPath expression selecting a value from the input.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jsonpath: Option<String>,
     /// Name of a response header (of a sent header with `from: requestHeaders`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header: Option<String>,
+    /// CSS selector. Use group to read an attribute.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub css: Option<String>,
     /// XPath 1.0, plus `*:name` for any namespace and the XPath 2 functions `lower-case`,
@@ -96,6 +98,7 @@ pub struct Extract {
     /// With `xpath`: take the matched node as XML, not its text.
     #[serde(default, skip_serializing_if = "is_false")]
     pub fragment: bool,
+    /// Extract text between the left and right delimiters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boundary: Option<Boundary>,
     /// Capture group for `regex` (default 1), attribute name for `css`.
@@ -106,7 +109,7 @@ pub struct Extract {
     /// template.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
-    /// Which match to take: `first` (default), `random`, `all` (one per line, for `forEach`),
+    /// Which match to take: `first` (default), `random`, `all` (an array in match order),
     /// or a number starting at 1. `match` is the older spelling.
     #[serde(default, rename = "which", alias = "match", skip_serializing_if = "Option::is_none")]
     pub which: Option<Scalar>,
@@ -136,6 +139,8 @@ impl Extract {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Boundary {
+    /// Text immediately before the match.
     pub left: String,
+    /// Text immediately after the match.
     pub right: String,
 }

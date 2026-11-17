@@ -5,6 +5,7 @@ use super::*;
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Transaction {
+    /// Transaction name shown in the results.
     pub name: String,
     /// Pause before starting this transaction; excluded from its measured duration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -12,6 +13,7 @@ pub struct Transaction {
     /// Minimum cycle duration, including delay and execution; wait after recording results.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pacing: Option<Think>,
+    /// Child steps executed by this block.
     pub steps: Vec<Step>,
 }
 
@@ -21,6 +23,7 @@ pub struct Parallel {
     /// Most steps in flight at once. Default 100.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_concurrency: Option<u32>,
+    /// Child steps executed by this block.
     pub steps: Vec<Step>,
 }
 
@@ -32,6 +35,7 @@ pub struct Repeat {
     pub index: Option<String>,
     /// A number, or a `${variable}` holding one.
     pub count: Scalar,
+    /// Child steps executed by this block.
     pub steps: Vec<Step>,
 }
 
@@ -43,6 +47,7 @@ pub struct While {
     /// Safety stop. Default 1000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_iterations: Option<u32>,
+    /// Child steps executed by this block.
     pub steps: Vec<Step>,
 }
 
@@ -51,7 +56,9 @@ pub struct While {
 pub struct If {
     /// JavaScript expression.
     pub condition: String,
+    /// Steps taken when the condition is true.
     pub then: Vec<Step>,
+    /// Steps taken when the condition is false.
     #[serde(default, rename = "else", skip_serializing_if = "Vec::is_empty")]
     pub otherwise: Vec<Step>,
 }
@@ -65,6 +72,7 @@ pub struct ForEach {
     /// Variable that holds the current value.
     #[serde(rename = "as")]
     pub variable: String,
+    /// Child steps executed by this block.
     pub steps: Vec<Step>,
 }
 
@@ -96,7 +104,9 @@ pub enum DynamicDelay {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TemplateRange {
+    /// Shortest delay in the range.
     pub min: String,
+    /// Longest delay in the range.
     pub max: String,
 }
 
@@ -113,7 +123,9 @@ pub enum ShapedDelay {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Range {
+    /// Shortest delay in the range.
     pub min: Dur,
+    /// Longest delay in the range.
     pub max: Dur,
 }
 
@@ -121,7 +133,9 @@ pub struct Range {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Group {
+    /// Label for this group of steps.
     pub name: String,
+    /// Child steps executed by this block.
     pub steps: Vec<Step>,
 }
 
@@ -131,6 +145,7 @@ pub struct Group {
 pub struct Percent {
     /// Percentage in the inclusive range 0..100.
     pub of: f64,
+    /// Child steps executed by this block.
     pub steps: Vec<Step>,
 }
 
@@ -138,10 +153,12 @@ pub struct Percent {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Choose {
+    /// How to select a branch.
     pub by: ChoiceMode,
     /// Template compared literally with option `when` values in value mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
+    /// Branches available for selection.
     pub options: Vec<ChoiceOption>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -160,18 +177,23 @@ pub struct ChoiceOption {
     /// Nonnegative relative weight (default 1) in weight mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub weight: Option<f64>,
+    /// Value selecting this branch in value mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<String>,
+    /// Select this branch when no value matches.
     #[serde(default, skip_serializing_if = "is_false")]
     pub default: bool,
+    /// Child steps executed by this block.
     pub steps: Vec<Step>,
 }
 /// Repeat children until the time budget expires, cancelling the current iteration.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TimeBox {
+    /// Time budget for repeating the child steps.
     #[serde(rename = "for")]
     pub duration: Dur,
+    /// Child steps executed by this block.
     pub steps: Vec<Step>,
 }
 /// Steps that run beside the rest of the flow for the same user and its variables, as a
@@ -179,6 +201,7 @@ pub struct TimeBox {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Background {
+    /// Name identifying the background work.
     pub name: String,
     /// What happens to it when the iteration that started it ends. Default `stop`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -192,6 +215,7 @@ pub struct Background {
     /// When the user ends (end of the test, a stop, or its last iteration). Default `stop`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_test_end: Option<BackgroundFinal>,
+    /// Child steps executed by this block.
     pub steps: Vec<Step>,
 }
 /// How a background ends with its iteration.
@@ -258,17 +282,21 @@ pub enum Stop {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScriptSample {
+    /// Name of the sample reported by this script.
     pub name: String,
+    /// JavaScript executed by this operation.
     pub script: ScriptRef,
 }
 /// A synthetic sample; does not send an HTTP request.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Dummy {
+    /// Name of the simulated sample.
     pub name: String,
     /// Response status (default 200); statuses 400 and above fail the sample.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<u16>,
+    /// Body returned by the simulated response.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
     /// Simulated response delay, included in elapsed time (default zero).

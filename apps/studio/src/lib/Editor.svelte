@@ -6,7 +6,7 @@
   import { EditorState, Compartment, Prec, Annotation } from "@codemirror/state";
   import { textChange } from "./text-change";
   import { timed } from "./perf";
-  import { keymap } from "@codemirror/view";
+  import { keymap, runScopeHandlers } from "@codemirror/view";
   import { completionStatus, hasNextSnippetField, hasPrevSnippetField } from "@codemirror/autocomplete";
   import { indentUnit } from "@codemirror/language";
   import { openSearchPanel } from "@codemirror/search";
@@ -21,7 +21,9 @@
   import type { Diagnostic } from "./backend";
   import { undo as undoCommand, redo as redoCommand, isolateHistory } from "@codemirror/commands";
   import { Transaction } from "@codemirror/state";
-  import { indentWidth, switchFile } from "./editor-files";
+  import { showRequestIds } from "./id-display";
+  import { tabIndent } from "./tab-indent";
+  import { switchFile } from "./editor-files";
 
   // `project` (optional) lets the language service see the other files of a project.
   // `file` names the document: each file keeps its own editor state and undo history.
@@ -29,6 +31,9 @@
 
   let host: HTMLDivElement;
   let view: EditorView | undefined;
+  // A local edit already sent this exact string to the parent. Avoid flattening the
+  // entire CodeMirror document again when the parent echoes it back.
+  let lastPublished: { doc: EditorState["doc"]; text: string } | undefined;
   const readOnly = new Compartment();
   /** Escape ends a completion snippet or closes the completion list and nothing more. Without
    * this, CodeMirror takes any Escape as "leave the editor": for two seconds Tab then moves the
@@ -43,14 +48,20 @@
 
   /** Marks a change of the text made from outside the editor. */
   const external = Annotation.define<boolean>();
-  const indentation = new Compartment();
+  let idsShown = $state(localStorage.getItem("bt-show-request-ids") === "1");
+  const idPreference = new Compartment();
+  function toggleIds() {
+    idsShown = !idsShown;
+    localStorage.setItem("bt-show-request-ids", idsShown ? "1" : "0");
+    view?.dispatch({ effects: idPreference.reconfigure(showRequestIds.of(idsShown)) });
+  }
   const language = new Compartment();
   // TypeScript and JavaScript files complete, hover and type-check through the language service
   // (ts-editor.ts); other files (CSV, JSON, text) are plain text.
   const assist = new Compartment();
   const assistFor = () => isTypeScript(file) ? typescriptEditing(tsClient(), { name: () => nameOf(file, project), project: () => project, problems: showTypeProblems }) : [];
   const syntaxFor = () => isTypeScript(file) ? [javascript({ typescript: true })] : [];
-  const unitFor = (doc: string) => indentUnit.of(" ".repeat(indentWidth(doc)));
+
 
   const theme = EditorView.theme({
     "&": { height: "100%", fontSize: "13px", backgroundColor: "var(--panel)", color: "var(--text)" },
@@ -95,7 +106,8 @@
           basicSetup,
           language.of(syntaxFor()),
           assist.of(assistFor()),
-          indentation.of(unitFor(text)),
+          indentUnit.of("  "), idPreference.of(showRequestIds.of(idsShown)),
+          Prec.lowest(keymap.of([tabIndent])),
           theme,
           syntaxHighlighting(colours),
           readOnly.of(EditorState.readOnly.of(false)),
@@ -110,7 +122,10 @@
             typeMarks = typeMarks.map(move);
             const doc = update.state.doc.toString();
             // Text set from outside is the app's already.
-            if (!update.transactions.some((tr) => tr.annotation(external))) onChange(doc);
+            if (!update.transactions.some((tr) => tr.annotation(external))) {
+              lastPublished = { doc: update.state.doc, text: doc };
+              onChange(doc);
+            }
           }),
         ],
       }),
@@ -128,7 +143,7 @@
   let blank: EditorState | undefined;
   /** Whether the next change from outside is an undo step of its own (an explorer edit). */
   let isolateNext = false;
-  const fresh = (doc: string) => blank!.update({ changes: { from: 0, to: blank!.doc.length, insert: doc }, effects: indentation.reconfigure(unitFor(doc)), annotations: Transaction.addToHistory.of(false) }).state;
+  const fresh = (doc: string) => blank!.update({ changes: { from: 0, to: blank!.doc.length, insert: doc }, annotations: Transaction.addToHistory.of(false) }).state;
 
   // Text changed from outside (UI-mode edit, file opened): replace only the part that differs,
   // so the cursor, folds and the syntax tree outside it stay as they are.
@@ -141,17 +156,17 @@
       shownFile = target;
       view.setState(next.state);
       typeMarks = [];
-      view.dispatch({ effects: [language.reconfigure(syntaxFor()), assist.reconfigure(assistFor())] });
+      view.dispatch({ effects: [idPreference.reconfigure(showRequestIds.of(idsShown)), language.reconfigure(syntaxFor()), assist.reconfigure(assistFor())] });
       if (next.change) view.dispatch({ changes: next.change, annotations: external.of(true) });
       return;
     }
+    if (lastPublished?.doc === view.state.doc && lastPublished.text === text) return;
     const current = view.state.doc.toString();
     if (text === current) return;
     const change = textChange(current, text);
-    const unit = unitFor(text), effects = indentWidth(text) === indentWidth(current) ? [] : [indentation.reconfigure(unit)];
     const annotations = isolateNext ? [external.of(true), isolateHistory.of("full")] : [external.of(true)];
     isolateNext = false;
-    timed("editor-update", () => view!.dispatch({ changes: change, effects, annotations }));
+    timed("editor-update", () => view!.dispatch({ changes: change, annotations }));
   });
 
   // Two sources of marks share the editor's diagnostics: the app's checks (`diagnostics`, from the
@@ -205,6 +220,15 @@
     if(view && to<=view.state.doc.length)view.dispatch({selection:{anchor:from,head:to},effects:EditorView.scrollIntoView(from,{y:"center"})});
   }
 
+  export function goToDefinition() {
+    if (view) runScopeHandlers(view, new KeyboardEvent("keydown", {key:"F12"}), "editor");
+  }
+  export function goToPosition(pos: number) {
+    if (!view) return;
+    const anchor = Math.min(view.state.doc.length, pos);
+    view.dispatch({selection:{anchor}, effects: EditorView.scrollIntoView(anchor, {y:"center"})});
+    view.focus();
+  }
   export function focus() {
     view?.focus();
   }
@@ -233,6 +257,7 @@
 
 <div class="code-editor">
   <div class="tools" aria-label="Code tools">
+    {#if isTypeScript(file)}<label><input type="checkbox" checked={idsShown} onchange={toggleIds} /> Show request ids</label>{/if}
     <button class="ghost" onclick={() => { if (view) openSearchPanel(view); }}>Find / Replace</button>
   </div>
   <div class="editor" bind:this={host}></div>
@@ -241,6 +266,7 @@
 <style>
   .code-editor { height: 100%; display: flex; flex-direction: column; min-height: 0; }
   .tools { flex: none; display: flex; gap: 6px; align-items: center; padding: 4px 8px; border-bottom: 1px solid var(--line); overflow-x: auto; }
+  .tools label { display: inline-flex; align-items: center; white-space: nowrap; font-size: 12px; }
   .tools button { font-size: 11px; padding: 3px 6px; }
   :global(.cm-foldPlaceholder) { color: var(--accent); background: var(--select); border: 1px solid var(--line); font: inherit; padding: 0 6px; border-radius: 4px; }
   .editor {

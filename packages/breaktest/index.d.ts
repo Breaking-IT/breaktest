@@ -13,12 +13,28 @@ declare module "breaktest" {
     /** A pause bound: a `Duration`, or text such as `vu.vars.thinkMin` that holds one; checked
      *  when the pause runs. */
     export type DelayBound = string;
+    interface DelayRange {
+        /** Shortest allowed pause. */
+        min: DelayBound;
+        /** Longest allowed pause. */
+        max: DelayBound;
+    }
     /** Uses the native per-user seeded random stream, including Gaussian sampling. */
-    export type SleepDelay = DelayBound | { fixed: DelayBound }
-        | { random: { min: DelayBound; max: DelayBound } }
-        | { gaussian: { min: DelayBound; max: DelayBound } };
+    export type SleepDelay = DelayBound | {
+        /** Pause for exactly this duration. */
+        fixed: DelayBound;
+    } | {
+        /** Sample uniformly between the bounds. */
+        random: DelayRange;
+    } | {
+        /** Sample a Gaussian pause within the bounds. */
+        gaussian: DelayRange;
+    };
     export type OnError = "continue" | "stop" | "stopUser" | "stopTest";
-    export type Extractor = Native.Extract & { match?: number | "random" | "all" };
+    export type Extractor = Native.Extract & {
+        /** Alias for which. Select a one-based match, a random match, or all matches. */
+        match?: number | "random" | "all";
+    };
     export type Extraction = Readonly<Record<string, Extractor>>;
     /** What an extractor gives: every match as `string[]` with `which: "all"` (or `match: "all"`),
      *  otherwise one text, undefined when nothing matched and there is no default. */
@@ -44,11 +60,13 @@ declare module "breaktest" {
         fail(message: string): void;
     }
     export interface Response<E extends Extraction = {}> {
+        /** HTTP response status code. */
         readonly status: number;
         /** Final verdict after native checks and after(). */
         readonly ok: boolean;
-        /** Time to first byte and total received bytes. */
+        /** Time to first byte in milliseconds. */
         readonly latency: number;
+        /** Number of response bytes received. */
         readonly size: number;
         /** Native HTTP duration in milliseconds, excluding after(). */
         readonly duration: number;
@@ -56,31 +74,49 @@ declare module "breaktest" {
          *  extractor with `which: "all"`: its matches in order, `[default]` or `[]` when nothing
          *  matched. */
         readonly extracted: { readonly [K in keyof E]: ExtractedValue<E[K]> };
+        /** Read a response header by name. Missing headers return undefined. */
         header(name: string): string | undefined;
+        /** Read the retained response body as text. Set response to "keep". */
         text(): string;
-        /** Type parameter is not runtime schema validation. */
+        /** Parse the retained body as JSON. Set response to "keep". The type parameter describes the expected shape. */
         json<T = unknown>(): T;
         /** Release body bytes and cached body representations early. Idempotent. */
         releaseBody(): void;
     }
     export interface RequestOptions<E extends Extraction = {}> extends Omit<Native.Request, "method" | "url" | "path" | "before" | "after" | "assert" | "extract" | "body" | "response"> {
+        /** Label in request results. Defaults to the request path without the query. */
         name?: string;
         /** A stable identity of this request, unique in the project, optional. It links the request to its recording (`recorded/<id>.json`) and lets tools find it; it never changes what is sent. */
         id?: string;
         /** @deprecated The old name of `id`; still read. When both are given, `id` wins. */
         rec?: string;
+        /** Append query parameters. An undefined value fails the request. */
         query?: Readonly<Record<string, string>>;
+        /** Choose which request samples to record. Defaults to "always". */
         report?: "always" | "onError" | "never";
+        /** Send these HTTP headers. An undefined value fails the request. */
         headers?: Readonly<Record<string, string>>;
+        /** Serialize the value as a JSON request body. */
         json?: unknown;
+        /** Send text, bytes, form data, a file or multipart content. */
         body?: Native.Body | Uint8Array;
-        extract?: E;
+        /** Store response matches in vu.vars and response.extracted before the request resolves.
+         * @example extract: { token: { jsonpath: "$.token" } }
+         */
+        extract?: E & Extraction;
+        /** Apply every supplied check. A status check replaces the default failure on 4xx or 5xx.
+         * @example check: [{ status: 200 }, { contains: "ok" }]
+         */
         check?: Check | readonly Check[];
+        /** Keep the body for text() or json(). Defaults to "discard". */
         response?: "discard" | "keep";
-        /** undefined instead of void rejects async callbacks in checked TS. */
+        /** Runs synchronously after extraction and checks. Call sample.fail(message) to fail this response. */
         after?: (response: Response<E>, sample: SampleContext) => undefined;
     }
-    export interface ParallelOptions { concurrency?: number }
+    export interface ParallelOptions {
+        /** Maximum branches started by this block at once. Defaults to starting all branches. */
+        concurrency?: number;
+    }
     /** A branch of `vu.parallel`: a callback, such as `() => vu.get(…)` or `async () => { … }`,
      *  or a request written directly in the array literal, such as `vu.get(…)`, which the block
      *  starts as it starts a callback. A request made before and passed in has already started:
@@ -90,30 +126,54 @@ declare module "breaktest" {
         -readonly [K in keyof T]: T[K] extends () => infer R ? Awaited<R> : Awaited<T[K]>;
     };
     export interface RetryOptions {
+        /** Number of additional attempts after the first failure. */
         times: number;
+        /** Pause before retrying. Defaults to zero. */
         wait?: Duration;
+        /** Multiply the wait after each attempt. Defaults to 1. */
         backoff?: number;
+        /** Record all attempts (default) or only the final attempt. */
         report?: "all" | "last";
     }
     export type RetryResult<T> =
-        | { readonly ok: true; readonly value: T }
-        | { readonly ok: false; readonly error: Error };
+        | {
+            /** The callback succeeded. */
+            readonly ok: true;
+            /** Value returned by the successful attempt. */
+            readonly value: T;
+        }
+        | {
+            /** All attempts failed. */
+            readonly ok: false;
+            /** Failure from the final attempt. */
+            readonly error: Error;
+        };
     export interface BackgroundOptions {
         /** Stable within a flow; reaching the same key applies ifRunning. */
         key: string;
+        /** Choose how background work ends with its iteration. Defaults to "stop", draining the current request. */
         onIterationEnd?: "stop" | "cancel" | "wait" | "keep";
+        /** Action when the key already has running work. Defaults to "skip". */
         ifRunning?: "skip" | "restart" | "wait";
+        /** Handle a failure in the background branch. Defaults to "continue". */
         onError?: "continue" | "stop" | "endIteration" | "endIterationNow";
+        /** Drain or cancel background work at test end. Defaults to "stop". */
         onTestEnd?: "stop" | "cancel";
     }
     export interface BackgroundHandle {
+        /** Stop the background branch, draining in-flight work or cancelling it. */
         stop(mode?: "drain" | "cancel"): Promise<void>;
+        /** Wait for this background branch to finish. */
         join(): Promise<void>;
     }
     export interface VU<S extends object = Record<string, unknown>> {
+        /** Read a declared runtime secret supplied to this run. */
         secret(name: string): string;
+        /** Identifier of this virtual user. */
         readonly id: number;
+        /** Number of the current iteration. */
         readonly iteration: number;
+        /** Mutable state shared across this user’s iterations. */
         readonly state: S;
         /** The user's variables, by name: the profile's variables (and files, flow overrides and
          *  the current row of the profile's CSV files, the next row each iteration), then each value its
@@ -123,41 +183,86 @@ declare module "breaktest" {
          *  (`vu.vars.items[0]`, `vu.vars.items.length`); those names are typed `string[]` through
          *  `ListVars`. Code may assign entries. */
         readonly vars: Vars;
+        /** Write a message from this virtual user. */
         readonly log: typeof log;
+        /** Send an HTTP GET request. A relative path uses the profile’s baseUrl. */
         get<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;
+        /** Send an HTTP PUT request. A relative path uses the profile’s baseUrl. */
         put<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;
+        /** Send an HTTP PATCH request. A relative path uses the profile’s baseUrl. */
         patch<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;
+        /** Send an HTTP DELETE request. A relative path uses the profile’s baseUrl. */
         delete<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;
+        /** Send an HTTP POST request. A relative path uses the profile’s baseUrl. */
         post<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;
+        /** Send an HTTP request with an explicit method. Relative paths use the active profile’s baseUrl. */
         request<const E extends Extraction = {}>(method: string, url: string, options?: RequestOptions<E>): Promise<Response<E>>;
+        /** Pause for a fixed or sampled duration. Validation skips pauses unless think time is enabled. */
         sleep(duration: SleepDelay): Promise<void>;
+        /** Group requests into one timed transaction and return the callback result.
+         * @example await vu.transaction("Login", async () => { await vu.get("/login"); })
+         */
         transaction<T>(name: string, body: () => Promise<T>): Promise<T>;
+        /** Run branches concurrently and return their results in input order.
+         * @example await vu.parallel([() => vu.get("/a"), () => vu.get("/b")])
+         */
         parallel<const T extends readonly Branch[]>(branches: T, options?: ParallelOptions): Promise<BranchResults<T>>;
+        /** Retry a failed attempt up to the configured number of additional times.
+         * @example await vu.retry({ times: 2 }, async () => vu.get("/status"))
+         */
         retry<T>(options: RetryOptions, body: () => Promise<T>): Promise<RetryResult<T>>;
         /** Starts registered background work; does not await its completion. */
         background(options: BackgroundOptions, body: (vu: VU<S>) => Promise<void>): Promise<BackgroundHandle>;
+        /** End this iteration, virtual user or test. */
         stop(scope: "iteration" | "user" | "test"): never;
     }
     export interface FlowOptions<S extends object> {
+        /** Name of the flow in reports. */
         name: string;
+        /** Action after failure. Defaults to "stop", ending the iteration. */
         onError?: OnError;
+        /** Select a named environment for this run. */
         profile?: string;
+        /** Override profile settings for this flow. */
         overrides?: Native.Overrides;
         /** New mutable state object per user; no shared module object may be returned. */
         state?: () => S;
+        /** Run once per user before its iterations. */
         setup?: (vu: VU<S>) => Promise<void>;
+        /** Run once when the user finishes gracefully, including after setup failure. */
         teardown?: (vu: VU<S>) => Promise<void>;
     }
     const flowBrand: unique symbol;
     export interface Flow { readonly [flowBrand]: true }
+    /** Define a virtual-user flow with a callback that runs each iteration. */
     export function flow<S extends object = Record<string, unknown>>(
         options: FlowOptions<S>, body: (vu: VU<S>) => Promise<void>,
     ): Flow;
     export type Rate = number | `${number}/${"s" | "min" | "h"}`;
-    export type Stage = { users: number; rate?: never; rampTo?: never; ramp?: Duration; hold?: Duration }
-        | { users?: never; rate?: Rate; rampTo?: Rate; ramp?: Duration; hold?: Duration };
+    export type Stage = {
+        /** Time to reach the target. */
+        ramp?: Duration;
+        /** Time at the target after ramping. */
+        hold?: Duration;
+    } & ({
+        /** Target concurrent users in a closed workload. */
+        users: number;
+        /** Only open workloads accept an arrival rate. */
+        rate?: never;
+        /** Only open workloads accept an arrival rate target. */
+        rampTo?: never;
+    } | {
+        /** Only closed workloads accept a user target. */
+        users?: never;
+        /** Iteration arrival rate for an open workload. */
+        rate?: Rate;
+        /** Target arrival rate at the end of the ramp. */
+        rampTo?: Rate;
+    });
     export type Workload = Omit<Native.Workload, "flow" | "stages"> & {
+        /** Flow module to run in this workload. */
         flow: Flow;
+        /** Successive closed-user or open-arrival load stages. */
         stages?: readonly Stage[];
     };
     export type Profile = Native.Profile;
@@ -166,18 +271,29 @@ declare module "breaktest" {
         secrets?: readonly string[];
         /** Additional project-relative files needed by dynamic runtime code. */
         assets?: readonly string[];
+        /** Display name of the project. */
         name?: string;
+        /** Seed for reproducible native random choices. */
         seed?: number;
+        /** Named environments supplying HTTP settings, headers, variables and data files. */
         profiles?: Readonly<Record<string, Profile>>;
+        /** Named tests available to bt run --test. */
         tests: Readonly<Record<string, {
+            /** Time to run the workload. */
             duration: Duration;
+            /** Select a named environment for this run. */
             profile?: string;
+            /** Workloads and load models for this test. */
             flows: readonly Workload[];
+            /** Run these flows before the workloads. */
             setup?: readonly Flow[];
+            /** Run these flows after the workloads. */
             teardown?: readonly Flow[];
+            /** Run the workloads together (default) or in the specified sequence. */
             order?: "together" | "sequence";
         }>>;
     }
+    /** Declare profiles and the tests that run the imported flows. */
     export function defineProject(project: Project): Project;
     export type CsvOptions = Omit<Native.Csv, "file">;
     export interface CsvSource<Row> {
@@ -187,12 +303,20 @@ declare module "breaktest" {
          *  is a type error; `bt validate` also throws for a column the file lacks, a load run gives `undefined`. */
         next(vu: VU<any>): Readonly<Row>;
     }
+    /** Open a project-relative CSV source. Call next(vu) to consume a row.
+     * @example const users = csv<{ email: string }>("data/users.csv")
+     */
     export function csv<Row = Record<string, string>>(path: string, options?: CsvOptions): CsvSource<Row>;
-    /** Only inputs explicitly supplied to configuration evaluation are visible. */
     /** A native configuration template for profile/auth fields. In a flow use vu.secret(). */
     export function secret(name: string): string;
+    /** Read a configuration parameter supplied with --param or --params, using the fallback when absent.
+     * @example env("BASE_URL", "http://localhost")
+     */
     export function env(name: string, fallback?: string): string;
-    export class TransportError extends Error { readonly code: string }
+    export class TransportError extends Error {
+        /** Native transport error code. */
+        readonly code: string;
+    }
     export class ScopeClosedError extends Error {}
     export class BodyUnavailableError extends Error {}
     export class ResponseExpiredError extends Error {}
