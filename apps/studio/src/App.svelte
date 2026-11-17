@@ -21,7 +21,8 @@
   let agentRun = $state(false);
   let lastAgentEdit = $state<{before:string;after:string}|null>(null);
   import { listen } from "@tauri-apps/api/event";
-  import {applyAgentEdit, reloadSaved, type AgentEdit} from "./lib/agent-chat";
+  import {applyAgentEdit, reloadSaved, type AgentEdit, type ChatState} from "./lib/agent-chat";
+  import { conflictQuestion, diskChanges, newConflicts, saveChecked, syncPoint, type Buffer } from "./lib/disk-sync";
   import { menuMove, runBlockedMessage } from "./lib/run-menu";
   import Editor from "./lib/Editor.svelte";
   import Outline from "./lib/Outline.svelte";
@@ -302,7 +303,72 @@
 
   async function syncAgent() {
     if (!isDesktop || !path) return;
+    // A TypeScript project: the agent reads and edits the files on disk, so they are saved first
+    // (as before a run).
+    if (plan && isTypeScript(plan) && dirty && !(await save())) throw new Error(message || "The project could not be saved");
     await invoke("bridge_publish", { snapshot: snapshotNow() });
+  }
+  /** The name of a file of the plan as the user knows it: relative to the project folder. */
+  const nameOf = (file: string) => (base && file.startsWith(`${base}/`) ? file.slice(base.length + 1) : file.split(/[\\/]/).pop() ?? file);
+  // Conflicts asked about, by file, with the text on disk then: not asked again for that text.
+  const askedConflicts = new Map<string, string>();
+  let diskPoint = "";
+  let diskSyncing: Promise<void> | null = null;
+  let diskAgain: boolean | null = null;
+  /** Reads the files in the editor again after the chat agent of a TypeScript project changed
+   * files on disk: a buffer without unsaved changes takes the new text (the file in the editor
+   * through an edit, which Undo takes back), the outline is checked again, and a buffer with
+   * unsaved changes is only replaced when the user says so, once the turn has ended. */
+  function syncFromDisk(ended: boolean) {
+    if (diskSyncing) { diskAgain = (diskAgain ?? false) || ended; return; }
+    diskSyncing = (async () => {
+      try { await syncOnce(ended); } catch (error) { message = String(error); }
+      finally {
+        diskSyncing = null;
+        if (diskAgain !== null) { const again = diskAgain; diskAgain = null; syncFromDisk(again); }
+      }
+    })();
+  }
+  async function syncOnce(ended: boolean) {
+    if (!api || !plan || !path || !isTypeScript(plan)) return;
+    const shown = path, project = plan;
+    const buffers: Record<string, Buffer> = { ...Object.fromEntries(Object.entries(others).map(([file, o]) => [file, { text: o.text, saved: o.saved }])), [shown]: { text, saved: savedText } };
+    // Read without taking the text as the base of the next save: a kept conflict must still
+    // be refused when it is saved.
+    const changes = await diskChanges(buffers, (file) => invoke<string>("read_file", { path: file }));
+    if (plan !== project) return;
+    let changedAny = false;
+    /** Puts the text on disk in the buffer of `file`, if it is still the one that was compared. */
+    const load = async (file: string, expected: Buffer) => {
+      const fresh = await api!.readFile(file);
+      if (file === path) {
+        if (text !== expected.text || savedText !== expected.saved) return;
+        const before = text;
+        changed(fresh); savedText = fresh;
+        // Chat's "Undo edit" takes it back, as it does an edit made through MCP.
+        lastAgentEdit = { before, after: fresh };
+      } else {
+        const now = others[file];
+        if (!now || now.text !== expected.text || now.saved !== expected.saved) return;
+        others[file] = { text: fresh, saved: fresh };
+      }
+      changedAny = true;
+    };
+    for (const file of Object.keys(changes.reload)) await load(file, buffers[file]);
+    for (const [file, disk] of Object.entries(changes.settled)) {
+      await api.readFile(file);
+      if (file === path && text === disk) savedText = disk;
+      else if (others[file]?.text === disk) others[file] = { text: disk, saved: disk };
+    }
+    const conflicts = newConflicts(changes.conflicts, askedConflicts);
+    if (conflicts.length && !ended) message = `${conflicts.map(nameOf).join(", ")} changed on disk while you have unsaved edits; Studio asks when the chat has finished`;
+    if (ended) for (const file of conflicts) {
+      askedConflicts.set(file, changes.conflicts[file]);
+      if (await api.confirm(conflictQuestion(nameOf(file)))) await load(file, buffers[file]);
+      else message = `Kept your unsaved edits in ${nameOf(file)}; the chat's version is on disk`;
+    }
+    if (changedAny) { message = "Files changed by chat reloaded"; clearTimeout(checkTimer); void recheck(); }
+    void refreshFiles();
   }
   /** What the agent bridge sees: the plan, the file in the editor and its live text, and the
    * unsaved text of the project's other files. */
@@ -372,10 +438,16 @@
       });
     }).then(keep);
     void listen<string>("menu", ({ payload }) => menuAction(payload)).then(keep);
-    void listen<{path:string;running:boolean}>("bt-agent-chat", ({payload}) => {
+    void listen<ChatState>("bt-agent-chat", ({payload}) => {
       if (payload.path === plan && !payload.running && agentRun && running) {
         running = false;
         dispatch({ type: "patch", fields: { running: false, phase: "Agent finished; last validation output shown" } });
+      }
+      // A TypeScript project's agent edits files on disk: read them again when a tool call has
+      // finished and when the turn ends.
+      if (payload.path === plan && isTypeScript(plan)) {
+        const point = syncPoint(payload.turns.at(-1), payload.running);
+        if (point !== diskPoint) { diskPoint = point; syncFromDisk(!payload.running); }
       }
     }).then(keep);
     return () => {disposed = true;for(const off of removers)off();};
@@ -715,16 +787,25 @@
     select(node);
   }
 
+  /** Saves one file; a file changed on disk since it was read is only replaced after asking. */
+  async function saveFile(file: string, next: string): Promise<boolean> {
+    const saved = await saveChecked(file, nameOf(file), next, { save: (f, t) => api!.save(f, t), read: (f) => api!.readFile(f), confirm: (q) => api!.confirm(q) });
+    if (!saved) message = `Not saved: ${nameOf(file)} changed on disk. Your edits are still in the editor.`;
+    return saved;
+  }
+
   async function save() {
     if (!api || path === null) return false;
     try {
       for (const [file, other] of Object.entries(others)) {
         if (other.text === other.saved) continue;
-        await api.save(file, other.text);
-        other.saved = other.text;
+        const next = other.text;
+        if (!(await saveFile(file, next))) return false;
+        other.saved = next;
       }
-      await api.save(path, text);
-      savedText = text;
+      const next = text;
+      if (!(await saveFile(path, next))) return false;
+      savedText = next;
       message = "Saved";
       void refreshFiles();
       return true;
@@ -737,8 +818,9 @@
   async function saveCurrent() {
     if (!api || path === null) return;
     try {
-      await api.save(path, text);
-      savedText = text;
+      const next = text;
+      if (!(await saveFile(path, next))) return;
+      savedText = next;
       message = `Saved ${fileName}`;
       void refreshFiles();
     } catch (error) { message = String(error); }
