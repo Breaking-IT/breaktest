@@ -1,6 +1,7 @@
 //! Bounded stdio MCP tools for a single plan folder. Stdout is protocol only.
 mod document;
 mod results;
+pub mod typescript;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -179,6 +180,9 @@ pub struct Server {
     allow_load: bool,
     allow_scripts: bool,
     run: Option<Run>,
+    /// The server is for a TypeScript project: its tools, instructions and guide are those of
+    /// TypeScript. Set from the plan it was started for, or a `breaktest.config.ts` in its root.
+    typescript: bool,
 }
 struct Capture {
     events: Vec<Value>,
@@ -398,6 +402,7 @@ impl Server {
             return Err("Root must be a directory".into());
         }
         remove_stale_temporaries(&root);
+        let typescript = root.join(bt_plan::typescript::MANIFEST).is_file();
         Ok(Self {
             root,
             plan: None,
@@ -406,7 +411,24 @@ impl Server {
             allow_load,
             allow_scripts,
             run: None,
+            typescript,
         })
+    }
+    /// The server for the plan Studio has open: its kind decides the tools; a TypeScript project
+    /// is opened at once, so `validate` works before `plan_open`.
+    pub fn for_plan(mut self, plan: &Path) -> Result<Self> {
+        let path = self.resolve(&bt_plan::load::resolve(&self.resolve(&plan.to_string_lossy(), false)?).to_string_lossy(), false)?;
+        self.typescript = bt_plan::typescript::is_typescript(&path);
+        if self.typescript {
+            let root = path.parent().map(Path::to_owned);
+            self.project = root.filter(|_| path.file_name().is_some_and(|n| n == bt_plan::typescript::MANIFEST));
+            self.plan = Some(path);
+        }
+        Ok(self)
+    }
+    /// What the server tells a client at `initialize`: the guide of its kind of project.
+    pub fn instructions(&self) -> String {
+        if self.typescript { typescript::guide(&self.exe, &self.config_word()) } else { GUIDE.into() }
     }
     fn resolve(&self, value: &str, create: bool) -> Result<PathBuf> {
         let raw = Path::new(value);
@@ -903,11 +925,29 @@ impl Server {
         Ok(deleted)
     }
     pub fn call(&mut self, name: &str, args: &Value) -> Result<Value> {
+        if name != "plan_open" && self.typescript_plan() && !typescript::TOOLS.contains(&name) {
+            return Err(format!("{name} works on YAML plans; this is a TypeScript project: read and edit its .ts files directly with your file tools, then plan_check and validate"));
+        }
+        if self.typescript_plan() {
+            match name {
+                "plan_outline" | "plan_check" => return self.ts_check(name == "plan_outline"),
+                "validate" | "run_start" => {
+                    self.ensure_studio_idle()?;
+                    return self.ts_start(args, name == "run_start");
+                }
+                "guide" => return Ok(json!({"markdown":typescript::reference(&self.exe, &self.config_word())})),
+                "script_api" => return Ok(json!({"breaktest":typescript::API,"breaktest/native":typescript::NATIVE})),
+                _ => {}
+            }
+        }
         match name {
             "plan_open" => {
-                // A project opens at its folder or its breaktest.yaml.
+                // A project opens at its folder, its breaktest.config.ts or its breaktest.yaml.
                 let given = self.resolve(string(args, "path")?, false)?;
                 let path = self.resolve(&bt_plan::load::resolve(&given).to_string_lossy(), false)?;
+                if bt_plan::typescript::is_typescript(&path) {
+                    return self.ts_open(args, path);
+                }
                 self.project = bt_plan::load::is_manifest(&path).then(|| path.parent().map(Path::to_owned)).flatten();
                 self.plan = Some(path.clone());
                 let target = self.target(args)?;
@@ -1865,6 +1905,15 @@ fn atomic_write(path: &Path, text: &str) -> Result<()> {
 fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
     json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}})
 }
+/// The tools of a server: those of its kind of project.
+fn tools_for(server: &Server) -> Vec<Value> {
+    let mut tools = tools_list(server.allow_load);
+    if server.typescript {
+        tools.retain(|t| typescript::TOOLS.contains(&t["name"].as_str().unwrap_or("")));
+        tools.iter_mut().for_each(typescript::describe);
+    }
+    tools
+}
 fn tools_list(allow_load: bool) -> Vec<Value> {
     let s = json!({"type":"string"});
     let p = json!({"type":"array","items":{"type":"string"}});
@@ -2141,8 +2190,13 @@ fn validate_arguments(schema: &Value, value: &Value) -> Result<()> {
 fn rpc_error(id: Value, code: i32, message: impl Into<String>) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message.into()}})
 }
-pub fn serve(root: &Path, exe: PathBuf, allow_load: bool, allow_scripts: bool) -> Result<()> {
-    let server = Server::new(root, exe, allow_load, allow_scripts)?;
+/// Serves MCP on stdio for `root`; `plan`, the plan Studio has open, decides the kind of project
+/// (without it, a `breaktest.config.ts` in `root` makes it TypeScript).
+pub fn serve(root: &Path, plan: Option<&Path>, exe: PathBuf, allow_load: bool, allow_scripts: bool) -> Result<()> {
+    let mut server = Server::new(root, exe, allow_load, allow_scripts)?;
+    if let Some(plan) = plan {
+        server = server.for_plan(plan)?;
+    }
     serve_io(server, std::io::stdin().lock(), std::io::stdout().lock())
 }
 fn serve_io(mut server: Server, mut input: impl BufRead, mut output: impl Write) -> Result<()> {
@@ -2196,7 +2250,7 @@ fn serve_io(mut server: Server, mut input: impl BufRead, mut output: impl Write)
                             } else {
                                 initialized = true;
                                 Ok(
-                                    json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"breaktest","version":env!("CARGO_PKG_VERSION")},"instructions":GUIDE}),
+                                    json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"breaktest","version":env!("CARGO_PKG_VERSION")},"instructions":server.instructions()}),
                                 )
                             }
                         }
@@ -2205,7 +2259,7 @@ fn serve_io(mut server: Server, mut input: impl BufRead, mut output: impl Write)
                             -32002,
                             "Initialize and send notifications/initialized first".into(),
                         )),
-                        "tools/list" => Ok(json!({"tools":tools_list(server.allow_load)})),
+                        "tools/list" => Ok(json!({"tools":tools_for(&server)})),
                         "tools/call" => {
                             if let Some(name) = params["name"].as_str() {
                                 let args = params
@@ -2214,13 +2268,13 @@ fn serve_io(mut server: Server, mut input: impl BufRead, mut output: impl Write)
                                     .unwrap_or_else(|| json!({}));
                                 if !args.is_object() {
                                     Err((-32602, "arguments must be an object".into()))
-                                } else if !tools_list(server.allow_load)
+                                } else if !tools_for(&server)
                                     .iter()
                                     .any(|t| t["name"] == name)
                                 {
                                     Err((-32602, format!("Unknown or unavailable tool: {name}")))
                                 } else if let Err(error) = validate_arguments(
-                                    &tools_list(server.allow_load)
+                                    &tools_for(&server)
                                         .iter()
                                         .find(|t| t["name"] == name)
                                         .unwrap()["inputSchema"],
@@ -2266,9 +2320,15 @@ pub fn init_agent(root: &Path, exe: &Path, allow_scripts: bool) -> Result<Value>
         args.as_array_mut().unwrap().push(json!("--allow-scripts"));
     }
     let configuration = json!({"mcpServers":{"breaktest":{"command":exe,"args":args}}});
+    // A TypeScript project gets the TypeScript guide; the declarations are in its `guide` tool.
+    let guide = if root.join(bt_plan::typescript::MANIFEST).is_file() {
+        format!("{}\nThe `guide` tool of the breaktest MCP server (or `bt guide --typescript`) has the full reference: the API how-to, the repair recipe and the `breaktest` declarations.\n", typescript::guide(exe, bt_plan::typescript::MANIFEST))
+    } else {
+        format!("{GUIDE}{REFERENCE}")
+    };
     let files = [
-        ("AGENTS.md", format!("{GUIDE}{REFERENCE}")),
-        ("CLAUDE.md", format!("{GUIDE}{REFERENCE}")),
+        ("AGENTS.md", guide.clone()),
+        ("CLAUDE.md", guide),
         (
             ".mcp.json",
             serde_json::to_string_pretty(&configuration).map_err(err)?,

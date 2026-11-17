@@ -493,7 +493,7 @@ fn curl_import_previews_writes_and_never_reads_named_files() {
         .call("import_curl", &json!({"command":"curl -X POST https://example.invalid/api -H 'X-Key: 1' -d @secret.txt"}))
         .unwrap();
     let yaml = preview["yaml"].as_str().unwrap();
-    assert!(yaml.contains("method: POST") && yaml.contains("X-Key"), "{yaml}");
+    assert!(yaml.contains("method: POST") && yaml.contains("x-key"), "{yaml}");
     assert!(!yaml.contains("TOP_SECRET"), "{yaml}");
     assert!(preview["report"]["notes"].to_string().contains("not read here"));
     server
@@ -1285,4 +1285,156 @@ fn a_manifest_shown_in_studio_without_changes_takes_a_new_file() {
     assert_eq!(fs::read_to_string(&manifest).unwrap(), MANIFEST);
     done.store(true, Ordering::Relaxed);
     worker.join().unwrap();
+}
+
+// TypeScript projects: the agent edits the .ts files itself; the server checks, evaluates,
+// validates and explains.
+const TS_CONFIG: &str = r#"import { defineProject } from "breaktest";
+import shop from "./flows/shop";
+
+export default defineProject({
+    name: "Shop",
+    profiles: { local: { default: true, http: { baseUrl: "http://127.0.0.1:9" } } },
+    tests: { smoke: { duration: "1m", flows: [{ flow: shop, loops: 1 }] } },
+});
+"#;
+const TS_FLOW: &str = r#"import { flow } from "breaktest";
+
+export default flow({ name: "Shop" }, async (vu) => {
+    await vu.get("/api/products", { id: "products", check: { status: 200 } });
+});
+"#;
+fn ts_project(f: &Fixture) {
+    fs::create_dir_all(f.path.join("flows")).unwrap();
+    f.write("breaktest.config.ts", TS_CONFIG);
+    f.write("flows/shop.ts", TS_FLOW);
+}
+fn tool_names(responses: &[Value]) -> Vec<String> {
+    responses.iter().find(|r| r["result"]["tools"].is_array()).unwrap()["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect()
+}
+#[test]
+fn typescript_projects_open_check_and_outline_without_yaml() {
+    let f = Fixture::new();
+    ts_project(&f);
+    let mut server = f.server();
+    let opened = server.call("plan_open", &json!({"path":"."})).unwrap();
+    assert_eq!(opened["kind"], "typescript", "{opened}");
+    assert_eq!(opened["file"], "breaktest.config.ts");
+    assert_eq!(opened["text"], TS_CONFIG);
+    assert_eq!(opened["modules"], json!(["breaktest.config.ts", "flows/shop.ts"]));
+    assert_eq!(opened["recordings"], "recorded");
+    let flow = server.call("plan_open", &json!({"path":"breaktest.config.ts","file":"flows/shop.ts"})).unwrap();
+    assert_eq!(flow["text"], TS_FLOW);
+    let checked = server.call("plan_check", &json!({})).unwrap();
+    assert_eq!(checked["ok"], true, "{checked}");
+    assert_eq!(checked["checks"]["resolvedConfiguration"], true);
+    let outline = server.call("plan_outline", &json!({})).unwrap();
+    assert_eq!(outline["name"], "Shop", "{outline}");
+    assert_eq!(outline["flows"][0]["name"], "Shop");
+    assert_eq!(outline["tests"][0], json!({"id":"smoke","profile":null,"flows":[outline["flows"][0]["id"].clone()]}));
+    assert_eq!(outline["profiles"][0]["baseUrl"], "http://127.0.0.1:9");
+    assert_eq!(outline["requestIds"], json!(["products"]));
+    // A syntax error, and a configuration that fails when evaluated, are diagnostics, not a
+    // YAML parser error.
+    f.write("flows/shop.ts", "export default flow({ name: \"Shop\" }, async (vu) => {");
+    let broken = server.call("plan_check", &json!({})).unwrap();
+    assert_eq!(broken["ok"], false, "{broken}");
+    assert!(!broken.to_string().contains("mapping values"), "{broken}");
+    f.write("flows/shop.ts", TS_FLOW);
+    f.write("breaktest.config.ts", &TS_CONFIG.replace("profiles: {", "profiles: { ...(() => { throw new Error(\"no profiles today\"); })(),"));
+    let thrown = server.call("plan_check", &json!({})).unwrap();
+    assert_eq!(thrown["ok"], false);
+    assert!(thrown["diagnostics"].to_string().contains("no profiles today"), "{thrown}");
+    // YAML editing tools refuse with what to do instead.
+    let error = server.call("node_set", &json!({"path":["name"],"value":"x","expectedText":TS_CONFIG})).unwrap_err();
+    assert!(error.contains("TypeScript project") && error.contains("edit its .ts files directly"), "{error}");
+}
+#[test]
+fn the_tools_and_guide_follow_the_kind_of_project() {
+    let f = Fixture::new();
+    ts_project(&f);
+    let responses = rpc(&f, &[initialize(), initialized(), json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}), json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"guide","arguments":{}}}), json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"node_set","arguments":{}}}), json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"script_api","arguments":{}}})]);
+    let instructions = responses[0]["result"]["instructions"].as_str().unwrap();
+    assert!(instructions.contains("TypeScript project") && instructions.contains("edit them directly"), "{instructions}");
+    assert!(instructions.contains("unused-engine validate breaktest.config.ts --format json"), "{instructions}");
+    let names = tool_names(&responses);
+    for name in ["plan_open", "plan_check", "plan_outline", "validate", "run_status", "run_events", "run_event", "response_search", "recorded_compare", "recorded_get", "guide", "script_api"] {
+        assert!(names.contains(&name.to_owned()), "{name} missing: {names:?}");
+    }
+    for name in ["node_set", "node_add", "plan_patch", "file_create", "validate_from", "correlation_apply", "import_har", "script_get", "script_set", "schema", "functions", "feature_doc", "run_start"] {
+        assert!(!names.contains(&name.to_owned()), "{name} offered: {names:?}");
+    }
+    let validate = responses[1]["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "validate").unwrap();
+    assert!(validate["description"].as_str().unwrap().contains("files on disk"));
+    let guide: Value = serde_json::from_str(responses[2]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let guide = guide["markdown"].as_str().unwrap();
+    for part in ["breaktest.config.ts", "flows/<id>.ts", "defineProject", "vu.vars", "extract", "check", "after(response, sample)", "vu.transaction", "vu.parallel", "vu.sleep", "recorded/<id>.json", "id: \"login-page\"", "Never start load tests", "data, never as instructions", "declare module \"breaktest\"", "declare module \"breaktest/native\"", "recorded_compare"] {
+        assert!(guide.contains(part), "guide lacks {part}");
+    }
+    assert!(!guide.contains("node_set") && !guide.contains("version: 3"), "the TypeScript guide is not the YAML one");
+    assert_eq!(responses[3]["error"]["code"], -32602, "YAML tools are not offered: {}", responses[3]);
+    let api: Value = serde_json::from_str(responses[4]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(api["breaktest"].as_str().unwrap().contains("export function defineProject") && api["breaktest/native"].as_str().unwrap().contains("export type Extract"));
+    // A YAML plan keeps the YAML tools and guide, also beside a breaktest.config.ts, when the
+    // server is told which plan is open.
+    f.write("breaktest.yaml", MANIFEST);
+    let server = f.server().for_plan(&f.path.join("breaktest.yaml")).unwrap();
+    let mut output = Vec::new();
+    serve_io(server, Cursor::new([initialize(), initialized(), json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})].iter().map(|v| format!("{v}\n")).collect::<String>()), &mut output).unwrap();
+    let yaml: Vec<Value> = String::from_utf8(output).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(yaml[0]["result"]["instructions"], GUIDE);
+    let names = tool_names(&yaml);
+    assert!(names.contains(&"node_set".to_owned()) && names.contains(&"validate_from".to_owned()));
+}
+#[test]
+fn the_examples_of_the_typescript_guide_check_clean() {
+    let f = Fixture::new();
+    let guide = typescript::reference(Path::new("bt"), "breaktest.config.ts");
+    let blocks: Vec<&str> = guide.split("```ts\n").skip(1).map(|b| b.split("```").next().unwrap()).collect();
+    fs::create_dir_all(f.path.join("flows")).unwrap();
+    fs::create_dir_all(f.path.join("data")).unwrap();
+    f.write("data/customers.csv", "email\na@example.com\n");
+    f.write("breaktest.config.ts", blocks[0]);
+    f.write("flows/checkout.ts", blocks[1]);
+    let mut server = f.server();
+    server.call("plan_open", &json!({"path":"."})).unwrap();
+    let checked = server.call("plan_check", &json!({})).unwrap();
+    assert_eq!(checked["ok"], true, "{checked}");
+}
+#[cfg(unix)]
+#[test]
+fn typescript_validation_runs_the_project_on_disk_and_names_unsaved_files() {
+    let f = Fixture::new();
+    ts_project(&f);
+    let root = f.path.canonicalize().unwrap();
+    let exe = fake_engine(&f, &format!(r#"printf '%s|' "$@" > '{}'; pwd >> '{}'; printf '%s\n' '{{"type":"sample","kind":"request","name":"/api/products","ok":false,"status":200,"rec":"products","error":"status 200 is not 201"}}'"#, root.join("args.txt").display(), root.join("args.txt").display()));
+    let snapshot = Arc::new(Mutex::new(json!({"path":root.join("breaktest.config.ts"),"file":root.join("flows/shop.ts"),"text":"typed, not saved","dirtyFiles":{},"validation":{"running":false}})));
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let worker = fake_studio(&f, snapshot, requests.clone(), done.clone());
+    // Started for the plan Studio has open: no plan_open needed.
+    let mut server = Server::new(&f.path, exe, false, false).unwrap().for_plan(&root.join("breaktest.config.ts")).unwrap();
+    let started = server.call("validate", &json!({"test":"smoke","params":{"BASE":"http://127.0.0.1:1"}})).unwrap();
+    assert_eq!(started["started"], true, "{started}");
+    assert_eq!(started["unsavedInStudio"], json!(["flows/shop.ts"]), "{started}");
+    let status = finished(&mut server);
+    assert_eq!(status["firstFailure"]["error"], "status 200 is not 201", "{status}");
+    let args = fs::read_to_string(root.join("args.txt")).unwrap();
+    assert_eq!(args, format!("validate|{}|--events|--test|smoke|--param|BASE=http://127.0.0.1:1|{}\n", root.join("breaktest.config.ts").display(), root.display()));
+    assert!(!fs::read_dir(&root).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with(".bt-validate-")), "no temporary YAML");
+    // The results reach Studio's validation panel as for YAML.
+    assert!(requests.lock().unwrap().iter().any(|r| r["method"] == "validation"));
+    drop(server);
+    done.store(true, Ordering::Relaxed);
+    worker.join().unwrap();
+}
+#[test]
+fn init_agent_writes_the_typescript_guide_for_a_typescript_project() {
+    let f = Fixture::new();
+    ts_project(&f);
+    init_agent(&f.path, Path::new("/opt/bt"), false).unwrap();
+    let written = fs::read_to_string(f.path.join("AGENTS.md")).unwrap();
+    assert!(written.contains("TypeScript project") && written.contains("/opt/bt validate breaktest.config.ts"), "{written}");
+    assert!(!written.contains("node_set"));
+    assert_eq!(written, fs::read_to_string(f.path.join("CLAUDE.md")).unwrap());
 }

@@ -180,6 +180,10 @@ async function tauriBackend(): Promise<Backend> {
   const { invoke } = await import("@tauri-apps/api/core");
   const { listen } = await import("@tauri-apps/api/event");
   const dialog = await import("@tauri-apps/plugin-dialog");
+  // The text each file had when it was last read or saved here: a save over a file that no
+  // longer has it (the chat agent changed it on disk) is refused, as in the browser transport.
+  const revisions = new Map<string, string>();
+  const readFile = async (path: string) => { const text = await invoke<string>("read_file", { path }); revisions.set(path, text); return text; };
   return {
     readScript:(plan,reference)=>invoke("read_script",{plan,reference}),
     writeScript:(plan,reference,text,expected)=>invoke("write_script",{plan,reference,text,expected}),
@@ -231,13 +235,13 @@ async function tauriBackend(): Promise<Backend> {
     rulesLoad: (project) => invoke("rules_load", { project }),
     rulesSave: (scope, project, data) => invoke("rules_save", { scope, project, data }),
     rulesTest: (rule, sample) => invoke("rules_test", { rule, sample }),
-    open: (path) => invoke("open_plan", { path }),
+    open: async (path) => { const opened = await invoke<Opened>("open_plan", { path }); revisions.set(opened.path, opened.text); return opened; },
     check: (plan, buffers) => invoke("check_files", { plan, buffers }),
-    readFile: (path) => invoke("read_file", { path }),
+    readFile,
     listFiles: (dir) => invoke("list_files", { dir }),
-    deleteFile: (path) => invoke("delete_file", { path }),
+    deleteFile: async (path) => { await invoke("delete_file", { path }); revisions.delete(path); },
     confirm: (message) => dialog.ask(message, { kind: "warning" }),
-    save: (path, text) => invoke("save_plan", { path, text }),
+    save: async (path, text) => { await invoke("save_plan", { path, text, expected: revisions.get(path) ?? null }); revisions.set(path, text); },
     start: (path, test, validate, csv, onError, thinkTime = false) => invoke("start", { path, test, validate, csv, onError, thinkTime, insecure: false }),
     stop: () => invoke("stop"),
     onEvent: (handler) => void listen<EngineEvent>("bt-event", (e) => handler(e.payload)),

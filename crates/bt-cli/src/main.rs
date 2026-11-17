@@ -42,6 +42,10 @@ enum Command {
     Mcp {
         #[arg(long, default_value = ".")]
         root: PathBuf,
+        /// The plan open in the editor, inside the root: a TypeScript project gets the
+        /// TypeScript tools and guide. Without it, a breaktest.config.ts in the root does.
+        #[arg(long)]
+        plan: Option<PathBuf>,
         /// Permit explicit load runs, still bounded by a timeout.
         #[arg(long)]
         allow_load: bool,
@@ -50,7 +54,11 @@ enum Command {
         allow_scripts: bool,
     },
     /// Print the agent workflow guide.
-    Guide {},
+    Guide {
+        /// The guide for a TypeScript project, with the full `breaktest` API declarations.
+        #[arg(long)]
+        typescript: bool,
+    },
     /// Create agent guides and MCP configuration without overwriting existing files.
     InitAgent {
         #[arg(default_value = ".")]
@@ -415,13 +423,22 @@ fn main() -> ExitCode {
             Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
         },
         Command::ScriptProbe {} => { match bt_agent::script_probe() { Ok(v) => { println!("{v}"); ExitCode::SUCCESS }, Err(e) => { eprintln!("{e}"); ExitCode::FAILURE } } }
-        Command::Mcp { root, allow_load, allow_scripts } => {
-            match std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| bt_agent::serve(&root, exe, allow_load, allow_scripts)) {
+        Command::Mcp { root, plan, allow_load, allow_scripts } => {
+            match std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| bt_agent::serve(&root, plan.as_deref(), exe, allow_load, allow_scripts)) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => { eprintln!("{e}"); ExitCode::FAILURE }
             }
         }
-        Command::Guide {} => { match format { Format::Text => print!("{}{}", bt_agent::GUIDE, bt_agent::REFERENCE), Format::Json => println!("{}", serde_json::json!({"guide":format!("{}{}", bt_agent::GUIDE, bt_agent::REFERENCE)})) }; ExitCode::SUCCESS }
+        Command::Guide { typescript } => {
+            let guide = if typescript {
+                let exe = std::env::current_exe().unwrap_or_else(|_| "bt".into());
+                bt_agent::typescript::reference(&exe, bt_plan::typescript::MANIFEST)
+            } else {
+                format!("{}{}", bt_agent::GUIDE, bt_agent::REFERENCE)
+            };
+            match format { Format::Text => print!("{guide}"), Format::Json => println!("{}", serde_json::json!({"guide":guide})) };
+            ExitCode::SUCCESS
+        }
         Command::InitAgent { directory, allow_scripts } => {
             match std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| bt_agent::init_agent(&directory, &exe, allow_scripts)) {
                 Ok(v) => { println!("{v}"); ExitCode::SUCCESS }
