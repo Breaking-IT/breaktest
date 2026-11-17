@@ -24,7 +24,6 @@
   import { menuMove, runBlockedMessage } from "./lib/run-menu";
   import Editor from "./lib/Editor.svelte";
   import Outline from "./lib/Outline.svelte";
-  import { explorerKey } from "./lib/outline-nav";
   import TypeScriptInspector from "./lib/TypeScriptInspector.svelte";
   import { YAML_UNSUPPORTED } from "./lib/typescript-backend";
   import { moveTypeScriptStep, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, setDefaultTypeScriptProfile, duplicateTypeScriptProfile, extractTypeScriptTransaction, nodeFrom, nodeNear, locateTypeScriptCall, addTypeScriptResponseRule } from "./lib/typescript-plan";
@@ -483,6 +482,24 @@
     if (!api || plan === null) return;
     try { files = await api.listFiles(base); } catch { files = []; }
   }
+  /** The project's files relative to its folder, for the forms (a profile's data files). */
+  const projectFileList = $derived([...savedFiles.keys()].filter(Boolean));
+  /** The config's text as Studio holds it, whichever file is in the editor: the forms read the
+   *  profiles from it. A config not read yet in this session is read from disk. */
+  let configRead = $state<{ path: string; text: string } | null>(null);
+  const configText = $derived(plan === null ? undefined : activeFile === "" ? text : others[plan]?.text ?? (configRead?.path === plan ? configRead.text : undefined));
+  $effect(() => {
+    const main = plan;
+    if (!api || main === null || activeFile === "" || others[main] || configRead?.path === main) return;
+    api.readFile(main).then((read) => { if (plan === main) configRead = { path: main, text: read }; }, () => {});
+  });
+  /** Opens a file of the project (relative to its folder) as text, as picking it under Files does. */
+  async function openProjectFile(file: string) {
+    await refreshFiles();
+    const find = (nodes: OutlineNode[]): OutlineNode | null => { for (const n of nodes) { if (n.kind === "file" && n.file === file) return n; const inside = find(n.children); if (inside) return inside; } return null; };
+    const node = find(fileTree);
+    if (node) await select(node); else message = `${file} is not in the project folder`;
+  }
   // A file picked in the file tree shows as text in either mode.
   const textView = $derived(view === "code" || selected?.kind === "file");
   const activeDiagnostics = $derived(checked.diagnostics.filter((d) => d.file === path));
@@ -551,7 +568,13 @@
       if (node) queueMicrotask(() => codeEditor?.goToLine(node.line, focus));
     }
     // Keep the selection on the same item when the text around it changed.
-    if (selected) selected = findNode(tree, nodeKey(selected));
+    // A test, profile or flow whose statement moved (an import was added above it) is found
+    // by its kind and name in the same file.
+    if (selected) {
+      const was = selected;
+      selected = findNode(tree, nodeKey(was))
+        ?? (["test", "profile", "flow"].includes(was.kind) ? tree.find((n) => n.kind === was.kind && n.label === was.label && (n.file ?? "") === (was.file ?? "")) ?? null : null);
+    }
     await tick();
     measure("render-check", start);
   }
@@ -1129,7 +1152,7 @@
     if (!api || !plan) return;
     try {
       const status = await api.recordedStatus(plan, currentBuffers());
-      if (status.planErrors) { message = "Fix the plan's errors before removing recordings"; return; }
+      if (status.planErrors) { message = status.uncertain?.length ? `${status.uncertain.length} request${status.uncertain.length === 1 ? " has" : "s have"} an id that cannot be read from the code: ${status.uncertain[0]}` : "Fix the project's errors before removing recordings"; return; }
       const count = status.orphaned.length;
       if (!count) { message = "No orphaned recordings"; return; }
       if (!(await api.confirm(`Delete ${count} recording${count === 1 ? "" : "s"} that no request uses? Undo in the editor does not bring a recording back.`))) return;
@@ -1164,7 +1187,7 @@
     try {
       if (node.kind === "file" || (node.file && !node.path.length)) {
         const target = absOf(node.file!);
-        if (target === plan) throw new Error("The plan file itself cannot be deleted here.");
+        if (target === plan) throw new Error(`${plan.split(/[\\/]/).pop()} itself cannot be deleted here.`);
         if (!(await api.confirm(`Delete ${node.file}? This cannot be undone.`))) return;
         if (path === target) await switchFile("");
         delete others[target];
@@ -1515,14 +1538,14 @@
     <Workspace bind:this={workspace} showChat={assistantOpen}>
       {#snippet outline()}
         {#if flagsOpen}<FlagPanel bind:sets={flagSets} results={flagResults} selectedKey={selected ? nodeKey(selected) : null} kinds={flagKinds} manual={flags.length} onStep={stepToFlag} onClearManual={() => (flags = [])} onClose={() => (flagsOpen = false)} />{/if}
-        {#key plan}<Outline bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? explorerKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onNew={newPlan} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
+        {#key plan}<Outline bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onNew={newPlan} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
       {/snippet}
       {#snippet editor()}
         <div class="pane" class:hidden={!textView}>
           <Editor bind:this={codeEditor} {text} file={path ?? ""} diagnostics={activeDiagnostics} onChange={(next) => { pendingLine = null; changed(next); }} project={editorProject} />
         </div>
-        {#if !textView}<div class="pane"><TypeScriptInspector node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} onEdit={changed} api={api!} planPath={plan!} outline={checked.outline} validationSamples={validation.samples} validationStale={validation.stale} /></div>{/if}
+        {#if !textView}<div class="pane"><TypeScriptInspector node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} onEdit={changed} api={api!} planPath={plan!} outline={checked.outline} validationSamples={validation.samples} validationStale={validation.stale} config={configText} folder={base} files={projectFileList} onOpenFile={(file) => void openProjectFile(file)} onFilesChanged={() => void refreshFiles()} /></div>{/if}
       {/snippet}
       {#snippet chat()}<Assistant path={plan!} preview={!isDesktop} sync={syncAgent} onClose={()=>assistantOpen=false} onUndo={lastAgentEdit?.after===text ? ()=>{changed(lastAgentEdit!.before);lastAgentEdit=null;} : undefined} />{/snippet}
       {#snippet results()}<Results {api} {plan} onNavigate={navigateSample} onRequestEdit={editRequest} mode={dockMode} pending={NONE} phase="" running={running && runMode === "run"} samples={NONE} {ticks} {summary} {logs} {exitCode} />{/snippet}
@@ -1672,7 +1695,7 @@
       {/if}
       {#if jmx.report.scripts.length}
         <h4>Scripts ({jmx.report.scripts.length})</h4>
-        <p class="dim">The original scripts are saved beside the plan under <code>scripts/</code>; a <code>TODO(bt import)</code> comment marks where each one ran. A script sampler fails there, as a transaction named after it, until it is translated{agents.length ? " (Translate, above, or right-click the step in the explorer)" : ""}.</p>
+        <p class="dim">The original scripts are saved in the project under <code>scripts/</code>; a <code>TODO(bt import)</code> comment marks where each one ran. A script sampler fails there, as a transaction named after it, until it is translated{agents.length ? " (Translate, above, or right-click the step in the explorer)" : ""}.</p>
         <ul class="jmx-notes jmx-scripts">
           {#each jmx.report.scripts as script (script.file)}
             <li>

@@ -197,5 +197,5 @@ fn a_flow_module_has_the_flow_and_what_it_uses_and_no_project() {
     assert_eq!(project.files.len(), 2);
     let loaded = project.static_loaded();
     assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
-    assert_eq!(project.recording_uses().0, ["login-1", "cart-1"]);
+    assert_eq!(project.recording_uses().ids, ["login-1", "cart-1"]);
 }

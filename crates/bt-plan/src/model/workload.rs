@@ -266,4 +266,8 @@ pub enum OnError {
     Stop,
     /// Go on with the next step.
     Continue,
+    /// End the user: it starts no further iteration.
+    StopUser,
+    /// End the test.
+    StopTest,
 }

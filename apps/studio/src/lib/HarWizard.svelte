@@ -322,7 +322,7 @@
         {#if curlText.trim()}
           {#if curlCount}<p class="ok small">{curlCount} curl command{curlCount === 1 ? "" : "s"}</p>{:else}<p class="bad small">No curl command found.</p>{/if}
         {/if}
-        <p class="dim small">Headers, cookies, data and form fields, authentication, proxy, <span class="mono">--resolve</span>, timeouts, redirects and client certificates are taken over. Files named with <span class="mono">@file</span> are read from the plan's folder.</p>
+        <p class="dim small">Headers, cookies, data and form fields, authentication, proxy, <span class="mono">--resolve</span>, timeouts, redirects and client certificates are taken over. Files named with <span class="mono">@file</span> are read from the project folder.</p>
         <label class="row out">
           <span>New project</span>
           <input class="mono" bind:value={curlOut} placeholder="Choose a folder for the project" />
@@ -393,7 +393,7 @@
             <label class="row"><span>Maximum delay (ms)</span><input type="number" min="0" bind:value={maxMs} /></label>
           {/if}
           {#if thinkOffered(delay)}
-            <label class="check" title="The pause refers to variables defined in the plan's profile, so the think time can be changed in one place or per profile"><input type="checkbox" bind:checked={thinkOn} /> Use variables for think time</label>
+            <label class="check" title="The pause refers to variables of the project's profile, so the think time can be changed in one place or per profile"><input type="checkbox" bind:checked={thinkOn} /> Use variables for think time</label>
             {#if thinkOn}
               {#if delay === "fixed"}
                 <label class="row"><span>Variable for the delay</span><input type="text" bind:value={thinkNames.fixed} spellcheck="false" aria-label="Variable for the delay" /></label>
@@ -411,7 +411,7 @@
           <fieldset>
             <legend>File upload detected</legend>
             <p class="dim small">Uploaded file(s): {analysis.uploads.join(", ")}</p>
-            <label class="check"><input type="radio" name="uploads" value="saveFiles" bind:group={uploads} /> Save files next to the plan (recommended)</label>
+            <label class="check"><input type="radio" name="uploads" value="saveFiles" bind:group={uploads} /> Save the files in the project (recommended)</label>
             <label class="check"><input type="radio" name="uploads" value="referenceOnly" bind:group={uploads} /> Do not save files; reference the file names (provide files yourself)</label>
             <label class="check"><input type="radio" name="uploads" value="recordedBody" bind:group={uploads} /> Keep the recorded upload content as the request body</label>
           </fieldset>

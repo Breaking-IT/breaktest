@@ -1,5 +1,6 @@
-// Edits of a profile's files in its form model: value files (`.yml`, `.json`, `.xml`) and CSV data
-// files with the options of the `csv` step. A file without options is written as its path alone.
+// Edits of a profile's files in its form model: value files (`.json`, `.xml`) and CSV data files
+// with their options. A `.csv` file without options is written as its path alone; a CSV file with
+// another extension is `{ file }`, as the engine reads a plain path by its extension.
 import { deleteIn, getIn, isObject, setIn, type Json } from "./form-value.ts";
 import { placeKey } from "./key-order.ts";
 
@@ -8,17 +9,38 @@ export type Path = (string | number)[];
 export const csvKeys = ["variables", "header", "delimiter", "quoted", "order", "seed", "sharing", "onEnd"] as const;
 export type CsvKey = (typeof csvKeys)[number];
 
-export const isValueFile = (file: string) => /\.(ya?ml|json|xml)$/i.test(file);
+export const isValueFile = (file: string) => /\.(json|xml)$/i.test(file);
+/** Whether a plain path is enough for the engine: `.csv`, `.json` or `.xml`. */
+const plainPath = (file: string) => /\.(csv|json|xml)$/i.test(file);
+/** Files of a project a profile can use: CSV, text, JSON and XML data, not the project's own
+ *  files (code, recordings, settings). */
+export function dataFiles(files: readonly string[]): string[] {
+  return files.filter((f) => /\.(csv|tsv|txt|json|xml)$/i.test(f) && !/(^|\/)(node_modules|recorded|\.[^/]*)\//.test(f) && !/(^|\/)\./.test(f)
+    && !/^(tsconfig|package|package-lock|jsconfig|correlation-rules)\.json$/i.test(f.split("/").pop() ?? ""));
+}
+/** A new data file in the project: a CSV file with a header row (or an empty JSON or XML value
+ *  file) at the name typed, `data/` when no folder is given. */
+export function newDataFile(typed: string, taken: readonly string[]): { name: string; body: string } {
+  let name = typed.trim().replace(/^\.?\/+/, "");
+  if (!name) throw new Error("Enter a file name, for example data/users.csv.");
+  if (name.split("/").includes("..")) throw new Error("A data file is inside the project folder.");
+  if (!name.includes("/")) name = `data/${name}`;
+  if (!/\.[^/.]+$/.test(name)) name += ".csv";
+  if (!/\.(csv|json|xml)$/i.test(name)) throw new Error("A data file is .csv (a row per iteration), or .json or .xml (values).");
+  if (taken.includes(name)) throw new Error(`${name} already exists; add it from the list instead.`);
+  return { name, body: /\.csv$/i.test(name) ? "username,password\n" : /\.json$/i.test(name) ? "{}\n" : "<values/>\n" };
+}
 export const fileOf = (entry: unknown): string => entry && typeof entry === "object" ? String((entry as { file?: unknown }).file ?? "") : entry == null ? "" : String(entry);
 
 /** Adds a file to a profile's `files`, once. */
 export function addProfileFile(data: Json, profile: Path, file: string): Json {
   const list = getIn(data, [...profile, "files"]);
+  const entry = plainPath(file) ? file : { file };
   if (Array.isArray(list)) {
     if (list.some((item) => fileOf(item) === file)) return data;
-    return setIn(data, [...profile, "files", list.length], file);
+    return setIn(data, [...profile, "files", list.length], entry);
   }
-  return placeKey(data, profile, "files", [file]);
+  return placeKey(data, profile, "files", [entry]);
 }
 
 /** Takes a file out of a profile; an emptied list goes too. */
@@ -45,7 +67,7 @@ export function setCsvOption(data: Json, profile: Path, index: number, key: CsvK
     next = setIn(next, [...path, key], Number(value));
   } else next = setIn(next, [...path, key], value);
   const entry = getIn(next, path);
-  if (isObject(entry) && Object.keys(entry).length === 1 && Object.keys(entry)[0] === "file") next = setIn(next, path, fileOf(entry));
+  if (isObject(entry) && Object.keys(entry).length === 1 && Object.keys(entry)[0] === "file" && plainPath(fileOf(entry))) next = setIn(next, path, fileOf(entry));
   return next;
 }
 

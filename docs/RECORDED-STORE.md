@@ -104,8 +104,14 @@ Requests and recordings are matched by id only.
   than one request carries and takes them off the copies.
 - Deleting a request (or a flow file) leaves its recording. Studio says so when it happens;
   *Remove orphaned recordings* deletes every recording no request names, after a question.
-  It counts unsaved edits and refuses while the project has errors, since a project that cannot
-  be read names no recordings at all.
+  `bt check` lists them as `orphaned-recording` warnings. Both read the source without running
+  it: a request names a recording with a string literal `id` (or `rec`) in its options, also
+  through a spread or a variable of a constant object of the project. A spread inside
+  `headers`, `query` or `json` (how imports share header sets) changes nothing. When a
+  request's id cannot be known that way (`id: vu.vars.x`, options built by a function, a
+  computed key), no recording counts as orphaned: removal is refused with the file and line of
+  that request, and `bt check` warns about none. Removal counts unsaved edits and is refused
+  while the project cannot be read, since such a project names no recordings at all.
 - An id in the project without a recording is harmless: there is nothing to compare with.
 - Importing over an existing project file does not clear the store; the old recordings become
   orphans.

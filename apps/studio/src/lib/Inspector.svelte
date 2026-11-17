@@ -3,7 +3,7 @@
   // as plain data, typescript-forms.ts) with the helpers of form-value.ts; TypeScriptInspector
   // writes each change back into the TypeScript source.
   import { addIn, deleteIn, getIn, isEmpty, isObject, renameIn, setIn, type Json } from "./form-value";
-  import { inputCompletions } from "./input-complete";
+  import { inputCompletions, type FieldVariables } from "./input-complete";
   import TestEditor from "./TestEditor.svelte";
   import FlowEditor from "./FlowEditor.svelte";
   import ProfileEditor from "./ProfileEditor.svelte";
@@ -24,7 +24,7 @@
   import type { LiteralAccess } from "./literal-use";
   import type { PickedPart } from "./rule-builder";
 
-  let { node, data, onEdit, onError = () => {}, api, planPath, outline = [], plan = data, folder = "", files = [], onOpenFile = () => {}, onFilesChanged, validationSamples = [], validationSample, validationStale = false, literals }: {
+  let { node, data, onEdit, onError = () => {}, api, planPath, outline = [], plan = data, folder = "", files = [], onOpenFile, onFilesChanged, validationSamples = [], validationSample, validationStale = false, literals, flowChoices, variables = { names: [], secrets: [] } }: {
     /** The results of the last validation run: a request's last response is tested against too. */
     validationSamples?: readonly unknown[];
     /** The request's last validation response, when the caller found it. */
@@ -46,12 +46,16 @@
     folder?: string; files?: string[];
     onOpenFile?: (file: string) => void;
     onFilesChanged?: () => void;
+    /** The flows a test can choose, by the name its entries write (testFlowChoices); else the outline's. */
+    flowChoices?: { id: string; name: string }[];
+    /** What `${…}` completes in the form's fields. */
+    variables?: FieldVariables;
   } = $props();
   // A newly picked item starts at the top of its screen.
   let pane = $state<HTMLDivElement>();
   let shownKey = "";
   $effect(() => { const key = node ? `${node.file ?? ""}:${node.path.join("/")}` : ""; if (key !== shownKey) { shownKey = key; if (pane) pane.scrollTop = 0; } });
-  const flows = $derived(outline.filter((n) => n.kind === "flow").map((n) => ({ id: n.detail, name: n.label })));
+  const flows = $derived(flowChoices ?? outline.filter((n) => n.kind === "flow").map((n) => ({ id: n.detail, name: n.label })));
   const headerSets = $derived(outline.filter((n) => n.kind === "headerProfile").map((n) => n.label));
   const profiles = $derived.by(() => {
     const map = getIn(plan, ["profiles"]);
@@ -197,10 +201,7 @@
 
   function set(raw: string, ...more: Key[]) {
     edit((next) => {
-      const defaults: Record<string, unknown> = {
-        'request:method': 'GET', 'parallel:maxConcurrency': 100, 'while:maxIterations': 1000,
-        'csv:delimiter': ',', 'csv:sharing': 'shared',
-      };
+      const defaults: Record<string, unknown> = { 'request:method': 'GET' };
       const key = `${node?.kind}:${more.join('.')}`;
       if ((raw.trim() === "" && more.length) || (key in defaults && typed(raw) === defaults[key])) return deleteIn(next, [...base, ...more]);
       return setIn(next, [...base, ...more], typed(raw));
@@ -286,7 +287,7 @@
   </section>
 {/snippet}
 
-<div class="inspector" bind:this={pane} use:inputCompletions={{data,path:node?.path}}>
+<div class="inspector" bind:this={pane} use:inputCompletions={variables}>
   {#if !node}
     <p class="dim">Select an item in the outline to edit it.</p>
   {:else}
@@ -321,7 +322,7 @@
 
       <div class="request-tabs" role="tablist" aria-label="Request settings">
         {#each requestTabs as tab}
-          <button role="tab" id={`request-tab-${tabId(tab)}`} aria-controls={`request-panel-${tabId(tab)}`} aria-selected={requestTab === tab} tabindex={requestTab === tab ? 0 : -1} class:active={requestTab === tab} disabled={tabDisabled(tab)} title={RECORDED_TABS.includes(tab) ? (recorded?.error ? `Recording ${rec} not found in the store beside the plan` : recorded?.read ? `As recorded (rec ${rec}); right-click selected response text to add an assertion or extractor` : "Reading the recording…") : undefined} onclick={() => requestTab = tab} onkeydown={tabKeys}>{tab}{#if tabCount(tab)}<span class="badge">{tabCount(tab)}</span>{/if}</button>
+          <button role="tab" id={`request-tab-${tabId(tab)}`} aria-controls={`request-panel-${tabId(tab)}`} aria-selected={requestTab === tab} tabindex={requestTab === tab ? 0 : -1} class:active={requestTab === tab} disabled={tabDisabled(tab)} title={RECORDED_TABS.includes(tab) ? (recorded?.error ? `Recording ${rec} not found in the project's recorded/ folder` : recorded?.read ? `As recorded (rec ${rec}); right-click selected response text to add an assertion or extractor` : "Reading the recording…") : undefined} onclick={() => requestTab = tab} onkeydown={tabKeys}>{tab}{#if tabCount(tab)}<span class="badge">{tabCount(tab)}</span>{/if}</button>
         {/each}
       </div>
       <div class="tab-panel" role="tabpanel" id="request-panel-Parameters" aria-labelledby="request-tab-Parameters" hidden={requestTab !== "Parameters"}>
@@ -345,7 +346,7 @@
           <textarea class="mono" rows="7" value={JSON.stringify(get("body", "json"), null, 2)} onchange={(e) => setJson(e.currentTarget.value)}></textarea>
           {#if jsonError}<small class="bad">{jsonError}</small>{/if}
         {:else if bodyKind === "file"}
-          <input class="wide mono" value={show(get("body", "file"))} placeholder="path next to the plan" onchange={(e) => set(e.currentTarget.value, "body", "file")} />
+          <input class="wide mono" value={show(get("body", "file"))} placeholder="path in the project folder" onchange={(e) => set(e.currentTarget.value, "body", "file")} />
         {/if}
       </section>
       {#if bodyKind === "form"}{@render pairs("Form fields", ["body", "form"], "field", "name")}{/if}
@@ -356,7 +357,7 @@
           {#each { length: count("body", "multipart", "files") } as _, i (i)}
             <div class="pair upload">
               <input value={show(get("body", "multipart", "files", i, "name"))} placeholder="field name" onchange={(e) => set(e.currentTarget.value, "body", "multipart", "files", i, "name")} />
-              <input class="mono" value={show(get("body", "multipart", "files", i, "file"))} placeholder="file next to the plan" onchange={(e) => set(e.currentTarget.value, "body", "multipart", "files", i, "file")} />
+              <input class="mono" value={show(get("body", "multipart", "files", i, "file"))} placeholder="path in the project folder" onchange={(e) => set(e.currentTarget.value, "body", "multipart", "files", i, "file")} />
               <input value={show(get("body", "multipart", "files", i, "contentType"))} placeholder="application/octet-stream" title="MIME type" onchange={(e) => set(e.currentTarget.value, "body", "multipart", "files", i, "contentType")} />
               <input value={show(get("body", "multipart", "files", i, "filename"))} placeholder="name sent (file's own)" onchange={(e) => set(e.currentTarget.value, "body", "multipart", "files", i, "filename")} />
               <button class="ghost" title="Remove" onclick={() => remove("body", "multipart", "files", i)}>✕</button>
@@ -405,14 +406,21 @@
       <ProfileEditor {data} path={base} {onEdit} {api} {folder} {files} {onOpenFile} {onFilesChanged}/>
     {:else if node.kind === "flow"}
       <FlowEditor {data} path={base} {onEdit} id={node.detail} {profiles}/>
-    {:else if node.kind === "test" || node.kind === "workload"}
-      <TestEditor {data} path={base.slice(0, 2)} {onEdit} {flows} {profiles} confirm={(message) => api.confirm(message)} focus={node.kind === "workload" ? Number(node.path[3]) : null}/>
+    {:else if node.kind === "test"}
+      <TestEditor {data} path={base.slice(0, 2)} {onEdit} {flows} {profiles} confirm={(message) => api.confirm(message)}/>
     {:else if node.kind === "transaction"}
       <!-- A transaction's name is edited in the title; its steps in the explorer. -->
     {:else if node.kind === "think"}
       <DelayEditor {data} path={base} label="Think time" {onEdit}/>
+    {:else if node.kind === "parallel"}
+      <!-- `vu.parallel(branches, { concurrency })`: without it every branch starts at once. -->
+      <label class="concurrency"><span>Concurrency</span>
+        <input class="mono" inputmode="numeric" aria-label="Concurrency" value={show(get("maxConcurrency"))} placeholder="no limit" title="Most branches running at once; empty: every branch starts at once"
+          onchange={(e) => { const v = e.currentTarget.value.trim(); if (v && !/^[1-9]\d*$/.test(v)) { e.currentTarget.value = show(get("maxConcurrency")); return; } set(v, "maxConcurrency"); }} />
+      </label>
+      <p class="hint">Most branches running at once. Empty: every branch starts at once.</p>
     {:else}
-      <SchemaForm {data} path={base} {onEdit} label={node.label} only={node.kind === "parallel" ? ["maxConcurrency"] : undefined} exclude={node.kind === "parallel" ? ["steps"] : []}/>
+      <SchemaForm {data} path={base} {onEdit} label={node.label}/>
     {/if}
   {/if}
 </div>
@@ -561,6 +569,8 @@
   }
 
   .note { font-size: 12px; margin: 0 0 8px; }
+  .concurrency input { max-width: 160px; }
+  .hint { color: var(--dim); font-size: 11px; margin: 0 0 8px; }
   .request-tabs { display: flex; gap: 3px; border-bottom: 1px solid var(--line); margin: 18px -4px 0; overflow-x: auto; }
   .request-tabs button { border: 0; border-radius: 5px 5px 0 0; padding: 9px 12px; background: transparent; color: var(--dim); border-bottom: 2px solid transparent; }
   .request-tabs button.active { color: var(--accent); background: var(--raised); border-bottom-color: var(--accent); }

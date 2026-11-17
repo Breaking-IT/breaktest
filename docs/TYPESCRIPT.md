@@ -74,6 +74,9 @@ timeouts, `maxConnectionsPerHost`, `proxy`, `hosts`, `auth`, `clientCertificate`
 One profile is `default: true`; a test names another with `profile`, and a flow's options can too.
 `env(name, fallback)` reads a value given on the command line with `--param NAME=VALUE`
 (`--params file.json`); it never sees the process environment and is for the configuration only.
+`bt pack` evaluates the configuration once, with the values of `bt pack --params file.json` (or
+the fallbacks): the archive runs with those, and `--param` on a run of the archive does not
+change them.
 Secrets are declared with `secrets: ["API_KEY"]` in `defineProject`, supplied at run time with
 `--secret API_KEY=value` or `--secrets file.json`, and read in a flow with `vu.secret("API_KEY")`;
 packed projects hold the names, not the values.
@@ -136,8 +139,8 @@ export default flow({ name: "Checkout" }, async (vu) => {
 
 ### Data files
 
-A CSV listed in a profile's `files` gives each user a row: its columns become `vu.vars` when the
-user starts (`vu.vars.email` above); use `{ file, order, sharing, onEnd, ... }` instead of a plain
+A CSV listed in a profile's `files` gives each user a row: its columns become `vu.vars` before
+the flow's `setup`, and every later iteration reads the next row (`vu.vars.email` above); use `{ file, order, sharing, onEnd, ... }` instead of a plain
 path to choose the order, who shares a row and what happens at the end of the file. For explicit
 control, `csv<Row>(path)` reads a file in a flow and `rows.next(vu)` returns the next row:
 
@@ -164,7 +167,8 @@ column the file does not have; a load run does not check, because the check woul
 every row, and reads `undefined`.
 
 A file the code builds a path to at run time is declared with `assets: ["data/file.json"]`
-in `defineProject` so `bt pack` includes it.
+in `defineProject` so `bt pack` includes it, or added when packing with
+`bt pack --include 'data/*.json'` (a glob relative to the project folder; repeat for more).
 
 ## Requests
 
@@ -311,8 +315,8 @@ export default flow({ name: "After" }, async (vu) => {
 
 ## Variables: `vu.vars`
 
-`vu.vars` holds the user's variables as text: the profile's `variables`, its files and the current
-CSV row when the user starts, the flow's `overrides.variables`, and each value a request
+`vu.vars` holds the user's variables as text: the profile's `variables` and files, the current
+row of the profile's CSV files (the next one each iteration), the flow's `overrides.variables`, and each value a request
 extracts. Read it anywhere (headers, query, path, `json`, sleep bounds); assign `vu.vars.x = "..."`
 to set one. A header, query value or path that is `undefined` fails the request with an error
 that names it, which usually means the extractor that should have set it found nothing.
@@ -340,7 +344,8 @@ export default flow({ name: "Control" }, async (vu) => {
     return Number(page.extracted.n ?? 0);
   });
 
-  // vu.sleep pauses; during `bt validate` it is skipped (unless --think-time).
+  // vu.sleep pauses; during `bt validate` it is skipped, as are the waits of vu.retry
+  // (unless --think-time). A workload's pacing and maxRate never apply to validation.
   await vu.sleep("2s");
   await vu.sleep({ random: { min: vu.vars.thinkMin, max: vu.vars.thinkMax } });
   await vu.sleep({ gaussian: { min: "1s", max: "5s" } });

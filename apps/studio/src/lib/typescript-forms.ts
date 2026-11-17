@@ -4,7 +4,7 @@
 import ts from "typescript";
 import { plain, type Json } from "./form-value.ts";
 import type { OutlineNode } from "./backend.ts";
-import { HTTP_METHODS, headerSet, spanOf, typescriptOutline } from "./typescript-plan.ts";
+import { HTTP_METHODS, RESERVED, camelCase, headerSet, spanOf, typescriptOutline } from "./typescript-plan.ts";
 
 /** A step as the form inspector reads it. */
 export type FormModel = {
@@ -14,8 +14,8 @@ export type FormModel = {
   data: Json; path: string[];
   /** What the form leaves to the code, in words for the user. */
   notes: string[];
-  /** The profiles the file defines, as a plan (`{ profiles: { id: { default? } } }`), for the
-   *  forms that choose one; absent when it defines none. */
+  /** The profiles the config defines, as a plan (`{ profiles: { id: { default?, … } } }`), for
+   *  the forms that choose one; absent when it defines none. */
   plan?: Json;
 };
 type Value = string | number | boolean | null | Value[] | { [key: string]: Value };
@@ -43,11 +43,14 @@ function stepCall(root: ts.SourceFile, node: OutlineNode): { call: ts.CallExpres
   return call && ts.isPropertyAccessExpression(call.expression) && call.expression.expression.getText(root) === "vu" ? { call, method: call.expression.name.text } : null;
 }
 
-/** Text between `${` and its `}` in a form value, with the braces of the code inside counted. */
+/** A form value is the text of a template literal as the user reads it: `${expression}` is code
+ *  (`${vu.vars.token}`), and `$${` is a `${` of the text itself. These are the parts: text, and
+ *  the code between `${` and its `}`, with the braces of the code inside counted. */
 function templateParts(text: string): { literal: string; code?: string }[] | null {
   const parts: { literal: string; code?: string }[] = [];
   let literal = "", i = 0;
   while (i < text.length) {
+    if (text.startsWith("$${", i)) { literal += "${"; i += 3; continue; }
     if (text.startsWith("${", i)) {
       let depth = 1, j = i + 2;
       while (j < text.length && depth) { if (text[j] === "{") depth++; else if (text[j] === "}") depth--; j++; }
@@ -61,11 +64,12 @@ function templateParts(text: string): { literal: string; code?: string }[] | nul
 
 /** Reads data; `codes` remembers which form values stand for an expression that is not a string. */
 function toValue(root: ts.SourceFile, node: ts.Expression, codes: Map<string, string>): Value {
-  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) { if (node.text.includes("${")) throw new Code(); return node.text; }
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return literalText(node.text);
   if (ts.isTemplateExpression(node)) {
-    let text = node.head.text;
-    for (const span of node.templateSpans) text += "${" + span.expression.getText(root) + "}" + span.literal.text;
-    if ([node.head.text, ...node.templateSpans.map((s) => s.literal.text)].some((t) => t.includes("${"))) throw new Code();
+    // Text that ends in `$` right before `${…}` would read back as `$${`: that one is code.
+    if ([node.head, ...node.templateSpans.slice(0, -1).map((s) => s.literal)].some((t) => t.text.endsWith("$"))) throw new Code();
+    let text = literalText(node.head.text);
+    for (const span of node.templateSpans) text += "${" + span.expression.getText(root) + "}" + literalText(span.literal.text);
     return text;
   }
   if (ts.isNumericLiteral(node)) return Number(node.text);
@@ -92,17 +96,19 @@ function toValue(root: ts.SourceFile, node: ts.Expression, codes: Map<string, st
   return shown;
 }
 
+/** Text of the source as a form shows it: a `${` of the text is written `$${`. */
+const literalText = (text: string) => text.replace(/\$\{/g, "$$${");
 const identifier = (key: string) => /^[A-Za-z_$][\w$]*$/.test(key);
 function expression(value: Value, indent: string, codes: Map<string, string>): string {
   if (typeof value === "string") {
     if (codes.has(value)) return codes.get(value)!;
-    if (!value.includes("${")) return JSON.stringify(value);
     const parts = templateParts(value);
-    if (!parts) throw new Error("A `${` in this value has no closing `}`.");
-    for (const part of parts) if (part.code !== undefined && (source(`(${part.code});`) as ts.SourceFile & { parseDiagnostics?: unknown[] }).parseDiagnostics?.length) throw new Error(`\`${part.code}\` is not a TypeScript expression.`);
+    if (!parts) throw new Error("A `${` in this value has no closing `}`. Write `$${` for the text `${`.");
+    if (parts.length === 1) return JSON.stringify(parts[0].literal);
+    for (const part of parts) if (part.code !== undefined && (!part.code.trim() || (source(`(${part.code});`) as ts.SourceFile & { parseDiagnostics?: unknown[] }).parseDiagnostics?.length)) throw new Error(`\`${part.code}\` is not a TypeScript expression. A variable is \`\${vu.vars.name}\`; write \`$\${\` for the text \`\${\`.`);
     // A variable of the user on its own is text already: `vu.vars.token`, not a template.
     if (parts.length === 2 && !parts[0].literal && !parts[1].literal && /^vu\.vars(\.[A-Za-z_$][\w$]*|\["[^"\\]*"\])$/.test(parts[0].code!.trim())) return parts[0].code!.trim();
-    const escape = (text: string) => text.replace(/[\\`]/g, "\\$&").replace(/\n/g, "\\n").replace(/\r/g, "\\r");
+    const escape = (text: string) => text.replace(/[\\`]/g, "\\$&").replace(/\$\{/g, "\\${").replace(/\n/g, "\\n").replace(/\r/g, "\\r");
     return "`" + parts.map((p) => escape(p.literal) + (p.code !== undefined ? "${" + p.code + "}" : "")).join("") + "`";
   }
   if (value === null || typeof value !== "object") return String(value);
@@ -158,8 +164,20 @@ export function jsonOfText(text: string): Value | undefined {
 export function jsonText(value: Value, like: string): string {
   return /^\s*[{[]\s*\n/.test(like) ? JSON.stringify(value, null, /\n( +)\S/.exec(like)?.[1].length ?? 2) + (like.endsWith("\n") ? "\n" : "") : JSON.stringify(value);
 }
+/** Whether `name` is a shared header set: a constant of this file that is one, or a name this
+ *  file imports that is one of the project's header sets. */
+function isHeaderSet(root: ts.SourceFile, name: string, project: readonly string[]): boolean {
+  for (const statement of root.statements) {
+    if (ts.isVariableStatement(statement) && statement.declarationList.declarations.some((d) => ts.isIdentifier(d.name) && d.name.text === name)) return headerSet(statement) === name;
+    if (ts.isImportDeclaration(statement)) {
+      const bindings = statement.importClause?.namedBindings;
+      if (bindings && ts.isNamedImports(bindings)) for (const item of bindings.elements) if (item.name.text === name) return project.includes(item.propertyName?.text ?? name);
+    }
+  }
+  return false;
+}
 /** The options object of a request as plan fields. */
-function requestFields(root: ts.SourceFile, call: ts.CallExpression, method: string): Read | null {
+function requestFields(root: ts.SourceFile, call: ts.CallExpression, method: string, headerSets: readonly string[] = []): Read | null {
   const at = method === "request" ? 1 : 0, target = call.arguments[at], options = call.arguments[at + 1];
   if (!target || (options && !ts.isObjectLiteralExpression(options))) return null;
   const codes = new Map<string, string>(), notes: string[] = [], fields: Fields = {};
@@ -177,6 +195,8 @@ function requestFields(root: ts.SourceFile, call: ts.CallExpression, method: str
     if (ts.isSpreadAssignment(p)) { notes.push(`Options from \`${p.expression.getText(root)}\` are in the code.`); continue; }
     if (key == null || !ts.isPropertyAssignment(p)) { notes.push(key === "after" ? "The code that runs after the response is edited as code." : `\`${key ?? p.getText(root).slice(0, 30)}\` is edited as code.`); continue; }
     try {
+      // `headers: common`: one shared header set, as `{ ...common }` is.
+      if (key === "headers" && ts.isIdentifier(p.initializer) && isHeaderSet(root, p.initializer.text, headerSets)) { fields.useHeaders = [p.initializer.text]; continue; }
       if (key === "headers" && ts.isObjectLiteralExpression(p.initializer)) {
         // Shared header sets are spread first: `{ ...common, accept: "x" }`.
         const sets: string[] = [];
@@ -207,14 +227,14 @@ function requestFields(root: ts.SourceFile, call: ts.CallExpression, method: str
   return { fields, codes, notes, textJson, singleCheck };
 }
 
-function read(text: string, node: OutlineNode): { kind: FormModel["kind"]; call: ts.CallExpression; method: string; root: ts.SourceFile } & Read | null {
+function read(text: string, node: OutlineNode, project: FormProject = {}): { kind: FormModel["kind"]; call: ts.CallExpression; method: string; root: ts.SourceFile } & Read | null {
   if (node.path[0] !== "@ts") return null;
   const root = source(text), step = stepCall(root, node);
   if (!step) return null;
   const { call, method } = step, codes = new Map<string, string>(), notes: string[] = [];
   const done = (kind: FormModel["kind"], fields: Fields) => ({ kind, call, method, root, fields, codes, notes });
   try {
-    if (method === "request" || HTTP_METHODS.includes(method)) { const fields = requestFields(root, call, method); return fields && { kind: "request", call, method, root, ...fields }; }
+    if (method === "request" || HTTP_METHODS.includes(method)) { const fields = requestFields(root, call, method, project.headerSets); return fields && { kind: "request", call, method, root, ...fields }; }
     if (method === "sleep" && call.arguments.length === 1) return done("think", { think: toValue(root, call.arguments[0], codes) });
     if (method === "transaction" && call.arguments.length === 2) { const name = toValue(root, call.arguments[0], codes); return typeof name === "string" && !codes.has(name) ? done("transaction", { name }) : null; }
     if (method === "parallel") {
@@ -294,33 +314,171 @@ function namedFields(named: Named): NamedRead {
   });
   return { raw, shown, codes, notes };
 }
-/** The form's workloads as the code writes them: a flow's name is the constant. */
-function withFlowReferences(flows: Value, codes: Map<string, string>): Value {
+/** What a form needs to know of the project besides the file of the item. */
+export type FormProject = {
+  /** The text of the project's `breaktest.config.ts` as Studio holds it (unsaved edits too). */
+  config?: string;
+  /** The flows of the project (projectFlows). */
+  flows?: ProjectFlow[];
+  /** The names of the project's shared header sets. */
+  headerSets?: string[];
+};
+/** A flow of the project: its file relative to the project folder ("" for the config), the name
+ *  it is exported under (`default` for `export default flow(…)`) and its `name`. */
+export type ProjectFlow = { file: string; exportName: string; name: string };
+/** The flows of a project's outline. A multi-file outline names a flow `file#export`. */
+export function projectFlows(outline: readonly OutlineNode[]): ProjectFlow[] {
+  return outline.filter((n) => n.kind === "flow").map((n) => {
+    const hash = n.detail.lastIndexOf("#");
+    return { file: n.file ?? "", exportName: (hash >= 0 ? n.detail.slice(hash + 1) : n.detail) || "default", name: n.label };
+  });
+}
+const definition = (root: ts.SourceFile) => {
+  for (const statement of root.statements) {
+    const expression = ts.isExportAssignment(statement) ? statement.expression : ts.isVariableStatement(statement) ? statement.declarationList.declarations[0]?.initializer : undefined;
+    if (expression && ts.isCallExpression(expression) && ts.isIdentifier(expression.expression) && expression.expression.text === "defineProject") {
+      const options = expression.arguments[0];
+      if (options && ts.isObjectLiteralExpression(options)) return options;
+    }
+  }
+};
+/** The module a relative import of the config names, as a path in the project without extension. */
+function moduleOf(specifier: string): string | null {
+  if (!specifier.startsWith(".")) return null;
+  const out: string[] = [];
+  for (const part of specifier.split("/")) { if (part === "..") { if (!out.pop()) return null; } else if (part !== "." && part) out.push(part); }
+  return out.join("/").replace(/\.[cm]?[jt]s$/, "");
+}
+const moduleOfFile = (file: string) => file.replace(/\.[cm]?[jt]s$/, "");
+/** The name the config knows a flow by: a constant of the config, or what it imports it as. */
+function flowIdentifier(root: ts.SourceFile, flow: ProjectFlow): string | null {
+  if (!flow.file) return flow.exportName !== "default" ? flow.exportName : null;
+  const module = moduleOfFile(flow.file);
+  for (const statement of root.statements) {
+    if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier) || !statement.importClause) continue;
+    const from = moduleOf(statement.moduleSpecifier.text);
+    if (from !== module && !(from !== null && `${from}/index` === module)) continue;
+    const clause = statement.importClause;
+    if (flow.exportName === "default" && clause.name) return clause.name.text;
+    const bindings = clause.namedBindings;
+    if (bindings && ts.isNamedImports(bindings)) for (const item of bindings.elements) if ((item.propertyName?.text ?? item.name.text) === flow.exportName) return item.name.text;
+  }
+  return null;
+}
+/** The flows a test of the config can choose, by the name its entries write: the constant or
+ *  import of the config. A flow the config does not import yet is `file#export`; choosing it
+ *  adds the import (applyForm). */
+export function testFlowChoices(config: string, flows: readonly ProjectFlow[]): { id: string; name: string }[] {
+  const root = source(config);
+  return flows.flatMap((flow) => {
+    const id = flowIdentifier(root, flow) ?? (flow.file ? `${flow.file}#${flow.exportName}` : null);
+    return id ? [{ id, name: flow.name }] : [];
+  });
+}
+/** Names declared at the top of a file. */
+function topNames(root: ts.SourceFile): Set<string> {
+  const names = new Set<string>();
+  for (const statement of root.statements) {
+    if (ts.isImportDeclaration(statement) && statement.importClause) {
+      const clause = statement.importClause, bindings = clause.namedBindings;
+      if (clause.name) names.add(clause.name.text);
+      if (bindings && ts.isNamespaceImport(bindings)) names.add(bindings.name.text);
+      if (bindings && ts.isNamedImports(bindings)) for (const item of bindings.elements) names.add(item.name.text);
+    } else if (ts.isVariableStatement(statement)) for (const d of statement.declarationList.declarations) { if (ts.isIdentifier(d.name)) names.add(d.name.text); }
+    else if ((ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) && statement.name) names.add(statement.name.text);
+  }
+  return names;
+}
+/** The edit that imports a flow of another module into the config, and the name it gets: added to
+ *  an import of that module when there is one, else a new import line after the last one. */
+function importFlow(ctx: Ctx, flow: ProjectFlow, taken: Set<string>): string {
+  const { root } = ctx;
+  const wanted = flow.exportName === "default" ? camelCase(flow.file.replace(/\/index\.[cm]?[jt]s$/, "").split("/").at(-1)!.replace(/\.[cm]?[jt]s$/, "")) : flow.exportName;
+  let name = RESERVED.includes(wanted) ? `${wanted}Flow` : wanted;
+  for (let n = 2; taken.has(name); n++) name = `${wanted}${n}`;
+  taken.add(name);
+  const imports = root.statements.filter(ts.isImportDeclaration);
+  const module = moduleOfFile(flow.file);
+  const named = flow.exportName === "default" ? "" : name === flow.exportName ? name : `${flow.exportName} as ${name}`;
+  const existing = imports.find((s) => ts.isStringLiteral(s.moduleSpecifier) && moduleOf(s.moduleSpecifier.text) === module && s.importClause && !s.importClause.isTypeOnly && !(s.importClause.namedBindings && ts.isNamespaceImport(s.importClause.namedBindings)));
+  const clause = existing?.importClause, bindings = clause?.namedBindings;
+  if (clause && named && bindings && ts.isNamedImports(bindings)) {
+    const last = bindings.elements.at(-1);
+    if (last) ctx.edits.push({ start: last.end, end: last.end, text: `, ${named}` });
+    else ctx.edits.push({ start: bindings.getStart(root), end: bindings.end, text: `{ ${named} }` });
+    return name;
+  }
+  if (clause && named && !bindings && clause.name) { ctx.edits.push({ start: clause.name.end, end: clause.name.end, text: `, { ${named} }` }); return name; }
+  if (clause && !named && !clause.name && bindings) { ctx.edits.push({ start: clause.getStart(root), end: clause.getStart(root), text: `${name}, ` }); return name; }
+  const quote = imports[0] && ts.isStringLiteral(imports[0].moduleSpecifier) && imports[0].moduleSpecifier.getText(root).startsWith("'") ? "'" : '"';
+  const semicolon = !imports.length || imports.at(-1)!.getText(root).endsWith(";") ? ";" : "";
+  const line = `import ${named ? `{ ${named} }` : name} from ${quote}./${module.replace(/\/index$/, "")}${quote}${semicolon}`;
+  if (imports.length) { const at = imports.at(-1)!.end; ctx.edits.push({ start: at, end: at, text: `\n${line}` }); }
+  else ctx.edits.push({ start: 0, end: 0, text: `${line}\n` });
+  return name;
+}
+/** The form's workloads as the code writes them: a flow is the constant or import that names it.
+ *  A flow chosen as `file#export` is imported first. */
+function withFlowReferences(flows: Value, codes: Map<string, string>, resolve: (flow: string) => string | null = () => null): Value {
   if (!Array.isArray(flows)) return flows;
   return flows.map((entry) => {
-    const flow = entry && typeof entry === "object" && !Array.isArray(entry) ? entry.flow : undefined;
+    let flow = entry && typeof entry === "object" && !Array.isArray(entry) ? entry.flow : undefined;
     if (typeof flow !== "string" || flow.includes("${")) return entry;
+    flow = resolve(flow) ?? flow;
     if (!/^[A-Za-z_$][\w$]*$/.test(flow) || flow === "default") throw new Error(`\`${flow}\` cannot be written as the flow of a test. Name the flow with \`const\` in the code.`);
     codes.set("${" + flow + "}", flow);
     return { ...(entry as { [key: string]: Value }), flow: "${" + flow + "}" };
   });
 }
-/** The profiles a file defines, as the forms that choose one expect them in a plan. */
+/** The profiles a config defines, as the forms that choose one expect them in a plan: which is
+ *  the default, and the settings written as data (shown grey where a flow can override them). */
 function profilesPlan(root: ts.SourceFile): Json | undefined {
-  const profiles: Record<string, { default?: boolean }> = {};
-  for (const statement of root.statements) {
-    const expression = ts.isExportAssignment(statement) ? statement.expression : ts.isVariableStatement(statement) ? statement.declarationList.declarations[0]?.initializer : undefined;
-    if (!expression || !ts.isCallExpression(expression) || !ts.isIdentifier(expression.expression) || expression.expression.text !== "defineProject") continue;
-    const options = expression.arguments[0], list = options && ts.isObjectLiteralExpression(options) ? options.properties.find((p) => p.name && keyOf(p.name) === "profiles") : undefined;
-    if (!list || !ts.isPropertyAssignment(list) || !ts.isObjectLiteralExpression(list.initializer)) continue;
-    for (const p of list.initializer.properties) {
-      const key = p.name && keyOf(p.name);
-      if (key == null) continue;
-      const mark = ts.isPropertyAssignment(p) && ts.isObjectLiteralExpression(p.initializer) ? p.initializer.properties.find((q) => q.name && keyOf(q.name) === "default") : undefined;
-      profiles[key] = mark && ts.isPropertyAssignment(mark) && mark.initializer.kind === ts.SyntaxKind.TrueKeyword ? { default: true } : {};
+  const profiles: Record<string, Fields> = {};
+  const list = definition(root)?.properties.find((p) => p.name && keyOf(p.name) === "profiles");
+  if (list && ts.isPropertyAssignment(list) && ts.isObjectLiteralExpression(list.initializer)) for (const p of list.initializer.properties) {
+    const key = p.name && keyOf(p.name);
+    if (key == null) continue;
+    const data: Fields = {};
+    if (ts.isPropertyAssignment(p) && ts.isObjectLiteralExpression(p.initializer)) for (const q of p.initializer.properties) {
+      const name = q.name && keyOf(q.name);
+      if (name == null || !ts.isPropertyAssignment(q)) continue;
+      try { data[name] = toValue(root, q.initializer, new Map()); } catch (error) { if (!(error instanceof Code)) throw error; }
     }
+    profiles[key] = data;
   }
   return Object.keys(profiles).length ? { profiles } : undefined;
+}
+/** The CSV files the profiles of a config list, with the column names they declare. A file whose
+ *  columns come from its first line has `columns` undefined (csvColumns reads them). */
+export function profileCsvFiles(config: string): { file: string; columns?: string[]; delimiter?: string }[] {
+  const out: { file: string; columns?: string[]; delimiter?: string }[] = [];
+  const profiles = (profilesPlan(source(config)) as { profiles?: Record<string, Fields> } | undefined)?.profiles ?? {};
+  for (const profile of Object.values(profiles) as Fields[]) for (const entry of Array.isArray(profile?.files) ? profile.files : []) {
+    const options = entry && typeof entry === "object" && !Array.isArray(entry) ? entry : { file: entry };
+    const file = typeof options.file === "string" ? options.file : "";
+    // A plain path is a CSV file by its extension; `{ file }` is one whatever its extension.
+    if (!file || /\.(json|xml)$/i.test(file) || (typeof entry === "string" && !/\.csv$/i.test(file))) continue;
+    const declared = Array.isArray(options.variables) ? options.variables.map(String) : undefined;
+    if (!declared && options.header === false) continue;
+    if (!out.some((o) => o.file === file)) out.push({ file, columns: declared, delimiter: typeof options.delimiter === "string" ? options.delimiter : undefined });
+  }
+  return out;
+}
+/** The column names on the first line of a CSV text. */
+export function csvColumns(text: string, delimiter = ","): string[] {
+  const separator = delimiter === "\\t" ? "\t" : delimiter || ",";
+  const line = text.replace(/^﻿/, "").split(/\r?\n/, 1)[0] ?? "";
+  const cells: string[] = [];
+  let cell = "", quoted = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (c === '"' && quoted && line[i + 1] === '"') { cell += '"'; i++; }
+    else if (c === '"') quoted = !quoted;
+    else if (!quoted && line.startsWith(separator, i)) { cells.push(cell); cell = ""; i += separator.length - 1; }
+    else cell += c;
+  }
+  cells.push(cell);
+  return cells.map((c) => c.trim()).filter(Boolean);
 }
 /** Writes the difference between two plain values into the expression that holds the first:
  *  only the members that changed, inside objects and lists alike. */
@@ -330,6 +488,16 @@ function diffInto(ctx: Ctx, node: ts.Expression, was: Value, now: Value) {
   if (ts.isObjectLiteralExpression(node) && object(was) && object(now)) { diffMembers(ctx, node, was, now); return; }
   if (ts.isArrayLiteralExpression(node) && Array.isArray(was) && Array.isArray(now) && was.length === now.length && node.elements.length === was.length && !node.elements.some(ts.isSpreadElement)) {
     now.forEach((value, i) => diffInto(ctx, node.elements[i], was[i], value));
+    return;
+  }
+  // Items added at the end (a test's new flow entry) go after the last one, in its layout.
+  if (ts.isArrayLiteralExpression(node) && Array.isArray(was) && Array.isArray(now) && was.length && now.length > was.length && node.elements.length === was.length && !node.elements.some(ts.isSpreadElement)) {
+    was.forEach((value, i) => diffInto(ctx, node.elements[i], value, now[i]));
+    const last = node.elements[node.elements.length - 1], at = node.elements.hasTrailingComma ? ctx.current.indexOf(",", last.end) + 1 : last.end;
+    const multiline = ctx.current.slice(node.getStart(ctx.root), node.end).includes("\n"), indent = lineIndent(ctx.current, last.getStart(ctx.root));
+    const added = now.slice(was.length).map((value) => expression(value, indent, ctx.codes));
+    const text = multiline ? added.map((item) => `\n${indent}${item}`).join(",") : added.map((item) => ` ${item}`).join(",");
+    ctx.edits.push({ start: at, end: at, text: `${node.elements.hasTrailingComma ? "" : ","}${text}${node.elements.hasTrailingComma ? "," : ""}` });
     return;
   }
   ctx.edits.push({ start: node.getStart(ctx.root), end: node.end, text: expression(now, lineIndent(ctx.current, node.getStart(ctx.root)), ctx.codes) });
@@ -349,15 +517,16 @@ function diffMembers(ctx: Ctx, object: ts.ObjectLiteralExpression, was: { [key: 
 const model = (value: unknown): Json => plain(value);
 
 /** The step as a plan for the form inspector, or null when it is edited as code. */
-export function formModel(text: string, node: OutlineNode): FormModel | null {
+export function formModel(text: string, node: OutlineNode, project: FormProject = {}): FormModel | null {
   const named = namedAt(text, node);
   if (named) {
     const read = namedFields(named);
-    return { kind: named.kind, data: model({ [named.collection]: { [named.id]: read.shown } }), path: [named.collection, named.id], notes: read.notes, plan: profilesPlan(named.root) };
+    // The profiles are the config's, whichever file the flow is in.
+    return { kind: named.kind, data: model({ [named.collection]: { [named.id]: read.shown } }), path: [named.collection, named.id], notes: read.notes, plan: profilesPlan(project.config !== undefined ? source(project.config) : named.root) };
   }
   const set = headerSetAt(text, node);
   if (set) return { kind: "headerProfile", data: model({ shared: { headers: { [set.name]: set.own } } }), path: ["shared", "headers", set.name], notes: set.sets.length ? [`Builds on ${set.sets.map((s) => `\`${s}\``).join(", ")}: those headers are edited there.`] : [] };
-  const step = read(text, node);
+  const step = read(text, node, project);
   if (!step) return null;
   return { kind: step.kind, data: model({ flows: { flow: { steps: [wrap(step.kind, step.fields)] } } }), path: [...PATH, step.kind], notes: step.notes };
 }
@@ -406,8 +575,9 @@ function putOption(ctx: Ctx, options: ts.ObjectLiteralExpression, key: string, v
 }
 
 
-/** Writes a form edit (the form model as the inspector edited it) back into the source. */
-export function applyForm(current: string, expected: string, node: OutlineNode, edited: unknown): string {
+/** Writes a form edit (the form model as the inspector edited it) back into the source. A test's
+ *  flow chosen as `file#export` (testFlowChoices) is imported into the file first. */
+export function applyForm(current: string, expected: string, node: OutlineNode, edited: unknown, project: FormProject = {}): string {
   if (current !== expected) throw new Error(STALE);
   const form = plain(edited);
   const named = namedAt(current, node);
@@ -417,8 +587,21 @@ export function applyForm(current: string, expected: string, node: OutlineNode, 
     if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error(`The form produced no ${named.kind}.`);
     const next = { ...item } as Fields;
     if (named.kind === "flow" && (next.name === undefined || next.name === "")) throw new Error("A flow needs a name in TypeScript: `flow({ name: … }, …)`.");
-    if (named.kind === "test" && next.flows !== undefined) next.flows = withFlowReferences(next.flows, read.codes);
     const edits: Edit[] = [], ctx: Ctx = { current, root: named.root, edits, codes: read.codes, indent: lineIndent(current, named.object.getStart(named.root)) };
+    if (named.kind === "test" && next.flows !== undefined) {
+      const taken = topNames(named.root), imported = new Map<string, string>();
+      next.flows = withFlowReferences(next.flows, read.codes, (chosen) => {
+        const hash = chosen.lastIndexOf("#");
+        if (hash < 0) return null;
+        const flow = (project.flows ?? []).find((f) => f.file === chosen.slice(0, hash) && f.exportName === chosen.slice(hash + 1));
+        if (!flow) return null;
+        const known = flowIdentifier(named.root, flow);
+        if (known) return known;
+        if (!flow.file) return null;
+        if (!imported.has(chosen)) imported.set(chosen, importFlow(ctx, flow, taken));
+        return imported.get(chosen)!;
+      });
+    }
     diffMembers(ctx, named.object, read.raw, next);
     if (!edits.length) return current;
     let result = current;
@@ -435,7 +618,7 @@ export function applyForm(current: string, expected: string, node: OutlineNode, 
     if (typescriptOutline(result).diagnostics.length) throw new Error("The edit would produce invalid TypeScript.");
     return result;
   }
-  const step = read(current, node);
+  const step = read(current, node, project);
   if (!step) throw new Error("This step is edited as code.");
   const { kind, call, method, root, codes } = step;
   const item = (form as { flows?: { flow?: { steps?: unknown[] } } })?.flows?.flow?.steps?.[0] as Record<string, unknown> | undefined;
@@ -455,8 +638,11 @@ export function applyForm(current: string, expected: string, node: OutlineNode, 
     if (unknown) throw new Error(`\`${unknown}\` is not available for parallel steps in TypeScript.`);
     if (!same(before.maxConcurrency, next.maxConcurrency)) {
       const options = call.arguments[1], value = next.maxConcurrency;
-      if (!options) { if (value !== undefined) edits.push({ start: call.arguments[0].end, end: call.arguments[0].end, text: `, { concurrency: ${expression(value, indent, codes)} }` }); }
-      else if (ts.isObjectLiteralExpression(options)) setOption(options, "concurrency", value);
+      // Without `concurrency` every branch starts at once; an options object left empty goes.
+      if (value !== undefined && value !== null && (typeof value !== "number" || !Number.isInteger(value) || value < 1)) throw new Error("The concurrency is a whole number of at least 1; leave it empty to start every branch at once.");
+      if (!options) { if (value != null) edits.push({ start: call.arguments[0].end, end: call.arguments[0].end, text: `, { concurrency: ${expression(value, indent, codes)} }` }); }
+      else if (ts.isObjectLiteralExpression(options) && value == null && options.properties.length === 1 && options.properties[0].name && keyOf(options.properties[0].name) === "concurrency") edits.push({ start: call.arguments[0].end, end: options.end, text: "" });
+      else if (ts.isObjectLiteralExpression(options)) setOption(options, "concurrency", value ?? undefined);
     }
   } else {
     const at = method === "request" ? 1 : 0, options = call.arguments[at + 1] as ts.ObjectLiteralExpression | undefined;

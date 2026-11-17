@@ -24,6 +24,10 @@ use std::{
 
 #[path = "typescript_bindings.rs"]
 mod bindings;
+#[path = "typescript_recordings.rs"]
+mod recordings;
+pub use recordings::RecordingUses;
+use recordings::recording_uses;
 
 pub const MANIFEST: &str = "breaktest.config.ts";
 pub const CHECK_SCOPE: &str = "TypeScript syntax and runtime imports checked without executing configuration. Run the project to validate resolved configuration; use --typecheck for TypeScript type checking.";
@@ -852,60 +856,10 @@ impl Project {
         let key = hash(format!("{}:{}", self.bundle, inputs).as_bytes());
         self.bundle.replacen("const __btModules = (() => {",&format!("const __btModules = (globalThis.__btProjects ||= Object.create(null))[{}] ||= (() => {{",q(&key)),1)
     }
-    /// Conservative recording references for Studio cleanup. `dynamic` forbids deletion:
-    /// arbitrary spreads/computed properties may conceal additional recording IDs. A `rec`
-    /// key counts wherever it is; an `id` only in the options of a request call (other
-    /// objects have ids of their own), and options that are not written out there are dynamic.
-    pub fn recording_uses(&self) -> (Vec<String>, bool) {
-        struct Uses {
-            ids: Vec<String>,
-            dynamic: bool,
-        }
-        impl<'a> Visit<'a> for Uses {
-            fn enter_node(&mut self, kind: AstKind<'a>) {
-                match kind {
-                    AstKind::ObjectProperty(property) => {
-                        if property.key.is_specific_static_name("rec") {
-                            if let oxc_ast::ast::Expression::StringLiteral(value) = &property.value
-                            {
-                                self.ids
-                                    .push(value.value.as_str().unwrap_or_default().into());
-                            } else {
-                                self.dynamic = true;
-                            }
-                        } else if property.computed && property.key.static_name().is_none() {
-                            self.dynamic = true;
-                        }
-                    }
-                    AstKind::SpreadElement(_) => self.dynamic = true,
-                    _ => {}
-                }
-            }
-        }
-        let mut uses = Uses {
-            ids: vec![],
-            dynamic: false,
-        };
-        for module in &self.files {
-            let allocator = Allocator::default();
-            let parsed = Parser::new(
-                &allocator,
-                &module.source,
-                SourceType::from_path(&module.path).unwrap_or(SourceType::ts()),
-            )
-            .parse();
-            uses.visit_program(&parsed.program);
-        }
-        for (_, found) in self.request_ids() {
-            for (key, id, _) in found {
-                match (key, id) {
-                    ("id", Some(id)) => uses.ids.push(id),
-                    ("id", None) => uses.dynamic = true,
-                    _ => {}
-                }
-            }
-        }
-        (uses.ids, uses.dynamic)
+    /// The recordings the project's requests name, read from the source without running it,
+    /// for removing orphaned recordings. See [`RecordingUses`].
+    pub fn recording_uses(&self) -> RecordingUses {
+        recording_uses(self)
     }
     /// The `id` and `rec` options written in the request calls of each module (`vu.get(path,
     /// {id: "x"})`): key, literal value (None when it is not a string literal) and byte offset.
@@ -1114,11 +1068,7 @@ impl Project {
                 if !["continue", "stop", "stopUser", "stopTest"].contains(&policy) {
                     return Err(format!("unsupported onError {policy}"));
                 }
-                flow["onError"] = json!(if policy == "continue" {
-                    "continue"
-                } else {
-                    "stop"
-                });
+                flow["onError"] = json!(policy);
             }
             for key in ["profile", "overrides"] {
                 if let Some(value) = options.get(key) {
@@ -1164,6 +1114,12 @@ impl Project {
     }
     /// Packs resolved native data, source files and maps. Listing the archive executes no JS.
     pub fn pack(&self, evaluated: &str, output: &Path) -> Result<crate::pack::Packed, String> {
+        self.pack_with(evaluated, output, &crate::pack::Options::default())
+    }
+    /// [`Project::pack`] with `--include` globs and `--include-secrets` from `options`
+    /// (`evaluated` is already evaluated with the `--params` values; `options.output` is not read).
+    pub fn pack_with(&self, evaluated: &str, output: &Path, options: &crate::pack::Options) -> Result<crate::pack::Packed, String> {
+        let mut warnings = Vec::new();
         let loaded = self.resolve_inner(evaluated)?;
         let plan =
             serde_json::to_vec_pretty(loaded.plan.as_ref().unwrap()).map_err(|e| e.to_string())?;
@@ -1202,7 +1158,7 @@ impl Project {
                     reference.relative
                 ));
             }
-            if matches!(
+            if !options.include_secrets && matches!(
                 path.extension().and_then(|e| e.to_str()),
                 Some("key" | "pem" | "p12" | "pfx" | "jks")
             ) {
@@ -1225,11 +1181,17 @@ impl Project {
                     .to_vec(),
             );
         }
+        for pattern in &options.include {
+            crate::pack::include(&self.root, pattern, Some(output), &mut files, &mut warnings)?;
+        }
         for (path, bytes) in &files {
             if crate::pack::looks_secret(path, bytes) {
-                return Err(format!(
-                    "refusing to embed private-key/certificate material from {path} in a TypeScript package"
-                ));
+                if !options.include_secrets {
+                    return Err(format!(
+                        "refusing to embed private-key/certificate material from {path}; pass --include-secrets to pack it"
+                    ));
+                }
+                warnings.push(format!("{path} looks like a private key or certificate and is packed (--include-secrets): whoever has the archive has it"));
             }
             if ["breaktest.project.json", "breaktest.resolved.json"].contains(&path.as_str()) {
                 return Err(format!(
@@ -1278,7 +1240,7 @@ impl Project {
             let role = if self.files.iter().any(|m| &m.path == path) { "module" } else if path.ends_with(".map") { "sourceMap" } else { "asset" };
             json!({"path":path,"sha256":hash(bytes),"size":bytes.len(),"role":role})
         }).chain(std::iter::once(json!({"path":"breaktest.resolved.json","sha256":hash(&plan),"size":plan.len(),"role":"resolvedConfiguration"}))).collect();
-        let metadata = json!({"schemaVersion":1,"requiredSecretBindings":loaded.required_secrets,"apiVersion":"0.1","entryModule":self.entry,"resolvedConfig":serde_json::from_slice::<Value>(&plan).unwrap(),"resolvedConfigurationSha256":hash(&plan),"originalConfigurationSha256":hash(&serde_json::to_vec(original_config).unwrap()),"nonsecretInputsSha256":hash(&serde_json::to_vec(&explicit_inputs).unwrap()),"flows":flow_identities,"files":entries});
+        let metadata = json!({"schemaVersion":1,"requiredSecretBindings":loaded.required_secrets,"apiVersion":"0.1","entryModule":self.entry,"resolvedConfig":serde_json::from_slice::<Value>(&plan).unwrap(),"resolvedConfigurationSha256":hash(&plan),"originalConfigurationSha256":hash(&serde_json::to_vec(original_config).unwrap()),"nonsecretInputsSha256":hash(&serde_json::to_vec(&explicit_inputs).unwrap()),"inputs":explicit_inputs,"flows":flow_identities,"files":entries});
         files.insert(
             "breaktest.project.json".into(),
             serde_json::to_vec_pretty(&metadata).unwrap(),
@@ -1301,7 +1263,7 @@ impl Project {
             total_size: plan.len() as u64 + files.values().map(|v| v.len() as u64).sum::<u64>(),
             archive_size: bytes.len() as u64,
             sha256: hash(&bytes),
-            warnings: vec![],
+            warnings,
         })
     }
 }
