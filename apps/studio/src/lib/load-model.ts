@@ -1,8 +1,7 @@
 // The test screen's edits of a flow entry's load (closed and open model, stages, per-user
-// limits, pacing) and the load-over-time series its chart draws. Edits go through the YAML
-// document so comments and layout elsewhere stay; defaults are left out of the file.
-import { isSeq, parseDocument, type Document } from "yaml";
-import { writeYaml } from "./yaml-write.ts";
+// limits, pacing) and the load-over-time series its chart draws. Edits return a new form model
+// (form-value.ts) that changes only what they edit; defaults are left out of the file.
+import { addIn, deleteIn, getIn, setIn, type Json } from "./form-value.ts";
 import { placeKey } from "./key-order.ts";
 
 export type Path = (string | number)[];
@@ -58,16 +57,7 @@ export function parseRate(value: unknown): number | null {
   return Number.isFinite(n) && n > 0 && per ? n / per : null;
 }
 
-function load(text: string): Document {
-  const doc = parseDocument(text);
-  if (doc.errors.length) throw new Error("The form cannot be read. Select the step again.");
-  return doc;
-}
-const out = (doc: Document) => writeYaml(doc);
-const plain = (doc: Document, path: Path): any => {
-  const found = doc.getIn(path, true) as any;
-  return found && typeof found === "object" && "toJSON" in found ? found.toJSON() : found;
-};
+const plain = (data: Json, path: Path): any => getIn(data, path);
 
 /** The model of a flow entry: closed unless it says `model: open`. */
 export function modelOf(entry: any): Model {
@@ -87,19 +77,19 @@ const openOnly = ["arrivals", "maxUsers"];
 /** Switches a flow entry between the closed and the open model. Closed is the default and is
  * not written. Settings of the other model go, and the stages start again from a first stage
  * of the new model. */
-export function setModel(text: string, entry: Path, model: Model): string {
-  const doc = load(text);
-  const current = modelOf(plain(doc, entry));
-  if (current === model) return text;
-  for (const key of model === "open" ? closedOnly : openOnly) doc.deleteIn([...entry, key]);
+export function setModel(data: Json, entry: Path, model: Model): Json {
+  const current = modelOf(plain(data, entry));
+  if (current === model) return data;
+  let next = data;
+  for (const key of model === "open" ? closedOnly : openOnly) next = deleteIn(next, [...entry, key]);
   if (model === "open") {
-    placeKey(doc, entry, "stages", stageList(doc, { rate: 1 }));
-    placeKey(doc, entry, "model", "open");
+    next = placeKey(next, entry, "stages", [{ rate: 1 }]);
+    next = placeKey(next, entry, "model", "open");
   } else {
-    doc.deleteIn([...entry, "model"]);
-    doc.deleteIn([...entry, "stages"]);
+    next = deleteIn(next, [...entry, "model"]);
+    next = deleteIn(next, [...entry, "stages"]);
   }
-  return out(doc);
+  return next;
 }
 
 /** The settings written in a flow entry that switching it to `model` would take out: the
@@ -117,78 +107,64 @@ export function modelSwitchLoses(entry: any, model: Model): string[] {
   return lost;
 }
 
-/** A block list of stages, each written on one line: `- {users: 10, ramp: 1m}`. */
-function stageList(doc: Document, first: Record<string, unknown>) {
-  const list = doc.createNode([]) as any;
-  list.add(doc.createNode(first, { flow: true }));
-  return list;
-}
-
 /** Writes the stages an entry runs without having them in the file yet: the closed default
  * of one user. */
-function materialize(doc: Document, entry: Path) {
-  const stages = doc.getIn([...entry, "stages"], true);
-  if (isSeq(stages) && stages.items.length) return;
-  placeKey(doc, entry, "stages", stageList(doc, modelOf(plain(doc, entry)) === "open" ? { rate: 1 } : { users: 1 }));
+function materialize(data: Json, entry: Path): Json {
+  const stages = getIn(data, [...entry, "stages"]);
+  if (Array.isArray(stages) && stages.length) return data;
+  return placeKey(data, entry, "stages", [modelOf(plain(data, entry)) === "open" ? { rate: 1 } : { users: 1 }]);
 }
 
 /** Appends a stage: closed, twice the users of the last one (10 after one user) over a minute;
  * open, a ramp to twice the last rate over a minute. */
-export function addStage(text: string, entry: Path): string {
-  const doc = load(text);
-  materialize(doc, entry);
-  const stages = plain(doc, [...entry, "stages"]) as any[];
+export function addStage(data: Json, entry: Path): Json {
+  const next = materialize(data, entry);
+  const stages = plain(next, [...entry, "stages"]) as any[];
   const last = stages.at(-1) ?? {};
-  let next: Record<string, unknown>;
-  if (modelOf(plain(doc, entry)) === "open") {
+  let stage: Record<string, unknown>;
+  if (modelOf(plain(next, entry)) === "open") {
     const rate = parseRate(last.rampTo ?? last.rate) ?? 1;
-    next = { rampTo: rate ? rate * 2 : 1, ramp: "1m" };
+    stage = { rampTo: rate ? rate * 2 : 1, ramp: "1m" };
   } else {
     const users = Number(last.users ?? 1);
-    next = { users: users > 1 ? users * 2 : 10, ramp: "1m" };
+    stage = { users: users > 1 ? users * 2 : 10, ramp: "1m" };
   }
-  const list = doc.getIn([...entry, "stages"], true);
-  if (isSeq(list)) list.add(doc.createNode(next, { flow: true }));
-  return out(doc);
+  return Array.isArray(getIn(next, [...entry, "stages"])) ? addIn(next, [...entry, "stages"], stage) : next;
 }
 
 /** Takes a stage out. A closed entry whose last stage goes runs the default one user again;
  * an open entry keeps at least one stage. */
-export function removeStage(text: string, entry: Path, index: number): string {
-  const doc = load(text);
-  const list = doc.getIn([...entry, "stages"], true);
-  if (!isSeq(list) || !list.items[index]) return text;
-  if (list.items.length === 1 && modelOf(plain(doc, entry)) === "open") throw new Error("An open entry needs a stage.");
-  list.items.splice(index, 1);
-  if (!list.items.length) doc.deleteIn([...entry, "stages"]);
-  return out(doc);
+export function removeStage(data: Json, entry: Path, index: number): Json {
+  const list = getIn(data, [...entry, "stages"]);
+  if (!Array.isArray(list) || index < 0 || index >= list.length) return data;
+  if (list.length === 1 && modelOf(plain(data, entry)) === "open") throw new Error("An open entry needs a stage.");
+  const next = deleteIn(data, [...entry, "stages", index]);
+  return list.length === 1 ? deleteIn(next, [...entry, "stages"]) : next;
 }
 
 /** Sets one field of a stage from what was typed: `users` a whole number, a rate a number or
  * text with a unit, a time a duration. Empty takes the field out. */
-export function setStageField(text: string, entry: Path, index: number, key: "users" | "rate" | "rampTo" | "ramp" | "hold", raw: string): string {
-  const doc = load(text);
-  materialize(doc, entry);
+export function setStageField(data: Json, entry: Path, index: number, key: "users" | "rate" | "rampTo" | "ramp" | "hold", raw: string): Json {
+  let next = materialize(data, entry);
   const path = [...entry, "stages", index];
   const value = raw.trim();
   if (!value) {
-    doc.deleteIn([...path, key]);
-    const stages = doc.getIn([...entry, "stages"], true);
+    next = deleteIn(next, [...path, key]);
+    const stages = getIn(next, [...entry, "stages"]);
     // The closed default stage cleared again: back to no stages at all.
-    if (isSeq(stages) && stages.items.length === 1 && modelOf(plain(doc, entry)) === "closed" && Object.keys(plain(doc, path) ?? {}).length === 0) doc.deleteIn([...entry, "stages"]);
-    return out(doc);
+    if (Array.isArray(stages) && stages.length === 1 && modelOf(plain(next, entry)) === "closed" && Object.keys(plain(next, path) ?? {}).length === 0) next = deleteIn(next, [...entry, "stages"]);
+    return next;
   }
   if (key === "users") {
     if (!/^\d+$/.test(value)) throw new Error("Enter a whole number of users.");
-    doc.setIn([...path, key], Number(value));
+    return setIn(next, [...path, key], Number(value));
   } else if (key === "rate" || key === "rampTo") {
     if (parseRate(value) === null) throw new Error("Enter new users per second, for example 2, or a count per s, sec, m, min or h, for example 6/min.");
-    doc.setIn([...path, key], /^\d+(\.\d+)?$/.test(value) ? Number(value) : value);
+    return setIn(next, [...path, key], /^\d+(\.\d+)?$/.test(value) ? Number(value) : value);
   } else {
     if (parseDuration(value) === null) throw new Error("Enter a time, for example 30s, 1m or 1m30s.");
-    doc.setIn([...path, key], value);
+    return setIn(next, [...path, key], value);
   }
-  return out(doc);
 }
 
 export type Limit = "none" | "loops" | "duration" | "both";
@@ -198,14 +174,14 @@ export function limitOf(entry: any): Limit {
   const loops = entry?.loops !== undefined && entry?.loops !== null, duration = entry?.duration !== undefined && entry?.duration !== null;
   return loops && duration ? "both" : loops ? "loops" : duration ? "duration" : "none";
 }
-export function setLimit(text: string, entry: Path, limit: Limit): string {
-  const doc = load(text);
-  const current = plain(doc, entry) ?? {};
-  if (limit === "none" || limit === "duration") doc.deleteIn([...entry, "loops"]);
-  if (limit === "none" || limit === "loops") doc.deleteIn([...entry, "duration"]);
-  if ((limit === "loops" || limit === "both") && current.loops == null) placeKey(doc, entry, "loops", 1);
-  if ((limit === "duration" || limit === "both") && current.duration == null) placeKey(doc, entry, "duration", "5m");
-  return out(doc);
+export function setLimit(data: Json, entry: Path, limit: Limit): Json {
+  const current = plain(data, entry) ?? {};
+  let next = data;
+  if (limit === "none" || limit === "duration") next = deleteIn(next, [...entry, "loops"]);
+  if (limit === "none" || limit === "loops") next = deleteIn(next, [...entry, "duration"]);
+  if ((limit === "loops" || limit === "both") && current.loops == null) next = placeKey(next, entry, "loops", 1);
+  if ((limit === "duration" || limit === "both") && current.duration == null) next = placeKey(next, entry, "duration", "5m");
+  return next;
 }
 
 export type PacingMode = "none" | "fixed" | "random" | "gaussian";
@@ -220,47 +196,34 @@ export function pacingOf(entry: any): { mode: PacingMode; min: string; max: stri
 }
 /** Writes pacing in its shortest form: fixed as `pacing: 15s`, random as `{min, max}`, gaussian
  * with `distribution: gaussian`. */
-export function setPacing(text: string, entry: Path, mode: PacingMode, min?: string, max?: string): string {
-  const doc = load(text);
-  const current = pacingOf(plain(doc, entry));
+export function setPacing(data: Json, entry: Path, mode: PacingMode, min?: string, max?: string): Json {
+  const current = pacingOf(plain(data, entry));
   const low = (min ?? current.min).trim() || "10s";
   const high = (max ?? current.max).trim() || (mode === "fixed" ? "" : formatDuration((parseDuration(low) ?? 10) * 2));
   for (const value of [low, high]) if (value && parseDuration(value) === null) throw new Error("Enter a time, for example 10s or 1m.");
-  if (mode === "none") doc.deleteIn([...entry, "pacing"]);
-  else if (mode === "fixed") placeKey(doc, entry, "pacing", low);
-  else placeKey(doc, entry, "pacing", doc.createNode(mode === "gaussian" ? { min: low, max: high, distribution: "gaussian" } : { min: low, max: high }, { flow: true }));
-  return out(doc);
+  if (mode === "none") return deleteIn(data, [...entry, "pacing"]);
+  if (mode === "fixed") return placeKey(data, entry, "pacing", low);
+  return placeKey(data, entry, "pacing", mode === "gaussian" ? { min: low, max: high, distribution: "gaussian" } : { min: low, max: high });
 }
 
 /** Adds a flow entry that runs `flow` with one user; `flows` is created when missing. A flow
  * the test already runs gets a `name` of its own, as results tell entries apart by name:
  * `Browse 2` after `Browse`. */
-export function addEntry(text: string, test: Path, flow: string, flowName: string = flow): { text: string; index: number } {
-  const doc = load(text);
-  const list = doc.getIn([...test, "flows"], true);
-  const entries: any[] = isSeq(list) ? (list.toJSON() as any[]) : [];
+export function addEntry(data: Json, test: Path, flow: string, flowName: string = flow): { data: Json; index: number } {
+  const list = getIn(data, [...test, "flows"]);
+  const entries: any[] = Array.isArray(list) ? list : [];
   const names = new Set(entries.map((e) => String(e?.name ?? (e?.flow === flow ? flowName : e?.flow))));
   let name: string | undefined;
   if (names.has(flowName)) { let n = 2; while (names.has(`${flowName} ${n}`)) n++; name = `${flowName} ${n}`; }
   const value = name ? { flow, name } : { flow };
-  if (isSeq(list)) {
-    // An empty `flows: []` becomes a block list.
-    if (!list.items.length) list.flow = false;
-    list.add(doc.createNode(value, { flow: true }));
-    return { text: out(doc), index: list.items.length - 1 };
-  }
-  const fresh = doc.createNode([]) as any;
-  fresh.add(doc.createNode(value, { flow: true }));
-  placeKey(doc, test, "flows", fresh);
-  return { text: out(doc), index: 0 };
+  if (Array.isArray(list)) return { data: addIn(data, [...test, "flows"], value), index: list.length };
+  return { data: placeKey(data, test, "flows", [value]), index: 0 };
 }
 
 /** Sets a top-level key of a test (or anything) from text; empty takes it out. */
-export function setValue(text: string, path: Path, value: unknown): string {
-  const doc = load(text);
-  if (value === undefined || value === null || value === "") doc.deleteIn(path);
-  else placeKey(doc, path.slice(0, -1), String(path.at(-1)), value);
-  return out(doc);
+export function setValue(data: Json, path: Path, value: unknown): Json {
+  if (value === undefined || value === null || value === "") return deleteIn(data, path);
+  return placeKey(data, path.slice(0, -1), String(path.at(-1)), value);
 }
 
 // --- load over time ---------------------------------------------------------------------

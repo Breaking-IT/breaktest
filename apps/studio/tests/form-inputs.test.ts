@@ -2,18 +2,25 @@
 // on the form model (the step as data, typescript-forms.ts).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseDocument, stringify } from 'yaml';
 
-test('header table preserves string values, comments, order and case-insensitive uniqueness', async () => {
+test('header table preserves string values, order and case-insensitive uniqueness', async () => {
   const {editHeader}=await import('../src/lib/header-edit.ts');
-  const input='headers:\n  Accept: text/plain # keep this\n  X-Count: "001"\n';
-  const renamed=editHeader(input,['headers'],{type:'name',name:'Accept',value:'accept'});
-  assert.match(renamed, /keep this/);
+  const input={headers:{Accept:'text/plain','X-Count':'001'}};
+  const renamed:any=editHeader(input,['headers'],{type:'name',name:'Accept',value:'accept'});
+  assert.deepEqual(renamed,{headers:{accept:'text/plain','X-Count':'001'}});
   assert.throws(()=>editHeader(renamed,['headers'],{type:'name',name:'X-Count',value:'ACCEPT'}),/already exists/);
-  const value=editHeader(renamed,['headers'],{type:'value',name:'X-Count',value:'false'});
-  assert.equal(parseDocument(value).toJS().headers['X-Count'],'false');
-  assert.deepEqual(Object.keys(parseDocument(value).toJS().headers),['accept','X-Count']);
+  const value:any=editHeader(renamed,['headers'],{type:'value',name:'X-Count',value:'false'});
+  assert.equal(value.headers['X-Count'],'false');
+  assert.deepEqual(Object.keys(value.headers),['accept','X-Count']);
   assert.throws(()=>editHeader(input,['headers'],{type:'name',name:'Accept',value:'Bad Header'}),/valid HTTP/);
+  assert.throws(()=>editHeader(input,['headers'],{type:'name',name:'Gone',value:'x-gone'}),/changed/);
+  // Added headers get a free name; headers are made where there are none; one goes on removal.
+  const added:any=editHeader(editHeader({headers:{'x-header':'1'}},['headers'],{type:'add'}),['headers'],{type:'add'});
+  assert.deepEqual(Object.keys(added.headers),['x-header','X-Header-2','X-Header-3']);
+  assert.deepEqual(editHeader({request:{path:'/'}},['request','headers'],{type:'add'}),{request:{path:'/',headers:{'X-Header':''}}});
+  assert.deepEqual(editHeader(renamed,['headers'],{type:'remove',name:'accept'}),{headers:{'X-Count':'001'}});
+  assert.throws(()=>editHeader({headers:'none'},['headers'],{type:'add'}),/name\/value mapping/);
+  assert.deepEqual(input,{headers:{Accept:'text/plain','X-Count':'001'}},'the model edited is not changed');
 });
 
 test('variables of a field: the config, CSV columns, the flow and earlier requests of its file', async () => {
@@ -64,14 +71,13 @@ test('a completed value is written as TypeScript and reads back the same', async
   const {variableInputSuggestions}=await import('../src/lib/input-complete.ts');
   const {formModel,applyForm}=await import('../src/lib/typescript-forms.ts');
   const {typescriptOutline}=await import('../src/lib/typescript-plan.ts');
-  const {parse}=await import('yaml');
   const source=`import { flow } from "breaktest";\nexport default flow({ name: "F" }, async (vu) => {\n    await vu.get("/a", { name: "A", headers: { authorization: "x" } });\n});`;
   const node=typescriptOutline(source).outline[0].children[0];
   const value=variableInputSuggestions({names:['token'],secrets:[]},'Bearer ${to',11)[0].value;
-  const model=formModel(source,node)!, plan=parse(model.yaml);
+  const model=formModel(source,node)!, plan:any=structuredClone(model.data);
   plan.flows.flow.steps[0].request.headers.authorization=value;
-  const next=applyForm(source,source,node,stringify(plan));
+  const next=applyForm(source,source,node,plan);
   assert.match(next,/"authorization": `Bearer \$\{vu\.vars\.token\}`/);
   const again=formModel(next,typescriptOutline(next).outline[0].children[0])!;
-  assert.equal(parse(again.yaml).flows.flow.steps[0].request.headers.authorization,'Bearer ${vu.vars.token}');
+  assert.equal((again.data as any).flows.flow.steps[0].request.headers.authorization,'Bearer ${vu.vars.token}');
 });

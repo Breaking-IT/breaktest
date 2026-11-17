@@ -2,19 +2,21 @@
  *  is shown to the form inspector as the same step in plan form; a form edit is written back
  *  into the source, changing only the options that changed. Code is never evaluated. */
 import ts from "typescript";
-import { Document, parse as parseYaml } from "yaml";
+import { plain, type Json } from "./form-value.ts";
 import type { OutlineNode } from "./backend.ts";
 import { HTTP_METHODS, RESERVED, camelCase, headerSet, spanOf, typescriptOutline } from "./typescript-plan.ts";
 
 /** A step as the form inspector reads it. */
 export type FormModel = {
   kind: "request" | "think" | "transaction" | "parallel" | "headerProfile" | "flow" | "test" | "profile";
-  /** A plan with the step as the only step of one flow, and the step's path in it. */
-  yaml: string; path: string[];
+  /** A plan with the step as the only step of one flow (or with the test, profile or header
+   *  set), as plain data, and the item's path in it. */
+  data: Json; path: string[];
   /** What the form leaves to the code, in words for the user. */
   notes: string[];
-  /** The profiles the file defines, as a plan, for the forms that choose one. */
-  plan?: string;
+  /** The profiles the config defines, as a plan (`{ profiles: { id: { default?, … } } }`), for
+   *  the forms that choose one; absent when it defines none. */
+  plan?: Json;
 };
 type Value = string | number | boolean | null | Value[] | { [key: string]: Value };
 type Fields = Record<string, Value>;
@@ -430,7 +432,7 @@ function withFlowReferences(flows: Value, codes: Map<string, string>, resolve: (
 }
 /** The profiles a config defines, as the forms that choose one expect them in a plan: which is
  *  the default, and the settings written as data (shown grey where a flow can override them). */
-function profilesPlan(root: ts.SourceFile): string {
+function profilesPlan(root: ts.SourceFile): Json | undefined {
   const profiles: Record<string, Fields> = {};
   const list = definition(root)?.properties.find((p) => p.name && keyOf(p.name) === "profiles");
   if (list && ts.isPropertyAssignment(list) && ts.isObjectLiteralExpression(list.initializer)) for (const p of list.initializer.properties) {
@@ -444,13 +446,13 @@ function profilesPlan(root: ts.SourceFile): string {
     }
     profiles[key] = data;
   }
-  return Object.keys(profiles).length ? new Document({ profiles }).toString({ lineWidth: 0 }) : "";
+  return Object.keys(profiles).length ? { profiles } : undefined;
 }
 /** The CSV files the profiles of a config list, with the column names they declare. A file whose
  *  columns come from its first line has `columns` undefined (csvColumns reads them). */
 export function profileCsvFiles(config: string): { file: string; columns?: string[]; delimiter?: string }[] {
   const out: { file: string; columns?: string[]; delimiter?: string }[] = [];
-  const profiles = (parseYaml(profilesPlan(source(config)) || "{}") as { profiles?: Record<string, Fields> } | null)?.profiles ?? {};
+  const profiles = (profilesPlan(source(config)) as { profiles?: Record<string, Fields> } | undefined)?.profiles ?? {};
   for (const profile of Object.values(profiles) as Fields[]) for (const entry of Array.isArray(profile?.files) ? profile.files : []) {
     const options = entry && typeof entry === "object" && !Array.isArray(entry) ? entry : { file: entry };
     const file = typeof options.file === "string" ? options.file : "";
@@ -511,20 +513,22 @@ function diffMembers(ctx: Ctx, object: ts.ObjectLiteralExpression, was: { [key: 
   }
 }
 
+/** A form model of values read from the source: a copy, as JSON would write it. */
+const model = (value: unknown): Json => plain(value);
+
 /** The step as a plan for the form inspector, or null when it is edited as code. */
 export function formModel(text: string, node: OutlineNode, project: FormProject = {}): FormModel | null {
   const named = namedAt(text, node);
   if (named) {
     const read = namedFields(named);
     // The profiles are the config's, whichever file the flow is in.
-    return { kind: named.kind, yaml: new Document({ [named.collection]: { [named.id]: read.shown } }).toString({ lineWidth: 0 }), path: [named.collection, named.id], notes: read.notes, plan: profilesPlan(project.config !== undefined ? source(project.config) : named.root) };
+    return { kind: named.kind, data: model({ [named.collection]: { [named.id]: read.shown } }), path: [named.collection, named.id], notes: read.notes, plan: profilesPlan(project.config !== undefined ? source(project.config) : named.root) };
   }
   const set = headerSetAt(text, node);
-  if (set) return { kind: "headerProfile", yaml: new Document({ shared: { headers: { [set.name]: set.own } } }).toString({ lineWidth: 0 }), path: ["shared", "headers", set.name], notes: set.sets.length ? [`Builds on ${set.sets.map((s) => `\`${s}\``).join(", ")}: those headers are edited there.`] : [] };
+  if (set) return { kind: "headerProfile", data: model({ shared: { headers: { [set.name]: set.own } } }), path: ["shared", "headers", set.name], notes: set.sets.length ? [`Builds on ${set.sets.map((s) => `\`${s}\``).join(", ")}: those headers are edited there.`] : [] };
   const step = read(text, node, project);
   if (!step) return null;
-  const yaml = new Document({ flows: { flow: { steps: [wrap(step.kind, step.fields)] } } }).toString({ lineWidth: 0 });
-  return { kind: step.kind, yaml, path: [...PATH, step.kind], notes: step.notes };
+  return { kind: step.kind, data: model({ flows: { flow: { steps: [wrap(step.kind, step.fields)] } } }), path: [...PATH, step.kind], notes: step.notes };
 }
 
 type Edit = { start: number; end: number; text: string };
@@ -571,16 +575,17 @@ function putOption(ctx: Ctx, options: ts.ObjectLiteralExpression, key: string, v
 }
 
 
-/** Writes a form edit (the plan text the inspector produced) back into the source. A test's
+/** Writes a form edit (the form model as the inspector edited it) back into the source. A test's
  *  flow chosen as `file#export` (testFlowChoices) is imported into the file first. */
-export function applyForm(current: string, expected: string, node: OutlineNode, edited: string, project: FormProject = {}): string {
+export function applyForm(current: string, expected: string, node: OutlineNode, edited: unknown, project: FormProject = {}): string {
   if (current !== expected) throw new Error(STALE);
+  const form = plain(edited);
   const named = namedAt(current, node);
   if (named) {
     const read = namedFields(named);
-    const form = (parseYaml(edited) as Record<string, Record<string, unknown>> | null)?.[named.collection]?.[named.id];
-    if (!form || typeof form !== "object" || Array.isArray(form)) throw new Error(`The form produced no ${named.kind}.`);
-    const next = { ...form } as Fields;
+    const item = (form as Record<string, Record<string, unknown>> | null)?.[named.collection]?.[named.id];
+    if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error(`The form produced no ${named.kind}.`);
+    const next = { ...item } as Fields;
     if (named.kind === "flow" && (next.name === undefined || next.name === "")) throw new Error("A flow needs a name in TypeScript: `flow({ name: … }, …)`.");
     const edits: Edit[] = [], ctx: Ctx = { current, root: named.root, edits, codes: read.codes, indent: lineIndent(current, named.object.getStart(named.root)) };
     if (named.kind === "test" && next.flows !== undefined) {
@@ -606,7 +611,7 @@ export function applyForm(current: string, expected: string, node: OutlineNode, 
   }
   const set = headerSetAt(current, node);
   if (set) {
-    const headers = (parseYaml(edited) as { shared?: { headers?: Record<string, Value> } })?.shared?.headers?.[set.name];
+    const headers = (form as { shared?: { headers?: Record<string, Value> } })?.shared?.headers?.[set.name];
     if (!headers || typeof headers !== "object" || Array.isArray(headers)) throw new Error("The form produced no headers.");
     if (same(headers, set.own)) return current;
     const result = current.slice(0, set.object.getStart(set.root)) + headersText(set.sets, Object.fromEntries(Object.entries(headers).map(([k, v]) => [k, String(v ?? "")])), "", new Map()) + current.slice(set.object.end);
@@ -616,7 +621,7 @@ export function applyForm(current: string, expected: string, node: OutlineNode, 
   const step = read(current, node, project);
   if (!step) throw new Error("This step is edited as code.");
   const { kind, call, method, root, codes } = step;
-  const item = (parseYaml(edited) as { flows?: { flow?: { steps?: unknown[] } } })?.flows?.flow?.steps?.[0] as Record<string, unknown> | undefined;
+  const item = (form as { flows?: { flow?: { steps?: unknown[] } } })?.flows?.flow?.steps?.[0] as Record<string, unknown> | undefined;
   const next = (kind === "think" ? item : item?.[kind]) as Fields | undefined;
   if (!next || typeof next !== "object") throw new Error("The form produced no step.");
   const before = step.fields, edits: Edit[] = [], indent = lineIndent(current, call.getStart(root));

@@ -1,31 +1,24 @@
 <script lang="ts">
   // The flow screen: its name, what a user does after a failure, the profile its validation
   // runs use, and the profile settings this flow overrides whichever profile runs it.
-  import { parseDocument } from 'yaml';
-  import { parsed } from './yaml-cache.ts';
-  import { writeYaml } from "./yaml-write.ts";
+  import { deleteIn, getIn, isEmpty, setIn, type Json } from './form-value';
   import SchemaForm from './SchemaForm.svelte';
   import Dropdown from './Dropdown.svelte';
   import HeaderTable from './HeaderTable.svelte';
   import { placeKey } from './key-order';
 
-  let { text, path, onEdit, id, profiles }: { text: string; path: (string | number)[]; onEdit: (text: string) => void; id: string; profiles: { id: string; isDefault: boolean; data: any }[] } = $props();
+  let { data, path, onEdit, id, profiles }: { data: Json; path: (string | number)[]; onEdit: (data: Json) => void; id: string; profiles: { id: string; isDefault: boolean; data: any }[] } = $props();
 
-  const doc = $derived(parsed(text));
-  const flow: any = $derived((path.length ? (doc.getIn(path, true) as any)?.toJSON?.() : doc.toJS()) ?? {});
+  const flow: any = $derived(getIn(data, path) ?? {});
   const defaultProfile = $derived(profiles.find(p => p.isDefault) ?? (profiles.length === 1 ? profiles[0] : undefined));
   const chosen = $derived(profiles.find(p => p.id === flow.profile) ?? (flow.profile ? undefined : defaultProfile));
   let error = $state('');
   function set(key: string[], value: unknown) {
     try {
-      const next = parseDocument(text);
-      if (value === undefined || value === '') next.deleteIn([...path, ...key]);
-      else if (key.length === 1) placeKey(next, path, key[0], value);
-      else next.setIn([...path, ...key], value);
+      let next = value === undefined || value === '' ? deleteIn(data, [...path, ...key]) : key.length === 1 ? placeKey(data, path, key[0], value) : setIn(data, [...path, ...key], value);
       // Overrides left empty are taken out.
-      const overrides = next.getIn([...path, 'overrides']) as any;
-      if (overrides && typeof overrides === 'object' && 'items' in overrides && !overrides.items.length) next.deleteIn([...path, 'overrides']);
-      onEdit(writeYaml(next));
+      if (isEmpty(getIn(next, [...path, 'overrides']))) next = deleteIn(next, [...path, 'overrides']);
+      onEdit(next);
       error = '';
     } catch (e) { error = String(e); }
   }
@@ -56,17 +49,17 @@
   <section>
     <h4>HTTP settings</h4>
     <p class="hint">Grey values come from {chosen ? chosen.id : 'the built-in settings'}; a value set here replaces it for this flow.</p>
-    <SchemaForm {text} document={doc} path={[...path, 'overrides', 'http']} {onEdit} definition={{ $ref: '#/$defs/HttpSettings' }} exclude={['maxConnectionsPerHost', 'clientCertificate']} inherited={chosen?.data?.http ?? {}} />
+    <SchemaForm {data} path={[...path, 'overrides', 'http']} {onEdit} definition={{ $ref: '#/$defs/HttpSettings' }} exclude={['maxConnectionsPerHost', 'clientCertificate']} inherited={chosen?.data?.http ?? {}} />
   </section>
   <section>
-    <HeaderTable {text} path={[...path, 'overrides', 'headers']} title="Headers" {onEdit} />
+    <HeaderTable {data} path={[...path, 'overrides', 'headers']} title="Headers" {onEdit} />
     {#if entries(chosen?.data?.headers).length}
       <p class="hint">From the profile{#each entries(chosen?.data?.headers) as [name, value]}<span class="inherited" class:replaced={overridden('headers', name)}>{name}: {String(value)}</span>{/each}</p>
     {/if}
   </section>
   <section>
     <h4>Variables</h4>
-    <SchemaForm {text} document={doc} path={[...path, 'overrides', 'variables']} {onEdit} label="variable" definition={{ type: 'object', additionalProperties: { $ref: '#/$defs/Scalar' } }} />
+    <SchemaForm {data} path={[...path, 'overrides', 'variables']} {onEdit} label="variable" definition={{ type: 'object', additionalProperties: { $ref: '#/$defs/Scalar' } }} />
     {#if entries(chosen?.data?.variables).length}
       <p class="hint">From the profile{#each entries(chosen?.data?.variables) as [name, value]}<span class="inherited" class:replaced={overridden('variables', name)}>{name} = {String(value)}</span>{/each}</p>
     {/if}

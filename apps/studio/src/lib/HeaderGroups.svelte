@@ -1,19 +1,14 @@
 <script lang="ts">
   // The shared header sets a request pulls in with `useHeaders`, in order. The sets themselves
   // live under Shared › Headers in the explorer (`const name = { ... }` objects of the project).
-  import {isSeq, parseDocument} from 'yaml';
-  import { parsed } from './yaml-cache.ts';
-  import { writeYaml } from "./yaml-write.ts";
+  import { deleteIn, getIn, setIn, type Json } from './form-value';
   import Dropdown from './Dropdown.svelte';
-  let {text, requestPath, available, onEdit}: {text:string; requestPath:(string|number)[]; available:string[]; onEdit:(text:string)=>void} = $props();
-  const doc=$derived(parsed(text));
-  const used=$derived.by(()=>{const seq=doc.getIn([...requestPath,'useHeaders'],true);return isSeq(seq)?seq.items.map(String):[];});
+  let {data, requestPath, available, onEdit}: {data:Json; requestPath:(string|number)[]; available:string[]; onEdit:(data:Json)=>void} = $props();
+  const used=$derived.by(()=>{const list=getIn(data,[...requestPath,'useHeaders']);return Array.isArray(list)?list.map(String):[];});
   const rest=$derived(available.filter(g=>!used.includes(g)));
   function setUsed(next:string[]) {
-    const d=parseDocument(text);
-    // Written on one line: `useHeaders: [api, json]`.
-    if(next.length)d.setIn([...requestPath,'useHeaders'],d.createNode(next,{flow:true}));else d.deleteIn([...requestPath,'useHeaders']);
-    onEdit(writeYaml(d));
+    const at=[...requestPath,'useHeaders'];
+    onEdit(next.length?setIn(data,at,next):deleteIn(data,at));
   }
   function move(index:number,delta:number) {const next=[...used];[next[index],next[index+delta]]=[next[index+delta],next[index]];setUsed(next);}
 </script>

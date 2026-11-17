@@ -1,14 +1,13 @@
 <script lang="ts">
-  import { isMap } from 'yaml';
-  import { parsed } from './yaml-cache.ts';
+  import { getIn, isObject, type Json } from './form-value';
   import { editHeader, type HeaderEdit } from './header-edit';
-  let {text, path, title = 'Headers', onEdit}: {text:string; path:(string|number)[]; title?:string; onEdit:(text:string)=>void} = $props();
+  let {data, path, title = 'Headers', onEdit}: {data:Json; path:(string|number)[]; title?:string; onEdit:(data:Json)=>void} = $props();
   const rows = $derived.by(() => {
-    const map = parsed(text).getIn(path, true);
-    return isMap(map) ? map.items.map(p => [String(p.key), String(p.value ?? '')]) : [];
+    const map = getIn(data, path);
+    return isObject(map) ? Object.entries(map).map(([name, value]) => [name, String(value)]) : [];
   });
   let error = $state('');
-  function change(action: HeaderEdit) { try { onEdit(editHeader(text,path,action)); error=''; } catch(e) { error=String(e); } }
+  function change(action: HeaderEdit) { try { onEdit(editHeader(data,path,action)); error=''; } catch(e) { error=String(e); } }
 </script>
 <section class="headers">
   <div class="heading"><strong>{title}</strong><button class="ghost" onclick={() => change({type:'add'})}>+ Add header</button></div>

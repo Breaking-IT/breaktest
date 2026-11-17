@@ -1,6 +1,5 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parse } from 'yaml';
 import { applyAddition, assertionFor, bodySelection, jsRegex, buildRegex, engineHeaders, escapeRegex, jsonPathAt, jsonPathExtractor, regexExtractor, selectionInHead, suggestName, uniqueName, variableName, type ResponseSelection } from '../src/lib/response-actions.ts';
 import { prettyJson } from '../src/lib/format-body.ts';
 
@@ -142,52 +141,54 @@ test('assertions as the Assertions tab writes them', () => {
   assert.equal(assertionFor({ part: 'body', body: '  ', start: 0, end: 2, contentType: '' }, '  '), null);
 });
 
-const PLAN = `version: 3
-flows:
-  browse:
-    steps:
-      # the home page
-      - request:
-          name: Home
-          path: /api/home   # main page
-          assert:
-            - status: 200
-      - request: {path: /api/other}
-`;
+// A request's form model (typescript-forms.ts), as the Assertions and Extractors tabs edit it.
+const PLAN: any = {
+  version: 3,
+  flows: { browse: { steps: [
+    { request: { name: 'Home', path: '/api/home', assert: [{ status: 200 }] } },
+    { request: { path: '/api/other' } },
+  ] } },
+};
 
-test('an addition goes into the request in a plan, keeping the rest of the file as written', () => {
+test('an addition goes into the request in a plan, keeping the rest of the model as it was', () => {
+  const before = structuredClone(PLAN);
   const path = ['flows', 'browse', 'steps', '0', 'request'];
   const one = applyAddition(PLAN, path, { kind: 'assert', value: { contains: 'Welcome' }, label: '' });
-  // Only the new line is new (the writer puts one space before a comment, as every form edit does).
-  assert.equal(one.text, PLAN.replace('/api/home   #', '/api/home #').replace('            - status: 200\n', '            - status: 200\n            - contains: Welcome\n'));
+  // Only the new assertion is new; the model it was made from is not changed.
+  const expected = structuredClone(PLAN); expected.flows.browse.steps[0].request.assert.push({ contains: 'Welcome' });
+  assert.deepEqual(one.data, expected);
+  assert.deepEqual(PLAN, before);
+  // What did not change is shared with the model it was made from.
+  assert.equal((one.data as any).flows.browse.steps[1], PLAN.flows.browse.steps[1]);
   // The same assertion again is not added twice.
-  assert.equal(applyAddition(one.text, path, { kind: 'assert', value: { contains: 'Welcome' }, label: '' }).message, 'That assertion is already there.');
+  const again = applyAddition(one.data, path, { kind: 'assert', value: { contains: 'Welcome' }, label: '' });
+  assert.equal(again.message, 'That assertion is already there.');
+  assert.equal(again.data, one.data);
 
-  const two = applyAddition(one.text, path, { kind: 'extract', name: 'csrf', value: { regex: '"csrf":"([^"]+)"' }, label: '' });
+  const two = applyAddition(one.data, path, { kind: 'extract', name: 'csrf', value: { regex: '"csrf":"([^"]+)"' }, label: '' });
   assert.equal(two.name, 'csrf');
-  assert.deepEqual(parse(two.text).flows.browse.steps[0].request.extract, { csrf: { regex: '"csrf":"([^"]+)"' } });
-  assert.match(two.text, /# the home page/);
-  assert.match(two.text, /# main page/);
+  assert.deepEqual((two.data as any).flows.browse.steps[0].request.extract, { csrf: { regex: '"csrf":"([^"]+)"' } });
+  assert.deepEqual(Object.keys((two.data as any).flows.browse.steps[0].request), ['name', 'path', 'assert', 'extract']);
   // A name that is taken gets a number.
-  const three = applyAddition(two.text, path, { kind: 'extract', name: 'csrf', value: { from: 'headers', regex: 'x: (.+)' }, label: '' });
+  const three = applyAddition(two.data, path, { kind: 'extract', name: 'csrf', value: { from: 'headers', regex: 'x: (.+)' }, label: '' });
   assert.equal(three.name, 'csrf2');
-  assert.deepEqual(Object.keys(parse(three.text).flows.browse.steps[0].request.extract), ['csrf', 'csrf2']);
+  assert.deepEqual(Object.keys((three.data as any).flows.browse.steps[0].request.extract), ['csrf', 'csrf2']);
 
-  // A flow-style request gets its first assertion.
-  const flowStyle = applyAddition(PLAN, ['flows', 'browse', 'steps', '1', 'request'], { kind: 'assert', value: { status: 200 }, label: '' });
-  assert.deepEqual(parse(flowStyle.text).flows.browse.steps[1].request, { path: '/api/other', assert: [{ status: 200 }] });
+  // A request without assertions gets its first.
+  const first = applyAddition(PLAN, ['flows', 'browse', 'steps', '1', 'request'], { kind: 'assert', value: { status: 200 }, label: '' });
+  assert.deepEqual((first.data as any).flows.browse.steps[1].request, { path: '/api/other', assert: [{ status: 200 }] });
 });
 
 test('an addition goes in at the request\'s path wherever its steps start', () => {
-  const flow = 'name: Browse\nsteps:\n  - request: {name: Homepage, path: /api/home}\n  - think: 2s\n';
+  const flow: any = { name: 'Browse', steps: [{ request: { name: 'Homepage', path: '/api/home' } }, { think: '2s' }] };
   const edited = applyAddition(flow, ['steps', '0', 'request'], { kind: 'extract', name: 'userId', value: { jsonpath: '$.user.id' }, label: '' });
-  assert.deepEqual(parse(edited.text).steps[0].request.extract, { userId: { jsonpath: '$.user.id' } });
-  assert.match(edited.text, /^name: Browse\nsteps:\n/);
-  const shared = 'steps:\n  - transaction:\n      name: Open\n      steps:\n        - request: {path: /a}\n';
+  assert.deepEqual((edited.data as any).steps[0].request.extract, { userId: { jsonpath: '$.user.id' } });
+  assert.deepEqual(Object.keys(edited.data as any), ['name', 'steps']);
+  const shared: any = { steps: [{ transaction: { name: 'Open', steps: [{ request: { path: '/a' } }] } }] };
   const sharedEdit = applyAddition(shared, ['steps', '0', 'transaction', 'steps', '0', 'request'], { kind: 'assert', value: { header: { name: 'Content-Type', contains: 'json' } }, label: '' });
-  assert.deepEqual(parse(sharedEdit.text).steps[0].transaction.steps[0].request.assert, [{ header: { name: 'Content-Type', contains: 'json' } }]);
+  assert.deepEqual((sharedEdit.data as any).steps[0].transaction.steps[0].request.assert, [{ header: { name: 'Content-Type', contains: 'json' } }]);
   assert.throws(() => applyAddition(flow, ['steps', '5', 'request'], { kind: 'assert', value: { status: 200 }, label: '' }), /no longer/);
-  assert.throws(() => applyAddition('a: [', ['a'], { kind: 'assert', value: { status: 200 }, label: '' }), /cannot be read/);
+  assert.throws(() => applyAddition({ a: [] }, ['a'], { kind: 'assert', value: { status: 200 }, label: '' }), /no longer/);
 });
 
 test('a selection in a head is the status, a header value or a header name', () => {

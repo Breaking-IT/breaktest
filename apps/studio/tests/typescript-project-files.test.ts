@@ -2,7 +2,6 @@
 // The outline is the one Studio shows (typescript-backend.ts), so flows are named `file#export`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parse, stringify } from "yaml";
 import { withTypeScript } from "../src/lib/typescript-backend.ts";
 import { applyForm, formModel, projectFlows, testFlowChoices, type FormProject } from "../src/lib/typescript-forms.ts";
 import type { OutlineNode, Transport } from "../src/lib/backend.ts";
@@ -60,9 +59,9 @@ test("a flow in a module of its own sees the profiles of the config, with their 
   const browse = find(outline, "flow", "Browse");
   assert.equal(browse.file, "flows/catalog.ts");
   // Without the config the module has no profiles: what the flow screen showed before.
-  assert.equal(formModel(catalog, browse)!.plan, "");
+  assert.equal(formModel(catalog, browse)!.plan, undefined);
   const model = formModel(catalog, browse, { config })!;
-  const profiles = parse(model.plan!).profiles;
+  const profiles = (model.plan as any).profiles;
   assert.deepEqual(Object.keys(profiles), ["acc", "prod"]);
   assert.equal(profiles.acc.default, true);
   // The values a flow's overrides show grey.
@@ -71,7 +70,7 @@ test("a flow in a module of its own sees the profiles of the config, with their 
   assert.deepEqual(profiles.acc.variables, { user: "demo" });
   // Unsaved edits of the config are what the form reads.
   const edited = config.replace('default: true,\n', "").replace("prod: { http", "prod: { default: true, http");
-  assert.equal(parse(formModel(catalog, browse, { config: edited })!.plan!).profiles.prod.default, true);
+  assert.equal((formModel(catalog, browse, { config: edited })!.plan as any).profiles.prod.default, true);
 });
 
 test("test entries resolve to the imported flows, by default and named export", async () => {
@@ -85,16 +84,16 @@ test("test entries resolve to the imported flows, by default and named export", 
   assert.deepEqual(choices, [{ id: "checkout", name: "Checkout" }, { id: "search", name: "Search" }, { id: "flows/catalog.ts#browse", name: "Browse" }]);
   // The entries hold the names the config imports: each is one of the choices, not "(missing)".
   const load = find(outline, "test", "load");
-  const entries = parse(formModel(config, load, { config, flows })!.yaml).tests.load.flows;
+  const entries = (formModel(config, load, { config, flows })!.data as any).tests.load.flows;
   assert.deepEqual(entries.map((e: { flow: string }) => e.flow), ["checkout", "search"]);
   for (const entry of entries) assert.ok(choices.some((c) => c.id === entry.flow), entry.flow);
 });
 
 /** A form edit of the test: change its plan data and write it back. */
 function editTest(text: string, outline: OutlineNode[], context: FormProject, change: (t: any) => void): string {
-  const node = find(outline, "test", "load"), model = formModel(text, node, context)!, plan = parse(model.yaml);
+  const node = find(outline, "test", "load"), model = formModel(text, node, context)!, plan: any = structuredClone(model.data);
   change(plan.tests.load);
-  return applyForm(text, text, node, stringify(plan), context);
+  return applyForm(text, text, node, plan, context);
 }
 
 test("adding a flow the config does not import yet adds the import and uses its name", async () => {
@@ -134,7 +133,7 @@ test("+ Add flow on the test screen writes the import and the entry", async () =
   const outline = await project(files());
   const flows = projectFlows(outline), node = find(outline, "test", "load"), model = formModel(config, node, { config, flows })!;
   const id = testFlowChoices(config, flows).find((c) => c.name === "Browse")!.id;
-  const edited = addEntry(model.yaml, model.path, id, "Browse").text;
+  const edited = addEntry(model.data, model.path, id, "Browse").data;
   // Before, the form wrote the explorer's id and the edit was refused.
   assert.throws(() => applyForm(config, config, node, edited), /cannot be written as the flow of a test/);
   const next = applyForm(config, config, node, edited, { config, flows });

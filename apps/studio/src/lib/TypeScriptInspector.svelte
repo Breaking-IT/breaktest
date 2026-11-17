@@ -6,6 +6,7 @@
   import { replaceTypeScriptNode, sourceRevision, spanOf, typescriptOutline, type TypeScriptNode } from "./typescript-plan";
   import { applyForm, csvColumns, formModel, profileCsvFiles, projectFlows, testFlowChoices, type FormModel, type FormProject, type ProjectFlow } from "./typescript-forms";
   import { fieldVariables } from "./input-complete";
+  import type { Json } from "./form-value";
   import { lastSampleFor } from "./rule-preview";
   import { literalAccess, tsLiteralUses, tsUseVariable } from "./literal-use";
 
@@ -56,15 +57,19 @@
   const variables = $derived(node && current ? fieldVariables(config, text, spanOf(node).start, columns) : { names: columns, secrets: [] });
   const key = $derived(node ? `${node.file ?? ""}:${node.path.join("/")}` : "");
   // The form keeps showing an edit until the outline of the new text arrives.
-  let shown = $state<{ key: string; model: FormModel } | null>(null);
-  let error = $state(""), code = $state(""), codeOf = "", showCode = $state(false);
+  // Replaced whole on each change, never changed in place: not made deeply reactive.
+  let shown = $state.raw<{ key: string; model: FormModel } | null>(null);
+  let error = $state(""), code = $state(""), codeOf = "", codeFrom = "", showCode = $state(false);
   $effect(() => {
     if (!node) { shown = null; return; }
     if (!current) { if (shown && shown.key !== key) shown = null; return; }
     const model = formModel(text, node, project);
     shown = model ? { key, model } : null;
     const span = text.slice(spanOf(node).start, spanOf(node).end), id = `${key}:${node.path.join("/")}`;
-    if (id !== codeOf) { codeOf = id; code = span; error = ""; }
+    // Another step, or this one changed by a form or the editor while its code box holds no
+    // edit of its own: the box shows the code as it is now.
+    if (id !== codeOf) { codeOf = id; code = codeFrom = span; error = ""; }
+    else if (span !== codeFrom && code === codeFrom) code = codeFrom = span;
   });
   // The form's own state (tab, scroll) follows `file` and `path`: one identity per step.
   const formNode = $derived(shown && node ? { kind: shown.model.kind, label: node.label, detail: node.detail, line: node.line, path: shown.model.path, children: [], file: shown.key } as OutlineNode : null);
@@ -84,12 +89,12 @@
     return tsUseVariable(current_, text, node, literal, name);
   });
 
-  function formEdit(edited: string) {
+  function formEdit(edited: Json) {
     try {
       if (!node || !shown) return;
       if (!current) throw new Error("Wait a moment: the outline is updating.");
       const next = applyForm(text, text, node, edited, project);
-      shown = { key, model: { ...shown.model, yaml: edited } };
+      shown = { key, model: { ...shown.model, data: edited } };
       error = "";
       if (next !== text) onEdit(next);
     } catch (e) { error = String(e).replace(/^Error: /, ""); }
@@ -108,7 +113,7 @@
   {#if !node}
     <p class="dim pad">Select an item in the outline to edit it.</p>
   {:else if formNode && shown}
-    <div class="form"><Inspector node={formNode} text={shown.model.yaml} onEdit={formEdit} {api} {planPath} {outline} planText={shown.model.plan ?? ""} {validationSample} {validationStale} {literals} {flowChoices} {variables} {folder} {files} {onOpenFile} {onFilesChanged} /></div>
+    <div class="form"><Inspector node={formNode} data={shown.model.data} onEdit={formEdit} onError={(message) => (error = message)} {api} {planPath} {outline} plan={shown.model.plan ?? null} {validationSample} {validationStale} {literals} {flowChoices} {variables} {folder} {files} {onOpenFile} {onFilesChanged} /></div>
     {#if error}<p class="warning pad" role="alert">{error}</p>{/if}
     {#if shown.model.notes.length}<ul class="notes dim">{#each shown.model.notes as note}<li>{note}</li>{/each}</ul>{/if}
     <details class="code" bind:open={showCode}>

@@ -1,9 +1,7 @@
 <script lang="ts">
   // The profile screen: an environment's HTTP settings, headers, variables and files. Setting the
   // default profile and copying one are in the explorer's menu: they change other profiles too.
-  import { parseDocument } from 'yaml';
-  import { parsed } from './yaml-cache.ts';
-  import { writeYaml } from "./yaml-write.ts";
+  import { deleteIn, getIn, type Json } from './form-value';
   import SchemaForm from './SchemaForm.svelte';
   import HeaderTable from './HeaderTable.svelte';
   import Dropdown from './Dropdown.svelte';
@@ -11,8 +9,8 @@
   import { addProfileFile, removeProfileFile, setCsvOption, setFilePath, fileOf, isValueFile, freeName, previewRows, dataFiles, newDataFile, type CsvKey } from './profile-edit';
   import type { Backend } from './backend';
 
-  let { text, path, onEdit, api, folder, files = [], onOpenFile, onFilesChanged }: {
-    text: string; path: (string | number)[]; onEdit: (text: string) => void; api: Backend;
+  let { data, path, onEdit, api, folder, files = [], onOpenFile, onFilesChanged }: {
+    data: Json; path: (string | number)[]; onEdit: (data: Json) => void; api: Backend;
     /** The project folder (where breaktest.config.ts is): profile files are relative to it. */
     folder: string;
     /** The project's files, relative to `folder`. */
@@ -22,16 +20,15 @@
     onFilesChanged?: () => void;
   } = $props();
 
-  const doc = $derived(parsed(text));
-  const profile: any = $derived((doc.getIn(path, true) as any)?.toJSON?.() ?? {});
+  const profile: any = $derived(getIn(data, path) ?? {});
   const profileFiles: unknown[] = $derived(Array.isArray(profile.files) ? profile.files : []);
   let error = $state('');
   let creating = $state<string | null>(null);
   let previews = $state<Record<string, string[][] | string>>({});
   const abs = (file: string) => folder ? `${folder}/${file}` : file;
 
-  function act(change: () => string) {
-    try { const next = change(); if (next !== text) onEdit(next); error = ''; }
+  function act(change: () => Json) {
+    try { const next = change(); if (next !== data) onEdit(next); error = ''; }
     catch (e) { error = e instanceof Error ? e.message : String(e); }
   }
   // A file is copied into the project's data/ folder, which the save creates.
@@ -41,7 +38,7 @@
       if (!chosen) return;
       const target = freeName(files, 'data', chosen.name.replace(/[\\/]/g, '') || 'data.csv');
       await api.save(abs(target), chosen.text);
-      act(() => addProfileFile(text, path, target));
+      act(() => addProfileFile(data, path, target));
       onFilesChanged?.();
     } catch (e) { error = e instanceof Error ? e.message : String(e); }
   }
@@ -49,7 +46,7 @@
     try {
       const { name, body } = newDataFile(creating ?? '', files);
       await api.save(abs(name), body);
-      act(() => addProfileFile(text, path, name));
+      act(() => addProfileFile(data, path, name));
       creating = null;
       onFilesChanged?.();
       onOpenFile?.(name);
@@ -61,7 +58,7 @@
     try { previews[file] = previewRows(await api.readFile(abs(file)), delimiter); }
     catch (e) { previews[file] = String(e); }
   }
-  const option = (i: number, key: CsvKey, value: unknown) => act(() => setCsvOption(text, path, i, key, value));
+  const option = (i: number, key: CsvKey, value: unknown) => act(() => setCsvOption(data, path, i, key, value));
   const show = (v: unknown) => v === undefined || v === null ? '' : String(v);
 </script>
 
@@ -73,23 +70,23 @@
 
   <section>
     <h4>HTTP settings</h4>
-    <SchemaForm {text} document={doc} path={[...path, 'http']} {onEdit} definition={{ $ref: '#/$defs/HttpSettings' }} />
+    <SchemaForm {data} path={[...path, 'http']} {onEdit} definition={{ $ref: '#/$defs/HttpSettings' }} />
     <div class="row">
       <span>Cookies</span>
-      <Dropdown unset={profile.cookies == null} value={show(profile.cookies)} onchange={v => act(() => { const d = parseDocument(text); if (!v) d.deleteIn([...path, 'cookies']); else placeKey(d, path, 'cookies', v === 'true'); return writeYaml(d); })} options={[{ value: '', label: 'Default (a cookie jar per user)' }, { value: 'true', label: 'A cookie jar per user' }, { value: 'false', label: 'No cookies' }]} />
+      <Dropdown unset={profile.cookies == null} value={show(profile.cookies)} onchange={v => act(() => !v ? deleteIn(data, [...path, 'cookies']) : placeKey(data, path, 'cookies', v === 'true'))} options={[{ value: '', label: 'Default (a cookie jar per user)' }, { value: 'true', label: 'A cookie jar per user' }, { value: 'false', label: 'No cookies' }]} />
     </div>
-    <SchemaForm {text} document={doc} path={[...path, 'scripts', 'timeout']} {onEdit} label="Code time limit" definition={{ anyOf: [{ $ref: '#/$defs/Duration' }, { type: 'null' }] }} />
+    <SchemaForm {data} path={[...path, 'scripts', 'timeout']} {onEdit} label="Code time limit" definition={{ anyOf: [{ $ref: '#/$defs/Duration' }, { type: 'null' }] }} />
     <p class="hint">How long a flow's code may run without awaiting something (a request, <code>vu.sleep</code>, …) before the user's iteration is stopped.</p>
   </section>
 
   <section>
-    <HeaderTable {text} path={[...path, 'headers']} title="Headers" {onEdit} />
+    <HeaderTable {data} path={[...path, 'headers']} title="Headers" {onEdit} />
     <p class="hint">Sent with every request. A flow's overrides, the request's header sets and its own headers come on top.</p>
   </section>
 
   <section>
     <h4>Variables</h4>
-    <SchemaForm {text} document={doc} path={[...path, 'variables']} {onEdit} label="variable" />
+    <SchemaForm {data} path={[...path, 'variables']} {onEdit} label="variable" />
   </section>
 
   <section>
@@ -102,10 +99,10 @@
       <div class="file">
         <div class="file-head">
           <span class="badge">{csv ? 'CSV' : 'values'}</span>
-          <input class="mono path" aria-label="File {i + 1}" value={file} onchange={e => act(() => setFilePath(text, path, i, e.currentTarget.value.trim()))} />
+          <input class="mono path" aria-label="File {i + 1}" value={file} onchange={e => act(() => setFilePath(data, path, i, e.currentTarget.value.trim()))} />
           <button class="ghost" disabled={!onOpenFile} onclick={() => onOpenFile?.(file)} title={onOpenFile ? 'Open the file in the code view' : 'Open the file from Files in the explorer'}>Edit</button>
           {#if csv}<button class="ghost" onclick={() => preview(file, options.delimiter)}>{previews[file] ? 'Hide rows' : 'Read first 10 rows'}</button>{/if}
-          <button class="ghost" aria-label="Remove {file} from the profile" title="Remove from the profile (the file stays)" onclick={() => act(() => removeProfileFile(text, path, i))}>✕</button>
+          <button class="ghost" aria-label="Remove {file} from the profile" title="Remove from the profile (the file stays)" onclick={() => act(() => removeProfileFile(data, path, i))}>✕</button>
         </div>
         {#if csv}
           <details class="csv-options" open={Object.keys(options).some(k => k !== 'file')}>
@@ -139,7 +136,7 @@
       {#if creating === null}<button onclick={() => creating = freeName(files, 'data', 'users.csv')} title="An empty CSV file with a header row in the project's data folder">Create file…</button>
       {:else}<input class="mono" aria-label="New file name" bind:value={creating} onkeydown={e => { if (e.key === 'Enter') createFile(); if (e.key === 'Escape') creating = null; }} /><button class="primary" onclick={createFile}>Create</button><button class="ghost" onclick={() => creating = null}>Cancel</button>{/if}
       {#if existing.length}
-        <Dropdown aria-label="Add a file of the project" value="" placeholder="Add an existing file…" onchange={f => { if (f) act(() => addProfileFile(text, path, f)); }} options={existing.map(f => ({ value: f, label: f }))} />
+        <Dropdown aria-label="Add a file of the project" value="" placeholder="Add an existing file…" onchange={f => { if (f) act(() => addProfileFile(data, path, f)); }} options={existing.map(f => ({ value: f, label: f }))} />
       {/if}
     </div>
   </section>

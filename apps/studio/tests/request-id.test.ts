@@ -2,7 +2,6 @@
 // recording lookups, the places that keep it in step, and the duplicate warning.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parse } from "yaml";
 import { typescriptOutline, duplicateTypeScriptStep, dropRequestId, requestIds } from "../src/lib/typescript-plan.ts";
 import { formModel } from "../src/lib/typescript-forms.ts";
 import { duplicateIds, withTypeScript } from "../src/lib/typescript-backend.ts";
@@ -41,7 +40,7 @@ test("TypeScript: the outline node's rec is filled from id or from the old rec",
 });
 
 test("TypeScript: the form shows id and rec as fields, in the recorder's place", () => {
-  const fields = (label: string) => { const m = formModel(TS, pick(TS, label))!; return parse(m.yaml).flows.flow.steps[0].request; };
+  const fields = (label: string) => { const m = formModel(TS, pick(TS, label))!; return (m.data as any).flows.flow.steps[0].request; };
   assert.equal(fields("New").id, "api-new");
   assert.equal(fields("Old").rec, "old-id");
 });
