@@ -22,11 +22,13 @@ struct Cli {
 enum Command {
     /// Write editor declarations and a TypeScript configuration for a project.
     InitTypes {
+        /// The project folder.
         #[arg(default_value = ".")]
         directory: PathBuf,
     },
     /// Open Studio in a browser for a local project.
     Studio {
+        /// The project folder or its breaktest.config.ts.
         #[arg(default_value = ".")]
         path: PathBuf,
         /// Local port; zero chooses an available port.
@@ -38,6 +40,7 @@ enum Command {
     },
     /// Serve bounded project tools over MCP stdio (stdout is protocol only).
     Mcp {
+        /// The folder the tools may read and write.
         #[arg(long, default_value = ".")]
         root: PathBuf,
         /// The project open in the editor, inside the root: its folder or breaktest.config.ts.
@@ -49,19 +52,17 @@ enum Command {
     },
     /// Print the agent guide: the project layout, the `breaktest` API how-to, the repair
     /// recipe and the API declarations.
-    Guide {
-        /// Accepted for older scripts; the guide is always the TypeScript one.
-        #[arg(long, hide = true)]
-        typescript: bool,
-    },
+    Guide {},
     /// Create agent guides and MCP configuration without overwriting existing files.
     InitAgent {
+        /// The project folder.
         #[arg(default_value = ".")]
         directory: PathBuf,
     },
     /// Check a project without running it: syntax, imports, references, files, values.
     Check {
         /// The project folder or its breaktest.config.ts, or a packed project (.btz).
+        #[arg(value_name = "PROJECT")]
         plan: PathBuf,
         /// Treat warnings as errors.
         #[arg(long)]
@@ -73,18 +74,20 @@ enum Command {
     /// Run every flow once (with `--test`, the flows of that test) and show each request.
     Validate {
         /// The project folder or its breaktest.config.ts, or a packed project (.btz).
+        #[arg(value_name = "PROJECT")]
         plan: PathBuf,
         #[command(flatten)]
         target: Target,
-        /// Wait for think time, `think` steps, transaction delays, pacing, retry waits and
-        /// `throttle` steps as a load run would. A workload's `maxRate` is never applied to a
-        /// validation run. By default a validation run skips them all and runs as fast as possible.
+        /// Wait for `vu.sleep` pauses and the waits between `vu.retry` attempts as a load run
+        /// would. By default a validation run skips them and runs as fast as possible. A
+        /// workload's `pacing` and `maxRate` never apply to a validation run.
         #[arg(long)]
         think_time: bool,
     },
     /// Run the test named by `--test` and print the results.
     Run {
         /// The project folder or its breaktest.config.ts, or a packed project (.btz).
+        #[arg(value_name = "PROJECT")]
         plan: PathBuf,
         #[command(flatten)]
         target: Target,
@@ -101,7 +104,9 @@ enum Command {
     },
     /// Convert the supported k6 subset to TypeScript; unsupported semantics are diagnosed.
     ImportK6 {
+        /// The k6 script (.js).
         script: PathBuf,
+        /// Where to write the project file (.ts). Default: next to the script, with `.ts`.
         #[arg(long)]
         out: Option<PathBuf>,
     },
@@ -137,7 +142,7 @@ enum Command {
         /// Only show what the recording contains (requests per host), as JSON.
         #[arg(long)]
         info: bool,
-        /// Name of the plan. Default: the file name.
+        /// Name of the project (`name` in defineProject). Default: the file name.
         #[arg(long)]
         name: Option<String>,
         /// Host to include; repeat for more. Default: all hosts.
@@ -169,7 +174,7 @@ enum Command {
         /// Write the pause as profile variables instead of numbers, so the think time can be
         /// changed in one place or per profile: `thinkMin` and `thinkMax` for `random` and
         /// `gaussian`, `thinkTime` for `fixed`. They hold durations such as 5s or 1500ms and are
-        /// defined in the plan's profile with the values of --min-ms/--max-ms/--fixed-ms.
+        /// defined in the project's profile with the values of --min-ms/--max-ms/--fixed-ms.
         #[arg(long)]
         think_variables: bool,
         /// Name of the variable for the shortest pause with `random` and `gaussian` (implies
@@ -184,7 +189,7 @@ enum Command {
         /// with another delay).
         #[arg(long, value_name = "NAME")]
         think_var: Option<String>,
-        /// Uploaded files: save them next to the plan, only refer to them, or keep the recorded body.
+        /// Uploaded files: save them next to the project file, only refer to them, or keep the recorded body.
         #[arg(long, value_enum, default_value_t = UploadMode::Save)]
         uploads: UploadMode,
         /// Only list the proposed correlations, as JSON, and write nothing.
@@ -217,7 +222,7 @@ enum Command {
         /// Where to write the project file (.ts). Default: print it.
         #[arg(long)]
         out: Option<PathBuf>,
-        /// Name of the plan.
+        /// Name of the project (`name` in defineProject).
         #[arg(long, default_value = "curl")]
         name: String,
     },
@@ -232,10 +237,10 @@ enum Command {
         /// Where to write the project file (.ts).
         #[arg(long, default_value = "breaktest.config.ts")]
         out: PathBuf,
-        /// Also keep the recording as HAR here. Default: beside the plan, with `.har`.
+        /// Also keep the recording as HAR here. Default: beside the project file, with `.har`.
         #[arg(long)]
         har: Option<PathBuf>,
-        /// Name of the plan.
+        /// Name of the project (`name` in defineProject).
         #[arg(long, default_value = "Recorded")]
         name: String,
         /// Record only this host (or `.example.com` for a domain); repeat for more.
@@ -264,19 +269,23 @@ enum Command {
     /// check and validate open directly.
     Pack {
         /// The project folder or its breaktest.config.ts.
+        #[arg(value_name = "PROJECT")]
         plan: PathBuf,
         /// Where to write. Default: next to the project's breaktest.config.ts, with `.btz`.
         #[arg(short, long)]
         output: Option<PathBuf>,
-        /// Also pack files matching this glob, relative to the plan folder (for paths a plan
-        /// builds at run time); repeat for more.
+        /// Also pack the project files matching this glob, relative to the project folder:
+        /// `recorded/*` for the recordings, or files a flow builds the path of at run time.
+        /// Repeat for more.
         #[arg(long = "include", value_name = "GLOB")]
         include: Vec<String>,
-        /// Pack this parameter file; running the archive starts from its values. Values from
-        /// --param and the environment are never packed.
+        /// Evaluate the configuration with this parameter file (JSON name/value mapping), so
+        /// `env(...)` gives its values; the archive runs with them. `--param` on a run of the
+        /// archive does not change them.
         #[arg(long, value_name = "FILE")]
         params: Option<PathBuf>,
-        /// Pack files that look like private keys or certificates.
+        /// Pack files that look like private keys or certificates (a client certificate);
+        /// a warning names each one. Secret values (`--secret`) are never packed.
         #[arg(long)]
         include_secrets: bool,
     },
@@ -310,7 +319,7 @@ struct Store {
     response_bodies: bool,
 }
 
-/// Change the load without editing the plan.
+/// Change the load without editing the project.
 #[derive(clap::Args)]
 struct Load {
     /// Closed flows of the test: this many users (replaces their `stages`).
@@ -362,8 +371,9 @@ struct Target {
     /// Accept `stop` on stdin: cancel validation, or drain load-test iterations, then flush results.
     #[arg(long)]
     control: bool,
-    /// Override every flow's `onError` for this execution. `stop` ends the iteration.
-    #[arg(long, value_parser = ["continue", "stop", "nextIteration", "stopUser", "stopTest"])]
+    /// Override every flow's `onError` for this run: `continue`, `stop` (end the iteration),
+    /// `stopUser` (end the user) or `stopTest`.
+    #[arg(long, value_parser = ["continue", "stop", "stopUser", "stopTest"])]
     on_error: Option<String>,
 }
 
@@ -408,7 +418,7 @@ fn main() -> ExitCode {
                 Err(e) => { eprintln!("{e}"); ExitCode::FAILURE }
             }
         }
-        Command::Guide { typescript: _ } => {
+        Command::Guide {} => {
             let exe = std::env::current_exe().unwrap_or_else(|_| "bt".into());
             let guide = bt_agent::typescript::reference(&exe, bt_plan::typescript::MANIFEST);
             match format { Format::Text => print!("{guide}"), Format::Json => println!("{}", serde_json::json!({"guide":guide})) };
@@ -750,8 +760,11 @@ fn main() -> ExitCode {
 }
 
 fn check(plan: &std::path::Path, format: Format, strict: bool) -> ExitCode {
-    let loaded = bt_plan::check(plan);
+    let mut loaded = bt_plan::check(plan);
     let typescript = bt_plan::typescript::is_typescript(plan);
+    if typescript && !loaded.has_errors() {
+        loaded.diagnostics.extend(orphaned_recordings(plan));
+    }
     let parameters = parameters::used(&loaded);
     let errors = loaded.diagnostics.iter().filter(|d| d.severity == Severity::Error).count();
     let warnings = loaded.diagnostics.len() - errors;
@@ -790,6 +803,32 @@ fn check(plan: &std::path::Path, format: Format, strict: bool) -> ExitCode {
     if errors > 0 || (strict && warnings > 0) { ExitCode::FAILURE } else { ExitCode::SUCCESS }
 }
 
+/// A warning for every recording in the project's store that no request names, when which
+/// recordings the requests name is known without running the project. An id without a
+/// recording is no problem: ids are also plain identities.
+fn orphaned_recordings(plan: &std::path::Path) -> Vec<bt_plan::Diagnostic> {
+    let Ok(project) = bt_plan::typescript::prepare(plan) else { return vec![] };
+    let uses = project.recording_uses();
+    if !uses.certain() {
+        return vec![];
+    }
+    let dir = bt_recorder::recorded::dir_for(plan);
+    let status = bt_recorder::recorded::status(&dir, &uses.ids);
+    status
+        .orphaned
+        .iter()
+        .map(|id| bt_plan::Diagnostic {
+            severity: Severity::Warning,
+            code: "orphaned-recording",
+            message: format!("no request has the id `{id}`, so this recording is not used; delete it (Studio: Remove orphaned recordings) or give a request this id"),
+            file: dir.join(format!("{id}.json")),
+            line: 0,
+            column: 0,
+            path: String::new(),
+        })
+        .collect()
+}
+
 /// Works out where to write, creating the run when an admin token was given.
 fn writer(store: Store) -> Result<Option<bt_writer_db::Config>, String> {
     let Some(url) = store.url else { return Ok(None) };
@@ -815,7 +854,7 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
         eprintln!("--csv - cannot be combined with --events: stdout must contain only CSV");
         return ExitCode::FAILURE;
     }
-    if target.events { println!("{}", serde_json::json!({"type": "phase", "message": "Checking and compiling plan…"})); }
+    if target.events { println!("{}", serde_json::json!({"type": "phase", "message": "Checking and compiling the project…"})); }
     let inputs = match parameters::load(target.params.as_deref(), &target.parameters) {
         Ok(values) => values,
         Err(error) => { eprintln!("error: {error}"); return ExitCode::FAILURE; }
@@ -853,7 +892,7 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
     }
     bt_engine::startup::phase("plan checked");
     if loaded.has_errors() {
-        eprintln!("the plan has errors; nothing was run");
+        eprintln!("the project has errors; nothing was run");
         return ExitCode::FAILURE;
     }
     let program = match bt_engine::compile_for(&loaded, &bt_engine::Target { test: target.test.as_deref(), profile: target.profile.as_deref(), validate }) {
@@ -863,7 +902,7 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
             };
             if let Some(policy) = &target.on_error {
                 use bt_engine::program::OnError;
-                let policy = match policy.as_str() { "continue" => OnError::Continue, "stop" | "nextIteration" => OnError::NextIteration, "stopUser" => OnError::StopUser, _ => OnError::StopTest };
+                let policy = match policy.as_str() { "continue" => OnError::Continue, "stop" => OnError::NextIteration, "stopUser" => OnError::StopUser, _ => OnError::StopTest };
                 for flow in program.flows.values_mut() { flow.on_error = policy; }
             }
             // Without --test the run itself says which tests there are.

@@ -43,9 +43,15 @@ pub fn recorded_read(plan: String, id: String) -> Result<Value, String> {
 pub struct Status {
     #[serde(flatten)]
     store: recorded::Status,
-    /// The plan has errors, so which recordings it uses is not known for sure: nothing is
-    /// removed until they are fixed.
+    /// Which recordings the project uses is not known for sure (it cannot be read, or see
+    /// `uncertain`): nothing is removed until that is fixed.
     plan_errors: bool,
+    /// Requests whose `id` cannot be known without running the project, as
+    /// `file:line:column: why`.
+    uncertain: Vec<String>,
+    /// Why nothing can be removed, when `plan_errors`.
+    #[serde(skip)]
+    refusal: Option<String>,
 }
 
 /// The store as the TypeScript project at `plan` uses it. A project that cannot be read (or
@@ -53,15 +59,22 @@ pub struct Status {
 fn status(plan: &str, buffers: HashMap<String, String>) -> Status {
     let buffers = buffers.into_iter().map(|(p, t)| (PathBuf::from(p), t)).collect();
     let dir = recorded::dir_for(Path::new(plan));
+    let unreadable = || Status {
+        store: recorded::status(&dir, &[]),
+        plan_errors: true,
+        uncertain: vec![],
+        refusal: Some("The project has errors, so the recordings it uses are not known. Fix them first.".into()),
+    };
     if !bt_plan::typescript::is_typescript(Path::new(plan)) {
-        return Status { store: recorded::status(&dir, &[]), plan_errors: true };
+        return unreadable();
     }
     match bt_plan::typescript::prepare_buffers(Path::new(plan), buffers) {
         Ok(project) => {
-            let (used, dynamic) = project.recording_uses();
-            Status { store: recorded::status(&dir, &used), plan_errors: dynamic }
+            let uses = project.recording_uses();
+            let refusal = (!uses.certain()).then(|| format!("Nothing was removed: {}.", uses.reason()));
+            Status { store: recorded::status(&dir, &uses.ids), plan_errors: !uses.certain(), uncertain: uses.uncertain, refusal }
         }
-        Err(_) => Status { store: recorded::status(&dir, &[]), plan_errors: true },
+        Err(_) => unreadable(),
     }
 }
 
@@ -75,8 +88,8 @@ pub fn recorded_status(plan: String, buffers: HashMap<String, String>) -> Status
 #[tauri::command]
 pub fn recorded_clean(plan: String, buffers: HashMap<String, String>) -> Result<Vec<String>, String> {
     let status = status(&plan, buffers);
-    if status.plan_errors {
-        return Err("The plan has errors, so the recordings it uses are not known for sure. Fix them first.".into());
+    if let Some(refusal) = status.refusal {
+        return Err(refusal);
     }
     recorded::remove(Path::new(&status.store.dir), &status.store.orphaned)?;
     Ok(status.store.orphaned)
@@ -178,6 +191,29 @@ mod tests {
         recorded::save(&dir.join("recorded"), &[recording("ka1"), recording("kb2"), recording("kc3"), recording("not-a-recording")]).unwrap();
         let status = recorded_status(plan.to_string_lossy().into_owned(), HashMap::new());
         assert_eq!((status.store.orphaned, status.store.missing, status.plan_errors), (vec!["kc3".to_owned(), "not-a-recording".to_owned()], vec![], false));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// What a HAR import writes: header sets spread into `headers`. They cannot name a
+    /// recording, so the orphans are known and removable; a request whose id is not a literal
+    /// is named when removal is refused.
+    #[test]
+    fn orphans_of_an_imported_project_with_header_sets_are_removed() {
+        let (dir, plan) = store("imported");
+        let path = plan.to_string_lossy().into_owned();
+        let imported = "import { flow } from 'breaktest';\nconst browserHeaders = { accept: 'application/json', 'user-agent': 'X' };\nconst apiHeaders = { ...browserHeaders, 'x-api': '1' };\nexport default flow({}, async (vu) => {\n    await vu.get('http://localhost/a', { id: 'ka1', headers: { ...browserHeaders } });\n    await vu.post('http://localhost/b', { id: 'kb2', headers: { ...apiHeaders, 'x-token': vu.vars.token }, json: { ...{ a: 1 } } });\n});\n";
+        std::fs::write(&plan, imported).unwrap();
+        let status = recorded_status(path.clone(), HashMap::new());
+        assert_eq!((status.store.orphaned.clone(), status.plan_errors, status.uncertain.clone()), (vec!["kc3".to_owned()], false, vec![]));
+        assert_eq!(recorded_clean(path.clone(), HashMap::new()).unwrap(), ["kc3"]);
+        // An id only a run can know: nothing is removed, and the message says where.
+        let dynamic = imported.replace("{ id: 'ka1',", "{ id: vu.vars.which,");
+        let status = recorded_status(path.clone(), HashMap::from([(path.clone(), dynamic.clone())]));
+        assert!(status.plan_errors);
+        assert_eq!(status.uncertain.len(), 1, "{:?}", status.uncertain);
+        let refused = recorded_clean(path.clone(), HashMap::from([(path.clone(), dynamic)])).unwrap_err();
+        assert!(refused.contains("shop.ts:5:11") && refused.contains("id: vu.vars.which"), "{refused}");
+        assert_eq!(recorded::stored(&dir.join("shop.recorded")).len(), 2);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

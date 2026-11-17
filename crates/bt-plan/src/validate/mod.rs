@@ -51,7 +51,7 @@ pub fn validate(loaded: &mut Loaded) {
     let mut c = Checker { loaded, plan: &plan, defined: BTreeSet::new(), used: Vec::new(), has_script: false, dynamic_prefixes: Vec::new(), no_base_url: None, profiles_read: false, runtime_defined: BTreeSet::new(), pauses: Vec::new(), ids: Default::default() };
 
     if plan.version != 3 {
-        c.error(0, &at(&[], &["version"]), "unsupported-version", format!("this is plan format version 3; found version {} (see docs/PLAN-FORMAT-V3.md for what changed)", plan.version));
+        c.error(0, &at(&[], &["version"]), "unsupported-version", format!("the resolved plan data has version 3; found version {}. Plans are TypeScript projects now: pack the project again with this engine (see docs/TYPESCRIPT.md)", plan.version));
     }
     if !plan.include.is_empty() {
         c.error(0, &at(&[], &["include"]), "include", "`include` lists the files of a project in the old text format, which is no longer supported; a TypeScript project imports its modules");

@@ -95,6 +95,10 @@ fn rules_find_values_and_later_requests_use_the_variable() {
     let converted = har::convert(&parsed, &generic);
     let all = requests(&converted.plan);
     assert!(all[4]["path"] == "/api/orders/${orderId}" && all[3]["extract"]["orderId"]["jsonpath"] == "$.order.orderId", "{:#}", converted.plan);
+    // A variable in the address: the request is named after the recorded path, so the results
+    // keep one row whatever the value. Without one, the path is the name and none is written.
+    assert_eq!(all[4]["name"], "/api/orders/ORD-778899", "{:#}", converted.plan);
+    assert!(!all[3].contains_key("name") && !all[0].contains_key("name"), "{:#}", converted.plan);
     assert_eq!(check(&converted.plan), Vec::<String>::new());
 
     // Switching one off by id, and all rules off.

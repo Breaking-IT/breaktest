@@ -262,7 +262,7 @@ fn runtime_scripts_share_module_initialization_and_preserve_inputs_and_source() 
     }
     assert_eq!(
         project.recording_uses(),
-        (vec!["a".into(), "b".into(), "c".into()], false)
+        typescript::RecordingUses { ids: vec!["a".into(), "b".into(), "c".into()], uncertain: vec![] }
     );
 }
 
@@ -360,9 +360,50 @@ fn request_ids_are_read_as_id_or_the_old_rec() {
     let f = Fixture::new();
     f.write("breaktest.config.ts", "import {flow} from 'breaktest'; export default flow({}, async vu => { await vu.get('/a', {id: 'a'}); await vu.get('/b', {rec: 'b'}); await vu.get('/c', {json: {id: 'not-a-request'}}); });");
     let project = typescript::prepare(&f.0).unwrap();
-    let (mut ids, dynamic) = project.recording_uses();
+    let uses = project.recording_uses();
+    let mut ids = uses.ids.clone();
     ids.sort();
-    assert_eq!((ids, dynamic), (vec!["a".to_owned(), "b".to_owned()], false));
+    assert_eq!((ids, uses.certain()), (vec!["a".to_owned(), "b".to_owned()], true));
+}
+
+#[test]
+fn spreads_inside_headers_query_or_json_leave_the_recordings_in_use_known() {
+    let f = Fixture::new();
+    f.write("shared/headers.ts", "export const browserHeaders = { accept: 'text/html' };\nexport const apiHeaders = { ...browserHeaders, accept: 'application/json' };\n");
+    f.write("breaktest.config.ts", "import {flow} from 'breaktest';\nimport {apiHeaders, browserHeaders} from './shared/headers';\nconst base = {q: '1'};\nexport default flow({}, async vu => {\n  await vu.get('/a', {id: 'a', headers: {...browserHeaders}});\n  await vu.post('/b', {id: `b`, headers: {...apiHeaders, 'x-token': vu.vars.t}, query: {...base}, json: {...vu.state, [vu.vars.k]: 1}});\n  await vu.get('/c');\n});\n");
+    let uses = typescript::prepare(&f.0).unwrap().recording_uses();
+    assert_eq!(uses, typescript::RecordingUses { ids: vec!["a".into(), "b".into()], uncertain: vec![] });
+}
+
+#[test]
+fn options_spread_from_a_constant_object_are_read_through() {
+    let f = Fixture::new();
+    f.write("shared/options.ts", "export const loginOptions = { id: 'login', headers: { accept: 'application/json' } };\n");
+    f.write("breaktest.config.ts", "import {flow} from 'breaktest';\nimport {loginOptions} from './shared/options';\nconst common = {rec: 'old'};\nconst home = {...common, name: 'Home'};\nexport default flow({}, async vu => {\n  const local = {id: 'local'};\n  await vu.post('/login', {...loginOptions, json: {}});\n  await vu.get('/', home);\n  await vu.get('/l', {...local} as const);\n  await vu.request('GET', '/x', loginOptions);\n});\n");
+    let uses = typescript::prepare(&f.0).unwrap().recording_uses();
+    assert!(uses.certain(), "{uses:?}");
+    assert_eq!(uses.ids, ["login", "old", "local", "login"]);
+}
+
+#[test]
+fn an_id_only_a_run_can_know_names_the_request() {
+    let cases = [
+        ("await vu.get('/a', {id: vu.vars.which});", "id: vu.vars.which"),
+        ("await vu.get('/a', {...options()});", "...options()"),
+        ("await vu.get('/a', {[key]: 'x'});", "[key]"),
+        ("await vu.get('/a', made);", "made"),
+        ("await vu.get('/a', changed);", "changed"),
+        ("await vu.get(...args);", "spread"),
+    ];
+    for (request, shown) in cases {
+        let f = Fixture::new();
+        f.write("flows/f.ts", &format!("import {{flow, type VU}} from 'breaktest';\nconst options = () => ({{id: 'x'}});\nconst key = 'id';\nconst args = ['/a'] as const;\nconst changed = {{id: 'a'}};\nchanged.id = 'b';\nexport default flow({{}}, async (vu: VU) => {{\n  const made = options();\n  {request}\n}});\n"));
+        f.write("breaktest.config.ts", "import f from './flows/f';\nexport default f;\n");
+        let uses = typescript::prepare(&f.0).unwrap().recording_uses();
+        assert_eq!(uses.uncertain.len(), 1, "{request}: {uses:?}");
+        assert!(uses.uncertain[0].starts_with("flows/f.ts:9:9: ") && uses.uncertain[0].contains(shown), "{request}: {:?}", uses.uncertain);
+        assert!(uses.reason().contains("flows/f.ts:9:9"), "{}", uses.reason());
+    }
 }
 
 #[test]

@@ -3044,6 +3044,16 @@
           "description": "Go on with the next step.",
           "type": "string",
           "const": "continue"
+        },
+        {
+          "description": "End the user: it starts no further iteration.",
+          "type": "string",
+          "const": "stopUser"
+        },
+        {
+          "description": "End the test.",
+          "type": "string",
+          "const": "stopTest"
         }
       ]
     },

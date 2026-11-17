@@ -37,21 +37,52 @@ fn pack_then_check_validate_and_run_the_archive_of_a_typescript_project() {
         "import { flow } from 'breaktest';\nexport default flow({ name: 'main' }, async (vu) => {\n  const row = vu.csv('data/users.csv');\n  await vu.get(`/${vu.vars.env}/${row.name}`, { name: 'Home' });\n});\n",
     )
     .unwrap();
-    // The configuration is evaluated when it is packed: `env` gives its fallback then.
+    // The configuration is evaluated when it is packed: `env` gives the --params value then.
     std::fs::write(
         dir.join("breaktest.config.ts"),
         format!("import {{ defineProject, env }} from 'breaktest';\nimport main from './flows/main';\nexport default defineProject({{\n  name: 'Shop',\n  profiles: {{ local: {{ http: {{ baseUrl: 'http://{address}' }}, variables: {{ env: env('env', 'staging') }} }} }},\n  tests: {{ smoke: {{ duration: '1m', profile: 'local', flows: [{{ flow: main, loops: 1 }}] }} }},\n}});\n"),
     )
     .unwrap();
-    // A TypeScript project packs no parameter file: nothing is written.
-    let refused = bt(&["pack".as_ref(), dir.as_os_str(), "--params".as_ref(), dir.join("staging.json").as_os_str()]);
-    assert!(!refused.status.success());
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("--params"), "{}", String::from_utf8_lossy(&refused.stderr));
+    std::fs::write(dir.join("staging.json"), r#"{"env": "acc"}"#).unwrap();
+    std::fs::create_dir_all(dir.join("recorded")).unwrap();
+    std::fs::write(dir.join("recorded/home.json"), r#"{"version": 1, "id": "home"}"#).unwrap();
+    std::fs::write(dir.join("recorded/home.response.body"), "ok").unwrap();
+    std::fs::create_dir_all(dir.join("keys")).unwrap();
+    std::fs::write(dir.join("keys/client.pem"), "-----BEGIN PRIVATE KEY-----\n").unwrap();
     let archive = dir.join("breaktest.config.btz");
+    let stderr = |output: &std::process::Output| String::from_utf8_lossy(&output.stderr).into_owned();
+    // An --include pattern stays inside the project folder; a key is packed only on request.
+    let outside = bt(&["pack".as_ref(), dir.as_os_str(), "--include".as_ref(), "../*".as_ref()]);
+    assert!(!outside.status.success() && stderr(&outside).contains("inside the project folder"), "{}", stderr(&outside));
+    let key = bt(&["pack".as_ref(), dir.as_os_str(), "--include".as_ref(), "keys/*".as_ref()]);
+    assert!(!key.status.success() && stderr(&key).contains("--include-secrets"), "{}", stderr(&key));
     assert!(!archive.exists());
-    let packed = bt(&["pack".as_ref(), dir.as_os_str()]);
+    let with_key = dir.join("with-key.btz");
+    let packed = bt(&["pack".as_ref(), dir.as_os_str(), "--include".as_ref(), "keys/*".as_ref(), "--include-secrets".as_ref(), "-o".as_ref(), with_key.as_os_str()]);
+    assert!(packed.status.success() && stderr(&packed).contains("warning: keys/client.pem looks like a private key"), "{}", stderr(&packed));
+    assert!(bt_plan::archive::Archive::open(&with_key).unwrap().get("keys/client.pem").is_some());
+    std::fs::remove_file(&with_key).unwrap();
+    #[cfg(unix)]
+    {
+        let elsewhere = std::env::temp_dir().join(format!("bt-cli-pack-outside-{}.json", std::process::id()));
+        std::fs::write(&elsewhere, "{}").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, dir.join("recorded/link.json")).unwrap();
+        let link = bt(&["pack".as_ref(), dir.as_os_str(), "--include".as_ref(), "recorded/*".as_ref()]);
+        assert!(!link.status.success() && stderr(&link).contains("leads outside the project folder"), "{}", stderr(&link));
+        std::fs::remove_file(dir.join("recorded/link.json")).unwrap();
+        std::fs::remove_file(elsewhere).unwrap();
+    }
+    assert!(!archive.exists());
+    // --params: the configuration is evaluated with the file's values; --include adds the
+    // recordings.
+    let packed = bt(&["pack".as_ref(), dir.as_os_str(), "--params".as_ref(), dir.join("staging.json").as_os_str(), "--include".as_ref(), "recorded/*".as_ref()]);
     assert!(packed.status.success(), "{}", String::from_utf8_lossy(&packed.stderr));
     assert_eq!(String::from_utf8_lossy(&packed.stdout).trim(), archive.display().to_string());
+    let opened = bt_plan::archive::Archive::open(&archive).unwrap();
+    assert_eq!(opened.get("recorded/home.json").map(|b| b.to_vec()), Some(br#"{"version": 1, "id": "home"}"#.to_vec()));
+    assert!(opened.get("recorded/home.response.body").is_some() && opened.get("keys/client.pem").is_none());
+    std::fs::remove_dir_all(dir.join("recorded")).unwrap();
+    std::fs::remove_dir_all(dir.join("keys")).unwrap();
     // The archive holds all it needs: the sources and the data file are gone.
     std::fs::remove_file(dir.join("breaktest.config.ts")).unwrap();
     std::fs::remove_dir_all(dir.join("flows")).unwrap();
@@ -71,7 +102,7 @@ fn pack_then_check_validate_and_run_the_archive_of_a_typescript_project() {
     assert!(String::from_utf8_lossy(&unnamed.stderr).contains("pass --test") && String::from_utf8_lossy(&unnamed.stderr).contains("`smoke`"), "{}", String::from_utf8_lossy(&unnamed.stderr));
     let run = bt(&["run".as_ref(), archive.as_os_str(), "--test".as_ref(), "smoke".as_ref(), "--quiet".as_ref()]);
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
-    assert_eq!(*seen.lock().unwrap(), ["GET /staging/ann HTTP/1.1", "GET /staging/ann HTTP/1.1"]);
+    assert_eq!(*seen.lock().unwrap(), ["GET /acc/ann HTTP/1.1", "GET /acc/ann HTTP/1.1"]);
 
     // Packing an archive, or a YAML plan, writes nothing and fails.
     let before = std::fs::read(&archive).unwrap();

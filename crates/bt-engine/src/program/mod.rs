@@ -264,6 +264,8 @@ pub fn compile_for(loaded: &Loaded, target: &Target) -> Result<Program, Vec<Stri
         let on_error = match flow.on_error.unwrap_or_default() {
             m::OnError::Stop => OnError::NextIteration,
             m::OnError::Continue => OnError::Continue,
+            m::OnError::StopUser => OnError::StopUser,
+            m::OnError::StopTest => OnError::StopTest,
         };
         flows.insert(id.clone(), Flow { name: flow.name.clone().unwrap_or_else(|| id.clone()), setup, teardown, steps, profile: profile.map(str::to_owned), variables, cookies, on_error });
     }

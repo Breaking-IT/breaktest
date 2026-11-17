@@ -81,14 +81,14 @@ The [TypeScript guide](docs/TYPESCRIPT.md) explains the whole API. The reference
 | Command | What it does |
 |---|---|
 | `bt check <project>` | Static check without running: syntax, imports, references, files, values. `--format json` for tools, `--strict` fails on warnings, `--typecheck` also runs the project's `tsc --noEmit` |
-| `bt validate <project>` | Runs every flow once (with `--test`, the flows of that test) and shows each request. Waits and think time are skipped unless `--think-time` |
+| `bt validate <project>` | Runs every flow once (with `--test`, the flows of that test) and shows each request. `vu.sleep` pauses and `vu.retry` waits are skipped unless `--think-time`; pacing and `maxRate` never apply |
 | `bt run <project> --test <name>` | Runs the test and prints the results. Overrides: `--users`, `--ramp-up`, `--duration`, `--rate`, `--workload`, `--profile`, `--on-error`, `--workers` |
 | `bt import-har <file.har>` | Creates a TypeScript project from a browser or recorder HAR file. `--info` lists its hosts; `--into <project>` adds it as a new flow of an existing project |
 | `bt import-curl '<curl …>'` | Creates a project from curl commands ("Copy as cURL") |
 | `bt import-jmx <plan.jmx>` | Creates a project from a JMeter or BreakTest test plan; the report lists what needs review |
 | `bt import-k6 <script.js>` | Converts a bounded subset of k6; unsupported semantics are diagnosed, not guessed |
 | `bt record` | Records through a local proxy (HTTP/1.1 and HTTP/2, local certificate authority) into a project; type a name and Enter to start a transaction |
-| `bt pack <project>` | Packs a project and every file it reads into one `.btz` archive that `check`, `validate` and `run` open directly |
+| `bt pack <project>` | Packs a project and every file it reads into one `.btz` archive that `check`, `validate` and `run` open directly. `--include <glob>` adds project files (`recorded/*`), `--params file.json` evaluates the configuration with those values, `--include-secrets` allows key and certificate files |
 | `bt studio <project>` | Serves Studio for a local project in the browser |
 | `bt init-types [dir]` | Writes editor declarations and `tsconfig.json` without overwriting files |
 | `bt mcp`, `bt guide`, `bt init-agent` | The agent server over MCP stdio, the agent guide, and the agent files for a project (see Coding agents) |
