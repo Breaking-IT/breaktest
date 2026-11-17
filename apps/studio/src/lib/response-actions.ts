@@ -286,7 +286,14 @@ export type RequestEdit = { target: RequestTarget; add?: RequestAddition; show?:
 export type RequestEditResult = { ok: boolean; message: string };
 /** What a response view can do with a selection: add to the request, and show the tab the
  * addition went to. */
-export type ResponseActions = { add: (addition: RequestAddition) => Promise<RequestEditResult>; show?: (tab: "Assertions" | "Extractors") => void };
+export type ResponseActions = {
+  add: (addition: RequestAddition) => Promise<RequestEditResult>;
+  show?: (tab: "Assertions" | "Extractors") => void;
+  /** Opens the builder of that tab with what the selection proposes (the request form only). */
+  pick?: (pick: { selection: ResponseSelection | { part: "headerName"; name: string }; text: string }, tab: "Assertions" | "Extractors") => void;
+  /** The request is TypeScript: values are written as text, not as templates (no `$$`). */
+  typescript?: boolean;
+};
 
 /** The actions for a request of a validation run, sent on as plain edits; none for a
  * transaction or a sample without its place in the plan. */
@@ -418,6 +425,7 @@ const short = (text: string, max = 40) => { const one = text.replace(/\s+/g, " "
  * `$$` a `$`, so every `$` is doubled (`contains`, `equals` and header checks are templates;
  * regular expressions without `${` and JSONPaths are not). */
 export const templateLiteral = (text: string): string => text.replace(/\$/g, () => "$$");
+const templateText = templateLiteral;
 
 /** The text a body selection checks with `contains`: the raw text it stands for, or null when
  * the shown text does not occur in the raw body. */
@@ -426,7 +434,8 @@ export function bodyContainsText(selection: Extract<ResponseSelection, { part: "
   return selection.end > selection.start ? selection.body.slice(selection.start, selection.end) : null;
 }
 
-export function assertionFor(selection: ResponseSelection | { part: "headerName"; name: string }, text: string): RequestAddition | null {
+export function assertionFor(selection: ResponseSelection | { part: "headerName"; name: string }, text: string, typescript = false): RequestAddition | null {
+  const templateLiteral = (value: string) => (typescript ? value : templateText(value));
   if (selection.part === "headerName") return { kind: "assert", value: { header: { name: selection.name } }, label: `Add assertion: header ${selection.name} is present` };
   if (selection.part === "status") return { kind: "assert", value: { status: selection.status }, label: `Add assertion: status ${selection.status}` };
   if (selection.part === "header") {
@@ -526,6 +535,28 @@ export function applyAddition(text: string, path: (string | number)[], addition:
 }
 
 // ---- From what is on screen to what the response has ---------------------------------------
+
+/** A selection of a head as the right-click menu reads it. Spaces and line breaks at its ends
+ * are left out (a triple-click takes the line break too); a selection of a header's name and
+ * value is its value; one of the name and the colon is the name. Null when it spans lines. */
+export function menuHeadSelection(head: string, start: number, end: number): ResponseSelection | { part: "headerName"; name: string } | null {
+  while (start < end && /\s/.test(head[start])) start++;
+  while (end > start && /\s/.test(head[end - 1])) end--;
+  if (end <= start) return null;
+  const direct = selectionInHead(head, start, end);
+  if (direct) return direct;
+  const lineStart = head.lastIndexOf("\n", start - 1) + 1;
+  let lineEnd = head.indexOf("\n", start);
+  if (lineEnd < 0) lineEnd = head.length;
+  if (end > lineEnd) return null;
+  const line = head.slice(lineStart, lineEnd).replace(/\r$/, "");
+  const colon = line.indexOf(":", line.startsWith(":") ? 1 : 0);
+  if (colon < 0) return null;
+  const rest = line.slice(colon + 1);
+  const valueStart = lineStart + colon + 1 + (rest.length - rest.trimStart().length);
+  if (end <= valueStart) return { part: "headerName", name: line.slice(0, colon).trim() };
+  return selectionInHead(head, Math.max(start, valueStart), end);
+}
 
 /** A selection `start`–`end` in a head as shown (`HTTP/1.1 200 OK` or `:status: 200`, then
  * `Name: value` lines): the status, a header's value (offsets in the value), or a header's name;

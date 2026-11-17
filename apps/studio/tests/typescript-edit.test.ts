@@ -28,7 +28,7 @@ const pick = (text: string, label: string) => nodes(text).find((n) => n.label ==
 const clean = (text: string) => assert.equal(typescriptOutline(text).diagnostics.length, 0, text);
 
 test("removing a step takes its comments and keeps the neighbours' comments", () => {
-  const { text, at } = removeTypeScriptStep(source, source, pick(source, "Sleep \"1s\""));
+  const { text, at } = removeTypeScriptStep(source, source, pick(source, "Sleep"));
   clean(text);
   assert.ok(!text.includes("vu.sleep") && !text.includes("wait a moment") && !text.includes("// think"));
   assert.ok(text.includes("// landing") && text.includes("// open the shop") && text.includes("// recorded"));
@@ -63,7 +63,7 @@ test("a duplicate follows the original, without its recording id, and keeps layo
   const copy = nodeFrom(typescriptOutline(text).outline, "", at, "request")!;
   assert.equal(copy.label, "X");
   assert.ok((copy as any).source.start > pick(source, "X").source.end);
-  const sleep = duplicateTypeScriptStep(source, source, pick(source, "Sleep \"1s\""));
+  const sleep = duplicateTypeScriptStep(source, source, pick(source, "Sleep"));
   clean(sleep.text);
   assert.equal(sleep.text.split("vu.sleep").length, 3);
   const transaction = duplicateTypeScriptStep(source, source, pick(source, "Checkout"));
@@ -82,7 +82,7 @@ test("a duplicate of a parallel branch is another branch; a declaring step is re
 });
 
 test("steps are added before, after and inside, as statements or as branches", () => {
-  for (const [kind, label] of [["request", "New request"], ["think", 'Sleep "1s"'], ["transaction", "New transaction"], ["parallel", "Parallel"]] as const) {
+  for (const [kind, label] of [["request", "New request"], ["think", "Sleep"], ["transaction", "New transaction"], ["parallel", "Parallel"]] as const) {
     const added = addTypeScriptStep(source, source, pick(source, "X"), kind, "before");
     clean(added.text);
     const tree = typescriptOutline(added.text).outline, outline = tree[0].children;
@@ -174,7 +174,7 @@ test("inside an if adds to its then-block, inside Else to the else-block", () =>
   const elseGroup = node.children[1];
   const inElse = addTypeScriptStep(branchy, branchy, elseGroup, "think", "inside");
   clean(inElse.text);
-  assert.deepEqual(branches(inElse.text), [["T1", "T2"], ["E1", "Sleep \"1s\""]]);
+  assert.deepEqual(branches(inElse.text), [["T1", "T2"], ["E1", "Sleep"]]);
   assert.ok(canInsert(node) && accepts(pick(branchy, "T1"), node, "inside") && accepts(pick(branchy, "End"), node, "inside"));
 });
 

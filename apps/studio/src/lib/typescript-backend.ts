@@ -1,5 +1,5 @@
 import type { Backend, Checked, OutlineNode } from "./backend.ts";
-import { isTypeScript, typescriptOutline, type TypeScriptNode } from "./typescript-plan.ts";
+import { isTypeScript, projectVariables, resolveSleeps, typescriptOutline, type TypeScriptNode } from "./typescript-plan.ts";
 import ts from "typescript";
 
 function resolve(from: string, relative: string): string {
@@ -33,12 +33,13 @@ export function withTypeScript(api: Backend): Backend {
     if (!isTypeScript(path)) return api.check(path,buffers);
     const seen=new Set<string>(), outline:OutlineNode[]=[], diagnostics:Checked['diagnostics']=[], tests:Checked['tests']=[];
     const rootDir=path.slice(0,path.lastIndexOf('/'));
+    const variables:Record<string,string>={};
     const imports=new Map<string,Map<string,{file:string;exportName:string}>>();
     async function read(file:string, required=true):Promise<void> {
       if(seen.has(file))return; seen.add(file);
       let text:string;
       try { text=buffers[file] ?? await api.readFile(file); } catch(error) { if(required)diagnostics.push({severity:'error',code:'ts-import',message:String(error),file,line:1,column:1,path:''}); return; }
-      const checked=typescriptOutline(text,file);
+      const checked=typescriptOutline(text,file); Object.assign(variables,projectVariables(text,file));
       const relative=file===path?'':file.startsWith(rootDir+'/')?file.slice(rootDir.length+1):file;
       const stamp=(nodes:OutlineNode[]):OutlineNode[]=>nodes.map(n=>({...n,file:relative,detail:n.kind==='flow'?`${relative||file.split('/').at(-1)}#${n.detail}`:n.detail,children:stamp(n.children)}));
       outline.push(...stamp(checked.outline)); diagnostics.push(...checked.diagnostics); tests.push(...checked.tests);
@@ -58,6 +59,7 @@ export function withTypeScript(api: Backend): Backend {
       }
     }
     await read(path);
+    resolveSleeps(outline,variables);
     diagnostics.push(...duplicateIds(outline, path, rootDir));
     const fragments=outline.filter(n=>n.kind==='fragment');
     const expand=(nodes:OutlineNode[],ancestors:Set<string>):OutlineNode[]=>nodes.map(node=>{

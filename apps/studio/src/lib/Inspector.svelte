@@ -21,10 +21,22 @@
   import { applyAddition, type ResponseActions } from "./response-actions";
   import { onRequestTab } from "./inspector-tab";
   import { untrack } from "svelte";
+  import ResponseRules from "./ResponseRules.svelte";
+  import { lastSampleFor, responseFromRecorded, responseFromSample, type PreviewResponse } from "./rule-preview";
+  import { literalAccess, yamlLiteralUses, yamlUseVariable, type LiteralAccess } from "./literal-use";
+  import type { PickedPart } from "./rule-builder";
 
-  let { node, text, onEdit, api, planPath, outline = [], planText = text, folder = "", files = [], onOpenFile = () => {}, onSelectPath = () => {}, onFilesChanged, typescript = false }: {
+  let { node, text, onEdit, api, planPath, outline = [], planText = text, folder = "", files = [], onOpenFile = () => {}, onSelectPath = () => {}, onFilesChanged, typescript = false, validationSamples = [], validationSample, validationStale = false, literals }: {
     /** The step is TypeScript shown in plan form: only what TypeScript steps have is offered. */
     typescript?: boolean;
+    /** The results of the last validation run: a request's last response is tested against too. */
+    validationSamples?: readonly unknown[];
+    /** The request's last validation response, when the caller found it (TypeScript). */
+    validationSample?: Parameters<typeof responseFromSample>[0] | null;
+    /** The plan changed since the validation run. */
+    validationStale?: boolean;
+    /** Later requests that send an extracted value (TypeScript gives its own; YAML is read here). */
+    literals?: LiteralAccess;
     api: Backend; planPath: string; node: OutlineNode | null; text: string; onEdit: (text: string) => void;
     /** The explorer's nodes: flows, header sets and profiles of the whole project. */
     outline?: OutlineNode[];
@@ -76,8 +88,14 @@
   $effect(() => { if (!requestTabs.includes(requestTab) || (tabDisabled(requestTab) && recorded?.error)) requestTab = "Parameters"; });
   // The results ask for a tab after adding an assertion or an extractor.
   $effect(() => onRequestTab((tab) => { requestTab = tab; }));
+  /** A pick handed from the right-click menu to a builder. */
+  let pendingPick = $state<{ tab: "Assertions" | "Extractors"; pick: PickedPart; n: number } | null>(null);
+  /** The raw schema form instead of the builder, per tab. */
+  let asForm = $state({ Assertions: false, Extractors: false });
   /** Right-click on the recorded response: added to this request as the form tabs would. */
   const responseActions: ResponseActions = {
+    get typescript() { return typescript; },
+    pick: (pick, tab) => { asForm[tab] = false; requestTab = tab; pendingPick = { tab, pick, n: (pendingPick?.n ?? 0) + 1 }; },
     add: async (addition) => {
       try {
         const done = applyAddition(text, base, addition);
@@ -87,6 +105,49 @@
     },
     show: (tab) => { requestTab = tab; },
   };
+  // ---- The builders of the Assertions and Extractors tabs ------------------------------------
+  const sample = $derived(node?.kind === "request" ? (validationSample !== undefined ? validationSample : lastSampleFor(validationSamples, rec ? { id: rec } : { path: node.path })) : null);
+  const previewResponses = $derived.by((): PreviewResponse[] => {
+    const out: PreviewResponse[] = [];
+    if (recorded?.read) out.push(responseFromRecorded(recorded.read));
+    if (sample) out.push(responseFromSample(sample, validationStale ? "Last validation (before edits)" : "Last validation"));
+    return out;
+  });
+  const yamlLiterals = literalAccess(() => text, (next) => onEdit(next), (current, literal) => yamlLiteralUses(current, base, literal), (current, literal, name) => yamlUseVariable(current, base, literal, name));
+  const checks = $derived.by(() => { const list = get("assert"); return Array.isArray(list) ? list : []; });
+  function setCheck(index: number, value: unknown) { edit((next) => next.setIn([...base, "assert", index], next.createNode(value))); }
+  function setExtractor(from: string | null, name: string, value: unknown) {
+    edit((next) => {
+      const map = next.getIn([...base, "extract"], true);
+      const pair = from === null || !isMap(map) ? undefined : map.items.find((p) => String((p.key as { value?: unknown })?.value ?? p.key) === from);
+      if (pair) { (pair.key as { value: unknown }).value = name; pair.value = next.createNode(value); }
+      else if (isMap(map)) map.set(name, next.createNode(value));
+      else next.setIn([...base, "extract"], next.createNode({ [name]: value }));
+    });
+  }
+
+  // ---- The name, edited in the title -------------------------------------------------------
+  let titleEditing = $state(false), titleDraft = $state("");
+  let titleInput = $state<HTMLInputElement>();
+  const nameEditable = $derived(!!node && ["request", "transaction", "sample"].includes(node.kind));
+  const currentName = $derived(nameEditable ? show(get("name")) : "");
+  function startTitle() { titleDraft = currentName; titleEditing = true; queueMicrotask(() => { titleInput?.focus(); titleInput?.select(); }); }
+  function saveTitle() {
+    if (!titleEditing) return;
+    titleEditing = false;
+    const next = titleDraft.trim();
+    if (next === currentName) return;
+    // A transaction needs its name; a request without one is named after its path.
+    if (!next && node?.kind === "transaction") return;
+    set(node?.kind === "request" && next === defaultName ? "" : next, "name");
+  }
+  function titleKeys(event: KeyboardEvent) {
+    if (event.key === "Enter") { event.preventDefault(); saveTitle(); }
+    else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); titleEditing = false; }
+  }
+  $effect(() => { void shownKeyOf(node); titleEditing = false; });
+  function shownKeyOf(n: OutlineNode | null) { return n ? `${n.file ?? ""}:${n.path.join("/")}` : ""; }
+
   function tabKeys(event: KeyboardEvent) {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
@@ -249,7 +310,13 @@
   {:else}
     <header>
       <span class="kind">{node.kind}</span>
-      <span class="title">{node.label}</span>
+      {#if nameEditable && titleEditing}
+        <input class="title title-input" bind:this={titleInput} bind:value={titleDraft} aria-label="Name" placeholder={node.kind === "request" ? `${show(get("method")) || "GET"} ${defaultName}` : "Name"} onkeydown={titleKeys} onblur={saveTitle} />
+      {:else if nameEditable}
+        <button class="title title-button" class:placeholder={!currentName} title={node.kind === "request" ? "The name in the results; click to rename (empty: the path)" : "Click to rename"} onclick={startTitle}>{currentName || (node.kind === "request" ? `${show(get("method")) || "GET"} ${defaultName}` : node.label)}</button>
+      {:else}
+        <span class="title">{node.label}</span>
+      {/if}
       <span class="dim">line {node.line}</span>
     </header>
 
@@ -272,7 +339,6 @@
         />
         <input class="grow mono" value={show(get(target_kind))} placeholder={target_kind === "path" ? "/api/…" : "https://…"} onchange={(e) => set(e.currentTarget.value, target_kind)} />
       </div>
-      <label><span>Name</span><input value={show(get("name"))} placeholder={defaultName || "shown in the results"} title="Name in the results; the path when empty" onchange={(e) => set(e.currentTarget.value === defaultName ? "" : e.currentTarget.value, "name")} /></label>
 
       <div class="request-tabs" role="tablist" aria-label="Request settings">
         {#each requestTabs as tab}
@@ -326,12 +392,22 @@
 
       </div>
       <div class="tab-panel" role="tabpanel" id="request-panel-Assertions" aria-labelledby="request-tab-Assertions" hidden={requestTab !== "Assertions"}>
-      <SchemaForm {text} path={[...base,"assert"]} {onEdit} label="Assertion"/>
-      <small class="dim">Each assertion can combine checks. Status checks replace the default failure rule for HTTP 4xx/5xx.</small>
+      {#if asForm.Assertions}
+        <button class="ghost back" onclick={() => (asForm.Assertions = false)}>← Back to the builder</button>
+        <SchemaForm {text} path={[...base,"assert"]} {onEdit} label="Assertion"/>
+        <small class="dim">Each assertion can combine checks. Status checks replace the default failure rule for HTTP 4xx/5xx.</small>
+      {:else if requestTab === "Assertions"}
+        <ResponseRules kind="assert" {checks} responses={previewResponses} dialect={typescript ? "typescript" : "yaml"} onAddCheck={(value) => addItem(value, "assert")} onSetCheck={setCheck} onRemoveCheck={(i) => remove("assert", i)} onSetExtractor={setExtractor} onRemoveExtractor={(name) => remove("extract", name)} confirm={(message) => api.confirm(message)} pending={pendingPick} onPendingDone={() => (pendingPick = null)} onEditAsForm={() => (asForm.Assertions = true)} />
+      {/if}
       </div>
       <div class="tab-panel" role="tabpanel" id="request-panel-Extractors" aria-labelledby="request-tab-Extractors" hidden={requestTab !== "Extractors"}>
-      <SchemaForm {text} path={[...base,"extract"]} {onEdit} label="Extractor"/>
-      <small class="dim">Extractors run in order. Use Source to read headers, URL, status or a previously extracted variable.</small>
+      {#if asForm.Extractors}
+        <button class="ghost back" onclick={() => (asForm.Extractors = false)}>← Back to the builder</button>
+        <SchemaForm {text} path={[...base,"extract"]} {onEdit} label="Extractor"/>
+        <small class="dim">Extractors run in order. Use Source to read headers, URL, status or a previously extracted variable.</small>
+      {:else if requestTab === "Extractors"}
+        <ResponseRules kind="extract" {checks} extractors={entries("extract")} responses={previewResponses} dialect={typescript ? "typescript" : "yaml"} onAddCheck={(value) => addItem(value, "assert")} onSetCheck={setCheck} onRemoveCheck={(i) => remove("assert", i)} onSetExtractor={setExtractor} onRemoveExtractor={(name) => remove("extract", name)} literals={literals ?? yamlLiterals} confirm={(message) => api.confirm(message)} pending={pendingPick} onPendingDone={() => (pendingPick = null)} onEditAsForm={() => (asForm.Extractors = true)} />
+      {/if}
       </div>
       <div class="tab-panel" role="tabpanel" id="request-panel-Scripts" aria-labelledby="request-tab-Scripts" hidden={requestTab !== "Scripts"}>
         {#each ["before", "after"] as phase}
@@ -368,7 +444,6 @@
     {:else if node.kind === "script"}
       <ScriptEditor {text} path={base} {api} {planPath} {onEdit}/>
     {:else if node.kind === "transaction"}
-      <label><span>Name</span><input value={show(get("name"))} onchange={e=>set(e.currentTarget.value,"name")}/></label>
       {#if !typescript}
       <DelayEditor {text} path={[...base,"delay"]} label="Transaction delay" optional {onEdit}/>
       <DelayEditor {text} path={[...base,"pacing"]} label="Transaction pacing" optional {onEdit}/>
@@ -377,7 +452,6 @@
     {:else if node.kind === "think"}
       <DelayEditor {text} path={base} label="Think time" {onEdit}/>
     {:else if node.kind === "sample"}
-      <SchemaForm {text} path={base} {onEdit} only={["name"]}/>
       <ScriptEditor {text} path={[...base,"script"]} {api} {planPath} {onEdit}/>
     {:else}
       <SchemaForm {text} path={base} {onEdit} label={node.label} only={typescript && node.kind === "parallel" ? ["maxConcurrency"] : undefined} exclude={node.kind === "parallel" ? ["steps"] : []}/>
@@ -420,6 +494,11 @@
     white-space: nowrap;
     flex: 1;
   }
+  .title-button { text-align: left; border: 1px solid transparent; background: transparent; padding: 2px 6px; margin-left: -6px; border-radius: 5px; color: inherit; cursor: text; min-width: 0; }
+  .title-button:hover, .title-button:focus-visible { border-color: var(--line); background: var(--raised); }
+  .title-button.placeholder { color: var(--dim); font-weight: 500; }
+  .title-input { font-size: 14px; padding: 2px 6px; margin-left: -6px; min-width: 0; }
+  .back { font-size: 12px; margin-bottom: 8px; }
 
   .line {
     display: flex;

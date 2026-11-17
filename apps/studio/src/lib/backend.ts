@@ -275,6 +275,7 @@ export const browse = flow({ name: "Browse" }, async (vu) => {
         await vu.get("/api/home", { id: "p3c6", name: "Homepage", query: { lang: "en" }, extract: { csrf: { from: "body", jsonpath: "$.csrf" } } });
         await vu.sleep({ random: { min: "1s", max: "3s" } });
     });
+    await vu.get("/api/cart", { name: "Cart", headers: { "X-CSRF": "t-0a11" }, query: { user: "7" } });
 });
 `],
   [`${TS_PREVIEW}/flows/checkout.ts`, `import { flow } from "breaktest";
@@ -366,6 +367,7 @@ flows:
                 name: Categories
                 path: /api/categories
                 id: zz99
+                headers: {X-CSRF: t-0a11}
       - think: 2s
       - request:
           path: /api/products

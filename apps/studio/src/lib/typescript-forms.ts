@@ -114,7 +114,48 @@ function expression(value: Value, indent: string, codes: Map<string, string>): s
   return !items.length ? "{}" : line.length <= 100 && !line.includes("\n") ? line : `{\n${items.map((i) => inner + i).join(",\n")},\n${indent}}`;
 }
 
-type Read = { fields: Fields; codes: Map<string, string>; notes: string[] };
+type Read = { fields: Fields; codes: Map<string, string>; notes: string[]; textJson?: string; singleCheck?: boolean };
+/** Whether a content type is JSON, as the recorder decides: `application/json`, `text/json` or `application/….+json`. */
+const jsonType = (type: string) => /^(application\/json|text\/json|application\/[^;\s]+\+json)\s*(;|$)/i.test(type.trim());
+/** The `content-type` a request sends from what is written in the file: its own headers, else the
+ *  header sets it spreads that are constants of this file (the later set wins). */
+function writtenContentType(root: ts.SourceFile, fields: Fields): string | undefined {
+  const own = (headers: unknown) => Object.entries((headers && typeof headers === "object" ? headers : {}) as Fields).find(([name]) => name.toLowerCase() === "content-type")?.[1];
+  const direct = own(fields.headers);
+  if (typeof direct === "string") return direct;
+  const sets = new Map<string, ts.ObjectLiteralExpression>();
+  for (const statement of root.statements) {
+    const declared = ts.isVariableStatement(statement) && statement.declarationList.declarations.length === 1 ? statement.declarationList.declarations[0] : undefined;
+    if (declared && ts.isIdentifier(declared.name) && declared.initializer && ts.isObjectLiteralExpression(declared.initializer)) sets.set(declared.name.text, declared.initializer);
+  }
+  const inSet = (name: string, seen: string[]): string | undefined => {
+    const object = sets.get(name);
+    if (!object || seen.includes(name)) return undefined;
+    let found: string | undefined;
+    for (const member of object.properties) {
+      if (ts.isSpreadAssignment(member) && ts.isIdentifier(member.expression)) found = inSet(member.expression.text, [...seen, name]) ?? found;
+      else if (ts.isPropertyAssignment(member) && member.name && keyOf(member.name)?.toLowerCase() === "content-type" && ts.isStringLiteralLike(member.initializer)) found = member.initializer.text;
+    }
+    return found;
+  };
+  let found: string | undefined;
+  for (const name of Array.isArray(fields.useHeaders) ? fields.useHeaders : []) found = inSet(String(name), []) ?? found;
+  return found;
+}
+/** The JSON of a text body that is the same JSON as a form shows it: one object or array, written without
+ *  spaces or with indentation, each key once and numbers that print back as written. Else undefined. */
+export function jsonOfText(text: string): Value | undefined {
+  if (!/^\s*[{[]/.test(text)) return undefined;
+  try {
+    const parsed = JSON.parse(text) as Value;
+    const compact = text.replace(/"(?:[^"\\]|\\.)*"|\s+/g, (m) => m[0] === '"' ? m : "");
+    return JSON.stringify(parsed) === compact ? parsed : undefined;
+  } catch { return undefined; }
+}
+/** A JSON value as the text of a body: written as the text it replaces was (indented or not). */
+export function jsonText(value: Value, like: string): string {
+  return /^\s*[{[]\s*\n/.test(like) ? JSON.stringify(value, null, /\n( +)\S/.exec(like)?.[1].length ?? 2) + (like.endsWith("\n") ? "\n" : "") : JSON.stringify(value);
+}
 /** The options object of a request as plan fields. */
 function requestFields(root: ts.SourceFile, call: ts.CallExpression, method: string): Read | null {
   const at = method === "request" ? 1 : 0, target = call.arguments[at], options = call.arguments[at + 1];
@@ -128,6 +169,7 @@ function requestFields(root: ts.SourceFile, call: ts.CallExpression, method: str
     if (typeof url !== "string") return null;
     fields[/^[a-z][a-z0-9+.-]*:\/\//i.test(url) || url.startsWith("${") ? "url" : "path"] = url;
   } catch { return null; }
+  let singleCheck = false;
   for (const p of options?.properties ?? []) {
     const key = p.name && keyOf(p.name);
     if (ts.isSpreadAssignment(p)) { notes.push(`Options from \`${p.expression.getText(root)}\` are in the code.`); continue; }
@@ -149,12 +191,18 @@ function requestFields(root: ts.SourceFile, call: ts.CallExpression, method: str
         continue;
       }
       const value = toValue(root, p.initializer, codes);
-      if (key === "check") fields.assert = Array.isArray(value) ? value : [value];
+      if (key === "check") { fields.assert = Array.isArray(value) ? value : [value]; singleCheck = !Array.isArray(value); }
       else if (key === "json") fields.body = { json: value };
       else fields[key] = value;
     } catch (error) { if (!(error instanceof Code)) throw error; notes.push(`\`${key}\` is computed and edited as code.`); }
   }
-  return { fields, codes, notes };
+  // A text body of a request that sends a JSON content type, and is JSON, is shown as JSON; it is written back as text.
+  let textJson: string | undefined;
+  if (typeof fields.body === "string" && jsonType(writtenContentType(root, fields) ?? "")) {
+    const parsed = jsonOfText(fields.body);
+    if (parsed !== undefined) { textJson = fields.body; fields.body = { json: parsed }; }
+  }
+  return { fields, codes, notes, textJson, singleCheck };
 }
 
 function read(text: string, node: OutlineNode): { kind: FormModel["kind"]; call: ts.CallExpression; method: string; root: ts.SourceFile } & Read | null {
@@ -417,19 +465,24 @@ export function applyForm(current: string, expected: string, node: OutlineNode, 
     const address = (fields: Fields) => fields.url ?? fields.path ?? "";
     if (!same(address(before), address(next))) replace(call.arguments[at], address(next));
     // Options, each under its TypeScript name.
-    const options_ = (fields: Fields): Fields => {
+    // The body that was text: unchanged JSON is that text, edited JSON is text again.
+    const options_ = (fields: Fields, edited = false): Fields => {
       const out: Fields = {};
       for (const [key, value] of Object.entries(fields)) {
         if (["method", "url", "path", "useHeaders", "headers"].includes(key)) continue;
         if (key === "before" || key === "after") throw new Error("Scripts are written in the code: use `after(response, sample) { … }` in the request.");
-        if (key === "assert") { if (Array.isArray(value) && value.length) out.check = value; }
-        else if (key === "body" && value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 1 && "json" in value) out.json = value.json;
+        // One check written as an object stays an object while it is the only one.
+        if (key === "assert") { if (Array.isArray(value) && value.length) out.check = step.singleCheck && value.length === 1 ? value[0] : value; }
+        else if (key === "body" && value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 1 && "json" in value) {
+          if (step.textJson === undefined) out.json = value.json;
+          else out.body = !edited || same(value.json, jsonOfText(step.textJson) ?? null) ? step.textJson : jsonText(value.json, step.textJson);
+        }
         else out[key] = value;
       }
       if (fields.useHeaders !== undefined || fields.headers !== undefined) out.headers = { sets: fields.useHeaders ?? [], own: fields.headers ?? {} } as unknown as Value;
       return out;
     };
-    const was = options_(before), now = options_(next), changed = [...new Set([...Object.keys(was), ...Object.keys(now)])].filter((key) => !same(was[key], now[key]));
+    const was = options_(before), now = options_(next, true), changed = [...new Set([...Object.keys(was), ...Object.keys(now)])].filter((key) => !same(was[key], now[key]));
     const text = (key: string, value: Value, inner: string): string => {
       if (key !== "headers") return expression(value, inner, codes);
       const { sets, own } = value as unknown as { sets: string[]; own: { [key: string]: Value } };

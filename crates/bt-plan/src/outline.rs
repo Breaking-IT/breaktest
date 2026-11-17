@@ -1,7 +1,7 @@
 //! The structure of a plan as a tree, for editors: what is in it and on which line.
 
 use crate::load::{Loaded};
-use crate::model::{Plan, Step, Think};
+use crate::model::{Plan, ShapedDelay, Step, Think};
 use serde::Serialize;
 
 #[derive(Debug, Clone, Serialize)]
@@ -164,6 +164,11 @@ fn steps_of(plan: &Plan, steps: &[Step], base: &[String], line: &dyn Fn(&[String
                 Step::Include(file) => (file.clone(), "include".into()),
                 Step::Think(Think::Fixed(d)) => ("Think".into(), crate::duration::format(d.0)),
                 Step::Think(Think::Template(value)) => ("Think".into(), value.clone()),
+                Step::Think(Think::Shaped(ShapedDelay::Fixed(d))) => ("Think".into(), crate::duration::format(d.0)),
+                // The average of a range that is written out; a range of variables is only known at run time.
+                Step::Think(Think::Shaped(ShapedDelay::Random(r) | ShapedDelay::Gaussian(r))) => {
+                    ("Think".into(), format!("~{}", crate::duration::format(r.min.0.saturating_add(r.max.0) / 2)))
+                }
                 Step::Think(_) => ("Think".into(), "random".into()),
                 Step::Counter(c) => (c.variable.clone(), "counter".into()),
                 Step::Random(r) => (r.variable.clone(), "random".into()),
