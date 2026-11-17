@@ -8,7 +8,7 @@
     "dialog:default",
     "allow-bridge-publish",
     "allow-agent-list", "allow-agent-send", "allow-agent-chat-state", "allow-agent-new-chat", "allow-agent-stop",
-    "allow-read-file", "allow-list-files", "allow-delete-file", "allow-save-plan", "allow-initial-path",
+    "allow-configuration-check", "allow-read-file", "allow-list-files", "allow-delete-file", "allow-save-plan", "allow-initial-path",
     "allow-start", "allow-stop", "allow-note",
     "allow-har-analyze", "allow-har-import", "allow-curl-import", "allow-har-correlations",
     "allow-record-start", "allow-record-mark", "allow-record-status", "allow-record-stop", "allow-record-cancel",

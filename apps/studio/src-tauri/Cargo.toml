@@ -8,6 +8,7 @@ publish.workspace = true
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+bt-agent = { path = "../../../crates/bt-agent" }
 bt-import = { path = "../../../crates/bt-import" }
 bt-plan = { path = "../../../crates/bt-plan" }
 bt-recorder = { path = "../../../crates/bt-recorder" }

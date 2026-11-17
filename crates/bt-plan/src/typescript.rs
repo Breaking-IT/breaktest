@@ -26,6 +26,8 @@ use std::{
 mod bindings;
 #[path = "typescript_recordings.rs"]
 mod recordings;
+#[path = "typescript_diagnostics.rs"]
+mod diagnostics;
 pub use recordings::RecordingUses;
 use recordings::recording_uses;
 
@@ -72,6 +74,14 @@ pub fn is_typescript(path: &Path) -> bool {
     )
 }
 
+fn line_starts(text:&str)->Vec<usize> {
+    std::iter::once(0).chain(text.match_indices('\n').map(|(i,_)|i+1)).collect()
+}
+fn line_column(text:&str,starts:&[usize],at:usize)->(usize,usize) {
+    let line=starts.partition_point(|s|*s<=at);
+    (line,text[starts[line-1]..at].chars().count()+1)
+}
+
 fn diagnostic(path: &Path, code: &'static str, message: impl Into<String>) -> Diagnostic {
     Diagnostic {
         severity: Severity::Error,
@@ -103,7 +113,24 @@ pub fn parses(code: &str, expression: bool) -> bool {
     parsed.diagnostics.is_empty()
 }
 
+#[derive(Default)]
+pub struct ModuleCache {
+    root: PathBuf,
+    entries: BTreeMap<String, CachedModule>,
+}
+#[derive(Clone)]
+struct CachedModule {
+    module: ModuleSource,
+    wrapper: String,
+    imports: Vec<(String,String)>,
+}
+
 pub fn prepare_buffers(path: &Path, buffers: Buffers) -> Result<Project, Vec<Diagnostic>> {
+    prepare_cached(path,buffers,None)
+}
+
+/// Reuse transpiled modules while resolving the import graph afresh against this set of buffers.
+pub fn prepare_cached(path:&Path,buffers:Buffers,mut cache:Option<&mut ModuleCache>)->Result<Project,Vec<Diagnostic>>{
     let entry = if path.is_dir() {
         path.join(MANIFEST)
     } else {
@@ -132,7 +159,12 @@ pub fn prepare_buffers(path: &Path, buffers: Buffers) -> Result<Project, Vec<Dia
             (crate::load::normalise(&p), s)
         })
         .collect();
+    if let Some(c)=cache.as_deref_mut() && c.root!=root {
+        c.root=root.clone();
+        c.entries.clear();
+    }
     let mut builder = Builder {
+        cache,
         root: root.clone(),
         buffers,
         files: BTreeMap::new(),
@@ -140,6 +172,7 @@ pub fn prepare_buffers(path: &Path, buffers: Buffers) -> Result<Project, Vec<Dia
         wrappers: BTreeMap::new(),
     };
     let id = builder.module(&entry).map_err(|e| vec![e])?;
+    if let Some(cache)=builder.cache.as_deref_mut(){cache.entries.retain(|id,_|builder.files.contains_key(id));}
     let mut bundle = String::from(
         "const __btInputs = typeof __btProvidedInputs === 'undefined' ? Object.freeze({}) : __btProvidedInputs;\nconst __btModules = (() => {\nconst __cache=Object.create(null);\nconst __factories=Object.create(null);\n",
     );
@@ -160,14 +193,15 @@ pub fn prepare_buffers(path: &Path, buffers: Buffers) -> Result<Project, Vec<Dia
     })
 }
 
-struct Builder {
+struct Builder<'c> {
+    cache:Option<&'c mut ModuleCache>,
     root: PathBuf,
     buffers: Buffers,
     files: BTreeMap<String, ModuleSource>,
     visiting: HashSet<PathBuf>,
     wrappers: BTreeMap<String, String>,
 }
-impl Builder {
+impl Builder<'_> {
     fn module(&mut self, path: &Path) -> Result<String, Diagnostic> {
         let path = crate::load::normalise(path);
         if !path.starts_with(&self.root) {
@@ -226,6 +260,19 @@ impl Builder {
                 "module exceeds 16 MiB source limit",
             ));
         }
+        if let Some(cached)=self.cache.as_deref().and_then(|c|c.entries.get(&id)).filter(|c|c.module.source==source).cloned(){
+            let mut same=true;
+            for (spec,was) in &cached.imports {
+                if &self.dependency(&path,spec)?!=was {same=false;}
+            }
+            if same {
+                self.files.insert(id.clone(),cached.module);
+                self.wrappers.insert(id.clone(),cached.wrapper);
+                self.visiting.remove(&path);
+                return Ok(id);
+            }
+        }
+        let mut imports=Vec::new();
         let (code, map, calls, assets) = transpile(&path, &source, &id)?;
         let allocator = Allocator::default();
         let parsed = Parser::new(&allocator, &code, SourceType::mjs()).parse();
@@ -236,6 +283,7 @@ impl Builder {
                 Statement::ImportDeclaration(d) => {
                     let dependency =
                         self.dependency(&path, d.source.value.as_str().unwrap_or_default())?;
+                    imports.push((d.source.value.as_str().unwrap_or_default().to_owned(),dependency.clone()));
                     let call = format!("require({})", q(&dependency));
                     let mut replacement = String::new();
                     if let Some(specifiers) = &d.specifiers {
@@ -319,6 +367,7 @@ impl Builder {
                 Statement::ExportFromDeclaration(d) => {
                     let dep =
                         self.dependency(&path, d.source.value.as_str().unwrap_or_default())?;
+                    imports.push((d.source.value.as_str().unwrap_or_default().to_owned(),dep.clone()));
                     let replacement = d
                         .specifiers
                         .iter()
@@ -337,6 +386,7 @@ impl Builder {
                 Statement::ExportAllDeclaration(d) => {
                     let dep =
                         self.dependency(&path, d.source.value.as_str().unwrap_or_default())?;
+                    imports.push((d.source.value.as_str().unwrap_or_default().to_owned(),dep.clone()));
                     let replacement = if let Some(name) = &d.exported {
                         format!("exports[{}]=require({});", q(name.name().as_str()), q(&dep))
                     } else {
@@ -369,6 +419,9 @@ impl Builder {
                 assets,
             },
         );
+        if let Some(c)=self.cache.as_deref_mut(){
+            c.entries.insert(id.clone(),CachedModule{module:self.files[&id].clone(),wrapper:self.wrappers[&id].clone(),imports});
+        }
         self.visiting.remove(&path);
         Ok(id)
     }
@@ -458,6 +511,7 @@ fn transpile(
         source,
         module,
         edits: vec![],
+        line_starts: line_starts(source),
         source_hash: hash(source.as_bytes()),
         depth: 0,
         calls: vec![],
@@ -668,6 +722,7 @@ struct Scan<'s> {
     source: &'s str,
     module: &'s str,
     edits: Vec<(usize, String)>,
+    line_starts: Vec<usize>,
     source_hash: String,
     depth: usize,
     calls: Vec<SourceCall>,
@@ -720,13 +775,12 @@ impl<'a> Visit<'a> for Scan<'_> {
                 }
 
                 let span = call.span;
-                let before = &self.source[..span.start as usize];
+                let (line,column)=line_column(self.source,&self.line_starts,span.start as usize);
                 self.calls.push(SourceCall {
                     id: format!("{}:{}:{}", self.source_hash, span.start, span.end),
                     start_byte: span.start,
                     end_byte: span.end,
-                    line: before.bytes().filter(|b| *b == b'\n').count() + 1,
-                    column: before.rsplit('\n').next().unwrap_or("").chars().count() + 1,
+                    line, column,
                 });
                 if let oxc_ast::ast::Expression::StaticMemberExpression(member) = &call.callee {
                     let method = member.property.name.as_str();
@@ -915,10 +969,10 @@ impl Project {
         let mut first: BTreeMap<String, String> = BTreeMap::new();
         let mut out = Vec::new();
         for (module, found) in self.request_ids() {
+            let starts=line_starts(&module.source);
             for (_, id, start) in found {
                 let Some(id) = id else { continue };
-                let before = &module.source[..(start as usize).min(module.source.len())];
-                let (line, column) = (before.bytes().filter(|b| *b == b'\n').count() + 1, before.rsplit('\n').next().unwrap_or("").chars().count() + 1);
+                let (line,column)=line_column(&module.source,&starts,start as usize);
                 if let Some(earlier) = first.get(&id) {
                     out.push(Diagnostic { severity: Severity::Warning, code: "duplicate-id", message: format!("request id `{id}` is also used at {earlier}; an id names one request"), file: self.root.join(&module.path), line, column, path: String::new() });
                 } else {
@@ -944,13 +998,16 @@ impl Project {
     }
     /// Materialize a validated native plan from evaluated JSON; functions stay in bundled JS.
     pub fn resolve(&self, evaluated: &str) -> Result<Loaded, Vec<Diagnostic>> {
-        self.resolve_inner(evaluated).map_err(|message| {
-            vec![diagnostic(
-                &self.root.join(&self.entry),
-                "ts-config",
-                message,
-            )]
-        })
+        let mut loaded = self.resolve_inner(evaluated).map_err(|message| {
+            let (path,detail)=message.split_once(" :: ").unwrap_or(("",&message));
+            let mut d=diagnostic(&self.root.join(&self.entry),"ts-config",detail);
+            d.path=path.to_owned();
+            self.locate(&mut d);
+            vec![d]
+        })?;
+        for d in &mut loaded.diagnostics { self.locate(d); }
+        if loaded.has_errors() { return Err(loaded.diagnostics); }
+        Ok(loaded)
     }
     fn resolve_inner(&self, evaluated: &str) -> Result<Loaded, String> {
         let mut value: Value = serde_json::from_str(evaluated)
@@ -1078,8 +1135,8 @@ impl Project {
             flows.insert(id, flow);
         }
         object.insert("flows".into(), Value::Object(flows));
-        let plan: crate::model::Plan = serde_json::from_value(value)
-            .map_err(|e| format!("invalid resolved configuration: {e}"))?;
+        let plan: crate::model::Plan = serde_path_to_error::deserialize(value)
+            .map_err(|e| format!("{} :: invalid resolved configuration: {}",e.path(),e.inner()))?;
         let mut loaded = Loaded::empty_for(&self.root.join(&self.entry));
         loaded.plan = Some(plan);
         loaded.root = Some(self.root.clone());
@@ -1102,14 +1159,6 @@ impl Project {
                 what: "TypeScript asset",
             });
         }
-        if loaded.has_errors() {
-            return Err(loaded
-                .diagnostics
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("\n"));
-        }
         Ok(loaded)
     }
     /// Packs resolved native data, source files and maps. Listing the archive executes no JS.
@@ -1120,7 +1169,7 @@ impl Project {
     /// (`evaluated` is already evaluated with the `--params` values; `options.output` is not read).
     pub fn pack_with(&self, evaluated: &str, output: &Path, options: &crate::pack::Options) -> Result<crate::pack::Packed, String> {
         let mut warnings = Vec::new();
-        let loaded = self.resolve_inner(evaluated)?;
+        let loaded = self.resolve(evaluated).map_err(|ds| ds.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"))?;
         let plan =
             serde_json::to_vec_pretty(loaded.plan.as_ref().unwrap()).map_err(|e| e.to_string())?;
         let mut files = BTreeMap::new();

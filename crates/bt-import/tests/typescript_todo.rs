@@ -62,7 +62,8 @@ fn script_elements_and_other_jmeter_controls_become_typescript_that_checks_clean
     // Disabled elements are left out, with a comment where they stood.
     assert!(source.contains("    // REVIEW(bt import): left out: HTTPSamplerProxy \"Old page\", disabled\n"), "{source}");
     assert!(source.contains("    // REVIEW(bt import): left out: ConstantTimer \"Old think\", disabled\n"), "{source}");
-    assert!(!source.contains("/old") && !source.contains("5000"), "{source}");
+    assert!(source.lines().any(|l|l.trim_start().starts_with("// await vu.get(") && l.contains("/old")), "{source}");
+    assert!(source.contains("{ // bt:off"), "{source}");
 
     // The report lists every marked place, and so does import-report.json.
     let manual: Vec<(&str, Status)> = imported.report.manual.iter().map(|m| (m.element.as_str(), m.status)).collect();

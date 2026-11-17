@@ -69,6 +69,7 @@ pub(crate) struct Scope {
     pub restore: Vec<(String, Value)>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Converter<'a> {
     pub report: Report,
     pub files: Vec<(String, Vec<u8>)>,
@@ -298,6 +299,22 @@ impl<'a> Converter<'a> {
         }
     }
 
+    fn inactive_step(&self, element:&Element, scope:&Scope)->Value {
+        let mut out=disabled_step(element);
+        // Conversion of disabled settings must not change the live profile or workload.
+        let mut inactive=self.clone();
+        let mut scope=scope.clone();
+        scope.timers.clear();
+        let steps=match kind(&element.class) {
+            Kind::Sampler=>inactive.sampler(element,&scope),
+            Kind::Controller=>inactive.controller(element,&scope),
+            Kind::Timer=>inactive.timer(element).into_iter().map(|d|json!({"think":d})).collect(),
+            _=>vec![]
+        };
+        out["group"]["steps"]=json!(steps);
+        out
+    }
+
     /// Converts the samplers and controllers among `children` to steps.
     pub fn walk(&mut self, children: &[Element], outer: &Scope) -> Vec<Value> {
         let mut scope = outer.clone();
@@ -317,13 +334,13 @@ impl<'a> Converter<'a> {
             if matches!(kind, Kind::Config | Kind::Timer | Kind::PreProcessor | Kind::PostProcessor | Kind::Assertion) {
                 // `collect` counted it; the TypeScript says where it stood.
                 if !child.enabled {
-                    steps.push(disabled_step(child));
+                    steps.push(self.inactive_step(child,&scope));
                 }
                 continue;
             }
             if !child.enabled {
                 self.report.disabled(&child.class);
-                steps.push(disabled_step(child));
+                steps.push(self.inactive_step(child,&scope));
                 continue;
             }
             match kind {

@@ -6,12 +6,13 @@
   import { uidsOf } from "./outline-edit";
   import { SECTIONS, visibleRows, keyAction, rowAfterRemove, sectionRowId, shownChildren, undoKey, followSelection, afterDrag, type Cursor } from "./outline-nav";
   import { nodeKey, type OutlineNode } from "./backend";
+  import type { Entity } from "./project-entities";
   import Dropdown from "./Dropdown.svelte";
   import type { FlagMark } from "./plan-flags";
   import { accepts, movable, canInsert, canRemove, canDuplicate, type Placement } from "./outline-rules";
 
 
-  let { nodes, selected, onSelect, onMove, onAdd, onNew, flags = {}, onToggleFlag, onRemove, onDefaultProfile, onDuplicate, onExtract, scriptActions, onUndo, current = true, remembered = [] }: { remembered?: OutlineNode[]; /** Actions on a step an imported script's marker is about: translate it with an agent. */ scriptActions?: (node: OutlineNode) => { label: string; run: () => void }[]; onDuplicate?: (node: OutlineNode) => void; onExtract?: (node: OutlineNode) => void; onUndo?: (redo: boolean) => void | Promise<void>; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void | Promise<void>; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onNew: () => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
+  let { onEntity, nodes, selected, onSelect, onMove, onAdd, onNew, flags = {}, onToggleFlag, onRemove, onDefaultProfile, onDuplicate, onExtract, scriptActions, onUndo, current = true, remembered = [] }: { onEntity:(section:Entity)=>void; remembered?: OutlineNode[]; /** Actions on a step an imported script's marker is about: translate it with an agent. */ scriptActions?: (node: OutlineNode) => { label: string; run: () => void }[]; onDuplicate?: (node: OutlineNode) => void; onExtract?: (node: OutlineNode) => void; onUndo?: (redo: boolean) => void | Promise<void>; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void | Promise<void>; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onNew: () => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
   const fallback: Record<string, string> = { test: "tests", flow: "flows", fragment: "shared", headerProfile: "shared", profile: "profiles" };
   const sectionOf = (node: OutlineNode) => node.section ?? fallback[node.kind] ?? "files";
   /** Shared is organised in two groups: the reusable header sets and the shared transactions. */
@@ -24,14 +25,16 @@
   let menu = $state<{x: number; y: number; node: OutlineNode | null} | null>(null);
   let menuElement = $state<HTMLDivElement>();
   let insertion = $state<Placement>("inside");
-  function context(event: MouseEvent, node: OutlineNode | null) {
+  let menuSection=$state<Entity|null>(null);
+  function context(event: MouseEvent, node: OutlineNode | null, section:Entity|null=null) {
     event.preventDefault(); event.stopPropagation(); cancel();
     if (node && node.kind !== "sharedGroup") onSelect(node);
+    menuSection=section ?? (node?.kind==="sharedGroup"?node.detail as Entity:null);
     insertion = "inside";
     menu = {x: Math.max(0, Math.min(event.clientX, window.innerWidth - 250)), y: Math.max(0, Math.min(event.clientY, window.innerHeight - 510)), node};
     void tick().then(() => menuElement?.querySelector<HTMLButtonElement>("button")?.focus());
   }
-  const removable = (node: OutlineNode | null) => !!node && (canRemove(node) || (!!node.file && (node.kind === "file" || !node.path.length)));
+  const removable = (node: OutlineNode | null) => !!node && (["test","profile","flow","headerProfile"].includes(node.kind) || canRemove(node) || (!!node.file && (node.kind === "file" || !node.path.length)));
   function add(kind: string) { if (menu) onAdd(menu.node, kind, insertion); menu = null; }
   let dragging = $state<OutlineNode | null>(null);
   let drop = $state<{ key: string; placement: Placement } | null>(null);
@@ -44,7 +47,7 @@
     visit(nodes); return result;
   });
   const selectedNode =$derived(flattened.find(node => key(node) === selected));
-  const outer = $derived(selectedNode && flattened.find(node => (node.file ?? "") === (selectedNode.file ?? "") && node.path.join("/") === selectedNode.path.slice(0, -3).join("/") && node.kind !== "flow"));
+  const outer = $derived(selectedNode && flattened.find(node => (node.file ?? "") === (selectedNode.file ?? "") && node.path.join("/") === selectedNode.path.slice(0, -1).join("/") && node.kind !== "flow"));
   function begin(event: PointerEvent, node: OutlineNode) {
     movedPointer = false;
     if (event.button !== 0 || !current || !movable(node)) return;
@@ -64,8 +67,8 @@
     const fraction = (event.clientY - rect.top) / rect.height;
     let placement: Placement = fraction < .3 ? "before" : fraction > .7 ? "after" : "inside";
     if (!accepts(dragging, node, placement) && placement === "inside") placement = fraction < .5 ? "before" : "after";
-    // Items move within their own file.
-    drop = accepts(dragging, node, placement) && (dragging.file ?? "") === (node.file ?? "") ? { key: key(node), placement } : null;
+    // Let the move handler explain a cross-file drop.
+    drop = ((dragging.file ?? "") !== (node.file ?? "") && node.kind === "flow") || accepts(dragging, node, placement) ? { key: key(node), placement } : null;
     const scroller = element.closest<HTMLElement>(".tree");
     if (scroller) {
       const bounds = scroller.getBoundingClientRect();
@@ -283,8 +286,9 @@
 <div class="outline-tree" role="tree" tabindex="0" aria-label="Plan explorer" aria-activedescendant={rowAt.has(cursor) ? domId(cursor) : undefined} bind:this={treeElement} onkeydown={onTreeKey} onfocus={onTreeFocus} onfocusin={bounceFocus} oncontextmenu={(event) => context(event, null)}>
   {#each sections as section (section.id)}
     {@const open = expanded[`section:${section.id}`] ?? true}
-    <div class="section" class:cursor={cursor === sectionRowId(section.id)} role="treeitem" tabindex="-1" id={domId(sectionRowId(section.id))} aria-level={1} aria-selected={cursor === sectionRowId(section.id)} aria-expanded={section.nodes.length ? open : undefined}>
+    <div class="section" oncontextmenu={(event)=>context(event,null,["tests","flows","profiles"].includes(section.id)?section.id as Entity:null)} class:cursor={cursor === sectionRowId(section.id)} role="treeitem" tabindex="-1" id={domId(sectionRowId(section.id))} aria-level={1} aria-selected={cursor === sectionRowId(section.id)} aria-expanded={section.nodes.length ? open : undefined}>
       <button class="section-head ghost" tabindex="-1" onclick={() => { pointAt(sectionRowId(section.id)); expanded[`section:${section.id}`] = !open; }}><span class="caret">{open ? "▾" : "▸"}</span>{section.label}{#if !open}{@render inside(flagsIn(section.id === "shared" ? section.nodes.flatMap((g) => g.children) : section.nodes))}{/if}<span class="count">{section.count}</span></button>
+      {#if ["flows","tests","profiles"].includes(section.id)}<button class="ghost" aria-label={"Add to "+section.label} onclick={()=>onEntity(section.id as Entity)}>+</button>{/if}
     </div>
     {#if open}{#if section.count || section.id === "shared"}{@render branch(section.nodes, 0)}{:else}<p class="section-empty">None yet</p>{/if}{/if}
   {/each}
@@ -296,7 +300,7 @@
       {@const shown = shownChildren(node)}
       <li role="treeitem" tabindex="-1" id={domId(key(node))} aria-level={depth + 2} aria-selected={cursor === key(node)} aria-expanded={shown.length ? isOpen(node, depth) : undefined}>
         <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div class="item" class:flagged={!!mark?.colors.length} style:--flag={mark?.colors[0]} class:selected={cursor === key(node)} class:dragging={dragging && key(dragging) === key(node)} class:drop-before={drop?.key === key(node) && drop.placement === "before"} class:drop-after={drop?.key === key(node) && drop.placement === "after"} class:drop-inside={drop?.key === key(node) && drop.placement === "inside"} data-outline-path={key(node)} oncontextmenu={(event) => context(event, node)}>
+        <div class="item" class:disabled-step={!!node.disabled} class:flagged={!!mark?.colors.length} style:--flag={mark?.colors[0]} class:selected={cursor === key(node)} class:dragging={dragging && key(dragging) === key(node)} class:drop-before={drop?.key === key(node) && drop.placement === "before"} class:drop-after={drop?.key === key(node) && drop.placement === "after"} class:drop-inside={drop?.key === key(node) && drop.placement === "inside"} data-outline-path={key(node)} oncontextmenu={(event) => context(event, node)}>
           {#if shown.length}
             <button class="disclosure ghost" tabindex="-1" style:margin-left="{4 + depth * 14}px" aria-label="{isOpen(node, depth) ? 'Collapse' : 'Expand'} {node.label}" aria-expanded={isOpen(node, depth)} onclick={() => { pointAt(key(node)); expanded[openKey(node)] = !isOpen(node, depth); }}>{isOpen(node, depth) ? "▾" : "▸"}</button>
           {:else}<span class="spacer" style:margin-left="{4 + depth * 14}px"></span>{/if}
@@ -305,6 +309,7 @@
             <span class="label">{node.label}</span>{#if node.kind === "profile" && node.detail === "default"}<span class="default-mark" title="Used by validation and by tests and flows that name no profile">default</span>{/if}{#if mark?.colors.length}<span class="flag" role="img" aria-label="Flagged">{#each mark.colors as color}<span style:color={color}>⚑</span>{/each}</span>{/if}{#if !shown.length || !isOpen(node, depth)}{@render inside(node.kind === "sharedGroup" ? flagsIn(node.children) : mark?.inside ?? [])}{/if}
             {#if shown.length}<span class="count">{shown.length}</span>{:else if node.kind === "think" && node.detail}<span class="count" title="Average pause">{node.detail}</span>{/if}
           </button>
+          {#if node.kind==="sharedGroup"}<button class="ghost" aria-label={"Add to "+node.label} onclick={()=>onEntity(node.detail as Entity)}>+</button>{/if}
         </div>
         {#if shown.length && isOpen(node, depth)}{@render branch(shown, depth + 1)}{/if}
       </li>
@@ -320,6 +325,7 @@
   <button class="menu-backdrop" aria-label="Close add menu" onclick={() => menu = null} oncontextmenu={(event) => { event.preventDefault(); menu = null; }}></button>
   <div class="add-menu" bind:this={menuElement} role="dialog" aria-label="Add plan element" style:left="{menu.x}px" style:top="{menu.y}px">
     <strong>{menu.node?.label ?? "Plan"}</strong>
+    {#if menuSection}<button onclick={()=>{if(menuSection)onEntity(menuSection);menu=null;}}>Add to {menuSection}…</button>{/if}
     <button onclick={() => { menu = null; onNew(); }}>New project…</button>
     {#if menu.node?.kind === "profile" && menu.node.detail !== "default"}<button disabled={!current} onclick={()=>{if(menu?.node)onDefaultProfile(menu.node);menu=null;}}>Set as default profile</button>{/if}
     {#if menu.node?.kind === "profile" && onDuplicate}<button disabled={!current} onclick={()=>{if(menu?.node)onDuplicate(menu.node);menu=null;}}>Duplicate profile</button>{/if}
@@ -352,6 +358,7 @@
   .tree-tools { flex-wrap: wrap; }
   .outline-tree:focus { outline: none; }
   .outline-tree:focus-visible .item.selected, .outline-tree:focus-visible .section.cursor { outline: 1px solid var(--accent); outline-offset: -1px; }
+  .section { display:flex; align-items:center; }
   .section.cursor { background: var(--select); }
   li:focus, .section:focus { outline: none; }
   ul {
@@ -421,6 +428,7 @@
   .drop-before { box-shadow: inset 0 2px var(--accent); }
   .drop-after { box-shadow: inset 0 -2px var(--accent); }
   .drop-inside { outline: 1px solid var(--accent); outline-offset: -1px; background: var(--select); }
+  .disabled-step .row { opacity: 0.55; }
   .row { cursor: grab; touch-action: none; }
   .drag-preview { position: fixed; z-index: 100; pointer-events: none; padding: 6px 10px; background: var(--raised); border: 1px solid var(--accent); border-radius: 5px; box-shadow: 0 4px 16px #0005; max-width: 320px; }
   .item { display: flex; align-items: center; min-height: 29px; }

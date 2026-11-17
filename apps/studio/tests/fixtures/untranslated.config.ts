@@ -12,6 +12,9 @@ export const users = flow({ name: "Users", onError: "continue" }, async (vu) => 
         vu.vars.page = String(value).padStart(3, "0");
     }
     // REVIEW(bt import): left out: ConstantTimer "Old think", disabled
+    { // bt:off
+    // await vu.sleep("5s");
+    }
     await vu.transaction("Sign in", async () => {
         await vu.sleep("10ms");
         // TODO(bt import): translate the JSR223 pre-processor "Sign" (groovy, 2 lines) from scripts/sign-91305e1d.groovy; it ran before this request in JMeter
@@ -41,6 +44,9 @@ export const users = flow({ name: "Users", onError: "continue" }, async (vu) => 
         });
     }
     // REVIEW(bt import): left out: HTTPSamplerProxy "Old page", disabled
+    { // bt:off
+    // await vu.get("/old", { name: "Old page", followRedirects: true });
+    }
     await vu.sleep("10ms");
     await vu.get(`/list?page=${vu.vars.page}&m=${vu.vars.email}`, { name: "Page", followRedirects: true });
 });

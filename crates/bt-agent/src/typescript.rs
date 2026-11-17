@@ -248,28 +248,7 @@ impl Server {
     /// runs: the profiles, tests and flows the configuration produces, checked as a plan.
     fn ts_loaded(&self) -> Result<(bt_plan::Loaded, Option<bt_plan::Loaded>)> {
         let plan = self.plan.clone().ok_or("Call plan_open first")?;
-        let buffers = self.buffers()?;
-        let mut checked = bt_plan::check_buffers(&plan, buffers.clone());
-        if checked.has_errors() {
-            return Ok((checked, None));
-        }
-        let project = match bt_plan::typescript::prepare_buffers(&plan, buffers) {
-            Ok(project) => project,
-            Err(diagnostics) => {
-                checked.diagnostics.extend(diagnostics);
-                return Ok((checked, None));
-            }
-        };
-        let evaluated = bt_engine::script::evaluate_project(&project.evaluation_script()).map_err(|e| {
-            vec![bt_plan::Diagnostic { severity: bt_plan::Severity::Error, code: "ts-config", message: format!("configuration evaluation failed: {e}"), file: plan.clone(), line: 0, column: 0, path: String::new() }]
-        });
-        match evaluated.and_then(|json| project.resolve(&json)) {
-            Ok(resolved) => Ok((checked, Some(resolved))),
-            Err(diagnostics) => {
-                checked.diagnostics.extend(diagnostics);
-                Ok((checked, None))
-            }
-        }
+        Ok(crate::check::project(&plan,self.buffers()?,&Default::default()))
     }
     pub(crate) fn ts_check(&self, outline: bool) -> Result<Value> {
         let (checked, resolved) = self.ts_loaded()?;

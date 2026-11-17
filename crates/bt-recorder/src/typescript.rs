@@ -728,9 +728,31 @@ impl Emitter<'_> {
         let map = step.as_object().ok_or("Invalid step")?;
         let (kind, value) = map.iter().find(|(k, _)| k.as_str() != "enabled").ok_or("Empty step")?;
         if map.get("enabled") == Some(&Value::Bool(false)) {
-            let (element, what) = describe(kind, value);
+            let (mut element, mut what) = describe(kind, value);
+            let imported = kind == "group" && value["name"].as_str().is_some_and(|s| s.ends_with(", disabled"));
             let empty = kind == "group" && value["steps"].as_array().is_some_and(Vec::is_empty);
-            self.mark(out, depth, Status::LeftOut, &element, &if empty { what } else { format!("{what}, disabled") });
+            if imported {
+                what=value["name"].as_str().unwrap().to_string();
+                element=what.split_whitespace().next().unwrap_or("group").to_string();
+            }
+            self.mark(out, depth, Status::LeftOut, &element, &if empty || imported { what } else { format!("{what}, disabled") });
+            if empty {return Ok(());}
+            let mut code = String::new();
+            if imported {
+                let steps=value["steps"].as_array().unwrap();
+                if steps.len()>1 {line(&mut code,0,"{");}
+                for child in steps {self.step(child,&mut code,usize::from(steps.len()>1))?;}
+                if steps.len()>1 {line(&mut code,0,"}");}
+            } else {
+                let mut enabled=step.clone();
+                enabled.as_object_mut().unwrap().remove("enabled");
+                self.step(&enabled,&mut code,0)?;
+            }
+            if !code.trim().is_empty() {
+                line(out, depth, "{ // bt:off");
+                for part in code.lines() { line(out, depth, &format!("// {part}")); }
+                line(out, depth, "}");
+            }
             return Ok(());
         }
         match kind.as_str() {

@@ -202,3 +202,24 @@ fn the_first_import_into_an_empty_project_gives_its_profile_the_recorded_address
     resolved(&config);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn only_an_untouched_studio_starter_is_replaced() {
+    let template:serde_json::Value=serde_json::from_str(include_str!("../../../packages/breaktest/templates/starter.json")).unwrap();
+    for touched in [false,true] {
+        let config=template["config"].as_str().unwrap().replace("__NAME__","\"Starter\"");
+        let dir=project(if touched {"kept-main"} else {"replace-main"},&config);
+        std::fs::create_dir(dir.join("flows")).unwrap();
+        let mut flow=template["flow"].as_str().unwrap().to_owned();
+        if touched {flow.push_str("// mine\n");}
+        std::fs::write(dir.join("flows/main.ts"),flow).unwrap();
+        let har=dir.join("recording.har");
+        std::fs::write(&har,recording("https://shop.example")).unwrap();
+        import(&har,&dir.join("breaktest.config.ts"),"recording",Default::default()).unwrap();
+        let plan=resolved(&dir.join("breaktest.config.ts")).plan.unwrap();
+        assert_eq!(plan.tests.contains_key("smoke"),touched);
+        assert_eq!(dir.join("flows/main.ts").exists(),touched);
+        assert_eq!(plan.profiles["local"].http.base_url.as_deref(),Some(if touched{"http://localhost"}else{"https://shop.example"}));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

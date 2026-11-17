@@ -26,7 +26,7 @@ my-test/
 
 Only the `breaktest` module and relative imports (`"./shared/headers"`, no extension) work: no
 npm packages, no Node APIs, no cyclic or dynamic imports, no top-level `await`. The engine strips
-the types itself. `bt check` reads the project without running it; `bt check --typecheck` also
+the types itself. `bt check` evaluates the configuration and reports problems before any flow runs. Supply configuration inputs with `--param NAME=VALUE` or `--params file.json`. Calls to `env()` use their fallback when no input is supplied; `bt check --typecheck` also
 runs the project's `tsc`. `bt validate <project>` runs every flow once and shows each request;
 `bt run <project> --test load` runs a test.
 

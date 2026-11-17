@@ -6,7 +6,7 @@ import { createTsService, virtualName, applyEdits, type TsService } from "../src
 import { createHandler } from "../src/lib/ts-handler.ts";
 import { TsClient, type Transport } from "../src/lib/ts-client.ts";
 import { boostOf, iconOf, inObjectLiteral, shouldComplete } from "../src/lib/ts-editor.ts";
-import { newTypeScriptProject } from "../src/lib/new-project.ts";
+import { newTypeScriptProject, starterFlow } from "../src/lib/new-project.ts";
 import { diskDeclarations } from "./support/declarations.ts";
 import { generatedFlow } from "./support/generated-flow.ts";
 
@@ -117,7 +117,7 @@ test("a syntax error is reported as syntax, without type errors of the same file
 });
 
 test("the starter project has no diagnostics, without breaktest types on disk", () => {
-  const { service } = open(newTypeScriptProject("Shop"), CONFIG);
+  const { service } = open(newTypeScriptProject("Shop"), CONFIG, { [virtualName("flows/main.ts")]: starterFlow });
   assert.deepEqual(service.diagnostics(CONFIG), []);
 });
 

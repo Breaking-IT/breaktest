@@ -27,8 +27,6 @@ export function accepts(source: TreeNode, target: TreeNode, placement: Placement
 export function canInsert(target: TreeNode | null): boolean {
   return !!target && target.path[0] === "@ts" && (tsContainer(target) || movable(target));
 }
-/** What a TypeScript step answers to Disable: it has no disabled form. */
-export const TS_DISABLE = "A TypeScript step cannot be disabled. Remove it, or comment it out in the code.";
 /** Whether a node can be taken out of its file: a step. */
 export const canRemove = (node: TreeNode | null): boolean => !!node && movable(node);
 /** Whether a node can be copied in place: a step. */
