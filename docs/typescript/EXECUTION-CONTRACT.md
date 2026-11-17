@@ -250,6 +250,16 @@ user start and once per iteration, never per request. Not included: values a nat
 or a script's `vars.put` sets later (YAML-only mechanisms), and data a flow reads itself with
 `vu.csv()`.
 
+CSV rows (profile `files` and `vu.csv()`/`csv()`) follow one width rule, applied when the file
+loads so the per-row path is unchanged: blank lines are skipped; a row with fewer fields than
+the columns has `""` for the missing trailing columns (JMeter would keep the previous value); a
+row with more fields keeps only the columns. Each of the two cases is reported once per file on
+stderr as `warning: CSV <file>: line N ...` (first offending line, number of rows). A row object
+has exactly the file's columns as own text properties. During `bt validate` (and only then) the
+object returned by `vu.csv()` is a guard that throws `CSV <file> has no column "x" (columns: a,
+b, ...)` when a column the file lacks is read; load runs return the plain object, so such a
+read is `undefined` there.
+
 When a response of a request with `extract` has been received and extraction ran, every
 extracted name that has a value is stored as `vu.vars[name]` (a string), replacing any profile
 value of that name. A name without a value (no match, no default) keeps its previous entry; an
