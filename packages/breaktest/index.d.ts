@@ -26,8 +26,15 @@ declare module "breaktest" {
      *  can declare more:
      *  `declare module "breaktest" { interface ListVars { items: string[] } }`. */
     export interface ListVars {}
-    /** `vu.vars`: text by name, except the names of `ListVars`, which are arrays. */
-    export type Vars = Record<string, string> & ListVars;
+    /** The variables of `vu.vars` the project's code makes visible (profile variables, CSV
+     *  columns, extracted and assigned names), by name, as text, each with a comment that says
+     *  where it comes from. Studio declares them by scanning the project, and `bt init-types`
+     *  writes them to `vars.d.ts`; they are what completion offers after `vu.vars.`. A project
+     *  can declare more: `declare module "breaktest" { interface KnownVars { token: string } }`. */
+    export interface KnownVars {}
+    /** `vu.vars`: text by name; the names of `KnownVars` are listed, and the names of `ListVars`
+     *  are arrays. */
+    export type Vars = Record<string, string> & KnownVars & ListVars;
     export type Check = Native.Assert;
     export interface SampleContext {
         /** Add a failure; never clear an existing one. Valid only during after(). */
@@ -170,7 +177,13 @@ declare module "breaktest" {
     }
     export function defineProject(project: Project): Project;
     export type CsvOptions = Omit<Native.Csv, "file">;
-    export interface CsvSource<Row> { next(vu: VU<any>): Readonly<Row> }
+    export interface CsvSource<Row> {
+        /** The next row as an object with one text value per column. A row with fewer fields gets `""` for
+         *  the missing ones; extra fields are ignored; blank lines are skipped (each reported once per file as a
+         *  warning). Declare the columns with `csv<{ id: string; email: string }>(...)` so a misspelt `row.emial`
+         *  is a type error; `bt validate` also throws for a column the file lacks, a load run gives `undefined`. */
+        next(vu: VU<any>): Readonly<Row>;
+    }
     export function csv<Row = Record<string, string>>(path: string, options?: CsvOptions): CsvSource<Row>;
     /** Only inputs explicitly supplied to configuration evaluation are visible. */
     /** A native configuration template for profile/auth fields. In a flow use vu.secret(). */

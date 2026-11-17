@@ -511,9 +511,21 @@ const FlowVu = freeze({
     },
     fail(message) { throw new Error(text(message)); },
     secret(name) { const c=flowContextGet();if(!c||c.vu!==this||c.root.closed)throw __flowError("ScopeClosedError: flow scope is not active");return __secret(text(name)); },
-    csv(path, options = {}) { flowScope(this); return JSON.parse(__flowCsv(text(path), JSON.stringify(options))); },
+    csv(path, options = {}) {
+        flowScope(this);
+        const row = __flowCsv(text(path), JSON.stringify(options));
+        // Load runs get the plain row. Validation runs (marked with a leading "!") get a guard
+        // that names the file and columns when code reads a column the file does not have.
+        return row.charCodeAt(0) === 33 ? csvGuard(path, JSON.parse(row.slice(1))) : JSON.parse(row);
+    },
     cookies,
     log,
+});
+const csvGuard = (path, row) => new Proxy(row, {
+    get(target, key, receiver) {
+        if (typeof key === "symbol" || key in target || key === "then" || key === "toJSON") return Reflect.get(target, key, receiver);
+        throw new Error(`CSV ${path} has no column "${key}" (columns: ${Object.keys(target).join(", ")})`);
+    },
 });
 // `vars` holds the user's variables: the engine fills it with the profile's when the user
 // starts and adds each extracted value when a request settles.
