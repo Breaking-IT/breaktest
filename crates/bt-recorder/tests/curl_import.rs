@@ -118,6 +118,7 @@ fn connection_options_become_profile_settings() {
     assert_eq!(http["proxy"], json!({"url": "http://proxy.local:3128", "username": "bob", "password": "pw", "exclude": ["internal", ".corp"]}));
     assert_eq!(http["hosts"], json!({"api.example.com": "127.0.0.1"}));
     assert_eq!(http["auth"][0]["username"], "alice");
+    assert_eq!(http["auth"][0]["url"], "https://api.example.com/");
     assert!(http["auth"][0]["password"] == "s3cret" && http["auth"][0]["mechanism"] == "digest", "{plan:#}");
     assert_eq!(http["clientCertificate"], json!({"cert": "client.pem", "key": "client.key"}));
     let request = requests(plan)[0];
@@ -142,4 +143,17 @@ fn several_commands_make_several_requests_and_others_are_reported() {
     assert_eq!(errors(&converted.plan, &dir), Vec::<String>::new(), "{:#}", converted.plan);
     assert!(curl::convert("wget http://x", &dir, "x").is_err());
     assert!(curl::convert("curl -s", &dir, "x").is_err());
+}
+
+#[test]
+fn unsupported_auth_never_installs_profile_credentials() {
+    for command in ["--ntlm -u name:private", "-u name:private --negotiate", "--anyauth -uname:private"] {
+        let text = format!("curl {command} https://shop.example/cart");
+        let imported = curl::convert_without_files(&text, "shop").unwrap();
+        assert!(http(&imported.plan)["auth"].is_null());
+        assert!(!imported.plan.to_string().contains("private"));
+        assert!(imported.notes.iter().any(|line| line.contains("command 1") && line.contains("credentials were omitted")));
+        let mixed = format!("{text}; curl -u other:secret https://SHOP.EXAMPLE:443/profile");
+        assert!(curl::convert_without_files(&mixed, "shop").is_err());
+    }
 }
