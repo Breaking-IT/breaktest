@@ -2,7 +2,7 @@
   import { deleteIn, getIn, setIn, type Json } from './form-value';
   import SchemaForm from './SchemaForm.svelte';
   import Dropdown from './Dropdown.svelte';
-  import {arrayItemSeed, schemaAt, schemaVariants, formVariants, formDefault, variantIndex, variantLabel, initialValue, fieldLabel, fieldValue, editFormValue, addFormItem, renameFormKey, type FormSchema, type FormPath} from './form-schema';
+  import {arrayItemSeed, schemaAt, schemaVariants, formVariants, formDefault, variantIndex, variantLabel, initialValue, fieldLabel, propertyLabel, fieldValue, editFormValue, addFormItem, renameFormKey, type FormSchema, type FormPath} from './form-schema';
   let {data, path, onEdit, definition, label = '', required = false, only, exclude = [], depth = 0, bare = false, inDetails = false, inherited}: {inherited?:any; data:Json; path:FormPath; onEdit:(data:Json)=>void; definition?:FormSchema; label?:string; required?:boolean; only?:string[]; exclude?:string[]; depth?:number; bare?:boolean; inDetails?:boolean} = $props();
   const spec = $derived(definition ?? schemaAt(path));
   // The value at `path`; an extractor's old spellings (`match`, `source`) show as the new ones.
@@ -96,13 +96,13 @@
       {@const childObject = schemaVariants(child).some(v => v.properties || ['object','array'].includes(v.type))}
       {#if childObject}
         <details open={expanded[key] ?? (plain?.[key] !== undefined && !['steps','setup','teardown'].includes(key))} ontoggle={e=>expanded[key]=e.currentTarget.open}>
-          <summary>{fieldLabel(key)}{#if plain?.[key] !== undefined}<span class="configured">configured</span>{/if}</summary>
+          <summary>{propertyLabel(key, child)}{#if plain?.[key] !== undefined}<span class="configured">configured</span>{/if}</summary>
           {#if expanded[key] ?? (plain?.[key] !== undefined && !['steps','setup','teardown'].includes(key))}
-          <SchemaForm {data} path={[...path,key]} {onEdit} definition={child} label={fieldLabel(key)} required={(active.required ?? []).includes(key)} depth={depth+1} inDetails/>
+          <SchemaForm {data} path={[...path,key]} {onEdit} definition={child} label={propertyLabel(key, child)} required={(active.required ?? []).includes(key)} depth={depth+1} inDetails/>
           {/if}
         </details>
       {:else}
-        <SchemaForm {data} path={[...path,key]} {onEdit} definition={child} label={fieldLabel(key)} required={(active.required ?? []).includes(key)} depth={depth+1} inherited={inherited && typeof inherited === 'object' ? inherited[key] : undefined}/>
+        <SchemaForm {data} path={[...path,key]} {onEdit} definition={child} label={propertyLabel(key, child)} required={(active.required ?? []).includes(key)} depth={depth+1} inherited={inherited && typeof inherited === 'object' ? inherited[key] : undefined}/>
       {/if}
     {/each}
     {#each keys as key (key)}

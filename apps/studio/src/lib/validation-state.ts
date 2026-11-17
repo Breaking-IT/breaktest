@@ -55,6 +55,7 @@ export type ValidationState = {
 export type Action =
   | { type: "reset"; phase: string; agent: boolean }
   | { type: "clear" }
+  | { type: "responseDiff"; run: number; values: [number, number | null][] }
   | { type: "events"; events: (EngineEvent | LogEvent)[] }
   | { type: "exit"; code: number | null }
   /** A run reported whole, as the agent chat's validations are. */
@@ -116,6 +117,12 @@ export function applyAction(state: ValidationState, action: Action): void {
     case "clear":
       clearResults(state);
       state.run = 0; state.running = false; state.stopping = false; state.stopped = false; state.agent = false; state.phase = "";
+      break;
+    case "responseDiff":
+      if (action.run === state.run) for (const [index, percent] of action.values) {
+        const item = state.samples[index];
+        if (item && "kind" in item) item.responseDiff = percent;
+      }
       break;
     case "events":
       for (const event of action.events) applyEvent(state, event);
@@ -204,6 +211,7 @@ const TIMING = ["priorMs", "dnsMs", "connectionMs", "sslMs", "gapMs", "waitMs", 
 export function lightSample(sample: Sample): LightSample {
   if (isLight(sample)) return sample;
   const row: Record<string, unknown> = { type: "sample", light: true, kind: sample.kind, name: sample.name, ok: sample.ok, status: sample.status, ms: round(sample.ms) };
+  if (sample.responseDiff !== undefined) row.responseDiff = sample.responseDiff;
   if (sample.startMs != null) row.startMs = round(sample.startMs);
   if (sample.transactionStartMs != null) row.transactionStartMs = round(sample.transactionStartMs);
   if (sample.transactionId != null) row.transactionId = sample.transactionId;

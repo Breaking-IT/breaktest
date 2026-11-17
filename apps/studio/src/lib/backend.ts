@@ -37,6 +37,7 @@ export type ResponseStats = {
 };
 
 export type Sample = {
+  responseDiff?: number | null;
   startMs?: number;
   transactionStartMs?: number | null;
   transactionId?: string | null;

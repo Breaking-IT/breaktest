@@ -42,6 +42,7 @@
   // Only the groups that got a result are new objects, so only their rows are drawn again.
   const builder = new WaterfallBuilder();
   const groups = $derived(builder.sync(samples));
+  const hasDiff = $derived(samples.some(s => "kind" in s && s.responseDiff !== undefined));
   const completed = $derived(groups.reduce((sum, group) => sum + group.requests.length, 0));
 
   // What the user expanded or collapsed by hand, by group; the rule decides for the others.
@@ -107,6 +108,7 @@
     </div>
   {/if}
   <div class="rows" bind:this={scroller} onscroll={scrolled} onwheel={wheel}>
+    {#if hasDiff}<div class="diff-heading" title="Changed lines in the recorded and validated responses, including status, headers and body">Diff %</div>{/if}
     {#each groups as group (group.id)}
       {@const collapsed = isCollapsed(group, manual)}
       {@const status = groupStatus(group, running)}
@@ -122,10 +124,11 @@
         </div>
         {#if !collapsed}
           {#each group.requests as item}
-            <button class="sample ghost" class:picked={picked === item} onclick={() => onPick(item, false)} ondblclick={() => onNavigate(item)} title={`${item.name} · ${item.status ? `HTTP ${item.status} · ` : ""}${ms(item.ms)}${group.timed ? ` · Starts +${ms((item.startMs ?? group.start) - group.start)}` : ""} · Double-click to open in the editor`}>
+            <button class="sample ghost" class:with-diff={hasDiff} class:picked={picked === item} onclick={() => onPick(item, false)} ondblclick={() => onNavigate(item)} title={`${item.name} · ${item.status ? `HTTP ${item.status} · ` : ""}${ms(item.ms)}${group.timed ? ` · Starts +${ms((item.startMs ?? group.start) - group.start)}` : ""} · Double-click to open in the editor`}>
               <span class="mark" class:bad={!item.ok}>{item.ok ? "✓" : "✕"}</span>
               <span class="name" class:bad={!item.ok}>{item.name}</span>
               <span class="waterfall-cell"><TimingBar segments={phases(item)} total={item.ms} offset={group.timed ? (item.startMs ?? group.start) - group.start : 0} scale={group.span} compact label={ms(item.ms)} /></span>
+              {#if hasDiff}<span class="diff" title={item.responseDiff == null ? "No comparable recorded response" : "Changed response lines"}>{item.responseDiff == null ? "—" : item.responseDiff > 0 && item.responseDiff < 0.1 ? "<0.1%" : item.responseDiff.toLocaleString(undefined, { maximumFractionDigits: 1 }) + "%"}</span>{/if}
             </button>
           {/each}
         {/if}
@@ -160,6 +163,9 @@
   .summary { margin-left: auto; padding-left: 12px; font-size: 11px; font-variant-numeric: tabular-nums; }
   .waterfall-cell { min-width: 0; }
   .sample { width: 100%; border-radius: 0; display: grid; grid-template-columns: 12px minmax(80px, 1fr) minmax(150px, 52%); gap: 8px; align-items: center; padding: 2px 12px 2px 30px; font-size: 12px; content-visibility: auto; contain-intrinsic-size: auto 22px; }
+  .sample.with-diff { grid-template-columns: 12px minmax(65px, 1fr) minmax(60px, 45%) 48px; }
+  .diff, .diff-heading { text-align: right; font-variant-numeric: tabular-nums; }
+  .diff-heading { position: sticky; top: 0; z-index: 1; background: var(--panel); padding: 0 12px 2px; color: var(--dim); font-size: 11px; }
   .sample:hover { background: var(--raised); border-color: transparent; }
   .sample.picked { background: var(--select); }
   .mark { color: var(--ok); width: 12px; flex: none; }
