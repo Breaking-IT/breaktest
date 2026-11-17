@@ -33,7 +33,7 @@ def one(bt, source, work, index):
     if run.returncode != 0:
         return {"source": str(source), "error": (run.stderr.strip().splitlines() or ["failed"])[-1][:200]}
     report = json.loads(run.stdout)
-    check = subprocess.run([bt, "check", str(out), "--format", "json"], capture_output=True, text=True)
+    check = subprocess.run([bt, "check", str(out / "breaktest.config.ts"), "--format", "json"], capture_output=True, text=True)
     try:
         diagnostics = json.loads(check.stdout)["diagnostics"]
     except (ValueError, KeyError):
@@ -109,7 +109,7 @@ def main():
     imported = total - len(failed)
     pct = lambda n, of: f"{100 * n / of:.0f}%" if of else "-"
     lines = [
-        "# Import scoreboard",
+        "# TypeScript import scoreboard",
         "",
         f"`tools/corpus.py` on {datetime.date.today().isoformat()}: {total} JMX files, {requests} requests written.",
         "",
@@ -136,10 +136,6 @@ def main():
     lines += [f"| `{name}` | {function_files[name]} | {count} |" for name, count in functions.most_common()]
     lines += ["", "## `bt check` errors in converted projects", "", "| Code | Files | Errors |", "|---|---:|---:|"]
     lines += [f"| `{code}` | {error_files[code]} | {count} |" for code, count in error_codes.most_common()]
-    reasons = collections.Counter(result["error"].split(":")[0][:80] for result in failed)
-    if reasons:
-        lines += ["", "## Files that could not be read", "", "| Reason | Files |", "|---|---:|"]
-        lines += [f"| {reason} | {count} |" for reason, count in reasons.most_common()]
     text = "\n".join(lines) + "\n"
     print(text)
     if args.out:
