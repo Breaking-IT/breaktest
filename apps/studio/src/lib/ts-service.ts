@@ -5,6 +5,9 @@
 //
 // The module does not import the declaration texts: the worker reads them with Vite's `?raw`
 // (ts-declarations.ts), the tests read them from disk, and both hand them to `createTsService`.
+import { tokenAt, variableAt, headersAt, headerObjects } from "./ts-navigation.ts";
+import { requestIds } from "./request-ids.ts";
+import { csvPreview } from "./csv-preview.ts";
 import ts from "typescript";
 import { scanVars, varsDeclaration, type VarItem } from "./list-vars.ts";
 
@@ -80,6 +83,8 @@ export type Details = {
   /** Edits of the file that the completion needs (an import), in the coordinates of the text. */
   edits: Edit[];
 };
+export type Target = { file: string; pos: number; label: string };
+export type Definition = { targets: Target[]; hover?: Hover | null };
 export type Hover = { start: number; length: number; display: string; documentation: string; tags: { name: string; text: string }[] };
 export type Problem = { from: number; to: number; severity: "error" | "warning" | "info"; message: string; code: number; syntax: boolean };
 export type Signature = {
@@ -120,7 +125,7 @@ export function createTsService(decl: Declarations) {
   // The declaration of the known variables: its text and version, and per project file the
   // extractors found in the version last scanned. Scanned before a query, only when files changed.
   const vars = { text: varsDeclaration([]), version: 1, dirty: false };
-  const scanned = new Map<string, { version: number; names: VarItem[] }>();
+  const scanned = new Map<string, { version: number; dataVersion: number; names: VarItem[]; csv: Set<string> }>();
   fixed.set(VARS, vars.text);
   const dirs = new Set<string>(["/", PROJECT, LIB, "/types", TYPES]);
   const read = (file: string) => files.get(file)?.text ?? fixed.get(file);
@@ -146,10 +151,13 @@ export function createTsService(decl: Declarations) {
   };
   const service = ts.createLanguageService(host, ts.createDocumentRegistry(true, PROJECT), ts.LanguageServiceMode.Semantic);
 
+  let dataVersion = 0;
+  let deferVariableScanUntil = 0;
   const touch = (file: string, text: string) => {
     const e = files.get(file);
     if (e) { if (e.text === text) return false; e.text = text; e.version++; e.snapshot = undefined; }
     else files.set(file, { text, version: 1 });
+    if (!isSource(file)) dataVersion++;
     sources = [...files.keys()].filter(isSource);
     vars.dirty = true;
     return true;
@@ -165,9 +173,14 @@ export function createTsService(decl: Declarations) {
     for (const file of sources) {
       const version = files.get(file)!.version;
       let s = scanned.get(file);
-      if (!s || s.version !== version) {
+      if (!s || s.version !== version || (s.csv.size && s.dataVersion !== dataVersion)) {
         const source = program?.getSourceFile(file);
-        s = { version, names: source ? scanVars(source, file.slice(PROJECT.length + 1)) : [] };
+        const csv = new Set<string>();
+        const names = source ? scanVars(source, file.slice(PROJECT.length + 1), (path, delimiter, quoted) => {
+          csv.add(path);
+          return csvPreview(read(virtualName(path)) ?? "", delimiter, 2, quoted);
+        }) : [];
+        s = { version, dataVersion, names, csv };
         scanned.set(file, s);
       }
       found.push([file.slice(PROJECT.length + 1), s.names]);
@@ -177,6 +190,22 @@ export function createTsService(decl: Declarations) {
     if (text !== vars.text) { vars.text = text; vars.version++; fixed.set(VARS, text); }
   };
 
+  function origins(name: string, file: string, pos: number): Target[] {
+    let scope = token(file, pos);
+    while (scope && !(ts.isCallExpression(scope) && ts.isIdentifier(scope.expression) && scope.expression.text === "flow")) scope = scope.parent;
+    const targets: Target[] = [];
+    for (const {names} of scanned.values()) for (const item of names) {
+      if (item.name !== name || !item.origin) continue;
+      targets.push({ file: virtualName(item.file), pos: item.pos, label: `${item.origin} — ${item.file}:${item.line}` });
+    }
+    const distance = (t: Target) => t.file === file && t.pos < pos && (!scope || t.pos >= scope.pos) ? pos - t.pos : Infinity;
+    return targets.sort((a,b) => distance(a) - distance(b));
+  }
+  let headerCache: { program: ts.Program; objects: ReturnType<typeof headerObjects> } | undefined;
+  function token(file: string, pos: number) {
+    const source = service.getProgram()?.getSourceFile(file);
+    return source && tokenAt(source, pos);
+  }
   return {
     /** Replaces (or adds) a file's text. */
     setFile: (file: string, text: string) => touch(file, text),
@@ -185,14 +214,20 @@ export function createTsService(decl: Declarations) {
       const e = files.get(file);
       if (!e) return false;
       touch(file, applyEdits(e.text, edits));
+      deferVariableScanUntil = Date.now() + 180;
       return true;
     },
     /** Forgets every project file not in `keep`. */
     retain(keep: Iterable<string>) {
       const names = new Set(keep);
-      for (const file of [...files.keys()]) if (!names.has(file)) files.delete(file);
+      for (const file of files.keys()) {
+        if (names.has(file)) continue;
+        files.delete(file);
+        scanned.delete(file);
+        if (!isSource(file)) dataVersion++;
+        vars.dirty = true;
+      }
       sources = [...files.keys()].filter(isSource);
-      vars.dirty = true;
     },
     text: (file: string) => files.get(file)?.text,
     has: (file: string) => files.has(file),
@@ -201,7 +236,9 @@ export function createTsService(decl: Declarations) {
     varsDeclaration: () => { syncVars(); return vars.text; },
 
     complete(file: string, pos: number, explicit: boolean, trigger?: string): Completions | null {
-      syncVars();
+      // Automatic suggestions can reuse the last variable declaration while the author
+      // is typing. Diagnostics refresh it after idle; an explicit query always refreshes.
+      if (explicit || !scanned.has(file) || Date.now() >= deferVariableScanUntil) syncVars();
       const options: ts.GetCompletionsAtPositionOptions = {
         includeCompletionsForModuleExports: true,
         includeCompletionsWithInsertText: true,
@@ -228,7 +265,7 @@ export function createTsService(decl: Declarations) {
     },
 
     details(file: string, pos: number, name: string, source?: string, data?: unknown): Details | null {
-      syncVars();
+      if (!scanned.has(file) || Date.now() >= deferVariableScanUntil) syncVars();
       const d = service.getCompletionEntryDetails(file, pos, name, {}, source, { includeCompletionsForModuleExports: true, quotePreference: "double" }, data as ts.CompletionEntryData | undefined);
       if (!d) return null;
       const edits: Edit[] = [];
@@ -239,10 +276,42 @@ export function createTsService(decl: Declarations) {
       return { display: flatten(d.displayParts), documentation: flatten(d.documentation), tags: tagsOf(d.tags), edits };
     },
 
+    csvFiles() {
+      syncVars();
+      return [...new Set([...scanned.values()].flatMap(s => [...s.csv]))];
+    },
+    ids(file: string) {
+      const source = service.getProgram()?.getSourceFile(file);
+      return source ? requestIds(source) : [];
+    },
+    definition(file: string, pos: number): Definition {
+      syncVars();
+      const node = token(file, pos);
+      const variable = node && variableAt(node);
+      if (variable !== undefined) return { targets: origins(variable, file, pos) };
+      const defs = service.getDefinitionAtPosition(file, pos) ?? [];
+      const targets = defs.filter(d => files.has(d.fileName)).map(d => ({ file: d.fileName, pos: d.textSpan.start, label: d.name }));
+      return { targets, hover: !targets.length && defs.some(d => d.fileName.startsWith(TYPES + "/")) ? this.hover(file, pos) : undefined };
+    },
     hover(file: string, pos: number): Hover | null {
       syncVars();
       const q = service.getQuickInfoAtPosition(file, pos);
+      const node = token(file, pos);
+      const variable = node && variableAt(node);
+      if (node && variable !== undefined) {
+        const found = origins(variable, file, pos);
+        return { start: node.getStart(), length: node.getWidth(), display: q ? flatten(q.displayParts) : variable,
+          documentation: found.length ? found.map(t => t.label).join("\n") : "not set anywhere in this project", tags: [] };
+      }
       if (!q) return null;
+      if (node && ts.isIdentifier(node) && (q.kind === ts.ScriptElementKind.constElement || q.kind === ts.ScriptElementKind.alias || ts.isShorthandPropertyAssignment(node.parent))) {
+        const program = service.getProgram()!;
+        const documentation = headersAt(program, node, () => {
+          if (headerCache?.program !== program) headerCache = { program, objects: headerObjects(program, sources) };
+          return headerCache.objects;
+        });
+        if (documentation) return { start: q.textSpan.start, length: q.textSpan.length, display: node.getText(), documentation, tags: [] };
+      }
       return { start: q.textSpan.start, length: q.textSpan.length, display: flatten(q.displayParts), documentation: flatten(q.documentation), tags: tagsOf(q.tags) };
     },
 
@@ -268,7 +337,7 @@ export function createTsService(decl: Declarations) {
     },
 
     signature(file: string, pos: number, retrigger = false): Signature | null {
-      syncVars();
+      if (!scanned.has(file) || Date.now() >= deferVariableScanUntil) syncVars();
       const help = service.getSignatureHelpItems(file, pos, { triggerReason: retrigger ? { kind: "retrigger" } : { kind: "invoked" } });
       if (!help) return null;
       return {

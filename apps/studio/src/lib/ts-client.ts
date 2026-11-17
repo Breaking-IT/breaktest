@@ -1,7 +1,8 @@
 // The editor's side of the language service: promises over messages. The service runs in a Web
 // Worker; if one cannot be started it runs on the main thread (ts-main.ts), and `onReset` tells the
 // editor to send its files again.
-import type { Completions, Details, Edit, Hover, Problem, Signature } from "./ts-service.ts";
+import type { HiddenId } from "./request-ids.ts";
+import type { Definition, Completions, Details, Edit, Hover, Problem, Signature } from "./ts-service.ts";
 import type { Message, Reply, Request } from "./ts-handler.ts";
 
 export type Transport = {
@@ -77,6 +78,8 @@ export class TsClient {
   edit(file: string, edits: Edit[]) { return this.request<boolean>({ op: "edit", file, edits }); }
   complete(file: string, pos: number, explicit: boolean, trigger?: string) { return this.request<Completions | null>({ op: "complete", file, pos, explicit, trigger }); }
   details(file: string, pos: number, name: string, source?: string, data?: unknown) { return this.request<Details | null>({ op: "details", file, pos, name, source, data }); }
+  ids(file: string) { return this.request<HiddenId[]>({ op: "ids", file }); }
+  definition(file: string, pos: number) { return this.request<Definition>({ op: "definition", file, pos }); }
   hover(file: string, pos: number) { return this.request<Hover | null>({ op: "hover", file, pos }); }
   diagnostics(file: string) { return this.request<Problem[]>({ op: "diagnostics", file }); }
   signature(file: string, pos: number, retrigger = false) { return this.request<Signature | null>({ op: "signature", file, pos, retrigger }); }
