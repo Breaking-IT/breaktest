@@ -353,6 +353,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
                                 "type": "tick",
                                 "seconds": run_started.elapsed().as_secs_f64(),
                                 "users": progress.users.load(Ordering::Relaxed),
+                                "droppedArrivals": progress.dropped_arrivals.load(Ordering::Relaxed),
                                 "requests": progress.requests.load(Ordering::Relaxed),
                                 "errors": progress.errors.load(Ordering::Relaxed),
                                 "rows": rows,
