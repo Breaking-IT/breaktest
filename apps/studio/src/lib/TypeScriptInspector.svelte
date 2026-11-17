@@ -3,15 +3,57 @@
   // form edit changes only that option in the source. Anything else is edited as code.
   import type { Backend, OutlineNode } from "./backend";
   import Inspector from "./Inspector.svelte";
-  import { replaceTypeScriptNode, sourceRevision, spanOf, type TypeScriptNode } from "./typescript-plan";
-  import { applyForm, formModel, type FormModel } from "./typescript-forms";
+  import { replaceTypeScriptNode, sourceRevision, spanOf, typescriptOutline, type TypeScriptNode } from "./typescript-plan";
+  import { applyForm, csvColumns, formModel, profileCsvFiles, projectFlows, testFlowChoices, type FormModel, type FormProject, type ProjectFlow } from "./typescript-forms";
+  import { fieldVariables } from "./input-complete";
   import { lastSampleFor } from "./rule-preview";
   import { literalAccess, tsLiteralUses, tsUseVariable } from "./literal-use";
 
-  let { node, text, onEdit, api, planPath, outline = [], validationSamples = [], validationStale = false }: { node: OutlineNode | null; text: string; onEdit: (text: string) => void; api: Backend; planPath: string; outline?: OutlineNode[]; validationSamples?: readonly unknown[]; validationStale?: boolean } = $props();
+  let { node, text, onEdit, api, planPath, outline = [], validationSamples = [], validationStale = false, config, folder = "", files = [], onOpenFile, onFilesChanged }: {
+    node: OutlineNode | null; text: string; onEdit: (text: string) => void; api: Backend; planPath: string; outline?: OutlineNode[]; validationSamples?: readonly unknown[]; validationStale?: boolean;
+    /** The text of breaktest.config.ts as Studio holds it (unsaved edits too), whichever file is open. */
+    config?: string;
+    /** The project folder, and its files relative to it. */
+    folder?: string; files?: string[];
+    /** Opens a file of the project (relative to `folder`) in the code view. */
+    onOpenFile?: (file: string) => void;
+    /** Files were added to the project. */
+    onFilesChanged?: () => void;
+  } = $props();
+
+  // Modules of the project the config does not reach yet: their flows can be added to a test
+  // (choosing one imports it). Read once per list of such modules.
+  let loose = $state<ProjectFlow[]>([]);
+  const reached = $derived(new Set(outline.map((n) => n.file ?? "")));
+  const unreached = $derived(node?.kind === "test" ? files.filter((f) => /\.ts$/.test(f) && !/\.d\.ts$/.test(f) && !/(^|\/)node_modules\//.test(f) && f !== "breaktest.config.ts" && !reached.has(f)).slice(0, 200).join("\n") : "");
+  $effect(() => {
+    const candidates = unreached ? unreached.split("\n") : [];
+    let cancelled = false;
+    void Promise.all(candidates.map(async (file) => {
+      try { return projectFlows(typescriptOutline(await api.readFile(folder ? `${folder}/${file}` : file), file).outline.map((n) => ({ ...n, file }))); } catch { return []; }
+    })).then((found) => { if (!cancelled) loose = found.flat(); });
+    return () => { cancelled = true; };
+  });
+  const project = $derived<FormProject>({ config, flows: [...projectFlows(outline), ...loose], headerSets: outline.filter((n) => n.kind === "headerProfile").map((n) => n.label) });
+  const flowChoices = $derived(config !== undefined ? testFlowChoices(config, project.flows ?? []) : undefined);
+
+  // The variables a form field completes: the config's, the CSV columns of the profiles' files
+  // (their first line, read once per list of files) and what the file sets before the step.
+  let columns = $state<string[]>([]);
+  const csvFiles = $derived(JSON.stringify(config !== undefined ? profileCsvFiles(config) : []));
+  $effect(() => {
+    const csv = JSON.parse(csvFiles) as ReturnType<typeof profileCsvFiles>;
+    let cancelled = false;
+    void Promise.all(csv.map(async ({ file, columns, delimiter }) => {
+      if (columns) return columns;
+      try { return csvColumns(await api.readFile(folder ? `${folder}/${file}` : file), delimiter); } catch { return []; }
+    })).then((found) => { if (!cancelled) columns = [...new Set(found.flat())]; });
+    return () => { cancelled = true; };
+  });
 
   /** The outline's positions are of the text it was made from; edits wait for the next outline. */
   const current = $derived(!!node && (node as TypeScriptNode).source?.revision === sourceRevision(text));
+  const variables = $derived(node && current ? fieldVariables(config, text, spanOf(node).start, columns) : { names: columns, secrets: [] });
   const key = $derived(node ? `${node.file ?? ""}:${node.path.join("/")}` : "");
   // The form keeps showing an edit until the outline of the new text arrives.
   let shown = $state<{ key: string; model: FormModel } | null>(null);
@@ -19,7 +61,7 @@
   $effect(() => {
     if (!node) { shown = null; return; }
     if (!current) { if (shown && shown.key !== key) shown = null; return; }
-    const model = formModel(text, node);
+    const model = formModel(text, node, project);
     shown = model ? { key, model } : null;
     const span = text.slice(spanOf(node).start, spanOf(node).end), id = `${key}:${node.path.join("/")}`;
     if (id !== codeOf) { codeOf = id; code = span; error = ""; }
@@ -46,7 +88,7 @@
     try {
       if (!node || !shown) return;
       if (!current) throw new Error("Wait a moment: the outline is updating.");
-      const next = applyForm(text, text, node, edited);
+      const next = applyForm(text, text, node, edited, project);
       shown = { key, model: { ...shown.model, yaml: edited } };
       error = "";
       if (next !== text) onEdit(next);
@@ -66,7 +108,7 @@
   {#if !node}
     <p class="dim pad">Select an item in the outline to edit it.</p>
   {:else if formNode && shown}
-    <div class="form"><Inspector node={formNode} text={shown.model.yaml} onEdit={formEdit} {api} {planPath} {outline} planText={shown.model.plan ?? ""} {validationSample} {validationStale} {literals} /></div>
+    <div class="form"><Inspector node={formNode} text={shown.model.yaml} onEdit={formEdit} {api} {planPath} {outline} planText={shown.model.plan ?? ""} {validationSample} {validationStale} {literals} {flowChoices} {variables} {folder} {files} {onOpenFile} {onFilesChanged} /></div>
     {#if error}<p class="warning pad" role="alert">{error}</p>{/if}
     {#if shown.model.notes.length}<ul class="notes dim">{#each shown.model.notes as note}<li>{note}</li>{/each}</ul>{/if}
     <details class="code" bind:open={showCode}>

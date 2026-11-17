@@ -1,7 +1,7 @@
 // The keyboard model of the plan explorer: the rows that are visible (section headings and the
 // open parts of their trees), what an arrow key does on a row, and which row takes over when
 // one is deleted. Pure, so the component only keeps the cursor and draws.
-import { nodeKey, type OutlineNode } from "./backend.ts";
+import type { OutlineNode } from "./backend.ts";
 
 /** The explorer's sections, in the order they are shown. */
 export const SECTIONS: { id: string; label: string }[] = [
@@ -100,11 +100,6 @@ const NO_ROWS: OutlineNode[] = [];
 /** The rows the explorer shows under a node. A test is a leaf: the test editor lists and edits
  * its flow entries, which stay in the outline for flags and the code. */
 export const shownChildren = (node: OutlineNode): OutlineNode[] => node.kind === "test" ? NO_ROWS : node.children;
-
-/** The key of the explorer row that stands for `node`: a flow entry of a test is shown by its test. */
-export function explorerKey(node: OutlineNode): string {
-  return node.kind === "workload" ? nodeKey({ file: node.file, path: node.path.slice(0, 2) }) : nodeKey(node);
-}
 
 /** What an undo shortcut pressed in the explorer asks for: ⌘Z / Ctrl+Z undo, ⇧⌘Z /
  * Ctrl+Shift+Z and Ctrl+Y (Windows, Linux) redo; null for any other key. */
