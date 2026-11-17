@@ -17,7 +17,7 @@
   /** Shared is organised in two groups: the reusable header sets and the shared transactions. */
   const group = (id: string, label: string, kind: string): OutlineNode => ({ kind: "sharedGroup", label, detail: id, path: ["@shared", id], section: "shared", line: 0, children: nodes.filter(node => node.kind === kind) });
   const addKind: Record<string, string> = { headers: "headers", transactions: "fragment" };
-  // Every section shows with a heading, Tests, Profiles, Shared and Flows even when empty.
+  // Every section shows with a heading, Tests, Profiles, Flows and Shared even when empty.
   const sections = $derived(SECTIONS.map(section => {
     const items = section.id === "shared" ? [group("headers", "Headers", "headerProfile"), group("transactions", "Transactions", "fragment")] : nodes.filter(node => sectionOf(node) === section.id);
     return { ...section, nodes: items, count: section.id === "shared" ? items.reduce((n, g) => n + g.children.length, 0) : items.length };

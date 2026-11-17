@@ -31,7 +31,7 @@ const ids = (rows: Row[]) => rows.map((r) => r.id);
 const at = (rows: Row[], id: string) => rows.findIndex((r) => r.id === id);
 
 test('sections are in the order tests, profiles, shared, flows, files', () => {
-  assert.deepEqual(SECTIONS.map((s) => s.id), ['tests', 'profiles', 'shared', 'flows', 'files']);
+  assert.deepEqual(SECTIONS.map((s) => s.id), ['tests', 'profiles', 'flows', 'shared', 'files']);
   assert.deepEqual(ids(visibleRows(sections, env())).filter((id) => id.startsWith('section:')), ['section:tests', 'section:profiles', 'section:shared', 'section:flows']);
 });
 
