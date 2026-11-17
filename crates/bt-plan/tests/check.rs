@@ -30,7 +30,7 @@ fn broken_plan_reports_every_problem_with_its_place() {
         ("no-base-url", 18),
         ("method", 19),
         ("unknown-header-profile", 20),
-        ("rec", 21),
+        ("id", 21),
         ("extract-source", 23),
         ("regex", 23),
         ("variable-name", 24),
@@ -99,7 +99,7 @@ fn unknown_variable_is_a_warning() {
 fn schema_describes_the_plan() {
     let schema = bt_plan::schema();
     let text = schema.to_string();
-    for key in ["flows", "tests", "shared", "transactions", "useHeaders", "rampTo", "overrides", "onError", "rec", "forEach"] {
+    for key in ["flows", "tests", "shared", "transactions", "useHeaders", "rampTo", "overrides", "onError", "id", "rec", "forEach"] {
         assert!(text.contains(key), "schema lacks {key}");
     }
 }
@@ -236,4 +236,34 @@ fn think_variables_are_checked_against_the_profiles() {
     // A template that is more than one variable is left to the run.
     let found = problems(&plan("  local:\n    variables: {wait: '5'}\n", "      - think: '${wait}ms'\n"));
     assert!(found.iter().all(|p| !p.contains("think-duration")), "{found:?}");
+}
+
+const ID_PLAN: &str = "version: 3\nname: Ids\nflows:\n  main:\n    steps:\n      - request: {url: 'http://localhost/a', id: first}\n      - request: {url: 'http://localhost/b', rec: second}\n      - request: {url: 'http://localhost/c'}\n";
+
+/// A request's `id` and its old spelling `rec` mean the same: both link to the recording.
+#[test]
+fn rec_is_still_read_as_the_id_of_a_request() {
+    let loaded = bt_plan::check_text(Path::new("/tmp/ids-plan.yaml"), ID_PLAN);
+    assert!(loaded.diagnostics.iter().all(|d| d.code == "no-tests"), "{:?}", loaded.diagnostics);
+    assert_eq!(loaded.rec_uses(), ["first", "second"]);
+    // Written back, a request has `id`.
+    assert!(bt_plan::write::yaml(&serde_json::to_value(&loaded.plan.unwrap()).unwrap()).contains("id: second"));
+    // Both on one request is an error, not a silent pick.
+    let both = bt_plan::check_text(Path::new("/tmp/ids-plan.yaml"), &ID_PLAN.replace("id: first", "id: first, rec: x"));
+    assert!(both.has_errors(), "{:?}", both.diagnostics);
+    // The id is checked like the old rec was.
+    let bad = bt_plan::check_text(Path::new("/tmp/ids-plan.yaml"), &ID_PLAN.replace("id: first", "id: 'not an id'"));
+    assert!(bad.diagnostics.iter().any(|d| d.code == "id" && d.severity == Severity::Error), "{:?}", bad.diagnostics);
+}
+
+#[test]
+fn two_requests_with_one_id_are_a_warning_naming_both() {
+    let text = ID_PLAN.replace("rec: second", "rec: first");
+    let loaded = bt_plan::check_text(Path::new("/tmp/ids-plan.yaml"), &text);
+    let duplicates: Vec<_> = loaded.diagnostics.iter().filter(|d| d.code == "duplicate-id").collect();
+    assert_eq!(duplicates.len(), 1, "{:?}", loaded.diagnostics);
+    assert_eq!(duplicates[0].severity, Severity::Warning);
+    assert_eq!(duplicates[0].line, 7);
+    assert!(duplicates[0].message.contains("first") && duplicates[0].message.contains("steps.0.request"), "{}", duplicates[0].message);
+    assert!(!loaded.has_errors());
 }

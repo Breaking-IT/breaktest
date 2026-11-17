@@ -9,7 +9,7 @@ Built (`apps/studio`):
 
 - "Duplicate profile" and "Set as default profile" for a profile of `defineProject`, from the
   explorer menu. The default is `default: true`, as in a plan; the mark is taken off the others.
-- A new request option is written at the place the recorder writes it (name, rec, query,
+- A new request option is written at the place the recorder writes it (name, id, query,
   headers, body, extract, assert, the rest, `after`). Existing options are never reordered.
 - Steps can be added inside an `if` and before or after steps in its branches. A branch
   without braces is refused with a message.
@@ -53,9 +53,10 @@ Runtime:
 
 Recorder (`crates/bt-recorder/src/typescript.rs`):
 
-- A recorded flow reads extracted values as `vu.vars.name ?? ""`.
-- Recorded output has no `after` function and no state factory. Plans with scripts keep the
-  earlier variable shim.
+- A recorded flow reads every variable, extracted or from the profile, as `vu.vars.name`: the
+  engine fills `vu.vars` with the profile's variables when a user starts.
+- Recorded output has no `after` function and no state factory. Scripts and conditions of a
+  plan get a `vars` object over `vu.vars`.
 - On the real 658-request recording, the default `bt import-har` to `.ts` converts. The output
   has 47 header-set constants, 8 uses of `vu.vars` and no `after`.
 
@@ -120,7 +121,7 @@ export const recorded = flow({ name: "…", state }, async (vu) => {
     await vu.transaction("Login", async () => {
         await vu.parallel([
             () => vu.get("/authorize", {
-                rec: "n707",
+                id: "n707",
                 headers: { ...recordedCommon, accept: "text/html" },
                 extract: { oauth_state: { from: "headers", regex: "state=([^&]+)" } },
                 after(response) {
@@ -133,9 +134,9 @@ export const recorded = flow({ name: "…", state }, async (vu) => {
 });
 ```
 
-Shared transactions become functions (`await login(vu)`). A plan with scripts, conditions or
-data files keeps the earlier variable shim for all its variables, so its scripts see the same
-`vars`; only the layout changes there.
+Shared transactions become functions (`await login(vu)`). Scripts and conditions of a plan get a
+`vars` object over `vu.vars`, so they see the same values as the flow; data files need nothing:
+their columns are in `vu.vars`.
 
 Checked:
 

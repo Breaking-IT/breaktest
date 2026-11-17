@@ -98,6 +98,8 @@ function expression(value: Value, indent: string, codes: Map<string, string>): s
     const parts = templateParts(value);
     if (!parts) throw new Error("A `${` in this value has no closing `}`.");
     for (const part of parts) if (part.code !== undefined && (source(`(${part.code});`) as ts.SourceFile & { parseDiagnostics?: unknown[] }).parseDiagnostics?.length) throw new Error(`\`${part.code}\` is not a TypeScript expression.`);
+    // A variable of the user on its own is text already: `vu.vars.token`, not a template.
+    if (parts.length === 2 && !parts[0].literal && !parts[1].literal && /^vu\.vars(\.[A-Za-z_$][\w$]*|\["[^"\\]*"\])$/.test(parts[0].code!.trim())) return parts[0].code!.trim();
     const escape = (text: string) => text.replace(/[\\`]/g, "\\$&").replace(/\n/g, "\\n").replace(/\r/g, "\\r");
     return "`" + parts.map((p) => escape(p.literal) + (p.code !== undefined ? "${" + p.code + "}" : "")).join("") + "`";
   }
@@ -177,12 +179,24 @@ function read(text: string, node: OutlineNode): { kind: FormModel["kind"]; call:
 
 const wrap = (kind: FormModel["kind"], fields: Fields): unknown => kind === "think" ? fields : { [kind]: kind === "request" ? fields : { ...fields, steps: [] } };
 
-/** A shared header set: the object of `const name = { … }`. */
-function headerSetAt(text: string, node: OutlineNode): { name: string; object: ts.ObjectLiteralExpression; root: ts.SourceFile } | null {
+/** A shared header set: the object of `const name = { … }`, the sets it builds on (spread first)
+ *  and its own headers. */
+function headerSetAt(text: string, node: OutlineNode): { name: string; object: ts.ObjectLiteralExpression; root: ts.SourceFile; sets: string[]; own: { [key: string]: Value } } | null {
   if (node.kind !== "headerProfile" || node.path[0] !== "@ts") return null;
   const root = source(text), { start, end } = spanOf(node);
   const statement = root.statements.find((s) => s.getStart(root) === start && s.end === end), name = statement && headerSet(statement);
-  return name ? { name, root, object: (statement as ts.VariableStatement).declarationList.declarations[0].initializer as ts.ObjectLiteralExpression } : null;
+  if (!name) return null;
+  const object = (statement as ts.VariableStatement).declarationList.declarations[0].initializer as ts.ObjectLiteralExpression;
+  const sets = object.properties.filter(ts.isSpreadAssignment).map((p) => p.expression.getText(root));
+  const own = Object.fromEntries(object.properties.filter(ts.isPropertyAssignment).map((p) => [keyOf(p.name) ?? "", (p.initializer as ts.StringLiteralLike).text]));
+  return { name, root, object, sets, own };
+}
+/** Headers as the recorder writes them: the sets spread first, then the names, always quoted. */
+function headersText(sets: string[], own: { [key: string]: Value }, indent: string, codes: Map<string, string>): string {
+  for (const set of sets) if (!identifier(String(set))) throw new Error(`\`${set}\` is not a name of a header set in this file.`);
+  const items = [...sets.map((set) => `...${set}`), ...Object.entries(own ?? {}).map(([k, v]) => `${JSON.stringify(k)}: ${expression(v, indent + "    ", codes)}`)];
+  const line = `{ ${items.join(", ")} }`;
+  return !items.length ? "{}" : line.length <= 100 && !line.includes("\n") ? line : `{\n${items.map((i) => indent + "    " + i).join(",\n")},\n${indent}}`;
 }
 
 /** A flow, test or profile written as data: the object of `flow({ … }, body)`, or of a test or
@@ -289,7 +303,7 @@ export function formModel(text: string, node: OutlineNode): FormModel | null {
     return { kind: named.kind, yaml: new Document({ [named.collection]: { [named.id]: read.shown } }).toString({ lineWidth: 0 }), path: [named.collection, named.id], notes: read.notes, plan: profilesPlan(named.root) };
   }
   const set = headerSetAt(text, node);
-  if (set) return { kind: "headerProfile", yaml: new Document({ shared: { headers: { [set.name]: toValue(set.root, set.object, new Map()) } } }).toString({ lineWidth: 0 }), path: ["shared", "headers", set.name], notes: [] };
+  if (set) return { kind: "headerProfile", yaml: new Document({ shared: { headers: { [set.name]: set.own } } }).toString({ lineWidth: 0 }), path: ["shared", "headers", set.name], notes: set.sets.length ? [`Builds on ${set.sets.map((s) => `\`${s}\``).join(", ")}: those headers are edited there.`] : [] };
   const step = read(text, node);
   if (!step) return null;
   const yaml = new Document({ flows: { flow: { steps: [wrap(step.kind, step.fields)] } } }).toString({ lineWidth: 0 });
@@ -302,7 +316,7 @@ const lineIndent = (text: string, at: number) => /^[ \t]*/.exec(text.slice(text.
 
 /** The order the recorder writes a request's options in; a key not named here is "the rest",
  *  after these and before `after`. */
-const OPTION_ORDER = [["name"], ["rec"], ["query"], ["headers"], ["body", "json", "form"], ["extract"], ["check", "assert"], [], ["after"]];
+const OPTION_ORDER = [["name"], ["id", "rec"], ["query"], ["headers"], ["body", "json", "form"], ["extract"], ["check", "assert"], [], ["after"]];
 const optionRank = (key: string | null): number | undefined => { const rank = OPTION_ORDER.findIndex((keys) => key !== null && keys.includes(key)); return rank < 0 ? undefined : rank; };
 type Ctx = { current: string; root: ts.SourceFile; edits: Edit[]; codes: Map<string, string>; indent: string };
 /** Sets, adds or removes one property of an object in the source. */
@@ -363,8 +377,8 @@ export function applyForm(current: string, expected: string, node: OutlineNode, 
   if (set) {
     const headers = (parseYaml(edited) as { shared?: { headers?: Record<string, Value> } })?.shared?.headers?.[set.name];
     if (!headers || typeof headers !== "object" || Array.isArray(headers)) throw new Error("The form produced no headers.");
-    if (same(headers, toValue(set.root, set.object, new Map()))) return current;
-    const result = current.slice(0, set.object.getStart(set.root)) + expression(Object.fromEntries(Object.entries(headers).map(([k, v]) => [k, String(v ?? "")])), "", new Map()) + current.slice(set.object.end);
+    if (same(headers, set.own)) return current;
+    const result = current.slice(0, set.object.getStart(set.root)) + headersText(set.sets, Object.fromEntries(Object.entries(headers).map(([k, v]) => [k, String(v ?? "")])), "", new Map()) + current.slice(set.object.end);
     if (typescriptOutline(result).diagnostics.length) throw new Error("The edit would produce invalid TypeScript.");
     return result;
   }
@@ -419,10 +433,7 @@ export function applyForm(current: string, expected: string, node: OutlineNode, 
     const text = (key: string, value: Value, inner: string): string => {
       if (key !== "headers") return expression(value, inner, codes);
       const { sets, own } = value as unknown as { sets: string[]; own: { [key: string]: Value } };
-      for (const set of sets) if (!identifier(String(set))) throw new Error(`\`${set}\` is not a name of a header set in this file.`);
-      const items = [...sets.map((set) => `...${set}`), ...Object.entries(own ?? {}).map(([k, v]) => `${identifier(k) ? k : JSON.stringify(k)}: ${expression(v, inner + "    ", codes)}`)];
-      const line = `{ ${items.join(", ")} }`;
-      return !items.length ? "{}" : line.length <= 100 ? line : `{\n${items.map((i) => inner + "    " + i).join(",\n")},\n${inner}}`;
+      return headersText(sets, own, inner, codes);
     };
     if (changed.length && !options) {
       const inner = indent + "    ";

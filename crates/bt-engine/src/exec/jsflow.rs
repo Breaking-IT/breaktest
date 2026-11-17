@@ -39,6 +39,9 @@ impl<'p> User<'p> {
             return self.execution_failed("flow", "no script engine", outer);
         };
         let ops = FlowOps::default();
+        if callback.is_none() {
+            self.seed_vars(instance.borrow().is_none(), flow.phase, &ops);
+        }
         let promise = engine.borrow_mut().flow_start(
             flow.script,
             if callback.is_some() {
@@ -420,6 +423,24 @@ impl<'p> User<'p> {
         }
         outcome
     }
+    /// What `vu.vars` starts with, stored on it as the flow starts: for a new user every
+    /// variable it has (its profile's files and variables, the flow's overrides, the first row
+    /// of its profile's CSV files), and at each later iteration the next CSV row. Once per
+    /// user and per iteration, never per request.
+    fn seed_vars(&self, new_user: bool, phase: &str, ops: &FlowOps) {
+        let vars = self.vars.borrow();
+        let mut seed = ops.vars.borrow_mut();
+        let mut add = |slot: usize| {
+            if let (Some(Some(value)), Some(name)) = (vars.get(slot), self.program.vars.get(slot)) {
+                seed.push((name.clone(), value.clone()));
+            }
+        };
+        if new_user {
+            (0..self.program.vars.len()).for_each(&mut add);
+        } else if phase == "iteration" && self.iteration.get() > 0 {
+            self.profile_data.iter().flat_map(|source| source.slots.iter().copied()).for_each(add);
+        }
+    }
     fn finish_js_tx(
         &self,
         index: i32,
@@ -639,9 +660,10 @@ impl<'p> User<'p> {
         if kept.keys.iter().any(|key| key == "name") || !same_path {
             set_literal(&mut shape.request.name, name);
         }
-        if kept.keys.iter().any(|key| key == "rec") {
-            shape.request.rec = match get("rec") {
-                Some(Value::String(rec)) => Some(rec.as_str().into()),
+        if kept.keys.iter().any(|key| key == "id" || key == "rec") {
+            // `id` wins over the deprecated `rec` when a call gives both.
+            shape.request.id = match get("id").or_else(|| get("rec")) {
+                Some(Value::String(id)) => Some(id.as_str().into()),
                 None => None,
                 Some(_) => return Ok(false),
             };
@@ -717,6 +739,7 @@ impl<'p> User<'p> {
                     "query",
                     "response",
                     "report",
+                    "id",
                     "rec",
                     "__source",
                     "__discard",
@@ -740,7 +763,7 @@ impl<'p> User<'p> {
         let mut structural = serde_json::Map::new();
         if let Some(fields) = o.as_object() {
             for (key, value) in fields {
-                if ["name", "body", "json", "query", "__source", "__discard", "rec"].contains(&key.as_str()) { continue; }
+                if ["name", "body", "json", "query", "__source", "__discard", "id", "rec"].contains(&key.as_str()) { continue; }
                 let value = if key == "headers" {
                     Value::Object(value.as_object().unwrap().keys().map(|k| (k.clone(), Value::Null)).collect())
                 } else { value.clone() };
@@ -761,7 +784,7 @@ impl<'p> User<'p> {
             shape.request.url = Tpl::literal("");
             shape.request.name = Tpl::literal("");
             shape.request.source_path.clear();
-            shape.request.rec = None;
+            shape.request.id = None;
             if let Some(headers) = o.get("headers").and_then(Value::as_object) {
                 for (name, value) in &mut shape.request.headers {
                     if headers.keys().any(|key| name.as_str().eq_ignore_ascii_case(key)) { *value = Tpl::literal(""); }
@@ -791,7 +814,7 @@ impl<'p> User<'p> {
         shape.request.url = Tpl::literal(url.as_str());
         shape.request.name = Tpl::literal(o.get("name").and_then(Value::as_str).unwrap_or(path));
         shape.request.source_path = source_path(o.get("__source"));
-        shape.request.rec = o.get("rec").and_then(Value::as_str).map(Into::into);
+        shape.request.id = request_id(&o);
         if let Some(h) = o.get("headers").and_then(Value::as_object) {
             for (k, v) in h {
                 if let Some((_, value)) = shape
@@ -878,7 +901,10 @@ impl<'p> User<'p> {
         let last_slot = self.program.vars.len() + flow.slots.lock().unwrap().len();
         let response = match o.get("response").and_then(Value::as_str) {
             Some("keep") => Some(bt_plan::model::ResponsePolicy::Keep),
-            Some("discard") | None => Some(bt_plan::model::ResponsePolicy::Discard),
+            Some("discard") => Some(bt_plan::model::ResponsePolicy::Discard),
+            // No option: as in a plan, the body is never kept for the flow's code, but a
+            // validation run still shows it.
+            None => None,
             Some(_) => return Err("response must be keep or discard".into()),
         };
         let report = match o.get("report") {
@@ -963,7 +989,7 @@ impl<'p> User<'p> {
             route,
             header_names: t.header_names.clone(),
             source_path,
-            rec: o.get("rec").and_then(Value::as_str).map(Into::into),
+            id: request_id(&o),
             name: Tpl::literal(name),
             method,
             url: Tpl::literal(url.as_str()),
@@ -1003,6 +1029,10 @@ impl<'p> User<'p> {
     }
 }
 /// Makes a template the literal `text`, reusing its allocation when it already is a literal.
+/// The `id` option of a request call, or the deprecated `rec`; `id` wins when both are given.
+fn request_id(options: &Value) -> Option<Box<str>> {
+    options.get("id").or_else(|| options.get("rec")).and_then(Value::as_str).map(Into::into)
+}
 fn set_literal(tpl: &mut Tpl, text: &str) {
     if let [crate::program::Seg::Text(kept)] = tpl.0.as_mut_slice() {
         if **kept != *text {

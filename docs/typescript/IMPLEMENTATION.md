@@ -184,6 +184,16 @@ use it for random think intervals. Ordinary JavaScript
 `Math.random()` remains outside the native plan seed and must not be described as reproducible
 through it.
 
+## Request ids
+
+A request option `id` is the stable identity of a request (`packages/breaktest/index.d.ts`); `rec` is its
+deprecated spelling, still read everywhere: the compiler pass lists both as changing options, the runtime
+(`exec/jsflow.rs`) takes `id` over `rec` when both are given, YAML reads `rec` through a serde alias
+(both on one request is an error). HAR/recorder output writes `id`, made from the request
+(`api-csrf`, `post-api-orders`). `Project::duplicate_ids` warns, in `bt check`, about two request call
+sites with one literal id; Studio's outline check does the same. Validation samples keep their wire
+field `rec`.
+
 ## Acceptance status
 
 The implementation is reviewable and runnable, but the full migration is **not yet accepted**.

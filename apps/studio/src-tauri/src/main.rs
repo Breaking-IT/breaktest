@@ -127,8 +127,20 @@ fn delete_file(path: String) -> Result<(), String> {
     std::fs::remove_file(target).map_err(|e| format!("cannot delete {path}: {e}"))
 }
 
+/// The refusal of a save over a file that changed since the editor read it (the browser
+/// transport says the same); the interface recognises it and asks what to do.
+const STALE: &str = "file changed on disk; reload before saving";
+
+/// Saves `text` at `path`. With `expected`, the text the editor last read or saved there, a
+/// file that no longer has that text (the chat agent or another program changed it) is not
+/// overwritten. Without it the file is written as it is (a new file, or one never read).
 #[tauri::command]
-fn save_plan(path: String, text: String) -> Result<(), String> {
+fn save_plan(path: String, text: String, expected: Option<String>) -> Result<(), String> {
+    if let Some(expected) = expected {
+        if std::fs::read_to_string(&path).ok().as_deref() != Some(expected.as_str()) {
+            return Err(format!("{path}: {STALE}"));
+        }
+    }
     // A new flow or shared block may be the first file in its folder.
     if let Some(dir) = Path::new(&path).parent() { std::fs::create_dir_all(dir).map_err(|e| format!("cannot save {path}: {e}"))?; }
     std::fs::write(&path, text).map_err(|e| format!("cannot save {path}: {e}"))
@@ -353,6 +365,29 @@ mod script_file_tests {
         write_script(plan.clone(),file.clone(),"log.info('b');".into(),Some("log.info('a');".into())).unwrap();
         assert!(write_script(plan.clone(),file.clone(),"stale".into(),Some("log.info('a');".into())).is_err());
         assert_eq!(read_script(plan,file).unwrap(),"log.info('b');");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn a_save_over_a_file_changed_on_disk_is_refused() {
+        let dir=std::env::temp_dir().join(format!("bt-save-plan-{}",std::process::id()));
+        let _=std::fs::remove_dir_all(&dir);
+        let path=dir.join("flows/a.ts").to_string_lossy().into_owned();
+        // A new file, in a folder that does not exist yet.
+        save_plan(path.clone(),"one".into(),None).unwrap();
+        save_plan(path.clone(),"two".into(),Some("one".into())).unwrap();
+        // The agent changed it after the editor saved "two".
+        std::fs::write(&path,"agent").unwrap();
+        let error=save_plan(path.clone(),"mine".into(),Some("two".into())).unwrap_err();
+        assert!(error.ends_with(STALE),"{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(),"agent");
+        // Deleted on disk: also not what the editor read.
+        std::fs::remove_file(&path).unwrap();
+        assert!(save_plan(path.clone(),"mine".into(),Some("two".into())).is_err());
+        assert!(!Path::new(&path).exists());
+        // Once the editor has read the new text, its save goes through.
+        std::fs::write(&path,"agent").unwrap();
+        save_plan(path.clone(),"mine".into(),Some("agent".into())).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(),"mine");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

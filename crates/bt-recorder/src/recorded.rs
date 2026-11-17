@@ -31,7 +31,7 @@ pub fn dir_for(plan: &Path) -> PathBuf {
     folder.join(format!("{stem}.recorded"))
 }
 
-/// Whether `id` can name a recording: what a request's `rec` may be.
+/// Whether `id` can name a recording: what a request's `id` may be.
 pub fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }

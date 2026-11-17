@@ -9,6 +9,7 @@ import { largePlan } from "./large-plan.ts";
 import { streamValidation } from "./mock-validation.ts";
 import { parsed } from "./yaml-cache.ts";
 import { includeCovers, includeEntries } from "./project-include.ts";
+import { projectFlowFile } from "./app-menu.ts";
 
 export type Diagnostic = { severity: "error" | "warning"; code: string; message: string; file: string; line: number; column: number; path: string };
 /** `path` is the place inside `file`: relative to the project folder, empty for the plan file.
@@ -66,7 +67,7 @@ export type Sample = {
   /** Validation runs: a body that is not UTF-8 text, as base64 (first 64 KiB); `requestBody` is then null. */
   requestBodyBase64?: string | null;
   protocol?: string | null;
-  /** The `rec` id of the request: its recording is in the store beside the plan. */
+  /** The `id` of the request (the wire name stays `rec`): its recording is in the store beside the plan. */
   rec?: string | null;
   /** The user's variables after the request (validation runs). */
   variables?: Variable[] | null;
@@ -127,7 +128,7 @@ export interface Backend {
   pickRules(): Promise<string | null>;
   /** Adds a recording to the project of `manifest` as the flow `flow`. */
   harImportProject(path: string, manifest: string, flow: string, options: HarOptions): Promise<HarProjectImported>;
-  /** What was recorded for the request with this `rec` id of the plan. */
+  /** What was recorded for the request with this `id` of the plan. */
   recordedRead(plan: string, id: string): Promise<Recorded>;
   /** The store of recordings against the plan as it is in the editor (`buffers` as for `check`). */
   recordedStatus(plan: string, buffers: Record<string, string>): Promise<RecordedStatus>;
@@ -179,6 +180,10 @@ async function tauriBackend(): Promise<Backend> {
   const { invoke } = await import("@tauri-apps/api/core");
   const { listen } = await import("@tauri-apps/api/event");
   const dialog = await import("@tauri-apps/plugin-dialog");
+  // The text each file had when it was last read or saved here: a save over a file that no
+  // longer has it (the chat agent changed it on disk) is refused, as in the browser transport.
+  const revisions = new Map<string, string>();
+  const readFile = async (path: string) => { const text = await invoke<string>("read_file", { path }); revisions.set(path, text); return text; };
   return {
     readScript:(plan,reference)=>invoke("read_script",{plan,reference}),
     writeScript:(plan,reference,text,expected)=>invoke("write_script",{plan,reference,text,expected}),
@@ -230,13 +235,13 @@ async function tauriBackend(): Promise<Backend> {
     rulesLoad: (project) => invoke("rules_load", { project }),
     rulesSave: (scope, project, data) => invoke("rules_save", { scope, project, data }),
     rulesTest: (rule, sample) => invoke("rules_test", { rule, sample }),
-    open: (path) => invoke("open_plan", { path }),
+    open: async (path) => { const opened = await invoke<Opened>("open_plan", { path }); revisions.set(opened.path, opened.text); return opened; },
     check: (plan, buffers) => invoke("check_files", { plan, buffers }),
-    readFile: (path) => invoke("read_file", { path }),
+    readFile,
     listFiles: (dir) => invoke("list_files", { dir }),
-    deleteFile: (path) => invoke("delete_file", { path }),
+    deleteFile: async (path) => { await invoke("delete_file", { path }); revisions.delete(path); },
     confirm: (message) => dialog.ask(message, { kind: "warning" }),
-    save: (path, text) => invoke("save_plan", { path, text }),
+    save: async (path, text) => { await invoke("save_plan", { path, text, expected: revisions.get(path) ?? null }); revisions.set(path, text); },
     start: (path, test, validate, csv, onError, thinkTime = false) => invoke("start", { path, test, validate, csv, onError, thinkTime, insecure: false }),
     stop: () => invoke("stop"),
     onEvent: (handler) => void listen<EngineEvent>("bt-event", (e) => handler(e.payload)),
@@ -248,6 +253,42 @@ async function tauriBackend(): Promise<Backend> {
 // ---- Stand-in for a plain browser -------------------------------------------------------
 
 const PREVIEW_PROJECT = "preview-project";
+/** `?ts` in the address opens this TypeScript project instead: a config and two flow files. */
+const TS_PREVIEW = "ts-preview";
+const tsPreviewFiles = (): Map<string, string> => new Map([
+  [`${TS_PREVIEW}/breaktest.config.ts`, `import { defineProject } from "breaktest";
+import { browse } from "./flows/browse";
+import { checkout } from "./flows/checkout";
+
+export default defineProject({
+    name: "Shop",
+    profiles: { local: { default: true, http: { baseUrl: "http://localhost:8080" } } },
+    tests: {
+        load: { duration: "1m", flows: [{ flow: browse, loops: 1 }, { flow: checkout, loops: 1 }] },
+    },
+});
+`],
+  [`${TS_PREVIEW}/flows/browse.ts`, `import { flow } from "breaktest";
+
+export const browse = flow({ name: "Browse" }, async (vu) => {
+    await vu.transaction("Open homepage", async () => {
+        await vu.get("/api/home", { id: "p3c6", name: "Homepage", query: { lang: "en" }, extract: { csrf: { from: "body", jsonpath: "$.csrf" } } });
+        await vu.sleep({ random: { min: "1s", max: "3s" } });
+    });
+});
+`],
+  [`${TS_PREVIEW}/flows/checkout.ts`, `import { flow } from "breaktest";
+
+export const checkout = flow({ name: "Purchase" }, async (vu) => {
+    await vu.post("/api/checkout", { id: "c7d2", headers: { "Content-Type": "application/json" }, json: { email: "anna@example.com" }, check: { status: 201 } });
+});
+`],
+]);
+const tsPreviewEntries = (files: Map<string, string>): FileEntry[] => {
+  const entry = (path: string): FileEntry => ({ name: path.split("/").pop()!, path: path.slice(TS_PREVIEW.length + 1), dir: false, size: files.get(path)!.length, children: [] });
+  const flows = [...files.keys()].filter((f) => f.startsWith(`${TS_PREVIEW}/flows/`)).sort().map(entry);
+  return [{ name: "flows", path: "flows", dir: true, size: 0, children: flows }, entry(`${TS_PREVIEW}/breaktest.config.ts`)];
+};
 
 const EXAMPLE = `# Example plan (browser preview: nothing is sent anywhere)
 version: 3
@@ -318,13 +359,13 @@ flows:
             - request:
                 name: Homepage content
                 path: /api/home
-                rec: p3c6
+                id: p3c6
                 assert:
                   - status: 200
             - request:
                 name: Categories
                 path: /api/categories
-                rec: zz99
+                id: zz99
       - think: 2s
       - request:
           path: /api/products
@@ -339,7 +380,7 @@ flows:
           name: Pay
           method: POST
           path: /api/checkout
-          rec: c7d2
+          id: c7d2
           useHeaders: [api, json]
           body:
             json:
@@ -475,8 +516,8 @@ function previewBackend(): Backend {
   // and profiles, and the flows as files of their own.
   const project = new Map<string, string>([
     [`${PREVIEW_PROJECT}/breaktest.yaml`, EXAMPLE.replace(/\nflows:\n[\s\S]*$/, "\n").replace("\ndescription: Browsing and checkout\n", "\ndescription: Browsing and checkout\ninclude: [flows/, shared/headers/, shared/transactions/]\n")],
-    [`${PREVIEW_PROJECT}/flows/browse.yaml`, "name: Browse\nsteps:\n  - request: {name: Homepage, path: /api/home, rec: p3c6}\n  - think: 2s\n"],
-    [`${PREVIEW_PROJECT}/flows/checkout.yaml`, "name: Purchase\nsteps:\n  - request: {name: Pay, method: POST, path: /api/checkout, useHeaders: [client], rec: c7d2}\n"],
+    [`${PREVIEW_PROJECT}/flows/browse.yaml`, "name: Browse\nsteps:\n  - request: {name: Homepage, path: /api/home, id: p3c6}\n  - think: 2s\n"],
+    [`${PREVIEW_PROJECT}/flows/checkout.yaml`, "name: Purchase\nsteps:\n  - request: {name: Pay, method: POST, path: /api/checkout, useHeaders: [client], id: c7d2}\n"],
     [`${PREVIEW_PROJECT}/shared/headers/client.yaml`, "Accept: application/json\nX-Api-Version: \"2\"\nContent-Type: application/json\n"],
   ]);
   const manifest = `${PREVIEW_PROJECT}/breaktest.yaml`;
@@ -506,6 +547,7 @@ function previewBackend(): Backend {
     }
     return { ...checked, root: PREVIEW_PROJECT };
   };
+  const tsPreview = tsPreviewFiles();
   const names = ["Homepage content", "Categories", "Products"];
   let recorded = 0;
   // The preview's store of recordings: one a request of the sample plan uses, one nothing uses.
@@ -530,7 +572,7 @@ function previewBackend(): Backend {
     pickSaveScript:async(_plan)=>`scripts/preview-${scripts.size+1}.js`,
     pickCsv: async () => "preview-results.csv",
     pickDataFile: async () => "/elsewhere/customers.csv",
-    initialPath: async () => new URLSearchParams(location.search).has("project") ? manifest : "preview.yaml",
+    initialPath: async () => new URLSearchParams(location.search).has("ts") ? `${TS_PREVIEW}/breaktest.config.ts` : new URLSearchParams(location.search).has("project") ? manifest : "preview.yaml",
     pickPlan: async () => "preview.yaml",
     pickFolder: async () => "preview.yaml",
     pickHar: async () => "recording.har",
@@ -560,7 +602,7 @@ function previewBackend(): Backend {
     recordedRead: async (_plan, id) => { const found = store.get(id); if (!found) throw new Error(`cannot read preview.recorded/${id}.json: no such file`); return found; },
     recordedStatus: async (_plan, buffers) => previewStatus(buffers),
     recordedClean: async (_plan, buffers) => { const orphaned = previewStatus(buffers).orphaned; orphaned.forEach((id) => store.delete(id)); return orphaned; },
-    harImportProject: async (_path, manifest, flow, options) => ({ path: `${manifest.replace(/[^/]*$/, "")}flows/${flow}.yaml`, flow, requests: 39, transactions: 4, notes: [...previewThinkNotes(options), `added as flow \`${flow}\``] }),
+    harImportProject: async (_path, manifest, flow, options) => ({ path: `${manifest.replace(/[^/]*$/, "")}${projectFlowFile(manifest, flow)}`, flow, requests: 39, transactions: 4, notes: [...previewThinkNotes(options), `added as flow \`${flow}\``] }),
     ruleFiles: async () => [],
     rulesLoad: async (project) => ({ builtin: { groups: [{ name: "OAuth", rules: [{ id: "oauth-access-token", name: "OAuth access token", variableName: "oauth_access_token", extractorType: "JSON_PATH", responseField: "BODY", expression: "$.access_token" }] }, { name: "ASP.NET", rules: [{ id: "aspnet-viewstate", name: "ASP.NET ViewState", variableName: "aspnet_viewstate", extractorType: "REGEX", responseField: "BODY", expression: "name=\"__VIEWSTATE\" value=\"([^\"]+)\"", template: "$1$" }] }] }, user: { path: "~/.bt/correlation-rules.json", data: previewRules }, project: project ? { path: `${project}/correlation-rules.json`, data: null } : null }),
     rulesSave: async (scope, project, data) => { if (scope === "user") previewRules = data; return scope === "user" ? "~/.bt/correlation-rules.json" : `${project}/correlation-rules.json`; },
@@ -574,6 +616,7 @@ function previewBackend(): Backend {
     open: async (path) => path === manifest ? { path, text: project.get(manifest)!, checked: checkProject({}) } : { path, text: SAMPLE, checked: check(SAMPLE) },
     check: async (plan, buffers) => plan === manifest ? checkProject(buffers) : check(buffers[plan] ?? SAMPLE),
     readFile: async (path) => {
+      if (tsPreview.has(path)) return tsPreview.get(path)!;
       if (project.has(path)) return project.get(path)!;
       if (path === "/elsewhere/customers.csv") return "email,firstName\ncarla@example.com,Carla\n";
       if (path === "preview.yaml") return SAMPLE;
@@ -581,10 +624,10 @@ function previewBackend(): Backend {
       if (text === undefined) throw new Error(`${path} does not exist in the browser preview`);
       return text;
     },
-    listFiles: async (folder) => folder === PREVIEW_PROJECT ? [{ name: "flows", path: "flows", dir: true, size: 0, children: [...project.keys()].filter((f) => f.includes("/flows/")).map((f) => ({ name: f.split("/").pop()!, path: f.slice(PREVIEW_PROJECT.length + 1), dir: false, size: project.get(f)!.length, children: [] })) }, { name: "shared", path: "shared", dir: true, size: 0, children: [{ name: "headers", path: "shared/headers", dir: true, size: 0, children: [...project.keys()].filter((f) => f.includes("/shared/headers/")).map((f) => ({ name: f.split("/").pop()!, path: f.slice(PREVIEW_PROJECT.length + 1), dir: false, size: project.get(f)!.length, children: [] })) }] }, { name: "breaktest.yaml", path: "breaktest.yaml", dir: false, size: project.get(manifest)!.length, children: [] }] : listed(),
+    listFiles: async (folder) => folder === TS_PREVIEW ? tsPreviewEntries(tsPreview) : folder === PREVIEW_PROJECT ? [{ name: "flows", path: "flows", dir: true, size: 0, children: [...project.keys()].filter((f) => f.includes("/flows/")).map((f) => ({ name: f.split("/").pop()!, path: f.slice(PREVIEW_PROJECT.length + 1), dir: false, size: project.get(f)!.length, children: [] })) }, { name: "shared", path: "shared", dir: true, size: 0, children: [{ name: "headers", path: "shared/headers", dir: true, size: 0, children: [...project.keys()].filter((f) => f.includes("/shared/headers/")).map((f) => ({ name: f.split("/").pop()!, path: f.slice(PREVIEW_PROJECT.length + 1), dir: false, size: project.get(f)!.length, children: [] })) }] }, { name: "breaktest.yaml", path: "breaktest.yaml", dir: false, size: project.get(manifest)!.length, children: [] }] : listed(),
     deleteFile: async (path) => { files.delete(path.replace(/^\.?\//, "")); },
     confirm: async (message) => window.confirm(message),
-    save: async (path, text) => { if (path.startsWith(`${PREVIEW_PROJECT}/`)) { project.set(path, text); return; } if (path !== "preview.yaml") files.set(path.replace(/^\.?\//, ""), text); },
+    save: async (path, text) => { if (tsPreview.has(path)) { tsPreview.set(path, text); return; } if (path.startsWith(`${PREVIEW_PROJECT}/`)) { project.set(path, text); return; } if (path !== "preview.yaml") files.set(path.replace(/^\.?\//, ""), text); },
     start: async (_path, _test, validate, _csv, _onError, _thinkTime = false) => {
       clearInterval(timer);
       stopStream?.();

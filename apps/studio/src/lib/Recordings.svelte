@@ -45,7 +45,7 @@
   }
 
   function giveUp(id: string, keepFirst: boolean) {
-    try { onEdit(dropRecId(text, id, keepFirst)); message = `Took rec ${id} off ${keepFirst ? "the copies" : "the request"} in ${fileName}.`; } catch (error) { message = String(error); }
+    try { onEdit(dropRecId(text, id, keepFirst)); message = `Took id ${id} off ${keepFirst ? "the copies" : "the request"} in ${fileName}.`; } catch (error) { message = String(error); }
   }
 </script>
 
@@ -56,7 +56,7 @@
       {#if !status}
         <p class="dim" role="status">{message || "Reading the store…"}</p>
       {:else}
-        <p class="dim small">A HAR import keeps what was recorded for each request, found by the request's <span class="mono">rec</span> id. Validate, then use <b>Compare with recording</b> on a request. The store is <span class="mono">{status.dir}</span>; runs and <span class="mono">bt pack</span> never read it.</p>
+        <p class="dim small">A HAR import keeps what was recorded for each request, found by the request's <span class="mono">id</span>. Validate, then use <b>Compare with recording</b> on a request. The store is <span class="mono">{status.dir}</span>; runs and <span class="mono">bt pack</span> never read it.</p>
         <div class="tiles">
           <div><span class="dim">Recordings</span><b>{status.stored.length}</b></div>
           <div><span class="dim">On disk</span><b>{size(total)}</b></div>
@@ -69,7 +69,7 @@
           <div class="heading"><h4>Orphaned recordings</h4><button disabled={!status.orphaned.length || status.planErrors || busy} onclick={clean}>Remove orphaned recordings</button></div>
           {#if status.planErrors}<p class="note">The plan has errors, so the requests it has are not known for sure. Fix them before removing recordings.</p>{/if}
           {#if status.orphaned.length}
-            <p class="dim small">No request names these: the request was deleted, or lost its <span class="mono">rec</span>. Unsaved changes count.</p>
+            <p class="dim small">No request names these: the request was deleted, or lost its <span class="mono">id</span>. Unsaved changes count.</p>
             <ul class="ids">{#each status.orphaned as id}<li><span class="mono">{id}</span><span class="dim">{size(sizes.get(id) ?? 0)}</span></li>{/each}</ul>
           {:else}<p class="dim small">Every recording is used by a request.</p>{/if}
         </section>

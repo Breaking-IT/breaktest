@@ -1,6 +1,6 @@
 //! Reading a validation run in pieces an agent's context can hold: a digest that leads with the
 //! failures, paged event lines, one event with its bodies in windows, snippet search, and the
-//! comparison of a request with what was recorded for it (its `rec` id in the store of
+//! comparison of a request with what was recorded for it (its `id`, carried by events as `rec`, in the store of
 //! recordings). Whole events with every body never go back to the agent in one answer: agent
 //! clients cut long tool results, and the failure is nearly always at the end.
 

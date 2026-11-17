@@ -4,6 +4,7 @@ use super::*;
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[schemars(transform = with_rec_alias)]
 pub struct Request {
     /// Scoped credentials, overriding the profile's credentials when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -75,10 +76,22 @@ pub struct Request {
     /// HTTP version for this request, overriding the profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<HttpVersion>,
-    /// Short id of the recorded request and response this request was made from, for example
-    /// `a1f3`. The engine ignores it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rec: Option<String>,
+    /// Stable identity of this request, unique in the project, optional: it links the request
+    /// to its recording (`recorded/<id>.json`) and lets tools find it, for example
+    /// `api-csrf`. It never changes what is sent. `rec` is the deprecated spelling, still read;
+    /// giving both is an error.
+    #[serde(default, alias = "rec", skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+}
+
+/// Lists `rec`, the deprecated spelling of `id` that serde still reads, in the schema.
+fn with_rec_alias(schema: &mut schemars::Schema) {
+    let Some(properties) = schema.get_mut("properties").and_then(|p| p.as_object_mut()) else { return };
+    if let Some(mut rec) = properties.get("id").cloned() {
+        rec["description"] = "Deprecated spelling of `id`.".into();
+        rec["deprecated"] = true.into();
+        properties.insert("rec".into(), rec);
+    }
 }
 
 impl Request {

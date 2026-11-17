@@ -22,8 +22,10 @@ The lifecycle signatures included here reserve the required ownership/error boun
 - Request promises return lazy host-backed handles; assignments do not copy HTTP responses.
 - `after(response, sample)` is one general synchronous response hook. `sample.fail(message)`
   monotonically adds a failure. There is no `sample.pass()` or separate `validate` hook.
-- `vu.parallel(callbacks, { concurrency })` owns a batch scope. `Promise.all` retains ordinary
-  JavaScript semantics and has no implicit batch scope.
+- `vu.parallel(branches, { concurrency })` owns a batch scope. A branch is a deferred callback,
+  or a request written directly in the array literal (`vu.get(…)`), which is the same branch
+  (see Parallelism). `Promise.all` retains ordinary JavaScript semantics and has no implicit
+  batch scope.
 - `onError` is `continue | stop | stopUser | stopTest`; default `stop`. `stop` retains YAML's
   meaning: end this iteration, not the user. The last two spellings expose existing compiled
   engine outcomes explicitly rather than overloading `stop`.
@@ -135,8 +137,22 @@ sample is emitted at most once. No writer sees a provisional success that is rev
 
 ## Parallelism, deadlines and cancellation
 
-Branches are deferred callbacks. Optional concurrency is a positive integer; absent means all
-branches eligible. Invalid options fail before launching work. Empty input resolves `[]`.
+Branches are deferred callbacks. A request call written directly as an element of the array
+literal of `vu.parallel([...])` — `vu.get|post|put|patch|delete|head|request(…)` on a VU
+receiver — is a branch too: the module loader compiles it as `() => vu.get(…)` (a static
+source rewrite at load time, nothing at run time), so both spellings are one runtime path and
+behave identically: the block starts the request under its concurrency limit and in input
+order, it is in the enclosing transaction, its `after` hook and native checks run, its failure
+follows the error policy below, and its response handle has the same lifetime. As with a
+callback, the request's arguments (path, options) are evaluated when the branch starts, not
+when the array is built. Only that syntactic form is rewritten. A promise in the array that
+was not written so (a request made earlier, `urls.map(u => vu.get(u))`, a spread, a computed
+array) has already started when it was created: the block awaits it with its branches,
+outside the concurrency limit, and its rejection is a branch rejection; it never reorders or
+delays it. Any other element that is neither a function nor a promise fails the block before
+it launches work. The types accept a callback or a request promise per element; a pause or
+other operation in a block is written as a callback. Optional concurrency is a positive
+integer; absent means all branches eligible. Invalid options fail before launching work. Empty input resolves `[]`.
 Concurrency counts active callbacks in this batch, not nested requests globally. Results keep
 input order, with tuple inference for literals. Each branch owns its operations and ancestry;
 parallel itself emits no transaction sample.
@@ -209,21 +225,44 @@ ResponseExpiredError; already copied strings/objects remain ordinary JS values. 
 handle in vu.state does not keep native memory alive. Keeping user-copied JSON in state is
 user-managed memory. Access without retention throws BodyUnavailableError.
 
-## Extracted values (`vu.vars`)
+## User variables (`vu.vars`)
 
-`vu.vars` holds the values a user's requests extracted, by name. When a response of a request
-with `extract` has been received and extraction ran, every extracted name that has a value is
-stored as `vu.vars[name]` (a string). A name without a value (no match, no default) keeps its
-previous entry. Values are stored before the request's promise settles and before its `after`
-runs; this holds for requests in transactions, parallel branches, retry attempts (failed
-attempts included) and background flows, for responses that fail their checks, and for
-requests whose result is discarded. A request without a response stores nothing.
+`vu.vars` is the one place for a user's variables, by name, as text. When the user starts its
+first flow (setup or iteration) it holds every variable the YAML runtime gives that user at that
+point: the variables of the profile the flow runs with and the values of the profile's value
+files, with templates resolved per user exactly as for a YAML plan (`${param(name)}` reads
+`--param`/parameter files, `${env(…)}` and other functions), then the flow's `overrides.variables`, then
+the first row of the profile's CSV files. At the start of every later iteration the next CSV row
+is stored again (only the CSV columns; other entries are left as they are). This is done once per
+user start and once per iteration, never per request. Not included: values a native `${store(…)}`
+or a script's `vars.put` sets later (YAML-only mechanisms), and data a flow reads itself with
+`vu.csv()`.
 
-The object belongs to the user, like `vu.state`: it is created empty with the user, kept
-across iterations, shared with the user's background flows, and never seen by other users.
-Reading a name that was never stored gives undefined. Concurrent requests that store the same
-name are last-writer-wins, in the order their responses complete. Code may also assign entries.
-`response.extracted` is unchanged: it reads only that response's values.
+When a response of a request with `extract` has been received and extraction ran, every
+extracted name that has a value is stored as `vu.vars[name]` (a string), replacing any profile
+value of that name. A name without a value (no match, no default) keeps its previous entry.
+Values are stored before the request's promise settles and before its `after` runs; this holds
+for requests in transactions, parallel branches, retry attempts (failed attempts included) and
+background flows, for responses that fail their checks, and for requests whose result is
+discarded. A request without a response stores nothing.
+
+The object belongs to the user, like `vu.state`: kept across iterations, shared with the user's
+background flows, and never seen by other users. Concurrent requests that store the same name are
+last-writer-wins, in the order their responses complete. Code may assign entries
+(`vu.vars.token = "…"`); an assignment is seen by the flow only, not by native `${name}`
+templates. `response.extracted` is unchanged: it reads only that response's values. `vu.state`
+remains for user-defined typed state.
+
+The type is `Record<string, string>`, so `vu.vars.thinkMin` can be sent as a header value, a
+query value, a path or a pause bound as it is. A name that was never set reads as `undefined` at
+run time. A request whose path, header value or query value is `undefined` therefore fails
+before it is sent, with an error naming it (`header "x-csrf-token" is undefined`,
+`query parameter "q" is undefined`, `request path is undefined`) instead of leaving the header
+out or sending the text "undefined" (before, an undefined header or query value was left out
+silently; to leave one out, leave it out of the object, for example with
+`...(token ? { "x-token": token } : {})`). The check is made where the engine reads those values, so it
+costs nothing per request. A template literal (`` `/orders/${vu.vars.id}` ``) has already turned
+`undefined` into the text "undefined" before the request sees it; that cannot be detected.
 
 ## Background compatibility
 
@@ -255,7 +294,7 @@ interface SourceCall {
     module: string;             // normalized project-relative POSIX path
     sourceSha256: string;
     span: { startByte: number; endByte: number }; // UTF-8, half-open
-    recId?: string;             // stable recording identity, preserved by edits
+    recId?: string;             // the request option `id` (or old `rec`): stable identity and recording link, preserved by edits
 }
 interface OperationOrigin {
     callId: string;
@@ -282,7 +321,10 @@ interface PackageManifest {
 ```
 
 Call IDs combine source hash/span/kind; they are not expected to survive arbitrary source edits.
-Recorder IDs provide cross-revision recording correspondence. A saved run carries its source
+Recorder IDs provide cross-revision recording correspondence: the request option `id` (`rec` is the
+deprecated spelling; `id` wins when a call gives both) is a stable identity, unique in the project, that
+never changes what is sent. Two call sites with one literal `id` are the warning `duplicate-id` in `bt check`
+and Studio; a loop or a shared function is one call site. A saved run carries its source
 revision/maps; Studio never blindly maps old line numbers onto a newer buffer. Before edits,
 check source hash/revision. Config evaluates once; workers receive validated data and load only
 flow modules. Packing lists dependencies explicitly, validates hashes and rejects path escapes
@@ -306,7 +348,7 @@ The inspected implementation is the evidence, not a promise that TS already beha
 | YAML background keep can cross iterations | Branch-owned response lifetime survives only within the explicit background scope |
 
 Phase-0 validation: declaration/example compile with strict TypeScript, including expected
-errors for numeric sleep, started parallel promises, async hooks and nonexistent extraction
+errors for numeric sleep, non-request parallel elements, async hooks and nonexistent extraction
 keys. This is contract evidence only, not runtime parity evidence.
 
 Phase-1 feasibility questions remain: safe V8 interruption and microtask budgeting; suppressing

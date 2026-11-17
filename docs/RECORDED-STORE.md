@@ -1,7 +1,7 @@
 # The store of recordings
 
 A HAR import (`bt import-har`, `bt record`, Studio's import into a new plan or an open
-project) gives every request a short `rec` id and keeps what was recorded for it: the request
+project) gives every request a readable `id` (`api-csrf`; `rec` is the old name, still read) and keeps what was recorded for it: the request
 as the browser sent it and the response it got. Studio uses this after a validation run to
 compare the recorded response with the one the run got. The engine never reads the store.
 
@@ -97,8 +97,8 @@ credentials. `bt pack --include 'recorded/*'` adds it for whoever wants it in th
 Requests and recordings are matched by id only.
 
 - Moving or renaming a request: nothing to do.
-- Duplicating a step in Studio: the copy's requests get no `rec`.
-- Text copied in the YAML editor keeps its `rec`. Studio's *Recordings…* lists ids that more
+- Duplicating a step in Studio: the copy's requests get no `id`.
+- Text copied in the YAML editor keeps its `id`. Studio's *Recordings…* lists ids that more
   than one request carries and takes them off the copies.
 - Deleting a request (or a flow file) leaves its recording. Studio says so when it happens;
   *Remove orphaned recordings* deletes every recording no request names, after a question.
@@ -115,7 +115,7 @@ Requests and recordings are matched by id only.
 ## What the engine reports
 
 In a validation run that prints events (`bt validate --events`, what Studio starts), each
-request's `sample` event carries `rec` (when the request has one) and `variables`: the
+request's `sample` event carries `rec` (the request's `id`; the wire name is unchanged) (when the request has one) and `variables`: the
 user's variables after the request, sorted by name, as
 `{"name": …, "value": …, "changed": true|false}`. `changed` compares with just before the
 request, so it covers its `before` scripts, extractors and `after` scripts. A value is cut
