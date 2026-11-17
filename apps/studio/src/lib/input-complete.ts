@@ -1,93 +1,119 @@
-import {templateFunctions, templatePrefix} from './template-functions.ts';
-type Options={data:unknown;path?:string[]};
-// The form fields of a step complete `${…}` with the variables its form model (the step as the
-// forms show it, typescript-forms.ts) defines, and with the template functions.
-/** The variables the form model `data` defines for the item at `contextPath` (all flows without one). */
-export function variableNames(data:unknown,contextPath?:string[]):string[] {
-  const root:any=data && typeof data==='object' ? data : {};const names=new Set<string>();
-  for(const profile of Object.values(root.profiles ?? {}) as any[])for(const name of Object.keys(profile?.variables ?? {}))names.add(name);
-  const transactions=root.shared?.transactions ?? {};
-  const path=contextPath;
-  const visited = new Set<string>();
-  function steps(items:any[]) {for(const item of items ?? []){
-    if(!item||typeof item!=='object')continue;
-    for(const name of Object.keys(item.set ?? {}))names.add(name);
-    for(const name of Object.keys(item.request?.extract ?? {}))names.add(name);
-    for(const name of item.csv?.variables ?? [])names.add(String(name));
-    if(item.forEach?.as)names.add(item.forEach.as);
-    if(item.repeat?.index)names.add(item.repeat.index);
-    if(item.counter?.variable)names.add(item.counter.variable);
-    if(item.random?.variable)names.add(item.random.variable);
-    for(const [name,extract] of Object.entries(item.request?.extract ?? {}) as [string,any][])if((extract.which ?? extract.match)==='all'){names.add(name+'_count'); if(extract.compat==='jmeterNames')names.add(name+'_matchNr');}
-    if(item.call && transactions[item.call] && !visited.has(item.call)){visited.add(item.call);steps(transactions[item.call].steps);}
-    for(const script of [item.script,...(item.request?.before??[]).map((h:any)=>h.script),...(item.request?.after??[]).map((h:any)=>h.script)]) {
-      for(const match of String(script?.inline??'').matchAll(/vars\.(?:set|put)\(\s*["']([^"']+)["']/g))names.add(match[1]);
+import ts from 'typescript';
+import { scanVars } from './list-vars.ts';
+// The form fields of a TypeScript step complete `${…}`. A field is the text of a template literal
+// (typescript-forms.ts): `${vu.vars.token}` is the variable `token`, written back as `vu.vars.token`
+// on its own or inside a template literal, and `$${` is a `${` of the text. Offered are the
+// variables a user has in this place, the project's secrets and the user's number and iteration.
+
+/** What a field can complete: the names of `vu.vars` and the project's secrets. */
+export type FieldVariables = { names: string[]; secrets: string[] };
+type Suggestion = { label: string; value: string; cursor: number; detail?: string };
+
+const parse = (text: string, file: string) => ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+
+/** The variables a field of a step at `at` in `text` (a file of the project) can use: the
+ *  profiles' variables and the columns their CSV files declare (from the config), `columns` (read
+ *  from the first line of the profiles' CSV files), the flow's override variables in the file,
+ *  and what requests before the step extract or code before it assigns. Secrets are the names
+ *  of the config's `secrets`. */
+export function fieldVariables(config: string | undefined, text: string, at: number, columns: readonly string[] = []): FieldVariables {
+  const names = new Set<string>(columns);
+  const declared = (item: { detail: string }) => /^(profile variable|CSV column)/.test(item.detail);
+  const secrets: string[] = [];
+  if (config !== undefined && config !== text) {
+    const root = parse(config, 'breaktest.config.ts');
+    for (const item of scanVars(root, 'breaktest.config.ts')) if (declared(item)) names.add(item.name);
+    secrets.push(...secretNames(root));
+  }
+  const root = parse(text, 'flow.ts');
+  for (const item of scanVars(root, 'flow.ts')) if (declared(item) || item.pos < at) names.add(item.name);
+  if (config === undefined || config === text) secrets.push(...secretNames(root));
+  return { names: [...names].sort(), secrets: [...new Set(secrets)].sort() };
+}
+/** The names of `secrets: ["API_KEY", …]` of a `defineProject`. */
+function secretNames(root: ts.SourceFile): string[] {
+  const out: string[] = [];
+  const visit = (node: ts.Node) => {
+    if (ts.isPropertyAssignment(node) && (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) && node.name.text === 'secrets' && ts.isArrayLiteralExpression(node.initializer)) {
+      for (const element of node.initializer.elements) if (ts.isStringLiteralLike(element)) out.push(element.text);
     }
-    for(const value of Object.values(item) as any[]){if(Array.isArray(value)){steps(value);}else if(value&&typeof value==='object'){steps(value.steps);steps(value.then);steps(value.else); for(const option of value.options ?? [])steps(option.steps);}}
-  }}
-  const flows=path?.[0]==='flows'?[root.flows?.[path[1]]]:Object.values(root.flows ?? {});
-  for(const flow of flows as any[]){for(const name of Object.keys(flow?.overrides?.variables ?? {}))names.add(name);steps(flow?.setup);steps(flow?.steps);steps(flow?.teardown);}
-  if(path?.[0]==='shared'&&path[1]==='transactions')steps(transactions[path[2]]?.steps);
-  // A flow or shared transaction file of a project: its steps (and a flow's overrides) are at the top.
-  if(!root.flows&&!root.shared){for(const name of Object.keys(root.overrides?.variables ?? {}))names.add(name);steps(root.setup);steps(root.steps);steps(root.teardown);}
-  return [...names].sort();
+    ts.forEachChild(node, visit);
+  };
+  visit(root);
+  return out;
+}
+/** `vu.vars.name`, or `vu.vars["a-b"]` for a name that is no identifier. */
+export const varsAccess = (name: string) => /^[A-Za-z_$][\w$]*$/.test(name) ? `vu.vars.${name}` : `vu.vars[${JSON.stringify(name)}]`;
+
+/** The text after an open `${` before the caret, when the `${` is code: `$${` is text. */
+export function templatePrefix(text: string): RegExpMatchArray | null {
+  const match = text.match(/\$\{([\w.$"[\]-]*)$/);
+  if (!match) return null;
+  let dollars = 0;
+  for (let i = (match.index ?? 0) - 1; i >= 0 && text[i] === '$'; i--) dollars++;
+  return dollars % 2 === 0 ? match : null;
 }
 
-type Suggestion={label:string;value:string;cursor:number};
-export function variableInputSuggestions(options:Options,value:string,position:number):Suggestion[] {
-  const prefix=value.slice(0,position),match=templatePrefix(prefix);
-  if(!match)return [];
-  const start=position-match[1].length;
-  const end=position+(value.slice(position).match(/^[\w.-]*/)?.[0].length??0);
-  const suffix=value.slice(end),brace=suffix.startsWith('}')?'':'}';
-  const variables = variableNames(options.data,options.path).filter(name=>name.startsWith(match[1])).map(label=>({
-    label,value:value.slice(0,start)+label+brace+suffix,cursor:start+label.length+1,
-  }));
-  const functions = templateFunctions.filter(fn=>fn.name.startsWith(match[1])).map(fn=>({label:fn.signature,value:value.slice(0,start)+fn.name+'()'+brace+suffix,cursor:start+fn.name.length+1}));
-  return [...variables,...functions];
+/** Completions of the `${…}` the caret is in: each replaces what is typed there with the
+ *  expression and its closing `}`. Typing the variable's name or its `vu.vars.` form finds it. */
+export function variableInputSuggestions(variables: FieldVariables, value: string, position: number): Suggestion[] {
+  const match = templatePrefix(value.slice(0, position));
+  if (!match) return [];
+  const typed = match[1], start = position - typed.length;
+  const end = position + (value.slice(position).match(/^[\w.$"[\]-]*/)?.[0].length ?? 0);
+  const suffix = value.slice(end), brace = suffix.startsWith('}') ? '' : '}';
+  const short = typed.replace(/^vu\.vars\.?/, '').replace(/^vu\.?/, '');
+  const fits = (expression: string, name: string) => expression.startsWith(typed) || name.toLowerCase().startsWith(short.toLowerCase());
+  const make = (expression: string, detail: string, caret = expression.length + 1): Suggestion => ({ label: expression, detail, value: value.slice(0, start) + expression + brace + suffix, cursor: start + caret });
+  return [
+    ...variables.names.filter((name) => fits(varsAccess(name), name)).map((name) => make(varsAccess(name), 'variable')),
+    ...variables.secrets.filter((name) => fits(`vu.secret("${name}")`, name)).map((name) => make(`vu.secret(${JSON.stringify(name)})`, 'secret')),
+    ...(fits('vu.id', 'id') ? [make('vu.id', 'number of the virtual user')] : []),
+    ...(fits('vu.iteration', 'iteration') ? [make('vu.iteration', 'iteration of the user')] : []),
+  ];
 }
 /** A webview-independent popup shared by Inspector input and textarea fields. */
-export function inputCompletions(host:HTMLElement,options:Options) {
-  let current=options,active=0,items:Suggestion[]=[];
-  let input:HTMLInputElement|HTMLTextAreaElement|null=null;
-  const popup=document.createElement('div');
-  popup.id=`bt-variables-${crypto.randomUUID()}`;
-  popup.className='variable-suggestions';popup.setAttribute('role','listbox');popup.setAttribute('aria-label','Variable and function suggestions');
-  popup.hidden=true;document.body.append(popup);
-  function close(){popup.hidden=true;items=[];if(input){input.removeAttribute('aria-controls');input.removeAttribute('aria-expanded');input.removeAttribute('aria-activedescendant');}input=null;}
-  function choose(index:number){
-    if(!input||!items[index])return;
-    const field=input,item=items[index];close();field.value=item.value;
-    field.dispatchEvent(new Event('input',{bubbles:true}));field.dispatchEvent(new Event('change',{bubbles:true}));
-    close();field.focus();if(field instanceof HTMLTextAreaElement||field.type!=='url')field.setSelectionRange(item.cursor,item.cursor);
+export function inputCompletions(host: HTMLElement, options: FieldVariables) {
+  let current = options, active = 0, items: Suggestion[] = [];
+  let input: HTMLInputElement | HTMLTextAreaElement | null = null;
+  const popup = document.createElement('div');
+  popup.id = `bt-variables-${crypto.randomUUID()}`;
+  popup.className = 'variable-suggestions'; popup.setAttribute('role', 'listbox'); popup.setAttribute('aria-label', 'Variable suggestions');
+  popup.hidden = true; document.body.append(popup);
+  function close() { popup.hidden = true; items = []; if (input) { input.removeAttribute('aria-controls'); input.removeAttribute('aria-expanded'); input.removeAttribute('aria-activedescendant'); } input = null; }
+  function choose(index: number) {
+    if (!input || !items[index]) return;
+    const field = input, item = items[index]; close(); field.value = item.value;
+    field.dispatchEvent(new Event('input', { bubbles: true })); field.dispatchEvent(new Event('change', { bubbles: true }));
+    close(); field.focus(); if (field instanceof HTMLTextAreaElement || field.type !== 'url') field.setSelectionRange(item.cursor, item.cursor);
   }
-  function render(){
-    if(!input)return;
+  function render() {
+    if (!input) return;
     popup.replaceChildren();
-    items.forEach((item,index)=>{const option=document.createElement('button');option.type='button';option.tabIndex=-1;option.id=`${popup.id}-${index}`;option.setAttribute('role','option');option.setAttribute('aria-selected',String(index===active));option.textContent=item.label;option.onmousedown=e=>e.preventDefault();option.onclick=()=>choose(index);popup.append(option);});
-    input.setAttribute('aria-controls',popup.id);input.setAttribute('aria-expanded','true');input.setAttribute('aria-activedescendant',`${popup.id}-${active}`);
-    const rect=input.getBoundingClientRect();popup.style.left=`Math.max(8,Math.min(rect.left,window.innerWidth-260))}px`;popup.style.width=`${Math.max(220,Math.min(rect.width,420))}px`;
-    if(rect.bottom+180>window.innerHeight){popup.style.bottom=`${window.innerHeight-rect.top+4}px`;popup.style.top='auto';}else{popup.style.top=`${rect.bottom+4}px`;popup.style.bottom='auto';}
-    popup.hidden=false;
-    popup.children[active]?.scrollIntoView({block:'nearest'});
+    items.forEach((item, index) => { const option = document.createElement('button'); option.type = 'button'; option.tabIndex = -1; option.id = `${popup.id}-${index}`; option.setAttribute('role', 'option'); option.setAttribute('aria-selected', String(index === active)); option.textContent = item.label; if (item.detail) option.title = item.detail; option.onmousedown = e => e.preventDefault(); option.onclick = () => choose(index); popup.append(option); });
+    input.setAttribute('aria-controls', popup.id); input.setAttribute('aria-expanded', 'true'); input.setAttribute('aria-activedescendant', `${popup.id}-${active}`);
+    const rect = input.getBoundingClientRect(); popup.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - 260))}px`; popup.style.width = `${Math.max(220, Math.min(rect.width, 420))}px`;
+    if (rect.bottom + 180 > window.innerHeight) { popup.style.bottom = `${window.innerHeight - rect.top + 4}px`; popup.style.top = 'auto'; } else { popup.style.top = `${rect.bottom + 4}px`; popup.style.bottom = 'auto'; }
+    popup.hidden = false;
+    popup.children[active]?.scrollIntoView({ block: 'nearest' });
   }
-  function suggest(event:Event){
-    const field=event.target;
-    if(!(field instanceof HTMLTextAreaElement)&&!(field instanceof HTMLInputElement&&['text','url','search'].includes(field.type)))return;
-    let next:Suggestion[];try{next=variableInputSuggestions(current,field.value,field.selectionStart??field.value.length);}catch{close();return;}
-    close();if(!next.length)return;input=field;items=next;active=0;render();
+  function suggest(event: Event) {
+    const field = event.target;
+    if (!(field instanceof HTMLTextAreaElement) && !(field instanceof HTMLInputElement && ['text', 'url', 'search'].includes(field.type))) return;
+    let next: Suggestion[]; try { next = variableInputSuggestions(current, field.value, field.selectionStart ?? field.value.length); } catch { close(); return; }
+    close(); if (!next.length) return; input = field; items = next; active = 0; render();
   }
-  function keydown(event:KeyboardEvent){
-    if(!input||!items.length||event.target!==input)return;
-    if(['ArrowDown','ArrowUp','Enter','Escape','Tab'].includes(event.key)){
-      if(event.key==='Tab'){close();return;}
-      event.preventDefault();event.stopPropagation();
-      if(event.key==='Escape')close();
-      else if(event.key==='Enter')choose(active);
-      else{active=(active+(event.key==='ArrowDown'?1:-1)+items.length)%items.length;render();}
+  function keydown(event: KeyboardEvent) {
+    if (!input || !items.length || event.target !== input) return;
+    if (['ArrowDown', 'ArrowUp', 'Enter', 'Escape', 'Tab'].includes(event.key)) {
+      if (event.key === 'Tab') { close(); return; }
+      event.preventDefault(); event.stopPropagation();
+      if (event.key === 'Escape') close();
+      else if (event.key === 'Enter') choose(active);
+      else { active = (active + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length; render(); }
     }
   }
-  host.addEventListener('input',suggest);host.addEventListener('focusin',suggest);host.addEventListener('focusout',close);host.addEventListener('keydown',keydown,true);
-  window.addEventListener('resize',close);
-  return {update(next:Options){current=next;},destroy(){close();host.removeEventListener('input',suggest);host.removeEventListener('focusin',suggest);host.removeEventListener('focusout',close);host.removeEventListener('keydown',keydown,true);window.removeEventListener('resize',close);popup.remove();}};
+  host.addEventListener('input', suggest); host.addEventListener('focusin', suggest); host.addEventListener('focusout', close); host.addEventListener('keydown', keydown, true);
+  window.addEventListener('resize', close);
+  return { update(next: FieldVariables) { current = next; }, destroy() { close(); host.removeEventListener('input', suggest); host.removeEventListener('focusin', suggest); host.removeEventListener('focusout', close); host.removeEventListener('keydown', keydown, true); window.removeEventListener('resize', close); popup.remove(); } };
 }

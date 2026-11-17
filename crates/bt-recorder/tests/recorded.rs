@@ -62,8 +62,9 @@ fn a_har_import_into_a_typescript_project_stores_a_recording_for_every_request()
     assert_eq!(converted.requests, 4);
     assert!(std::fs::read_to_string(&out).unwrap().contains("defineProject"));
     let project = bt_plan::typescript::prepare(&out).unwrap_or_else(|e| panic!("{e:?}"));
-    let (used, dynamic) = project.recording_uses();
-    assert!(!dynamic);
+    let uses = project.recording_uses();
+    assert!(uses.certain(), "{uses:?}");
+    let used = uses.ids;
     assert_eq!(used.len(), 4, "{used:?}");
     let store = recorded::dir_for(&out);
     assert_eq!(store, dir.join("project/recorded"));
@@ -181,7 +182,7 @@ fn the_store_is_compared_with_the_plan_and_orphans_are_removed() {
 /// The request ids a TypeScript project's requests carry, in order.
 fn rec_ids(plan: &Path) -> Vec<String> {
     let project = bt_plan::typescript::prepare(plan).unwrap_or_else(|e| panic!("{e:?}"));
-    project.recording_uses().0
+    project.recording_uses().ids
 }
 
 #[test]

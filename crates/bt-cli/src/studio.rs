@@ -528,21 +528,28 @@ fn dispatch(state: &Arc<State>, command: &str, args: &Value) -> Result<Value, St
             if !bt_plan::typescript::is_typescript(&plan) {
                 return Err(format!("{} is not a TypeScript project ({})", plan.display(), bt_plan::typescript::MANIFEST));
             }
-            let (used, errors) = match bt_plan::typescript::prepare_buffers(&plan, buffers) {
-                Ok(project) => project.recording_uses(),
-                Err(_) => (vec![], true),
+            // A project that cannot be read names no recording for sure; one whose requests
+            // name an id that cannot be known without running it says which requests.
+            let (uses, readable) = match bt_plan::typescript::prepare_buffers(&plan, buffers) {
+                Ok(project) => (project.recording_uses(), true),
+                Err(_) => (Default::default(), false),
             };
+            let bt_plan::typescript::RecordingUses { ids, uncertain } = &uses;
             let status =
-                bt_recorder::recorded::status(&bt_recorder::recorded::dir_for(&plan), &used);
+                bt_recorder::recorded::status(&bt_recorder::recorded::dir_for(&plan), ids);
             if command == "recorded_clean" {
-                if errors {
-                    return Err("fix project errors before cleaning recordings".into());
+                if !readable {
+                    return Err("The project has errors, so the recordings it uses are not known. Fix them first.".into());
+                }
+                if !uses.certain() {
+                    return Err(format!("Nothing was removed: {}.", uses.reason()));
                 }
                 bt_recorder::recorded::remove(Path::new(&status.dir), &status.orphaned)?;
                 return Ok(json!(status.orphaned));
             }
             let mut value = serde_json::to_value(status).map_err(|e| e.to_string())?;
-            value["planErrors"] = json!(errors);
+            value["planErrors"] = json!(!readable || !uncertain.is_empty());
+            value["uncertain"] = json!(uncertain);
             Ok(value)
         }
         "rules_files" => {
@@ -739,7 +746,7 @@ mod tests {
         let accepted = |config: &Path| {
             assert!(fs::read_to_string(config).unwrap().contains("defineProject"));
             let project = bt_plan::typescript::prepare(config).unwrap_or_else(|e| panic!("{e:?}"));
-            let used = project.recording_uses().0;
+            let used = project.recording_uses().ids;
             let status = bt_recorder::recorded::status(&bt_recorder::recorded::dir_for(config), &used);
             assert!(status.missing.is_empty() && status.orphaned.is_empty(), "{status:?}");
             used.len()
@@ -748,6 +755,14 @@ mod tests {
         assert_eq!(imported["requests"], 2);
         assert_eq!(accepted(&root.join("har/breaktest.config.ts")), 2);
         assert!(root.join("har/recorded").is_dir());
+        // The import spreads its header set into `headers`; that hides no id, so an orphan
+        // is found and removed.
+        assert!(fs::read_to_string(root.join("har/breaktest.config.ts")).unwrap().contains("headers: { ...browserHeaders"));
+        let gone = bt_recorder::recorded::Recording { version: bt_recorder::recorded::VERSION, id: "gone".into(), ..Default::default() };
+        bt_recorder::recorded::save(&root.join("har/recorded"), &[gone]).unwrap();
+        let status = dispatch(&state, "recorded_status", &json!({"plan": "har/breaktest.config.ts", "buffers": {}})).unwrap();
+        assert_eq!((&status["orphaned"], &status["planErrors"]), (&json!(["gone"]), &json!(false)), "{status}");
+        assert_eq!(dispatch(&state, "recorded_clean", &json!({"plan": "har/breaktest.config.ts", "buffers": {}})).unwrap(), json!(["gone"]));
         dispatch(&state, "curl_import", &json!({"text": "curl https://api.example.com/items", "out": "curl.ts", "name": "api"})).unwrap();
         accepted(&root.join("curl.ts"));
         let jmx = root.join("shop.jmx");

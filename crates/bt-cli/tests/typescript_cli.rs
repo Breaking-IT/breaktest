@@ -687,6 +687,20 @@ fn request_urls(output: &Output) -> Vec<String> {
     String::from_utf8_lossy(&output.stdout).lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).filter(|v| v["type"] == "sample" && v["kind"] == "request").map(|v| v["url"].as_str().unwrap().rsplit_once("/u/").map_or_else(|| v["url"].as_str().unwrap().to_owned(), |(_, tail)| tail.to_owned())).collect()
 }
 fn stderr_of(output: &Output) -> String { String::from_utf8_lossy(&output.stderr).into_owned() }
+
+/// A profile's CSV file gives the user its next row at the start of every iteration, not
+/// once when the user starts.
+#[test]
+fn a_profile_file_gives_every_iteration_the_next_row() {
+    let f = Fixture::new();
+    f.write("data/users.csv", "id\n1\n2\n3\n");
+    f.write("breaktest.config.ts", &format!("import {{flow,defineProject}} from 'breaktest';\nexport const main = flow({{name:'Users'}}, async vu => {{\n    await vu.get(`/u/${{vu.vars.id}}`);\n}});\nexport default defineProject({{profiles:{{local:{{http:{{baseUrl:{:?}}},files:['data/users.csv']}}}},tests:{{smoke:{{duration:'30s',profile:'local',flows:[{{flow:main,loops:3}}]}}}}}});\n", f.base));
+    let output = f.bt(&["run", ".", "--test", "smoke", "--quiet", "--csv", "-"]);
+    assert!(output.status.success(), "{}", stderr_of(&output));
+    let csv = String::from_utf8_lossy(&output.stdout);
+    let rows: Vec<&str> = ["/u/1", "/u/2", "/u/3"].into_iter().filter(|path| csv.contains(path)).collect();
+    assert_eq!(rows, ["/u/1", "/u/2", "/u/3"], "{csv}");
+}
 const FOUR_ROWS: &str = "for (let i = 0; i < 4; i++) { const row: any = users.next(vu); await vu.get(`/u/${row.id}/${row.email}/${row.name}`); }";
 
 #[test]
@@ -741,4 +755,29 @@ fn csv_delimiter_and_quoting_still_apply_to_ragged_files() {
     let output = f.bt(&["--format", "json", "validate", ".", "--test", "smoke", "--events"]);
     assert!(output.status.success(), "{}", stderr_of(&output));
     assert_eq!(request_urls(&output), ["1/a;b@x/Ann", "2/c@x/"]);
+}
+
+/// `bt check` names the recordings no request uses, once that is known for sure; an id
+/// without a recording is fine.
+#[test]
+fn check_warns_about_orphaned_recordings_only_when_the_ids_are_known() {
+    let f = Fixture::new();
+    let flow = |options: &str| format!("import {{flow}} from 'breaktest';\nconst shared = {{accept: 'application/json'}};\nexport default flow({{name: 'F'}}, async vu => {{\n  await vu.get('/a', {{id: 'used', headers: {{...shared}}}});\n  await vu.get('/b', {options});\n}});\n");
+    f.write("breaktest.config.ts", &flow("{id: 'no-recording'}"));
+    f.write("recorded/used.json", r#"{"version": 1, "id": "used", "request": {"method": "GET", "url": "http://x/a"}, "response": {"status": 200}}"#);
+    f.write("recorded/gone.json", r#"{"version": 1, "id": "gone", "request": {"method": "GET", "url": "http://x/c"}, "response": {"status": 200}}"#);
+    let checked = f.bt(&["--format", "json", "check", "."]);
+    let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+    let orphans: Vec<&serde_json::Value> = report["diagnostics"].as_array().unwrap().iter().filter(|d| d["code"] == "orphaned-recording").collect();
+    assert_eq!(orphans.len(), 1, "{report}");
+    assert!(orphans[0]["file"].as_str().unwrap().ends_with("recorded/gone.json") && orphans[0]["severity"] == "warning", "{report}");
+    assert_eq!(report["errors"], 0, "{report}");
+    // Text output names the file too.
+    let text = f.bt(&["check", "."]);
+    assert!(String::from_utf8_lossy(&text.stderr).contains("recorded/gone.json"), "{}", String::from_utf8_lossy(&text.stderr));
+    // An id only a run can know: no recording is called unused.
+    f.write("breaktest.config.ts", &flow("{id: vu.vars.which}"));
+    let checked = f.bt(&["--format", "json", "check", "."]);
+    let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert!(!report["diagnostics"].as_array().unwrap().iter().any(|d| d["code"] == "orphaned-recording"), "{report}");
 }

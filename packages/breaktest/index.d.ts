@@ -113,7 +113,7 @@ declare module "breaktest" {
         readonly iteration: number;
         readonly state: S;
         /** The user's variables, by name: the profile's variables (and files, flow overrides and
-         *  the current row of the profile's CSV files) when the user starts, then each value its
+         *  the current row of the profile's CSV files, the next row each iteration), then each value its
          *  requests extract. Typed as text so a value can be sent as it is; a name that was never
          *  set reads as undefined at run time, and a request fails when a header, query value or
          *  path is undefined. An extractor with `which: "all"` stores an array of its matches

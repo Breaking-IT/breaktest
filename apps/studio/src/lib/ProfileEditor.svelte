@@ -6,16 +6,17 @@
   import HeaderTable from './HeaderTable.svelte';
   import Dropdown from './Dropdown.svelte';
   import { placeKey } from './key-order';
-  import { addProfileFile, removeProfileFile, setCsvOption, setFilePath, fileOf, isValueFile, freeName, previewRows, type CsvKey } from './profile-edit';
+  import { addProfileFile, removeProfileFile, setCsvOption, setFilePath, fileOf, isValueFile, freeName, previewRows, dataFiles, newDataFile, type CsvKey } from './profile-edit';
   import type { Backend } from './backend';
 
   let { data, path, onEdit, api, folder, files = [], onOpenFile, onFilesChanged }: {
     data: Json; path: (string | number)[]; onEdit: (data: Json) => void; api: Backend;
-    /** The folder profile files are relative to: the project folder, or the plan file's. */
+    /** The project folder (where breaktest.config.ts is): profile files are relative to it. */
     folder: string;
-    /** Files beside the plan, relative to `folder`. */
+    /** The project's files, relative to `folder`. */
     files?: string[];
-    onOpenFile: (file: string) => void;
+    /** Opens a file of the project in the code view; without it Edit is not offered. */
+    onOpenFile?: (file: string) => void;
     onFilesChanged?: () => void;
   } = $props();
 
@@ -30,30 +31,28 @@
     try { const next = change(); if (next !== data) onEdit(next); error = ''; }
     catch (e) { error = e instanceof Error ? e.message : String(e); }
   }
+  // A file is copied into the project's data/ folder, which the save creates.
   async function importFile() {
     try {
-      const source = await api.pickDataFile();
-      if (!source) return;
-      const name = source.split(/[\\/]/).pop() || 'data.csv';
-      const target = freeName(files, 'data', name);
-      await api.save(abs(target), await api.readFile(source));
+      const chosen = await api.chooseDataFile();
+      if (!chosen) return;
+      const target = freeName(files, 'data', chosen.name.replace(/[\\/]/g, '') || 'data.csv');
+      await api.save(abs(target), chosen.text);
       act(() => addProfileFile(data, path, target));
       onFilesChanged?.();
-    } catch (e) { error = String(e); }
+    } catch (e) { error = e instanceof Error ? e.message : String(e); }
   }
   async function createFile() {
-    const name = (creating ?? '').trim().replace(/^\/+/, '');
-    if (!name) { error = 'Enter a file name, for example data/users.csv.'; return; }
-    if (files.includes(name)) { error = `${name} already exists; add it from the list instead.`; return; }
     try {
-      const body = /\.csv$/i.test(name) ? 'username,password\n' : /\.json$/i.test(name) ? '{}\n' : /\.xml$/i.test(name) ? '<values/>\n' : 'name: value\n';
+      const { name, body } = newDataFile(creating ?? '', files);
       await api.save(abs(name), body);
       act(() => addProfileFile(data, path, name));
       creating = null;
       onFilesChanged?.();
-      onOpenFile(name);
-    } catch (e) { error = String(e); }
+      onOpenFile?.(name);
+    } catch (e) { error = e instanceof Error ? e.message : String(e); }
   }
+  const existing = $derived(dataFiles(files).filter(f => !profileFiles.some(p => fileOf(p) === f)));
   async function preview(file: string, delimiter?: string) {
     if (previews[file]) { delete previews[file]; return; }
     try { previews[file] = previewRows(await api.readFile(abs(file)), delimiter); }
@@ -76,7 +75,8 @@
       <span>Cookies</span>
       <Dropdown unset={profile.cookies == null} value={show(profile.cookies)} onchange={v => act(() => !v ? deleteIn(data, [...path, 'cookies']) : placeKey(data, path, 'cookies', v === 'true'))} options={[{ value: '', label: 'Default (a cookie jar per user)' }, { value: 'true', label: 'A cookie jar per user' }, { value: 'false', label: 'No cookies' }]} />
     </div>
-    <SchemaForm {data} path={[...path, 'scripts', 'timeout']} {onEdit} label="Script timeout" definition={{ anyOf: [{ $ref: '#/$defs/Duration' }, { type: 'null' }] }} />
+    <SchemaForm {data} path={[...path, 'scripts', 'timeout']} {onEdit} label="Code time limit" definition={{ anyOf: [{ $ref: '#/$defs/Duration' }, { type: 'null' }] }} />
+    <p class="hint">How long a flow's code may run without awaiting something (a request, <code>vu.sleep</code>, …) before the user's iteration is stopped.</p>
   </section>
 
   <section>
@@ -91,7 +91,7 @@
 
   <section>
     <h4>Files</h4>
-    <p class="hint">A .json or .xml file sets a variable per value when a user starts. A .csv file gives every iteration its next row, a variable per column. Paths are relative to {folder ? 'the project folder' : 'the plan file'}.</p>
+    <p class="hint">A .json or .xml file sets a variable per value when a user starts. A .csv file gives every iteration its next row, a variable per column: <code>vu.vars.column</code>. Paths are relative to the project folder.</p>
     {#each profileFiles as entry, i (i)}
       {@const file = fileOf(entry)}
       {@const csv = !isValueFile(file)}
@@ -100,7 +100,7 @@
         <div class="file-head">
           <span class="badge">{csv ? 'CSV' : 'values'}</span>
           <input class="mono path" aria-label="File {i + 1}" value={file} onchange={e => act(() => setFilePath(data, path, i, e.currentTarget.value.trim()))} />
-          <button class="ghost" onclick={() => onOpenFile(file)} title="Open the file in the editor">Edit</button>
+          <button class="ghost" disabled={!onOpenFile} onclick={() => onOpenFile?.(file)} title={onOpenFile ? 'Open the file in the code view' : 'Open the file from Files in the explorer'}>Edit</button>
           {#if csv}<button class="ghost" onclick={() => preview(file, options.delimiter)}>{previews[file] ? 'Hide rows' : 'Read first 10 rows'}</button>{/if}
           <button class="ghost" aria-label="Remove {file} from the profile" title="Remove from the profile (the file stays)" onclick={() => act(() => removeProfileFile(data, path, i))}>✕</button>
         </div>
@@ -133,10 +133,10 @@
     {#if !profileFiles.length}<p class="dim">No files.</p>{/if}
     <div class="file-actions">
       <button onclick={importFile} title="Copy a file into the project's data folder and add it">Import file…</button>
-      {#if creating === null}<button onclick={() => creating = freeName(files, 'data', 'users.csv')}>Create file…</button>
+      {#if creating === null}<button onclick={() => creating = freeName(files, 'data', 'users.csv')} title="An empty CSV file with a header row in the project's data folder">Create file…</button>
       {:else}<input class="mono" aria-label="New file name" bind:value={creating} onkeydown={e => { if (e.key === 'Enter') createFile(); if (e.key === 'Escape') creating = null; }} /><button class="primary" onclick={createFile}>Create</button><button class="ghost" onclick={() => creating = null}>Cancel</button>{/if}
-      {#if files.filter(f => !profileFiles.some(p => fileOf(p) === f) && /\.(csv|txt|tsv|ya?ml|json|xml)$/i.test(f) && !/^(flows|shared)\//.test(f)).length}
-        <Dropdown aria-label="Add a file of the project" value="" placeholder="Add an existing file…" onchange={f => { if (f) act(() => addProfileFile(data, path, f)); }} options={files.filter(f => !profileFiles.some(p => fileOf(p) === f) && /\.(csv|txt|tsv|ya?ml|json|xml)$/i.test(f) && !/^(flows|shared)\//.test(f)).map(f => ({ value: f, label: f }))} />
+      {#if existing.length}
+        <Dropdown aria-label="Add a file of the project" value="" placeholder="Add an existing file…" onchange={f => { if (f) act(() => addProfileFile(data, path, f)); }} options={existing.map(f => ({ value: f, label: f }))} />
       {/if}
     </div>
   </section>
@@ -164,4 +164,5 @@
   .file-actions input { min-width: 220px; }
   .error { color: var(--bad); font-size: 12px; }
   .dim { color: var(--dim); font-size: 12px; }
+  .hint code { font-size: 11px; }
 </style>

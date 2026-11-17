@@ -68,7 +68,8 @@
 
         <section>
           <div class="heading"><h4>Orphaned recordings</h4><button disabled={!status.orphaned.length || status.planErrors || busy} onclick={clean}>Remove orphaned recordings</button></div>
-          {#if status.planErrors}<p class="note">The plan has errors, so the requests it has are not known for sure. Fix them before removing recordings.</p>{/if}
+          {#if status.uncertain?.length}<p class="note">These requests have an id that cannot be read from the code, so it is not known which recordings are in use. Give them a literal <code>id</code> before removing recordings:</p><ul class="note">{#each status.uncertain as where}<li><code>{where}</code></li>{/each}</ul>
+          {:else if status.planErrors}<p class="note">The project has errors, so the requests it has are not known for sure. Fix them before removing recordings.</p>{/if}
           {#if status.orphaned.length}
             <p class="dim small">No request names these: the request was deleted, or lost its <span class="mono">id</span>. Unsaved changes count.</p>
             <ul class="ids">{#each status.orphaned as id}<li><span class="mono">{id}</span><span class="dim">{size(sizes.get(id) ?? 0)}</span></li>{/each}</ul>
