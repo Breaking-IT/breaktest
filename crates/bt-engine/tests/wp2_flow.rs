@@ -174,8 +174,8 @@ main.__options = {
         );
         let (dir, p, seen) = fixture(&[("main", main)], json!({"duration": duration, "flows": [workload]}));
         let s = run(&p);
-        // A request still in flight at the hard stop is cancelled with its flow's scope.
-        assert!(common::reasons(&s).iter().all(|r| r.contains("canceled when flow scope closed")), "{duration}: {:?}", common::reasons(&s));
+        // A request still in flight at the hard stop is interrupted, not failed.
+        assert_eq!(s.errors(), 0, "{duration}: {:?}", common::reasons(&s));
         assert_eq!(s.script_errors, 0);
         let log = seen.lock().unwrap();
         let count = |name: &str| log.iter().filter(|s| s.as_str() == name).count();

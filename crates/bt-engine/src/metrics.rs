@@ -108,6 +108,8 @@ pub struct Recorder {
     pub entries: IndexMap<(Kind, String), Stats>,
     /// Script/lifecycle failures, separate from actual HTTP samples.
     pub script_errors: u64,
+    /// Requests sent but cut off because the test was ending; not samples, not failures.
+    pub interrupted: u64,
     pub progress: std::sync::Arc<Progress>,
     /// Print every request as it finishes (validation runs).
     pub trace: bool,
@@ -135,7 +137,7 @@ pub struct Window {
 
 impl Recorder {
     pub fn new(progress: std::sync::Arc<Progress>, trace: bool) -> Recorder {
-        Recorder { origin: std::time::Instant::now(), entries: IndexMap::new(), script_errors: 0, progress, trace, rows: None, csv: None, json: false, window: None, retry: false, inspect: Default::default() }
+        Recorder { origin: std::time::Instant::now(), entries: IndexMap::new(), script_errors: 0, interrupted: 0, progress, trace, rows: None, csv: None, json: false, window: None, retry: false, inspect: Default::default() }
     }
 
     pub fn diagnostic(&mut self, name: &str, message: &str, source_path: Option<&[String]>) {
@@ -339,6 +341,7 @@ impl Recorder {
 
     pub fn merge(&mut self, other: Recorder) {
         self.script_errors += other.script_errors;
+        self.interrupted += other.interrupted;
         for (key, stats) in other.entries {
             match self.entries.get_mut(&key) {
                 Some(mine) => {
@@ -367,6 +370,9 @@ pub struct Summary {
     pub script_errors: u64,
     pub elapsed: Duration,
     pub dropped_arrivals: u64,
+    /// Requests sent but cut off because the test was ending (its duration, or Stop): not
+    /// samples, not in the errors, the CSV or BreakTest DB.
+    pub interrupted: u64,
     /// From the launch of the process to the first byte sent, with the start-up phases.
     pub time_to_first_byte: Option<Duration>,
     pub startup_phases: Vec<(&'static str, Duration)>,
@@ -405,6 +411,7 @@ impl Summary {
             "requests": self.requests(),
             "errors": self.errors(),
             "scriptErrors": self.script_errors,
+            "interrupted": self.interrupted,
             "rows": rows,
             "startupMs": self.time_to_first_byte.map(|d| d.as_secs_f64() * 1000.0),
             "csv": match &self.csv_written {
@@ -510,6 +517,7 @@ impl fmt::Display for Summary {
             sent as f64 / 1e6
         )?;
         if self.script_errors > 0 { writeln!(f, "{} script/lifecycle errors (not HTTP samples)", self.script_errors)?; }
+        if self.interrupted > 0 { writeln!(f, "{} requests in flight when the test ended were interrupted (not samples, not failures)", self.interrupted)?; }
         if let Some(start) = self.time_to_first_byte {
             let phases: Vec<String> = self.startup_phases.iter().map(|(name, at)| format!("{name} at {}", human(*at))).collect();
             let detail = if phases.is_empty() { String::new() } else { format!(" ({})", phases.join(", ")) };
@@ -565,7 +573,7 @@ mod timing_tests {
         assert_eq!(stats.mean_us(), live_sum as f64 / 4.0);
         assert_eq!(stats.times.min(), 0); // no network operation must remain zero
         assert!(stats.times.value_at_quantile(0.99) < 66_000); // never includes the 1s overhead
-        let summary = Summary { script_errors: 0, entries: first.entries, elapsed: Duration::from_secs(5), dropped_arrivals: 0,
+        let summary = Summary { script_errors: 0, interrupted: 0, entries: first.entries, elapsed: Duration::from_secs(5), dropped_arrivals: 0,
             time_to_first_byte: None, startup_phases: vec![], written: None, csv_written: None };
         let row = &summary.to_json()["rows"][0];
         assert_eq!(row["avgMs"].as_f64().unwrap(), live_sum as f64 / 4.0 / 1000.0);

@@ -50,7 +50,9 @@ pub(super) fn render_json(json: &Json) -> &serde_json::Value {
     }
 }
 
-// A dispatched TypeScript request publishes exactly once even when its scope is canceled.
+// A dispatched TypeScript request publishes exactly once even when its scope is canceled:
+// as a failed sample, unless the test is ending (its hard stop, or Stop), when it is only
+// counted as interrupted. Decided here, on the cancellation path, never per request.
 struct CanceledFlowRequest<'a, 'p> {
     user: &'a User<'p>,
     request: &'a Request,
@@ -62,6 +64,14 @@ impl Drop for CanceledFlowRequest<'_, '_> {
     fn drop(&mut self) {
         let Some(started) = self.started else { return };
         self.user.inspect_cancel(self.request);
+        if self.user.ending.get() {
+            // Cut off because the test is ending: not a failure of the system under test, and
+            // not a sample; its transaction is not failed by it.
+            if self.request.report != bt_plan::model::ReportPolicy::Never {
+                self.user.recorder.borrow_mut().interrupted += 1;
+            }
+            return;
+        }
         if let Some(tx) = self.tx {
             tx.failed.set(true);
         }
