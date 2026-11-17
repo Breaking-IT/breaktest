@@ -197,7 +197,18 @@ pause or a claim that V8 already supports per-user interruption. Phase 1 must de
 
 Cancellation before native request dispatch produces an execution cancellation diagnostic,
 not an HTTP sample for unsent work. Once dispatched, cancellation finalizes one failed request
-with a cancellation diagnostic and the elapsed native time. If a response is complete but its
+with a cancellation diagnostic and the elapsed native time, except when the test is ending: a
+request cut off by the duration's hard stop, by a stop of the test (Stop in the Studio, `stop`
+on `--control` stdin, `vu.stop('test')` or `onError: 'stopTest'`, for background branches that
+`onTestEnd` cancels), or by Stop in a validation is interrupted, not failed. It is no sample (not
+in errors, transactions, the CSV, BreakTest DB or the exit status) and is counted only in the
+summary's `interrupted`. Its transaction, also cut off, is not published. Users that finish
+their iteration on a ramp down are not cut off. A cancellation caused by a failure stays a failed
+request: a per-request timeout, an error policy closing a scope or a `vu.parallel` block, a
+background branch cancelled at the end of an iteration that its owner's failure ended
+(`onIterationEnd: 'cancel'`), the closing-scope drain deadline. The runner decides this on the
+cancellation path only (a per-user flag set just before it drops the flow at the hard stop or
+Stop); the request path is unchanged. If a response is complete but its
 hook is skipped due to cancellation, it cannot be finalized successful. Graceful stop permits
 already in-flight work/finalization to finish until the drain deadline, forbids new work, then
 runs teardown. Forced stop cancels operations and may skip JS finally/teardown if safe execution
