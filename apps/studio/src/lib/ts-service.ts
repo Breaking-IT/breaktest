@@ -6,7 +6,7 @@
 // The module does not import the declaration texts: the worker reads them with Vite's `?raw`
 // (ts-declarations.ts), the tests read them from disk, and both hand them to `createTsService`.
 import ts from "typescript";
-import { extractorNames, varsDeclaration } from "./list-vars.ts";
+import { scanVars, varsDeclaration, type VarItem } from "./list-vars.ts";
 
 export type Declarations = {
   /** The standard library: `lib.es5.d.ts` … `lib.es2022.d.ts` by file name. */
@@ -21,7 +21,7 @@ export const PROJECT = "/project";
 const LIB = "/lib";
 const TYPES = "/types/breaktest";
 const SHIM = "/types/shim.d.ts";
-/** The project's all-match variables as `string[]` (list-vars.ts), rebuilt as its files change. */
+/** The project's known variables as properties of `vu.vars` (list-vars.ts), rebuilt as its files change. */
 const VARS = "/types/vars.d.ts";
 
 /** `Console` is a DOM/Node type; the declarations use it for `vu.log`, and no DOM library is loaded. */
@@ -117,10 +117,10 @@ export function createTsService(decl: Declarations) {
     ...Object.entries(decl.libs).map(([name, text]) => [`${LIB}/${name}`, text] as [string, string]),
   ]);
   const roots = [`${TYPES}/index.d.ts`, `${TYPES}/native.d.ts`, SHIM, VARS];
-  // The declaration of the all-match variables: its text and version, and per project file the
+  // The declaration of the known variables: its text and version, and per project file the
   // extractors found in the version last scanned. Scanned before a query, only when files changed.
   const vars = { text: varsDeclaration([]), version: 1, dirty: false };
-  const scanned = new Map<string, { version: number; names: [string, boolean][] }>();
+  const scanned = new Map<string, { version: number; names: VarItem[] }>();
   fixed.set(VARS, vars.text);
   const dirs = new Set<string>(["/", PROJECT, LIB, "/types", TYPES]);
   const read = (file: string) => files.get(file)?.text ?? fixed.get(file);
@@ -154,23 +154,23 @@ export function createTsService(decl: Declarations) {
     vars.dirty = true;
     return true;
   };
-  /** Brings the declaration of the all-match variables up to date with the project's files. The
+  /** Brings the declaration of the known variables up to date with the project's files. The
    * files come parsed from the service's own program, so an edit is not parsed twice; a file is
    * walked again only when its version changed. */
   const syncVars = () => {
     if (!vars.dirty) return;
     vars.dirty = false;
     const program = service.getProgram();
-    const found: [string, boolean][] = [];
+    const found: [string, VarItem[]][] = [];
     for (const file of sources) {
       const version = files.get(file)!.version;
       let s = scanned.get(file);
       if (!s || s.version !== version) {
         const source = program?.getSourceFile(file);
-        s = { version, names: source ? extractorNames(source) : [] };
+        s = { version, names: source ? scanVars(source, file.slice(PROJECT.length + 1)) : [] };
         scanned.set(file, s);
       }
-      found.push(...s.names);
+      found.push([file.slice(PROJECT.length + 1), s.names]);
     }
     for (const file of [...scanned.keys()]) if (!files.has(file)) scanned.delete(file);
     const text = varsDeclaration(found);
@@ -197,7 +197,7 @@ export function createTsService(decl: Declarations) {
     text: (file: string) => files.get(file)?.text,
     has: (file: string) => files.has(file),
     files: () => [...files.keys()],
-    /** The declaration of the project's all-match variables, as the type checker sees it. */
+    /** The declaration of the project's known variables, as the type checker sees it. */
     varsDeclaration: () => { syncVars(); return vars.text; },
 
     complete(file: string, pos: number, explicit: boolean, trigger?: string): Completions | null {
