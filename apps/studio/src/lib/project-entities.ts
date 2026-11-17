@@ -1,4 +1,5 @@
 import ts from "typescript";
+import { indentWidth } from "./editor-files.ts";
 import {
   parseSource,
   RESERVED,
@@ -126,6 +127,9 @@ export function createEntity(
       )
     )
       throw new Error("That name already exists.");
+    const base = config.slice(config.lastIndexOf("\n", obj.getStart(root)) + 1).match(/^[ \t]*/)![0];
+    const unit = base.includes("\t") ? "\t" : " ".repeat(indentWidth(config));
+    const indent = base + unit;
     let content = "{}";
     if (section === "tests") {
       const flow = outline.find((n) => n.kind === "flow");
@@ -161,36 +165,29 @@ export function createEntity(
           id = alias;
         }
       }
-      content =
-        "{ duration: " +
-        q("1m") +
-        ", flows: [{ flow: " +
-        id +
-        ", loops: 1 }] }";
+      content = [
+        "{",
+        unit + "duration: " + q("1m") + ",",
+        unit + "flows: [",
+        unit.repeat(2) + "{",
+        unit.repeat(3) + "flow: " + id + ",",
+        unit.repeat(3) + "loops: 1,",
+        unit.repeat(2) + "},",
+        unit + "],",
+        "}",
+      ].join(nl + indent);
     }
     const last = obj.properties.at(-1);
-    const at = last?.end ?? obj.getStart(root) + 1,
-      offset = next.length - config.length;
+    const close = obj.end - 1;
+    const offset = next.length - config.length;
     const key = /^[a-z_$][\w$]*$/i.test(label) ? label : q(label);
-    const indent =
-      last &&
-      root.getLineAndCharacterOfPosition(last.getStart(root)).line !==
-        root.getLineAndCharacterOfPosition(obj.getStart(root)).line
-        ? nl +
-          (config
-            .slice(0, last.getStart(root))
-            .split("\n")
-            .at(-1)
-            ?.match(/^\s*/)?.[0] ?? "")
-        : " ";
+    const tailStart = last?.end ?? obj.getStart(root) + 1;
+    const tail = config.slice(tailStart, close).trimEnd();
+    const separator = last && !obj.properties.hasTrailingComma ? "," : "";
     next =
-      next.slice(0, at + offset) +
-      (last ? "," : "") +
-      indent +
-      key +
-      ": " +
-      content +
-      next.slice(at + offset);
+      next.slice(0, tailStart + offset) + separator + tail +
+      nl + indent + key + ": " + content + "," + nl + base +
+      next.slice(close + offset);
   } else {
     const id = identifier(label);
     const slug = label

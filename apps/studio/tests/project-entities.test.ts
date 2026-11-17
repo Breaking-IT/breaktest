@@ -21,7 +21,7 @@ test("add project entities, refuse deleting a used flow and remove only the sele
     /Still used at breaktest.config.ts/,
   );
   const added = createEntity(sources, [flow], "tests", "load")[0].after!;
-  assert.match(added, /load: .*flow: main/);
+  assert.match(added, /\n        load: \{\n            duration: "1m",\n            flows: \[\n                \{\n                    flow: main,/);
   const next = createEntity(sources, [flow], "profiles", "staging")[0].after!;
   const profile = typescriptOutline(next).outline.find(
     (n) => n.label === "staging",
