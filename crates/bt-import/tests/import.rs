@@ -371,14 +371,15 @@ fn script_assertions_become_after_hooks_behind_post_processors() {
 }
 
 #[test]
-fn a_request_is_named_only_when_the_name_differs_from_its_path() {
+fn a_request_is_named_only_when_the_name_differs_from_its_default_name() {
     let sampler = |name: &str, domain: &str, path: &str| format!(r#"<HTTPSamplerProxy testclass="HTTPSamplerProxy" testname="{name}"><stringProp name="HTTPSampler.domain">{domain}</stringProp><stringProp name="HTTPSampler.protocol">https</stringProp><stringProp name="HTTPSampler.path">{path}</stringProp></HTTPSamplerProxy><hashTree/>"#);
     let xml = format!(r#"<jmeterTestPlan><hashTree><TestPlan testclass="TestPlan" testname="Names"/><hashTree>
 <ThreadGroup testclass="ThreadGroup" testname="Users"><stringProp name="ThreadGroup.num_threads">1</stringProp><stringProp name="ThreadGroup.on_sample_error">startnextloop</stringProp></ThreadGroup><hashTree>
-{}{}{}{}{}
+{}{}{}{}{}{}
 </hashTree></hashTree></hashTree></jmeterTestPlan>"#,
         sampler("/api/orders", "shop.test", "/api/orders"),
         sampler("/api/search", "shop.test", "/api/search?q=shoes"),
+        sampler("/api/search?q=boots", "shop.test", "/api/search?q=boots"),
         sampler("/api/orders/${id}", "shop.test", "/api/orders/${id}"),
         sampler("Named", "shop.test", "/api/named"),
         sampler("/asset.js", "cdn.test", "/asset.js"));
@@ -388,18 +389,21 @@ fn a_request_is_named_only_when_the_name_differs_from_its_path() {
     assert!(!loaded.has_errors(), "{:?}\n{:#}", loaded.diagnostics, imported.plan);
     let plan = loaded.plan.unwrap();
     let requests: Vec<&bt_plan::model::Request> = plan.flows["users"].steps.iter().filter_map(|step| match step { bt_plan::model::Step::Request(r) => Some(r), _ => None }).collect();
-    let names: Vec<(Option<&str>, String)> = requests.iter().map(|r| (r.name.as_deref(), r.default_name())).collect();
+    // An unnamed request of a TypeScript project is named after its URL argument as evaluated,
+    // query included when it is in the text.
+    let names: Vec<Option<&str>> = requests.iter().map(|r| r.name.as_deref()).collect();
     assert_eq!(names, [
-        (None, "/api/orders".to_owned()),
-        // The default name has no query string.
-        (None, "/api/search".to_owned()),
-        // A variable in the path stays as written.
-        (None, "/api/orders/${id}".to_owned()),
-        (Some("Named"), "/api/named".to_owned()),
-        // A full URL is named after the part behind the host.
-        (None, "/asset.js".to_owned()),
+        None,
+        // The engine would name it with the query.
+        Some("/api/search"),
+        None,
+        // A variable in the path: unnamed, the results would get a name per value.
+        Some("/api/orders/${id}"),
+        Some("Named"),
+        // A full URL would be the name.
+        Some("/asset.js"),
     ], "{:#}", imported.plan);
-    assert!(requests[4].url.is_some(), "{:#}", imported.plan);
+    assert!(requests[5].url.is_some(), "{:#}", imported.plan);
     // Start-next-loop is the flow's default; nothing equal to a default is written.
     let text = imported.plan.to_string();
     for unwanted in ["\"onError\"", "\"method\":\"GET\"", "\"version\":\"", "\"model\"", "\"followRedirects\":false", "\"maxConcurrency\""] {
@@ -408,25 +412,59 @@ fn a_request_is_named_only_when_the_name_differs_from_its_path() {
 }
 
 #[test]
-fn stop_thread_and_stop_test_get_a_note_that_can_be_followed() {
-    // The flow keeps the default `onError: stop`. Under it an `endIfFailed` step is never
-    // reached, so the note must not offer that step alone: it names `--on-error`, or
-    // `onError: continue` together with the step.
-    for (action, level, option) in [("stopthread", "user", "--on-error stopUser"), ("stoptest", "test", "--on-error stopTest"), ("stoptestnow", "test", "--on-error stopTest")] {
+fn the_error_action_of_a_thread_group_becomes_the_flows_on_error() {
+    // Continue, Start Next Thread Loop, Stop Thread, Stop Test, Stop Test Now.
+    for (action, expected, note) in [
+        ("continue", Some("continue"), false),
+        ("startnextloop", None, false),
+        ("stopthread", Some("stopUser"), false),
+        ("stoptest", Some("stopTest"), false),
+        ("stoptestnow", Some("stopTest"), true),
+    ] {
         let xml = format!(r#"<jmeterTestPlan><hashTree><TestPlan testclass="TestPlan" testname="Stop"/><hashTree>
 <ThreadGroup testclass="ThreadGroup" testname="Users"><stringProp name="ThreadGroup.num_threads">1</stringProp><stringProp name="ThreadGroup.on_sample_error">{action}</stringProp></ThreadGroup><hashTree>
 <HTTPSamplerProxy testclass="HTTPSamplerProxy" testname="Home"><stringProp name="HTTPSampler.domain">shop.test</stringProp><stringProp name="HTTPSampler.protocol">https</stringProp><stringProp name="HTTPSampler.path">/</stringProp></HTTPSamplerProxy><hashTree/>
 </hashTree></hashTree></hashTree></jmeterTestPlan>"#);
         let imported = bt_import::convert(&bt_import::jmx::read_bytes(xml.as_bytes()).unwrap(), None, "stop");
-        let text = imported.plan.to_string();
-        assert!(!text.contains("onError") && !text.contains("endIfFailed"), "the import itself is unchanged: {:#}", imported.plan);
+        let flows = imported.plan["flows"].as_object().unwrap();
+        assert_eq!(flows.len(), 1);
+        // `stop` (the next iteration) is the default and not written.
+        assert_eq!(flows.values().next().unwrap()["onError"].as_str(), expected, "{action}: {:#}", imported.plan);
         let notes: Vec<&str> = imported.report.review.iter().map(|note| note.reason.as_str()).filter(|reason| reason.contains("sampler error")).collect();
-        assert_eq!(notes.len(), 1, "{:?}", imported.report.review);
-        let note = notes[0];
-        assert!(note.contains("not reached under `onError: stop`") && note.contains(option), "{note}");
-        assert!(note.contains(&format!("set `onError: continue` on the flow and put `endIfFailed: {level}`")), "{note}");
-        // What the note says is what `bt check` says about such a flow.
+        assert_eq!(notes.len(), usize::from(note), "{action}: {:?}", imported.report.review);
+        if note {
+            assert!(notes[0].contains("in flight") && notes[0].contains("stopTest"), "{}", notes[0]);
+        }
+        assert!(!imported.report.review.iter().any(|n| n.reason.contains("endIfFailed")), "{:?}", imported.report.review);
         let loaded = bt_plan::from_json(Path::new("/tmp/stop-import.json"), &imported.plan);
-        assert!(!loaded.has_errors() && !loaded.diagnostics.iter().any(|d| d.code == "end-if-failed-unreached"), "{:?}", loaded.diagnostics);
+        assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
+        // The TypeScript project says it on the flow, and the loader accepts it.
+        let dir = std::env::temp_dir().join(format!("bt-import-on-error-{action}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("stop.jmx"), &xml).unwrap();
+        bt_import::import_typescript(&dir.join("stop.jmx"), &dir.join("project")).unwrap();
+        let config = dir.join("project").join(bt_plan::typescript::MANIFEST);
+        let mut source = String::new();
+        for entry in walk(&dir.join("project")) {
+            if entry.extension().is_some_and(|e| e == "ts") {
+                source.push_str(&std::fs::read_to_string(entry).unwrap());
+            }
+        }
+        match expected {
+            Some(policy) => assert!(source.contains(&format!("onError: \"{policy}\"")), "{source}"),
+            None => assert!(!source.contains("onError"), "{source}"),
+        }
+        bt_plan::typescript::prepare(&config).unwrap_or_else(|e| panic!("{e:?}"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() { out.extend(walk(&path)); } else { out.push(path); }
+    }
+    out
 }

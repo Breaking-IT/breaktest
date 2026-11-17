@@ -50,7 +50,9 @@ pub struct Manifest {
     pub entry: String,
     /// Version of the engine that packed it.
     pub engine: String,
-    /// Parameter file packed with `--params`, by its path in the plan folder.
+    /// Parameter file of a format 1 archive (a packed YAML plan), by its path in the plan
+    /// folder. A packed TypeScript project has none: `bt pack --params` evaluates the
+    /// configuration with the file's values instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub params: Option<String>,
     /// Every entry other than the manifest, by archive path.

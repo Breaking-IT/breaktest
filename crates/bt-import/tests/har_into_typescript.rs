@@ -100,7 +100,7 @@ fn a_recording_becomes_a_flow_module_the_configuration_imports_and_runs() {
     assert_eq!(plan.profiles["local"].variables.len(), 2);
     // One recording per request, under the ids the module names.
     let store = dir.join("recorded");
-    let used = bt_plan::typescript::prepare(&config).unwrap().recording_uses().0;
+    let used = bt_plan::typescript::prepare(&config).unwrap().recording_uses().ids;
     let status = bt_recorder::recorded::status(&store, &used);
     assert_eq!(status.stored.len(), 2);
     assert!(status.missing.is_empty() && status.orphaned.is_empty() && status.shared.is_empty(), "{status:?}");
@@ -115,7 +115,7 @@ fn a_recording_becomes_a_flow_module_the_configuration_imports_and_runs() {
     assert!(std::fs::read_to_string(&again.path).unwrap().contains("export const recordedShop2 = flow("));
     assert!(again.notes.iter().any(|n| n.contains("already defines `thinkMin`")), "{:?}", again.notes);
     resolved(&config);
-    let used = bt_plan::typescript::prepare(&config).unwrap().recording_uses().0;
+    let used = bt_plan::typescript::prepare(&config).unwrap().recording_uses().ids;
     assert_eq!(used.len(), 4);
     let status = bt_recorder::recorded::status(&store, &used);
     assert!(status.stored.len() == 4 && status.missing.is_empty() && status.orphaned.is_empty() && status.shared.is_empty(), "{status:?}");

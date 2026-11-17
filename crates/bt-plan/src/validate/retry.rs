@@ -32,8 +32,9 @@ impl Checker<'_> {
         for (id, flow) in &plan.flows {
             for (key, steps) in [("setup", &flow.setup), ("steps", &flow.steps), ("teardown", &flow.teardown)] {
                 self.end_if_failed_in(0, steps, &at(&[], &["flows", id, key]), false, &mut Vec::new());
-                // With `onError: stop` the first failure ends the iteration where it happens.
-                if flow.on_error.unwrap_or_default() == OnError::Stop {
+                // With any `onError` but `continue` the first failure ends the iteration (or
+                // more) where it happens.
+                if flow.on_error.unwrap_or_default() != OnError::Continue {
                     self.end_if_failed_unreached(steps, &at(&[], &["flows", id, key]), id);
                 }
             }
@@ -82,7 +83,12 @@ impl Checker<'_> {
                 _ => false,
             };
             if found {
-                self.warning(0, &here, "end-if-failed-unreached", format!("flow `{flow}` has `onError: stop` (the default), so a failed step ends the iteration there and this `endIfFailed` never acts; set `onError: continue` on the flow, or remove it"));
+                let policy = match self.plan.flows.get(flow).and_then(|f| f.on_error).unwrap_or_default() {
+                    OnError::StopUser => "`onError: stopUser`, so a failed step ends the user there",
+                    OnError::StopTest => "`onError: stopTest`, so a failed step ends the test there",
+                    _ => "`onError: stop` (the default), so a failed step ends the iteration there",
+                };
+                self.warning(0, &here, "end-if-failed-unreached", format!("flow `{flow}` has {policy} and this `endIfFailed` never acts; set `onError: continue` on the flow, or remove it"));
             }
             for (keys, children) in crate::load::child_blocks(step) {
                 let mut child = here.clone();

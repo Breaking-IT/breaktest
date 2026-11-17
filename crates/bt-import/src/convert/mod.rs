@@ -574,12 +574,17 @@ impl<'a> Converter<'a> {
         }
         plan.insert("flows".into(), flows);
         let mut plan = Value::Object(plan);
-        // A request is named after its path unless the plan says otherwise.
+        // In a TypeScript project an unnamed request is named after its URL argument as
+        // evaluated (query included when it is in the text): a name equal to that is left
+        // out. One with a variable is always kept, or the results get a name per value.
         let mut all = Vec::new();
         request::requests(&mut plan, &mut all);
         for request in all {
-            let default = bt_plan::model::default_request_name(request.get("path").and_then(Value::as_str), request.get("url").and_then(Value::as_str));
-            if request.get("name").and_then(Value::as_str) == Some(default.as_str()) {
+            let written = request.get("path").or_else(|| request.get("url")).and_then(Value::as_str).map(str::to_owned);
+            if let Some(written) = written
+                && !written.contains("${")
+                && request.get("name").and_then(Value::as_str) == Some(written.as_str())
+            {
                 request.shift_remove("name");
             }
         }
