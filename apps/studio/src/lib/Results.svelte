@@ -2,6 +2,7 @@
   // The results of a run: every request of a validation (in the validation window), or the
   // live picture of a load run (in the dock).
   import { untrack } from "svelte";
+  import RunLog from "./RunLog.svelte";
   import ValidationList from "./ValidationList.svelte";
   import { clampSplit, restoredPick } from "./validation-state";
   import TimingBar from "./TimingBar.svelte";
@@ -132,6 +133,7 @@
   });
 
   const last = $derived(ticks.at(-1));
+  const dropped = $derived(summary?.droppedArrivals ?? last?.droppedArrivals);
 
   // The charts move smoothly between reports; the tiles show the reports' exact numbers.
   const rates = $derived(series.map((s) => ({ t: s.second, v: s.rate })));
@@ -176,12 +178,13 @@
 </script>
 
 <div class="results">
+  <RunLog lines={logs} />
   {#if mode === null}
     <p class="empty dim">Run <kbd>⌘R</kbd> starts the load and shows it here. Validate <kbd>⌘↵</kbd> runs every flow once and shows each request in the validation window.</p>
   {:else if mode === "validate"}
     <div class="split" class:stacked={layout === "stacked"} bind:this={splitHost} style:--split="{split}%">
       <div class="list">
-        <ValidationList {samples} {picked} onPick={(sample, transaction) => { pickedAt = samples.indexOf(sample); restored = true; if (transaction) tab = 'metadata'; }} {onNavigate} {running} {pending} {phase} {logs} {exitCode} seconds={last?.seconds ?? seconds} {run} {autoScroll} />
+        <ValidationList {samples} {picked} onPick={(sample, transaction) => { pickedAt = samples.indexOf(sample); restored = true; if (transaction) tab = 'metadata'; }} {onNavigate} {running} {pending} {phase} {exitCode} seconds={last?.seconds ?? seconds} {run} {autoScroll} />
       </div>
       <button class="split-divider" aria-label="Resize the result list" title="Drag to resize; arrow keys adjust" onpointerdown={dragSplit} onkeydown={keySplit}></button>
       <div class="detail">
@@ -248,6 +251,7 @@
         <div class="tile"><span class="dim">Per second</span><b>{series.at(-1)?.rate ?? 0}</b></div>
         <div class="tile"><span class="dim">Average</span><b>{ms(series.at(-1)?.avg ?? 0)}</b></div>
         <div class="tile" class:bad={(summary?.errors ?? last?.errors ?? 0) > 0}><span class="dim">Failed</span><b>{(summary?.errors ?? last?.errors ?? 0).toLocaleString()}</b></div>
+        <div class="tile" class:bad={Boolean(dropped)} title="Scheduled arrivals skipped because maxUsers was reached"><span class="dim">Dropped arrivals</span><b>{dropped?.toLocaleString() ?? "—"}</b></div>
         <div class="tile"><span class="dim">{running ? "Running" : "Finished"}</span><b>{(summary?.seconds ?? last?.seconds ?? 0).toFixed(0)} s</b></div>
       </div>
       <div class="charts">
@@ -279,7 +283,7 @@
           {/each}
         </tbody>
       </table>
-      {#if !running && exitCode !== 0 && logs.length}<pre class="error">{logs.slice(-6).join("\n")}</pre>{/if}
+      {#if !running && exitCode !== undefined && exitCode !== 0}<p class="bad">Engine ended (exit {exitCode ?? "unknown"}). See the engine log for details.</p>{/if}
     </div>
   {/if}
 </div>
@@ -311,6 +315,8 @@
 
   .results {
     container-type: inline-size;
+    display: flex;
+    flex-direction: column;
     height: 100%;
     overflow: hidden;
     background: var(--panel);
@@ -425,7 +431,7 @@
 
   .tiles {
     display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(90px, 1fr));
     gap: 8px;
   }
 

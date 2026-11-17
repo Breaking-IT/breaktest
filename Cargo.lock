@@ -565,6 +565,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-rustls",
+ "url",
  "webpki-roots",
 ]
 

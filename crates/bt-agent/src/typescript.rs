@@ -148,7 +148,7 @@ configuration only.
 `vu.sleep("2s" | {fixed} | {random: {min, max}} | {gaussian: {min, max}})` (skipped during
 validation), `vu.retry({times, wait}, async () => {...})` → `{ok, value|error}`, plain `if`/`for`/
 `while`, helper functions `async function login(vu: VU) {...}`, `vu.stop("iteration"|"user"|"test")`,
-`vu.log.info(...)`. `onError` of the flow: `stop` (default: a failed check or transport error ends
+`log.info(...)`. `onError` of the flow: `stop` (default: a failed check or transport error ends
 the iteration), `continue`, `stopUser`, `stopTest`. `csv(path)` from "breaktest" reads a data file:
 `const rows = csv("data/users.csv"); const row = rows.next(vu);`.
 

@@ -24,7 +24,7 @@ const LONG_WITH_VALUE: &[&str] = &[
 const QUIET_SWITCHES: &[&str] = &[
     "silent", "show-error", "verbose", "include", "fail", "fail-with-body", "globoff", "no-buffer", "progress-bar", "no-progress-meter", "remote-name", "remote-name-all",
     "remote-header-name", "create-dirs", "raw", "tcp-nodelay", "tcp-fastopen", "path-as-is", "styled-output", "no-styled-output", "ipv4", "ipv6", "fail-early",
-    "location-trusted", "basic", "anyauth", "no-keepalive", "no-sessionid", "no-alpn", "no-npn", "disable", "show-headers", "retry-all-errors", "retry-connrefused",
+    "location-trusted", "basic", "no-keepalive", "no-sessionid", "no-alpn", "no-npn", "disable", "show-headers", "retry-all-errors", "retry-connrefused",
     "suppress-connect-headers", "ssl", "ssl-reqd", "tlsv1", "tlsv1.0", "tlsv1.1", "tlsv1.2", "tlsv1.3", "sslv2", "sslv3", "xattr", "junk-session-cookies",
 ];
 
@@ -178,6 +178,7 @@ pub fn form_encode(text: &str) -> String {
 /// One request read from a command.
 #[derive(Debug, Clone, Default)]
 struct Command {
+    unsupported_auth: Option<String>,
     urls: Vec<String>,
     method: Option<String>,
     headers: Vec<(String, String)>,
@@ -216,6 +217,7 @@ pub fn parse_words(commands: Vec<Vec<String>>, dir: Option<&Path>) -> Result<Par
     let mut connection = Connection { keep_cookie_headers: true, ..Default::default() };
     let mut entries = Vec::new();
     let mut found = 0;
+    let mut unresolved_origins = Vec::new();
     for words in commands {
         let Some(program) = words.first() else { continue };
         let program = program.rsplit(['/', '\\']).next().unwrap_or(program);
@@ -225,9 +227,22 @@ pub fn parse_words(commands: Vec<Vec<String>>, dir: Option<&Path>) -> Result<Par
         }
         found += 1;
         let command = read_command(&words[1..], dir, &mut connection, &mut notes)?;
+        if let Some(method) = &command.unsupported_auth {
+            notes.push(format!("curl command {found}: review authentication before replay; `--{method}` is unsupported and its credentials were omitted"));
+            for raw in &command.urls {
+                let url = url::Url::parse(&with_scheme(raw)).map_err(|_| format!("curl command {found}: invalid URL for unresolved authentication"))?;
+                if !url.username().is_empty() || url.password().is_some() {
+                    return Err(format!("curl command {found}: remove credentials embedded in the URL before importing unsupported authentication"));
+                }
+                unresolved_origins.push(format!("{}/", url.origin().ascii_serialization()));
+            }
+        }
         for url in &command.urls {
             entries.push(entry(&command, url, entries.len(), &connection, &mut notes));
         }
+    }
+    if connection.auth.iter().any(|auth| unresolved_origins.contains(&auth.url)) {
+        return Err("cannot combine unresolved and configured authentication for the same origin in a shared profile; import the commands separately".into());
     }
     if found == 0 {
         return Err("no curl command found; paste a command that starts with `curl`".into());
@@ -344,13 +359,16 @@ fn read_command(words: &[String], dir: Option<&Path>, connection: &mut Connectio
         };
         apply(&mut command, connection, &mut user, &mut digest, &name, value.as_deref(), dir, notes);
     }
-    if let Some(user) = user {
+    if let Some(user) = user.filter(|_| command.unsupported_auth.is_none()) {
         let (username, password) = user.split_once(':').map(|(u, p)| (u.to_owned(), p.to_owned())).unwrap_or_else(|| {
             notes.push("`-u` gives no password; curl would ask for it. Fill in `password` under the profile's `http.auth`".into());
             (user.clone(), String::new())
         });
         for url in &command.urls {
-            let origin = origin_of(&with_scheme(url));
+            let url = url::Url::parse(&with_scheme(url)).map_err(|_| "invalid URL for curl authentication")?;
+            // The engine matches URL prefixes. End the authority at a slash so another host
+            // whose name starts the same way cannot inherit this credential.
+            let origin = format!("{}/", url.origin().ascii_serialization());
             if !connection.auth.iter().any(|a| a.url == origin && a.username == username) {
                 connection.auth.push(AuthSetting { url: origin, username: username.clone(), password: password.clone(), digest });
             }
@@ -467,7 +485,7 @@ fn apply(command: &mut Command, connection: &mut Connection, user: &mut Option<S
         "upload-file" => command.upload = Some(value.to_owned()),
         "user" => *user = Some(value.to_owned()),
         "digest" => *digest = true,
-        "ntlm" | "negotiate" => notes.push(format!("`--{name}` authentication is not supported; the credentials are sent as basic authentication")),
+        "ntlm" | "ntlm-wb" | "negotiate" | "anyauth" | "aws-sigv4" => command.unsupported_auth = Some(name.to_owned()),
         "oauth2-bearer" => command.headers.push(("Authorization".into(), format!("Bearer {value}"))),
         "cookie" => {
             if value.contains('=') {
@@ -595,12 +613,6 @@ fn percent_decode(text: &str) -> String {
 
 fn with_scheme(url: &str) -> String {
     if url.contains("://") { url.to_owned() } else { format!("http://{url}") }
-}
-
-fn origin_of(url: &str) -> String {
-    let after = url.find("://").map(|i| i + 3).unwrap_or(0);
-    let end = url[after..].find(['/', '?', '#']).map(|i| after + i).unwrap_or(url.len());
-    url[..end].to_owned()
 }
 
 fn entry(command: &Command, url: &str, index: usize, _connection: &Connection, notes: &mut Vec<String>) -> Entry {
