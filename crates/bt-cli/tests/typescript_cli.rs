@@ -540,3 +540,22 @@ fn request_id_and_the_old_rec_name_the_request_in_validation_samples() {
     let ids: Vec<Option<&str>> = samples.iter().map(|e| e["rec"].as_str()).collect();
     assert_eq!(ids, [Some("new-one"), Some("old-one"), Some("wins"), Some("loop-0"), Some("loop-1"), None], "{samples:?}");
 }
+
+#[test]
+fn validation_shows_response_bodies_unless_the_request_discards_them() {
+    let f = Fixture::new();
+    let base = &f.base;
+    f.write(
+        "breaktest.config.ts",
+        &format!("import {{flow}} from 'breaktest';\nexport default flow({{}}, async (vu) => {{\n    await vu.get('{base}/plain', {{ id: 'plain' }});\n    await vu.get('{base}/extracts', {{ id: 'extracts', extract: {{ p: {{ jsonpath: '$.products[0].id' }} }} }});\n    await vu.get('{base}/keep', {{ id: 'keep', response: 'keep' }});\n    await vu.get('{base}/discard', {{ id: 'discard', response: 'discard' }});\n}});\n"),
+    );
+    let output = f.bt(&["validate", ".", "--events"]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let samples: Vec<serde_json::Value> = String::from_utf8(output.stdout).unwrap().lines().filter_map(|l| serde_json::from_str(l).ok()).filter(|e: &serde_json::Value| e["type"] == "sample" && e["kind"] == "request").collect();
+    let body = |id: &str| samples.iter().find(|e| e["rec"] == id).unwrap()["responseBody"].clone();
+    let shown = r#"{"products":[{"id":"p1"}],"ok":true}"#;
+    assert_eq!(body("plain"), shown, "{samples:?}");
+    assert_eq!(body("extracts"), shown);
+    assert_eq!(body("keep"), shown);
+    assert!(body("discard").is_null());
+}

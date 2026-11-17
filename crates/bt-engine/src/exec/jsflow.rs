@@ -901,7 +901,10 @@ impl<'p> User<'p> {
         let last_slot = self.program.vars.len() + flow.slots.lock().unwrap().len();
         let response = match o.get("response").and_then(Value::as_str) {
             Some("keep") => Some(bt_plan::model::ResponsePolicy::Keep),
-            Some("discard") | None => Some(bt_plan::model::ResponsePolicy::Discard),
+            Some("discard") => Some(bt_plan::model::ResponsePolicy::Discard),
+            // No option: as in a plan, the body is never kept for the flow's code, but a
+            // validation run still shows it.
+            None => None,
             Some(_) => return Err("response must be keep or discard".into()),
         };
         let report = match o.get("report") {
