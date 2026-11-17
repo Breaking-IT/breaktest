@@ -45,15 +45,15 @@ checks stay binding even where implementation advanced beyond an earlier phase g
 | TS-02 Loader/source identity | Oxc stripping, local imports, symbol-based request spans, maps | Arbitrary stack mapping and large-project behavior; untyped cross-module helpers need annotations |
 | TS-03 Minimal runtime | Requests, transactions, sleep, parallel, after hooks and lazy handles | Integrated gate evidence on the proposed acceptance revision |
 | TS-04 Initial types | Callback/generic declarations and strict examples | Complete floating-promise diagnostics and composition cases |
-| TS-05 Studio slice | AST outline, guarded edits, recording/result identity | Full substantial-recording workflow acceptance across the specified edit scenarios |
+| TS-05 Studio slice | AST outline, guarded edits, recording/result identity | Full substantial-recording workflow acceptance across the specified edit scenarios (2026-11-17: explorer remove, duplicate and add step, and flow, test and profile forms added; "Disable" is refused; target validation remains) |
 | TS-06 Robustness | Scope cleanup, rejection ownership, weak handles and safety caps | Latest targeted regressions pass; remaining long-run matrix and platform evidence |
-| TS-07 Performance | Local mixed/cheap suites and soak completed; CPU/RSS/throughput gates fail; local growth passes | Resolve measured regressions; remaining metrics and Linux x86-64/ARM evidence |
+| TS-07 Performance | Local mixed/cheap suites and soak completed; CPU/RSS/throughput gates fail; local growth passes | Resolve measured regressions; remaining metrics and Linux x86-64/ARM evidence (2026-11-17: steady µs per request in the four-tool harness, two runs each: TypeScript 77.1, YAML 68.9, Gatling 138.1, k6 202.7, JMeter fork 178.0; five-pair and Linux runs remain) |
 | TS-08 Independent review | Findings and fixes documented | Review latest fixes and final measurement methodology/results |
 | TS-09 Runtime parity | Native operations, lifecycle, retry/background and CSV implemented | Broader JMX/routing/auth corpus; native seeded sleep verification passed |
 | TS-10 Config/pack | Resolved configuration, assets, identities and external secret bindings | Integrated packaged parity and deployment-override coverage |
 | TS-11 Types/diagnostics | Generated data types, CLI checking and local type setup | Scope-mutation/floating-promise diagnostics and complete API diagnostics |
-| TS-12 Producers | Recorder/HAR/curl/JMX structured output | Representative corpus round-trips, failures and unsupported-conversion coverage |
-| TS-13 Studio completion | Structured editing and recording/result mapping available | Remaining workflows/forms and complete producer-to-validation acceptance |
+| TS-12 Producers | Recorder/HAR/curl/JMX structured output | Representative corpus round-trips, failures and unsupported-conversion coverage (2026-11-17: recorded output reads extracted values as `vu.vars` and uses header-set constants with no `after`; the 658-request recording converts; corpus coverage remains) |
+| TS-13 Studio completion | Structured editing and recording/result mapping available | Remaining workflows/forms and complete producer-to-validation acceptance (2026-11-17: explorer remove, duplicate and add step, and flow, test and profile forms added; "Disable" is refused; target validation remains) |
 | TS-14 Fixtures/docs | Maintained TS counterparts, type checks and updated user docs | Final fixture parity and API/documentation audit after runtime changes |
 | TS-15 YAML retirement | **On hold; YAML retained** | TS-09–14 acceptance plus runtime, Studio and performance gates |
 | TS-F1 Browser Studio | Loopback server and browser transport implemented | Remaining desktop/agent workflows and browser parity |
