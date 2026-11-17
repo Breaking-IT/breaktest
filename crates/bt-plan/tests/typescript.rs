@@ -238,7 +238,7 @@ fn runtime_scripts_share_module_initialization_and_preserve_inputs_and_source() 
         })
         .collect::<Vec<_>>();
     let runtime = format!(
-        "(async()=>{{const calls=[];const vu={{get:async(path,opts)=>calls.push({{path,source:opts.__source}})}};for(const source of {}){{const main=new Function(source+';return main;')();await main(vu);}}process.stdout.write(JSON.stringify({{count:globalThis.__initCount,calls}}));}})().catch(e=>{{console.error(e);process.exit(1)}})",
+        "(async()=>{{const calls=[];const vu={{get:async(path,opts,site)=>calls.push({{path,source:site.source}})}};for(const source of {}){{const main=new Function(source+';return main;')();await main(vu);}}process.stdout.write(JSON.stringify({{count:globalThis.__initCount,calls}}));}})().catch(e=>{{console.error(e);process.exit(1)}})",
         serde_json::to_string(&scripts).unwrap()
     );
     let output = std::process::Command::new("node")
@@ -298,7 +298,7 @@ export default scenario({}, async (user) => {
     f.write("b.csv", "id\n2\n");
     let project = typescript::prepare(&f.0).unwrap();
     let code = &project.files[0].code;
-    assert_eq!(code.matches("__btSourceOptions(").count(), 3, "{code}");
+    assert_eq!(code.matches("__btSite(").count(), 3, "{code}");
     assert_eq!(project.files[0].assets, ["a.csv", "b.csv"]);
     let output = f.0.join("out.btz");
     let packed = project.pack(&evaluate(&project), &output).unwrap();

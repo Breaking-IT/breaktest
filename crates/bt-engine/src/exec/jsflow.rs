@@ -1,10 +1,10 @@
 //! Executes asynchronous JavaScript through the same native HTTP/check/report path as YAML.
 use super::*;
-use crate::script::{FlowOps, FlowState, NativeResponse, Op, Settle};
+use crate::script::{FlowOps, FlowState, NativeResponse, Op, Resolver, Settle};
 use futures_util::stream::FuturesUnordered;
 use serde_json::Value;
 type Waiting<'a> =
-    Pin<Box<dyn Future<Output = (v8::Global<v8::PromiseResolver>, Settle, Option<Abort>)> + 'a>>;
+    Pin<Box<dyn Future<Output = (Resolver, Settle, Option<Abort>)> + 'a>>;
 struct FlowCleanup<'a, 'p> {
     user: &'a User<'p>,
     engine: Rc<RefCell<crate::script::Engine>>,
@@ -247,6 +247,10 @@ impl<'p> User<'p> {
                         after,
                         tx,
                         retry,
+                        site,
+                        mode,
+                        changing,
+                        keys,
                     } => {
                         if stop.is_some() {
                             engine.borrow_mut().flow_resume(
@@ -257,8 +261,9 @@ impl<'p> User<'p> {
                             );
                             continue;
                         }
-                        let discard = options.get("__discard").and_then(Value::as_bool).unwrap_or(false) && after.is_none();
-                        let shape = self.flow_shape(flow, &method, &path, &options);
+                        let prepared = self.site_shape(flow, site, mode, &method, &path, options, keys, changing);
+                        let discard = prepared.as_ref().is_ok_and(|p| p.1) && after.is_none();
+                        let shape = prepared.map(|p| p.0);
                         let attempt = attempts.get(&retry).map(|a| a.0.clone());
                         let tx = (tx >= 0)
                             .then(|| txs.get(tx as usize).and_then(Clone::clone))
@@ -274,6 +279,11 @@ impl<'p> User<'p> {
                             let mut hook=|response:&crate::http::Response,problems:&mut Vec<String>|{
                                 let hook_started=Instant::now();
                                 responded=true;
+                                // The user's `vu.vars` keeps each extracted name that has a value.
+                                if !shape.extracted.is_empty() {
+                                    let vars=self.vars.borrow();
+                                    ops.vars.borrow_mut().extend(shape.extracted.iter().filter_map(|(n,s)|Some((n.clone(),vars.get(*s)?.clone()?))));
+                                }
                                 if discard {
                                     if shape.request.response==Some(bt_plan::model::ResponsePolicy::Keep) && response.body.len()>16*1024*1024 { problems.push("retained response exceeds 16 MiB limit".into()); }
                                     sample_failed=!problems.is_empty();
@@ -282,7 +292,7 @@ impl<'p> User<'p> {
                                 let extracted=shape.extracted.iter().map(|(n,s)|(n.clone(),self.vars.borrow().get(*s).cloned().flatten())).collect();
                                 let keep=shape.request.response==Some(bt_plan::model::ResponsePolicy::Keep);
                                 if keep&&response.body.len()>16*1024*1024{problems.push("retained response exceeds 16 MiB limit".into());}
-                                let native=NativeResponse{ok:problems.is_empty(),latency:response.latency.as_secs_f64()*1000.0,size:response.received,status:response.status,duration:response.elapsed.as_secs_f64()*1000.0,headers:response.headers.clone(),body:(keep&&response.body.len()<=16*1024*1024).then(||response.body.clone()),extracted};
+                                let native=NativeResponse{ok:problems.is_empty(),latency:response.latency.as_secs_f64()*1000.0,size:response.received,status:response.status,duration:response.elapsed.as_secs_f64()*1000.0,headers:crate::script::FlatHeaders::new(&response.headers),body:(keep&&response.body.len()<=16*1024*1024).then(||response.body.clone()),extracted};
                                 match engine.borrow_mut().flow_response(native,after.as_ref(),&self.script_call(None,None,None),ops,problems){Ok(h)=>handle=Some(h),Err(e)=>problems.push(e)}
                                 sample_failed=!problems.is_empty();
                                 after.as_ref().map(|_|hook_started.elapsed())
@@ -298,13 +308,13 @@ impl<'p> User<'p> {
                             let abort=if attempt.is_some(){None}else if failed {
                                 if flow.phase=="setup"{Some(Abort::StopUser)}else{match ops.policy.get(){Some(0)=>None,Some(1)=>Some(Abort::NextIteration),Some(2)=>Some(Abort::StopUser),Some(3)=>Some(Abort::StopTest),_=>result.err()}}
                             }else{None};
-                            let value=if attempt.is_some()&&failed{Settle::Reject("AttemptFailed: request failed in retry".into())}else if discard&&responded&&abort.is_none(){Settle::Undefined}else{match (handle,abort){(Some(h),None)=>Settle::Response(h),(_,Some(_))=>Settle::Reject("request failed; flow error policy closed the scope".into()),(None,None)=>Settle::Reject("TransportError: HTTP request failed before a usable response".into())}};
+                            let value=if attempt.is_some()&&failed{Settle::Reject("AttemptFailed: request failed in retry".into())}else if discard&&responded&&abort.is_none(){Settle::Undefined}else{match (handle,abort){(Some(h),None)=>h,(_,Some(_))=>Settle::Reject("request failed; flow error policy closed the scope".into()),(None,None)=>Settle::Reject("TransportError: HTTP request failed before a usable response".into())}};
                             (resolver,value,abort)
                         }));
                     }
                 }
             }
-            let state = engine.borrow_mut().flow_state(&promise);
+            let state = engine.borrow_mut().flow_state(&promise, &ops);
             if let FlowState::Failed(error) = &state {
                 if !reported_failure && stop.is_none() {
                     self.recorder
@@ -456,6 +466,209 @@ impl<'p> User<'p> {
             up.sent.set(up.sent.get() + inner.sent.get());
             up.received.set(up.received.get() + inner.received.get());
         }
+    }
+    /// The prepared request of a call. The worker keeps what it prepared for a call site:
+    /// with options that never change, the same method and address give the same request;
+    /// otherwise the kept request gets the address and the options that changed. JavaScript
+    /// sends the full options only the first time.
+    #[allow(clippy::too_many_arguments)]
+    fn site_shape(
+        &self,
+        flow: &JsFlow,
+        site: u32,
+        mode: u8,
+        method: &str,
+        path: &str,
+        options: Option<Value>,
+        keys: Vec<String>,
+        changing: Vec<Option<Value>>,
+    ) -> Result<(Rc<Shape>, bool), String> {
+        let discards = |o: &Value| o.get("__discard").and_then(Value::as_bool).unwrap_or(false);
+        if mode == 0 {
+            let o = options.ok_or("request options are missing")?;
+            return Ok((Rc::new(self.flow_shape(flow, method, path, &o)?), discards(&o)));
+        }
+        let key = (flow.id, site);
+        let Some(o) = options else {
+            let kept = SITE_OPTIONS.with(|c| c.borrow().get(&site).cloned()).ok_or("request call site is not prepared")?;
+            let hit = SITE_SHAPES.with(|c| c.borrow().get(&key).filter(|e| e.method == method).map(|e| (e.path == path, e.shape.clone(), e.discard)));
+            let (same_path, shape, discard) = match hit {
+                Some(hit) => hit,
+                None => {
+                    // Another flow uses the site, or the method changed: prepare from the kept options.
+                    let shape = Rc::new(self.flow_shape(flow, method, path, &kept.options)?);
+                    let discard = discards(&kept.options);
+                    SITE_SHAPES.with(|c| c.borrow_mut().insert(key, SiteShape { method: method.to_owned(), path: path.to_owned(), shape: shape.clone(), discard }));
+                    (true, shape, discard)
+                }
+            };
+            if kept.keys.is_empty() && same_path {
+                return Ok((shape, discard));
+            }
+            // The same few values come back (a name per page, an address per asset): the
+            // requests made for them are kept, the most recent first.
+            // A site whose values are new on almost every call (a token, a timestamp) stops
+            // being looked up.
+            let (recent, keep) = SITE_RECENT.with(|c| {
+                let mut c = c.borrow_mut();
+                let site = c.entry(key).or_default();
+                if site.misses > 64 && site.hits * 4 < site.misses {
+                    return (None, false);
+                }
+                let Some(at) = site.list.iter().position(|(p, values, _)| p == path && *values == changing) else {
+                    site.misses += 1;
+                    return (None, true);
+                };
+                site.hits += 1;
+                if at > 0 {
+                    let hit = site.list.remove(at);
+                    site.list.insert(0, hit);
+                }
+                (Some(site.list[0].2.clone()), true)
+            });
+            if let Some(shape) = recent {
+                return Ok((shape, discard));
+            }
+            let remember = keep && changing.iter().flatten().all(small);
+            if !remember {
+                // Not kept for later calls: bind a request of the site's pool that no call
+                // in flight holds, instead of copying the whole request every call.
+                if let Some(next) = self.pooled(flow, key, &shape, path, same_path, &kept, &changing)? {
+                    return Ok((next, discard));
+                }
+            }
+            let mut next = (*shape).clone();
+            if !self.rebind(flow, &mut next, path, same_path, &kept, &changing)? {
+                // The options do not have the form they had: prepare this call in full.
+                let mut full = (*kept.options).clone();
+                for (name, value) in kept.keys.iter().zip(&changing) {
+                    match value {
+                        Some(value) => full[name.as_str()] = value.clone(),
+                        None => { full.as_object_mut().map(|fields| fields.remove(name.as_str())); }
+                    }
+                }
+                return Ok((Rc::new(self.flow_shape(flow, method, path, &full)?), discard));
+            }
+            let next = Rc::new(next);
+            // Values too large to be worth comparing on every call are not kept.
+            if remember {
+                SITE_RECENT.with(|c| {
+                    let mut c = c.borrow_mut();
+                    let site = c.entry(key).or_default();
+                    site.list.insert(0, (path.to_owned(), changing, next.clone()));
+                    site.list.truncate(8);
+                });
+            }
+            return Ok((next, discard));
+        };
+        let shape = Rc::new(self.flow_shape(flow, method, path, &o)?);
+        let discard = discards(&o);
+        // Only options that made a valid request are kept: an error is reported on every call.
+        SITE_OPTIONS.with(|c| c.borrow_mut().insert(site, Rc::new(SiteOptions { options: Rc::new(o), keys: keys.into() })));
+        SITE_SHAPES.with(|c| c.borrow_mut().insert(key, SiteShape { method: method.to_owned(), path: path.to_owned(), shape: shape.clone(), discard }));
+        Ok((shape, discard))
+    }
+    /// A request of the site's pool bound to this call; None when the pool is full and every
+    /// request in it is in flight, or when the options do not fit the kept request.
+    #[allow(clippy::too_many_arguments)]
+    fn pooled(&self, flow: &JsFlow, key: (u64, u32), base: &Rc<Shape>, path: &str, same_path: bool, kept: &SiteOptions, changing: &[Option<Value>]) -> Result<Option<Rc<Shape>>, String> {
+        SITE_POOLS.with(|pools| {
+            let mut pools = pools.borrow_mut();
+            let pool = pools.entry(key).or_insert_with(|| Pool { base: base.clone(), list: Vec::new(), at: 0 });
+            if !Rc::ptr_eq(&pool.base, base) {
+                // The site's request was prepared again (another method): start over.
+                *pool = Pool { base: base.clone(), list: Vec::new(), at: 0 };
+            }
+            let n = pool.list.len();
+            // Requests finish about in the order they start: look from after the last one taken.
+            let free = (0..n).map(|k| (pool.at + k) % n).find(|&i| Rc::strong_count(&pool.list[i].0) == 1);
+            let index = match free {
+                Some(index) => index,
+                None if n < 256 => {
+                    pool.list.push((Rc::new((**base).clone()), false));
+                    n
+                }
+                None => return Ok(None),
+            };
+            pool.at = index + 1;
+            let (shape, readdressed) = &mut pool.list[index];
+            let next = Rc::get_mut(shape).expect("a free pooled request has no other owner");
+            if *readdressed {
+                // A previous call gave it another address: rebind only sets the address and the
+                // name when they differ from the site's.
+                next.request.url = base.request.url.clone();
+                next.request.name = base.request.name.clone();
+            }
+            // Assume the worst until rebind has finished.
+            *readdressed = true;
+            if !self.rebind(flow, next, path, same_path, kept, changing)? {
+                return Ok(None);
+            }
+            *readdressed = !same_path;
+            Ok(Some(shape.clone()))
+        })
+    }
+    /// Gives a kept request the address and the changed options of this call. False when a
+    /// changed option no longer fits the kept request (other header names, another type).
+    fn rebind(&self, flow: &JsFlow, shape: &mut Shape, path: &str, same_path: bool, kept: &SiteOptions, changing: &[Option<Value>]) -> Result<bool, String> {
+        let get = |name: &str| match kept.keys.iter().position(|key| key == name) {
+            Some(index) => changing.get(index).and_then(Option::as_ref),
+            None => kept.options.get(name),
+        };
+        let name = match get("name") {
+            Some(Value::String(name)) => name.as_str(),
+            None => path,
+            Some(_) => return Ok(false),
+        };
+        let query = match get("query") {
+            Some(Value::Object(query)) => Some(query),
+            None => None,
+            Some(_) => return Ok(false),
+        };
+        // The address is the kept one unless the path or the query can differ.
+        if !same_path || kept.keys.iter().any(|key| key == "query") {
+            let target = if path.starts_with("http://") || path.starts_with("https://") { path.to_owned() } else { format!("{}{path}", flow.base) };
+            let mut url = url::Url::parse(&target).map_err(|e| e.to_string())?;
+            if let Some(query) = query {
+                for (k, v) in query {
+                    url.query_pairs_mut().append_pair(k, &scalar(v));
+                }
+            }
+            set_literal(&mut shape.request.url, url.as_str());
+        }
+        if kept.keys.iter().any(|key| key == "name") || !same_path {
+            set_literal(&mut shape.request.name, name);
+        }
+        if kept.keys.iter().any(|key| key == "rec") {
+            shape.request.rec = match get("rec") {
+                Some(Value::String(rec)) => Some(rec.as_str().into()),
+                None => None,
+                Some(_) => return Ok(false),
+            };
+        }
+        if kept.keys.iter().any(|key| key == "headers") {
+            let (Some(Value::Object(now)), Some(Value::Object(first))) = (get("headers"), kept.options.get("headers")) else { return Ok(false) };
+            if now.len() != first.len() || !now.keys().all(|name| first.contains_key(name)) {
+                return Ok(false);
+            }
+            for (name, value) in now {
+                match shape.request.headers.iter_mut().find(|(header, _)| header.as_str().eq_ignore_ascii_case(name)) {
+                    Some((_, kept)) => match value {
+                        Value::String(text) => set_literal(kept, text),
+                        other => set_literal(kept, &scalar(other)),
+                    },
+                    None => return Ok(false),
+                }
+            }
+        }
+        if kept.keys.iter().any(|key| key == "json") {
+            let Some(json) = get("json") else { return Ok(false) };
+            if !matches!(shape.request.body, Body::Json(_)) {
+                return Ok(false);
+            }
+            shape.request.body = Body::Json(Json::Literal(json.clone()));
+        }
+        Ok(true)
     }
     fn flow_shape(
         &self,
@@ -789,6 +1002,25 @@ impl<'p> User<'p> {
         })
     }
 }
+/// Makes a template the literal `text`, reusing its allocation when it already is a literal.
+fn set_literal(tpl: &mut Tpl, text: &str) {
+    if let [crate::program::Seg::Text(kept)] = tpl.0.as_mut_slice() {
+        if **kept != *text {
+            *kept = text.into();
+        }
+        return;
+    }
+    *tpl = Tpl::literal(text);
+}
+/// A changed option small enough to compare on every call: short texts, and objects of them.
+fn small(value: &Value) -> bool {
+    match value {
+        Value::String(text) => text.len() <= 256,
+        Value::Object(fields) => fields.len() <= 16 && fields.values().all(|v| !v.is_object() && !v.is_array() && small(v)),
+        Value::Array(_) => false,
+        _ => true,
+    }
+}
 fn scalar(v: &Value) -> String {
     v.as_str()
         .map(str::to_owned)
@@ -802,6 +1034,44 @@ struct Shape {
 }
 
 thread_local! {static FLOW_SHAPES:RefCell<std::collections::HashMap<(u64,String,Value),Shape>>=RefCell::default();}
+#[derive(Default)]
+struct Recent {
+    list: Vec<(String, Vec<Option<Value>>, Rc<Shape>)>,
+    hits: u32,
+    misses: u32,
+}
+struct SiteOptions {
+    options: Rc<Value>,
+    /// The options that can differ between calls of the site; none when they never change.
+    keys: Rc<[String]>,
+}
+struct SiteShape {
+    method: String,
+    path: String,
+    shape: Rc<Shape>,
+    discard: bool,
+}
+/// Requests prepared for a site whose values change on almost every call, each reused once
+/// no call in flight holds it. Whether a previous call gave it another address goes with it.
+struct Pool {
+    base: Rc<Shape>,
+    list: Vec<(Rc<Shape>, bool)>,
+    at: usize,
+}
+thread_local! {
+    static SITE_POOLS: RefCell<std::collections::HashMap<(u64, u32), Pool>> = RefCell::default();
+    /// The options a call site was first called with, by the compiler's site number.
+    static SITE_OPTIONS: RefCell<std::collections::HashMap<u32, Rc<SiteOptions>>> = RefCell::default();
+    /// Requests recently made at a site from values that changed, newest first.
+    static SITE_RECENT: RefCell<std::collections::HashMap<(u64, u32), Recent>> = RefCell::default();
+    /// The last request prepared for such a site in a flow.
+    static SITE_SHAPES: RefCell<std::collections::HashMap<(u64, u32), SiteShape>> = RefCell::default();
+}
+/// The options JavaScript still has to send for a call site this worker has prepared:
+/// those that can differ between calls. None for a site it has not seen.
+pub(crate) fn site_known(site: u32) -> Option<Rc<[String]>> {
+    SITE_OPTIONS.with(|c| c.borrow().get(&site).map(|kept| kept.keys.clone()))
+}
 fn flow_body(
     o: &Value,
     headers: &mut Vec<(http::HeaderName, Tpl)>,
@@ -918,4 +1188,8 @@ fn flow_asset(path: &std::path::Path) -> Result<bytes::Bytes, String> {
 pub(crate) fn reset_flow_caches() {
     FLOW_ASSETS.with(|c| c.borrow_mut().clear());
     FLOW_SHAPES.with(|c| c.borrow_mut().clear());
+    SITE_OPTIONS.with(|c| c.borrow_mut().clear());
+    SITE_SHAPES.with(|c| c.borrow_mut().clear());
+    SITE_RECENT.with(|c| c.borrow_mut().clear());
+    SITE_POOLS.with(|c| c.borrow_mut().clear());
 }

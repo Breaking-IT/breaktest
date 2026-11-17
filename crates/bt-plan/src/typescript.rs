@@ -438,6 +438,8 @@ fn transpile(
     let receivers =
         bindings::Bindings::discover(&parsed.program, original_semantic.semantic.scoping());
     let mut scanner = Scan {
+        constants: module_constants(&parsed.program),
+        sites: vec![],
         receivers,
         discarded_calls: std::collections::HashSet::new(),
         source,
@@ -454,6 +456,11 @@ fn transpile(
         return Err(diagnostic(path, "ts-unsupported", message));
     }
     let mut instrumented = source.to_owned();
+    if !scanner.sites.is_empty() {
+        // Functions run after the module is evaluated, so the table may stand at its end.
+        let table = format!("__btS{}", &scanner.source_hash[..scanner.source_hash.len().min(12)]);
+        scanner.edits.push((source.len(), format!("\nconst {table} = [{}];\n", scanner.sites.join(", "))));
+    }
     scanner.edits.sort_by_key(|(offset, _)| *offset);
     for (offset, text) in scanner.edits.iter().rev() {
         instrumented.insert_str(*offset, text);
@@ -515,7 +522,129 @@ fn transpile(
     ))
 }
 
+/// An expression that has the same value on every evaluation: literals, and constants of
+/// the module made of them. At the top of request options `after` is left out: the engine
+/// takes that function from each call.
+fn invariant(expression: &oxc_ast::ast::Expression, constants: &std::collections::HashSet<String>, options: bool) -> bool {
+    use oxc_ast::ast::{ArrayExpressionElement, Expression, ObjectPropertyKind, PropertyKind};
+    match expression {
+        Expression::StringLiteral(_) | Expression::NumericLiteral(_) | Expression::BooleanLiteral(_) | Expression::NullLiteral(_) => true,
+        Expression::TemplateLiteral(template) => template.expressions.is_empty(),
+        Expression::UnaryExpression(unary) => matches!(unary.operator, oxc_ast::ast::UnaryOperator::UnaryNegation) && matches!(unary.argument, Expression::NumericLiteral(_)),
+        Expression::Identifier(name) => constants.contains(name.name.as_str()),
+        Expression::ParenthesizedExpression(inner) => invariant(&inner.expression, constants, options),
+        Expression::TSAsExpression(inner) => invariant(&inner.expression, constants, options),
+        Expression::TSSatisfiesExpression(inner) => invariant(&inner.expression, constants, options),
+        Expression::ArrayExpression(array) => array.elements.iter().all(|element| match element {
+            ArrayExpressionElement::SpreadElement(spread) => invariant(&spread.argument, constants, false),
+            ArrayExpressionElement::Elision(_) => false,
+            other => other.as_expression().is_some_and(|value| invariant(value, constants, false)),
+        }),
+        Expression::ObjectExpression(object) => object.properties.iter().all(|property| match property {
+            ObjectPropertyKind::SpreadProperty(spread) => invariant(&spread.argument, constants, false),
+            ObjectPropertyKind::ObjectProperty(property) => {
+                let Some(key) = (!property.computed).then(|| property.key.static_name()).flatten() else { return false };
+                if options && key == "after" {
+                    return true;
+                }
+                // A key that would change the object's prototype or serialisation is not data.
+                key != "__proto__" && key != "toJSON" && property.kind == PropertyKind::Init && !property.method && invariant(&property.value, constants, false)
+            }
+        }),
+        _ => false,
+    }
+}
+/// Request options written as an object whose keys are always the same and in which only
+/// values that do not change what kind of request it is can differ from call to call: the
+/// name, the recording, a JSON body, and the values of headers and query parameters. Returns
+/// those options; None when anything else can change.
+fn changing_options(expression: &oxc_ast::ast::Expression, constants: &std::collections::HashSet<String>) -> Option<Vec<&'static str>> {
+    use oxc_ast::ast::{Expression, ObjectPropertyKind, PropertyKind};
+    let Expression::ObjectExpression(object) = expression else { return None };
+    // An object of plain `key: value` members; a spread only of a constant.
+    let plain = |value: &Expression| match value {
+        Expression::ObjectExpression(inner) => inner.properties.iter().all(|member| match member {
+            ObjectPropertyKind::SpreadProperty(spread) => invariant(&spread.argument, constants, false),
+            ObjectPropertyKind::ObjectProperty(member) => !member.computed && member.kind == PropertyKind::Init && !member.method && member.key.static_name().is_some_and(|key| key != "__proto__"),
+        }),
+        _ => false,
+    };
+    let mut changing = Vec::new();
+    for property in &object.properties {
+        match property {
+            ObjectPropertyKind::SpreadProperty(spread) => {
+                if !invariant(&spread.argument, constants, false) {
+                    return None;
+                }
+            }
+            ObjectPropertyKind::ObjectProperty(property) => {
+                let key = (!property.computed).then(|| property.key.static_name()).flatten()?;
+                if key == "after" {
+                    continue;
+                }
+                if property.kind != PropertyKind::Init || property.method {
+                    return None;
+                }
+                if invariant(&property.value, constants, false) {
+                    continue;
+                }
+                let key = if key == "name" {
+                    "name"
+                } else if key == "rec" {
+                    "rec"
+                } else if key == "json" {
+                    "json"
+                } else if key == "headers" && plain(&property.value) {
+                    "headers"
+                } else if key == "query" && plain(&property.value) {
+                    "query"
+                } else {
+                    return None;
+                };
+                if !changing.contains(&key) {
+                    changing.push(key);
+                }
+            }
+        }
+    }
+    Some(changing)
+}
+/// `const name = <invariant>` at the top of a module, for names bound only once in it.
+fn module_constants(program: &oxc_ast::ast::Program) -> std::collections::HashSet<String> {
+    struct Names(std::collections::HashMap<String, usize>);
+    impl<'a> Visit<'a> for Names {
+        fn visit_binding_identifier(&mut self, name: &oxc_ast::ast::BindingIdentifier<'a>) {
+            *self.0.entry(name.name.to_string()).or_default() += 1;
+        }
+    }
+    let mut names = Names(Default::default());
+    names.visit_program(program);
+    let mut constants = std::collections::HashSet::new();
+    for statement in &program.body {
+        let declaration = match statement {
+            Statement::VariableDeclaration(declaration) => declaration,
+            Statement::ExportDeclaration(export) => match &export.declaration {
+                Declaration::VariableDeclaration(declaration) => declaration,
+                _ => continue,
+            },
+            _ => continue,
+        };
+        if !declaration.kind.is_const() {
+            continue;
+        }
+        for declarator in &declaration.declarations {
+            let (Some(name), Some(init)) = (declarator.id.get_binding_identifier(), &declarator.init) else { continue };
+            if names.0.get(name.name.as_str()) == Some(&1) && invariant(init, &constants, false) {
+                constants.insert(name.name.to_string());
+            }
+        }
+    }
+    constants
+}
+
 struct Scan<'s> {
+    constants: std::collections::HashSet<String>,
+    sites: Vec<String>,
     discarded_calls: std::collections::HashSet<(u32, u32)>,
     receivers: bindings::Bindings<'s>,
     source: &'s str,
@@ -604,19 +733,25 @@ impl<'a> Visit<'a> for Scan<'_> {
                             self.source_hash.clone(),
                         ])
                         .unwrap();
+                        // The call gets its site: where it is in the source, and whether its
+                        // options are the same on every call, so the engine prepares them once.
+                        // mode 1: the options never change. mode 2: only the listed options do.
+                        let site = |changing: Option<Vec<&'static str>>| match changing {
+                            Some(keys) if keys.is_empty() => format!("__btSite({origin}, {discard}, 1, null)"),
+                            Some(keys) => format!("__btSite({origin}, {discard}, 2, {})", serde_json::to_string(&keys).unwrap()),
+                            None => format!("__btSite({origin}, {discard}, 0, null)"),
+                        };
+                        let table = format!("__btS{}", &self.source_hash[..self.source_hash.len().min(12)]);
                         if let Some(argument) = call.arguments.get(index) {
-                            if !matches!(argument, oxc_ast::ast::Argument::SpreadElement(_)) {
-                                let arg = argument.span();
-                                self.edits
-                                    .push((arg.start as usize, "__btSourceOptions(".into()));
-                                self.edits.push((arg.end as usize, format!(", {origin}, {discard})")));
+                            if let Some(options) = argument.as_expression() {
+                                let changing = if invariant(options, &self.constants, true) { Some(vec![]) } else { changing_options(options, &self.constants) };
+                                self.edits.push((argument.span().end as usize, format!(", {table}[{}]", self.sites.len())));
+                                self.sites.push(site(changing));
                             }
                         } else if let Some(argument) = call.arguments.get(index - 1) {
                             if !matches!(argument, oxc_ast::ast::Argument::SpreadElement(_)) {
-                                self.edits.push((
-                                    argument.span().end as usize,
-                                    format!(", __btSourceOptions(undefined, {origin}, {discard})"),
-                                ));
+                                self.edits.push((argument.span().end as usize, format!(", undefined, {table}[{}]", self.sites.len())));
+                                self.sites.push(site(Some(vec![])));
                             }
                         }
                     }
@@ -651,7 +786,8 @@ impl<'a> Visit<'a> for Scan<'_> {
 }
 
 const HOST: &str = r#"
-const __btSourceOptions = (options, source, discard) => ({...options, __source:source, __discard:discard});
+let __btSiteCount = 0;
+const __btSite = (source, discard, mode, changing) => ({id: ++__btSiteCount, source, discard, mode, changing});
 const __btSecretReferences = new Set();
 const __host = Object.freeze({
  secret(name) { if(typeof name!=="string" || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new Error("Invalid secret binding name"); __btSecretReferences.add(name); return "${param(__bt_secret_"+name+")}"; },
