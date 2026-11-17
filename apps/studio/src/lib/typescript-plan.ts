@@ -51,6 +51,12 @@ const defaultMark = (item: ts.Node): boolean => defaultOf(item)?.initializer.kin
 function callback(node: ts.Node | undefined): ts.ConciseBody | undefined {
   return node && (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) ? node.body : undefined;
 }
+/** `vu.get(…)`, `vu.post(…)`, …, `vu.request(…)`: a request, which a parallel block takes as a
+ *  branch written directly in its array. */
+function isRequestCall(node: ts.Node): node is ts.CallExpression {
+  return ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression) && node.expression.expression.text === "vu"
+    && (node.expression.name.text === "request" || HTTP_METHODS.includes(node.expression.name.text));
+}
 export function typescriptOutline(text: string, file = "flow.ts"): Checked {
   const root = parse(text, file), revision = sourceRevision(text);
   const make = (node: ts.Node, kind: string, label: string, children: OutlineNode[] = [], detail = ""): TypeScriptNode => {
@@ -79,6 +85,8 @@ export function typescriptOutline(text: string, file = "flow.ts"): Checked {
         const branches = call.arguments[0];
         return make(node, "parallel", "Parallel", branches && ts.isArrayLiteralExpression(branches)
           ? branches.elements.map((branch, i) => {
+              // A request written in the array is a branch and a step at once.
+              if (isRequestCall(branch)) return statement(branch);
               // A branch of one step is shown as that step; the branch moves with it.
               const steps = body(callback(branch)) as TypeScriptNode[];
               if (steps.length !== 1) return make(branch, "group", `Branch ${i + 1}`, steps);
@@ -238,13 +246,17 @@ function reindent(code: string, to: string, syntax: ts.Node): string {
   if (from === to || multilineTemplate(syntax)) return code;
   return code.split("\n").map((line) => line.startsWith(from) ? to + line.slice(from.length) : line).join("\n");
 }
-/** A step as it is written in the other kind of list: `await call;` in a body, `() => call` as a branch. */
+/** A step as it is written in the other kind of list: `await call;` in a body; as a branch,
+ *  a request as it is (`vu.get(…)`), another call as `() => call`, anything else in
+ *  `async () => { … }`. */
 function convert(root: ts.SourceFile, text: string, item: ts.Node, toArray: boolean): string {
   const span = chunk(text, item), lead = text.slice(span.start, item.getStart(root)), code = text.slice(item.getStart(root), span.end);
   if (toArray) {
     const awaited = ts.isExpressionStatement(item) && ts.isAwaitExpression(item.expression) ? item.expression.expression : undefined;
+    if (awaited && isRequestCall(awaited)) return `${lead}${awaited.getText(root)}`;
     return awaited ? `${lead}() => ${awaited.getText(root)}` : `${lead}async () => {\n${indentOf(lead + code)}    ${code}\n${indentOf(lead + code)}}`;
   }
+  if (isRequestCall(item)) return `${lead}await ${item.getText(root)};`;
   if ((ts.isArrowFunction(item) || ts.isFunctionExpression(item)) && !item.parameters.length) {
     if (!ts.isBlock(item.body)) return `${lead}await ${item.body.getText(root)};`;
     const inner = text.slice(item.body.statements.pos, item.body.statements.end);
@@ -409,10 +421,11 @@ const NEW_STEP_CODE: Record<NewStep, string> = {
   request: `vu.get("/", { name: "New request" })`,
   think: `vu.sleep("1s")`,
   transaction: `vu.transaction("New transaction", async () => {})`,
-  parallel: `vu.parallel([() => vu.get("/", { name: "New branch" })])`,
+  parallel: `vu.parallel([vu.get("/", { name: "New branch" })])`,
 };
 /** Adds a request, pause, transaction or parallel step before or after a step, or at the end
- *  of a container. In a parallel the step is a branch: `() => vu.get(…)`. `at` is where it
+ *  of a container. In a parallel the step is a branch: a request as it is, `vu.get(…)`, and
+ *  another step as a callback, `() => vu.sleep(…)`. `at` is where it
  *  starts in the new text; the node of `kind` there is the new step. */
 export function addTypeScriptStep(current: string, expected: string, target: OutlineNode, kind: string, placement: "before" | "after" | "inside"): { text: string; at: number; kind: NewStep } {
   if (current !== expected) throw new Error(STALE);
@@ -423,7 +436,7 @@ export function addTypeScriptStep(current: string, expected: string, target: Out
   try { to = placement === "inside" ? bodyOf(root, target) : slotOf(root, target); }
   catch (error) { if (error instanceof Error && error.message === UNBRACED) throw error; throw new Error(placement === "inside" ? "Steps cannot be added inside this item. Add before or after a step instead." : "A step cannot be added here: this item is part of other code. Edit the code instead."); }
   const insertAt = placement === "inside" ? to.list.length : to.index + (placement === "after" ? 1 : 0);
-  const code = NEW_STEP_CODE[kind as NewStep], snippet = to.array ? `() => ${code}` : `await ${code};`;
+  const code = NEW_STEP_CODE[kind as NewStep], snippet = !to.array ? `await ${code};` : kind === "request" ? code : `() => ${code}`;
   const container = lineIndent(current, to.parent.getStart(root)), neighbour = to.list[Math.min(insertAt, to.list.length - 1)];
   const sameLine = neighbour && current.slice(to.parent.getStart(root), neighbour.getStart(root)).indexOf("\n") < 0;
   const indent = neighbour && !sameLine ? lineIndent(current, neighbour.getStart(root)) : container + "    ";

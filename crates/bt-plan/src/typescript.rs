@@ -644,6 +644,9 @@ fn module_constants(program: &oxc_ast::ast::Program) -> std::collections::HashSe
     constants
 }
 
+/// The methods of a VU that send a request.
+const REQUEST_METHODS: [&str; 8] = ["get", "post", "put", "patch", "delete", "head", "options", "request"];
+
 struct Scan<'s> {
     constants: std::collections::HashSet<String>,
     sites: Vec<String>,
@@ -719,12 +722,27 @@ impl<'a> Visit<'a> for Scan<'_> {
                     {
                         self.error = Some("A reassigned VU receiver cannot be attributed safely; keep the flow parameter unchanged and use an immutable alias".into());
                     }
-                    if self.receivers.is_vu(&member.object)
-                        && [
-                            "get", "post", "put", "patch", "delete", "head", "options", "request",
-                        ]
-                        .contains(&method)
-                    {
+                    // A request written directly in the array of `vu.parallel([...])` is a branch
+                    // of that block: it is written as the deferred callback `() => vu.get(…)`, so
+                    // the block starts it under its own concurrency, order and error policy, as
+                    // it does a callback written by hand. Only this syntactic form; a request made
+                    // elsewhere and passed in has already started (see the contract).
+                    if method == "parallel" && self.receivers.is_vu(&member.object) {
+                        if let Some(oxc_ast::ast::Expression::ArrayExpression(array)) =
+                            call.arguments.first().and_then(|a| a.as_expression())
+                        {
+                            for element in &array.elements {
+                                let Some(oxc_ast::ast::Expression::CallExpression(request)) = element.as_expression() else { continue };
+                                let oxc_ast::ast::Expression::StaticMemberExpression(callee) = &request.callee else { continue };
+                                if self.receivers.is_vu(&callee.object)
+                                    && REQUEST_METHODS.contains(&callee.property.name.as_str())
+                                {
+                                    self.edits.push((request.span.start as usize, "() => ".into()));
+                                }
+                            }
+                        }
+                    }
+                    if self.receivers.is_vu(&member.object) && REQUEST_METHODS.contains(&method) {
                         let index = if method == "request" { 2 } else { 1 };
                         let discard = self.discarded_calls.contains(&(span.start, span.end));
                         let origin = serde_json::to_string(&[

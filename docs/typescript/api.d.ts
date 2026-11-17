@@ -42,9 +42,10 @@ declare module "breaktest" {
         after?: (response: Response<E>, sample: SampleContext) => undefined;
     }
     export interface ParallelOptions { concurrency?: number }
-    export type Branch = () => unknown;
+    /** A callback, or a request written directly in the array literal (see the contract). */
+    export type Branch = (() => unknown) | Promise<Response<{}>>;
     export type BranchResults<T extends readonly Branch[]> = {
-        -readonly [K in keyof T]: Awaited<ReturnType<T[K]>>;
+        -readonly [K in keyof T]: T[K] extends () => infer R ? Awaited<R> : Awaited<T[K]>;
     };
     export interface RetryOptions {
         times: number;

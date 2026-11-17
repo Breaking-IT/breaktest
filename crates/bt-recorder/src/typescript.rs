@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Longest line the printer aims for; a value that does not fit goes one item per line.
-const WIDTH: usize = 100;
+const WIDTH: usize = 120;
 const INDENT: &str = "    ";
 
 pub fn from_yaml(yaml: &str) -> Result<String, String> {
@@ -397,10 +397,12 @@ impl Emitter<'_> {
                 "parallel" => {
                     let children = value["steps"].as_array().ok_or("Invalid parallel steps")?;
                     line(out, depth, "await vu.parallel([");
+                    // A branch of one request is the request, written in the array: the block
+                    // starts it. A branch of more is a callback.
                     for child in children {
                         let single = child.as_object().and_then(|m| m.get("request")).filter(|_| child.get("enabled").is_none());
                         match single.map(|request| self.request(request)).transpose()? {
-                            Some(request) if request.prelude.is_empty() => line(out, depth + 1, &format!("() => {},", request.call(depth + 1, 6))),
+                            Some(request) if request.prelude.is_empty() => line(out, depth + 1, &format!("{},", request.call(depth + 1, 0))),
                             _ => {
                                 line(out, depth + 1, "async () => {");
                                 self.steps(&Value::Array(vec![child.clone()]), out, depth + 2)?;
@@ -740,9 +742,51 @@ mod tests {
     fn emits_recording_ids_parallel_and_native_checks() {
         let source = "version: 3\nname: Recorded\nflows:\n  browse:\n    name: Browse\n    steps:\n      - parallel:\n          maxConcurrency: 2\n          steps:\n            - request: {path: /one, id: a123, assert: [{status: 200}]}\n            - request: {path: /two}\n";
         let output = from_yaml(source).unwrap();
-        assert!(output.contains("() => vu.get(\"/one\", { id: \"a123\", check: [{ status: 200 }] }),"), "{output}");
-        assert!(output.contains("() => vu.get(\"/two\"),"));
+        assert!(output.contains("\n        vu.get(\"/one\", { id: \"a123\", check: [{ status: 200 }] }),\n"), "{output}");
+        assert!(output.contains("\n        vu.get(\"/two\"),\n"));
+        assert!(!output.contains("() =>"), "{output}");
         assert!(output.contains("], { concurrency: 2 });"));
+    }
+    /// A branch of one request is that request in the array, on one line when it fits; a long
+    /// one breaks as a statement does. A branch of more than a request, or of a request with
+    /// a script before it, is a callback.
+    #[test]
+    fn parallel_branches_are_requests_or_callbacks() {
+        let source = r#"version: 3
+name: Branches
+flows:
+  browse:
+    steps:
+      - transaction:
+          name: Open
+          steps:
+            - parallel:
+                steps:
+                  - request: {path: /api/config, id: api-config, headers: {accept: "*/*"}}
+                  - request:
+                      path: /assets/photos/a-rather-long-name-of-a-photo.jpg
+                      id: photos-a-rather-long-name
+                      headers: {accept: "image/avif,image/webp,*/*", referer: "https://shop.example/category/electronics"}
+                  - transaction: {name: Inner, steps: [{request: {path: /inner}}]}
+                  - request: {path: /scripted, before: [{script: {inline: "vars.put('a', '1');"}}]}
+"#;
+        let output = from_yaml(source).unwrap();
+        let expected = r#"        await vu.parallel([
+            vu.get("/api/config", { id: "api-config", headers: { "accept": "*/*" } }),
+            vu.get("/assets/photos/a-rather-long-name-of-a-photo.jpg", {
+                id: "photos-a-rather-long-name",
+                headers: { "accept": "image/avif,image/webp,*/*", "referer": "https://shop.example/category/electronics" },
+            }),
+            async () => {
+                await vu.transaction("Inner", async () => {
+                    await vu.get("/inner");
+                });
+            },
+            async () => {
+                {
+"#;
+        assert!(output.contains(expected), "{output}");
+        assert!(output.contains("                await vu.get(\"/scripted\");\n            },\n        ]);\n"), "{output}");
     }
     #[test]
     fn rejects_after_scripts_instead_of_silently_changing_verdict() {
@@ -798,9 +842,7 @@ export const buy = flow({ name: "buy" }, async (vu) => {
             headers: { ...recordedCommon, "accept": "text/html" },
             extract: { oauth_state: { from: "headers", regex: "state=([^&]+)" } },
         });
-        await vu.post(`/login?state=${vu.vars.oauth_state}`, {
-            json: { state: vu.vars.oauth_state, remember: true },
-        });
+        await vu.post(`/login?state=${vu.vars.oauth_state}`, { json: { state: vu.vars.oauth_state, remember: true } });
     });
 });
 "#;
