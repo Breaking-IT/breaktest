@@ -477,20 +477,36 @@ const FlowVu = freeze({
     },
     async parallel(branches, options = {}) {
         const c = flowScope(this);
-        if (!Array.isArray(branches) || branches.some(f => typeof f !== "function")) throw new TypeError("parallel requires deferred callbacks");
+        if (!Array.isArray(branches)) throw new TypeError("parallel takes an array of branches");
+        // A branch is a callback. A request written directly in the array literal reaches here
+        // as one too: the compiler writes it as `() => vu.get(…)`. Any other promise has
+        // already started; it is awaited with the block, outside its concurrency limit.
+        let started = 0;
+        for (let i = 0; i < branches.length; i++) {
+            const b = branches[i];
+            if (typeof b === "function") continue;
+            if (b === null || typeof b !== "object" || typeof b.then !== "function") throw new TypeError("a parallel branch is a callback, such as () => vu.get(…) or async () => { … }, or a request written in the array, such as vu.get(…)");
+            started++;
+        }
         const limit = options.concurrency === undefined ? Math.max(1, branches.length) : options.concurrency;
         if (!Number.isInteger(limit) || limit <= 0) throw new TypeError("concurrency must be a positive integer");
         const results = new Array(branches.length); let next = 0, failed = false, first;
+        const fail = e => { if (!failed) { failed = true; first = e; __flowDrain(true); } };
         const run = async () => {
             while (!failed && !c.root.closed && next < branches.length) {
                 const i = next++;
+                if (started && typeof branches[i] !== "function") continue;
                 try { results[i] = await branches[i](); }
-                catch(e) { if (!failed) { failed = true; first = e; __flowDrain(true); } }
+                catch(e) { fail(e); }
             }
         };
         // Array.from on an array-like takes V8's slow generic path; a loop starts the same runners in order.
         const runners = [];
-        for (let k = Math.min(limit, branches.length); k > 0; k--) runners.push(run());
+        if (started) for (let i = 0; i < branches.length; i++) {
+            const b = branches[i];
+            if (typeof b !== "function") runners.push(Promise.resolve(b).then(value => { results[i] = value; }, fail));
+        }
+        for (let k = Math.min(limit, branches.length - started); k > 0; k--) runners.push(run());
         await Promise.all(runners);
         if (failed) {__flowDrain(false); throw first;}
         return results;

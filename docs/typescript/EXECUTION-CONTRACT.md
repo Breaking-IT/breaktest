@@ -22,8 +22,10 @@ The lifecycle signatures included here reserve the required ownership/error boun
 - Request promises return lazy host-backed handles; assignments do not copy HTTP responses.
 - `after(response, sample)` is one general synchronous response hook. `sample.fail(message)`
   monotonically adds a failure. There is no `sample.pass()` or separate `validate` hook.
-- `vu.parallel(callbacks, { concurrency })` owns a batch scope. `Promise.all` retains ordinary
-  JavaScript semantics and has no implicit batch scope.
+- `vu.parallel(branches, { concurrency })` owns a batch scope. A branch is a deferred callback,
+  or a request written directly in the array literal (`vu.get(…)`), which is the same branch
+  (see Parallelism). `Promise.all` retains ordinary JavaScript semantics and has no implicit
+  batch scope.
 - `onError` is `continue | stop | stopUser | stopTest`; default `stop`. `stop` retains YAML's
   meaning: end this iteration, not the user. The last two spellings expose existing compiled
   engine outcomes explicitly rather than overloading `stop`.
@@ -135,8 +137,22 @@ sample is emitted at most once. No writer sees a provisional success that is rev
 
 ## Parallelism, deadlines and cancellation
 
-Branches are deferred callbacks. Optional concurrency is a positive integer; absent means all
-branches eligible. Invalid options fail before launching work. Empty input resolves `[]`.
+Branches are deferred callbacks. A request call written directly as an element of the array
+literal of `vu.parallel([...])` — `vu.get|post|put|patch|delete|head|request(…)` on a VU
+receiver — is a branch too: the module loader compiles it as `() => vu.get(…)` (a static
+source rewrite at load time, nothing at run time), so both spellings are one runtime path and
+behave identically: the block starts the request under its concurrency limit and in input
+order, it is in the enclosing transaction, its `after` hook and native checks run, its failure
+follows the error policy below, and its response handle has the same lifetime. As with a
+callback, the request's arguments (path, options) are evaluated when the branch starts, not
+when the array is built. Only that syntactic form is rewritten. A promise in the array that
+was not written so (a request made earlier, `urls.map(u => vu.get(u))`, a spread, a computed
+array) has already started when it was created: the block awaits it with its branches,
+outside the concurrency limit, and its rejection is a branch rejection; it never reorders or
+delays it. Any other element that is neither a function nor a promise fails the block before
+it launches work. The types accept a callback or a request promise per element; a pause or
+other operation in a block is written as a callback. Optional concurrency is a positive
+integer; absent means all branches eligible. Invalid options fail before launching work. Empty input resolves `[]`.
 Concurrency counts active callbacks in this batch, not nested requests globally. Results keep
 input order, with tuple inference for literals. Each branch owns its operations and ancestry;
 parallel itself emits no transaction sample.
@@ -332,7 +348,7 @@ The inspected implementation is the evidence, not a promise that TS already beha
 | YAML background keep can cross iterations | Branch-owned response lifetime survives only within the explicit background scope |
 
 Phase-0 validation: declaration/example compile with strict TypeScript, including expected
-errors for numeric sleep, started parallel promises, async hooks and nonexistent extraction
+errors for numeric sleep, non-request parallel elements, async hooks and nonexistent extraction
 keys. This is contract evidence only, not runtime parity evidence.
 
 Phase-1 feasibility questions remain: safe V8 interruption and microtask budgeting; suppressing

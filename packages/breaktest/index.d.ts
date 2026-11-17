@@ -57,9 +57,13 @@ declare module "breaktest" {
         after?: (response: Response<E>, sample: SampleContext) => undefined;
     }
     export interface ParallelOptions { concurrency?: number }
-    export type Branch = () => unknown;
+    /** A branch of `vu.parallel`: a callback, such as `() => vu.get(…)` or `async () => { … }`,
+     *  or a request written directly in the array literal, such as `vu.get(…)`, which the block
+     *  starts as it starts a callback. A request made before and passed in has already started:
+     *  it is awaited with the block, outside its concurrency limit. */
+    export type Branch = (() => unknown) | Promise<Response<{}>>;
     export type BranchResults<T extends readonly Branch[]> = {
-        -readonly [K in keyof T]: Awaited<ReturnType<T[K]>>;
+        -readonly [K in keyof T]: T[K] extends () => infer R ? Awaited<R> : Awaited<T[K]>;
     };
     export interface RetryOptions {
         times: number;

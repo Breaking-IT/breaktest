@@ -383,3 +383,38 @@ fn two_call_sites_with_one_id_warn_naming_both_places() {
     assert!(loaded.diagnostics.iter().any(|d| d.code == "duplicate-id"), "{:?}", loaded.diagnostics);
     assert!(!loaded.has_errors());
 }
+
+/// A request written directly in the array of `vu.parallel([...])` is compiled as the callback
+/// `() => vu.get(…)`, so the block starts it. Nothing else is rewritten: callbacks, requests in
+/// a computed array or in `Promise.all`, other calls, and methods of an ordinary object named
+/// like a VU. The request keeps its place in the source.
+#[test]
+fn requests_written_in_a_parallel_array_become_branches() {
+    let f = Fixture::new();
+    let source = r#"import {flow} from 'breaktest';
+export default flow({}, async (user) => {
+  const other = {get(path: string) {return Promise.resolve(path);}, parallel(a: unknown[]) {return a;}};
+  const alias = user;
+  await user.parallel([user.get('/a'), () => user.get('/b'), alias.post('/c', {json: {}}), user.request('HEAD', '/d', {id: 'd'}), other.get('/e'), user.sleep('1s')]);
+  const computed = [user.get('/f')];
+  await user.parallel(computed);
+  await user.parallel([...computed, [user.get('/g')][0]], {concurrency: 1});
+  await Promise.all([user.get('/h')]);
+  other.parallel([user.get('/i')]);
+  await user.parallel([user.parallel([user.get('/j')])]);
+});"#;
+    f.write("breaktest.config.ts", source);
+    let project = typescript::prepare(&f.0).unwrap();
+    let code = &project.files[0].code;
+    for wrapped in ["() => user.get(\"/a\"", "() => alias.post(\"/c\"", "() => user.request(\"HEAD\", \"/d\"", "() => user.get(\"/j\""] {
+        assert!(code.contains(wrapped), "{wrapped}: {code}");
+    }
+    assert_eq!(code.matches("() =>").count(), 5, "{code}");
+    for kept in ["() => user.get(\"/b\"", "other.get(\"/e\")", "user.sleep(\"1s\")", "[user.get(\"/f\"", "[user.get(\"/g\"", "Promise.all([user.get(\"/h\"", "other.parallel([user.get(\"/i\"", "user.parallel([user.parallel([() => user.get(\"/j\""] {
+        assert!(code.contains(kept), "{kept}: {code}");
+    }
+    // The site of a wrapped request still names its place in the file as written.
+    let start = source.find("user.get('/a')").unwrap();
+    let end = start + "user.get('/a')".len();
+    assert!(code.split_whitespace().collect::<String>().contains(&format!("\"breaktest.config.ts\",\"{start}\",\"{end}\"")), "{code}");
+}

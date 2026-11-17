@@ -106,7 +106,7 @@ test("in a parallel a new step is a branch, also in an empty one", () => {
   const branch = addTypeScriptStep(source, source, pick(source, "Parallel"), "request", "inside");
   clean(branch.text);
   assert.equal(typescriptOutline(branch.text).outline[0].children.at(-1)!.children.length, 3);
-  assert.ok(branch.text.includes('() => vu.get("/", { name: "New request" })'));
+  assert.ok(branch.text.includes('\n        vu.get("/", { name: "New request" }),') && !branch.text.includes("() => vu.get(\"/\""), branch.text);
   const between = addTypeScriptStep(source, source, pick(source, "GET /b"), "think", "before");
   clean(between.text);
   assert.equal(typescriptOutline(between.text).outline[0].children.at(-1)!.children.length, 3);
