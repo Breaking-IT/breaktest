@@ -1,6 +1,7 @@
 //! Bounded stdio MCP tools for a single plan folder. Stdout is protocol only.
 mod document;
 mod results;
+pub mod typescript;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -24,7 +25,7 @@ once for the full reference: plan syntax, every tool and the repair playbook.
 2. validate (all flows once, one user) or validate_from {path:["flows",id,"steps",n]} (a step
    and everything after it, fresh user). Poll run_status until state is "finished".
 3. run_status is a short digest, never the raw events: counts, `firstFailure` (status, error,
-   url, rec, start of the response body), `failures`, `summary`, `unfinishedRequest` (the
+   url, rec (the request's `id`), start of the response body), `failures`, `summary`, `unfinishedRequest` (the
    request the run was in when it ended), `log` (stderr/engine messages) and `lastEvents`.
    Every event has an `index`.
 4. Drill in with: run_events {failedOnly, query, from, limit} (one line per event),
@@ -32,7 +33,7 @@ once for the full reference: plan syntax, every tool and the repair playbook.
    variables after the request), response_search {query} (where a value first appeared and
    where it was sent back), recorded_compare (no index: every request whose status/path/redirect
    differs from its recording, in run order; {index}: full diff with the recording),
-   recorded_get {rec | index} (what was recorded).
+   recorded_get {id | index} (what was recorded; `rec` is the old name of `id`).
 5. Fix the YAML with node_set / node_add / node_remove / node_move / plan_patch (expectedText =
    the latest text from plan_open/node tools), plan_check, then validate_from the failing step.
 Never stop at "output was truncated": the digest always keeps failures and the end of the run.
@@ -90,7 +91,7 @@ flows:
       - transaction:
           name: Open home
           steps:
-            - request: {path: /, rec: g1a2}
+            - request: {path: /, id: home}
       - request:
           name: Login
           method: POST
@@ -140,7 +141,7 @@ plan_patch (replace one unique exact passage), file_create / file_delete (projec
 proposal_status.
 Run: validate {test?, profile?, timeoutSeconds?}, validate_from {path, file?}, run_status
 (digest), run_events, run_event, run_stop, response_search.
-Recordings: recorded_compare, recorded_get. Requests imported from a HAR carry `rec: <id>`;
+Recordings: recorded_compare, recorded_get. Every request may carry a stable `id: <id>` (unique in the project; `rec` is the old spelling, still read), and requests imported from a HAR do, readable ones such as `api-csrf`. It names the request to tools and links it to its recording;
 the recording (request + response as recorded) is in the store beside the plan (`recorded/`
 in a project, `<plan>.recorded/` beside a single plan file). Comparing a failing request with
 its recording shows which header, cookie, query parameter or body value differs.
@@ -179,6 +180,9 @@ pub struct Server {
     allow_load: bool,
     allow_scripts: bool,
     run: Option<Run>,
+    /// The server is for a TypeScript project: its tools, instructions and guide are those of
+    /// TypeScript. Set from the plan it was started for, or a `breaktest.config.ts` in its root.
+    typescript: bool,
 }
 struct Capture {
     events: Vec<Value>,
@@ -398,6 +402,7 @@ impl Server {
             return Err("Root must be a directory".into());
         }
         remove_stale_temporaries(&root);
+        let typescript = root.join(bt_plan::typescript::MANIFEST).is_file();
         Ok(Self {
             root,
             plan: None,
@@ -406,7 +411,24 @@ impl Server {
             allow_load,
             allow_scripts,
             run: None,
+            typescript,
         })
+    }
+    /// The server for the plan Studio has open: its kind decides the tools; a TypeScript project
+    /// is opened at once, so `validate` works before `plan_open`.
+    pub fn for_plan(mut self, plan: &Path) -> Result<Self> {
+        let path = self.resolve(&bt_plan::load::resolve(&self.resolve(&plan.to_string_lossy(), false)?).to_string_lossy(), false)?;
+        self.typescript = bt_plan::typescript::is_typescript(&path);
+        if self.typescript {
+            let root = path.parent().map(Path::to_owned);
+            self.project = root.filter(|_| path.file_name().is_some_and(|n| n == bt_plan::typescript::MANIFEST));
+            self.plan = Some(path);
+        }
+        Ok(self)
+    }
+    /// What the server tells a client at `initialize`: the guide of its kind of project.
+    pub fn instructions(&self) -> String {
+        if self.typescript { typescript::guide(&self.exe, &self.config_word()) } else { GUIDE.into() }
     }
     fn resolve(&self, value: &str, create: bool) -> Result<PathBuf> {
         let raw = Path::new(value);
@@ -903,11 +925,29 @@ impl Server {
         Ok(deleted)
     }
     pub fn call(&mut self, name: &str, args: &Value) -> Result<Value> {
+        if name != "plan_open" && self.typescript_plan() && !typescript::TOOLS.contains(&name) {
+            return Err(format!("{name} works on YAML plans; this is a TypeScript project: read and edit its .ts files directly with your file tools, then plan_check and validate"));
+        }
+        if self.typescript_plan() {
+            match name {
+                "plan_outline" | "plan_check" => return self.ts_check(name == "plan_outline"),
+                "validate" | "run_start" => {
+                    self.ensure_studio_idle()?;
+                    return self.ts_start(args, name == "run_start");
+                }
+                "guide" => return Ok(json!({"markdown":typescript::reference(&self.exe, &self.config_word())})),
+                "script_api" => return Ok(json!({"breaktest":typescript::API,"breaktest/native":typescript::NATIVE})),
+                _ => {}
+            }
+        }
         match name {
             "plan_open" => {
-                // A project opens at its folder or its breaktest.yaml.
+                // A project opens at its folder, its breaktest.config.ts or its breaktest.yaml.
                 let given = self.resolve(string(args, "path")?, false)?;
                 let path = self.resolve(&bt_plan::load::resolve(&given).to_string_lossy(), false)?;
+                if bt_plan::typescript::is_typescript(&path) {
+                    return self.ts_open(args, path);
+                }
                 self.project = bt_plan::load::is_manifest(&path).then(|| path.parent().map(Path::to_owned)).flatten();
                 self.plan = Some(path.clone());
                 let target = self.target(args)?;
@@ -1022,14 +1062,14 @@ impl Server {
                 results::one(&capture.events, args, has)
             }
             "recorded_get" => {
-                let id = match (args["rec"].as_str(), args["index"].as_u64()) {
+                let id = match (args["id"].as_str().or(args["rec"].as_str()), args["index"].as_u64()) {
                     (Some(id), _) => id.to_owned(),
                     (None, Some(index)) => {
-                        let run = self.run.as_ref().ok_or("No validation yet: pass `rec` or validate first")?;
+                        let run = self.run.as_ref().ok_or("No validation yet: pass `id` or validate first")?;
                         let capture = run.refresh()?;
-                        capture.events.get(index as usize).and_then(|e| e["rec"].as_str()).map(str::to_owned).ok_or(format!("Event {index} has no `rec` id: its request was not made from a recording"))?
+                        capture.events.get(index as usize).and_then(|e| e["rec"].as_str()).map(str::to_owned).ok_or(format!("Event {index} has no request `id`: its request was not made from a recording"))?
                     }
-                    _ => return Err("Pass `rec` (a request's rec id) or `index` (a run event)".into()),
+                    _ => return Err("Pass `id` (a request's id; `rec` also works) or `index` (a run event)".into()),
                 };
                 let r = self.recording(&id)?;
                 let max = args["maxBodyBytes"].as_u64().unwrap_or(6000).clamp(200, 100_000) as usize;
@@ -1041,7 +1081,7 @@ impl Server {
                 match args["index"].as_u64() {
                     Some(index) => {
                         let event = capture.events.get(index as usize).ok_or(format!("No event {index}"))?;
-                        let id = event["rec"].as_str().ok_or("This request has no `rec` id, so there is no recording to compare with")?;
+                        let id = event["rec"].as_str().ok_or("This request has no `id`, so there is no recording to compare with")?;
                         let mut out = results::compare(index as usize, event, &self.recording(id)?);
                         let stale = results::stale_values(index as usize, &capture.events, &|id| self.recording(id).ok());
                         if !stale.is_empty() {
@@ -1865,6 +1905,15 @@ fn atomic_write(path: &Path, text: &str) -> Result<()> {
 fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
     json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}})
 }
+/// The tools of a server: those of its kind of project.
+fn tools_for(server: &Server) -> Vec<Value> {
+    let mut tools = tools_list(server.allow_load);
+    if server.typescript {
+        tools.retain(|t| typescript::TOOLS.contains(&t["name"].as_str().unwrap_or("")));
+        tools.iter_mut().for_each(typescript::describe);
+    }
+    tools
+}
 fn tools_list(allow_load: bool) -> Vec<Value> {
     let s = json!({"type":"string"});
     let p = json!({"type":"array","items":{"type":"string"}});
@@ -1979,14 +2028,14 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         ),
         tool(
             "recorded_compare",
-            "Compare the run with what was recorded (requests imported from a HAR carry `rec` ids). Without index: every request whose status, path or redirect differs from its recording, or that failed, in run order; the first is usually the cause. With index: that request against its recording: method, path, query parameters, status, request and response header differences (volatile headers ignored), and differing request/response body lines.",
+            "Compare the run with what was recorded (requests imported from a HAR carry `id`s). Without index: every request whose status, path or redirect differs from its recording, or that failed, in run order; the first is usually the cause. With index: that request against its recording: method, path, query parameters, status, request and response header differences (volatile headers ignored), and differing request/response body lines.",
             json!({"index":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),
             &[],
         ),
         tool(
             "recorded_get",
-            "Read a recording from the store beside the plan: by `rec` id, or by `index` of a run event. Request (method, url, headers, body) and response (status, headers, body in a window). May contain credentials.",
-            json!({"rec":s,"index":{"type":"integer","minimum":0},"maxBodyBytes":{"type":"integer","minimum":200,"maximum":100000},"bodyOffset":{"type":"integer","minimum":0}}),
+            "Read a recording from the store beside the plan: by request `id` (`rec` also works), or by `index` of a run event. Request (method, url, headers, body) and response (status, headers, body in a window). May contain credentials.",
+            json!({"id":s,"rec":s,"index":{"type":"integer","minimum":0},"maxBodyBytes":{"type":"integer","minimum":200,"maximum":100000},"bodyOffset":{"type":"integer","minimum":0}}),
             &[],
         ),
         tool(
@@ -2141,8 +2190,13 @@ fn validate_arguments(schema: &Value, value: &Value) -> Result<()> {
 fn rpc_error(id: Value, code: i32, message: impl Into<String>) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message.into()}})
 }
-pub fn serve(root: &Path, exe: PathBuf, allow_load: bool, allow_scripts: bool) -> Result<()> {
-    let server = Server::new(root, exe, allow_load, allow_scripts)?;
+/// Serves MCP on stdio for `root`; `plan`, the plan Studio has open, decides the kind of project
+/// (without it, a `breaktest.config.ts` in `root` makes it TypeScript).
+pub fn serve(root: &Path, plan: Option<&Path>, exe: PathBuf, allow_load: bool, allow_scripts: bool) -> Result<()> {
+    let mut server = Server::new(root, exe, allow_load, allow_scripts)?;
+    if let Some(plan) = plan {
+        server = server.for_plan(plan)?;
+    }
     serve_io(server, std::io::stdin().lock(), std::io::stdout().lock())
 }
 fn serve_io(mut server: Server, mut input: impl BufRead, mut output: impl Write) -> Result<()> {
@@ -2196,7 +2250,7 @@ fn serve_io(mut server: Server, mut input: impl BufRead, mut output: impl Write)
                             } else {
                                 initialized = true;
                                 Ok(
-                                    json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"breaktest","version":env!("CARGO_PKG_VERSION")},"instructions":GUIDE}),
+                                    json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"breaktest","version":env!("CARGO_PKG_VERSION")},"instructions":server.instructions()}),
                                 )
                             }
                         }
@@ -2205,7 +2259,7 @@ fn serve_io(mut server: Server, mut input: impl BufRead, mut output: impl Write)
                             -32002,
                             "Initialize and send notifications/initialized first".into(),
                         )),
-                        "tools/list" => Ok(json!({"tools":tools_list(server.allow_load)})),
+                        "tools/list" => Ok(json!({"tools":tools_for(&server)})),
                         "tools/call" => {
                             if let Some(name) = params["name"].as_str() {
                                 let args = params
@@ -2214,13 +2268,13 @@ fn serve_io(mut server: Server, mut input: impl BufRead, mut output: impl Write)
                                     .unwrap_or_else(|| json!({}));
                                 if !args.is_object() {
                                     Err((-32602, "arguments must be an object".into()))
-                                } else if !tools_list(server.allow_load)
+                                } else if !tools_for(&server)
                                     .iter()
                                     .any(|t| t["name"] == name)
                                 {
                                     Err((-32602, format!("Unknown or unavailable tool: {name}")))
                                 } else if let Err(error) = validate_arguments(
-                                    &tools_list(server.allow_load)
+                                    &tools_for(&server)
                                         .iter()
                                         .find(|t| t["name"] == name)
                                         .unwrap()["inputSchema"],
@@ -2266,9 +2320,15 @@ pub fn init_agent(root: &Path, exe: &Path, allow_scripts: bool) -> Result<Value>
         args.as_array_mut().unwrap().push(json!("--allow-scripts"));
     }
     let configuration = json!({"mcpServers":{"breaktest":{"command":exe,"args":args}}});
+    // A TypeScript project gets the TypeScript guide; the declarations are in its `guide` tool.
+    let guide = if root.join(bt_plan::typescript::MANIFEST).is_file() {
+        format!("{}\nThe `guide` tool of the breaktest MCP server (or `bt guide --typescript`) has the full reference: the API how-to, the repair recipe and the `breaktest` declarations.\n", typescript::guide(exe, bt_plan::typescript::MANIFEST))
+    } else {
+        format!("{GUIDE}{REFERENCE}")
+    };
     let files = [
-        ("AGENTS.md", format!("{GUIDE}{REFERENCE}")),
-        ("CLAUDE.md", format!("{GUIDE}{REFERENCE}")),
+        ("AGENTS.md", guide.clone()),
+        ("CLAUDE.md", guide),
         (
             ".mcp.json",
             serde_json::to_string_pretty(&configuration).map_err(err)?,

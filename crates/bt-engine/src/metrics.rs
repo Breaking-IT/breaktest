@@ -258,7 +258,7 @@ impl Recorder {
         if let Some(attempt) = attempt {
             event["attempt"] = attempt.into();
         }
-        // The variables and `rec` id of the request that just finished.
+        // The variables and `id` of the request that just finished.
         if let Some(shown) = self.inspect.take()
             && sample.kind == Kind::Request
             && sample.detail.is_some()

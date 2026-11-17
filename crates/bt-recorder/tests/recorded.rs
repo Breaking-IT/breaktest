@@ -1,4 +1,4 @@
-//! The store of recordings: what a HAR import keeps of each request, by `rec` id.
+//! The store of recordings: what a HAR import keeps of each request, by request `id`.
 
 use bt_recorder::har::{self, Options};
 use bt_recorder::recorded::{self, Body};
@@ -219,7 +219,7 @@ fn a_har_import_writes_a_recording_for_every_request_of_the_plan() {
     let login = recorded::load(&store, &converted.recorded[0].0).unwrap();
     assert_eq!(login.response.body.unwrap().text.as_deref(), Some("{\"token\":\"abc\"}\n"));
 
-    // Without `rec` ids there is nothing to keep, and no folder.
+    // Without request ids there is nothing to keep, and no folder.
     let bare = dir.join("bare.yaml");
     har::import(&har_file, &bare, &Options { record_ids: false, ..Default::default() }).unwrap();
     assert!(!dir.join("bare.recorded").exists());

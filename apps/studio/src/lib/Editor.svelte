@@ -14,6 +14,9 @@
   import { openSearchPanel } from "@codemirror/search";
   import { breaktestVariables } from "./yaml-variables";
   import { planCompletion } from "./yaml-complete";
+  import { typescriptEditing, nameOf } from "./ts-editor";
+  import { tsClient } from "./ts-client";
+  import type { Problem } from "./ts-service";
   import { yaml } from "@codemirror/lang-yaml";
   import { javascript } from "@codemirror/lang-javascript";
   import { isTypeScript } from "./typescript-plan";
@@ -34,7 +37,7 @@
   let { text, diagnostics, onChange, project, file = "" }: { text: string; diagnostics: Diagnostic[]; onChange: (text: string) => void; project?: EditorProject; file?: string } = $props();
 
   let host: HTMLDivElement;
-  // Recording ids (`rec: h3b0`) are hidden in the text unless turned on; the file keeps them.
+  // Request ids (`id: api-csrf`, or the old `rec: h3b0`) are hidden in the text unless turned on; the file keeps them.
   let showIds = $state(showRecordingIds());
   let view: EditorView | undefined;
   const readOnly = new Compartment();
@@ -53,6 +56,15 @@
   const external = Annotation.define<boolean>();
   const indentation = new Compartment();
   const language = new Compartment();
+  // YAML files complete from the plan's schemas; TypeScript and JavaScript files from the language
+  // service (ts-editor.ts), which also hovers and type-checks them.
+  const assist = new Compartment();
+  const yamlAssist = () => autocompletion({ override: [planCompletion(() => ({
+    file: project?.file,
+    names: (kind) => kind === "file" ? (project?.files ?? []) : known ? namesOf(known, kind) : [],
+    variables: () => known ? namesOf(known, "variable") : [],
+  }))] });
+  const assistFor = () => isTypeScript(file) ? typescriptEditing(tsClient(), { name: () => nameOf(file, project), project: () => project, problems: showTypeProblems }) : yamlAssist();
   const syntaxFor = () => isTypeScript(file) ? [javascript({typescript:true})] : [yaml(), breaktestVariables, yamlNavigation(() => project), namedYamlFolding, Prec.high(keymap.of(yamlIndentKeys))];
   const unitFor = (doc: string) => indentUnit.of(" ".repeat(indentWidth(doc)));
   // Names from the other files of the project, refreshed in the background for completion.
@@ -108,11 +120,7 @@
         extensions: [
           basicSetup,
           language.of(syntaxFor()),
-          autocompletion({ override: [planCompletion(() => ({
-            file: project?.file,
-            names: (kind) => kind === "file" ? (project?.files ?? []) : known ? namesOf(known, kind) : [],
-            variables: () => known ? namesOf(known, "variable") : [],
-          }))] }),
+          assist.of(assistFor()),
           indentation.of(unitFor(text)),
           hideRecordingIds(showIds),
           theme,
@@ -123,6 +131,10 @@
           Prec.highest(EditorView.domEventHandlers({ keydown: (event, editor) => { escapeStaysInEditor(event, editor); return false; } })),
           EditorView.updateListener.of((update) => {
             if (!update.docChanged) return;
+            // The marks kept for the next combined list move with the text, as the shown ones do.
+            const move = (m: Mark): Mark => ({ ...m, from: update.changes.mapPos(m.from), to: update.changes.mapPos(m.to, -1) });
+            checkedMarks = checkedMarks.map(move);
+            typeMarks = typeMarks.map(move);
             const doc = update.state.doc.toString();
             // Text set from outside is the app's already.
             if (!update.transactions.some((tr) => tr.annotation(external))) onChange(doc);
@@ -132,7 +144,8 @@
       }),
     });
     shownFile = file;
-    blank = view.state;
+    // New files start from a state without the per-language assistance; opening a file sets it.
+    blank = view.state.update({ effects: assist.reconfigure([]) }).state;
     return () => { clearTimeout(refreshTimer); view?.destroy(); };
   });
 
@@ -155,7 +168,8 @@
       const next = switchFile(states, shownFile, view.state, target, text, fresh);
       shownFile = target;
       view.setState(next.state);
-      view.dispatch({ effects: language.reconfigure(syntaxFor()) });
+      typeMarks = [];
+      view.dispatch({ effects: [language.reconfigure(syntaxFor()), assist.reconfigure(assistFor())] });
       view.dispatch({ effects: setShowRecordingIds.of(showIds) });
       if (next.change) view.dispatch({ changes: next.change, annotations: external.of(true) });
       return;
@@ -171,11 +185,36 @@
 
   $effect(() => { if (view && project && !isTypeScript(file)) refreshKnown(view.state.doc.toString()); });
 
+  // Two sources of marks share the editor's diagnostics: the app's checks (`diagnostics`, from the
+  // last check of the saved plan) and the language service's type errors (TypeScript files). Each
+  // keeps its latest list; every change of either puts the combined list in.
+  let checkedMarks: Mark[] = [];
+  let typeMarks: Mark[] = [];
+  function showMarks() {
+    if (!view) return;
+    view.dispatch(setDiagnostics(view.state, [...checkedMarks, ...typeMarks]));
+  }
+  /** Type diagnostics for the text the editor has now (the plugin drops older answers). */
+  function showTypeProblems(found: Problem[]) {
+    if (!view) return;
+    const doc = view.state.doc;
+    const taken = new Set(checkedMarks.map((m) => `${doc.lineAt(Math.min(m.from, doc.length)).number}`));
+    const messages = new Set(checkedMarks.map((m) => m.message));
+    typeMarks = found
+      // A syntax error is the app's own check as well: shown once, by whichever has it on that line.
+      .filter((p) => !(p.syntax && (taken.has(`${doc.lineAt(Math.min(p.from, doc.length)).number}`) || messages.has(p.message))))
+      .map((p) => {
+        const from = Math.min(p.from, doc.length), to = Math.min(Math.max(p.to, from + 1), doc.length);
+        return { from, to: Math.max(to, from), severity: p.severity, message: p.message, source: `ts${p.code}` };
+      });
+    showMarks();
+  }
+
   $effect(() => {
     if (!view) return;
     const doc = view.state.doc, editor = view;
     void showIds; // shown again where they point once the ids are shown or hidden
-    const marks: Mark[] = diagnostics
+    checkedMarks = diagnostics
       .filter((d) => d.line >= 1 && d.line <= doc.lines)
       .map((d) => {
         const line = doc.line(d.line);
@@ -184,7 +223,7 @@
         const { from, to, hidden } = diagnosticRange(editor.state, at, Math.max(line.to, at));
         return { from, to, severity: d.severity, message: hidden ? `${d.message} (line ${d.line}: recording id, hidden)` : d.message, source: d.code };
       });
-    view.dispatch(setDiagnostics(view.state, marks));
+    showMarks();
   });
 
   /** Puts the cursor on `line` and scrolls to it; `focus` false leaves the keyboard where it is
@@ -230,7 +269,7 @@
     <button class="ghost" disabled={isTypeScript(file)} onclick={() => { if (view) { unfoldAll(view); view.dispatch({ effects: collapseNamed(view.state) }); } }}>Collapse all</button>
     <button class="ghost" disabled={isTypeScript(file)} onclick={() => { if (view) { unfoldAll(view); view.dispatch({ effects: collapseNamed(view.state, true) }); } }}>Collapse requests</button>
     <button class="ghost" onclick={() => { if (view) unfoldAll(view); }}>Expand all</button>
-    <label class="toggle" title="Requests imported from a HAR keep the id of their recording (rec: …). Hidden ids stay in the file."><input type="checkbox" checked={showIds} onchange={toggleIds} /> Show recording ids</label>
+    <label class="toggle" title="Requests imported from a HAR keep an id that links them to their recording (id: …, or the old rec: …). Hidden ids stay in the file."><input type="checkbox" checked={showIds} onchange={toggleIds} /> Show recording ids</label>
     <span>Collapsed steps keep their names</span>
     {/if}
   </div>

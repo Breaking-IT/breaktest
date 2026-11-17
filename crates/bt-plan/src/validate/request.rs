@@ -54,10 +54,19 @@ impl Checker<'_> {
         if let Some(name) = &r.name {
             self.text(file, &at(here, &["name"]), name);
         }
-        if let Some(rec) = &r.rec
-            && (rec.is_empty() || rec.len() > 32 || !rec.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+        if let Some(id) = &r.id
+            && (id.is_empty() || id.len() > 32 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
         {
-            self.error(file, &at(here, &["rec"]), "rec", format!("`{rec}` is not a recording id; it has letters, digits, `-` and `_`, at most 32"));
+            self.error(file, &at(here, &["id"]), "id", format!("`{id}` is not a request id; it has letters, digits, `-` and `_`, at most 32"));
+        }
+        if let Some(id) = &r.id {
+            let place = format!("{}: {}", self.loaded.files[file].path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), here.join("."));
+            if let Some(first) = self.ids.get(id) {
+                let message = format!("request id `{id}` is also used at {first}; an id names one request");
+                self.warning(file, &at(here, &["id"]), "duplicate-id", message);
+            } else {
+                self.ids.insert(id.clone(), place);
+            }
         }
         if let Some(label) = &r.encoding {
             if encoding_rs::Encoding::for_label(label.as_bytes()).is_none() {

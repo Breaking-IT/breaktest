@@ -1,4 +1,4 @@
-// Hiding recording ids (`rec: h3b0`) in the YAML editor while "Show recording ids" is off. The
+// Hiding request ids (`id: h3b0`, or the old `rec: h3b0`) in the YAML editor while "Show recording ids" is off. The
 // text stays in the document: this is display only. The hidden text is a replace decoration and
 // an atomic range, so the cursor steps over it; a transaction filter keeps typing, deleting and
 // replacing next to it from changing the id or merging text into it. Which keys are ids comes

@@ -7,8 +7,8 @@ import { nodeKey, type OutlineNode } from "./backend.ts";
 export const SECTIONS: { id: string; label: string; add?: string }[] = [
   { id: "tests", label: "Tests", add: "test" },
   { id: "profiles", label: "Profiles", add: "profile" },
-  { id: "shared", label: "Shared" },
   { id: "flows", label: "Flows", add: "flow" },
+  { id: "shared", label: "Shared" },
   { id: "files", label: "Files" },
 ];
 

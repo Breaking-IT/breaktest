@@ -50,7 +50,7 @@ test("a form edit changes only that option and keeps comments, code and layout",
   const next = edit(source, "Login page", (r) => { r.name = "Open login"; });
   assert.equal(next, source.replace('name: "Login page"', 'name: "Open login"'));
   const header = edit(source, "Login page", (r) => { r.headers.accept = "*/*"; r.headers["x-trace"] = "${vu.id}-1"; });
-  assert.ok(header.includes('headers: { ...common, accept: "*/*", "x-trace": `${vu.id}-1` }'));
+  assert.ok(header.includes('headers: { ...common, "accept": "*/*", "x-trace": `${vu.id}-1` }'), header);
   assert.ok(header.includes("// the login page") && header.includes('sample.fail("no csrf")'));
   const removed = edit(source, "Login page", (r) => { delete r.rec; delete r.assert; });
   assert.ok(!removed.includes("rec:") && !removed.includes("check:") && removed.includes("after(response, sample)"));
@@ -98,10 +98,38 @@ test("a constant of header texts is a shared header set with a form", () => {
   const model = formModel(text, set)!;
   assert.deepEqual(parse(model.yaml), { shared: { headers: { common: { "user-agent": "bt", accept: "*/*" } } } });
   const doc = parseDocument(model.yaml); doc.setIn(["shared", "headers", "common", "accept"], "text/html"); doc.setIn(["shared", "headers", "common", "x-new"], "1");
-  assert.ok(applyForm(text, text, set, doc.toString()).startsWith(`const common = { "user-agent": "bt", accept: "text/html", "x-new": "1" };\n`));
+  assert.ok(applyForm(text, text, set, doc.toString()).startsWith(`const common = { "user-agent": "bt", "accept": "text/html", "x-new": "1" };\n`));
 });
 
-test("values read from vu.vars round-trip through the form unchanged", () => {
+test("values read from vu.vars round-trip through the form unchanged, with and without a fallback", () => {
+  const plain = `import { flow } from "breaktest";
+export default flow({ name: "Vars" }, async (vu) => {
+    await vu.get(\`/account/\${vu.vars.csrf}\`, {
+        query: { token: vu.vars.csrf },
+        headers: { ...apiHeaders, "x-session": vu.vars["session-id"], "x-csrf": vu.vars.csrf },
+    });
+    await vu.sleep({ random: { min: vu.vars.thinkMin, max: vu.vars.thinkMax } });
+});`;
+  const get = nodes(plain).find((n) => n.label.startsWith("GET /account/"));
+  assert.ok(get, nodes(plain).map((n) => n.label).join(", "));
+  const read = formModel(plain, get)!;
+  assert.deepEqual(parse(read.yaml).flows.flow.steps[0].request, {
+    path: "/account/${vu.vars.csrf}",
+    query: { token: "${vu.vars.csrf}" },
+    useHeaders: ["apiHeaders"],
+    headers: { "x-session": '${vu.vars["session-id"]}', "x-csrf": "${vu.vars.csrf}" },
+  });
+  assert.equal(applyForm(plain, plain, get, read.yaml), plain);
+  const pause = nodes(plain).find((n) => n.label.startsWith("Sleep"));
+  const think = formModel(plain, pause)!;
+  assert.deepEqual(parse(think.yaml).flows.flow.steps[0], { think: { random: { min: "${vu.vars.thinkMin}", max: "${vu.vars.thinkMax}" } } });
+  assert.equal(applyForm(plain, plain, pause, think.yaml), plain);
+  // An edit next to them keeps them as they are.
+  const renamed = edit(plain, get.label, (r) => { r.name = "Account"; });
+  assert.equal(renamed, plain.replace("\n        query:", '\n        name: "Account",\n        query:'));
+  const longer = edit(plain, pause.label, (t) => { t.think.random.max = "${vu.vars.thinkLong}"; });
+  assert.ok(longer.includes("await vu.sleep({ random: { min: vu.vars.thinkMin, max: vu.vars.thinkLong } });"), longer);
+
   const text = `import { flow } from "breaktest";
 export default flow({ name: "Vars" }, async (vu) => {
     await vu.get("/login", { extract: { csrf: { regex: "csrf=(\\\\w+)" } } });
@@ -130,7 +158,7 @@ const flowWith = (...steps: string[]) => `import { flow } from "breaktest";\nexp
 test("a new option goes where the recorder writes it, before the first option that comes later", () => {
   const text = flowWith(`await vu.get("/a", {\n        name: "A",\n        extract: { t: { regex: "x" } },\n        check: { status: 200 },\n    });`);
   const next = edit(text, "A", (f) => { f.headers = { accept: "x" }; f.query = { q: "1" }; f.rec = "r1"; });
-  assert.ok(next.includes(`        name: "A",\n        rec: "r1",\n        query: { q: "1" },\n        headers: { accept: "x" },\n        extract:`), next);
+  assert.ok(next.includes(`        name: "A",\n        rec: "r1",\n        query: { q: "1" },\n        headers: { "accept": "x" },\n        extract:`), next);
   const body = edit(text, "A", (f) => { f.body = { json: { a: 1 } }; });
   assert.ok(body.includes(`        name: "A",\n        json: { a: 1 },\n        extract:`), body);
   const asserted = edit(flowWith(`await vu.get("/a", { name: "A", headers: { a: "b" } });`), "A", (f) => { f.assert = [{ status: 200 }]; });
@@ -140,7 +168,7 @@ test("a new option goes where the recorder writes it, before the first option th
 test("the option order keeps existing options, spreads, computed and unknown options where they are", () => {
   const text = flowWith(`await vu.get("/a", {\n        ...base,\n        timeout: 5,\n        // what must come back\n        check: { status: 200 },\n        [dynamic]: 1,\n        after(response, sample) { sample.fail("x"); },\n    });`);
   const next = edit(text, "GET /a", (f) => { f.name = "Named"; f.extract = { t: { regex: "x" } }; f.headers = { a: "b" }; });
-  assert.ok(next.includes(`        ...base,\n        timeout: 5,\n        name: "Named",\n        headers: { a: "b" },\n        extract: { t: { regex: "x" } },\n        // what must come back\n        check: { status: 200 },\n        [dynamic]: 1,\n        after(response, sample)`), next);
+  assert.ok(next.includes(`        ...base,\n        timeout: 5,\n        name: "Named",\n        headers: { "a": "b" },\n        extract: { t: { regex: "x" } },\n        // what must come back\n        check: { status: 200 },\n        [dynamic]: 1,\n        after(response, sample)`), next);
   // Options that only an `after` or nothing follows go at the end of the written ones, before `after`.
   const tail = edit(flowWith(`await vu.get("/b", { name: "B", ...base, after(r, s) {} });`), "B", (f) => { f.assert = [{ status: 200 }]; });
   assert.ok(tail.includes(`{ name: "B", ...base, check: [{ status: 200 }], after(r, s) {} }`), tail);
@@ -155,7 +183,26 @@ test("the option order keeps existing options, spreads, computed and unknown opt
 test("a new option that is added with another change keeps single-line and trailing-comma layouts", () => {
   const trailing = flowWith(`await vu.get("/e", {\n        name: "E",\n        check: { status: 200 }, // ok\n    });`);
   const next = edit(trailing, "E", (f) => { f.headers = { a: "b" }; f.assert = [{ status: 200 }, { status: 201 }]; });
-  assert.ok(next.includes(`        name: "E",\n        headers: { a: "b" },\n        check:`), next);
+  assert.ok(next.includes(`        name: "E",\n        headers: { "a": "b" },\n        check:`), next);
   assert.ok(next.includes("// ok"));
   assert.equal(typescriptOutline(next).diagnostics.length, 0);
+});
+
+test("a header set that builds on another is a header set; its form edits its own headers and keeps the spread", () => {
+  const text = `import { flow } from "breaktest";
+const browserHeaders = { "user-agent": "bt" };
+const apiHeaders = { ...browserHeaders, "accept": "*/*" };
+const fromHome = { "referer": "https://shop.test/" };
+export default flow({ name: "Layers" }, async (vu) => {
+    await vu.get("/api/a", { headers: { ...fromHome, ...apiHeaders } });
+});`;
+  const set = pick(text, "apiHeaders");
+  assert.equal(set?.kind, "headerProfile");
+  const model = formModel(text, set)!;
+  assert.deepEqual(parse(model.yaml), { shared: { headers: { apiHeaders: { accept: "*/*" } } } });
+  assert.match(model.notes.join(" "), /browserHeaders/);
+  const doc = parseDocument(model.yaml); doc.setIn(["shared", "headers", "apiHeaders", "accept"], "application/json");
+  assert.ok(applyForm(text, text, set, doc.toString()).includes(`const apiHeaders = { ...browserHeaders, "accept": "application/json" };\n`));
+  // The request reads both sets, in order.
+  assert.deepEqual(step(text, "GET /api/a").data.request, { path: "/api/a", useHeaders: ["fromHome", "apiHeaders"] });
 });

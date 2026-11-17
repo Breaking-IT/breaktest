@@ -463,7 +463,7 @@ fn dispatch(state: &Arc<State>, command: &str, args: &Value) -> Result<Value, St
             fs::write(&path, text).map_err(|e| e.to_string())?;
             Ok(json!(path))
         }
-        "har_analyze" | "har_correlations" | "har_import" => {
+        "har_analyze" | "har_correlations" | "har_import" | "har_import_project" => {
             let path = state.path(arg(args, "path")?, false)?;
             let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
             let har = bt_recorder::har::parse(&text)?;
@@ -482,6 +482,12 @@ fn dispatch(state: &Arc<State>, command: &str, args: &Value) -> Result<Value, St
             if command == "har_correlations" {
                 return serde_json::to_value(bt_recorder::har::proposals(&har, &options)?)
                     .map_err(|e| e.to_string());
+            }
+            if command == "har_import_project" {
+                // A new flow of the open project, YAML or TypeScript, as the desktop app adds it.
+                let manifest = state.path(arg(args, "manifest")?, false)?;
+                let imported = bt_import::har_project::import(&path, &manifest, arg(args, "flow")?, options)?;
+                return serde_json::to_value(imported).map_err(|e| e.to_string());
             }
             let out = state.path(arg(args, "out")?, true)?;
             if out.exists() {
@@ -795,6 +801,15 @@ mod tests {
         let imported = dispatch(&state, "jmx_import", &json!({"path": "shop.jmx"})).unwrap();
         assert_eq!(imported["path"], json!(root.join("shop-plan/breaktest.config.ts")));
         accepted(&root.join("shop-plan/breaktest.config.ts"));
+        // A recording into the open TypeScript project: a new flow module, not a new project.
+        fs::create_dir_all(root.join("open")).unwrap();
+        let config = root.join("open/breaktest.config.ts");
+        fs::write(&config, "import { defineProject, flow } from \"breaktest\";\n\nexport const main = flow({ name: \"Main\" }, async (vu) => {\n    await vu.get(\"/\");\n});\n\nexport default defineProject({\n    name: \"Open\",\n    profiles: { local: { default: true, http: { baseUrl: \"http://localhost\" } } },\n    tests: { load: { duration: \"1m\", flows: [{ flow: main, loops: 1 }] } },\n});\n").unwrap();
+        let imported = dispatch(&state, "har_import_project", &json!({"path": "shop.har", "manifest": "open/breaktest.config.ts", "flow": "shop", "options": {}})).unwrap();
+        assert_eq!(imported["path"], json!(root.join("open/flows/shop.ts")));
+        assert!(fs::read_to_string(&config).unwrap().contains("import { shop } from \"./flows/shop\";"));
+        assert_eq!(accepted(&config), 2);
+        assert!(dispatch(&state, "har_import_project", &json!({"path": "shop.har", "manifest": "open/breaktest.config.ts", "flow": "shop", "options": {}})).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 

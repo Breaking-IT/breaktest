@@ -107,23 +107,25 @@ fn a_recording_becomes_a_valid_plan() {
     assert_eq!(all.len(), 8);
     assert!(all.iter().all(|r| r.name.is_none()), "{yaml}");
     assert!(!yaml.contains("name: /"), "{yaml}");
-    let ids: Vec<&str> = all.iter().map(|r| r.rec.as_deref().expect("rec")).collect();
-    // An id starts with a letter that is no hex digit, so no YAML writer takes it for a number
-    // and quotes it: not the importer, and not `bt_plan::write::yaml` (the Studio's writer).
-    assert!(ids.iter().all(|id| id.len() == 4 && matches!(id.as_bytes()[0], b'g'..=b'v') && id[1..].bytes().all(|b| b.is_ascii_hexdigit())), "{ids:?}");
+    let ids: Vec<&str> = all.iter().map(|r| r.id.as_deref().expect("id")).collect();
+    // An id is readable: lowercase letters, digits and `-`, no more than 32, never a bare number
+    // (which no YAML writer would leave unquoted: not the importer, and not `bt_plan::write::yaml`).
+    assert!(ids.iter().all(|id| !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && id.parse::<f64>().is_err()), "{ids:?}");
     for id in &ids {
-        assert!(yaml.contains(&format!("    rec: {id}\n")), "{id} is not written bare: {yaml}");
-        assert_eq!(bt_plan::write::yaml(&serde_json::json!({ "rec": id })).trim_end(), format!("rec: {id}"));
+        assert!(yaml.contains(&format!("    id: {id}\n")), "{id} is not written bare: {yaml}");
+        assert_eq!(bt_plan::write::yaml(&serde_json::json!({ "id": id })).trim_end(), format!("id: {id}"));
     }
-    // `rec` comes after the target, the query and the header sets, before everything else.
+    // `id` comes after the target, the query and the header sets, before everything else.
     let lines: Vec<&str> = yaml.lines().map(str::trim_start).collect();
-    for (at, _) in lines.iter().enumerate().filter(|(_, line)| line.starts_with("rec: ")) {
-        assert_eq!(lines[at - 1], "useHeaders: [recorded-common]", "{yaml}");
+    for (at, _) in lines.iter().enumerate().filter(|(_, line)| line.starts_with("id: ")) {
+        assert_eq!(lines[at - 1], "useHeaders: [browser-headers]", "{yaml}");
         let rest = lines[at + 1..].iter().take_while(|line| !line.starts_with("- "));
         assert!(rest.clone().all(|line| !["query:", "path:", "url:", "method:", "name:"].iter().any(|key| line.starts_with(key))), "{yaml}");
     }
-    assert!(yaml.contains("query:\n                        category: shoes\n                        page: \"1\"\n                      useHeaders: [recorded-common]\n                      rec: "), "the query comes before `rec`: {yaml}");
+    assert!(yaml.contains("query:\n                        category: shoes\n                        page: \"1\"\n                      useHeaders: [browser-headers]\n                      id: "), "the query comes before `id`: {yaml}");
     assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), 8, "{ids:?}");
+    // Readable: made from the request, `/` is `home`, a taken id gets `-2`.
+    assert_eq!(ids, ["home", "home-2", "api-products", "app", "post-login", "api-missing", "post-upload", "post-api-orders"]);
     assert_eq!(converted.recorded.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ids);
     for ((_, index), request) in converted.recorded.iter().zip(&all) {
         let recorded = &har.entries.iter().find(|e| e.index == *index).expect("entry").url;
@@ -138,7 +140,7 @@ fn a_recording_becomes_a_valid_plan() {
     assert_eq!(in_use, ids.iter().map(|id| id.to_string()).collect());
     let again = har::convert(&har, &Options { used_ids: in_use.clone(), ..Options::default() });
     assert_eq!(again.recorded.len(), 8);
-    assert!(again.recorded.iter().all(|(id, _)| !in_use.contains(id) && matches!(id.as_bytes()[0], b'g'..=b'v')), "{:?}", again.recorded);
+    assert!(again.recorded.iter().all(|(id, _)| !in_use.contains(id)), "{:?}", again.recorded);
     assert_eq!(again.recorded.iter().map(|(id, _)| id).collect::<std::collections::HashSet<_>>().len(), 8);
     assert_eq!(again.recorded.iter().map(|(_, index)| index).collect::<Vec<_>>(), converted.recorded.iter().map(|(_, index)| index).collect::<Vec<_>>());
     let transactions = &plan.flows["recorded"].steps;
@@ -146,10 +148,11 @@ fn a_recording_becomes_a_valid_plan() {
     assert!(matches!(&transactions[1], bt_plan::model::Step::Transaction(t) if t.delay.is_some()));
     // The redirect target starts on its own; the two overlapping requests are parallel.
     assert_eq!(yaml.matches("- parallel:").count(), 1, "{yaml}");
-    // Shared headers become explicitly applied groups; Host, Cookie and pseudo-headers are dropped.
-    assert!(yaml.contains("shared:\n  headers:\n    recorded-common:\n      User-Agent: Recorder/1.0\n      Accept: \"*/*\""), "{yaml}");
+    // Shared headers become explicitly applied groups, names in lowercase; Host, Cookie and
+    // pseudo-headers are dropped.
+    assert!(yaml.contains("shared:\n  headers:\n    browser-headers:\n      accept: \"*/*\"\n      user-agent: Recorder/1.0\n"), "{yaml}");
     // Header set names are written on one line.
-    assert!(yaml.contains("useHeaders: [recorded-common]") && !yaml.contains("useHeaders:\n"), "{yaml}");
+    assert!(yaml.contains("useHeaders: [browser-headers]") && !yaml.contains("useHeaders:\n"), "{yaml}");
     assert!(!yaml.contains("Cookie") && !yaml.contains("authority") && !yaml.contains("Host:"), "{yaml}");
     // The main origin is the base URL; the other host keeps its full URL.
     assert!(yaml.contains("profiles:\n  recorded:\n    default: true\n    http:\n      baseUrl: https://shop.example.com\n") && yaml.contains("url: https://cdn.example.net/app.js"), "{yaml}");
@@ -306,7 +309,8 @@ fn header_groups_preserve_each_recorded_request_including_preflights() {
     assert!(!loaded.has_errors(),"{:?}",loaded.diagnostics);
     let plan=loaded.plan.unwrap();
     assert!(plan.profiles["recorded"].headers.is_empty());
-    assert!(plan.shared.headers.len()>=2);
+    // What every request sends is one set; the rest is the requests' own.
+    assert_eq!(plan.shared.headers.keys().collect::<Vec<_>>(),["browser-headers"]);
     fn requests<'a>(steps: &'a [Step], out:&mut Vec<&'a bt_plan::model::Request>) {
         for step in steps {match step {Step::Request(r)=>out.push(r),Step::Transaction(t)=>requests(&t.steps,out),Step::Parallel(p)=>requests(&p.steps,out),_=>{}}}
     }
@@ -343,11 +347,36 @@ fn sec_fetch_headers_are_kept_unless_switched_off() {
     let dropped = har::convert(&parsed, &Options { include_sec_fetch: false, ..Options::default() });
     assert!(!dropped.yaml.to_ascii_lowercase().contains("sec-fetch"), "{}", dropped.yaml);
     // Only sec-fetch-* goes; other client hints and the rest stay.
-    assert!(dropped.yaml.contains("sec-ch-ua-mobile") && dropped.yaml.contains("Accept"), "{}", dropped.yaml);
+    assert!(dropped.yaml.contains("sec-ch-ua-mobile") && dropped.yaml.contains("accept"), "{}", dropped.yaml);
     assert_eq!(check(&dropped.yaml, &dropped.files), Vec::<String>::new());
     // The option arrives from the wizard as `includeSecFetch`, and is on when absent.
     let from_wizard: Options = serde_json::from_value(json!({"includeSecFetch": false})).unwrap();
     assert!(!from_wizard.include_sec_fetch);
     let absent: Options = serde_json::from_value(json!({})).unwrap();
     assert!(absent.include_sec_fetch);
+}
+
+/// Ids are derived from the request alone: the last meaningful path segments and the method
+/// when it is not GET, only `[a-z0-9-]`, at most 32 characters, unique with `-2`, `-3`, and
+/// the same for the same recording.
+#[test]
+fn ids_are_readable_unique_and_stable() {
+    let entry = |method: &str, url: &str| format!(r#"{{"startedDateTime":"2024-01-01T00:00:00.000Z","time":10,"request":{{"method":"{method}","url":"{url}","headers":[]}},"response":{{"status":200,"headers":[],"content":{{"size":0,"mimeType":"text/plain"}}}}}}"#);
+    let urls = [
+        ("GET", "https://x.example/api/csrf"), ("GET", "https://x.example/api/csrf?again=1"), ("POST", "https://x.example/api/orders"),
+        ("GET", "https://x.example/"), ("GET", "https://x.example/api/users/12345/Orders.json"), ("GET", "https://x.example/static/9f8e7d6c5b4a/bundle.min.js"),
+        ("DELETE", "https://x.example/a/b/c/Very_Long.Segment-Name-That-Goes-On-And-On/another-quite-long-segment"), ("GET", "https://x.example/1e5"),
+    ];
+    let har = format!(r#"{{"log":{{"version":"1.2","entries":[{}]}}}}"#, urls.iter().map(|(m, u)| entry(m, u)).collect::<Vec<_>>().join(","));
+    let har = har::parse(&har).expect("a HAR");
+    let ids: Vec<String> = har::convert(&har, &Options::default()).recorded.into_iter().map(|(id, _)| id).collect();
+    assert_eq!(&ids[..5], ["api-csrf", "api-csrf-2", "post-api-orders", "home", "users-orders"]);
+    assert_eq!(ids[5], "static-bundle-min", "{ids:?}");
+    assert!(ids[6].starts_with("delete-") && ids[6].len() <= 32, "{ids:?}");
+    assert_eq!(ids[7], "r-1e5", "{ids:?}");
+    assert!(ids.iter().all(|id| id.len() <= 32 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')), "{ids:?}");
+    // Stable; and ids already in use are avoided.
+    assert_eq!(har::convert(&har, &Options::default()).recorded.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(), ids);
+    let used = Options { used_ids: ["api-csrf".to_owned()].into(), ..Options::default() };
+    assert_eq!(har::convert(&har, &used).recorded[0].0, "api-csrf-2");
 }

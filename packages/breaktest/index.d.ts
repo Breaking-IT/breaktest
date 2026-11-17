@@ -7,10 +7,13 @@ declare module "breaktest" {
     export type Duration = "0" | DurationPart | `${DurationPart}${DurationPart}`
         | `${DurationPart}${DurationPart}${DurationPart}`
         | `${DurationPart}${DurationPart}${DurationPart}${DurationPart}`;
+    /** A pause bound: a `Duration`, or text such as `vu.vars.thinkMin` that holds one; checked
+     *  when the pause runs. */
+    export type DelayBound = string;
     /** Uses the native per-user seeded random stream, including Gaussian sampling. */
-    export type SleepDelay = Duration | { fixed: Duration }
-        | { random: { min: Duration; max: Duration } }
-        | { gaussian: { min: Duration; max: Duration } };
+    export type SleepDelay = DelayBound | { fixed: DelayBound }
+        | { random: { min: DelayBound; max: DelayBound } }
+        | { gaussian: { min: DelayBound; max: DelayBound } };
     export type OnError = "continue" | "stop" | "stopUser" | "stopTest";
     export type Extractor = Native.Extract & { match?: number | "random" | "all" };
     export type Extraction = Readonly<Record<string, Extractor>>;
@@ -38,6 +41,9 @@ declare module "breaktest" {
     }
     export interface RequestOptions<E extends Extraction = {}> extends Omit<Native.Request, "method" | "url" | "path" | "before" | "after" | "assert" | "extract" | "body" | "response"> {
         name?: string;
+        /** A stable identity of this request, unique in the project, optional. It links the request to its recording (`recorded/<id>.json`) and lets tools find it; it never changes what is sent. */
+        id?: string;
+        /** @deprecated The old name of `id`; still read. When both are given, `id` wins. */
         rec?: string;
         query?: Readonly<Record<string, string>>;
         report?: "always" | "onError" | "never";
@@ -51,9 +57,13 @@ declare module "breaktest" {
         after?: (response: Response<E>, sample: SampleContext) => undefined;
     }
     export interface ParallelOptions { concurrency?: number }
-    export type Branch = () => unknown;
+    /** A branch of `vu.parallel`: a callback, such as `() => vu.get(…)` or `async () => { … }`,
+     *  or a request written directly in the array literal, such as `vu.get(…)`, which the block
+     *  starts as it starts a callback. A request made before and passed in has already started:
+     *  it is awaited with the block, outside its concurrency limit. */
+    export type Branch = (() => unknown) | Promise<Response<{}>>;
     export type BranchResults<T extends readonly Branch[]> = {
-        -readonly [K in keyof T]: Awaited<ReturnType<T[K]>>;
+        -readonly [K in keyof T]: T[K] extends () => infer R ? Awaited<R> : Awaited<T[K]>;
     };
     export interface RetryOptions {
         times: number;
@@ -81,8 +91,12 @@ declare module "breaktest" {
         readonly id: number;
         readonly iteration: number;
         readonly state: S;
-        /** Values extracted by this user's requests, by name; undefined until extracted. */
-        readonly vars: Record<string, string | undefined>;
+        /** The user's variables, by name: the profile's variables (and files, flow overrides and
+         *  the current row of the profile's CSV files) when the user starts, then each value its
+         *  requests extract. Typed as text so a value can be sent as it is; a name that was never
+         *  set reads as undefined at run time, and a request fails when a header, query value or
+         *  path is undefined. Code may assign entries. */
+        readonly vars: Record<string, string>;
         readonly log: Pick<Console, "debug" | "info" | "warn" | "error">;
         get<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;
         put<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;

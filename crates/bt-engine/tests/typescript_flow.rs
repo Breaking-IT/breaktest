@@ -21,6 +21,10 @@ struct Fixture {
     loaded: bt_plan::load::Loaded,
     /// Path and Cookie header of every request the server saw.
     seen: Arc<Mutex<Vec<(String, String)>>>,
+    /// Path and `x-*` headers of every request the server saw.
+    custom: Arc<Mutex<Vec<(String, Vec<(String, String)>)>>>,
+    /// Requests to `/wait` (answered after 200 ms) in flight now, and the most at once.
+    waiting: Arc<[AtomicUsize; 2]>,
 }
 
 impl Drop for Fixture {
@@ -58,6 +62,10 @@ fn fixture(body: &str) -> Fixture {
 fn fixture_with(defaults: &str, body: &str) -> Fixture {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = seen.clone();
+    let custom = Arc::new(Mutex::new(Vec::new()));
+    let custom_log = custom.clone();
+    let waiting = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+    let waiting_log = waiting.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         tokio::runtime::Builder::new_current_thread()
@@ -70,6 +78,8 @@ fn fixture_with(defaults: &str, body: &str) -> Fixture {
                 loop {
                     let (stream, _) = listener.accept().await.unwrap();
                     let log = log.clone();
+                    let custom_log = custom_log.clone();
+                    let waiting_log = waiting_log.clone();
                     tokio::spawn(async move {
                         let _ = hyper_util::server::conn::auto::Builder::new(
                             hyper_util::rt::TokioExecutor::new(),
@@ -84,13 +94,23 @@ fn fixture_with(defaults: &str, body: &str) -> Fixture {
                                     .unwrap_or("")
                                     .to_owned();
                                 log.lock().unwrap().push((r.uri().to_string(), cookie));
+                                let own = r.headers().iter().filter(|(n, _)| n.as_str().starts_with("x-")).map(|(n, v)| (n.to_string(), v.to_str().unwrap_or("").to_owned())).collect();
+                                custom_log.lock().unwrap().push((r.uri().to_string(), own));
                                 let slow = r.uri().path() == "/slow";
+                                let wait = r.uri().path() == "/wait";
+                                let waiting = waiting_log.clone();
                                 let response = respond(r.uri().path());
                                 let echo = if r.uri().path() == "/echo" { Some(r.into_body()) } else { None };
                                 async move {
                                     if slow {
                                         tokio::time::sleep(std::time::Duration::from_secs(10))
                                             .await;
+                                    }
+                                    if wait {
+                                        let now = waiting[0].fetch_add(1, Ordering::SeqCst) + 1;
+                                        waiting[1].fetch_max(now, Ordering::SeqCst);
+                                        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                                        waiting[0].fetch_sub(1, Ordering::SeqCst);
                                     }
                                     let response = if let Some(body) = echo {
                                         Response::builder().header("content-type", "application/json")
@@ -121,7 +141,7 @@ fn fixture_with(defaults: &str, body: &str) -> Fixture {
     std::fs::write(&path, &yaml).unwrap();
     let loaded = bt_plan::check(&path);
     assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
-    Fixture { dir, loaded, seen }
+    Fixture { dir, loaded, seen, custom, waiting }
 }
 
 fn run(f: &Fixture) -> Summary {
@@ -607,7 +627,7 @@ fn shaped_sleeps_validate_ranges_and_skip_validation_pauses() {
 fn direct_request_options_preserve_json_conversion_and_exceptions() {
     let f = js(r#"
         let reads=0, conversions=0;
-        const query={integer:200,omit:undefined,nan:NaN,array:[undefined,,3],date:new Date('2020-01-01T00:00:00Z'),
+        const query={integer:200,nan:NaN,array:[undefined,,3],date:new Date('2020-01-01T00:00:00Z'),
           large:1000000000000000100, boxed:new Boolean(false),
           get getter(){reads++;return 'once';},custom:{toJSON(key){conversions++;return key;}}};
         if(JSON.rawJSON)query.raw=JSON.rawJSON('123');
@@ -621,11 +641,14 @@ fn direct_request_options_preserve_json_conversion_and_exceptions() {
         try{await vu.get('/never',{query:{get bad(){throw new Error('getter sentinel');}}});}
         catch(e){caught=e.message==='getter sentinel';}
         if(!caught)throw new Error('getter exception changed');
+        let undefinedValue='';
+        try{await vu.get('/never',{query:{omit:undefined}});}catch(e){undefinedValue=e.message;}
+        if(!undefinedValue.includes('query parameter "omit" is undefined'))throw new Error('undefined query value: '+undefinedValue);
     "#);
     let s=run(&f);assert_clean(&s);assert_eq!(s.requests(),1);
     let url=url::Url::parse(&format!("http://local{}",paths(&f)[0])).unwrap();
     let values:std::collections::HashMap<_,_>=url.query_pairs().into_owned().collect();
-    assert_eq!(values["integer"],"200");assert!(!values.contains_key("omit"));
+    assert_eq!(values["integer"],"200");
     assert_eq!(values["nan"],"null");assert_eq!(values["array"],"[null,null,3]");
     assert_eq!(values["date"],"2020-01-01T00:00:00.000Z");
     assert_eq!(values["large"],"1000000000000000100");
@@ -718,7 +741,7 @@ fn call_sites_send_each_calls_own_values() {
                 if(r.json().n!==n)throw new Error('stale body '+n);
             }}
             for(let n=0;n<3;n++)await vu.get('/done?fixed='+n,{{headers:{{Cookie:'fixed'}}}});
-            for(let n=0;n<3;n++)await vu.get('/done',{{name:'optional',headers:{{Cookie:n===1?undefined:'opt='+n}}}});
+            for(let n=0;n<3;n++)await vu.get('/done',{{name:'optional',headers:{{Cookie:n===1?'':'opt='+n}}}});
             for(let n=0;n<2;n++)await vu.get('/done?bare='+n);
         }});
         export default defineProject({{profiles:{{local:{{http:{{baseUrl:{base}}}}}}},tests:{{test:{{duration:'10s',profile:'local',flows:[{{flow:main,stages:[{{users:2}}],loops:2}}]}}}}}});
@@ -911,5 +934,171 @@ fn extracted_values_are_kept_in_vu_vars_per_user() {
     for user in &users {
         assert_eq!(sent.iter().filter(|p|**p==format!("/done?who={user}")).count(),2,"{sent:?}");
         assert_eq!(sent.iter().filter(|p|**p==format!("/done?sent={user}-p{user}")).count(),2,"{sent:?}");
+    }
+}
+
+/// `vu.vars` holds the user's variables from its start: the profile's variables (with their
+/// templates resolved for the user, here a `--param`), the flow's overrides and the current
+/// row of the profile's CSV file, which moves on each iteration. They are sent as they are,
+/// as header values, a query value and pause bounds; an assignment is kept; a header, query
+/// value or path that is undefined fails the request before it is sent, naming it.
+#[test]
+fn profile_variables_are_in_vu_vars_and_undefined_values_fail_the_request() {
+    let mut f=js("");
+    let yaml=std::fs::read_to_string(f.dir.join("plan.yaml")).unwrap();
+    let base=yaml.split("baseUrl: '").nth(1).unwrap().split('\'').next().unwrap();
+    std::fs::write(f.dir.join("users.csv"),"user,pass\nanna,a1\nbert,b2\n").unwrap();
+    let source=format!(r#"import {{flow,defineProject}} from 'breaktest';
+        export const main=flow({{name:'main',onError:'continue',overrides:{{variables:{{flowVar:'from-flow'}}}}}},async vu=>{{
+            await vu.get('/vars',{{query:{{q:vu.vars.region}},headers:{{"x-region":vu.vars.region,"x-user":vu.vars.user,"x-flow":vu.vars.flowVar,"x-param":vu.vars.fromParam}}}});
+            await vu.sleep({{random:{{min:vu.vars.thinkMin,max:vu.vars.thinkMax}}}});
+            vu.vars.region='us';
+            await vu.get('/assigned',{{headers:{{"x-region":vu.vars.region}}}});
+            const failures=[];
+            for(const call of [
+                ()=>vu.get('/never',{{headers:{{"x-csrf-token":vu.vars.missing}}}}),
+                ()=>vu.get('/never',{{query:{{token:vu.vars.missing}}}}),
+                ()=>vu.get(vu.vars.missing),
+            ]) {{ try {{ await call(); failures.push('sent'); }} catch(e) {{ failures.push(String(e)); }} }}
+            if(!failures[0].includes('header "x-csrf-token" is undefined'))throw new Error(failures[0]);
+            if(!failures[1].includes('query parameter "token" is undefined'))throw new Error(failures[1]);
+            if(!failures[2].includes('request path is undefined'))throw new Error(failures[2]);
+        }});
+        export default defineProject({{profiles:{{local:{{http:{{baseUrl:{base}}},files:['users.csv'],variables:{{region:'eu',thinkMin:'1ms',thinkMax:'2ms',fromParam:'${{param(origin, none)}}'}}}}}},tests:{{test:{{duration:'10s',profile:'local',flows:[{{flow:main,loops:2}}]}}}}}});
+    "#,base=serde_json::to_string(base).unwrap());
+    let path=f.dir.join("breaktest.config.ts");std::fs::write(&path,source).unwrap();
+    let project=bt_plan::typescript::prepare(&path).unwrap();
+    let json=bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    f.loaded=project.resolve(&json).unwrap();
+    let mut program=bt_engine::compile(&f.loaded).unwrap();
+    program.params.insert("origin".into(),"cli".into());
+    let options=Options{test:Some("test".into()),workers:Some(1),insecure:false,validate:false,quiet:true,writer:None,events:false,csv:None,stop:None};
+    let s=bt_engine::run(Arc::new(program),&options).unwrap();
+    assert_clean(&s);
+    let custom=f.custom.lock().unwrap().clone();
+    let header=|at:usize,name:&str|custom[at].1.iter().find(|(n,_)|n==name).map(|(_,v)|v.clone()).unwrap_or_default();
+    assert_eq!(custom.iter().map(|(p,_)|p.as_str()).collect::<Vec<_>>(),["/vars?q=eu","/assigned","/vars?q=us","/assigned"],"nothing undefined was sent");
+    // The first iteration: the profile's values, the flow's, the param and the first CSV row.
+    assert_eq!([header(0,"x-region"),header(0,"x-user"),header(0,"x-flow"),header(0,"x-param")],["eu","anna","from-flow","cli"]);
+    assert_eq!(header(1,"x-region"),"us");
+    // The next iteration: the assignment is kept, the CSV row moved on.
+    assert_eq!([header(2,"x-region"),header(2,"x-user")],["us","bert"]);
+}
+
+/// A TypeScript project of one flow with `body`, against the fixture's server, compiled by the
+/// loader as `bt` compiles it: a request written directly in a `vu.parallel([...])` array is a
+/// branch there.
+fn ts_flow(on_error: &str, body: &str) -> Fixture {
+    ts_flow_code(on_error, body).0
+}
+/// As `ts_flow`, with the flow's module as the loader compiled it.
+fn ts_flow_code(on_error: &str, body: &str) -> (Fixture, String) {
+    let mut f = js("");
+    let yaml = std::fs::read_to_string(f.dir.join("plan.yaml")).unwrap();
+    let base = yaml.split("baseUrl: '").nth(1).unwrap().split('\'').next().unwrap();
+    let source = format!(
+        "import {{flow,defineProject}} from 'breaktest';\nexport const main=flow({{name:'main',onError:'{on_error}'}},async vu=>{{\n{body}\n}});\nexport default defineProject({{profiles:{{local:{{http:{{baseUrl:{base}}}}}}},tests:{{test:{{duration:'10s',profile:'local',flows:[{{flow:main,loops:1}}]}}}}}});\n",
+        base = serde_json::to_string(base).unwrap()
+    );
+    let path = f.dir.join("breaktest.config.ts");
+    std::fs::write(&path, source).unwrap();
+    let project = bt_plan::typescript::prepare(&path).unwrap();
+    let json = bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    f.loaded = project.resolve(&json).unwrap();
+    (f, project.files[0].code.clone())
+}
+/// What a run reported, by entry: kind, name, count, errors and the reasons.
+fn entries(s: &Summary) -> Vec<(String, String, u64, u64, Vec<String>)> {
+    let mut out: Vec<_> = s
+        .entries
+        .iter()
+        .map(|((kind, name), stats)| {
+            let mut reasons: Vec<String> = stats.reasons.keys().cloned().collect();
+            reasons.sort();
+            (format!("{kind:?}"), name.clone(), stats.count, stats.errors, reasons)
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// Requests written directly in the array run under the block's concurrency: two at a time,
+/// in two rounds, results in the order written. The loader wrote them as callbacks.
+#[test]
+fn direct_requests_in_parallel_run_under_the_block_concurrency() {
+    let (f, code) = ts_flow_code("stop", r#"
+        const started = Date.now();
+        const results = await vu.parallel([vu.get('/wait'), vu.get('/wait'), vu.get('/wait'), vu.get('/wait'), vu.get('/json')], {concurrency: 2});
+        if (results.length !== 5 || results[4].header('x-trace') !== 'abc' || results[0].status !== 200) throw new Error('results out of order');
+        if (Date.now() - started < 400) throw new Error('not two rounds: ' + (Date.now() - started));
+    "#);
+    assert!(code.matches("() => vu.get(").count() >= 5, "{code}");
+    let s = run(&f);
+    assert_clean(&s);
+    assert_eq!(paths(&f).len(), 5);
+    assert_eq!(f.waiting[1].load(Ordering::SeqCst), 2, "at most two at once");
+    // Without a limit every branch starts at once.
+    let all = ts_flow("stop", "await vu.parallel([vu.get('/wait'), vu.get('/wait'), vu.get('/wait'), vu.get('/wait')]);");
+    assert_clean(&run(&all));
+    assert_eq!(all.waiting[1].load(Ordering::SeqCst), 4);
+}
+
+/// A request made before the block and passed in has already started: the block awaits it
+/// with its branches, outside the concurrency limit, and keeps its result in place.
+#[test]
+fn a_request_started_before_parallel_is_awaited_outside_its_limit() {
+    let f = ts_flow("stop", r#"
+        const early = vu.get('/wait');
+        const [a, b] = await vu.parallel([early, () => vu.get('/json'), vu.get('/wait')], {concurrency: 1});
+        if (a.status !== 200 || b.header('x-trace') !== 'abc') throw new Error('results out of place');
+        const later = ['/wait', '/wait'].map((p) => vu.get(p));
+        const rest = await vu.parallel(later, {concurrency: 1});
+        if (rest.length !== 2 || rest[1].status !== 200) throw new Error('bad started results');
+        let refused = '';
+        try { await vu.parallel([1]); } catch (e) { refused = String(e); }
+        if (!refused.includes('a parallel branch is a callback')) throw new Error(refused);
+    "#);
+    let s = run(&f);
+    assert_clean(&s);
+    assert_eq!(paths(&f).len(), 5);
+    // `early` runs next to the block's one branch at a time: two at once under a limit of one.
+    assert_eq!(f.waiting[1].load(Ordering::SeqCst), 2, "{:?}", paths(&f));
+}
+
+/// Both spellings of a branch give the same run: `after` hooks run, samples join the enclosing
+/// transaction, and a failure follows the flow's `onError` as a callback's does.
+#[test]
+fn direct_and_callback_branches_behave_alike() {
+    for on_error in ["continue", "stop"] {
+        let mut runs = Vec::new();
+        for branch in ["", "() => "] {
+            let f = ts_flow(on_error, &format!(r#"
+                await vu.transaction('T', async () => {{
+                    const [a] = await vu.parallel([
+                        {branch}vu.get('/json', {{name: 'J', extract: {{id: {{jsonpath: '$.order.id'}}}}, after(r, s) {{ if (r.extracted.id === '42') s.fail('after ran'); }}}}),
+                        {branch}vu.get('/missing', {{name: 'M', check: {{status: 200}}}}),
+                        {branch}vu.get('/login', {{name: 'L'}}),
+                    ], {{concurrency: 1}});
+                    if (a.extracted.id !== '42') throw new Error('no extraction');
+                }});
+                await vu.get('/done');
+            "#));
+            let s = run(&f);
+            runs.push((entries(&s), paths(&f), s.script_errors));
+        }
+        assert_eq!(runs[0], runs[1], "{on_error}: direct and callback branches differ");
+        let (entries, paths, _) = &runs[0];
+        let entry = |name: &str| entries.iter().find(|e| e.1 == name).unwrap_or_else(|| panic!("{name}: {entries:?}"));
+        assert!(entry("J").4.iter().any(|r| r.contains("after ran")), "{entries:?}");
+        assert_eq!(entry("T").3, 1, "the transaction holds its branches' failures: {entries:?}");
+        match on_error {
+            // Failed samples do not reject: every branch runs and the flow goes on.
+            "continue" => {
+                assert_eq!(entry("M").3, 1);
+                assert_eq!(paths, &["/json", "/missing", "/login", "/done"]);
+            }
+            // The first failure rejects the block: no further branch starts, the iteration ends.
+            _ => assert_eq!(paths, &["/json"], "{entries:?}"),
+        }
     }
 }

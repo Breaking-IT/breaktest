@@ -37,8 +37,8 @@ export default defineProject({
 flow({ name: "Type rejection fixtures" }, async vu => {
     // @ts-expect-error Sleep requires a duration, not k6 numeric seconds.
     await vu.sleep(1);
-    // @ts-expect-error Parallel branches must be deferred callbacks.
-    await vu.parallel([vu.get("/started")]);
+    // @ts-expect-error A parallel branch is a callback or a request; a pause is written as a callback.
+    await vu.parallel([vu.sleep("1s")]);
     await vu.get("/async-hook", {
         // @ts-expect-error An after hook must return undefined, never a promise.
         after: async () => {},

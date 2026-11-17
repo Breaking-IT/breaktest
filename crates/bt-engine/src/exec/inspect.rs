@@ -1,6 +1,6 @@
 //! What a validation run for the Studio shows of a request beyond the exchange itself: the
 //! user's variables as they were when the request finished, with the ones the request
-//! changed marked, and the request's `rec` id.
+//! changed marked, and the request's `id`.
 //!
 //! Only a validation run that prints events comes here. A load run never does: the snapshot
 //! before a request is taken where such a run announces the request, and the one after it
@@ -99,8 +99,9 @@ impl User<'_> {
                 }
             }
         }
-        if let Some(rec) = &request.rec {
-            shown.insert("rec".into(), (&**rec).into());
+        if let Some(id) = &request.id {
+            // On the wire the sample keeps its field name `rec`: Studio and the agents read it.
+            shown.insert("rec".into(), (&**id).into());
         }
         recorder.inspect.shown.set(Some(shown));
     }

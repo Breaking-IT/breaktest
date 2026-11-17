@@ -123,16 +123,17 @@ flows:
     let output = bt_recorder::typescript::from_yaml(source).unwrap();
     assert!(!output.contains("after("), "{output}");
     assert!(!output.contains("state"), "{output}");
-    assert!(output.contains(r#"vu.get(`/account/${vu.vars.csrf ?? ""}`"#), "{output}");
-    assert!(output.contains(r#""x-session": vu.vars["session-id"] ?? """#), "{output}");
-    assert!(output.contains(r#"token: vu.vars.csrf ?? """#), "{output}");
+    assert!(output.contains(r#"vu.get(`/account/${vu.vars.csrf}`"#), "{output}");
+    assert!(output.contains(r#""x-session": vu.vars["session-id"] }"#), "{output}");
+    assert!(output.contains(r#"token: vu.vars.csrf }"#), "{output}");
+    assert!(!output.contains("??") && !output.contains("String("), "{output}");
     let folder = Folder::new();
     let path = folder.0.join("flow.ts");
     std::fs::write(&path, output).unwrap();
     assert!(bt_plan::typescript::prepare(&path).is_ok());
 }
 #[test]
-fn plans_with_scripts_keep_the_state_shim() {
+fn plans_with_scripts_keep_their_vars_through_a_shim_over_vu_vars() {
     let source = r#"version: 3
 name: Scripted
 flows:
@@ -145,8 +146,15 @@ flows:
       - request: {path: '/account/${csrf}'}
 "#;
     let output = bt_recorder::typescript::from_yaml(source).unwrap();
-    assert!(!output.contains("vu.vars"), "{output}");
-    assert!(output.contains(r#"vu.state["csrf"] = response.extracted["csrf"];"#), "{output}");
+    // The script's `vars` reads and writes `vu.vars`; the flow reads `vu.vars` as anywhere else.
+    assert!(output.contains("Object.hasOwn(vu.vars, key) ? vu.vars[key] : nativeVars.get(key)"), "{output}");
+    assert!(output.contains(r#"vars.set("seen", "1");"#), "{output}");
+    assert!(output.contains(r#"vu.get(`/account/${vu.vars.csrf}`)"#), "{output}");
+    assert!(!output.contains("vu.state") && !output.contains("response.extracted"), "{output}");
+    let folder = Folder::new();
+    let path = folder.0.join("flow.ts");
+    std::fs::write(&path, output).unwrap();
+    assert!(bt_plan::typescript::prepare(&path).is_ok());
 }
 /// Studio's new-project starter (`apps/studio/src/lib/new-project.ts`) is written the way the
 /// emitter writes the same plan.
@@ -157,4 +165,49 @@ fn the_studio_starter_project_is_what_the_emitter_writes_for_the_same_plan() {
         bt_recorder::typescript::from_yaml(yaml).unwrap(),
         "import { defineProject, flow } from \"breaktest\";\n\nexport const main = flow({ name: \"Main\" }, async (vu) => {\n    await vu.get(\"/\");\n});\n\nexport default defineProject({\n    name: \"shop\",\n    profiles: { local: { default: true, http: { baseUrl: \"http://localhost\" } } },\n    tests: { load: { duration: \"1m\", flows: [{ flow: main, loops: 1 }] } },\n});\n"
     );
+}
+
+#[test]
+fn a_flow_module_has_the_flow_and_what_it_uses_and_no_project() {
+    let source = r#"version: 3
+name: Shop
+profiles:
+  local: {default: true, http: {baseUrl: 'http://localhost'}}
+shared:
+  headers:
+    recorded-common: {accept: application/json}
+  transactions:
+    login:
+      steps:
+        - request: {path: /login, id: login-1, useHeaders: [recorded-common]}
+flows:
+  recorded-shop:
+    name: Recorded shop
+    steps:
+      - call: login
+      - request: {path: /cart, id: cart-1, useHeaders: [recorded-common]}
+tests:
+  load: {duration: 1m, flows: [{flow: recorded-shop, loops: 1}]}
+"#;
+    // The project's `shop` is taken: the module's names are its own and need not avoid it.
+    let module = bt_recorder::typescript::flow_module(source, "shop").unwrap();
+    assert!(module.starts_with("import { flow, type VU } from \"breaktest\";\n\n// Headers the recorded requests share.\nconst recordedCommon = { \"accept\": \"application/json\" };\n\nasync function login(vu: VU) {\n"), "{module}");
+    assert!(module.contains("\nexport const shop = flow({ name: \"Recorded shop\" }, async (vu) => {\n    await login(vu);\n"), "{module}");
+    assert!(!module.contains("defineProject") && !module.contains("export default"), "{module}");
+    // Without shared transactions `VU` is not imported.
+    let plain = bt_recorder::typescript::flow_module("version: 3\nname: A\nflows:\n  a:\n    steps:\n      - request: {path: /}\n", "a").unwrap();
+    assert!(plain.starts_with("import { flow } from \"breaktest\";\n"), "{plain}");
+    assert!(bt_recorder::typescript::flow_module(&source.replace("flows:\n", "flows:\n  other: {steps: [{request: {path: /x}}]}\n"), "x").is_err(), "one flow per module");
+
+    // Imported from a project's configuration, the loader reads it without diagnostics.
+    let folder = Folder::new();
+    std::fs::create_dir_all(folder.0.join("flows")).unwrap();
+    std::fs::write(folder.0.join("flows/recorded-shop.ts"), &module).unwrap();
+    let config = folder.0.join("breaktest.config.ts");
+    std::fs::write(&config, "import { defineProject } from \"breaktest\";\nimport { shop } from \"./flows/recorded-shop\";\n\nexport default defineProject({\n    profiles: { local: { default: true, http: { baseUrl: \"http://localhost\" } } },\n    tests: { load: { duration: \"1m\", flows: [{ flow: shop, loops: 1 }] } },\n});\n").unwrap();
+    let project = bt_plan::typescript::prepare(&config).unwrap_or_else(|e| panic!("{e:?}"));
+    assert_eq!(project.files.len(), 2);
+    let loaded = project.static_loaded();
+    assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+    assert_eq!(project.recording_uses().0, ["login-1", "cart-1"]);
 }
