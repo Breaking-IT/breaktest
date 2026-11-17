@@ -74,6 +74,9 @@ timeouts, `maxConnectionsPerHost`, `proxy`, `hosts`, `auth`, `clientCertificate`
 One profile is `default: true`; a test names another with `profile`, and a flow's options can too.
 `env(name, fallback)` reads a value given on the command line with `--param NAME=VALUE`
 (`--params file.json`); it never sees the process environment and is for the configuration only.
+`bt pack` evaluates the configuration once, with the values of `bt pack --params file.json` (or
+the fallbacks): the archive runs with those, and `--param` on a run of the archive does not
+change them.
 Secrets are declared with `secrets: ["API_KEY"]` in `defineProject`, supplied at run time with
 `--secret API_KEY=value` or `--secrets file.json`, and read in a flow with `vu.secret("API_KEY")`;
 packed projects hold the names, not the values.
@@ -164,7 +167,8 @@ column the file does not have; a load run does not check, because the check woul
 every row, and reads `undefined`.
 
 A file the code builds a path to at run time is declared with `assets: ["data/file.json"]`
-in `defineProject` so `bt pack` includes it.
+in `defineProject` so `bt pack` includes it, or added when packing with
+`bt pack --include 'data/*.json'` (a glob relative to the project folder; repeat for more).
 
 ## Requests
 
