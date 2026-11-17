@@ -1,5 +1,40 @@
 # Substantial-recording Studio gate
 
+## Fourth pass: remaining explorer actions (2026-11-17)
+
+**Result: Studio's TypeScript editing has no known gaps that can be closed without an API
+decision; validation against a target remains open.**
+
+Built (`apps/studio`):
+
+- "Duplicate profile" and "Set as default profile" for a profile of `defineProject`, from the
+  explorer menu. The default is `default: true`, as in a plan; the mark is taken off the others.
+- A new request option is written at the place the recorder writes it (name, rec, query,
+  headers, body, extract, assert, the rest, `after`). Existing options are never reordered.
+- Steps can be added inside an `if` and before or after steps in its branches. A branch
+  without braces is refused with a message.
+- "Extract to function" on a transaction of a flow: the transaction moves to
+  `async function name(vu: VU)` before the flow and the flow calls it. Refused when the
+  transaction uses a variable the flow declares outside it, or sits in a parallel branch.
+
+Fixed while clicking through: after a form edit that changed neither the label nor the line of
+an item (a profile setting, a test duration, a header value), the item kept the positions of
+the old text. The next edit was refused and the form fell back to the code view. The explorer
+now never keeps a TypeScript item of an older text.
+
+Checked: 350 Studio tests pass, `svelte-check` reports 0 errors. In the browser on the real
+recording: duplicate a profile, set it as default, two profile edits and two test edits in a
+row through the form, extract a transaction (the import gains `type VU`, the selection follows
+the call), duplicate a request, name it (the name is written first), add a pause from the menu.
+
+Not clicked through: adding a step inside an `if` (the recording has none; unit tests only).
+
+Limits: the profile form itself has no "Duplicate" and "Set as default" buttons for
+TypeScript; the explorer menu has them. An extracted function stays in the same file.
+
+Still open, each needs an API decision or a target: disabling a step, transaction pacing,
+typed profile variables, splitting a recording over files, validation against a real target.
+
 ## Third pass: extracted values and explorer actions (2026-11-17)
 
 **Result: the static and interactive parts pass on the real recording; validation against a

@@ -12,7 +12,7 @@
   import { addProfileFile, removeProfileFile, setCsvOption, setFilePath, fileOf, isValueFile, freeName, previewRows, type CsvKey } from './profile-edit';
   import type { Backend } from './backend';
 
-  let { text, path, onEdit, api, folder, files = [], onOpenFile, onSelect, onFilesChanged }: {
+  let { text, path, onEdit, api, folder, files = [], onOpenFile, onSelect, onFilesChanged, actions = true }: {
     text: string; path: (string | number)[]; onEdit: (text: string) => void; api: Backend;
     /** The folder profile files are relative to: the project folder, or the plan file's. */
     folder: string;
@@ -21,6 +21,9 @@
     onOpenFile: (file: string) => void;
     onSelect: (path: string[]) => void;
     onFilesChanged?: () => void;
+    /** Whether the form offers "Set as default" and "Duplicate": they change other profiles
+     *  too, which a TypeScript profile's form cannot (the explorer's menu does). */
+    actions?: boolean;
   } = $props();
 
   const doc = $derived(parsed(text));
@@ -76,8 +79,8 @@
 <div class="profile-editor">
   <div class="actions">
     {#if profile.default === true}<span class="chip" title="Validation and tests that name no profile use it">Default profile</span>
-    {:else}<button onclick={() => act(() => setDefaultProfile(text, id))}>Set as default profile</button>{/if}
-    <button onclick={duplicate} title="A copy with every setting of this one; profiles do not inherit">Duplicate profile</button>
+    {:else if actions}<button onclick={() => act(() => setDefaultProfile(text, id))}>Set as default profile</button>{/if}
+    {#if actions}<button onclick={duplicate} title="A copy with every setting of this one; profiles do not inherit">Duplicate profile</button>{/if}
   </div>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
 

@@ -167,7 +167,10 @@ export function findInOutline(nodes: N[], key: string): N | null {
 
 let nextUid = 1;
 const sameNode = (a: N, b: N) => a.kind === b.kind && a.label === b.label && a.detail === b.detail && a.line === b.line && !!a.disabled === !!b.disabled
-  && (a.file ?? "") === (b.file ?? "") && (a.section ?? "") === (b.section ?? "") && equalPaths(a.path, b.path);
+  && (a.file ?? "") === (b.file ?? "") && (a.section ?? "") === (b.section ?? "") && equalPaths(a.path, b.path)
+  // A TypeScript item carries its place in the text it was read from: an item of an older text
+  // cannot be edited, so it is never kept.
+  && (a as { source?: { revision?: string } }).source?.revision === (b as { source?: { revision?: string } }).source?.revision;
 
 /** The checked tree `next`, with every node equal to the one shown at its place (`prev`)
  * replaced by that one, so the explorer redraws only what changed. Nodes keep a `uid` from
