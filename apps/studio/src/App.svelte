@@ -1152,7 +1152,7 @@
     if (!api || !plan) return;
     try {
       const status = await api.recordedStatus(plan, currentBuffers());
-      if (status.planErrors) { message = "Fix the plan's errors before removing recordings"; return; }
+      if (status.planErrors) { message = status.uncertain?.length ? `${status.uncertain.length} request${status.uncertain.length === 1 ? " has" : "s have"} an id that cannot be read from the code: ${status.uncertain[0]}` : "Fix the project's errors before removing recordings"; return; }
       const count = status.orphaned.length;
       if (!count) { message = "No orphaned recordings"; return; }
       if (!(await api.confirm(`Delete ${count} recording${count === 1 ? "" : "s"} that no request uses? Undo in the editor does not bring a recording back.`))) return;
