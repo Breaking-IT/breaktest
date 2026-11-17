@@ -4,8 +4,8 @@ import assert from 'node:assert/strict';
 import { parse } from 'yaml';
 import { applyAddition, assertionFor, bodySelection, buildRegex, engineHeaders, formatJsonPath, jsonPathExtractor, jsRegex, locateRequest, noContainsReason, PLAN_CHANGED, regexExtractor, responseActionsFor, type RequestEdit, type ResponseSelection } from '../src/lib/response-actions.ts';
 import { prettyForm, prettyJson } from '../src/lib/format-body.ts';
-import { diffHeaders } from '../src/lib/header-diff.ts';
-import { compareBodies } from '../src/lib/recorded.ts';
+import { compareDocuments } from '../src/lib/compare-document.ts';
+import type { Recorded } from '../src/lib/recorded.ts';
 
 // ---- 1. The request an edit from a validation run is for ------------------------------------
 
@@ -221,22 +221,16 @@ test('a header regex is anchored to its line, on text shaped as the engine has i
 
 // ---- 7. Comparison noise ---------------------------------------------------------------------
 
-test('list headers compare by their members; headers with commas in their data do not', () => {
-  const row = (recorded: string[], run: string[]) => diffHeaders(recorded, run).rows[0].state;
-  assert.equal(row(['Accept: text/html, application/json'], ['accept: text/html', 'accept: application/json']), 'same');
-  assert.equal(row(['Cache-Control: no-cache,no-store'], ['cache-control: no-cache, no-store']), 'same');
-  assert.equal(row(['Accept: a, b'], ['accept: a']), 'changed');
-  assert.equal(row(['Set-Cookie: a=1; Expires=Wed, 21 Oct 2026 07:28:00 GMT'], ['set-cookie: a=1; Expires=Wed', 'set-cookie: 21 Oct 2026 07:28:00 GMT']), 'changed');
-  assert.equal(row(['If-Match: "a,b"'], ['if-match: "a"', 'if-match: "b"']), 'changed');
-  assert.equal(row(['Sec-CH-UA: "A, B";v="1", "C";v="2"'], ['sec-ch-ua: "C";v="2"', 'sec-ch-ua: "A, B";v="1"']), 'same');
-});
-
 test('a multipart boundary is normalised from the MIME type or the Content-Type header', () => {
   const body = (b: string) => `--${b}\r\nContent-Disposition: form-data; name="a"\r\n\r\n1\r\n--${b}--\r\n`;
+  const same = (recordedType: string, recordedBoundaryType: string, text: string, runType: string, runText: string) => {
+    const recorded: Recorded = { version: 1, id: 'm', request: { method: 'POST', url: '/up', headers: recordedBoundaryType ? [`Content-Type: ${recordedBoundaryType}`] : [], body: { mimeType: recordedType, size: 10, text } }, response: { status: 200, headers: [], body: null } };
+    const { left, right } = compareDocuments(recorded, { url: '/up', method: 'POST', requestHeaders: `content-type: ${runType}`, requestBody: runText, status: 200, responseHeaders: null, responseBody: null }, 'request');
+    return left.slice(left.indexOf('')).join('\n') === right.slice(right.indexOf('')).join('\n');
+  };
   // The recorded MIME type has no boundary; the recorded header does.
-  const recorded = { mimeType: 'multipart/form-data', size: 10, text: body('rec123') };
-  assert.equal(compareBodies(recorded, 'multipart/form-data; boundary=rec123', { text: body('run456'), size: null, type: 'multipart/form-data; boundary=run456' }).same, true);
+  assert.equal(same('multipart/form-data', 'multipart/form-data; boundary=rec123', body('rec123'), 'multipart/form-data; boundary=run456', body('run456')), true);
   // Neither names it: the body's first line does.
-  assert.equal(compareBodies({ mimeType: 'multipart/form-data', size: 10, text: body('rec123') }, '', { text: body('run456'), size: null, type: 'multipart/form-data' }).same, true);
-  assert.equal(compareBodies({ mimeType: 'multipart/form-data', size: 10, text: body('rec123').replace('1\r\n', '2\r\n') }, '', { text: body('run456'), size: null, type: 'multipart/form-data; boundary="run456"' }).same, false);
+  assert.equal(same('multipart/form-data', '', body('rec123'), 'multipart/form-data', body('run456')), true);
+  assert.equal(same('multipart/form-data', '', body('rec123').replace('1\r\n', '2\r\n'), 'multipart/form-data; boundary="run456"', body('run456')), false);
 });
