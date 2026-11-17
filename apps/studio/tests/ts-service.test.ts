@@ -407,3 +407,86 @@ test("the declaration of the shared fixture project is the text bt init-types wr
   walk(root, "");
   assert.equal(service.varsDeclaration(), readFileSync(join(root, "expected-vars.d.ts"), "utf8"));
 });
+
+test("navigation follows local, imported and module definitions and shows host declarations", () => {
+  const helper = virtualName("lib/helper.ts"), module = "export function send() {}";
+  const { service, text } = open('import {send} from "./lib/helper"; const local = send; local();', FLOW, {[helper]:module});
+  for (const [pos, file, start] of [[text.lastIndexOf("local"), FLOW, text.indexOf("local")], [text.lastIndexOf("send"), helper, module.indexOf("send")], [text.indexOf("./lib") + 2, helper, 0]] as const) {
+    const t = service.definition(FLOW, pos).targets[0];
+    assert.deepEqual([t?.file,t?.pos], [file,start]);
+  }
+  const project = open(body('await vu.get("/");'));
+  const result = project.service.definition(FLOW,project.text.indexOf("vu.get")+3);
+  assert.deepEqual(result.targets, []);
+  assert.match(result.hover!.documentation,/HTTP GET/);
+});
+
+test("variable origins include each profile, override, CSV, extractor and assignment", () => {
+  const config = '({profiles:{ local:{variables:{ x:"demo" }, files:["data/users.csv"]}, acc:{variables:{x:"other"}} }})';
+  const text = 'import { flow } from "breaktest"; flow({name:"F",overrides:{variables:{ x: "flow" }}},async vu=>{await vu.get("/a",{extract:{x:{jsonpath:"$.id"}}}); vu.vars.x = "now"; console.log(vu.vars["x"],vu.vars.unset);});';
+  const { service } = open(text,FLOW,{[CONFIG]:config,[virtualName("data/users.csv")]:"x,user\nexample,Ada"});
+  const pos = text.indexOf('["x"]')+2;
+  const targets = service.definition(FLOW,pos).targets;
+  assert.equal(targets.length,6);
+  assert.equal(targets[0].pos,text.indexOf('x = "now"'));
+  const doc = service.hover(FLOW,pos)!.documentation;
+  for (const pattern of [/local: "demo"/,/acc: "other"/,/Flow override: "flow"/,/CSV column x = "example"/,/GET \/a.*jsonpath/,/Assignment: "now"/]) assert.match(doc,pattern);
+  assert.match(service.hover(FLOW,text.indexOf("unset"))!.documentation,/not set anywhere/);
+});
+
+test("header hover resolves imported spreads and preserves the winning expression", () => {
+  const headers = virtualName("headers.ts");
+  const { service, text } = open(body('const values = { ...base, Accept: vu.vars.mime } as const; await vu.get("/", { headers: { ...values } });')+'\nimport {base} from "./headers";', FLOW, {[headers]:'export const base = { Accept:"old", Lang:"en" };'});
+  for (const pos of [text.indexOf("values"),text.lastIndexOf("values")]) {
+    const hover = service.hover(FLOW,pos)!.documentation;
+    assert.match(hover,/Lang: en \(from base\)/);
+    assert.match(hover,/Accept: vu.vars.mime/);
+    assert.doesNotMatch(hover,/old/);
+  }
+});
+
+test("the five authoring snippets insert type-correct TypeScript", async () => {
+  const { flowSnippets } = await import("../src/lib/ts-editor.ts");
+  const { snippet } = await import("@codemirror/autocomplete");
+  const service = createTsService(declarations);
+  assert.equal(flowSnippets.size, 5);
+  for (const [name, template] of flowSnippets) {
+    const marked = body(["check", "extract"].includes(name) ? 'await vu.get("/", { | });' : "await vu.|;");
+    const at = marked.indexOf("|");
+    let state = EditorState.create({doc:marked.replace("|",""),selection:{anchor:at}});
+    const target = { get state() { return state; }, dispatch(tr: import("@codemirror/state").Transaction) { state = tr.state; } };
+    snippet(template)(target as import("@codemirror/view").EditorView, null, at, at);
+    assert.ok(!state.selection.main.empty, name);
+    service.setFile(FLOW,state.doc.toString());
+    assert.deepEqual(service.diagnostics(FLOW),[],state.doc.toString());
+  }
+});
+
+test("CSV definitions use the column offset and explicit CSV handles do not set vu.vars", () => {
+  const csv = virtualName("users.data");
+  const config = '({profiles:{local:{files:[{file:"users.data",delimiter:";"}]}}})';
+  const text = body('const rows = csv("other.csv", {variables:["unused"]}); vu.log.info(vu.vars.email, vu.vars.unused);');
+  const data = '\uFEFF\nname;"email"\nAda;"x;y"';
+  const {service} = open(text,FLOW,{[CONFIG]:config,[csv]:data});
+  const target = service.definition(FLOW,text.indexOf("vars.email")+5).targets[0];
+  assert.equal(target.file,csv);
+  assert.equal(target.pos,data.indexOf('"email"'));
+  assert.match(target.label,/email = "x;y".*users.data:2/);
+  assert.match(service.hover(FLOW,text.lastIndexOf("unused"))!.documentation,/not set anywhere/);
+});
+
+test("shorthand headers resolve the const bound to the shorthand property", () => {
+  const {service,text} = open(body('const headers = { Accept: "application/json" }; await vu.get("/", { headers });'));
+  assert.equal(service.hover(FLOW,text.lastIndexOf("headers")+1)?.documentation, "Accept: application/json");
+});
+
+test("nested extractor and check key completions show the generated schema documentation", () => {
+  for (const [options, key, pattern] of [
+    ["extract: { token: { | } }", "jsonpath", /JSONPath expression/],
+    ["check: { | }", "status", /Accepted status/],
+  ] as const) {
+    const {service, at} = open(body(`await vu.get("/", { ${options} });`));
+    assert.ok(names(service, FLOW, at).includes(key));
+    assert.match(service.details(FLOW, at, key)!.documentation, pattern);
+  }
+});

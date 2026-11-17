@@ -86,20 +86,4 @@ export function freeName(taken: string[], folder: string, name: string): string 
   return candidate;
 }
 
-/** The first rows of a CSV file as cells, for a preview; quotes are honoured on one line. */
-export function previewRows(text: string, delimiter = ",", limit = 10): string[][] {
-  const separator = delimiter === "\\t" ? "\t" : delimiter || ",";
-  return text.split(/\r?\n/).filter((line) => line.length).slice(0, limit).map((line) => {
-    const cells: string[] = [];
-    let cell = "", quoted = false;
-    for (let i = 0; i < line.length; i++) {
-      const c = line[i];
-      if (c === '"' && quoted && line[i + 1] === '"') { cell += '"'; i++; }
-      else if (c === '"') quoted = !quoted;
-      else if (!quoted && line.startsWith(separator, i)) { cells.push(cell); cell = ""; i += separator.length - 1; }
-      else cell += c;
-    }
-    cells.push(cell);
-    return cells;
-  });
-}
+export { previewRows } from "./csv-preview.ts";

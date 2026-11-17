@@ -22,6 +22,7 @@ pub struct Csv {
     /// Variable per column. Without it, the first row names the columns.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variables: Vec<String>,
+    /// Character separating CSV columns. Defaults to a comma.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delimiter: Option<String>,
     /// `all`/`shared` (default), `workload`, or `user`/`perUser` cursors.

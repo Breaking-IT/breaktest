@@ -1398,8 +1398,14 @@ pub fn native_declarations() -> String {
                     for (key, v) in properties {
                         let mandatory =
                             required.is_some_and(|r| r.iter().any(|v| v.as_str() == Some(key)));
+                        let description = v.get("description").and_then(Value::as_str)
+                            .map(|doc| {
+                                let line = doc.split_whitespace().collect::<Vec<_>>().join(" ");
+                                format!("/** {} */\n        ", line.replace("*/", "* /"))
+                            })
+                            .unwrap_or_default();
                         fields.push(format!(
-                            "{}{}: {}",
+                            "{description}{}{}: {}",
                             q(key),
                             if mandatory { "" } else { "?" },
                             ty(v)
@@ -1415,7 +1421,7 @@ pub fn native_declarations() -> String {
                 if fields.is_empty() {
                     "Record<string, unknown>".into()
                 } else {
-                    format!("{{ {} }}", fields.join("; "))
+                    format!("{{\n        {}\n    }}", fields.join(";\n        "))
                 }
             }
             _ => "unknown".into(),

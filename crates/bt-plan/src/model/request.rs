@@ -28,6 +28,7 @@ pub struct Request {
     /// query string, no method.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// HTTP method sent to the server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
     /// Full URL. Give this or `path`.
@@ -36,13 +37,16 @@ pub struct Request {
     /// Path appended to the profile's `http.baseUrl`. Give this or `url`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// Query parameters appended to the URL.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub query: Map<Scalar>,
+    /// Headers sent with this request.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub headers: Map<String>,
     /// Header sets from `shared.headers` to add, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub use_headers: Vec<String>,
+    /// Payload sent with this request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<Body>,
     /// Scripts run before the request is sent; they can change it.
@@ -57,6 +61,7 @@ pub struct Request {
     /// Checks on the response; a failed check fails the request.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub assert: Vec<Assert>,
+    /// Response timeout for this request, overriding the profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<Dur>,
     /// Follow redirects for this request; without it the profile's `http.followRedirects`
@@ -160,8 +165,10 @@ pub enum StructuredBody {
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Multipart {
+    /// Text fields sent in the multipart form.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub fields: Map<Scalar>,
+    /// File parts sent in the multipart form.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<Upload>,
     /// Browsers send only `Content-Disposition` with a text field. Set to false to add
@@ -189,6 +196,7 @@ pub struct Upload {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Hook {
+    /// JavaScript executed by this operation.
     pub script: ScriptRef,
 }
 
@@ -196,8 +204,10 @@ pub struct Hook {
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScriptRef {
+    /// Project-relative JavaScript source file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
+    /// JavaScript source written directly in the plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inline: Option<String>,
 }
