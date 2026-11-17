@@ -30,7 +30,8 @@
   import Results from "./lib/Results.svelte";
   import ValidationPanel from "./lib/ValidationPanel.svelte";
   import ValidationView from "./lib/ValidationView.svelte";
-  import { applyAction, emptyValidation, errorsNotice, planChangedSince, Host, isCommand, lightState, NO_PICK, onErrorPolicy, pickAfter, pickIn, Publisher, readOptions, SnapshotGate, storeOptions, windowTitle, type Action, type PickRef, type ValidationCommand, type LogEvent, type ValidationState } from "./lib/validation-state";
+  import { eventLogLines } from "./lib/run-log";
+  import { MAX_LOG_LINES, applyAction, emptyValidation, errorsNotice, planChangedSince, Host, isCommand, lightState, NO_PICK, onErrorPolicy, pickAfter, pickIn, Publisher, readOptions, SnapshotGate, storeOptions, windowTitle, type Action, type PickRef, type ValidationCommand, type LogEvent, type ValidationState } from "./lib/validation-state";
   import { canDetach, closeValidationWindow, focusMainWindow, mainLink, openValidationWindow, type Link, type MainMessage } from "./lib/validation-link";
   import Dropdown from "./lib/Dropdown.svelte";
   import Palette, { type Command } from "./lib/Palette.svelte";
@@ -124,6 +125,14 @@
   let validationLink: Link<MainMessage> | undefined;
   /** A detached window asked for a snapshot and takes the actions that follow it. */
   let replicaLive = false;
+  function appendRunLog(line: string) {
+    if (runMode === "validate") queueValidation({ type: "log", line });
+    else {
+      logs.push(line);
+      if (logs.length > MAX_LOG_LINES) logs.splice(0, logs.length - MAX_LOG_LINES);
+    }
+  }
+
   function dispatch(action: Action) {
     const run = validation.run;
     applyAction(validation, action);
@@ -391,7 +400,7 @@
         type: "replace",
         samples: result.events.filter(e=>e.type==="sample"||e.type==="flow").map(e=>e.type==="flow"?{flow:e.name}:e),
         summary: [...result.events].reverse().find(e=>e.type==="summary") ?? null,
-        logs: result.events.filter(e=>e.type==="stderr"||e.type==="stdout").map(e=>e.message),
+        logs: result.events.flatMap(e => e.type === "stderr" || e.type === "stdout" ? [e.message] : eventLogLines(e)),
         running,
         phase: running ? "Validating from chat…" : "Validation from chat finished",
         exitCode: running ? null : result.exit?.includes("status: 0") ? 0 : 1,
@@ -979,17 +988,16 @@
       logs = [];
       exitCode = undefined;
     }
+    appendRunLog(validate ? "[info] Starting validation" : `[info] Starting load test ${test}`);
     try {
       await api.start(plan!, validate ? null : test, validate, csv, validate ? onErrorPolicy(validation.options) : onError==="plan"?null:onError, validate && validation.options.thinkTime);
     } catch (error) {
       running = false;
+      appendRunLog(`[error] ${error}`);
       if (validate) {
-        dispatch({ type: "events", events: [{ type: "log", line: String(error) }] });
+        flushValidation();
         dispatch({ type: "exit", code: 1 });
-      } else {
-        logs = [String(error)];
-        exitCode = 1;
-      }
+      } else exitCode = 1;
     }
   }
 
@@ -1004,8 +1012,7 @@
       if (validation.running) dispatch({ type: "patch", fields: { stopping: true } });
     }
     catch (error) {
-      if (runMode === "validate") dispatch({ type: "events", events: [{ type: "log", line: String(error) }] });
-      else logs.push(String(error));
+      appendRunLog(`[error] ${error}`);
     }
   }
   async function chooseCsv() {
@@ -1417,17 +1424,15 @@
     // The translator starts as the chat's agent (Assistant.svelte keeps it), else the first found.
     api.agents().then((found) => { agents = found; const chat = localStorage.getItem("bt-agent") ?? ""; translator = found.includes(chat) ? chat : (found[0] ?? ""); }).catch(() => {});
     api.onEvent((event) => {
+      for (const line of eventLogLines(event)) appendRunLog(line);
       if (event.type === "engine") engineInfo = `${event.path} · PID ${event.pid}`;
-      else if (event.type === "diagnostic") {
-        const line = `${event.name}: ${event.message}`;
-        if (runMode === "validate") queueValidation({ type: "log", line }); else logs.push(line);
-      }
       else if (runMode === "validate") queueValidation(event);
       else if (event.type === "tick") ticks.push(event);
       else if (event.type === "summary") summary = event;
     });
-    api.onLog((line) => { if (runMode === "validate") queueValidation({ type: "log", line }); else logs.push(line); });
+    api.onLog(appendRunLog);
     api.onExit((code) => {
+      appendRunLog(code === 0 ? "[info] Engine finished" : `[error] Engine ended (exit ${code ?? "unknown"})`);
       running = false;
       if (runMode === "validate") { flushValidation(); dispatch({ type: "exit", code }); }
       else exitCode = code;

@@ -653,6 +653,7 @@ fn start(state: &Arc<State>, args: &Value) -> Result<Value, String> {
     let result = (|| {
         let mut command = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
         command
+            .env("BT_STUDIO_INFO_LOG", "1")
             .args([
                 "--format",
                 "json",

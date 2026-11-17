@@ -678,7 +678,7 @@ export default flow<Record<string, string | undefined>>(
     });
     await vu.transaction("06_ContinueToDelivery", async () => {
       await vu.sleep({ random: { min: "2500ms", max: "7500ms" } });
-      vu.log.info(
+      log.info(
         "Previous response body: " + (vu.state.previousResponse ?? ""),
       );
       await vu.request("POST", "/api/checkout/validate", {
