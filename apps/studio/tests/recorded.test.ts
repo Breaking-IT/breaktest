@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parse } from 'yaml';
-import { changes, collapse, diffLines, diffRecording, dropRecId, normalHeaders, prettyBody, prettyMarkup, recIds, sideBySide, splitHead, unified, volatileHeader, type Recorded } from '../src/lib/recorded.ts';
+import { compareDocuments } from '../src/lib/compare-document.ts';
+import { collapse, diffLines, dropRecId, normalHeaders, prettyBody, prettyMarkup, recIds, sideBySide, splitHead, unified, volatileHeader, type Recorded } from '../src/lib/recorded.ts';
 import { canDuplicate, duplicateNode, removeNode } from '../src/lib/plan-edit.ts';
 
 const ops = (a: string[], b: string[], max?: number) => diffLines(a, b, max).map((line) => `${line.op === 'same' ? ' ' : line.op === 'removed' ? '-' : '+'}${line.text}`);
@@ -26,7 +27,7 @@ test('past its limit a diff shows the middle as replaced, and is still right', (
   const left = Array.from({ length: 50 }, (_, i) => `a${i}`), right = Array.from({ length: 50 }, (_, i) => `b${i}`);
   const script = diffLines(['same', ...left, 'end'], ['same', ...right, 'end'], 10);
   assert.equal(script[0].op, 'same'); assert.equal(script.at(-1)!.op, 'same');
-  assert.equal(changes(script), 100);
+  assert.equal(script.filter((l) => l.op !== 'same').length, 100);
   assert.deepEqual(script.filter((l) => l.op !== 'added').map((l) => l.text), ['same', ...left, 'end']);
 });
 
@@ -69,71 +70,6 @@ test('heads are split and headers made comparable', () => {
   assert.deepEqual(normalHeaders(['Set-Cookie: b=2', 'Content-Type:  text/html ', ':status: 200', 'Set-Cookie: a=1', 'X-Empty:']), ['content-type: text/html', 'set-cookie: b=2', 'set-cookie: a=1', 'x-empty: ']);
   assert.equal(volatileHeader('date: Tue, 10 Nov 2026 10:00:00 GMT'), true);
   assert.equal(volatileHeader('content-type: text/html'), false);
-});
-
-const recording = (fields: Partial<Recorded['response']> = {}): Recorded => ({
-  version: 1, id: 'k1f3', request: { method: 'GET', url: 'https://shop.example.com/api/home', headers: ['Accept: application/json'], body: null },
-  response: { status: 200, statusText: 'OK', headers: ['Content-Type: application/json', 'Date: Tue, 10 Nov 2026 10:00:00 GMT', 'X-Shop: 1'], body: { mimeType: 'application/json', size: 30, text: '{"user":"anna","items":[1,2]}' }, ...fields },
-});
-const head = (status: string, ...lines: string[]) => [`HTTP/1.1 ${status}`, ...lines, '', ''].join('\r\n');
-
-test('a run that answers as recorded has no differences that count', () => {
-  const diff = diffRecording(recording(), { status: 200, responseHeaders: head('200 OK', 'x-shop: 1', 'date: Wed, 11 Nov 2026 09:00:00 GMT', 'content-type: application/json'), responseBody: '{ "items": [1, 2], "user": "anna" }', decodedBytes: 34 });
-  assert.deepEqual(diff.status, { recorded: '200 OK', executed: '200', same: true });
-  // The date differs, as it always does: shown, not counted.
-  assert.equal(changes(diff.headers), 2);
-  assert.equal(diff.differences, 0);
-  // Key order and white space are not differences in JSON.
-  assert.equal(diff.body.same, true);
-  assert.equal(diff.body.format, 'json');
-});
-
-test('status, header and body differences are found and counted', () => {
-  const diff = diffRecording(recording(), { status: 500, responseHeaders: head('500 Internal Server Error', 'content-type: application/json', 'x-shop: 2'), responseBody: '{"user":"bob","items":[1,2]}', decodedBytes: 28 });
-  assert.equal(diff.status.same, false);
-  assert.deepEqual(diff.headers.filter((l) => l.op !== 'same').map((l) => `${l.op} ${l.text}`), ['removed date: Tue, 10 Nov 2026 10:00:00 GMT', 'removed x-shop: 1', 'added x-shop: 2']);
-  assert.deepEqual(diff.body.lines!.filter((l) => l.op !== 'same').map((l) => `${l.op} ${l.text}`), ['removed   "user": "anna"', 'added   "user": "bob"']);
-  // x-shop changed: one header; the date is expected to differ.
-  assert.equal(diff.differences, 1 + 1 + 2);
-});
-
-test('a JSON recording answered with an HTML error page is compared as received', () => {
-  const diff = diffRecording(recording(), { status: 200, responseHeaders: head('200 OK', 'content-type: text/html'), responseBody: '<html><body>Login</body></html>' });
-  assert.equal(diff.body.format, 'text');
-  assert.deepEqual(diff.body.lines!.map((l) => l.op), ['removed', 'added']);
-});
-
-test('binary, missing and long bodies are handled without a line diff', () => {
-  const image = recording({ headers: ['Content-Type: image/png'], body: { mimeType: 'image/png', size: 2048, binary: true } });
-  const same = diffRecording(image, { status: 200, responseHeaders: head('200 OK', 'content-type: image/png'), responseBody: '�PNG��', decodedBytes: 2048 });
-  assert.equal(same.body.lines, null);
-  assert.equal(same.body.same, null, 'equal size and type does not prove equal bytes');
-  assert.match(same.body.notes[0], /Binary body.*recorded 2\.0 KiB of image\/png, this run 2\.0 KiB of image\/png/);
-  assert.equal(same.differences, 0);
-  const grown = diffRecording(image, { status: 200, responseHeaders: head('200 OK', 'content-type: image/png'), responseBody: '�PNG', decodedBytes: 4096 });
-  assert.equal(grown.body.same, false);
-  assert.equal(grown.differences, 1);
-
-  const omitted = diffRecording(recording({ body: { mimeType: 'text/html', size: 9_000_000, omitted: 'larger than 8 MiB' } }), { status: 200, responseHeaders: head('200 OK'), responseBody: 'x' });
-  assert.equal(omitted.body.same, null);
-  assert.match(omitted.body.notes[0], /not in the store: larger than 8 MiB/);
-
-  // The run keeps 64 KiB: that much of both is compared, without laying it out.
-  const long = '{"rows":[' + '1,'.repeat(60_000) + '1]}';
-  const cut = diffRecording(recording({ body: { mimeType: 'application/json', size: long.length, text: long } }), { status: 200, responseHeaders: head('200 OK', 'content-type: application/json'), responseBody: long.slice(0, 65536), decodedBytes: long.length });
-  assert.equal(cut.body.same, true);
-  assert.equal(cut.body.format, 'text');
-  assert.match(cut.body.notes[0], /keeps the first 64\.0 KiB/);
-
-  const none = diffRecording(recording({ status: 204, statusText: '', body: null }), { status: 204, responseHeaders: head('204 No Content'), responseBody: null });
-  assert.equal(none.body.same, true);
-  assert.deepEqual(none.status, { recorded: '204', executed: '204', same: true });
-
-  // Very different long texts: no line-by-line comparison, but still a difference.
-  const a = Array.from({ length: 41_000 }, (_, i) => `a${i}`).join('\n');
-  const huge = diffRecording(recording({ headers: ['Content-Type: text/plain'], body: { mimeType: 'text/plain', size: a.length, text: a } }), { status: 200, responseHeaders: head('200 OK', 'content-type: text/plain'), responseBody: 'b' });
-  assert.equal(huge.body.lines, null);
-  assert.equal(huge.body.same, false);
 });
 
 const plan = `version: 3
@@ -198,17 +134,17 @@ test('the recordings of a removed item are known, and shared ids can be given up
 
 test('JSON bodies keep their numbers and repeated keys when laid out', () => {
   const recorded = (text: string): Recorded => ({ version: 1, id: 'r', request: { method: 'GET', url: 'http://x/', headers: [], body: null }, response: { status: 200, headers: ['Content-Type: application/json'], body: { size: text.length, text } } });
-  const run = (text: string) => ({ status: 200, responseHeaders: 'HTTP/1.1 200 OK\ncontent-type: application/json', responseBody: text });
+  const diff = (left: string, right: string) => compareDocuments(recorded(left), { url: null, requestHeaders: null, status: 200, responseHeaders: 'HTTP/1.1 200 OK\ncontent-type: application/json', responseBody: right }, 'response').lines;
+  const same = (left: string, right: string) => diff(left, right).every((line) => line.op === 'same');
   // Past 2^53 a parsed number rounds: 9007199254740993 would read as 9007199254740992.
-  const big = diffRecording(recorded('{"id":9007199254740993}'), run('{"id":9007199254740992}'));
-  assert.equal(big.body.same, false);
-  assert.ok(big.body.lines!.some((line) => line.op === 'removed' && line.text.includes('9007199254740993')));
+  const big = diff('{"id":9007199254740993}', '{"id":9007199254740992}');
+  assert.ok(big.some((line) => line.op === 'removed' && line.text.includes('9007199254740993')));
   // A repeated key is kept, in its order, after sorting.
   assert.equal(prettyBody('{"b":1,"a":1,"a":2}', 'application/json').text, '{\n  "a": 1,\n  "a": 2,\n  "b": 1\n}');
-  assert.equal(diffRecording(recorded('{"a":1,"a":2}'), run('{"a":2}')).body.same, false);
+  assert.equal(same('{"a":1,"a":2}', '{"a":2}'), false);
   // The same content in another layout and key order is the same.
-  assert.equal(diffRecording(recorded('{"b": [1, 2], "a": {"y": "\\u0041", "x": 1}}'), run('{\n  "a":{"x":1,"y":"A"},\n  "b":[1,2]\n}')).body.same, true);
-  assert.equal(diffRecording(recorded('{"id":9007199254740993}'), run(' {"id": 9007199254740993} ')).body.same, true);
+  assert.equal(same('{"b": [1, 2], "a": {"y": "\\u0041", "x": 1}}', '{\n  "a":{"x":1,"y":"A"},\n  "b":[1,2]\n}'), true);
+  assert.equal(same('{"id":9007199254740993}', ' {"id": 9007199254740993} '), true);
   // Laid out as JSON.stringify(value, null, 2) does with sorted keys.
   const sample = '{"z":[true,null,{"q":-1.5e3,"p":"\\"x\\""}],"e":{},"f":[],"a":"é"}';
   assert.equal(prettyBody(sample, 'application/json').text, JSON.stringify({ a: 'é', e: {}, f: [], z: [true, null, { p: '"x"', q: -1500 }] }, null, 2).replace('-1500', '-1.5e3'));

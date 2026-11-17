@@ -9,6 +9,7 @@
   import MessageBody from "./MessageBody.svelte";
   import { phases } from "./result-timing";
   import RecordedView from "./RecordedView.svelte";
+  import CompareView from "./CompareView.svelte";
   import VariablesTable from "./VariablesTable.svelte";
   import type { Backend, Sample, Summary, Tick } from "./backend";
   import { responseActionsFor, type RequestEdit, type RequestEditResult } from "./response-actions";
@@ -70,8 +71,9 @@
     return () => clearInterval(again);
   });
   let tab = $state<'request' | 'response' | 'variables' | 'metadata'>('response');
-  // The recording of the picked request, shown over the results: compared with the run, or on its own.
-  let recordedView = $state<'diff' | 'response' | null>(null);
+  // The recording of the picked request, shown over the results: on its own, or compared with the request or response of the run.
+  let recordedView = $state<'response' | null>(null);
+  let compareSide = $state<'request' | 'response' | null>(null);
   const tabNames = { request: 'Request', response: 'Response', variables: 'Variables', metadata: 'Metadata' };
   const tabs = ['request', 'response', 'variables', 'metadata'] as const;
   function tabKey(event: KeyboardEvent) {
@@ -95,7 +97,7 @@
       if (current === shownRun && !none) return;
       if (current !== shownRun) restored = true;
       shownRun = current;
-      pickedAt = -1; recordedView = null;
+      pickedAt = -1; recordedView = null; compareSide = null;
     });
   });
 
@@ -191,7 +193,6 @@
           {#if detail.error}<pre class="error">{detail.error}</pre>{/if}
           {#if detail.kind === 'request' && detail.rec && api && plan}
             <div class="recorded-actions">
-              <button onclick={() => (recordedView = 'diff')} title="Status, headers and body of the recorded response beside this run's">Compare with recording</button>
               <button class="ghost" onclick={() => (recordedView = 'response')} title="The request and response as they were recorded">View recording</button>
               <span class="dim">id <span class="rec-id">{detail.rec}</span></span>
             </div>
@@ -228,7 +229,7 @@
                 {:else}<VariablesTable variables={detail.variables} />{/if}
               {:else}
                 {#key tab}
-                  <h5>{detail.protocol ?? 'HTTP'} · {tab === 'request' ? detail.sent : detail.received} bytes</h5>
+                  <div class="response-heading"><h5>{detail.protocol ?? 'HTTP'} · {tab === 'request' ? detail.sent : detail.received} bytes</h5>{#if detail.kind === 'request' && detail.rec && api && plan}<button class="compare" onclick={() => (compareSide = tab === 'request' ? 'request' : 'response')} title={`The ${tab} beside the recorded ${tab}`}>Compare</button>{/if}</div>
                   <MessageBody label={tab === 'request' ? 'Request data' : 'Response data'} headers={tab === 'request' ? detail.requestHeaders : detail.responseHeaders} body={tab === 'request' ? detail.requestBody : detail.responseBody} actions={tab === 'response' ? responseActionsFor(detail, onRequestEdit) : undefined} bodyTruncated={(detail.responseStats?.decodedBytes ?? 0) > 65536} />
                 {/key}
               {/if}
@@ -282,11 +283,13 @@
     </div>
   {/if}
 </div>
+{#if compareSide && detail?.rec && api && plan}<CompareView {api} {plan} sample={detail} side={compareSide} onClose={() => (compareSide = null)} />{/if}
 {#if recordedView && detail?.rec && api && plan}<RecordedView {api} {plan} sample={detail} initial={recordedView} onClose={() => (recordedView = null)} actions={responseActionsFor(detail, onRequestEdit)} />{/if}
 
 <style>
   .recorded-actions { display:flex; align-items:center; gap:8px; margin:0 0 8px; font-size:12px; }
   .recorded-actions button { font-size:12px; }
+  .compare { font-size:12px; }
   .rec-id { font-family:var(--mono); }
   .changed-count { margin-left:6px; padding:0 5px; border-radius:999px; font-size:10px; background:color-mix(in srgb,var(--warn) 30%,transparent); }
   .inspector-tabs { display:flex; flex-wrap:wrap; gap:4px; border-bottom:1px solid var(--line); position:sticky; top:-10px; z-index:1; background:var(--panel); margin-bottom:12px; padding-top:6px; }

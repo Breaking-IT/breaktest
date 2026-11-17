@@ -56,7 +56,7 @@
       {#if !status}
         <p class="dim" role="status">{message || "Reading the store…"}</p>
       {:else}
-        <p class="dim small">A HAR import keeps what was recorded for each request, found by the request's <span class="mono">id</span>. Validate, then use <b>Compare with recording</b> on a request. The store is <span class="mono">{status.dir}</span>; runs and <span class="mono">bt pack</span> never read it.</p>
+        <p class="dim small">A HAR import keeps what was recorded for each request, found by the request's <span class="mono">id</span>. Validate, then use <b>Compare</b> on the Request or Response tab of a request. The store is <span class="mono">{status.dir}</span>; runs and <span class="mono">bt pack</span> never read it.</p>
         <div class="tiles">
           <div><span class="dim">Recordings</span><b>{status.stored.length}</b></div>
           <div><span class="dim">On disk</span><b>{size(total)}</b></div>
