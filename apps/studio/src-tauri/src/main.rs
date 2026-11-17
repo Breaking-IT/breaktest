@@ -150,9 +150,16 @@ struct JmxImported {
 /// Opens a JMeter test plan by converting it to a TypeScript project: the config, its
 /// data files and the import report go to a new folder beside the JMX (`<name>-plan`); the JMX
 /// is never written to.
+///
+/// A command that is not `async` runs on the main thread, where the window waits for it and
+/// cannot show that the conversion runs: the conversion runs on a thread of its own.
 #[tauri::command]
-fn jmx_import(path: String) -> Result<JmxImported, String> {
-    let (config, imported) = bt_import::import_typescript_beside(Path::new(&path))?;
+async fn jmx_import(path: String) -> Result<JmxImported, String> {
+    tauri::async_runtime::spawn_blocking(move || convert_jmx(&path)).await.map_err(|e| format!("the conversion stopped: {e}"))?
+}
+
+fn convert_jmx(path: &str) -> Result<JmxImported, String> {
+    let (config, imported) = bt_import::import_typescript_beside(Path::new(path))?;
     Ok(JmxImported { path: config.to_string_lossy().into_owned(), summary: imported.report.summary(), report: imported.report })
 }
 
@@ -312,7 +319,7 @@ mod jmx_tests {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../crates/bt-import/tests/fixtures");
         let source = dir.join("shop.jmx");
         std::fs::copy(fixtures.join("assertions.jmx"), &source).unwrap();
-        let imported = jmx_import(source.to_string_lossy().into_owned()).unwrap();
+        let imported = convert_jmx(&source.to_string_lossy()).unwrap();
         assert_eq!(Path::new(&imported.path), dir.join("shop-plan/breaktest.config.ts"));
         assert!(imported.summary.contains("requests"), "{}", imported.summary);
         assert!(!imported.report.review.is_empty());
@@ -322,15 +329,21 @@ mod jmx_tests {
         assert!(bt_plan::typescript::prepare(Path::new(&imported.path)).is_ok());
         assert!(dir.join("shop-plan/import-report.json").is_file());
         // A second open makes a second folder; the first, maybe edited, is left alone.
-        assert!(jmx_import(source.to_string_lossy().into_owned()).unwrap().path.ends_with("shop-plan-2/breaktest.config.ts"));
-        // What cannot be written as TypeScript yet (a CSV data set, a for-each controller) is
-        // refused before a folder is made, the same as in the browser transport.
+        assert!(convert_jmx(&source.to_string_lossy()).unwrap().path.ends_with("shop-plan-2/breaktest.config.ts"));
+        // The command, which converts on a thread of its own. What TypeScript cannot say as the
+        // JMX did (a script, a disabled sampler) is marked in the project, not refused.
         let classic = dir.join("classic.jmx");
         std::fs::copy(fixtures.join("classic.jmx"), &classic).unwrap();
         std::fs::copy(fixtures.join("customers.csv"), dir.join("customers.csv")).unwrap();
-        let error = jmx_import(classic.to_string_lossy().into_owned()).err().unwrap();
-        assert!(error.contains("manual TypeScript conversion"), "{error}");
-        assert!(!dir.join("classic-plan").exists());
+        let imported = tauri::async_runtime::block_on(jmx_import(classic.to_string_lossy().into_owned())).unwrap();
+        assert!(read_file(imported.path.clone()).unwrap().contains("TODO(bt import)"));
+        assert!(!imported.report.manual.is_empty());
+        // A JMX it cannot convert gives the error the window shows, and no folder.
+        let included = dir.join("included.jmx");
+        std::fs::copy(fixtures.join("included.jmx"), &included).unwrap();
+        let error = tauri::async_runtime::block_on(jmx_import(included.to_string_lossy().into_owned())).err().unwrap();
+        assert!(error.contains("has no enabled thread group"), "{error}");
+        assert!(!dir.join("included-plan").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

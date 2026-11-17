@@ -7,8 +7,13 @@
 //! such, and header names are always quoted. Scripts and conditions of a plan keep the `vars`
 //! object they were written for, through a shim over `vu.vars` (the engine has no other
 //! variables).
-//! Unsupported semantics are errors, never silently dropped requests.
+//! What has no TypeScript form is never dropped silently: it is written as code that runs (a
+//! script sampler fails as a transaction named after it), or left out, with a `TODO(bt import)`
+//! or `REVIEW(bt import)` comment at its place and a [`Manual`] entry for the import report.
+use bt_plan::template::Segment;
+use serde::Serialize;
 use serde_json::{Map, Value};
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Longest line the printer aims for; a value that does not fit goes one item per line.
@@ -19,7 +24,7 @@ const INDENT: &str = "    ";
 /// transactions, and the flow exported as `export`; no `defineProject`, which the project's
 /// configuration has. Names in the module cannot clash with the project's: they are its own.
 pub fn flow_module(plan: &Value, export: &str) -> Result<String, String> {
-    emit_with(plan, Some(export))
+    emit_with(plan, Some(export), &Hints::default()).map(|emitted| emitted.source)
 }
 
 /// `name` as an identifier that is not reserved and not in `taken`: `recorded-shop` is
@@ -121,7 +126,7 @@ const RESERVED: &[&str] = &[
     "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum", "export",
     "extends", "false", "finally", "for", "function", "if", "import", "in", "instanceof", "new", "null", "return", "super",
     "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with", "let", "static", "yield", "await",
-    "async", "flow", "defineProject", "vu", "state", "variable", "State",
+    "async", "flow", "defineProject", "vu", "state", "variable", "State", "csv",
 ];
 /// `recorded-common` → `recordedCommon`: a name for a constant or function, unique in the file.
 fn symbol(name: &str, fallback: &str, taken: &mut BTreeSet<String>) -> String {
@@ -165,6 +170,67 @@ fn templates(text: &str, names: &mut BTreeSet<String>) {
     }
 }
 
+/// What a producer knows about a script file a plan names, for the comment that stands in for it.
+#[derive(Debug, Clone, Default)]
+pub struct ScriptHint {
+    /// The file that holds the original source, in the project: `scripts/x.groovy`.
+    pub original: String,
+    pub language: String,
+    pub lines: usize,
+    /// The JMeter element it came from: `JSR223Sampler`, `JSR223PostProcessor`, …
+    pub element: String,
+    pub name: String,
+}
+
+/// What a producer knows beyond the plan.
+#[derive(Debug, Clone, Default)]
+pub struct Hints {
+    /// Script files the plan names (`scripts/x.js`), with where they came from.
+    pub scripts: BTreeMap<String, ScriptHint>,
+    /// What was left out outside the flows, for comments at the top of the project file.
+    pub comments: Vec<Manual>,
+}
+
+/// How far the TypeScript is from the plan at a place marked with a comment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Status {
+    /// Left for a person to write: a `TODO(bt import)` comment and code that runs meanwhile.
+    Todo,
+    /// The closest TypeScript; the comment says how it differs.
+    Approximated,
+    /// Not in the TypeScript; the comment says what it was.
+    LeftOut,
+}
+
+impl Status {
+    /// The comment's start: one tag, `(bt import)`, finds every place.
+    pub fn marker(self) -> &'static str {
+        match self {
+            Status::Todo => "TODO(bt import): ",
+            Status::Approximated => "REVIEW(bt import): approximated: ",
+            Status::LeftOut => "REVIEW(bt import): left out: ",
+        }
+    }
+}
+
+/// A place where the TypeScript does not say what the plan said, marked there with a comment.
+#[derive(Debug, Clone, Serialize)]
+pub struct Manual {
+    /// The flow and the transactions, groups and request down to the place.
+    pub path: String,
+    pub element: String,
+    pub status: Status,
+    pub reason: String,
+}
+
+/// A project file and the places it marks.
+#[derive(Debug, Clone)]
+pub struct Emitted {
+    pub source: String,
+    pub manual: Vec<Manual>,
+}
+
 struct Emitter<'a> {
     /// Shared header sets: their constant, or none when a set has variables in it.
     header_sets: BTreeMap<String, Option<String>>,
@@ -174,17 +240,35 @@ struct Emitter<'a> {
     /// Shared transactions and their functions.
     fragments: BTreeMap<String, String>,
     shared: &'a Value,
+    hints: &'a Hints,
+    /// Names in the module.
+    taken: RefCell<BTreeSet<String>>,
+    notes: RefCell<Vec<Manual>>,
+    /// Where the step being written is: the flow, transactions, groups.
+    path: RefCell<Vec<String>>,
+    /// Module-level declarations the steps need: CSV sources, shared counters, helpers.
+    declarations: RefCell<Vec<String>>,
+    /// CSV sources by file and options, and their constants.
+    csv: RefCell<BTreeMap<String, String>>,
+    /// The helper that fails for what could not be translated, once declared.
+    untranslated: RefCell<Option<String>>,
+    /// Comments about an expression of the step being written; they go above it.
+    pending: RefCell<Vec<String>>,
+    /// Numbers places that keep something of their own in `vu.state`.
+    sites: Cell<usize>,
+    /// Loops around the step, and whether the innermost one is reached without a function in
+    /// between (so `break` and `continue` reach it).
+    loops: Cell<usize>,
+    direct: Cell<bool>,
+    /// The shared transaction being written, and the calls that would never end.
+    fragment: RefCell<Option<String>>,
+    cyclic: BTreeSet<(String, String)>,
 }
 
 // The `vars` of a plan's scripts over `vu.vars`, which holds every variable of the user.
 const VARS: &str = "const put = (key: string, value: any) => { if (value == null) delete vu.vars[key]; else vu.vars[key] = String(value); }; const has = (key: string) => Object.hasOwn(vu.vars, key); const vars = { get: (key: string): any => vu.vars[key], set: put, put, remove: (key: string) => { delete vu.vars[key]; }, contains: has, has }; const log = vu.log;";
 const RESPONSE_SHIM: &str = "const response: any = new Proxy({}, {get(_, key) { const target = received; if (key === 'body') return target.text(); if (key === 'time') return target.duration; if (key === 'ok') return !failed && target.ok; if (key === 'message') return failed ? message : ''; if (key === 'headers') return new Proxy({}, {get(_, name) { return target.header(String(name)); }}); const value = Reflect.get(target, key); return typeof value === 'function' ? value.bind(target) : value; }, set(_, key, value) { if (key === 'ok') { if (value !== false) throw new Error('Success overrides require manual conversion'); failed = true; return true; } if (key === 'message') { message = String(value); return true; } throw new Error('Unsupported response mutation'); }});";
 
-fn inline_script(script: &Value) -> Result<&str, String> {
-    script.get("inline").and_then(Value::as_str).ok_or_else(|| {
-        "External script file needs manual conversion to a TypeScript import".to_string()
-    })
-}
 fn line(out: &mut String, depth: usize, text: &str) {
     for (i, part) in text.lines().enumerate() {
         if !part.is_empty() || i == 0 {
@@ -194,49 +278,228 @@ fn line(out: &mut String, depth: usize, text: &str) {
         out.push('\n');
     }
 }
+/// Text for a one-line comment.
+fn one_line(text: &str) -> String {
+    text.split(['\n', '\r']).map(str::trim).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
+}
+/// `JSR223PostProcessor` as people say it: `JSR223 post-processor`.
+fn element_label(class: &str) -> String {
+    for prefix in ["JSR223", "BeanShell"] {
+        if let Some(rest) = class.strip_prefix(prefix) {
+            let rest = match rest {
+                "Sampler" => "sampler",
+                "PreProcessor" => "pre-processor",
+                "PostProcessor" => "post-processor",
+                "Assertion" => "assertion",
+                "Timer" => "timer",
+                "Listener" => "listener",
+                other => other,
+            };
+            return format!("{prefix} {rest}");
+        }
+    }
+    class.to_owned()
+}
+/// A template as it was written, for a message.
+fn render(segments: &[Segment]) -> String {
+    segments
+        .iter()
+        .map(|segment| match segment {
+            Segment::Text(text) => text.clone(),
+            Segment::Variable(name) => format!("${{{name}}}"),
+            Segment::Call { name, arguments } => format!("${{{name}({})}}", arguments.iter().map(|a| render(a)).collect::<Vec<_>>().join(", ")),
+            Segment::Expression(code) => format!("${{= {code}}}"),
+        })
+        .collect()
+}
+/// A plan duration (`5s`, `250ms`) in milliseconds.
+fn millis(value: &Value) -> Option<u128> {
+    value.as_str().and_then(|text| bt_plan::duration::parse(text).ok()).map(|d| d.as_millis())
+}
+/// A rate such as `120/min` as milliseconds between passes.
+fn gap(rate: &str) -> Option<f64> {
+    let (count, unit) = rate.trim().split_once('/')?;
+    let count: f64 = count.trim().parse().ok().filter(|n: &f64| *n > 0.0)?;
+    let unit = match unit.trim() {
+        "s" => 1_000.0,
+        "min" | "m" => 60_000.0,
+        "h" => 3_600_000.0,
+        _ => return None,
+    };
+    Some(unit / count)
+}
+/// What a step is, for a comment about it.
+fn describe(kind: &str, value: &Value) -> (String, String) {
+    let name = value.get("name").and_then(Value::as_str);
+    match kind {
+        // An import writes an element that is not in the plan (disabled, or not converted) as an
+        // empty disabled group that says what it was and why.
+        "group" if value["steps"].as_array().is_some_and(Vec::is_empty) => {
+            let name = name.unwrap_or("group");
+            (name.split_whitespace().next().unwrap_or("group").to_owned(), name.to_owned())
+        }
+        "request" => {
+            let target = value.get("url").or(value.get("path")).and_then(Value::as_str).unwrap_or("");
+            let method = value.get("method").and_then(Value::as_str).unwrap_or("GET");
+            ("request".into(), format!("request {}", name.map(|n| format!("\"{n}\"")).unwrap_or_else(|| format!("{method} {target}"))))
+        }
+        _ => (kind.to_owned(), name.map(|n| format!("{kind} \"{n}\"")).unwrap_or_else(|| kind.to_owned())),
+    }
+}
 
 impl Emitter<'_> {
+    fn symbol(&self, name: &str, fallback: &str) -> String {
+        symbol(name, fallback, &mut self.taken.borrow_mut())
+    }
+    fn site(&self) -> usize {
+        self.sites.set(self.sites.get() + 1);
+        self.sites.get()
+    }
+    fn note(&self, status: Status, element: &str, reason: &str) {
+        let path = self.path.borrow().join(" / ");
+        self.notes.borrow_mut().push(Manual { path, element: element.to_owned(), status, reason: one_line(reason) });
+    }
+    /// The comment for a place, with the code it stands for commented out below it; the place
+    /// is noted for the report.
+    fn flag(&self, status: Status, element: &str, reason: &str, code: Option<&str>) -> String {
+        self.note(status, element, reason);
+        let mut text = format!("// {}{}", status.marker(), one_line(reason));
+        for part in code.into_iter().flat_map(str::lines) {
+            text.push_str(&format!("\n//     {part}"));
+        }
+        text
+    }
+    fn mark(&self, out: &mut String, depth: usize, status: Status, element: &str, reason: &str) {
+        line(out, depth, &self.flag(status, element, reason, None));
+    }
+    /// Runs `body` a level deeper: under `name` in the path, and inside a loop (`Some(true)`)
+    /// or a function (`Some(false)`).
+    fn nested<R>(&self, name: Option<&str>, looping: Option<bool>, body: impl FnOnce() -> R) -> R {
+        let (direct, loops) = (self.direct.get(), self.loops.get());
+        if let Some(name) = name {
+            self.path.borrow_mut().push(name.to_owned());
+        }
+        match looping {
+            Some(true) => {
+                self.direct.set(true);
+                self.loops.set(loops + 1);
+            }
+            Some(false) => self.direct.set(false),
+            None => {}
+        }
+        let result = body();
+        if name.is_some() {
+            self.path.borrow_mut().pop();
+        }
+        self.direct.set(direct);
+        self.loops.set(loops);
+        result
+    }
+
+    /// A text with `${...}` as a string, a variable, an expression or a template literal.
+    /// Plan text: `$$` is a `$`.
+    fn text(&self, s: &str) -> Result<String, String> {
+        if !s.contains("${") && !s.contains("$$") {
+            return Ok(quote(s));
+        }
+        match bt_plan::template::parse(s) {
+            Ok(segments) => Ok(self.segments(&segments)),
+            Err(problem) => {
+                self.note(Status::Approximated, "text", &format!("{problem}; it is sent as written"));
+                Ok(quote(s))
+            }
+        }
+    }
+    fn segments(&self, segments: &[Segment]) -> String {
+        match segments {
+            [] => "\"\"".into(),
+            [Segment::Text(text)] => quote(text),
+            [one] => self.segment(one),
+            _ => {
+                let mut body = String::new();
+                for segment in segments {
+                    match segment {
+                        Segment::Text(text) => {
+                            for c in text.chars() {
+                                match c {
+                                    '`' | '\\' => {
+                                        body.push('\\');
+                                        body.push(c);
+                                    }
+                                    '$' => body.push_str("\\$"),
+                                    '\n' => body.push_str("\\n"),
+                                    '\r' => body.push_str("\\r"),
+                                    c => body.push(c),
+                                }
+                            }
+                        }
+                        other => body.push_str(&format!("${{{}}}", self.segment(other))),
+                    }
+                }
+                format!("`{body}`")
+            }
+        }
+    }
+    fn segment(&self, segment: &Segment) -> String {
+        match segment {
+            Segment::Text(text) => quote(text),
+            Segment::Variable(name) => self.read(name),
+            Segment::Call { name, arguments } => self.call(name, arguments).unwrap_or_else(|| self.untranslated(&render(std::slice::from_ref(segment)))),
+            Segment::Expression(_) => self.untranslated(&render(std::slice::from_ref(segment))),
+        }
+    }
     /// A variable of the user: extracted, or from the profile.
     fn read(&self, key: &str) -> String {
         vars_member(key)
     }
-    /// A text with `${name}` as a string, a variable or a template literal.
-    fn text(&self, s: &str) -> Result<String, String> {
-        if !s.contains("${") {
-            return Ok(quote(s));
-        }
-        let mut parts: Vec<(String, Option<String>)> = Vec::new();
-        let mut rest = s;
-        while let Some((before, tail)) = rest.split_once("${") {
-            let (key, after) = tail.split_once('}').ok_or("Unclosed variable template")?;
-            if !variable_name(key) {
-                return Err(format!("Template ${{{key}}} needs manual conversion"));
-            }
-            parts.push((before.to_owned(), Some(self.read(key))));
-            rest = after;
-        }
-        if parts.len() == 1 && parts[0].0.is_empty() && rest.is_empty() {
-            return Ok(parts.remove(0).1.unwrap());
-        }
-        parts.push((rest.to_owned(), None));
-        let escape = |text: &str| {
-            let mut out = String::new();
-            for c in text.chars() {
-                match c {
-                    '`' | '\\' => { out.push('\\'); out.push(c); }
-                    '$' => out.push_str("\\$"),
-                    '\n' => out.push_str("\\n"),
-                    '\r' => out.push_str("\\r"),
-                    c => out.push(c),
-                }
-            }
-            out
+    /// A plan function as the TypeScript that gives the same text, when there is one.
+    fn call(&self, name: &str, arguments: &[Vec<Segment>]) -> Option<String> {
+        let argument = |i: usize| arguments.get(i).map(|a| self.segments(a));
+        let literal = |i: usize| match arguments.get(i).map(Vec::as_slice) {
+            Some([Segment::Text(text)]) => Some(text.trim().to_owned()),
+            Some([]) => Some(String::new()),
+            _ => None,
         };
-        let body: String = parts
-            .iter()
-            .map(|(literal, code)| format!("{}{}", escape(literal), code.as_ref().map(|c| format!("${{{c}}}")).unwrap_or_default()))
-            .collect();
-        Ok(format!("`{body}`"))
+        let number = |i: usize| literal(i).and_then(|t| t.parse::<i64>().ok());
+        Some(match (name, arguments.len()) {
+            ("uuid", 0) => "crypto.randomUUID()".into(),
+            ("random", 2) => match (number(0), number(1)) {
+                (Some(min), Some(max)) if min <= max => format!("String({min} + Math.floor(Math.random() * {}))", max - min + 1),
+                _ => {
+                    let (min, max) = (argument(0)?, argument(1)?);
+                    format!("String(Math.floor(Number({min}) + Math.random() * (Number({max}) - Number({min}) + 1)))")
+                }
+            },
+            ("epochMs", 0) => "String(Date.now())".into(),
+            ("time", 0) => "String(Date.now())".into(),
+            ("time", 1) if literal(0).as_deref() == Some("") => "String(Date.now())".into(),
+            ("time", 1) if literal(0).as_deref() == Some("/1000") => "String(Math.floor(Date.now() / 1000))".into(),
+            ("lower", 1) => format!("String({}).toLowerCase()", argument(0)?),
+            ("upper", 1) => format!("String({}).toUpperCase()", argument(0)?),
+            ("base64", 1) => format!("btoa({})", argument(0)?),
+            ("defined", 1) => format!("String({} !== undefined)", self.read(&literal(0)?)),
+            ("sum", count) if count > 0 => format!("String({})", (0..count).map(|i| argument(i).map(|a| format!("Number({a})"))).collect::<Option<Vec<_>>>()?.join(" + ")),
+            _ => return None,
+        })
+    }
+    /// A call to the helper that fails with `what`: the run says what is left to translate.
+    fn untranslated(&self, what: &str) -> String {
+        let declared = self.untranslated.borrow().clone();
+        let function = match declared {
+            Some(function) => function,
+            None => {
+                let function = self.symbol("untranslated", "untranslated");
+                self.declarations.borrow_mut().push(format!(
+                    "// JMeter functions and expressions the import could not write in TypeScript call this:\n// what uses one fails, with this error, until it is translated.\nfunction {function}(what: string): string {{\n{INDENT}throw new Error(`not translated: ${{what}}`);\n}}\n"
+                ));
+                *self.untranslated.borrow_mut() = Some(function.clone());
+                function
+            }
+        };
+        let reason = format!("translate `{what}`; until then what uses it fails when it runs");
+        self.note(Status::Todo, "function", &reason);
+        self.pending.borrow_mut().push(reason);
+        format!("{function}({})", quote(what))
     }
     fn data(&self, v: &Value) -> Result<Code, String> {
         Ok(match v {
@@ -253,6 +516,71 @@ impl Emitter<'_> {
     }
     fn flat(&self, v: &Value) -> Result<String, String> {
         Ok(self.data(v)?.print(0, 0))
+    }
+
+    /// A plan condition as a TypeScript expression, and whether it needs the `vars` of a plan
+    /// script around it. A condition that is neither is written as `false`, with a comment.
+    fn condition(&self, raw: &str, out: &mut String, depth: usize, element: &str) -> (String, bool) {
+        if let Some(expression) = bt_plan::condition::parse(raw) {
+            // A function in it that TypeScript does not have makes it a condition to translate.
+            let (notes, pending) = (self.notes.borrow().len(), self.pending.borrow().len());
+            let native = self.native(&expression);
+            if self.pending.borrow().len() == pending {
+                return (native, false);
+            }
+            self.notes.borrow_mut().truncate(notes);
+            self.pending.borrow_mut().truncate(pending);
+        }
+        if !raw.contains("${") && bt_plan::typescript::parses(raw, true) {
+            return (raw.trim().to_owned(), true);
+        }
+        let consequence = if element == "while" { "the loop never runs" } else { "the steps below never run" };
+        self.mark(out, depth, Status::Todo, element, &format!("translate the condition `{}`; it is written as false, so {consequence}", one_line(raw)));
+        ("false".into(), false)
+    }
+    /// The native condition grammar as TypeScript: `==` compares text, or numbers when one side
+    /// is a number; `<` and the like compare numbers.
+    fn native(&self, expression: &bt_plan::condition::Expr) -> String {
+        use bt_plan::condition::Expr;
+        let operand = |text: &str| self.text(text).unwrap_or_else(|_| quote(text));
+        // A literal is text already.
+        let string = |code: String| if code.starts_with('"') { code } else { format!("String({code})") };
+        match expression {
+            Expr::Or(a, b) => format!("({} || {})", self.native(a), self.native(b)),
+            Expr::And(a, b) => format!("({} && {})", self.native(a), self.native(b)),
+            Expr::Compare(a, op, b, numeric) => {
+                let (a, b) = (operand(a), operand(b));
+                match op.as_str() {
+                    "==" | "!=" if *numeric => format!("Number({a}) {op}= Number({b})"),
+                    "==" | "!=" => format!("{} {op}= {}", string(a), string(b)),
+                    "<" | ">" | "<=" | ">=" => format!("Number({a}) {op} Number({b})"),
+                    "contains" => format!("{}.includes({})", string(a), string(b)),
+                    "matches" => format!("new RegExp({}).test({})", string(b), string(a)),
+                    _ => "false".into(),
+                }
+            }
+            Expr::Bool(text) => {
+                if let Some(name) = text.strip_prefix("${defined(").and_then(|rest| rest.strip_suffix(")}")) {
+                    return format!("({} !== undefined)", self.read(name.trim()));
+                }
+                match text.as_str() {
+                    "true" | "false" => text.clone(),
+                    _ => format!("{} === \"true\"", string(operand(text))),
+                }
+            }
+        }
+    }
+
+    /// The element a script reference came from, and how to name it in a comment.
+    fn script(&self, script: &Value) -> (String, String) {
+        let file = script.get("file").and_then(Value::as_str).unwrap_or_default();
+        match self.hints.scripts.get(file) {
+            Some(hint) => (
+                hint.element.clone(),
+                format!("the {} \"{}\" ({}, {} line{}) from {}", element_label(&hint.element), hint.name, hint.language, hint.lines, if hint.lines == 1 { "" } else { "s" }, hint.original),
+            ),
+            None => ("script".into(), format!("the script {file}")),
+        }
     }
 
     /// `headers` of a request: its shared sets spread first, then its own. Sets named one after
@@ -286,32 +614,53 @@ impl Emitter<'_> {
     /// A request as the call and what has to stand around it.
     fn request(&self, value: &Value) -> Result<Request, String> {
         let mut req = value.as_object().cloned().ok_or("Invalid request")?;
+        let (_, label) = describe("request", value);
         let before = req.remove("before").unwrap_or(Value::Array(vec![]));
         let after = req.remove("after").unwrap_or(Value::Array(vec![]));
         let mut prelude = Vec::new();
-        for hook in before.as_array().ok_or("Invalid before hooks")? {
-            let code = inline_script(&hook["script"])?;
-            if code.contains("request") {
-                return Err("A before hook using the mutable request needs manual conversion".into());
-            }
-            prelude.push(code.to_owned());
-        }
         let mut after_code = String::new();
-        for hook in after.as_array().ok_or("Invalid after hooks")? {
-            let code = inline_script(&hook["script"])?;
-            if regex::Regex::new(r"response\s*\.\s*ok\s*=\s*true").unwrap().is_match(code) {
-                return Err("After script forces success; sample.fail cannot clear native failures".into());
+        self.path.borrow_mut().push(label);
+        let hooks = (|| -> Result<(), String> {
+            for hook in before.as_array().ok_or("Invalid before hooks")? {
+                let script = &hook["script"];
+                prelude.push(match script.get("inline").and_then(Value::as_str) {
+                    Some(code) if code.contains("request") => Pre::Note(self.flag(Status::Todo, "before script", "translate this script, which ran before the request and changed it; a TypeScript request is written with what it sends", Some(code))),
+                    Some(code) if bt_plan::typescript::parses(&format!("{VARS}\n{code}"), false) => Pre::Script(code.to_owned()),
+                    Some(code) => Pre::Note(self.flag(Status::Todo, "before script", "translate this script, which ran before the request; it is not valid TypeScript", Some(code))),
+                    None => {
+                        let (element, what) = self.script(script);
+                        Pre::Note(self.flag(Status::Todo, &element, &format!("translate {what}; it ran before this request in JMeter"), None))
+                    }
+                });
             }
-            after_code.push_str(code);
-            after_code.push('\n');
-        }
+            for hook in after.as_array().ok_or("Invalid after hooks")? {
+                let script = &hook["script"];
+                match script.get("inline").and_then(Value::as_str) {
+                    Some(code) if regex::Regex::new(r"response\s*\.\s*ok\s*=\s*true").unwrap().is_match(code) => prelude.push(Pre::Note(self.flag(Status::Todo, "after script", "translate this script, which ran after the request and could make a failed request pass; `sample.fail` in `after` only adds failures", Some(code)))),
+                    Some(code) if bt_plan::typescript::parses(code, false) => {
+                        after_code.push_str(code);
+                        after_code.push('\n');
+                    }
+                    Some(code) => prelude.push(Pre::Note(self.flag(Status::Todo, "after script", "translate this script, which ran after the request; it is not valid TypeScript", Some(code)))),
+                    None => {
+                        let (element, what) = self.script(script);
+                        let when = if element.ends_with("Assertion") { "it checked this request's response in JMeter: fail it with `sample.fail` in `after`" } else { "it ran after this request in JMeter: write it in `after(response, sample) { … }`" };
+                        prelude.push(Pre::Note(self.flag(Status::Todo, &element, &format!("translate {what}; {when}"), None)));
+                    }
+                }
+            }
+            for key in ["auth", "hosts", "proxy", "sourceAddress", "encoding"] {
+                if let Some(value) = req.remove(key) {
+                    let shown = if key == "auth" { String::new() } else { format!(" `{value}`") };
+                    prelude.push(Pre::Note(self.flag(Status::LeftOut, &format!("request option {key}"), &format!("the request option `{key}`{shown}: a TypeScript request does not take it; set it on the profile"), None)));
+                }
+            }
+            Ok(())
+        })();
+        self.path.borrow_mut().pop();
+        hooks?;
         if !after_code.is_empty() {
             req.insert("response".into(), Value::String("keep".into()));
-        }
-        for key in ["auth", "hosts", "proxy", "sourceAddress", "encoding"] {
-            if req.contains_key(key) {
-                return Err(format!("Request option {key} requires manual TypeScript conversion"));
-            }
         }
         let method = req.remove("method").and_then(|m| m.as_str().map(str::to_owned)).unwrap_or_else(|| "GET".into());
         let url = req.remove("url").or_else(|| req.remove("path")).ok_or("Request has no URL/path")?;
@@ -365,104 +714,480 @@ impl Emitter<'_> {
 
     fn steps(&self, steps: &Value, out: &mut String, depth: usize) -> Result<(), String> {
         for step in steps.as_array().ok_or("Expected steps array")? {
-            let map = step.as_object().ok_or("Invalid step")?;
-            if map.get("enabled") == Some(&Value::Bool(false)) {
-                return Err("Disabled steps need manual TypeScript conversion".into());
+            let mut code = String::new();
+            self.step(step, &mut code, depth)?;
+            for comment in self.pending.take() {
+                line(out, depth, &format!("// {}{}", Status::Todo.marker(), one_line(&comment)));
             }
-            let (kind, value) = map.iter().find(|(k, _)| k.as_str() != "enabled").ok_or("Empty step")?;
-            match kind.as_str() {
-                "request" => self.request(value)?.statement(out, depth),
-                "think" => line(out, depth, &format!("await vu.sleep({});", self.data(value)?.print(0, depth * 4 + 15))),
-                "transaction" => {
-                    if value.get("pacing").is_some() {
-                        return Err("Transaction pacing needs manual conversion".into());
-                    }
-                    // A delay is a pause before the transaction, outside its time.
-                    if let Some(delay) = value.get("delay") {
-                        line(out, depth, &format!("await vu.sleep({});", self.data(delay)?.print(0, depth * 4 + 15)));
-                    }
-                    line(out, depth, &format!("await vu.transaction({}, async () => {{", self.flat(&value["name"])?));
-                    self.steps(&value["steps"], out, depth + 1)?;
-                    line(out, depth, "});");
-                }
-                "parallel" => {
-                    let children = value["steps"].as_array().ok_or("Invalid parallel steps")?;
-                    line(out, depth, "await vu.parallel([");
-                    // A branch of one request is the request, written in the array: the block
-                    // starts it. A branch of more is a callback.
-                    for child in children {
-                        let single = child.as_object().and_then(|m| m.get("request")).filter(|_| child.get("enabled").is_none());
-                        match single.map(|request| self.request(request)).transpose()? {
-                            Some(request) if request.prelude.is_empty() => line(out, depth + 1, &format!("{},", request.call(depth + 1, 0))),
-                            _ => {
-                                line(out, depth + 1, "async () => {");
-                                self.steps(&Value::Array(vec![child.clone()]), out, depth + 2)?;
-                                line(out, depth + 1, "},");
-                            }
-                        }
-                    }
-                    // A plan runs at most 100 branches at once; TypeScript has no limit unless given.
-                    match value.get("maxConcurrency") {
-                        Some(limit) => line(out, depth, &format!("], {{ concurrency: {} }});", self.flat(limit)?)),
-                        None if children.len() > 100 => line(out, depth, "], { concurrency: 100 });"),
-                        None => line(out, depth, "]);"),
-                    }
-                }
-                "set" => {
-                    for (key, v) in value.as_object().ok_or("Invalid set")? {
-                        line(out, depth, &format!("{} = {};", vars_member(key), self.flat(v)?));
-                    }
-                }
-                "script" => {
-                    line(out, depth, "{");
-                    line(out, depth + 1, VARS);
-                    line(out, depth + 1, inline_script(value)?);
-                    line(out, depth, "}");
-                }
-                "repeat" => {
-                    line(out, depth, &format!("for (let repeatIndex = 0; repeatIndex < Number({}); repeatIndex++) {{", self.flat(&value["count"])?));
-                    if let Some(index) = value.get("index").and_then(Value::as_str) {
-                        line(out, depth + 1, &format!("{} = String(repeatIndex);", vars_member(index)));
-                    }
-                    self.steps(&value["steps"], out, depth + 1)?;
-                    line(out, depth, "}");
-                }
-                "if" => {
-                    let condition = value["condition"].as_str().ok_or("Invalid if condition")?;
-                    line(out, depth, "{");
-                    line(out, depth + 1, VARS);
-                    line(out, depth + 1, &format!("if ({condition}) {{"));
-                    self.steps(&value["then"], out, depth + 2)?;
-                    if let Some(otherwise) = value.get("else") {
-                        line(out, depth + 1, "} else {");
-                        self.steps(otherwise, out, depth + 2)?;
-                    }
-                    line(out, depth + 1, "}");
-                    line(out, depth, "}");
-                }
-                "group" => {
-                    line(out, depth, &format!("// {}", value["name"].as_str().unwrap_or("Group").replace(['\n', '\r'], " ")));
-                    self.steps(&value["steps"], out, depth)?;
-                }
-                "call" => {
-                    let key = value.as_str().ok_or("Invalid shared call")?;
-                    let function = self.fragments.get(key).ok_or_else(|| format!("Unknown shared transaction {key}"))?;
-                    line(out, depth, &format!("await {function}(vu);"));
-                }
-                _ => return Err(format!("Step `{kind}` needs manual TypeScript conversion; nothing was written")),
-            }
+            out.push_str(&code);
         }
         Ok(())
     }
 
+    fn step(&self, step: &Value, out: &mut String, depth: usize) -> Result<(), String> {
+        let map = step.as_object().ok_or("Invalid step")?;
+        let (kind, value) = map.iter().find(|(k, _)| k.as_str() != "enabled").ok_or("Empty step")?;
+        if map.get("enabled") == Some(&Value::Bool(false)) {
+            let (element, what) = describe(kind, value);
+            let empty = kind == "group" && value["steps"].as_array().is_some_and(Vec::is_empty);
+            self.mark(out, depth, Status::LeftOut, &element, &if empty { what } else { format!("{what}, disabled") });
+            return Ok(());
+        }
+        match kind.as_str() {
+            "request" => self.request(value)?.statement(out, depth),
+            "think" => line(out, depth, &format!("await vu.sleep({});", self.data(value)?.print(0, depth * 4 + 15))),
+            "transaction" => self.transaction(value, out, depth)?,
+            "parallel" => {
+                let children = value["steps"].as_array().ok_or("Invalid parallel steps")?;
+                line(out, depth, "await vu.parallel([");
+                // A branch of one request is the request, written in the array: the block
+                // starts it. A branch of more is a callback.
+                for child in children {
+                    let single = child.as_object().and_then(|m| m.get("request")).filter(|_| child.get("enabled").is_none());
+                    let (notes, pending) = (self.notes.borrow().len(), self.pending.borrow().len());
+                    match single.map(|request| self.request(request)).transpose()? {
+                        Some(request) if request.prelude.is_empty() => line(out, depth + 1, &format!("{},", request.call(depth + 1, 0))),
+                        _ => {
+                            // Written again below, as a callback: noted once.
+                            self.notes.borrow_mut().truncate(notes);
+                            self.pending.borrow_mut().truncate(pending);
+                            line(out, depth + 1, "async () => {");
+                            self.nested(None, Some(false), || self.steps(&Value::Array(vec![child.clone()]), out, depth + 2))?;
+                            line(out, depth + 1, "},");
+                        }
+                    }
+                }
+                // A plan runs at most 100 branches at once; TypeScript has no limit unless given.
+                match value.get("maxConcurrency") {
+                    Some(limit) => line(out, depth, &format!("], {{ concurrency: {} }});", self.flat(limit)?)),
+                    None if children.len() > 100 => line(out, depth, "], { concurrency: 100 });"),
+                    None => line(out, depth, "]);"),
+                }
+            }
+            "set" => {
+                for (key, v) in value.as_object().ok_or("Invalid set")? {
+                    line(out, depth, &format!("{} = {};", vars_member(key), self.flat(v)?));
+                }
+            }
+            "script" => match value.get("inline").and_then(Value::as_str) {
+                Some(code) if bt_plan::typescript::parses(&format!("{VARS}\n{code}"), false) => {
+                    line(out, depth, "{");
+                    line(out, depth + 1, VARS);
+                    line(out, depth + 1, code);
+                    line(out, depth, "}");
+                }
+                Some(code) => line(out, depth, &self.flag(Status::Todo, "script", "translate this script; it is not valid TypeScript", Some(code))),
+                None => {
+                    let (element, what) = self.script(value);
+                    self.mark(out, depth, Status::Todo, &element, &format!("translate {what}; it ran here"));
+                }
+            },
+            "sample" => {
+                let name = self.flat(&value["name"])?;
+                let script = &value["script"];
+                let (element, what) = match script.get("inline").and_then(Value::as_str) {
+                    Some(code) => {
+                        line(out, depth, &self.flag(Status::Todo, "sample", "translate this script sampler; until then it fails here as a transaction named after it, and the flow goes on", Some(code)));
+                        ("sample".to_owned(), format!("the script sampler {}", value["name"].as_str().unwrap_or_default()))
+                    }
+                    None => {
+                        let (element, what) = self.script(script);
+                        self.mark(out, depth, Status::Todo, &element, &format!("translate {what}; until then it fails here as a transaction named after it, and the flow goes on"));
+                        (element, what)
+                    }
+                };
+                let _ = element;
+                line(out, depth, &format!("await vu.transaction({name}, async () => {{"));
+                line(out, depth + 1, &format!("throw new Error({});", quote(&format!("not translated: {what}"))));
+                line(out, depth, "}).catch((error: unknown) => vu.log.warn(String(error)));");
+            }
+            "dummy" => {
+                let name = self.flat(&value["name"])?;
+                let status = value.get("status").and_then(Value::as_u64).unwrap_or(200);
+                let latency = millis(value.get("latency").unwrap_or(&Value::Null)).unwrap_or(0);
+                self.mark(out, depth, Status::Approximated, "dummy", &format!(
+                    "the Dummy Sampler {} (status {status}, {latency}ms) is a transaction that waits its response time{}; TypeScript has no synthetic samples, and its response body is not kept",
+                    value["name"].as_str().map(|n| format!("\"{n}\"")).unwrap_or_default(),
+                    if status >= 400 { " and fails" } else { "" }
+                ));
+                line(out, depth, &format!("await vu.transaction({name}, async () => {{"));
+                if latency > 0 {
+                    line(out, depth + 1, &format!("await vu.sleep(\"{latency}ms\");"));
+                }
+                if status >= 400 {
+                    line(out, depth + 1, &format!("throw new Error(\"status {status}\");"));
+                    line(out, depth, "}).catch((error: unknown) => vu.log.warn(String(error)));");
+                } else {
+                    line(out, depth, "});");
+                }
+            }
+            "repeat" => {
+                line(out, depth, &format!("for (let repeatIndex = 0; repeatIndex < Number({}); repeatIndex++) {{", self.flat(&value["count"])?));
+                if let Some(index) = value.get("index").and_then(Value::as_str) {
+                    line(out, depth + 1, &format!("{} = String(repeatIndex);", vars_member(index)));
+                }
+                self.nested(None, Some(true), || self.steps(&value["steps"], out, depth + 1))?;
+                line(out, depth, "}");
+            }
+            "if" => {
+                let raw = value["condition"].as_str().ok_or("Invalid if condition")?;
+                let (condition, script) = self.condition(raw, out, depth, "if");
+                let inner = depth + usize::from(script);
+                if script {
+                    line(out, depth, "{");
+                    line(out, inner, VARS);
+                }
+                line(out, inner, &format!("if ({condition}) {{"));
+                self.steps(&value["then"], out, inner + 1)?;
+                if let Some(otherwise) = value.get("else") {
+                    line(out, inner, "} else {");
+                    self.steps(otherwise, out, inner + 1)?;
+                }
+                line(out, inner, "}");
+                if script {
+                    line(out, depth, "}");
+                }
+            }
+            "while" => {
+                let raw = value["condition"].as_str().ok_or("Invalid while condition")?;
+                let (condition, script) = self.condition(raw, out, depth, "while");
+                let inner = depth + usize::from(script);
+                if script {
+                    line(out, depth, "{");
+                    line(out, inner, VARS);
+                }
+                match value.get("maxIterations").and_then(Value::as_u64) {
+                    Some(most) => line(out, inner, &format!("for (let whileIndex = 0; whileIndex < {most} && ({condition}); whileIndex++) {{")),
+                    None => line(out, inner, &format!("while ({condition}) {{")),
+                }
+                self.nested(None, Some(true), || self.steps(&value["steps"], out, inner + 1))?;
+                line(out, inner, "}");
+                if script {
+                    line(out, depth, "}");
+                }
+            }
+            "forEach" => {
+                let target = vars_member(value["as"].as_str().ok_or("Invalid forEach variable")?);
+                let list = match &value["in"] {
+                    Value::Array(items) => Some(format!("[{}]", items.iter().map(|item| self.flat(item)).collect::<Result<Vec<_>, _>>()?.join(", "))),
+                    Value::String(text) => match bt_plan::template::parse(text).as_deref() {
+                        // The values an extractor with `which: "all"` gave, as a list.
+                        Ok([Segment::Variable(name)]) => Some(format!("[{} ?? []].flat()", self.read(name))),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let list = list.unwrap_or_else(|| {
+                    self.mark(out, depth, Status::Todo, "forEach", &format!("loop over the values of `{}`, which is no list of values; the loop runs over none", one_line(&value["in"].to_string())));
+                    "[] as string[]".into()
+                });
+                line(out, depth, &format!("for (const item of {list}) {{"));
+                line(out, depth + 1, &format!("{target} = item;"));
+                self.nested(None, Some(true), || self.steps(&value["steps"], out, depth + 1))?;
+                line(out, depth, "}");
+            }
+            "group" => {
+                let name = value["name"].as_str().unwrap_or("Group");
+                line(out, depth, &format!("// {}", one_line(name)));
+                self.nested(Some(name), None, || self.steps(&value["steps"], out, depth))?;
+            }
+            "call" => {
+                let key = value.as_str().ok_or("Invalid shared call")?;
+                let current = self.fragment.borrow().clone();
+                match self.fragments.get(key) {
+                    None => self.mark(out, depth, Status::Todo, "call", &format!("call the shared steps `{key}`, which the plan does not have (a Module Controller whose target was not found); left out")),
+                    Some(_) if current.is_some_and(|from| self.cyclic.contains(&(from, key.to_owned()))) => {
+                        self.mark(out, depth, Status::LeftOut, "call", &format!("the call of `{key}`: it calls back to here, so it would never end"))
+                    }
+                    Some(function) => line(out, depth, &format!("await {function}(vu);")),
+                }
+            }
+            "csv" => self.csv(value, out, depth)?,
+            "counter" => self.counter(value, out, depth)?,
+            "random" => {
+                let variable = value["variable"].as_str().ok_or("Invalid random variable")?;
+                let (min, max) = (value["min"].as_i64().unwrap_or(0), value["max"].as_i64().unwrap_or(0));
+                if let Some(seed) = value.get("seed") {
+                    self.mark(out, depth, Status::Approximated, "random", &format!("the random variable \"{variable}\" is drawn with Math.random(); the seed {seed} is not used"));
+                }
+                let draw = format!("String({min} + Math.floor(Math.random() * {}))", (max - min).max(0) + 1);
+                line(out, depth, &format!("{} = {};", vars_member(variable), padded(draw, value.get("format"))));
+            }
+            "background" => {
+                let name = value["name"].as_str().unwrap_or("background");
+                let mut options = vec![(Some("key".to_owned()), Code::Text(quote(name)))];
+                for key in ["onIterationEnd", "ifRunning", "onError", "onTestEnd"] {
+                    if let Some(option) = value.get(key) {
+                        options.push((Some(key.to_owned()), Code::Text(option.to_string())));
+                    }
+                }
+                line(out, depth, &format!("await vu.background({}, async (vu) => {{", Code::Object(options).print(0, depth * 4 + 22)));
+                self.nested(Some(name), Some(false), || self.steps(&value["steps"], out, depth + 1))?;
+                line(out, depth, "});");
+            }
+            "retry" => {
+                let mut options = vec![(Some("times".to_owned()), Code::Text(value["times"].to_string()))];
+                match value.get("wait") {
+                    Some(Value::String(wait)) => options.push((Some("wait".into()), Code::Text(quote(wait)))),
+                    Some(other) => self.mark(out, depth, Status::LeftOut, "retry", &format!("the random wait {other} between attempts: `vu.retry` waits a fixed time")),
+                    None => {}
+                }
+                for key in ["backoff", "report"] {
+                    if let Some(option) = value.get(key) {
+                        options.push((Some(key.to_owned()), Code::Text(option.to_string())));
+                    }
+                }
+                line(out, depth, &format!("await vu.retry({}, async () => {{", Code::Object(options).print(0, depth * 4 + 17)));
+                self.nested(None, Some(false), || self.steps(&value["steps"], out, depth + 1))?;
+                line(out, depth, "});");
+            }
+            "stop" => match value.as_str().unwrap_or_default() {
+                scope @ ("iteration" | "user" | "test") => line(out, depth, &format!("vu.stop({});", quote(scope))),
+                "next" if self.direct.get() => line(out, depth, "continue;"),
+                "loop" if self.direct.get() => line(out, depth, "break;"),
+                // With no loop around it, the next pass is the user's next iteration.
+                "next" if self.loops.get() == 0 => line(out, depth, "vu.stop(\"iteration\");"),
+                other => self.mark(out, depth, Status::Todo, "stop", &format!(
+                    "JMeter {} the loop around here (Flow Control Action `{other}`); a `{}` cannot reach that loop from inside this callback: left out",
+                    if other == "next" { "goes on with the next pass of" } else { "ends" },
+                    if other == "next" { "continue" } else { "break" }
+                )),
+            },
+            "timeBox" => {
+                let duration = value["for"].as_str().unwrap_or_default();
+                let ms = millis(&value["for"]).ok_or("Invalid timeBox duration")?;
+                self.mark(out, depth, Status::Approximated, "timeBox", &format!("JMeter's Runtime Controller ran these steps again and again for {duration} and stopped a running one at the end; here they repeat until {duration} has passed, and a running step finishes"));
+                line(out, depth, &format!("for (const until = Date.now() + {ms}; Date.now() < until; ) {{"));
+                self.nested(None, Some(true), || self.steps(&value["steps"], out, depth + 1))?;
+                line(out, depth, "}");
+            }
+            "choose" => self.choose(value, out, depth)?,
+            "percent" => {
+                let of = value["of"].as_f64().unwrap_or(100.0);
+                line(out, depth, &format!("if (Math.random() * 100 < {}) {{", if of.fract() == 0.0 { format!("{}", of as i64) } else { of.to_string() }));
+                self.steps(&value["steps"], out, depth + 1)?;
+                line(out, depth, "}");
+            }
+            "once" => {
+                let key = quote(&format!("once {}", self.site()));
+                line(out, depth, &format!("// Once per user: vu.state remembers it ran."));
+                line(out, depth, &format!("if (vu.state[{key}] === undefined) {{"));
+                line(out, depth + 1, &format!("vu.state[{key}] = true;"));
+                self.steps(value, out, depth + 1)?;
+                line(out, depth, "}");
+            }
+            "throttle" => {
+                let (rate, scope) = match value {
+                    Value::Object(spec) => (spec.get("rate").and_then(Value::as_str).unwrap_or_default(), spec.get("scope").and_then(Value::as_str).unwrap_or("workload")),
+                    other => (other.as_str().unwrap_or_default(), "workload"),
+                };
+                match (scope, gap(rate)) {
+                    ("user", Some(gap)) => {
+                        let key = quote(&format!("throttle {}", self.site()));
+                        line(out, depth, &format!("// At most {rate} per user (JMeter's Constant Throughput Timer): wait until this user passed here {}ms ago.", gap.round()));
+                        line(out, depth, "{");
+                        line(out, depth + 1, &format!("const wait = ((vu.state[{key}] as number | undefined) ?? 0) + {} - Date.now();", gap.round()));
+                        line(out, depth + 1, "if (wait > 0) await vu.sleep(`${Math.ceil(wait)}ms`);");
+                        line(out, depth + 1, &format!("vu.state[{key}] = Date.now();"));
+                        line(out, depth, "}");
+                    }
+                    _ => self.mark(out, depth, Status::LeftOut, "throttle", &format!("JMeter let all users together pass here at most {rate} (Constant Throughput Timer); a TypeScript flow has no shared limit. A workload's `maxRate` limits a whole flow")),
+                }
+            }
+            "endIfFailed" => self.mark(out, depth, Status::Todo, "endIfFailed", &format!("end the {} here when something in this iteration failed; a TypeScript flow keeps no record of earlier failures: left out", value.as_str().unwrap_or("iteration"))),
+            "include" => self.mark(out, depth, Status::Todo, "include", &format!("the steps of `{}` are not included: convert that file and call its steps here", value.as_str().unwrap_or_default())),
+            other => self.mark(out, depth, Status::Todo, other, &format!("the step `{other}` has no TypeScript form: left out ({})", one_line(&value.to_string()).chars().take(200).collect::<String>())),
+        }
+        Ok(())
+    }
+
+    fn transaction(&self, value: &Value, out: &mut String, depth: usize) -> Result<(), String> {
+        let name = value["name"].as_str().unwrap_or("transaction");
+        // A delay is a pause before the transaction, outside its time.
+        if let Some(delay) = value.get("delay") {
+            line(out, depth, &format!("await vu.sleep({});", self.data(delay)?.print(0, depth * 4 + 15)));
+        }
+        // Pacing: the transaction takes at least this long, from its start to the next step.
+        let pacing = value.get("pacing").map(|pacing| {
+            let fixed = pacing.get("fixed").unwrap_or(pacing);
+            match (millis(fixed), pacing.get("random")) {
+                (Some(ms), _) => Some((ms.to_string(), format!("{ms}ms"))),
+                (None, Some(range)) => match (millis(&range["min"]), millis(&range["max"])) {
+                    (Some(min), Some(max)) if min <= max => Some((format!("{min} + Math.random() * {}", max - min), format!("{min}ms to {max}ms"))),
+                    _ => None,
+                },
+                _ => None,
+            }
+        });
+        let inner = match &pacing {
+            Some(Some(_)) => {
+                line(out, depth, "{");
+                line(out, depth + 1, "const started = Date.now();");
+                depth + 1
+            }
+            Some(None) => {
+                self.mark(out, depth, Status::LeftOut, "transaction pacing", &format!("the pacing {} of transaction \"{name}\": only a fixed or evenly random time can be written", one_line(&value["pacing"].to_string())));
+                depth
+            }
+            None => depth,
+        };
+        line(out, inner, &format!("await vu.transaction({}, async () => {{", self.flat(&value["name"])?));
+        self.nested(Some(name), Some(false), || self.steps(&value["steps"], out, inner + 1))?;
+        line(out, inner, "});");
+        if let Some(Some((target, shown))) = pacing {
+            line(out, inner, &format!("// Pacing: \"{}\" takes at least {shown}, from its start to the next step.", one_line(name)));
+            line(out, inner, &format!("const rest = {target} - (Date.now() - started);"));
+            line(out, inner, "if (rest > 0) await vu.sleep(`${Math.round(rest)}ms`);");
+            line(out, depth, "}");
+        }
+        Ok(())
+    }
+
+    /// A CSV Data Set: the next row into `vu.vars`, from a source the module declares once.
+    fn csv(&self, value: &Value, out: &mut String, depth: usize) -> Result<(), String> {
+        let file = value["file"].as_str().unwrap_or_default();
+        if file.is_empty() || file.contains("${") {
+            self.mark(out, depth, Status::Todo, "csv", &format!("read the next row of the CSV file `{file}` here, whose name is computed: `Object.assign(vu.vars, csv(\"data/name.csv\").next(vu));` with a literal path"));
+            return Ok(());
+        }
+        let mut options = value.as_object().cloned().unwrap_or_default();
+        options.remove("file");
+        let key = format!("{file}\n{}", Value::Object(options.clone()));
+        let known = self.csv.borrow().get(&key).cloned();
+        let constant = match known {
+            Some(constant) => constant,
+            None => {
+                let stem = file.rsplit('/').next().unwrap_or(file).split('.').next().unwrap_or("data");
+                let constant = self.symbol(&format!("{stem} rows"), "rows");
+                let head = format!("const {constant} = csv({}", quote(file));
+                let options = if options.is_empty() { String::new() } else { format!(", {}", config(&Value::Object(options), &BTreeMap::new()).print(0, head.len() + 2)) };
+                self.declarations.borrow_mut().push(format!("{head}{options});\n"));
+                self.csv.borrow_mut().insert(key, constant.clone());
+                constant
+            }
+        };
+        line(out, depth, &format!("Object.assign(vu.vars, {constant}.next(vu));"));
+        Ok(())
+    }
+
+    /// A counter: per user in `vu.state`, which a user keeps between iterations; shared, in the
+    /// module.
+    fn counter(&self, value: &Value, out: &mut String, depth: usize) -> Result<(), String> {
+        let variable = value["variable"].as_str().ok_or("Invalid counter variable")?;
+        let start = value["start"].as_i64().unwrap_or(1);
+        let step = value["step"].as_i64().unwrap_or(1);
+        let max = value["max"].as_i64();
+        let per_user = value["perUser"].as_bool().unwrap_or(true);
+        let reset = value["resetEachIteration"].as_bool().unwrap_or(false);
+        let next = match max {
+            Some(max) => format!("last === undefined || last + {step} > {max} ? {start} : last + {step}"),
+            None => format!("last === undefined ? {start} : last + {step}"),
+        };
+        let target = vars_member(variable);
+        let shown = padded("String(value)".into(), value.get("format"));
+        let range = max.map(|max| format!(" up to {max}, then from {start} again")).unwrap_or_default();
+        if per_user {
+            let key = quote(&format!("counter {variable} {}", self.site()));
+            line(out, depth, &format!("// Counter \"{variable}\": from {start} by {step}{range}; each user counts on its own{}.", if reset { ", from the start in each iteration" } else { "" }));
+            line(out, depth, "{");
+            if reset {
+                line(out, depth + 1, &format!("const kept = vu.state[{key}] as [number, number] | undefined;"));
+                line(out, depth + 1, "const last = kept && kept[0] === vu.iteration ? kept[1] : undefined;");
+                line(out, depth + 1, &format!("const value = {next};"));
+                line(out, depth + 1, &format!("vu.state[{key}] = [vu.iteration, value];"));
+            } else {
+                line(out, depth + 1, &format!("const last = vu.state[{key}] as number | undefined;"));
+                line(out, depth + 1, &format!("const value = {next};"));
+                line(out, depth + 1, &format!("vu.state[{key}] = value;"));
+            }
+            line(out, depth + 1, &format!("{target} = {shown};"));
+            line(out, depth, "}");
+        } else {
+            let shared = self.symbol(&format!("{variable} counter"), "counter");
+            self.declarations.borrow_mut().push(format!("// The count of counter \"{variable}\", shared by the users that run in one JavaScript runtime.\nlet {shared}: number | undefined;\n"));
+            self.mark(out, depth, Status::Approximated, "counter", &format!("JMeter shares counter \"{variable}\" between all users; here only the users of one engine worker share it, so with more workers values repeat"));
+            line(out, depth, "{");
+            line(out, depth + 1, &format!("const last = {shared};"));
+            line(out, depth + 1, &format!("const value = {next};"));
+            line(out, depth + 1, &format!("{shared} = value;"));
+            line(out, depth + 1, &format!("{target} = {shown};"));
+            line(out, depth, "}");
+        }
+        Ok(())
+    }
+
+    /// Random, weighted, round-robin and switch controllers: one option each time.
+    fn choose(&self, value: &Value, out: &mut String, depth: usize) -> Result<(), String> {
+        let options = value["options"].as_array().ok_or("Invalid choose options")?;
+        if options.is_empty() {
+            return Ok(());
+        }
+        let count = options.len();
+        let by = value["by"].as_str().unwrap_or("random");
+        line(out, depth, "{");
+        let inner = depth + 1;
+        let mut tests: Vec<String> = (0..count).map(|i| format!("choice === {i}")).collect();
+        match by {
+            "weight" => {
+                let weights: Vec<f64> = options.iter().map(|o| o["weight"].as_f64().unwrap_or(1.0)).collect();
+                let total: f64 = weights.iter().sum();
+                line(out, inner, &format!("const draw = Math.random() * {total};"));
+                let mut sum = 0.0;
+                tests = weights.iter().map(|w| { sum += w; format!("draw < {sum}") }).collect();
+            }
+            "roundRobin" => {
+                let key = quote(&format!("interleave {}", self.site()));
+                line(out, inner, "// In turn, per user: vu.state keeps the last one.");
+                line(out, inner, &format!("const choice = (((vu.state[{key}] as number | undefined) ?? -1) + 1) % {count};"));
+                line(out, inner, &format!("vu.state[{key}] = choice;"));
+            }
+            "switch" | "value" => {
+                let names = options.iter().map(|o| self.text(o["when"].as_str().unwrap_or_default())).collect::<Result<Vec<_>, _>>()?;
+                line(out, inner, &format!("const value = String({});", self.text(value["value"].as_str().unwrap_or_default())?));
+                let found = format!("[{}].indexOf(value)", names.join(", "));
+                // JMeter's Switch Controller: a number is the child's index, the first when out of range.
+                let index = if by == "switch" { format!("/^\\d+$/.test(value) ? (Number(value) < {count} ? Number(value) : 0) : {found}") } else { found };
+                match options.iter().position(|o| o["default"] == true) {
+                    Some(default) => {
+                        line(out, inner, &format!("const found = {index};"));
+                        line(out, inner, &format!("const choice = found < 0 ? {default} : found;"));
+                    }
+                    None => line(out, inner, &format!("const choice = {index};")),
+                }
+            }
+            _ => line(out, inner, &format!("const choice = Math.floor(Math.random() * {count});")),
+        }
+        for (i, (option, test)) in options.iter().zip(&tests).enumerate() {
+            line(out, inner, &format!("{}if ({test}) {{", if i == 0 { "" } else { "} else " }));
+            self.steps(&option["steps"], out, inner + 1)?;
+        }
+        line(out, inner, "}");
+        line(out, depth, "}");
+        Ok(())
+    }
+}
+
+/// `value` padded with zeros to the length of a `000` format.
+fn padded(value: String, format: Option<&Value>) -> String {
+    match format.and_then(Value::as_str).filter(|f| !f.is_empty() && f.chars().all(|c| c == '0')) {
+        Some(format) => format!("{value}.padStart({}, \"0\")", format.len()),
+        None => value,
+    }
+}
+
+enum Pre {
+    /// A plan script that runs before the request.
+    Script(String),
+    /// A comment about what is not in the TypeScript.
+    Note(String),
 }
 
 struct Request {
     /// `vu.get("/path"` up to the options.
     head: String,
     options: Option<Code>,
-    /// Scripts that run before it.
-    prelude: Vec<String>,
+    /// What stands before it: scripts, and comments.
+    prelude: Vec<Pre>,
 }
 impl Request {
     fn call(&self, depth: usize, used: usize) -> String {
@@ -472,23 +1197,35 @@ impl Request {
         }
     }
     fn statement(&self, out: &mut String, depth: usize) {
-        for code in &self.prelude {
-            line(out, depth, "{");
-            line(out, depth + 1, VARS);
-            line(out, depth + 1, code);
-            line(out, depth, "}");
+        for pre in &self.prelude {
+            match pre {
+                Pre::Script(code) => {
+                    line(out, depth, "{");
+                    line(out, depth + 1, VARS);
+                    line(out, depth + 1, code);
+                    line(out, depth, "}");
+                }
+                Pre::Note(text) => line(out, depth, text),
+            }
         }
         line(out, depth, &format!("await {};", self.call(depth, 7)));
     }
 }
 
-/// A plan, given as data, as a TypeScript project file (`breaktest.config.ts`).
+/// A plan, given as data, as a TypeScript project file (`breaktest.config.ts`). What has no
+/// TypeScript form is written as a marked comment (see [`emit_project`]).
 pub fn emit(plan: &Value) -> Result<String, String> {
-    emit_with(plan, None)
+    emit_with(plan, None, &Hints::default()).map(|emitted| emitted.source)
+}
+
+/// A plan as a TypeScript project file, with every place the TypeScript does not say what the
+/// plan said: a `TODO(bt import)` or `REVIEW(bt import)` comment there, and a [`Manual`] entry.
+pub fn emit_project(plan: &Value, hints: &Hints) -> Result<Emitted, String> {
+    emit_with(plan, None, hints)
 }
 
 /// The project file, or with `module` the flow module whose one flow is exported by that name.
-fn emit_with(plan: &Value, module: Option<&str>) -> Result<String, String> {
+fn emit_with(plan: &Value, module: Option<&str>, hints: &Hints) -> Result<Emitted, String> {
     // The plan as the model has it: defaults filled in, and every value of the type it has.
     let root = serde_json::to_value(bt_plan::json::decode(plan)?).map_err(|e| e.to_string())?;
     let flows = root["flows"].as_object().ok_or("Plan has no flows")?;
@@ -505,12 +1242,15 @@ fn emit_with(plan: &Value, module: Option<&str>) -> Result<String, String> {
     let names: BTreeMap<String, String> = flows.keys().enumerate().map(|(i, key)| (key.clone(), module.map(str::to_owned).unwrap_or_else(|| symbol(key, &format!("flow{i}"), &mut taken)))).collect();
     let mut emitter = Emitter {
         header_sets: BTreeMap::new(), layers: BTreeMap::new(), headers, fragments: BTreeMap::new(), shared: &root["shared"]["transactions"],
+        hints, taken: RefCell::new(taken), notes: RefCell::default(), path: RefCell::default(), declarations: RefCell::default(), csv: RefCell::default(),
+        untranslated: RefCell::default(), pending: RefCell::default(), sites: Cell::new(0), loops: Cell::new(0), direct: Cell::new(false),
+        fragment: RefCell::default(), cyclic: cyclic_calls(&root["shared"]["transactions"]),
     };
     // A header set with a variable in it is written into its requests instead.
     for (key, set) in headers.into_iter().flatten() {
         let mut inside = BTreeSet::new();
         templates(&set.to_string(), &mut inside);
-        let constant = inside.is_empty().then(|| symbol(key, "headers", &mut taken));
+        let constant = inside.is_empty().then(|| emitter.symbol(key, "headers"));
         emitter.header_sets.insert(key.clone(), constant);
     }
     emitter.layers = layers(&root, &emitter.header_sets);
@@ -536,34 +1276,27 @@ fn emit_with(plan: &Value, module: Option<&str>) -> Result<String, String> {
         constants.push_str(&format!("const {constant} = {};\n", Code::Headers(members).print(0, constant.len() + 9)));
     }
     for key in transactions.into_iter().flatten().map(|(key, _)| key) {
-        let function = symbol(key, "shared", &mut taken);
+        let function = emitter.symbol(key, "shared");
         emitter.fragments.insert(key.clone(), function);
     }
 
-    let imports = match (module, emitter.fragments.is_empty()) {
-        (None, true) => "defineProject, flow",
-        (None, false) => "defineProject, flow, type VU",
-        (Some(_), true) => "flow",
-        (Some(_), false) => "flow, type VU",
-    };
-    let mut out = format!("import {{ {imports} }} from \"breaktest\";\n");
-    if !constants.is_empty() {
-        out.push_str("\n// Headers the recorded requests share.\n");
-        out.push_str(&constants);
-    }
+    // The functions and flows first: what they need at the top of the module shows meanwhile.
+    let mut body = String::new();
     for (key, function) in &emitter.fragments {
         let fragment = &emitter.shared[key];
-        out.push_str(&format!("\nasync function {function}(vu: VU) {{\n"));
-        emitter.steps(&fragment["steps"], &mut out, 1)?;
-        out.push_str("}\n");
+        body.push_str(&format!("\nasync function {function}(vu: VU) {{\n"));
+        *emitter.fragment.borrow_mut() = Some(key.clone());
+        emitter.nested(Some(key.as_str()), Some(false), || emitter.steps(&fragment["steps"], &mut body, 1))?;
+        *emitter.fragment.borrow_mut() = None;
+        body.push_str("}\n");
     }
-    cycles(&root["shared"]["transactions"])?;
     for (id, flow) in flows {
         let mut options = flow.as_object().cloned().ok_or("Invalid flow")?;
         let steps = options.remove("steps").unwrap_or(Value::Array(vec![]));
         let setup = options.remove("setup");
         let teardown = options.remove("teardown");
         let name = options.remove("name").unwrap_or(Value::String(id.clone()));
+        let label = name.as_str().unwrap_or(id).to_owned();
         let mut members = vec![(Some("name".to_owned()), emitter.data(&name)?)];
         for (key, value) in &options {
             // Configuration is read before a flow runs: its templates stay as they are.
@@ -571,19 +1304,44 @@ fn emit_with(plan: &Value, module: Option<&str>) -> Result<String, String> {
         }
         for (key, lifecycle) in [("setup", setup), ("teardown", teardown)] {
             if let Some(steps) = lifecycle.filter(|v| v.as_array().is_some_and(|a| !a.is_empty())) {
-                let mut body = format!("{key}: async (vu) => {{\n");
-                emitter.steps(&steps, &mut body, 1)?;
-                body.push('}');
-                members.push((None, Code::Text(body)));
+                let mut code = format!("{key}: async (vu) => {{\n");
+                emitter.nested(Some(format!("{label} {key}").as_str()), Some(false), || emitter.steps(&steps, &mut code, 1))?;
+                code.push('}');
+                members.push((None, Code::Text(code)));
             }
         }
         let head = format!("export const {} = flow(", names[id]);
-        out.push_str(&format!("\n{head}{}, async (vu) => {{\n", Code::Object(members).print(0, head.len() + 16)));
-        emitter.steps(&steps, &mut out, 1)?;
-        out.push_str("});\n");
+        body.push_str(&format!("\n{head}{}, async (vu) => {{\n", Code::Object(members).print(0, head.len() + 16)));
+        emitter.nested(Some(&label), Some(false), || emitter.steps(&steps, &mut body, 1))?;
+        body.push_str("});\n");
     }
+
+    let mut imports = vec![if module.is_none() { "defineProject, flow" } else { "flow" }];
+    if !emitter.csv.borrow().is_empty() {
+        imports.push("csv");
+    }
+    if !emitter.fragments.is_empty() {
+        imports.push("type VU");
+    }
+    let mut out = format!("import {{ {} }} from \"breaktest\";\n", imports.join(", "));
+    if !hints.comments.is_empty() {
+        out.push('\n');
+        for comment in &hints.comments {
+            line(&mut out, 0, &format!("// {}{}", comment.status.marker(), one_line(&comment.reason)));
+        }
+    }
+    if !constants.is_empty() {
+        out.push_str("\n// Headers the recorded requests share.\n");
+        out.push_str(&constants);
+    }
+    for declaration in emitter.declarations.borrow().iter() {
+        out.push('\n');
+        out.push_str(declaration);
+    }
+    out.push_str(&body);
+    let manual = hints.comments.iter().cloned().chain(emitter.notes.take()).collect();
     if module.is_some() {
-        return Ok(out);
+        return Ok(Emitted { source: out, manual });
     }
     let mut project = root.as_object().cloned().unwrap();
     for key in ["version", "flows", "shared", "include"] {
@@ -596,7 +1354,7 @@ fn emit_with(plan: &Value, module: Option<&str>) -> Result<String, String> {
     }
     ordered.extend(project);
     out.push_str(&format!("\nexport default defineProject({});\n", config(&Value::Object(ordered), &names).print(0, 29)));
-    Ok(out)
+    Ok(Emitted { source: out, manual })
 }
 
 /// Configuration as data; a `flow:` field names the flow's constant.
@@ -695,8 +1453,10 @@ fn collapse(names: &[String], layers: &BTreeMap<String, Vec<String>>) -> Vec<Str
     out
 }
 
-/// A shared transaction that calls itself would never end as a function either.
-fn cycles(shared: &Value) -> Result<(), String> {
+/// The calls between shared transactions to leave out so that none of them calls itself, by
+/// way of others or directly: in the plan's order, each call back to a transaction that is
+/// still calling.
+fn cyclic_calls(shared: &Value) -> BTreeSet<(String, String)> {
     fn calls(value: &Value, found: &mut Vec<String>) {
         match value {
             Value::Object(fields) => {
@@ -709,23 +1469,30 @@ fn cycles(shared: &Value) -> Result<(), String> {
             _ => {}
         }
     }
-    fn visit(key: &str, shared: &Value, path: &mut Vec<String>) -> Result<(), String> {
-        if path.iter().any(|seen| seen == key) {
-            return Err(format!("Shared transaction {key} calls itself"));
-        }
-        path.push(key.to_owned());
+    /// `calling` holds the transactions being visited (true) and those done (false).
+    fn visit(key: &str, shared: &Value, calling: &mut BTreeMap<String, bool>, cyclic: &mut BTreeSet<(String, String)>) {
+        calling.insert(key.to_owned(), true);
         let mut found = Vec::new();
         calls(&shared[key], &mut found);
-        for next in found {
-            visit(&next, shared, path)?;
+        for target in found {
+            match calling.get(&target) {
+                Some(true) => {
+                    cyclic.insert((key.to_owned(), target));
+                }
+                Some(false) => {}
+                None if shared.get(&target).is_some() => visit(&target, shared, calling, cyclic),
+                None => {}
+            }
         }
-        path.pop();
-        Ok(())
+        calling.insert(key.to_owned(), false);
     }
+    let (mut calling, mut cyclic) = (BTreeMap::new(), BTreeSet::new());
     for key in shared.as_object().into_iter().flatten().map(|(key, _)| key) {
-        visit(key, shared, &mut Vec::new())?;
+        if !calling.contains_key(key) {
+            visit(key, shared, &mut calling, &mut cyclic);
+        }
     }
-    Ok(())
+    cyclic
 }
 
 #[cfg(test)]
@@ -787,6 +1554,13 @@ mod tests {
     fn rejects_after_scripts_instead_of_silently_changing_verdict() {
         let source = json!({"version": 3, "name": "X", "flows": {"x": {"steps": [{"request": {"path": "/", "after": [{"code": "response.ok = true;"}]}}]}}});
         assert!(emit(&source).is_err());
+    }
+    /// A recording writes a literal `${` as `$${`: it is sent as recorded, not read as a variable.
+    #[test]
+    fn recorded_template_text_stays_literal() {
+        let source = json!({"version": 3, "name": "X", "flows": {"x": {"steps": [{"request": {"method": "POST", "path": "/a", "body": "price $${total} for ${user}"}}]}}});
+        let output = emit(&source).unwrap();
+        assert!(output.contains(r#"body: `price \${total} for ${vu.vars.user}`"#), "{output}");
     }
     #[test]
     fn a_recording_reads_as_written_by_hand() {

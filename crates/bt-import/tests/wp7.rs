@@ -195,7 +195,10 @@ fn counters_reset_each_iteration_and_user_parameters_are_set() {
     assert_eq!(steps[1], json!({ "set": { "currency": "EUR", "country": "NL" } }));
     let pages = &steps[2]["repeat"]["steps"];
     assert_eq!(pages[0]["counter"], json!({ "variable": "page", "perUser": true, "start": 1, "step": 1, "resetEachIteration": true }));
-    assert_eq!(pages[1]["request"]["path"], "/list?page=${page}&cur=${currency}&c=${country}&m=${email}");
+    // The counter that is not converted says so where it stood.
+    assert_eq!(pages[1]["enabled"], false);
+    assert!(pages[1]["group"]["name"].as_str().unwrap().starts_with("CounterConfig \"Computed\", not converted: the start `${first}`"), "{}", pages[1]);
+    assert_eq!(pages[2]["request"]["path"], "/list?page=${page}&cur=${currency}&c=${country}&m=${email}");
     let tally = |class: &str| tally(&imported, class);
     assert_eq!((tally("CounterConfig").converted, tally("CounterConfig").review), (1, 1), "a computed start is left for review");
     assert_eq!((tally("UserParameters").converted, tally("CSVDataSet").converted), (1, 1), "{:?}", imported.report.review);

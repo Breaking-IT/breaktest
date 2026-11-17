@@ -36,21 +36,48 @@ pub fn import_typescript_beside(source: &Path) -> Result<(PathBuf, Imported), St
     Ok((out.join("breaktest.config.ts"), imported))
 }
 
-/// Converts supported JMX semantics to a structured TypeScript project. Unsupported flow
-/// steps/hooks fail before creating the destination, preserving the original JMX untouched.
+/// Converts a JMX into a TypeScript project in `out`, which must not exist. What TypeScript
+/// cannot say as the JMX did is written as code that runs, or left out, with a `TODO(bt import)`
+/// or `REVIEW(bt import)` comment at its place and an entry in the report's `manual`; the import
+/// fails only for a JMX it cannot read.
 pub fn import_typescript(source: &Path, out: &Path) -> Result<Imported, String> {
     if out.exists() { return Err(format!("{} exists; give a new folder", out.display())); }
     let read = jmx::read(source)?;
     let name = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Imported".into());
-    let imported = convert(&read, source.parent(), &name);
-    let typescript = bt_recorder::typescript::emit(&imported.plan)?;
+    let mut imported = convert(&read, source.parent(), &name);
+    if imported.report.flows == 0 {
+        return Err(format!("{} has no enabled thread group: there is no flow to convert", source.display()));
+    }
+    let hints = hints(&imported);
+    let emitted = bt_recorder::typescript::emit_project(&imported.plan, &hints)?;
+    imported.report.manual = emitted.manual;
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
-    std::fs::write(out.join("breaktest.config.ts"), typescript).map_err(|e| e.to_string())?;
+    std::fs::write(out.join("breaktest.config.ts"), emitted.source).map_err(|e| e.to_string())?;
     for (relative, bytes) in &imported.files {
+        // A script's stand-in for a YAML plan: the TypeScript says what is left to translate.
+        if hints.scripts.contains_key(relative) {
+            continue;
+        }
         let path = out.join(relative);
         if let Some(parent) = path.parent() { std::fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
         std::fs::write(path, bytes).map_err(|e| e.to_string())?;
     }
     std::fs::write(out.join("import-report.json"), serde_json::to_vec_pretty(&imported.report).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     Ok(imported)
+}
+
+/// What the TypeScript printer needs to know beyond the plan: where each script came from, and
+/// what was left out outside the flows.
+pub fn hints(imported: &Imported) -> bt_recorder::typescript::Hints {
+    let scripts = imported
+        .report
+        .scripts
+        .iter()
+        .map(|script| {
+            let stem = script.file.rsplit_once('.').map(|(stem, _)| stem.trim_end_matches(".jmeter")).unwrap_or(&script.file);
+            let hint = bt_recorder::typescript::ScriptHint { original: script.file.clone(), language: script.language.clone(), lines: script.lines, element: script.element.clone(), name: script.name.clone() };
+            (format!("{stem}.js"), hint)
+        })
+        .collect();
+    bt_recorder::typescript::Hints { scripts, comments: imported.comments.clone() }
 }
