@@ -244,7 +244,7 @@ export default flow({ name: "Orders" }, async (vu) => {
     },
   });
   const ids: string[] = list.extracted.ids;
-  log.info(`${ids.length} orders, first ${list.extracted.first}`);
+  logs.info(`${ids.length} orders, first ${list.extracted.first}`);
   for (const id of ids) {
     await vu.get(`/api/orders/${id}`);
   }
@@ -355,7 +355,7 @@ export default flow({ name: "Control" }, async (vu) => {
     vu.get("/api/home"),
     vu.get("/api/cart"),
   ], { concurrency: 6 });
-  log.info(`home ${home.status}, cart ${cart.status}, products ${total}`);
+  logs.info(`home ${home.status}, cart ${cart.status}, products ${total}`);
 
   // A branch with several steps is a callback.
   await vu.parallel([
@@ -370,7 +370,7 @@ export default flow({ name: "Control" }, async (vu) => {
   const result = await vu.retry({ times: 2, wait: "1s", backoff: 2 }, async () => {
     return vu.get("/api/flaky", { check: { status: 200 } });
   });
-  if (!result.ok) log.warn(result.error.message);
+  if (!result.ok) logs.warn(result.error.message);
 
   if (total === 0) vu.stop("iteration");
 });
@@ -386,7 +386,7 @@ export default flow({ name: "Control" }, async (vu) => {
 - The flow's `onError` is `"stop"` (default: a failed check or a transport error ends the iteration),
   `"continue"`, `"stopUser"` or `"stopTest"`; `bt run --on-error` overrides it for one run.
 - Plain `if`, `for`, `while`, `try` and helper functions work. `Promise.all()` is ordinary
-  JavaScript composition: use `vu.parallel` for concurrency the engine owns. `log.info(...)`, `log.warn(...)`, and `log.error(...)`
+  JavaScript composition: use `vu.parallel` for concurrency the engine owns. `logs.info(...)`, `logs.warn(...)`, and `logs.error(...)`
   write to the engine log from a flow.
 
 ### Background work
