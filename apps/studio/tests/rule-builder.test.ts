@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { parse } from 'yaml';
 import { allMatches, engineRegex } from '../src/lib/engine-regex.ts';
 import { jsonText, numberText, parseJson, queryJson } from '../src/lib/json-path.ts';
-import { defaultStatusProblem, describeCheck, describeExtractor, headersText, lastSampleFor, previewCheck, previewExtractor, responseFromRecorded, responseFromSample, type PreviewResponse } from '../src/lib/rule-preview.ts';
+import { defaultStatusProblem, describeCheck, describeExtractor, headersText, lastSampleFor, listUse, previewCheck, previewExtractor, responseFromRecorded, responseFromSample, type PreviewResponse } from '../src/lib/rule-preview.ts';
 import { assertionFromDraft, boundaryFor, draftFromAssertion, draftFromExtractor, emptyAssertDraft, expressionFor, extractorFromDraft, fixDraft, proposeAssertion, proposeExtractor, type PickedPart } from '../src/lib/rule-builder.ts';
 import { literalAccess, tsLiteralUses, tsUseVariable, yamlLiteralUses, yamlUseVariable } from '../src/lib/literal-use.ts';
 import { clickInHead, clickInJson, headText, marksFor, segments, toShown } from '../src/lib/pick-view.ts';
@@ -389,4 +389,34 @@ test('TypeScript: later requests that send the value, and one edit to vu.vars', 
   assert.throws(() => tsUseVariable(FLOW, 'other', login, 't-0a11', 'token'), /changed/);
   // A request after which nothing sends it.
   assert.deepEqual(tsLiteralUses(FLOW, requestNode(FLOW, 2), 't-0a11'), []);
+});
+
+test('extractor preview in TypeScript: all matches are a list, as code indexes it', () => {
+  const all = previewExtractor('items', { jsonpath: '$.items[*].sku', which: 'all' }, json, 'typescript');
+  assert.deepEqual(all.list, ['A1', 'B2']);
+  assert.equal(all.problem, null);
+  // `match: "all"` is the same; nothing found gives [default] or [].
+  assert.deepEqual(previewExtractor('items', { jsonpath: '$.items[*].sku', match: 'all' }, json, 'typescript').list, ['A1', 'B2']);
+  assert.deepEqual(previewExtractor('items', { jsonpath: '$.none[*]', which: 'all', default: 'none' }, json, 'typescript').list, ['none']);
+  const empty = previewExtractor('items', { jsonpath: '$.none[*]', which: 'all', required: false }, json, 'typescript');
+  assert.deepEqual(empty.list, []); assert.equal(empty.problem, null);
+  assert.match(previewExtractor('items', { jsonpath: '$.none[*]', which: 'all' }, json, 'typescript').problem!, /found nothing/);
+  // YAML keeps one value per line; other extractors have no list.
+  assert.equal(previewExtractor('items', { jsonpath: '$.items[*].sku', which: 'all' }, json).list, null);
+  assert.equal(previewExtractor('items', { jsonpath: '$.items[*].sku', which: 'all' }, json).value, 'A1\nB2');
+  assert.equal(previewExtractor('sku', { jsonpath: '$.items[*].sku' }, json, 'typescript').list, null);
+  const use = listUse('items');
+  assert.equal(use.element(0), 'vu.vars.items[0]');
+  assert.equal(use.element(9), 'vu.vars.items[9]');
+  assert.match(use.hint, /vu\.vars\.items\[0\] is the first match, vu\.vars\.items\.length the count; for \(const value of vu\.vars\.items\)/);
+  assert.equal(listUse('my-items').element(1), 'vu.vars["my-items"][1]');
+});
+
+test('the builder keeps which: all, also written as match: all', () => {
+  for (const e of [{ jsonpath: '$.a[*]', which: 'all' }, { jsonpath: '$.a[*]', match: 'all' }]) {
+    const draft = draftFromExtractor('items', e);
+    assert.equal(draft.which, 'all');
+    assert.equal(extractorFromDraft(draft).which, 'all');
+  }
+  assert.match(describeExtractor('items', { jsonpath: '$.a[*]', which: 'all' }), /all matches/);
 });

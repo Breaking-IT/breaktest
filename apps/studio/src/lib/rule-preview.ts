@@ -187,8 +187,12 @@ export type ExtractPreview = {
   which: "first" | "random" | "all" | number;
   /** The index in `found` of the value taken (null with `all`, `random` or nothing found). */
   chosen: number | null;
-  /** What the variable gets; null when it is left unset (or as it was). */
+  /** What the variable gets; null when it is left unset (or as it was). With `all` in YAML the
+   * matches one per line; in TypeScript see `list`. */
   value: string | null;
+  /** In TypeScript, an extractor with `all` stores an array: every match in order, `[default]`
+   * or `[]` when nothing matched. Null otherwise. */
+  list: string[] | null;
   usedDefault: boolean;
   /** The request fails: nothing found, no default, required. */
   problem: string | null;
@@ -279,7 +283,7 @@ function domValues(e: Extractor, kind: "css" | "xpath", text: string): { found: 
 /** What the extractor `name` takes from `response`, as the engine would. */
 export function previewExtractor(name: string, e: Extractor, response: PreviewResponse, dialect: Dialect = "yaml"): ExtractPreview {
   const kind = extractorKind(e), input = extractorInput(e), take = which(e);
-  const base: ExtractPreview = { found: [], which: take, chosen: null, value: null, usedDefault: false, problem: null, error: null, unavailable: null, notes: [] };
+  const base: ExtractPreview = { found: [], which: take, chosen: null, value: null, list: null, usedDefault: false, problem: null, error: null, unavailable: null, notes: [] };
   const what = `${kind === "whole" ? "a value" : kind === "boundary" ? `boundaries \`${e.boundary?.left ?? ""}\` … \`${e.boundary?.right ?? ""}\`` : `${kind === "jsonpath" ? "JSONPath" : kind === "css" ? "CSS selector" : kind === "xpath" ? "XPath" : kind} \`${e[kind as "regex"]}\``} in ${describeInput(input) === "body" ? "the body" : `the ${describeInput(input)}`}`;
   let found: FoundValue[] = [];
   if (kind === "header") {
@@ -353,7 +357,19 @@ export function previewExtractor(name: string, e: Extractor, response: PreviewRe
   const required = e.required ?? (e.default === undefined || e.default === null);
   const problem = value === null && required ? `extractor \`${name}\` found nothing: ${what}` : null;
   if (take === "random" && found.length > 1) base.notes.push(`One of the ${found.length} matches is taken at random each time.`);
-  return { ...base, found, chosen, value, usedDefault, problem };
+  const list = dialect === "typescript" && take === "all" ? (found.length ? found.map((f) => f.value) : value !== null ? [value] : []) : null;
+  return { ...base, found, chosen, value, list, usedDefault, problem };
+}
+
+/** How code reads an all-match variable in TypeScript: the expression of each element as the
+ * preview lists them, and a hint with the exact expressions for the first element, the count and
+ * a loop. */
+export function listUse(name: string): { element: (index: number) => string; hint: string } {
+  const ref = /^[A-Za-z_$][\w$]*$/.test(name) ? `vu.vars.${name}` : `vu.vars[${JSON.stringify(name)}]`;
+  return {
+    element: (index) => `${ref}[${index}]`,
+    hint: `${ref}[0] is the first match, ${ref}.length the count; for (const value of ${ref}) { … } goes through them.`,
+  };
 }
 
 // ---- Checks --------------------------------------------------------------------------------

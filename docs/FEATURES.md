@@ -806,6 +806,9 @@ extract:
   ids: {jsonpath: '$.items[*].id', which: all}          # one value per line, for forEach
 ```
 `match` is the older spelling of `which`.
+In a TypeScript flow `which: "all"` gives an array instead (`vu.vars.ids[0]`, `vu.vars.ids.length`),
+without numbered names; see docs/typescript/EXECUTION-CONTRACT.md, "All matches". YAML plans keep
+the joined value.
 
 ### Template: several groups in one value
 JMeter: Regular Expression Extractor "Template" (`$1$,$2$`)

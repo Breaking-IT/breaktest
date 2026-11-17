@@ -6,6 +6,7 @@
 // The module does not import the declaration texts: the worker reads them with Vite's `?raw`
 // (ts-declarations.ts), the tests read them from disk, and both hand them to `createTsService`.
 import ts from "typescript";
+import { extractorNames, varsDeclaration } from "./list-vars.ts";
 
 export type Declarations = {
   /** The standard library: `lib.es5.d.ts` … `lib.es2022.d.ts` by file name. */
@@ -20,6 +21,8 @@ export const PROJECT = "/project";
 const LIB = "/lib";
 const TYPES = "/types/breaktest";
 const SHIM = "/types/shim.d.ts";
+/** The project's all-match variables as `string[]` (list-vars.ts), rebuilt as its files change. */
+const VARS = "/types/vars.d.ts";
 
 /** `Console` is a DOM/Node type; the declarations use it for `vu.log`, and no DOM library is loaded. */
 const SHIM_TEXT = `interface Console { debug(...data: any[]): void; info(...data: any[]): void; log(...data: any[]): void; warn(...data: any[]): void; error(...data: any[]): void }
@@ -113,14 +116,19 @@ export function createTsService(decl: Declarations) {
     [SHIM, SHIM_TEXT],
     ...Object.entries(decl.libs).map(([name, text]) => [`${LIB}/${name}`, text] as [string, string]),
   ]);
-  const roots = [`${TYPES}/index.d.ts`, `${TYPES}/native.d.ts`, SHIM];
+  const roots = [`${TYPES}/index.d.ts`, `${TYPES}/native.d.ts`, SHIM, VARS];
+  // The declaration of the all-match variables: its text and version, and per project file the
+  // extractors found in the version last scanned. Scanned before a query, only when files changed.
+  const vars = { text: varsDeclaration([]), version: 1, dirty: false };
+  const scanned = new Map<string, { version: number; names: [string, boolean][] }>();
+  fixed.set(VARS, vars.text);
   const dirs = new Set<string>(["/", PROJECT, LIB, "/types", TYPES]);
   const read = (file: string) => files.get(file)?.text ?? fixed.get(file);
 
   const host: ts.LanguageServiceHost = {
     getCompilationSettings: () => compilerOptions,
     getScriptFileNames: () => [...roots, ...sources],
-    getScriptVersion: (file) => { const e = files.get(file); return e ? String(e.version) : "0"; },
+    getScriptVersion: (file) => { const e = files.get(file); return e ? String(e.version) : file === VARS ? String(vars.version) : "0"; },
     getScriptSnapshot: (file) => {
       const e = files.get(file);
       if (e) return (e.snapshot ??= new Snapshot(e.text));
@@ -143,7 +151,30 @@ export function createTsService(decl: Declarations) {
     if (e) { if (e.text === text) return false; e.text = text; e.version++; e.snapshot = undefined; }
     else files.set(file, { text, version: 1 });
     sources = [...files.keys()].filter(isSource);
+    vars.dirty = true;
     return true;
+  };
+  /** Brings the declaration of the all-match variables up to date with the project's files. The
+   * files come parsed from the service's own program, so an edit is not parsed twice; a file is
+   * walked again only when its version changed. */
+  const syncVars = () => {
+    if (!vars.dirty) return;
+    vars.dirty = false;
+    const program = service.getProgram();
+    const found: [string, boolean][] = [];
+    for (const file of sources) {
+      const version = files.get(file)!.version;
+      let s = scanned.get(file);
+      if (!s || s.version !== version) {
+        const source = program?.getSourceFile(file);
+        s = { version, names: source ? extractorNames(source) : [] };
+        scanned.set(file, s);
+      }
+      found.push(...s.names);
+    }
+    for (const file of [...scanned.keys()]) if (!files.has(file)) scanned.delete(file);
+    const text = varsDeclaration(found);
+    if (text !== vars.text) { vars.text = text; vars.version++; fixed.set(VARS, text); }
   };
 
   return {
@@ -161,12 +192,16 @@ export function createTsService(decl: Declarations) {
       const names = new Set(keep);
       for (const file of [...files.keys()]) if (!names.has(file)) files.delete(file);
       sources = [...files.keys()].filter(isSource);
+      vars.dirty = true;
     },
     text: (file: string) => files.get(file)?.text,
     has: (file: string) => files.has(file),
     files: () => [...files.keys()],
+    /** The declaration of the project's all-match variables, as the type checker sees it. */
+    varsDeclaration: () => { syncVars(); return vars.text; },
 
     complete(file: string, pos: number, explicit: boolean, trigger?: string): Completions | null {
+      syncVars();
       const options: ts.GetCompletionsAtPositionOptions = {
         includeCompletionsForModuleExports: true,
         includeCompletionsWithInsertText: true,
@@ -193,6 +228,7 @@ export function createTsService(decl: Declarations) {
     },
 
     details(file: string, pos: number, name: string, source?: string, data?: unknown): Details | null {
+      syncVars();
       const d = service.getCompletionEntryDetails(file, pos, name, {}, source, { includeCompletionsForModuleExports: true, quotePreference: "double" }, data as ts.CompletionEntryData | undefined);
       if (!d) return null;
       const edits: Edit[] = [];
@@ -204,6 +240,7 @@ export function createTsService(decl: Declarations) {
     },
 
     hover(file: string, pos: number): Hover | null {
+      syncVars();
       const q = service.getQuickInfoAtPosition(file, pos);
       if (!q) return null;
       return { start: q.textSpan.start, length: q.textSpan.length, display: flatten(q.displayParts), documentation: flatten(q.documentation), tags: tagsOf(q.tags) };
@@ -211,6 +248,7 @@ export function createTsService(decl: Declarations) {
 
     /** Syntax and type errors of one file, positions in its text. */
     diagnostics(file: string): Problem[] {
+      syncVars();
       if (!files.has(file)) return [];
       const out: Problem[] = [];
       const add = (list: readonly ts.Diagnostic[], syntax: boolean) => {
@@ -230,6 +268,7 @@ export function createTsService(decl: Declarations) {
     },
 
     signature(file: string, pos: number, retrigger = false): Signature | null {
+      syncVars();
       const help = service.getSignatureHelpItems(file, pos, { triggerReason: retrigger ? { kind: "retrigger" } : { kind: "invoked" } });
       if (!help) return null;
       return {

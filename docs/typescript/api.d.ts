@@ -22,7 +22,8 @@ declare module "breaktest" {
         readonly status: number;
         /** Native HTTP duration in milliseconds, excluding after(). */
         readonly duration: number;
-        readonly extracted: { readonly [K in keyof E]: string | undefined };
+        /** `string[]` for an extractor with `which: "all"`; see EXECUTION-CONTRACT.md. */
+        readonly extracted: { readonly [K in keyof E]: E[K] extends { which: "all" } | { match: "all" } ? string[] : string | undefined };
         header(name: string): string | undefined;
         text(): string;
         /** Type parameter is not runtime schema validation. */
