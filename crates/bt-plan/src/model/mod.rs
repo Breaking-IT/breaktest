@@ -37,7 +37,9 @@ pub type Map<V> = IndexMap<String, V>;
 pub struct Plan {
     /// Format version. This is version 3.
     pub version: u32,
+    /// Project display name.
     pub name: String,
+    /// Optional project description.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// Not supported: the list of files of a project in the old text format. A TypeScript
@@ -57,13 +59,12 @@ pub struct Plan {
     /// What flows share: header sets and transactions.
     #[serde(default, skip_serializing_if = "Shared::is_empty")]
     pub shared: Shared,
-    /// What a user does, keyed by id. In a project, also one included file per flow in `flows/`.
+    /// Compiled virtual-user flows, keyed by id.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub flows: Map<Flow>,
 }
 
-/// What flows share. In a project, also one included file per item in `shared/headers/` and
-/// `shared/transactions/`.
+/// Header sets and transactions shared by compiled flows.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Shared {
@@ -113,6 +114,7 @@ pub struct Profile {
     /// The profile used when a test names none, and for validation runs.
     #[serde(default, skip_serializing_if = "is_false")]
     pub default: bool,
+    /// HTTP settings used when sending requests.
     #[serde(default, skip_serializing_if = "HttpSettings::is_empty")]
     pub http: HttpSettings,
     /// Headers sent with every request.
@@ -121,6 +123,7 @@ pub struct Profile {
     /// Give every user a cookie jar. Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cookies: Option<bool>,
+    /// Execution limits for scripts in this environment.
     #[serde(default, skip_serializing_if = "ScriptDefaults::is_empty")]
     pub scripts: ScriptDefaults,
     /// Variables of this environment. They are set after the values of `files` and win
@@ -179,6 +182,7 @@ impl ProfileFile {
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Overrides {
+    /// HTTP settings used when sending requests.
     #[serde(default, skip_serializing_if = "HttpSettings::is_empty")]
     pub http: HttpSettings,
     /// Headers added to, or replacing, the profile's.
@@ -272,6 +276,7 @@ pub struct Flow {
     /// Once per virtual user, including graceful stop or duration expiry.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub teardown: Vec<Step>,
+    /// Child steps executed by this block.
     pub steps: Vec<Step>,
 }
 
@@ -281,10 +286,11 @@ impl Flow {
     }
 }
 
-/// A shared transaction, or a file pulled in with `include`: a list of steps.
+/// A reusable list of native steps.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Fragment {
+    /// Child steps executed by this block.
     pub steps: Vec<Step>,
 }
 
@@ -389,6 +395,7 @@ enum StepBody {
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 struct EnabledStep {
+    /// Run this step when true (the default).
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     enabled: bool,
     #[serde(flatten)]

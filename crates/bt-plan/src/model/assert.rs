@@ -32,10 +32,10 @@ pub struct Assert {
     /// `headers`, `status`, `url`, `requestHeaders` or `{variable: name}`.
     #[serde(default, rename = "in", skip_serializing_if = "Option::is_none")]
     pub input: Option<Input>,
-    /// Bytes received for the response: `{min: 100, max: 2MB}`.
+    /// Bytes received for the response: `{ min: 100, max: "2MB" }`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<SizeCheck>,
-    /// Time the request took: `{max: 2s}`.
+    /// Time the request took: `{ max: "2s" }`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration: Option<DurationCheck>,
     /// Same as `duration: {max: ...}`.
@@ -116,8 +116,10 @@ pub struct HeaderCheck {
 #[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SizeCheck {
+    /// Smallest accepted response size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min: Option<Size>,
+    /// Largest accepted response size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max: Option<Size>,
 }
