@@ -60,7 +60,7 @@
     {/if}
     {#each chat.turns as turn (turn.id)}
       <article class="user"><span class="who">You</span><div>{turn.prompt}</div></article>
-      <article class="assistant"><span class="who">{agent==='codex'?'Codex':'Claude Code'}</span>
+      <article class="assistant"><span class="who">{agent==='codex'?'Codex':'Claude Code'} · {turn.model ?? (turn.status === 'running' ? 'Awaiting model' : 'Model unreported')} · {turn.effort ? turn.effort + ' reasoning' : 'Reasoning unreported'}</span>
         {#if turn.activity.length}<details class="activity"><summary>{turn.activity.length} tool {turn.activity.length===1?'call':'calls'}</summary>{#each turn.activity as item}<div><span>{item.status==='running'&&turn.status==='running'?'◌':item.status==='failed'?'!':'✓'}</span> {item.label}</div>{/each}</details>{/if}
         {#if turn.text}<div class="reply"><ChatMarkdown text={turn.text} /></div>{/if}
         {#if turn.status==='running'}<div class="working-bubble" role="status"><span class="working-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>Still working…</span></div>{/if}

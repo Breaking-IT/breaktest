@@ -35,7 +35,7 @@
   import Results from "./lib/Results.svelte";
   import ValidationPanel from "./lib/ValidationPanel.svelte";
   import ValidationView from "./lib/ValidationView.svelte";
-  import { eventLogLines } from "./lib/run-log";
+  import { eventLogLines, timestampLog } from "./lib/run-log";
   import { MAX_LOG_LINES, applyAction, emptyValidation, errorsNotice, planChangedSince, Host, isCommand, lightState, NO_PICK, onErrorPolicy, pickAfter, pickIn, Publisher, readOptions, SnapshotGate, storeOptions, windowTitle, type Action, type PickRef, type ValidationCommand, type LogEvent, type ValidationState } from "./lib/validation-state";
   import { canDetach, closeValidationWindow, focusMainWindow, mainLink, openValidationWindow, type Link, type MainMessage } from "./lib/validation-link";
   import Dropdown from "./lib/Dropdown.svelte";
@@ -130,7 +130,8 @@
   let validationLink: Link<MainMessage> | undefined;
   /** A detached window asked for a snapshot and takes the actions that follow it. */
   let replicaLive = false;
-  function appendRunLog(line: string) {
+  function appendRunLog(message: string) {
+    const line = timestampLog(message);
     if (runMode === "validate") queueValidation({ type: "log", line });
     else {
       logs.push(line);
@@ -405,7 +406,10 @@
         type: "replace",
         samples: result.events.filter(e=>e.type==="sample"||e.type==="flow").map(e=>e.type==="flow"?{flow:e.name}:e),
         summary: [...result.events].reverse().find(e=>e.type==="summary") ?? null,
-        logs: result.events.flatMap(e => e.type === "stderr" || e.type === "stdout" ? [e.message] : eventLogLines(e)),
+        logs: result.events.flatMap(e => {
+          const lines = e.type === "stderr" || e.type === "stdout" ? [String(e.message)] : eventLogLines(e);
+          return lines.map(line => timestampLog(line, new Date(e.capturedAtMs ?? Date.now())));
+        }),
         running,
         phase: running ? "Validating from chat…" : "Validation from chat finished",
         exitCode: running ? null : result.exit?.includes("status: 0") ? 0 : 1,
