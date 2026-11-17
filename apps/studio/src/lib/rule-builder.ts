@@ -2,9 +2,9 @@
 // engine's check or extractor and read back, and what a piece picked from a response proposes.
 // Only what the engine runs is offered (crates/bt-plan/src/model/assert.rs and extract.rs).
 
-import { buildRegex, bodyContainsText, formatJsonPath, jsonPathAt, jsonValues, regexExtractor, suggestName, templateLiteral, uniqueName, variableName, type ResponseSelection } from "./response-actions.ts";
+import { buildRegex, bodyContainsText, formatJsonPath, jsonPathAt, jsonValues, regexExtractor, suggestName, uniqueName, variableName, type ResponseSelection } from "./response-actions.ts";
 import { jsonText, parseJson, queryJson } from "./json-path.ts";
-import { describeInput, statusRange, type Assertion, type Dialect, type Extractor, type ExtractorKind, type PreviewResponse } from "./rule-preview.ts";
+import { describeInput, statusRange, type Assertion, type Extractor, type ExtractorKind, type PreviewResponse } from "./rule-preview.ts";
 
 // ---- Assertions ----------------------------------------------------------------------------
 
@@ -243,9 +243,6 @@ export function extractProblem(draft: ExtractDraft, taken: string[]): string | n
 /** A piece of a response the user picked: a selection, or a click on a header line or a value. */
 export type PickedPart = { selection: ResponseSelection | { part: "headerName"; name: string }; text: string };
 
-/** A `contains` or `equals` value as the plan writes it. */
-const written = (value: string, dialect: Dialect) => (dialect === "yaml" ? templateLiteral(value) : value);
-
 /** The JSON value a body selection is exactly, with its path. */
 function jsonPick(selection: Extract<ResponseSelection, { part: "body" }>): { path: string; value: string } | null {
   if (selection.end <= selection.start) return null;
@@ -260,7 +257,7 @@ function jsonPick(selection: Extract<ResponseSelection, { part: "body" }>): { pa
 
 /** The check a pick proposes: on the status, a header (present, its whole value, or part of
  * it), a JSON value of the body by its path, or text the body contains. */
-export function proposeAssertion(pick: PickedPart, dialect: Dialect): AssertDraft | null {
+export function proposeAssertion(pick: PickedPart): AssertDraft | null {
   const { selection } = pick;
   if (selection.part === "status") return { ...emptyAssertDraft("status"), value: String(selection.status) };
   if (selection.part === "headerName") return fixDraft({ ...emptyAssertDraft("header"), header: selection.name.toLowerCase(), op: "exists" });
@@ -268,13 +265,13 @@ export function proposeAssertion(pick: PickedPart, dialect: Dialect): AssertDraf
     const piece = selection.value.slice(selection.start, selection.end);
     if (!piece.trim()) return null;
     const whole = selection.start === 0 && selection.end === selection.value.length;
-    return fixDraft({ ...emptyAssertDraft("header"), header: selection.name.toLowerCase(), op: whole ? "equals" : "contains", value: written(piece, dialect) });
+    return fixDraft({ ...emptyAssertDraft("header"), header: selection.name.toLowerCase(), op: whole ? "equals" : "contains", value: piece });
   }
   const json = jsonPick(selection);
-  if (json) return fixDraft({ ...emptyAssertDraft("body"), source: "jsonpath", path: json.path, op: "equals", value: written(json.value, dialect) });
+  if (json) return fixDraft({ ...emptyAssertDraft("body"), source: "jsonpath", path: json.path, op: "equals", value: json.value });
   const raw = bodyContainsText(selection);
   if (!raw?.trim()) return null;
-  return fixDraft({ ...emptyAssertDraft("body"), op: "contains", value: written(raw, dialect) });
+  return fixDraft({ ...emptyAssertDraft("body"), op: "contains", value: raw });
 }
 
 /** Left and right boundaries around `text.slice(start, end)`: as short as they can be while

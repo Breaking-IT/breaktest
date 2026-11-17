@@ -12,11 +12,11 @@
     emptyAssertDraft, emptyExtractDraft, expressionFor, extractProblem, extractorFromDraft, fixDraft, isText, proposeAssertion, proposeExtractor,
     type AssertDraft, type ExtractDraft, type PickedPart,
   } from "./rule-builder";
-  import { defaultStatusProblem, describeCheck, describeExtractor, listUse, previewCheck, previewExtractor, splitHeader, type Assertion, type Dialect, type Extractor, type Place, type PreviewResponse } from "./rule-preview";
+  import { defaultStatusProblem, describeCheck, describeExtractor, listUse, previewCheck, previewExtractor, splitHeader, type Assertion, type Extractor, type Place, type PreviewResponse } from "./rule-preview";
   import type { LiteralAccess } from "./literal-use";
 
   let {
-    kind, checks = [], extractors = [], responses, dialect, onAddCheck, onSetCheck, onRemoveCheck, onSetExtractor, onRemoveExtractor,
+    kind, checks = [], extractors = [], responses, onAddCheck, onSetCheck, onRemoveCheck, onSetExtractor, onRemoveExtractor,
     literals, confirm, pending = null, onPendingDone = () => {}, onEditAsForm,
   }: {
     kind: "assert" | "extract";
@@ -24,7 +24,6 @@
     extractors?: [string, unknown][];
     /** The responses to test against, the recording first. */
     responses: PreviewResponse[];
-    dialect: Dialect;
     onAddCheck: (value: Assertion) => void;
     onSetCheck: (index: number, value: Assertion) => void;
     onRemoveCheck: (index: number) => void;
@@ -57,8 +56,8 @@
   const taken = $derived(names.filter((name) => name !== open?.name));
   const aProblem = $derived(kind === "assert" && open ? assertProblem(adraft) : null);
   const xProblem = $derived(kind === "extract" && open ? extractProblem(xdraft, taken) : null);
-  const aPreview = $derived(kind === "assert" && open && response && !aProblem ? previewCheck(assertionFromDraft(adraft), response, dialect) : null);
-  const xPreview = $derived(kind === "extract" && open && response && !xProblem ? previewExtractor(xdraft.name || "value", extractorFromDraft(xdraft), response, dialect) : null);
+  const aPreview = $derived(kind === "assert" && open && response && !aProblem ? previewCheck(assertionFromDraft(adraft), response) : null);
+  const xPreview = $derived(kind === "extract" && open && response && !xProblem ? previewExtractor(xdraft.name || "value", extractorFromDraft(xdraft), response) : null);
   const marks = $derived.by((): { place: Place; cls: "chosen" | "match" | "tested" }[] => {
     if (aPreview) return aPreview.conds.flatMap((c) => (c.place ? [{ place: c.place, cls: "tested" as const }] : []));
     if (xPreview) return xPreview.found.slice(0, 500).flatMap((f, i) => (f.place ? [{ place: f.place, cls: i === xPreview.chosen || (xPreview.which === "all") ? "chosen" as const : "match" as const }] : []));
@@ -100,7 +99,7 @@
   function onPick(pick: PickedPart) {
     lastPick = pick; notice = null;
     if (kind === "assert") {
-      const proposal = proposeAssertion(pick, dialect);
+      const proposal = proposeAssertion(pick);
       if (!proposal) { notice = { ok: false, text: "Nothing to check in that selection." }; return; }
       adraft = proposal;
       open ??= { index: null, name: null };
@@ -151,7 +150,7 @@
   async function useVariable() {
     if (!literals || !literal || !savedName) return;
     const list = uses.map((u) => `• ${u.label} (line ${u.line}): ${u.count}×`).join("\n");
-    const ref = dialect === "yaml" ? `\${${savedName}}` : `vu.vars.${savedName}`;
+    const ref = `vu.vars.${savedName}`;
     if (!(await confirm(`Send ${ref} instead of “${literal}” in ${uses.length} later request${uses.length === 1 ? "" : "s"}?\n\n${list}\n\nOne undo step takes it back.`))) return;
     const done = literals.replace(literal, savedName);
     notice = { ok: done.ok, text: done.message, undo: done.ok };
@@ -183,7 +182,7 @@
       {#if response && defaultStatusProblem(checks as Assertion[], response)}<p class="warn">Without a status check this response fails: status {response.status}. Add a status check to accept it.</p>{/if}
       <ul class="list" aria-label="Assertions">
         {#each checks as item, i}
-          {@const p = response ? previewCheck(item as Assertion, response, dialect) : null}
+          {@const p = response ? previewCheck(item as Assertion, response) : null}
           {@const failed = p?.conds.find((c) => c.pass === false)}
           <li class:active={open?.index === i}>
             <button class="row" onclick={() => editCheck(i)} title="Edit in the builder">
@@ -197,7 +196,7 @@
     {:else}
       <ul class="list" aria-label="Extractors">
         {#each extractors as [name, item]}
-          {@const p = response ? previewExtractor(name, item as Extractor, response, dialect) : null}
+          {@const p = response ? previewExtractor(name, item as Extractor, response) : null}
           <li class:active={open?.name === name}>
             <button class="row" onclick={() => editExtractor(name)} title="Edit in the builder">
               {#if p}<span class="badge {p.error || p.problem ? 'fail' : p.unavailable ? 'unknown' : 'pass'}">{p.error || p.problem ? "✕" : p.unavailable ? "?" : "✓"}</span>{/if}
@@ -286,7 +285,7 @@
           <div class="step"><span class="label">Between</span><input class="mono grow" bind:value={xdraft.left} placeholder="left" aria-label="Left boundary" /><input class="mono grow" bind:value={xdraft.right} placeholder="right" aria-label="Right boundary" /></div>
         {/if}
         <div class="step"><span class="label">Match</span>
-          <Dropdown aria-label="Which match" value={xdraft.which} options={[{ value: "first", label: "First" }, { value: "n", label: "Number…" }, { value: "all", label: dialect === "yaml" ? "All (one per line)" : "All (a list)" }, { value: "random", label: "Random" }]} onchange={(v) => { xdraft = { ...xdraft, which: v as ExtractDraft["which"] }; }} />
+          <Dropdown aria-label="Which match" value={xdraft.which} options={[{ value: "first", label: "First" }, { value: "n", label: "Number…" }, { value: "all", label: "All (a list)" }, { value: "random", label: "Random" }]} onchange={(v) => { xdraft = { ...xdraft, which: v as ExtractDraft["which"] }; }} />
           {#if xdraft.which === "n"}<input class="mono small" bind:value={xdraft.n} aria-label="Match number" />{/if}
         </div>
         <div class="step"><span class="label">If none</span>

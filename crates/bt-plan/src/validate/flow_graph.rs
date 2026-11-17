@@ -73,17 +73,6 @@ impl Checker<'_> {
                         at(&[], &["shared", "transactions", id, "steps"]),
                     )
                 }),
-                Step::Include(relative) => {
-                    let target = crate::load::normalise(&self.loaded.dir_of(file).join(relative));
-                    self.loaded.fragments.get(&target).map(|(i, f)| {
-                        (
-                            format!("file:{}", target.display()),
-                            *i,
-                            f.steps.clone(),
-                            vec!["steps".into()],
-                        )
-                    })
-                }
                 _ => None,
             };
             if let Some((key, index, nested, base)) = target {

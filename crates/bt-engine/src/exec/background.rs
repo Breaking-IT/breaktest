@@ -1,12 +1,11 @@
-//! `background` steps: branches that run beside the user's flow, for the same user and its
+//! `vu.background`: branches that run beside the user's flow, for the same user and its
 //! variables (JMeter's fork controller).
 //!
 //! A branch is a future kept in the user's [`Backgrounds`]. Whatever is running for the user
 //! (an iteration, a pause between iterations, the end of the user) is wrapped in
-//! [`User::drive`], which polls the branches alongside it, so a branch can outlive the step and
+//! [`User::drive`], which polls the branches alongside it, so a branch can outlive the call and
 //! even the iteration that started it. A branch knows it is one through the `BRANCH` task-local:
-//! every step checks it before starting, so a graceful stop ends the branch before its next
-//! step at any depth, after the request in flight.
+//! a graceful stop ends the branch's flow, after the request in flight.
 
 use super::*;
 use bt_plan::model::{BackgroundEnd, BackgroundError, BackgroundFinal, IfRunning};
@@ -16,7 +15,7 @@ use tokio::sync::Notify;
 
 /// One started branch: how it is told to end, and whether it has.
 pub struct Branch {
-    /// The `background` step it came from.
+    /// The `vu.background` key it was started with.
     key: usize,
     on_iteration_end: BackgroundEnd,
     on_test_end: BackgroundFinal,
@@ -201,8 +200,8 @@ impl<'p> User<'p> {
         .await
     }
 
-    /// Before each step: a branch told to stop ends here, and so does a main flow whose
-    /// iteration a branch ended.
+    /// A branch told to stop ends here, and so does a main flow whose iteration a branch
+    /// ended.
     #[inline]
     pub(super) fn interrupted(&self) -> Option<Abort> {
         let background = self.background.as_ref()?;
@@ -227,9 +226,6 @@ impl<'p> User<'p> {
             }
             branch.failed.set(true);
             return Err(Abort::StopUser);
-        }
-        if self.program.end_if_failed {
-            self.failed.set(true);
         }
         match self.on_error {
             OnError::Continue => Ok(()),
@@ -257,62 +253,6 @@ impl<'p> User<'p> {
             return;
         }
         tokio::time::sleep(duration).await;
-    }
-
-    /// A `background` step: starts its branch, unless one from this step still runs.
-    pub(super) async fn start_background(&self, step: &'p crate::program::Background) -> Result<(), Abort> {
-        let background = self.background.as_ref().expect("plans with background steps give users backgrounds");
-        let Some(me) = self.me.upgrade() else {
-            return self.execution_failed(&step.name, "background steps cannot run here", None);
-        };
-        let key = step as *const crate::program::Background as usize;
-        let running = background.branches.borrow().iter().find(|b| b.key == key && !b.done.get()).cloned();
-        if let Some(previous) = running {
-            match step.if_running {
-                IfRunning::Skip => return Ok(()),
-                IfRunning::Restart => {
-                    background.stop(&previous, false);
-                    previous.ended().await;
-                }
-                IfRunning::Wait => previous.ended().await,
-            }
-        }
-        let branch = Rc::new(Branch {
-            key,
-            on_iteration_end: step.on_iteration_end,
-            on_test_end: step.on_test_end,
-            on_error: step.on_error,
-            stop: Cell::new(false),
-            cancel: Cell::new(false),
-            failed: Cell::new(false),
-            done: Cell::new(false),
-            ended: Notify::new(),
-            interrupt: Notify::new(),
-        });
-        let steps: &'p [Node] = &step.steps;
-        let own = branch.clone();
-        let future = BRANCH.scope(branch.clone(), async move {
-            // Its result is its own: loop control, stops and failures end the branch only,
-            // unless `onError` says the iteration ends too.
-            let _ = me.run(steps, None).await;
-            if own.failed.get()
-                && !own.stop.get()
-                && let Some(background) = &me.background
-            {
-                match own.on_error {
-                    BackgroundError::EndIteration => background.end_iteration.set(background.end_iteration.get().max(1)),
-                    BackgroundError::EndIterationNow => {
-                        background.end_iteration.set(2);
-                        background.cut.notify_waiters();
-                    }
-                    BackgroundError::Continue | BackgroundError::Stop => {}
-                }
-            }
-        });
-        background.branches.borrow_mut().push(branch.clone());
-        background.futures.borrow_mut().push((branch, Box::pin(future)));
-        background.wake();
-        Ok(())
     }
 
     /// One iteration (or setup, or teardown) with its background branches: they run beside it,

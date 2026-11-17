@@ -5,7 +5,7 @@ HTTP/2, HTTP/3), against a local target:
 
 | Suite | What runs | Numbers |
 |---|---|---|
-| `startup` | 1 user, 1 request, median of 9; with and without a script before the request | time from the first line of `main` to the first byte sent; whole process time |
+| `startup` | 1 user, 1 request, median of 9; with and without generating an IBAN header before the request | time from the first line of `main` to the first byte sent; whole process time |
 | `cpu` | 1,000 / 10,000 / 50,000 requests/s for 20 s; every user sends 10 requests/s on a kept-alive connection | CPU microseconds per request (user + system, whole process, start-up included), achieved rate, errors, peak memory |
 | `memory` | 1,000 / 10,000 / 50,000 mostly idle users (one request per 10 s each) | peak memory, and growth per extra user |
 
@@ -18,7 +18,8 @@ benches/rig/linux.sh                                   # Linux in Docker, pinned
 
 `--k6` repeats the CPU suite with k6 (on PATH; no HTTP/3) at the same arrival rate.
 `--suites`, `--protocols`, `--rates` and `--users` narrow a run. Results go to
-`results.json` and `results.md` in the output directory, next to every generated plan.
+`results.json` and `results.md` in the output directory, next to every generated TypeScript
+project (one directory with a `breaktest.config.ts` per measurement).
 
 ## Budgets
 
@@ -26,7 +27,9 @@ benches/rig/linux.sh                                   # Linux in Docker, pinned
 tolerance over its budget, or when any request failed. Start-up times, which are well
 under a millisecond, also get an absolute margin (`startupMarginMs`). Budgets are the last accepted
 numbers of the Linux run; lower them when a change makes something better, and raise one
-only with a reason in the commit message.
+only with a reason in the commit message. The current budgets were measured with the former
+YAML plans, where the `plain` start-up ran no JavaScript at all; every plan is now a TypeScript
+project, so re-baseline the start-up budgets (and check the others) with the next Linux run.
 
 ```bash
 benches/rig/linux.sh /tmp/rig-check --check benches/rig/budgets.json

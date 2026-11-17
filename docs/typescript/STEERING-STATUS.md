@@ -1,5 +1,10 @@
 # Gate 2 steering status
 
+> 2026-11-17: YAML plans were removed (owner's decision; see [PLAN-TYPESCRIPT.md](../PLAN-TYPESCRIPT.md)).
+> The sections below record the Gate-2 steering state of 2026-11-16/17. Their "YAML" comparisons
+> are measurements of the former YAML path in the same or an earlier binary and stay as history; the
+> harnesses under `benches/` no longer run YAML.
+
 Gate 2 decision: **REVISE**. No new product features until the ordered evidence in
 [STEERING-REVIEW.md](STEERING-REVIEW.md) is addressed.
 

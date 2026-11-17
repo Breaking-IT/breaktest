@@ -1,7 +1,7 @@
 //! A recorded JSON body that the importer now writes as `json:` sends the same request as the
 //! text body it wrote before: the same method, target, headers (the recorded `content-type`
-//! included, parameters and vendor types too) and the same body bytes, in YAML and in
-//! TypeScript, with a correlated value in the body. The old output is made by importing the same
+//! included, parameters and vendor types too) and the same body bytes, in the TypeScript the
+//! importer writes from its plan data, with a correlated value in the body. The old output is made by importing the same
 //! recording with a content type that is not JSON, then naming the real one again.
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -78,13 +78,9 @@ fn recording(json_type: &dyn Fn(&str) -> String) -> String {
 fn run(dir: &std::path::Path, file: &str, text: &str, address: &str) {
     let path = dir.join(file);
     std::fs::write(&path, text.replace("http://shop.test", address)).unwrap();
-    let loaded = if file.ends_with(".ts") {
-        let project = bt_plan::typescript::prepare(&path).unwrap_or_else(|e| panic!("{e:?}"));
-        let json = bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
-        project.resolve(&json).unwrap_or_else(|e| panic!("{e:?}"))
-    } else {
-        bt_plan::check(&path)
-    };
+    let project = bt_plan::typescript::prepare(&path).unwrap_or_else(|e| panic!("{e:?}"));
+    let json = bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    let loaded = project.resolve(&json).unwrap_or_else(|e| panic!("{e:?}"));
     assert!(!loaded.has_errors(), "{file}: {:?}", loaded.diagnostics);
     let options = bt_engine::Options { test: Some("recorded".into()), workers: Some(1), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None };
     let summary = bt_engine::run(Arc::new(bt_engine::compile(&loaded).unwrap()), &options).unwrap();
@@ -95,20 +91,24 @@ fn run(dir: &std::path::Path, file: &str, text: &str, address: &str) {
 #[test]
 fn a_json_body_sends_the_bytes_and_headers_of_the_text_body_it_replaces() {
     let options = bt_recorder::har::Options { delay: bt_recorder::har::Delay::None, name: "recording".into(), ..Default::default() };
-    let convert = |har: &str| bt_recorder::har::convert(&bt_recorder::har::parse(har).unwrap(), &options).yaml;
-    let new_yaml = convert(&recording(&|t| t.to_owned()));
+    let convert = |har: &str| bt_recorder::har::convert(&bt_recorder::har::parse(har).unwrap(), &options).plan;
+    let new_plan = convert(&recording(&|t| t.to_owned()));
     // Importing with a type that is not JSON gives the text bodies of before; the real type is named again.
-    let old_yaml = convert(&recording(&|t| format!("{OLD}{t}"))).replace(OLD, "");
-    assert!(old_yaml.matches("body: \"{").count() == 4 && !old_yaml.contains("json:\n"), "{old_yaml}");
-    assert!(new_yaml.matches("json:\n").count() == 4 && !new_yaml.contains("body: \""), "{new_yaml}");
-    let (new_ts, old_ts) = (bt_recorder::typescript::from_yaml(&new_yaml).unwrap(), bt_recorder::typescript::from_yaml(&old_yaml).unwrap());
+    let old_plan: serde_json::Value = serde_json::from_str(&convert(&recording(&|t| format!("{OLD}{t}"))).to_string().replace(OLD, "")).unwrap();
+    let bodies = |plan: &serde_json::Value| -> Vec<serde_json::Value> {
+        plan["flows"]["recorded"]["steps"].as_array().unwrap().iter().flat_map(|t| t["transaction"]["steps"].as_array().unwrap().clone()).filter_map(|s| s["request"].get("body").cloned()).collect()
+    };
+    let (old_bodies, new_bodies) = (bodies(&old_plan), bodies(&new_plan));
+    assert!(old_bodies.iter().filter(|b| b.as_str().is_some_and(|t| t.starts_with('{'))).count() == 4 && old_bodies.iter().all(|b| b.get("json").is_none()), "{old_plan:#}");
+    assert!(new_bodies.iter().filter(|b| b.get("json").is_some()).count() == 4 && new_bodies.iter().all(|b| !b.is_string()), "{new_plan:#}");
+    let (new_ts, old_ts) = (bt_recorder::typescript::emit(&new_plan).unwrap(), bt_recorder::typescript::emit(&old_plan).unwrap());
     assert!(new_ts.matches("json: ").count() == 4 && !old_ts.contains("json: "), "{new_ts}\n{old_ts}");
 
     let (address, seen) = server();
     let dir = std::env::temp_dir().join(format!("bt-json-body-wire-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut sent = Vec::new();
-    for (file, text) in [("old.yaml", old_yaml), ("old.ts", old_ts), ("new.yaml", new_yaml), ("new.ts", new_ts)] {
+    for (file, text) in [("old.ts", old_ts), ("new.ts", new_ts)] {
         seen.lock().unwrap().clear();
         run(&dir, file, &text, &address);
         let mut requests = std::mem::take(&mut *seen.lock().unwrap());
@@ -127,7 +127,7 @@ fn a_json_body_sends_the_bytes_and_headers_of_the_text_body_it_replaces() {
     for (file, requests) in &sent[1..] {
         assert_eq!(requests.len(), reference.len(), "{file}");
         for (old, new) in reference.iter().zip(requests) {
-            assert_eq!(old, new, "{file} differs from old.yaml: {}", String::from_utf8_lossy(&new.2));
+            assert_eq!(old, new, "{file} differs from old.ts: {}", String::from_utf8_lossy(&new.2));
         }
     }
 }

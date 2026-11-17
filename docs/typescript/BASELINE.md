@@ -1,3 +1,5 @@
+> Historical: written when bt had YAML plans; YAML support was removed on 2026-11-17.
+
 # TS-01: preserved baseline and parity fixtures
 
 Captured 2026-11-16. This is Phase 0 evidence, not a TypeScript implementation or a

@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Paired YAML/TypeScript benchmark against the audited local mixed HTTPS fixture.
-Run only after builds finish: one warmup pair, then >=5 alternating measured pairs.
+"""Mixed HTTPS TypeScript benchmark against the audited local fixture (mixed.ts).
+Without --baseline it measures --binary alone: one warmup run, then --pairs measured runs.
+With --baseline and --baseline-revision it compares two binaries on the same TypeScript
+project: one warmup pair, then >=5 alternating measured pairs. Run only after builds finish.
 """
 import argparse, gzip, hashlib, json, os, pathlib, platform, random, resource, ssl
 import statistics, subprocess, time, urllib.request, tarfile
@@ -21,35 +23,35 @@ def cpu(text):
     days,_,text=text.rpartition('-');value=0.
     for part in text.split(':'):value=value*60+float(part)
     return value+(int(days)*86400 if days else 0)
-def add_yaml_baseline_arguments(parser):
-    parser.add_argument('--yaml-baseline',type=pathlib.Path,help='compare this baseline binary with --binary, using YAML for both')
-    parser.add_argument('--typescript-baseline',type=pathlib.Path,help='compare this baseline binary with --binary, using TypeScript for both')
-    parser.add_argument('--baseline-revision',help='git commit used to build --yaml-baseline; required with that option')
+def add_baseline_arguments(parser):
+    parser.add_argument('--baseline',type=pathlib.Path,help='compare this baseline binary with --binary on the same TypeScript project')
+    parser.add_argument('--baseline-revision',help='git commit used to build --baseline; required with that option')
 
 def comparison_setup(parser,args):
-    if args.yaml_baseline and args.typescript_baseline:parser.error('choose one baseline frontend')
-    baseline_binary=args.yaml_baseline or args.typescript_baseline
-    if bool(baseline_binary)!=bool(args.baseline_revision):
-        parser.error('a baseline binary and --baseline-revision must be supplied together')
+    """Labels are ['current'] alone, or ['baseline','current'] with --baseline."""
+    if bool(args.baseline)!=bool(args.baseline_revision):
+        parser.error('--baseline and --baseline-revision must be supplied together')
     current=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
-    binary=args.binary.resolve()
-    if baseline_binary:
+    variants={}
+    if args.baseline:
         try:baseline=subprocess.check_output(['git','rev-parse','--verify',args.baseline_revision+'^{commit}'],cwd=ROOT,text=True,stderr=subprocess.PIPE).strip()
         except subprocess.CalledProcessError:parser.error('--baseline-revision must identify a commit available in this repository')
-        frontend='yaml' if args.yaml_baseline else 'typescript'
-        variants={'baseline':{'path':baseline_binary.resolve(),'frontend':frontend,'revision':baseline},'current':{'path':binary,'frontend':frontend,'revision':current}}
-    else:
-        variants={kind:{'path':binary,'frontend':kind,'revision':current} for kind in ['yaml','typescript']}
+        variants['baseline']={'path':args.baseline.resolve(),'revision':baseline}
+    variants['current']={'path':args.binary.resolve(),'revision':current}
     digests={}
     for kind,variant in variants.items():
         if not variant['path'].is_file():parser.error(f'{kind} binary does not exist: {variant["path"]}')
         if variant['path'] not in digests:digests[variant['path']]=sha(variant['path'])
         variant['sha256']=digests[variant['path']]
     labels=list(variants)
-    metadata={'comparisonMode':('yaml-revision-ab' if args.yaml_baseline else 'typescript-revision-ab') if baseline_binary else 'frontend-ab','binaries':variants,
-              'currentRevision':current,'baselineRevision':variants['baseline']['revision'] if baseline_binary else None,
-              'relativePercentDefinition':f'100 * ({labels[1]} / {labels[0]} - 1)'}
+    metadata={'comparisonMode':'revision-ab' if args.baseline else 'single-binary','binaries':variants,
+              'currentRevision':current,'baselineRevision':variants['baseline']['revision'] if args.baseline else None,
+              'relativePercentDefinition':f'100 * ({labels[1]} / {labels[0]} - 1)' if len(labels)==2 else None}
     return variants,labels,metadata
+
+def render(template,users,seconds,ramp):
+    """mixed.ts with its placeholders filled in, except DEADLINE (absolute, set per run)."""
+    return template.replace('HARDSTOP',f'{seconds+15}s').replace('USERS',str(users)).replace('RAMP',f'{ramp}s')
 
 def clock_discontinuity(wall_start,monotonic_start):
     return abs((time.time()-wall_start)-(time.monotonic()-monotonic_start))>5
@@ -66,7 +68,7 @@ def main():
     parser.add_argument('--workers',type=int,default=4)
     parser.add_argument('--cooldown',type=float,default=15)
     parser.add_argument('--warmup-seconds',type=int,default=35)
-    add_yaml_baseline_arguments(parser)
+    add_baseline_arguments(parser)
     args=parser.parse_args()
     variants,labels,comparison_metadata=comparison_setup(parser,args)
     assert args.users>0 and args.pairs>0 and args.seconds>args.ramp>=0
@@ -83,10 +85,8 @@ def main():
         data=(body*2)[:kib*1024];compressed=i%2==0
         path=out/f'asset-{i}.bin';path.write_bytes(gzip.compress(data,mtime=0) if compressed else data);assets.append([str(path),compressed])
     (out/'assets.json').write_text(json.dumps(assets))
-    yaml=(ROOT/'benches/mixed-https/plan.yaml').read_text().replace("version: '1.1'","version: '2'")
-    ts=(HERE/'mixed.ts').read_text() if not args.yaml_baseline else None
-    (out/'source-yaml.yaml').write_text(yaml)
-    if ts is not None:(out/'source-typescript.ts').write_text(ts)
+    ts=(HERE/'mixed.ts').read_text()
+    (out/'source-typescript.ts').write_text(ts)
     ctx=ssl._create_unverified_context()
     def control(path):
         with urllib.request.urlopen('https://127.0.0.1:18443'+path,context=ctx,timeout=5) as r:return r.read()
@@ -104,12 +104,12 @@ def main():
               'measurement':'wait4 user+system CPU, maxrss; ps every 0.5s; server audit and protocol counters',
               'backgroundProcesses':subprocess.check_output(['ps','-axo','pid,pcpu,comm'],text=True)}
     metadata.update(comparison_metadata)
-    metadata['yamlTemplateSha256']=hashlib.sha256(yaml.encode()).hexdigest()
-    metadata['planIdentity']='same YAML template and substitutions; absolute DEADLINE is generated for each run' if args.yaml_baseline else 'matched frontend plans'
+    metadata['templateSha256']=hashlib.sha256(ts.encode()).hexdigest()
+    metadata['planIdentity']='same TypeScript template (mixed.ts) and substitutions; absolute DEADLINE is generated for each run'
     (out/'metadata.json').write_text(json.dumps(metadata,indent=2,default=str))
     capture_source(out)
     (out/'source.diff').write_bytes(subprocess.check_output(['git','diff','--binary'],cwd=ROOT))
-    records=[];yaml_inputs={}
+    records=[];inputs={}
     def run(kind,index,warmup=False):
         seconds=args.warmup_seconds if warmup else args.seconds
         ramp=min(args.ramp,max(0,seconds-5))
@@ -124,12 +124,11 @@ def main():
                 except Exception:time.sleep(.1)
             else:raise RuntimeError('fixture did not start')
             deadline=int((time.time()+seconds)*1000)
-            frontend=variants[kind]['frontend']
-            normalized=(yaml if frontend=='yaml' else ts).replace('HARDSTOP',f'{seconds+15}s').replace('USERS',str(args.users)).replace('RAMP',f'{ramp}s')
+            normalized=render(ts,args.users,seconds,ramp)
             normalized_sha=hashlib.sha256(normalized.encode()).hexdigest()
-            if args.yaml_baseline and yaml_inputs.setdefault((warmup,index),normalized_sha)!=normalized_sha:raise RuntimeError('YAML inputs differ within a revision pair')
+            if inputs.setdefault((warmup,index),normalized_sha)!=normalized_sha:raise RuntimeError('TypeScript inputs differ within a pair')
             source=normalized.replace('DEADLINE',str(deadline))
-            plan=run_dir/('plan.yaml' if frontend=='yaml' else 'breaktest.config.ts');plan.write_text(source)
+            plan=run_dir/'breaktest.config.ts';plan.write_text(source)
             cmd=[str(variants[kind]['path']),'--format','json','run',str(plan),'--test','many','--workers',str(args.workers),'--insecure','--quiet']
             (run_dir/'command.json').write_text(json.dumps(cmd))
             with open(run_dir/'stdout.jsonl','w') as stdout,open(run_dir/'stderr.txt','w') as stderr:
@@ -162,7 +161,7 @@ def main():
                 raise RuntimeError(f'correctness/protocol audit failed: {summary} {audit}')
             if audit['auditedUsers']!=args.users:raise RuntimeError('not every configured user reached audited requests')
             steady=[s['rssMiB'] for s in samples if ramp+5<=s['seconds']<=seconds]
-            record={'kind':kind,'frontend':frontend,'binarySha256':variants[kind]['sha256'],'revision':variants[kind]['revision'],'planSha256':sha(plan),'normalizedPlanSha256':normalized_sha,'index':index,'warmup':warmup,'requests':count,'errors':summary['errors'],'seconds':elapsed,'wallSeconds':time.time()-wall_start,
+            record={'kind':kind,'binarySha256':variants[kind]['sha256'],'revision':variants[kind]['revision'],'planSha256':sha(plan),'normalizedPlanSha256':normalized_sha,'index':index,'warmup':warmup,'requests':count,'errors':summary['errors'],'seconds':elapsed,'wallSeconds':time.time()-wall_start,
                     'cpuSeconds':usage.ru_utime+usage.ru_stime,'cpuUsPerRequest':(usage.ru_utime+usage.ru_stime)*1e6/count,
                     'averageRssMiB':statistics.mean(steady or [s['rssMiB'] for s in samples]),
                     'peakRssMiB':usage.ru_maxrss/(1024*1024 if platform.system()=='Darwin' else 1024),
@@ -182,6 +181,6 @@ def main():
     fields=['cpuUsPerRequest','averageRssMiB','peakRssMiB','requests']
     medians={kind:{field:statistics.median(r[field] for r in measured if r['kind']==kind) for field in fields} for kind in labels}
     tails={kind:{name:statistics.median(row['p99Ms'] for run in measured if run['kind']==kind for row in run['summary']['rows'] if row['kind']=='request' and row['name']==name) for name in sorted({row['name'] for run in measured if run['kind']==kind for row in run['summary']['rows'] if row['kind']=='request'})} for kind in labels}
-    result={'requestP99Ms':tails,'medians':medians,'relativePercent':{f:100*(medians[labels[1]][f]/medians[labels[0]][f]-1) for f in fields},'comparisonMode':comparison_metadata['comparisonMode'],'relativePercentDefinition':comparison_metadata['relativePercentDefinition']}
+    result={'requestP99Ms':tails,'medians':medians,'relativePercent':{f:100*(medians[labels[1]][f]/medians[labels[0]][f]-1) for f in fields} if len(labels)==2 else None,'comparisonMode':comparison_metadata['comparisonMode'],'relativePercentDefinition':comparison_metadata['relativePercentDefinition']}
     (out/'comparison.json').write_text(json.dumps(result,indent=2));print(json.dumps(result,indent=2))
 if __name__=='__main__':main()

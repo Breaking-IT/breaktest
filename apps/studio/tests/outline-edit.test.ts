@@ -1,180 +1,72 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseDocument } from 'yaml';
-import { moveNode, accepts, removeNode, canRemove, duplicateNode, canDuplicate, toggleEnabled, canDisable, insertNode, canInsert, type Placement } from '../src/lib/plan-edit.ts';
-import { moveInOutline, removeFromOutline, duplicateInOutline, toggleInOutline, insertInOutline, reconcile, sameShape, findInOutline, outlineMemory, uidsOf } from '../src/lib/outline-edit.ts';
-import { clearParsed } from '../src/lib/yaml-cache.ts';
-import type { OutlineNode } from '../src/lib/backend.ts';
+import { reconcile, outlineMemory, uidsOf } from '../src/lib/outline-edit.ts';
+import { typescriptOutline } from '../src/lib/typescript-plan.ts';
+import { nodeKey, type OutlineNode } from '../src/lib/backend.ts';
 
-const { previewOutline } = await import('../src/lib/backend.ts');
+// A project of two files: the config with a test and profiles, and a flow file.
+const config = `import { defineProject } from "breaktest";
+import { browse } from "./flows/browse";
 
-// Every kind of list the explorer shows: setup/steps/teardown, nested containers, if with
-// then and else, once, choose options, workloads, and named items.
-const plan = `version: 3
-name: Shapes
-tests:
-  load:
-    duration: 1m
-    flows:
-      - {flow: a, loops: 1}
-      - {flow: b, loops: 2}
-      - {flow: a, loops: 3}
-  soak:
-    duration: 5m
-    flows:
-      - {flow: b, loops: 1}
-profiles:
-  one: {default: true}
-  two: {}
-shared:
-  transactions:
-    login:
-      steps:
-        - request: {name: L1, path: /l1}
-        - request: {name: L2, path: /l2}
-flows:
-  a:
-    setup:
-      - request: {name: S1, path: /s1}
-    steps:
-      - request: {name: A1, path: /a1}
-      - transaction:
-          name: T
-          steps:
-            - request: {name: T1, path: /t1}
-            - think: 1s
-            - request: {name: T3, path: /t3}
-      - if:
-          condition: "true"
-          then:
-            - request: {name: I1, path: /i1}
-          else:
-            - request: {name: E1, path: /e1}
-      - once:
-          - request: {name: O1, path: /o1}
-      - choose:
-          by: random
-          options:
-            - steps:
-                - request: {name: C1, path: /c1}
-            - steps:
-                - request: {name: C2, path: /c2}
-      - request: {name: A6, path: /a6}
-      - parallel:
-          steps: []
-    teardown:
-      - request: {name: D1, path: /d1}
-  b:
-    name: B
-    steps:
-      - request: {name: B1, path: /b1}
-      - retry:
-          times: 2
-          steps:
-            - request: {name: R1, path: /r1}
+export default defineProject({
+    name: "Shop",
+    profiles: { one: { default: true, http: { baseUrl: "http://localhost" } }, two: {} },
+    tests: { load: { duration: "1m", flows: [{ flow: browse, loops: 1 }] } },
+});
 `;
+const flow = `import { flow } from "breaktest";
 
-const outline = (text: string): OutlineNode[] => previewOutline(parseDocument(text));
+export const browse = flow({ name: "Browse" }, async (vu) => {
+    await vu.get("/a", { name: "A" });
+    await vu.transaction("Group", async () => {
+        await vu.get("/b", { name: "B" });
+    });
+    await vu.get("/c", { name: "C" });
+});
+`;
+/** The outline of a file as a check stamps it: every node with its file ('' for the config). */
+const outlineOf = (text: string, file: string): OutlineNode[] => {
+  const stamp = (nodes: OutlineNode[]): OutlineNode[] => nodes.map((n) => ({ ...n, file, children: stamp(n.children) }));
+  return stamp(typescriptOutline(text, file || 'breaktest.config.ts').outline);
+};
+const project = (flowText = flow) => [...outlineOf(config, ''), ...outlineOf(flowText, 'flows/browse.ts')];
 const flat = (nodes: OutlineNode[]): OutlineNode[] => nodes.flatMap((n) => [n, ...flat(n.children)]);
-const show = (nodes: OutlineNode[], depth = 0): string => nodes.map((n) => `${'  '.repeat(depth)}${n.kind} ${n.path.join('/')}${n.disabled ? ' (off)' : ''}\n${show(n.children, depth + 1)}`).join('');
-
-test('a move changes the tree as the check of the moved text shows it, for every move the explorer allows', () => {
-  const before = outline(plan);
-  const nodes = flat(before);
-  let moves = 0;
-  for (const source of nodes) for (const target of nodes) for (const placement of ['before', 'inside', 'after'] as Placement[]) {
-    if (!accepts(source, target, placement)) continue;
-    clearParsed();
-    let result;
-    try { result = moveNode(plan, source, target, placement); } catch { continue; }
-    const expected = outline(result.text);
-    const actual = moveInOutline(before, source, target, placement, result.path);
-    assert.ok(sameShape(actual, expected), `${source.path.join('/')} ${placement} ${target.path.join('/')}\nexpected:\n${show(expected)}\nactual:\n${show(actual)}`);
-    moves++;
-  }
-  assert.ok(moves > 200, `only ${moves} moves tried`);
-});
-
-test('remove, duplicate, toggle and insert change the tree as the check shows it', () => {
-  const before = outline(plan);
-  for (const node of flat(before)) {
-    if (canRemove(node)) {
-      const text = removeNode(plan, node);
-      assert.ok(sameShape(removeFromOutline(before, node), outline(text)), `remove ${node.path.join('/')}`);
-    }
-    if (canDuplicate(node) && node.kind !== 'workload') {
-      const result = duplicateNode(plan, node);
-      assert.ok(sameShape(duplicateInOutline(before, node, result.path), outline(result.text)), `duplicate ${node.path.join('/')}`);
-    }
-    if (canDisable(node)) {
-      const text = toggleEnabled(plan, node);
-      assert.ok(sameShape(toggleInOutline(before, node), outline(text)), `toggle ${node.path.join('/')}`);
-    }
-    if (canInsert(node) && node.kind !== 'workload') for (const placement of ['before', 'inside', 'after'] as Placement[]) {
-      if (placement !== 'inside' && ['flow', 'fragment'].includes(node.kind)) continue;
-      let result;
-      try { result = insertNode(plan, node, 'request', placement); } catch { continue; }
-      const actual = insertInOutline(before, { kind: 'request', label: 'New request', detail: '' }, node, placement, result.path);
-      assert.ok(sameShape(actual, outline(result.text)), `insert ${placement} ${node.path.join('/')}\nexpected:\n${show(outline(result.text))}\nactual:\n${show(actual)}`);
-    }
-  }
-});
-
-test('nodes of an included file are not renumbered by an edit of the plan file', () => {
-  const included: OutlineNode = { kind: 'request', label: 'X', detail: '', path: ['steps', '0', 'request'], file: 'part.yaml', line: 1, children: [] };
-  const flow: OutlineNode = { kind: 'flow', label: 'F', detail: 'f', path: ['flows', 'f'], line: 1, children: [
-    { kind: 'request', label: 'A', detail: '', path: ['flows', 'f', 'steps', '0', 'request'], line: 2, children: [] },
-    included,
-    { kind: 'request', label: 'B', detail: '', path: ['flows', 'f', 'steps', '2', 'request'], line: 3, children: [] },
-  ] };
-  const after = removeFromOutline([flow], flow.children[0]);
-  assert.equal(after[0].children[0], included);
-  assert.deepEqual(after[0].children[1].path, ['flows', 'f', 'steps', '1', 'request']);
-});
+const find = (nodes: OutlineNode[], label: string) => flat(nodes).find((n) => n.label === label)!;
 
 test('reconcile keeps the nodes that did not change, and row identities across checks', () => {
-  const first = reconcile([], outline(plan));
-  const again = reconcile(first, outline(plan));
-  assert.equal(again, first, 'an unchanged check changes nothing');
-  const source = findInOutline(first, 'flows/a/steps/0/request')!;
-  const target = findInOutline(first, 'flows/a/steps/1/transaction')!;
-  const moved = moveNode(plan, source, target, 'after');
-  const optimistic = moveInOutline(first, source, target, 'after', moved.path);
-  // The moved request keeps its row; the transaction (now first) keeps its own.
-  assert.equal(findInOutline(optimistic, 'flows/a/steps/1/request')!.uid, source.uid);
-  assert.equal(findInOutline(optimistic, 'flows/a/steps/0/transaction')!.uid, target.uid);
-  const checked = reconcile(optimistic, outline(moved.text));
-  // Other flows, tests and profiles are the same objects as before the move.
-  for (const id of ['flows/b', 'tests/load', 'profiles/one', 'shared/transactions/login']) assert.equal(findInOutline(checked, id), findInOutline(first, id), id);
-  assert.equal(findInOutline(checked, 'flows/a/steps/1/request')!.uid, source.uid);
+  const first = reconcile([], project());
+  assert.equal(reconcile(first, project()), first, 'an unchanged check changes nothing');
+  // An edit of the flow file: its items are read again, the config's stay the same objects.
+  const edited = flow.replace('{ name: "C" }', '{ name: "C2" }');
+  const checked = reconcile(first, project(edited));
+  for (const label of ['load', 'one', 'two']) assert.equal(find(checked, label), find(first, label), label);
+  assert.notEqual(find(checked, 'A'), find(first, 'A'), 'an item of an older text is never kept');
+  assert.equal(find(checked, 'A').uid, find(first, 'A').uid, 'but it keeps its row');
+  assert.equal(find(checked, 'C2').uid, find(first, 'C').uid, 'a renamed request keeps its row');
   const uids = flat(checked).map((n) => n.uid);
   assert.equal(new Set(uids).size, uids.length, 'row identities are unique');
 });
 
-test('a check that cannot read the plan does not cost the rows their identities', () => {
-  const first = reconcile([], outline(plan));
+test('a check that cannot read a file does not cost its rows their identities', () => {
+  const first = reconcile([], project());
   let memory = outlineMemory([], first);
   const broken = reconcile(first, [], memory);
   assert.deepEqual(broken, []);
   memory = outlineMemory(memory, broken);
-  const recovered = reconcile(broken, outline(plan), memory);
+  const recovered = reconcile(broken, project(), memory);
   assert.deepEqual(flat(recovered).map((n) => n.uid), flat(first).map((n) => n.uid), 'the rows of before the error');
-  // In a project only the file that cannot be read loses its items; the others stay.
-  const other = { kind: 'flow', label: 'B', detail: 'b', path: [], file: 'flows/b.yaml', line: 1, children: [{ kind: 'request', label: 'R', detail: '', path: ['steps', '0', 'request'], file: 'flows/b.yaml', line: 2, children: [] }] };
-  const project = reconcile([], [...outline(plan), other]);
-  memory = outlineMemory([], project);
-  const partial = reconcile(project, [other], memory);
-  assert.equal(partial[0], project.at(-1), 'the readable file keeps its nodes');
+  // Only the file that cannot be read loses its items; the others stay.
+  memory = outlineMemory([], first);
+  const partial = reconcile(first, outlineOf(config, ''), memory);
+  assert.equal(partial[0], first[0], 'the readable file keeps its nodes');
   memory = outlineMemory(memory, partial);
-  assert.deepEqual([...uidsOf(memory)].sort(), [...uidsOf(project)].sort(), 'the unreadable file is remembered');
-  const back = reconcile(partial, [...outline(plan), other], memory);
-  assert.deepEqual(flat(back).map((n) => n.uid), flat(project).map((n) => n.uid));
-  const uids = flat(back).map((n) => n.uid);
-  assert.equal(new Set(uids).size, uids.length, 'row identities stay unique');
+  assert.deepEqual([...uidsOf(memory)].sort(), [...uidsOf(first)].sort(), 'the unreadable file is remembered');
+  const back = reconcile(partial, project(), memory);
+  assert.deepEqual(flat(back).map((n) => n.uid), flat(first).map((n) => n.uid));
+  assert.ok(flat(back).every((n) => nodeKey(n)), 'every row has a key');
 });
 
 test('reconcile never keeps a TypeScript item of an older text', async () => {
-  const { typescriptOutline } = await import('../src/lib/typescript-plan.ts');
   const before = 'import { defineProject } from "breaktest";\nexport default defineProject({ profiles: { a: { http: { baseUrl: "https://a.example" } } } });\n';
   const after = before.replace('" }', '", maxConnectionsPerHost: 8 }');
   const first = reconcile([], typescriptOutline(before).outline), next = reconcile(first, typescriptOutline(after).outline);

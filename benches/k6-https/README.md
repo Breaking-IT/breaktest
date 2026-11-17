@@ -15,7 +15,7 @@ Measured on 11 November 2026, Apple M4 Pro (14 logical CPUs, 48 GiB RAM), macOS 
 
 ## Workload and controls
 
-- Exactly 1 VU, 4 named groups/transactions, 10 sequential GETs per group (40 per iteration).
+- Exactly 1 VU, 4 named groups/transactions, 10 sequential GETs per group (40 per iteration). The measurements in this file ran the former YAML plan; the runner now runs the equivalent TypeScript project, so rerun before comparing new numbers with them.
 - Local Rust mock server bound only to `127.0.0.1:18443`, TLS and HTTP/1.1 only, keep-alive, fixed 256-byte response. One persistent client TLS connection per run was verified by server counters.
 - Both clients drain/discard response bodies, retain normal response timing/transaction metrics, and have no DB/CSV/external metrics sink. k6 usage reporting is disabled.
 - Runtime budget: BreakTest `--workers 1`; k6 `GOMAXPROCS=1`. This is not CPU affinity. The mock is a separate, single-thread async process.
@@ -52,7 +52,7 @@ Versions: `k6 v2.3.0 (commit/devel, go1.27.1, darwin/arm64)`; `rustc 1.98.1 (48a
 ## Evidence and limits
 
 - [Raw run records](results/2026-11-11/runs.json), [summary](results/2026-11-11/summary.json), [metadata](results/2026-11-11/metadata.json), and [binary/input SHA-256 hashes](results/2026-11-11/sha256.json). Per-run plans, stdout, stderr and k6 summaries are beside them.
-- [k6 script](k6.js), [BreakTest plan](plan.yaml), [runner](run.py), [mock source](../../crates/bt-engine/examples/mock_https.rs).
+- [k6 script](k6.js), [BreakTest TypeScript project](project/breaktest.config.ts), [runner](run.py), [mock source](../../crates/bt-engine/examples/mock_https.rs).
 - This is a point-in-time test on an interactive developer machine, not an isolated lab or a maximum-throughput benchmark. It does not establish scalability or performance with complex JavaScript, large bodies, remote networks or other VU counts.
 - Both use HTTP/1.1 intentionally; this is not a comparison of different negotiated HTTP versions.
 - The BreakTest binary is a release build from the current dirty worktree; recorded hashes identify the exact measured artifacts.

@@ -1,7 +1,7 @@
 // Assertions and extractors made from a piece of a response: the text selected in a header or
 // the body becomes a `contains` check, a regular expression with one group for it, or the
 // JSONPath of the JSON value it is. The result is a plain description of the edit, applied to
-// the request's YAML as the Assertions and Extractors tabs write it.
+// the request's form model (typescript-forms.ts) as the Assertions and Extractors tabs write it.
 
 import { isMap, isSeq, parseDocument } from "yaml";
 import { writeYaml } from "./yaml-write.ts";
@@ -48,7 +48,7 @@ function capture(selection: string, next: string | undefined, hasRight: boolean)
 }
 
 /** The whole character (code point) at `at`, or undefined at the end or in the middle of a
- * surrogate pair: a class or a context never holds half a character, which YAML cannot write. */
+ * surrogate pair: a class or a context never holds half a character, which cannot be written. */
 function characterAt(text: string, at: number): string | undefined {
   const code = text.codePointAt(at);
   if (code === undefined || (code >= 0xd800 && code <= 0xdfff)) return undefined;
@@ -291,8 +291,6 @@ export type ResponseActions = {
   show?: (tab: "Assertions" | "Extractors") => void;
   /** Opens the builder of that tab with what the selection proposes (the request form only). */
   pick?: (pick: { selection: ResponseSelection | { part: "headerName"; name: string }; text: string }, tab: "Assertions" | "Extractors") => void;
-  /** The request is TypeScript: values are written as text, not as templates (no `$$`). */
-  typescript?: boolean;
 };
 
 /** The actions for a request of a validation run, sent on as plain edits; none for a
@@ -303,129 +301,12 @@ export function responseActionsFor(sample: { kind: string; name: string; sourceP
   return { add: (addition) => onEdit({ target, add: addition }), show: (tab) => { void onEdit({ target, show: tab }); } };
 }
 
-// ---- Finding the request of a validation run in the plan as it is now ---------------------
+// ---- Finding the request of a validation run in the source as it is now -------------------
 
 /** What an edit from a validation run says when the request it was for cannot be told apart. */
 export const PLAN_CHANGED = "The plan changed since this validation run; validate again.";
 
-/** The literal parts of an engine template and its references (`${…}`, nested and quoted text
- * skipped as the engine does), as a regular expression where each reference matches any text. */
-function templatePattern(template: string): string {
-  let out = "", at = 0;
-  while (at < template.length) {
-    const dollar = template.indexOf("$", at);
-    if (dollar < 0) { out += escapeRegex(template.slice(at)); break; }
-    out += escapeRegex(template.slice(at, dollar));
-    if (template[dollar + 1] === "$") { out += "\\$"; at = dollar + 2; continue; }
-    if (template[dollar + 1] !== "{") { out += "\\$"; at = dollar + 1; continue; }
-    let depth = 0, quote = "", i = dollar + 2, close = -1;
-    for (; i < template.length; i++) {
-      const c = template[i];
-      if (quote) { if (c === "\\") i++; else if (c === quote) quote = ""; }
-      else if (c === "'" || c === '"') quote = c;
-      else if (c === "{") depth++;
-      else if (c === "}") { if (depth === 0) { close = i; break; } depth--; }
-    }
-    if (close < 0) { out += escapeRegex(template.slice(dollar)); break; }
-    out += "[\\s\\S]*?";
-    at = close + 1;
-  }
-  return out;
-}
-
-/** Whether `text` (a value the engine produced) can be what `template` gave. */
-export function templateMatches(template: string, text: string): boolean {
-  return new RegExp(`^${templatePattern(template)}$`).test(text);
-}
-
-/** Where `stop` first occurs outside `${…}` (as the engine's default request name reads it). */
-function outsideBraces(text: string, stop: string): number {
-  let depth = 0;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (c === "{") depth++;
-    else if (c === "}") depth = Math.max(0, depth - 1);
-    else if (depth === 0 && stop.includes(c)) return i;
-  }
-  return -1;
-}
-
-/** The name the engine gives a request without one: its path as written, without query; for
- * a full URL the part after the host. */
-export function defaultRequestName(path: string | null, url: string | null): string {
-  let written = path ?? "";
-  if (path === null && url !== null) {
-    const scheme = url.indexOf("://");
-    if (scheme < 0) written = url;
-    else { const rest = url.slice(scheme + 3), at = outsideBraces(rest, "/?"); written = at < 0 ? "/" : rest.slice(at); }
-  }
-  const query = outsideBraces(written, "?");
-  const name = query < 0 ? written : written.slice(0, query);
-  return name || "/";
-}
-
-const scalar = (value: unknown): string | null => value === undefined || value === null ? null : String(value);
-
-/** Whether the request written as `request` can be the one the run sent as `identity`: its
- * name (or, without one, its path as written), method and path all agree. */
-export function sameRequest(request: Record<string, unknown>, identity: RequestIdentity): boolean {
-  const name = scalar(request.name), method = scalar(request.method) ?? "GET";
-  const path = scalar(request.path), url = scalar(request.url);
-  if (name !== null ? !templateMatches(name, identity.name) : defaultRequestName(path, url) !== identity.name) return false;
-  if (identity.method && method.toUpperCase() !== identity.method.toUpperCase()) return false;
-  const target = path ?? url;
-  if (identity.url && target) {
-    // The URL as sent ends with the path as written (the base URL before it, the query after).
-    const pattern = new RegExp(`^[\\s\\S]*?${templatePattern(target)}/?(?:[?&#][\\s\\S]*)?$`, "i");
-    let decoded = identity.url;
-    try { decoded = decodeURI(identity.url); } catch { /* as sent */ }
-    if (!pattern.test(identity.url) && !pattern.test(decoded)) return false;
-  }
-  return true;
-}
-
-/** Every request map in a YAML document with its path (`…/request`). */
-function requestsIn(node: unknown, path: string[], out: { path: string[]; request: Record<string, unknown> }[]) {
-  if (isMap(node)) {
-    for (const pair of node.items) {
-      const key = String((pair.key as { value?: unknown })?.value ?? pair.key);
-      if (key === "request" && isMap(pair.value)) out.push({ path: [...path, key], request: (pair.value.toJSON() ?? {}) as Record<string, unknown> });
-      requestsIn(pair.value, [...path, key], out);
-    }
-  } else if (isSeq(node)) node.items.forEach((item, i) => requestsIn(item, [...path, String(i)], out));
-  return out;
-}
-
-export type Located = { ok: true; path: string[] } | { ok: false; message: string };
-
-/** Where in `text` (the request's file, as it is now) the request of a validation run is, that
- * stood at `path` when it ran. A request with an `id` is found by it wherever it moved in
- * the file; one without must still be at `path` with the same name, method and path. When
- * that cannot be told for certain, nothing is: the edit would land on another request. */
-export function locateRequest(text: string, path: string[], identity: RequestIdentity): Located {
-  const doc = parseDocument(text);
-  if (doc.errors.length) return { ok: false, message: "Fix the YAML syntax first." };
-  const all = requestsIn(doc.contents, [], []);
-  const same = (a: string[]) => a.length === path.length && a.every((part, i) => part === path[i]);
-  if (identity.rec) {
-    const withRec = all.filter((r) => scalar(r.request.id ?? r.request.rec) === identity.rec);
-    if (withRec.length === 1) return { ok: true, path: withRec[0].path };
-    const here = withRec.find((r) => same(r.path));
-    if (withRec.length > 1 && here && sameRequest(here.request, identity)) return { ok: true, path: here.path };
-    return { ok: false, message: PLAN_CHANGED };
-  }
-  const here = all.find((r) => same(r.path));
-  if (here && scalar(here.request.id ?? here.request.rec) === null && sameRequest(here.request, identity)) return { ok: true, path: here.path };
-  return { ok: false, message: PLAN_CHANGED };
-}
-
 const short = (text: string, max = 40) => { const one = text.replace(/\s+/g, " "); return one.length > max ? `${one.slice(0, max - 1)}…` : one; };
-
-/** Text as the engine's template language writes it literally: there `${…}` is a reference and
- * `$$` a `$`, so every `$` is doubled (`contains`, `equals` and header checks are templates;
- * regular expressions without `${` and JSONPaths are not). */
-export const templateLiteral = (text: string): string => text.replace(/\$/g, () => "$$");
-const templateText = templateLiteral;
 
 /** The text a body selection checks with `contains`: the raw text it stands for, or null when
  * the shown text does not occur in the raw body. */
@@ -434,17 +315,16 @@ export function bodyContainsText(selection: Extract<ResponseSelection, { part: "
   return selection.end > selection.start ? selection.body.slice(selection.start, selection.end) : null;
 }
 
-export function assertionFor(selection: ResponseSelection | { part: "headerName"; name: string }, text: string, typescript = false): RequestAddition | null {
-  const templateLiteral = (value: string) => (typescript ? value : templateText(value));
+export function assertionFor(selection: ResponseSelection | { part: "headerName"; name: string }, text: string): RequestAddition | null {
   if (selection.part === "headerName") return { kind: "assert", value: { header: { name: selection.name } }, label: `Add assertion: header ${selection.name} is present` };
   if (selection.part === "status") return { kind: "assert", value: { status: selection.status }, label: `Add assertion: status ${selection.status}` };
   if (selection.part === "header") {
     if (!text.trim()) return null;
-    return { kind: "assert", value: { header: { name: selection.name, contains: templateLiteral(text) } }, label: `Add assertion: ${selection.name} contains “${short(text)}”` };
+    return { kind: "assert", value: { header: { name: selection.name, contains: text } }, label: `Add assertion: ${selection.name} contains “${short(text)}”` };
   }
   const raw = bodyContainsText(selection);
   if (!raw?.trim()) return null;
-  return { kind: "assert", value: { contains: templateLiteral(raw) }, label: `Add assertion: contains “${short(raw)}”` };
+  return { kind: "assert", value: { contains: raw }, label: `Add assertion: contains “${short(raw)}”` };
 }
 
 /** Why a body selection offers no `contains` check, when it does not. */
@@ -514,7 +394,7 @@ export function jsonPathExtractor(selection: ResponseSelection): { value: Extrac
  * `extract` under its name, made unique. */
 export function applyAddition(text: string, path: (string | number)[], addition: RequestAddition): { text: string; message: string; name?: string } {
   const doc = parseDocument(text);
-  if (doc.errors.length) throw new Error("Fix the YAML syntax first.");
+  if (doc.errors.length) throw new Error("The request form cannot be read.");
   const keys = path.map((part) => (typeof part === "string" && /^\d+$/.test(part) ? Number(part) : part));
   const request = doc.getIn(keys, true);
   if (!isMap(request)) throw new Error("The request is no longer at its place in the plan.");

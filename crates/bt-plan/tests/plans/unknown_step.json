@@ -1,0 +1,15 @@
+{
+  "version": 3,
+  "name": "Typo",
+  "flows": {
+    "main": {
+      "steps": [
+        {
+          "reqest": {
+            "url": "https://example.com/"
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,6 +1,6 @@
 # The store of recordings
 
-A HAR import (`bt import-har`, `bt record`, Studio's import into a new plan or an open
+A HAR import (`bt import-har`, `bt record`, Studio's import into a new project or an open
 project) gives every request a readable `id` (`api-csrf`; `rec` is the old name, still read) and keeps what was recorded for it: the request
 as the browser sent it and the response it got. Studio uses this after a validation run to
 compare the recorded response with the one the run got. The engine never reads the store.
@@ -9,13 +9,15 @@ Code: `crates/bt-recorder/src/recorded.rs`.
 
 ## Where
 
-| Plan | Store |
+| Project | Store |
 | --- | --- |
-| Project folder (`breaktest.yaml`) | `recorded/` in the project folder |
-| Single plan file `shop.yaml` | `shop.recorded/` beside it |
+| Project folder (`breaktest.config.ts`) | `recorded/` in the project folder |
+| Single project file `shop.ts` | `shop.recorded/` beside it |
 
-A single-file plan gets a folder named after the file, not a shared `recorded/`: two plan
-files in one folder each number their ids on their own, so a shared folder would mix them up.
+A project folder that already has the store `breaktest.config.recorded/` of earlier versions keeps
+using it. A single file gets a folder named after the file, not a shared `recorded/`: two files
+in one folder each number their ids on their own, so a shared folder would mix them up.
+The API of the id is in [TYPESCRIPT.md](TYPESCRIPT.md#requests).
 
 ## Files
 
@@ -84,7 +86,7 @@ JSON can always be compared in full.
 The files are text where the content is text, change only when a recording is imported or
 removed, and are named by id, so moving or renaming a request changes nothing here. Commit
 the folder to share recordings with the team, or ignore it (`recorded/`, `*.recorded/`):
-the plan runs the same without it. **Recordings hold what was really sent**, cookies,
+the project runs the same without it. **Recordings hold what was really sent**, cookies,
 tokens and passwords included: look before committing them.
 
 ## `bt pack`
@@ -92,20 +94,20 @@ tokens and passwords included: look before committing them.
 Leaves the store out. A run never needs it, it can be large, and it holds recorded
 credentials. `bt pack --include 'recorded/*'` adds it for whoever wants it in the archive.
 
-## Staying in step with the plan
+## Staying in step with the project
 
 Requests and recordings are matched by id only.
 
 - Moving or renaming a request: nothing to do.
 - Duplicating a step in Studio: the copy's requests get no `id`.
-- Text copied in the YAML editor keeps its `id`. Studio's *Recordings…* lists ids that more
+- Code copied in the source editor keeps its `id`. Studio's *Recordings…* lists ids that more
   than one request carries and takes them off the copies.
 - Deleting a request (or a flow file) leaves its recording. Studio says so when it happens;
   *Remove orphaned recordings* deletes every recording no request names, after a question.
-  It counts unsaved edits and refuses while the plan has errors, since a plan that cannot be
-  read names no recordings at all.
-- An id in the plan without a recording is harmless: there is nothing to compare with.
-- Importing over an existing plan file does not clear the store; the old recordings become
+  It counts unsaved edits and refuses while the project has errors, since a project that cannot
+  be read names no recordings at all.
+- An id in the project without a recording is harmless: there is nothing to compare with.
+- Importing over an existing project file does not clear the store; the old recordings become
   orphans.
 
 - A file counts as a recording only when it reads as one: it has this format's `version` and an

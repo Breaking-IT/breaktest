@@ -98,7 +98,7 @@ export function fieldValue(raw: string, s: FormSchema): unknown {
 }
 export function editFormValue(text: string, path: FormPath, value: unknown, remove = false): string {
   const doc = parseDocument(text);
-  if (doc.errors.length) throw new Error('Fix YAML syntax before editing fields.');
+  if (doc.errors.length) throw new Error('The form cannot be read. Select the step again.');
   if (path.includes('extract') && path.at(-1) === 'which') doc.deleteIn([...path.slice(0,-1), 'match']);
   if (path.includes('extract') && path.at(-1) === 'from') doc.deleteIn([...path.slice(0,-1), 'source']);
   // Replacing a scalar's value retains its inline comment and quoting style.
@@ -110,7 +110,7 @@ export function editFormValue(text: string, path: FormPath, value: unknown, remo
 }
 export function addFormItem(text: string, path: FormPath, value: unknown): string {
   const doc = parseDocument(text);
-  if (doc.errors.length) throw new Error('Fix YAML syntax before editing fields.');
+  if (doc.errors.length) throw new Error('The form cannot be read. Select the step again.');
   const list = doc.getIn(path, true);
   if (isSeq(list)) list.add(doc.createNode(value));
   else doc.setIn(path, doc.createNode([value]));
@@ -118,7 +118,7 @@ export function addFormItem(text: string, path: FormPath, value: unknown): strin
 }
 export function renameFormKey(text: string, path: FormPath, from: string, to: string): string {
   const doc = parseDocument(text);
-  if (doc.errors.length) throw new Error('Fix YAML syntax before editing fields.');
+  if (doc.errors.length) throw new Error('The form cannot be read. Select the step again.');
   const map = doc.getIn(path, true);
   if (!isMap(map) || !to.trim()) throw new Error('Enter a nonempty name.');
   if (from !== to && map.has(to)) throw new Error('That name already exists.');

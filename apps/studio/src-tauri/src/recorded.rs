@@ -1,5 +1,5 @@
 //! The store of recordings as Studio uses it: showing what was recorded for a request, and
-//! keeping the store in step with the plan (see `docs/RECORDED-STORE.md`).
+//! keeping the store in step with the project (see `docs/RECORDED-STORE.md`).
 
 use bt_recorder::recorded::{self, Body};
 use serde_json::{Value, json};
@@ -48,16 +48,21 @@ pub struct Status {
     plan_errors: bool,
 }
 
+/// The store as the TypeScript project at `plan` uses it. A project that cannot be read (or
+/// that is not a TypeScript project) names no recording for sure: it counts as having errors.
 fn status(plan: &str, buffers: HashMap<String, String>) -> Status {
     let buffers = buffers.into_iter().map(|(p, t)| (PathBuf::from(p), t)).collect();
-    if bt_plan::typescript::is_typescript(Path::new(plan)) {
-        return match bt_plan::typescript::prepare_buffers(Path::new(plan), buffers) {
-            Ok(project) => { let (used, dynamic) = project.recording_uses(); Status { store: recorded::status(&recorded::dir_for(Path::new(plan)), &used), plan_errors: dynamic } }
-            Err(_) => Status { store: recorded::status(&recorded::dir_for(Path::new(plan)), &[]), plan_errors: true },
-        };
+    let dir = recorded::dir_for(Path::new(plan));
+    if !bt_plan::typescript::is_typescript(Path::new(plan)) {
+        return Status { store: recorded::status(&dir, &[]), plan_errors: true };
     }
-    let loaded = bt_plan::check_buffers(Path::new(plan), buffers);
-    Status { store: recorded::status(&recorded::dir_for(Path::new(plan)), &loaded.rec_uses()), plan_errors: loaded.plan.is_none() || loaded.has_errors() }
+    match bt_plan::typescript::prepare_buffers(Path::new(plan), buffers) {
+        Ok(project) => {
+            let (used, dynamic) = project.recording_uses();
+            Status { store: recorded::status(&dir, &used), plan_errors: dynamic }
+        }
+        Err(_) => Status { store: recorded::status(&dir, &[]), plan_errors: true },
+    }
 }
 
 /// How the store fits the plan as it is in the editor (`buffers`: unsaved text by file).
@@ -81,12 +86,18 @@ pub fn recorded_clean(plan: String, buffers: HashMap<String, String>) -> Result<
 mod tests {
     use super::*;
 
+    /// A single-file project whose one flow makes these requests.
+    fn flow(requests: &[&str]) -> String {
+        let body: String = requests.iter().map(|r| format!("    await {r};\n")).collect();
+        format!("import {{ flow }} from 'breaktest';\nexport default flow({{}}, async (vu) => {{\n{body}}});\n")
+    }
+
     fn store(name: &str) -> (PathBuf, PathBuf) {
         let dir = std::env::temp_dir().join(format!("bt-studio-recorded-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let plan = dir.join("shop.yaml");
-        std::fs::write(&plan, "version: 3\nname: Shop\nflows:\n  main:\n    steps:\n      - request: {url: 'http://localhost/a', id: ka1}\n      - request: {url: 'http://localhost/b', rec: kb2}\n").unwrap();
+        let plan = dir.join("shop.ts");
+        std::fs::write(&plan, flow(&["vu.get('http://localhost/a', { id: 'ka1' })", "vu.get('http://localhost/b', { rec: 'kb2' })"])).unwrap();
         let recording = |id: &str, body: Body| recorded::Recording {
             version: recorded::VERSION,
             id: id.into(),
@@ -128,19 +139,31 @@ mod tests {
         let saved = recorded_status(path.clone(), HashMap::new());
         assert_eq!((saved.store.orphaned.clone(), saved.plan_errors), (vec!["kc3".to_owned()], false));
         // Unsaved: the second request is deleted and the first one copied with its id.
-        let edited = "version: 3\nname: Shop\nflows:\n  main:\n    steps:\n      - request: {url: 'http://localhost/a', id: ka1}\n      - request: {url: 'http://localhost/c', rec: ka1}\n      - request: {url: 'http://localhost/d', id: kd4}\n";
-        let unsaved = recorded_status(path.clone(), HashMap::from([(path.clone(), edited.to_owned())]));
+        let edited = flow(&["vu.get('http://localhost/a', { id: 'ka1' })", "vu.get('http://localhost/c', { rec: 'ka1' })", "vu.get('http://localhost/d', { id: 'kd4' })"]);
+        let unsaved = recorded_status(path.clone(), HashMap::from([(path.clone(), edited)]));
         assert_eq!(unsaved.store.orphaned, ["kb2", "kc3"]);
         assert_eq!(unsaved.store.shared, ["ka1"]);
         assert_eq!(unsaved.store.missing, ["kd4"]);
-        // A plan that cannot be read names no recording: nothing may be removed then.
-        let broken = HashMap::from([(path.clone(), "version: 3\nname: [".to_owned())]);
+        // A project that cannot be read names no recording: nothing may be removed then.
+        let broken = HashMap::from([(path.clone(), "export default flow({".to_owned())]);
         assert!(recorded_status(path.clone(), broken.clone()).plan_errors);
         assert!(recorded_clean(path.clone(), broken).is_err());
         assert_eq!(recorded::stored(&dir.join("shop.recorded")).len(), 3);
         assert_eq!(recorded_clean(path.clone(), HashMap::new()).unwrap(), ["kc3"]);
         assert_eq!(recorded::stored(&dir.join("shop.recorded")).keys().collect::<Vec<_>>(), ["ka1", "kb2"]);
         assert!(recorded_clean(path, HashMap::new()).unwrap().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_plan_of_the_old_format_names_no_recording() {
+        let (dir, _) = store("old");
+        let old = dir.join("shop.yaml");
+        std::fs::write(&old, "version: 3\n").unwrap();
+        let status = recorded_status(old.to_string_lossy().into_owned(), HashMap::new());
+        assert!(status.plan_errors);
+        assert!(recorded_clean(old.to_string_lossy().into_owned(), HashMap::new()).is_err());
+        assert_eq!(recorded::stored(&dir.join("shop.recorded")).len(), 3);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

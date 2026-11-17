@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Controlled local HTTPS CPU comparison; macOS/Linux process CPU from wait4 rusage."""
-import argparse,json,os,pathlib,platform,ssl,statistics,subprocess,time,urllib.request
+"""Controlled local HTTPS CPU comparison of bt and k6; macOS/Linux process CPU from wait4 rusage.
+bt runs the TypeScript project in project/ with `--duration` and `--param PACING=...`."""
+import argparse,json,os,pathlib,platform,shutil,ssl,statistics,subprocess,time,urllib.request
 HERE=pathlib.Path(__file__).resolve().parent;ROOT=HERE.parents[1]
 
 def main():
@@ -16,15 +17,14 @@ def main():
     metadata={'platform':platform.platform(),'machine':platform.machine(),'k6':subprocess.check_output(['k6','version'],text=True).strip(),'rustc':subprocess.check_output(['rustc','--version'],text=True).strip(),'gitHead':subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip(),'dirtyWorktree':True,'vus':1,'groups':4,'requestsPerGroup':10,'targetRps':1000,'http':'HTTPS HTTP/1.1 keep-alive','payloadBytes':256,'bodyRetention':'discarded by both','cpuBudget':'bt --workers 1; k6 GOMAXPROCS=1 (not CPU affinity)','metricScope':'whole client process user+system CPU; excludes separately hosted mock server; includes startup and shutdown','serverPid':server.pid,'secondsPerRun':a.seconds,'repeats':a.repeats}
     if platform.system()=='Darwin':metadata['hardware']=subprocess.check_output(['sysctl','-n','machdep.cpu.brand_string','hw.ncpu','hw.memsize'],text=True).strip().splitlines()
     (out/'metadata.json').write_text(json.dumps(metadata,indent=2))
+    shutil.copytree(HERE/'project',out/'source-project')
     def run(tool,tag,seconds,cycle):
         control('/__reset')
         if tool=='k6':
             cmd=['k6','run','--quiet','--no-usage-report','--config',str(HERE/'config.json'),str(HERE/'k6.js')]
             runenv=env|{'DURATION':f'{seconds}s','CYCLE_MS':str(cycle),'BASE_URL':base,'SUMMARY_FILE':str(out/f'{tag}-summary.json')}
         else:
-            plan=(HERE/'plan.yaml').read_text().replace('duration: 30s',f'duration: {seconds}s').replace('pacing: 40ms',f'pacing: {cycle:.4f}ms')
-            path=out/f'{tag}.yaml';path.write_text(plan)
-            cmd=[str(ROOT/'target/release/bt'),'run',str(path),'--test','one','--insecure','--workers','1','--quiet','--events'];runenv=env
+            cmd=[str(ROOT/'target/release/bt'),'run',str(out/'source-project'),'--test','one','--duration',f'{seconds}s','--param',f'PACING={cycle:.4f}ms','--insecure','--workers','1','--quiet','--events'];runenv=env
         with open(out/f'{tag}.stdout','w') as stdout,open(out/f'{tag}.stderr','w') as stderr:
             start=time.monotonic();p=subprocess.Popen(cmd,stdout=stdout,stderr=stderr,env=runenv,cwd=HERE)
             _,status,usage=os.wait4(p.pid,0);elapsed=time.monotonic()-start;p.returncode=os.waitstatus_to_exitcode(status)

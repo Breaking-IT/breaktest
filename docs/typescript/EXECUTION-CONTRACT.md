@@ -314,8 +314,9 @@ misuse would be silent); one interface with an index signature `[name: string]: 
 `items: string[]` (not allowed by TypeScript); a looser index type `string | string[]` (every
 ordinary variable would need narrowing before it can be sent).
 
-YAML plans are unchanged: an all-match variable is the matches joined one per line, with the
-numbered names under `compat: jmeterNames` (docs/FEATURES.md, "Which match").
+YAML plans, removed on 2026-11-17, kept a different form: an all-match variable was the matches
+joined one per line, with numbered names under `compat: jmeterNames`. Their reference
+(`docs/FEATURES.md`) was removed with them and is in git history.
 
 ## Background compatibility
 

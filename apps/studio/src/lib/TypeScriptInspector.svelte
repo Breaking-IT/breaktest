@@ -66,7 +66,7 @@
   {#if !node}
     <p class="dim pad">Select an item in the outline to edit it.</p>
   {:else if formNode && shown}
-    <div class="form"><Inspector node={formNode} text={shown.model.yaml} onEdit={formEdit} {api} {planPath} {outline} planText={shown.model.plan ?? ""} typescript {validationSample} {validationStale} {literals} /></div>
+    <div class="form"><Inspector node={formNode} text={shown.model.yaml} onEdit={formEdit} {api} {planPath} {outline} planText={shown.model.plan ?? ""} {validationSample} {validationStale} {literals} /></div>
     {#if error}<p class="warning pad" role="alert">{error}</p>{/if}
     {#if shown.model.notes.length}<ul class="notes dim">{#each shown.model.notes as note}<li>{note}</li>{/each}</ul>{/if}
     <details class="code" bind:open={showCode}>

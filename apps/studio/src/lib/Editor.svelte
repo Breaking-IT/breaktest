@@ -1,44 +1,33 @@
 <script lang="ts">
-  // YAML-mode: the plan as text, with the engine's own checks shown in place.
+  // Code-mode: the project's files as text. TypeScript files get the language service (completion,
+  // hover, type errors); every file shows the engine's own checks in place.
   import { onMount } from "svelte";
   import { EditorView, basicSetup } from "codemirror";
   import { EditorState, Compartment, Prec, Annotation } from "@codemirror/state";
   import { textChange } from "./text-change";
   import { timed } from "./perf";
   import { keymap } from "@codemirror/view";
-  import { autocompletion, completionStatus, hasNextSnippetField, hasPrevSnippetField } from "@codemirror/autocomplete";
+  import { completionStatus, hasNextSnippetField, hasPrevSnippetField } from "@codemirror/autocomplete";
   import { indentUnit } from "@codemirror/language";
-  import { indexCache, yamlNavigation } from "./yaml-navigate";
-  import { indentWidth, yamlIndentKeys } from "./yaml-indent";
-  import { namesOf, type EditorProject, type ProjectIndex } from "./yaml-refs";
   import { openSearchPanel } from "@codemirror/search";
-  import { breaktestVariables } from "./yaml-variables";
-  import { planCompletion } from "./yaml-complete";
-  import { typescriptEditing, nameOf } from "./ts-editor";
+  import { typescriptEditing, nameOf, type EditorProject } from "./ts-editor";
   import { tsClient } from "./ts-client";
   import type { Problem } from "./ts-service";
-  import { yaml } from "@codemirror/lang-yaml";
   import { javascript } from "@codemirror/lang-javascript";
   import { isTypeScript } from "./typescript-plan";
   import { setDiagnostics, type Diagnostic as Mark } from "@codemirror/lint";
-  import { unfoldAll, HighlightStyle, syntaxHighlighting } from "@codemirror/language";
+  import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
   import { tags } from "@lezer/highlight";
-  import { collapseNamed, namedYamlFolding, revealLine } from "./yaml-fold";
   import type { Diagnostic } from "./backend";
-  import { diagnosticRange, hideRecordingIds, setShowRecordingIds } from "./yaml-rec-hide";
-  import { showRecordingIds, storeShowRecordingIds } from "./yaml-rec";
   import { undo as undoCommand, redo as redoCommand, isolateHistory } from "@codemirror/commands";
   import { Transaction } from "@codemirror/state";
-  import { switchFile } from "./editor-files";
+  import { indentWidth, switchFile } from "./editor-files";
 
-  // `project` (optional) lets hover, go-to-definition and completion see the other files of a
-  // project and open them; without it the editor works on its own text only.
+  // `project` (optional) lets the language service see the other files of a project.
   // `file` names the document: each file keeps its own editor state and undo history.
   let { text, diagnostics, onChange, project, file = "" }: { text: string; diagnostics: Diagnostic[]; onChange: (text: string) => void; project?: EditorProject; file?: string } = $props();
 
   let host: HTMLDivElement;
-  // Request ids (`id: api-csrf`, or the old `rec: h3b0`) are hidden in the text unless turned on; the file keeps them.
-  let showIds = $state(showRecordingIds());
   let view: EditorView | undefined;
   const readOnly = new Compartment();
   /** Escape ends a completion snippet or closes the completion list and nothing more. Without
@@ -56,25 +45,12 @@
   const external = Annotation.define<boolean>();
   const indentation = new Compartment();
   const language = new Compartment();
-  // YAML files complete from the plan's schemas; TypeScript and JavaScript files from the language
-  // service (ts-editor.ts), which also hovers and type-checks them.
+  // TypeScript and JavaScript files complete, hover and type-check through the language service
+  // (ts-editor.ts); other files (CSV, JSON, text) are plain text.
   const assist = new Compartment();
-  const yamlAssist = () => autocompletion({ override: [planCompletion(() => ({
-    file: project?.file,
-    names: (kind) => kind === "file" ? (project?.files ?? []) : known ? namesOf(known, kind) : [],
-    variables: () => known ? namesOf(known, "variable") : [],
-  }))] });
-  const assistFor = () => isTypeScript(file) ? typescriptEditing(tsClient(), { name: () => nameOf(file, project), project: () => project, problems: showTypeProblems }) : yamlAssist();
-  const syntaxFor = () => isTypeScript(file) ? [javascript({typescript:true})] : [yaml(), breaktestVariables, yamlNavigation(() => project), namedYamlFolding, Prec.high(keymap.of(yamlIndentKeys))];
+  const assistFor = () => isTypeScript(file) ? typescriptEditing(tsClient(), { name: () => nameOf(file, project), project: () => project, problems: showTypeProblems }) : [];
+  const syntaxFor = () => isTypeScript(file) ? [javascript({ typescript: true })] : [];
   const unitFor = (doc: string) => indentUnit.of(" ".repeat(indentWidth(doc)));
-  // Names from the other files of the project, refreshed in the background for completion.
-  const projectIndex = indexCache(() => project);
-  let known: ProjectIndex | null = null;
-  let refreshTimer: ReturnType<typeof setTimeout> | undefined;
-  function refreshKnown(doc: string) {
-    clearTimeout(refreshTimer);
-    refreshTimer = setTimeout(() => projectIndex(doc).then((index) => (known = index), () => {}), 600);
-  }
 
   const theme = EditorView.theme({
     "&": { height: "100%", fontSize: "13px", backgroundColor: "var(--panel)", color: "var(--text)" },
@@ -122,7 +98,6 @@
           language.of(syntaxFor()),
           assist.of(assistFor()),
           indentation.of(unitFor(text)),
-          hideRecordingIds(showIds),
           theme,
           syntaxHighlighting(colours),
           readOnly.of(EditorState.readOnly.of(false)),
@@ -138,7 +113,6 @@
             const doc = update.state.doc.toString();
             // Text set from outside is the app's already.
             if (!update.transactions.some((tr) => tr.annotation(external))) onChange(doc);
-            if (project && !isTypeScript(file)) refreshKnown(doc);
           }),
         ],
       }),
@@ -146,7 +120,7 @@
     shownFile = file;
     // New files start from a state without the per-language assistance; opening a file sets it.
     blank = view.state.update({ effects: assist.reconfigure([]) }).state;
-    return () => { clearTimeout(refreshTimer); view?.destroy(); };
+    return () => { view?.destroy(); };
   });
 
   /** The states of the files that are not in the editor, by file; a file seen for the first
@@ -170,7 +144,6 @@
       view.setState(next.state);
       typeMarks = [];
       view.dispatch({ effects: [language.reconfigure(syntaxFor()), assist.reconfigure(assistFor())] });
-      view.dispatch({ effects: setShowRecordingIds.of(showIds) });
       if (next.change) view.dispatch({ changes: next.change, annotations: external.of(true) });
       return;
     }
@@ -182,8 +155,6 @@
     isolateNext = false;
     timed("editor-update", () => view!.dispatch({ changes: change, effects, annotations }));
   });
-
-  $effect(() => { if (view && project && !isTypeScript(file)) refreshKnown(view.state.doc.toString()); });
 
   // Two sources of marks share the editor's diagnostics: the app's checks (`diagnostics`, from the
   // last check of the saved plan) and the language service's type errors (TypeScript files). Each
@@ -212,16 +183,13 @@
 
   $effect(() => {
     if (!view) return;
-    const doc = view.state.doc, editor = view;
-    void showIds; // shown again where they point once the ids are shown or hidden
+    const doc = view.state.doc;
     checkedMarks = diagnostics
       .filter((d) => d.line >= 1 && d.line <= doc.lines)
       .map((d) => {
         const line = doc.line(d.line);
-        const at = Math.min(line.from + Math.max(d.column - 1, 0), line.to);
-        // A diagnostic about a hidden recording id is shown on the line of its request.
-        const { from, to, hidden } = diagnosticRange(editor.state, at, Math.max(line.to, at));
-        return { from, to, severity: d.severity, message: hidden ? `${d.message} (line ${d.line}: recording id, hidden)` : d.message, source: d.code };
+        const from = Math.min(line.from + Math.max(d.column - 1, 0), line.to);
+        return { from, to: Math.max(line.to, from), severity: d.severity, message: d.message, source: d.code };
       });
     showMarks();
   });
@@ -231,18 +199,17 @@
   export function goToLine(line: number, focus = true) {
     if (!view || line < 1) return;
     const target = view.state.doc.line(Math.min(line, view.state.doc.lines));
-    view.dispatch({ selection: { anchor: target.from }, effects: [...(isTypeScript(file) ? [] : revealLine(view.state, target.from)), EditorView.scrollIntoView(target.from, { y: "center" })] });
+    view.dispatch({ selection: { anchor: target.from }, effects: EditorView.scrollIntoView(target.from, { y: "center" }) });
     if (focus) view.focus();
-  }
-
-  function toggleIds() {
-    showIds = !showIds;
-    storeShowRecordingIds(showIds);
-    view?.dispatch({ effects: setShowRecordingIds.of(showIds) });
   }
 
   export function focus() {
     view?.focus();
+  }
+
+  /** Opens Find / Replace in the file in the editor. */
+  export function find() {
+    if (view) openSearchPanel(view);
   }
 
   /** Undoes the last edit of the file in the editor, as ⌘Z in the editor does; false when
@@ -262,27 +229,17 @@
   }
 </script>
 
-<div class="yaml-editor">
-  <div class="fold-toolbar" aria-label={isTypeScript(file) ? "Source tools" : "YAML folding"}>
-    <button class="ghost" onclick={() => {if(view)openSearchPanel(view);}}>Find / Replace</button>
-    {#if !isTypeScript(file)}
-    <button class="ghost" disabled={isTypeScript(file)} onclick={() => { if (view) { unfoldAll(view); view.dispatch({ effects: collapseNamed(view.state) }); } }}>Collapse all</button>
-    <button class="ghost" disabled={isTypeScript(file)} onclick={() => { if (view) { unfoldAll(view); view.dispatch({ effects: collapseNamed(view.state, true) }); } }}>Collapse requests</button>
-    <button class="ghost" onclick={() => { if (view) unfoldAll(view); }}>Expand all</button>
-    <label class="toggle" title="Requests imported from a HAR keep an id that links them to their recording (id: …, or the old rec: …). Hidden ids stay in the file."><input type="checkbox" checked={showIds} onchange={toggleIds} /> Show recording ids</label>
-    <span>Collapsed steps keep their names</span>
-    {/if}
+<div class="code-editor">
+  <div class="tools" aria-label="Code tools">
+    <button class="ghost" onclick={() => { if (view) openSearchPanel(view); }}>Find / Replace</button>
   </div>
   <div class="editor" bind:this={host}></div>
 </div>
 
 <style>
-  .yaml-editor { height: 100%; display: flex; flex-direction: column; min-height: 0; }
-  .fold-toolbar { flex: none; display: flex; gap: 6px; align-items: center; padding: 4px 8px; border-bottom: 1px solid var(--line); overflow-x: auto; }
-  .fold-toolbar button { font-size: 11px; padding: 3px 6px; }
-  .fold-toolbar .toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--dim); white-space: nowrap; cursor: pointer; }
-  .fold-toolbar .toggle input { accent-color: var(--accent); margin: 0; }
-  .fold-toolbar span { font-size: 11px; color: var(--dim); margin-left: auto; white-space: nowrap; }
+  .code-editor { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+  .tools { flex: none; display: flex; gap: 6px; align-items: center; padding: 4px 8px; border-bottom: 1px solid var(--line); overflow-x: auto; }
+  .tools button { font-size: 11px; padding: 3px 6px; }
   :global(.cm-foldPlaceholder) { color: var(--accent); background: var(--select); border: 1px solid var(--line); font: inherit; padding: 0 6px; border-radius: 4px; }
   .editor {
     flex: 1; min-height: 0;

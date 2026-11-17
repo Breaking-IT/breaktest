@@ -14,13 +14,9 @@ bt validate examples/shop --test smoke
 Set the profile URLs to a service you own before validation or load testing. This is a
 structural example; its checkout schema and IBAN helper are not a ready-made client for
 every example server. The smoke test runs each flow once. The load test preserves the
-closed browsing workload and open checkout workload from `breaktest.yaml`.
-
-The YAML files remain the reference during migration. To run them explicitly, use
-`bt validate examples/shop/breaktest.yaml --test smoke`. Directory resolution now picks
-the TypeScript config when both exist.
+closed browsing workload and open checkout workload.
 
 The uniform browse delay spans 1–3 seconds and uses the native per-user seeded stream
-through `vu.sleep({ random: { min: "1s", max: "3s" } })`. The IBAN script already used
-JavaScript `Math.random()` in the YAML plan and retains that unseeded behavior. Missing extraction values and native checks retain the flow's error policy;
-checkout uses `onError: "continue"` as the YAML reference does.
+through `vu.sleep({ random: { min: "1s", max: "3s" } })`. The IBAN helper
+(`typescript/iban.ts`) uses JavaScript `Math.random()`, which is not seeded. Missing extraction
+values and native checks follow the flow's error policy; checkout uses `onError: "continue"`.

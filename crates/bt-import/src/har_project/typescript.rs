@@ -3,12 +3,12 @@
 //! `import { <name> } from "./flows/<id>";` after its last import and a test named after the
 //! flow that runs it once per loop. A TypeScript plan has the flows its tests name, so the new
 //! test is what puts the flow in the plan: Validate runs it, and the other tests are left as
-//! they are (in a YAML project a flow is in the plan without a test, and no test changes either).
+//! they are.
 //!
 //! The configuration is changed as text at positions the parser gives, so its comments and
 //! layout stay. Only object literals written out in `defineProject({...})` are changed; when
 //! a part is computed, the import says what to add by hand instead of guessing. The default
-//! profile's base URL and redirects are read the same way, as the YAML import reads them.
+//! profile's base URL and redirects are read the same way.
 
 use super::{ProjectImported, Recording, record, write_all};
 use oxc_allocator::Allocator;
@@ -243,14 +243,14 @@ pub fn import(path: &Path, config_path: &Path, flow: &str, options: bt_recorder:
             base = Some(recorded_base);
         }
     }
-    recording.adapt(base, redirects, &[]);
+    recording.adapt(base, redirects);
 
     let export = bt_recorder::typescript::identifier(flow, &config.names);
     let mut writes: Vec<(PathBuf, Vec<u8>)> = Vec::new();
     recording.uploads(root, flow, &mut writes)?;
     let mut plan = recording.plan.clone();
     plan["flows"] = serde_json::json!({ flow: recording.body });
-    let module = bt_recorder::typescript::flow_module(&bt_plan::write::yaml(&plan), &export)?;
+    let module = bt_recorder::typescript::flow_module(&plan, &export)?;
     let mut notes = std::mem::take(&mut recording.notes);
     recording.recordings(&store, &mut writes)?;
     writes.push((module_file.clone(), format!("// Imported from the HAR recording {}.\n{module}", recording.source).into_bytes()));

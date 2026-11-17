@@ -136,18 +136,14 @@ export function inputText(response: PreviewResponse, input: Input): { text: stri
 
 // ---- Values written in the plan ------------------------------------------------------------
 
-/** How values are written: YAML plans write templates (`${name}`, `$$` for `$`); TypeScript
- * writes text, with `${expression}` in the form for a value that is code. */
-export type Dialect = "yaml" | "typescript";
-
-/** The text a written value stands for, or the variables it needs when they are not known. */
-export function resolveValue(written: string, dialect: Dialect, variables?: Record<string, string>): { text: string } | { needs: string } {
+/** The text a written value stands for, or the variables it needs when they are not known. Values
+ * are written as text, with `${expression}` in the form for a value that is code. */
+export function resolveValue(written: string, variables?: Record<string, string>): { text: string } | { needs: string } {
   let out = "", at = 0;
   while (at < written.length) {
     const dollar = written.indexOf("$", at);
     if (dollar < 0) { out += written.slice(at); break; }
     out += written.slice(at, dollar);
-    if (dialect === "yaml" && written[dollar + 1] === "$") { out += "$"; at = dollar + 2; continue; }
     if (written[dollar + 1] !== "{") { out += "$"; at = dollar + 1; continue; }
     const close = written.indexOf("}", dollar);
     if (close < 0) { out += written.slice(dollar); break; }
@@ -187,11 +183,11 @@ export type ExtractPreview = {
   which: "first" | "random" | "all" | number;
   /** The index in `found` of the value taken (null with `all`, `random` or nothing found). */
   chosen: number | null;
-  /** What the variable gets; null when it is left unset (or as it was). With `all` in YAML the
-   * matches one per line; in TypeScript see `list`. */
+  /** What the variable gets; null when it is left unset (or as it was). With `all` the matches
+   * one per line, for showing; the variable gets `list`. */
   value: string | null;
-  /** In TypeScript, an extractor with `all` stores an array: every match in order, `[default]`
-   * or `[]` when nothing matched. Null otherwise. */
+  /** An extractor with `all` stores an array: every match in order, `[default]` or `[]` when
+   * nothing matched. Null otherwise. */
   list: string[] | null;
   usedDefault: boolean;
   /** The request fails: nothing found, no default, required. */
@@ -281,7 +277,7 @@ function domValues(e: Extractor, kind: "css" | "xpath", text: string): { found: 
 }
 
 /** What the extractor `name` takes from `response`, as the engine would. */
-export function previewExtractor(name: string, e: Extractor, response: PreviewResponse, dialect: Dialect = "yaml"): ExtractPreview {
+export function previewExtractor(name: string, e: Extractor, response: PreviewResponse): ExtractPreview {
   const kind = extractorKind(e), input = extractorInput(e), take = which(e);
   const base: ExtractPreview = { found: [], which: take, chosen: null, value: null, list: null, usedDefault: false, problem: null, error: null, unavailable: null, notes: [] };
   const what = `${kind === "whole" ? "a value" : kind === "boundary" ? `boundaries \`${e.boundary?.left ?? ""}\` … \`${e.boundary?.right ?? ""}\`` : `${kind === "jsonpath" ? "JSONPath" : kind === "css" ? "CSS selector" : kind === "xpath" ? "XPath" : kind} \`${e[kind as "regex"]}\``} in ${describeInput(input) === "body" ? "the body" : `the ${describeInput(input)}`}`;
@@ -350,14 +346,14 @@ export function previewExtractor(name: string, e: Extractor, response: PreviewRe
   }
   let usedDefault = false;
   if (value === null && e.default !== undefined && e.default !== null) {
-    const resolved = resolveValue(String(e.default), dialect, response.variables);
+    const resolved = resolveValue(String(e.default), response.variables);
     value = "text" in resolved ? resolved.text : `\${${resolved.needs}}`;
     usedDefault = true;
   }
   const required = e.required ?? (e.default === undefined || e.default === null);
   const problem = value === null && required ? `extractor \`${name}\` found nothing: ${what}` : null;
   if (take === "random" && found.length > 1) base.notes.push(`One of the ${found.length} matches is taken at random each time.`);
-  const list = dialect === "typescript" && take === "all" ? (found.length ? found.map((f) => f.value) : value !== null ? [value] : []) : null;
+  const list = take === "all" ? (found.length ? found.map((f) => f.value) : value !== null ? [value] : []) : null;
   return { ...base, found, chosen, value, list, usedDefault, problem };
 }
 
@@ -511,11 +507,11 @@ export function describeExtractor(name: string, e: Extractor): string {
 }
 
 /** The response's text a condition tests, resolved; or why it cannot be told. */
-function cond(c: Cond, response: PreviewResponse, dialect: Dialect): CondPreview {
+function cond(c: Cond, response: PreviewResponse): CondPreview {
   const words = condWords(c), want = c.want, notes: string[] = [];
   const result = (held: boolean, actual: string, message: string, place?: Place): CondPreview => ({ words, pass: held === want, actual, message: held === want ? null : message, notes, place });
   const unknown = (why: string): CondPreview => ({ words, pass: null, actual: "", message: why, notes });
-  const expected = (value: string): { text: string } | { needs: string } => resolveValue(value, dialect, response.variables);
+  const expected = (value: string): { text: string } | { needs: string } => resolveValue(value, response.variables);
   const t = c.test;
   switch (t.k) {
     case "status": {
@@ -603,8 +599,8 @@ function cond(c: Cond, response: PreviewResponse, dialect: Dialect): CondPreview
 }
 
 /** Whether `response` passes check `a`, condition by condition. */
-export function previewCheck(a: Assertion, response: PreviewResponse, dialect: Dialect = "yaml"): CheckPreview {
-  const conds = conditions(a).map((c) => cond(c, response, dialect));
+export function previewCheck(a: Assertion, response: PreviewResponse): CheckPreview {
+  const conds = conditions(a).map((c) => cond(c, response));
   const pass = conds.some((c) => c.pass === false) ? false : conds.some((c) => c.pass === null) || !conds.length ? null : true;
   return { pass, conds };
 }

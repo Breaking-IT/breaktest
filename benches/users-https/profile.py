@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Profile an existing optimized binary; keeps instrumented evidence separate from timings."""
-import argparse, json, os, pathlib, resource, ssl, subprocess, time, urllib.request
+"""Profile an existing optimized binary running project/ (2,500 users, 5 s ramp, 40 s);
+keeps instrumented evidence separate from timings."""
+import argparse, json, os, pathlib, resource, shutil, ssl, subprocess, time, urllib.request
 HERE=pathlib.Path(__file__).resolve().parent; ROOT=HERE.parents[1]
 a=argparse.ArgumentParser();a.add_argument('--out',type=pathlib.Path,required=True);a.add_argument('--workers',type=int);a.add_argument('--profiler',choices=['xctrace','sample'],default='xctrace');args=a.parse_args()
 out=args.out.resolve();out.mkdir(parents=True,exist_ok=False)
 resource.setrlimit(resource.RLIMIT_NOFILE,(65536,resource.getrlimit(resource.RLIMIT_NOFILE)[1]))
 payload=HERE/'results/2026-11-15-scripted-2500-drained/payload.gz'
-plan=out/'plan.yaml';plan.write_text((HERE/'plan.yaml').read_text().replace('USERS','2500').replace('RAMP','5s').replace('SECONDS','40s'))
+plan=out/'project';shutil.copytree(HERE/'project',plan)
 ctx=ssl._create_unverified_context()
 def stats(path):
  with urllib.request.urlopen('https://127.0.0.1:18443'+path,context=ctx) as r:return json.loads(r.read()) if path.endswith('stats') else r.read()
@@ -18,7 +19,7 @@ with (out/'server.log').open('w') as log:
    except Exception:time.sleep(.1)
   stats('/__reset')
   with (out/'bt.stdout').open('w') as stdout,(out/'bt.stderr').open('w') as stderr:
-   command=[str(ROOT/'target/release/bt'),'run',str(plan),'--test','many','--insecure','--quiet','--events']
+   command=[str(ROOT/'target/release/bt'),'run',str(plan),'--test','many','--users','2500','--ramp-up','5s','--duration','40s','--insecure','--quiet','--events']
    if args.workers is not None:command += ['--workers',str(args.workers)]
    p=subprocess.Popen(command,stdout=stdout,stderr=stderr)
    time.sleep(12)

@@ -51,10 +51,6 @@ impl Checker<'_> {
             }
             let target = match step {
                 Step::Call(id) => self.plan.shared.transactions.get(id).map(|f| (format!("fragment:{id}"), 0, f.steps.clone(), at(&[], &["shared", "transactions", id, "steps"]))),
-                Step::Include(relative) => {
-                    let target = crate::load::normalise(&self.loaded.dir_of(file).join(relative));
-                    self.loaded.fragments.get(&target).map(|(i, f)| (format!("file:{}", target.display()), *i, f.steps.clone(), vec!["steps".into()]))
-                }
                 _ => None,
             };
             if let Some((key, index, nested, base)) = target
@@ -80,7 +76,7 @@ impl Checker<'_> {
             let here = at(path, &[&i.to_string(), step.kind()]);
             let found = match step {
                 Step::EndIfFailed(_) => true,
-                Step::Call(_) | Step::Include(_) => self.reaches_end_if_failed(0, std::slice::from_ref(step), &mut Vec::new()),
+                Step::Call(_) => self.reaches_end_if_failed(0, std::slice::from_ref(step), &mut Vec::new()),
                 // A background has its own `onError`, and its own error above.
                 Step::Background(_) => continue,
                 _ => false,
@@ -107,15 +103,6 @@ impl Checker<'_> {
                 let Some(target) = self.plan.shared.transactions.get(id).filter(|_| !stack.contains(&key)) else { return false };
                 stack.push(key);
                 let found = self.reaches_end_if_failed(0, &target.steps, stack);
-                stack.pop();
-                found
-            }
-            Step::Include(relative) => {
-                let target = crate::load::normalise(&self.loaded.dir_of(file).join(relative));
-                let key = format!("file:{}", target.display());
-                let Some((index, fragment)) = self.loaded.fragments.get(&target).filter(|_| !stack.contains(&key)) else { return false };
-                stack.push(key);
-                let found = self.reaches_end_if_failed(*index, &fragment.steps, stack);
                 stack.pop();
                 found
             }

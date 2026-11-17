@@ -1,3 +1,5 @@
+> Historical: written when bt had YAML plans; YAML support was removed on 2026-11-17.
+
 # Next plan: HTTP parity, platform integration, performance
 
 Written 2026-11-11. The product is named **BreakTest Engine** (command `bt`, editor BreakTest

@@ -1,4 +1,4 @@
-//! Rate limits: `maxRate` on a workload and the `throttle` step.
+//! Rate limits: `maxRate` on a workload.
 
 use super::*;
 

@@ -32,8 +32,8 @@ export function flowIdFor(name: string, taken: string[] = []): string {
   return id;
 }
 
-/** The flow ids a new flow of the open project cannot take, from its outline's flows: a YAML
- * flow by its id, a TypeScript flow (`flows/shop.ts#shop`) by its file's name and its export. */
+/** The flow ids a new flow of the open project cannot take, from its outline's flows
+ * (`flows/shop.ts#shop`): its file's name and its export. */
 export function takenFlowIds(flows: string[]): string[] {
   return flows.flatMap((flow) => {
     const at = flow.lastIndexOf("#");
@@ -41,7 +41,7 @@ export function takenFlowIds(flows: string[]): string[] {
   });
 }
 
-/** The file an import adds to the project of `manifest` as the flow `id`. */
-export function projectFlowFile(manifest: string, id: string): string {
-  return `flows/${id || "…"}.${/\.[cm]?[jt]s$/.test(manifest) ? "ts" : "yaml"}`;
+/** The file an import adds to the project as the flow `id`. */
+export function projectFlowFile(id: string): string {
+  return `flows/${id || "…"}.ts`;
 }

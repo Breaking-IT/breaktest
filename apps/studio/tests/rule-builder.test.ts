@@ -1,11 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parse } from 'yaml';
 import { allMatches, engineRegex } from '../src/lib/engine-regex.ts';
 import { jsonText, numberText, parseJson, queryJson } from '../src/lib/json-path.ts';
 import { defaultStatusProblem, describeCheck, describeExtractor, headersText, lastSampleFor, listUse, previewCheck, previewExtractor, responseFromRecorded, responseFromSample, type PreviewResponse } from '../src/lib/rule-preview.ts';
 import { assertionFromDraft, boundaryFor, draftFromAssertion, draftFromExtractor, emptyAssertDraft, expressionFor, extractorFromDraft, fixDraft, proposeAssertion, proposeExtractor, type PickedPart } from '../src/lib/rule-builder.ts';
-import { literalAccess, tsLiteralUses, tsUseVariable, yamlLiteralUses, yamlUseVariable } from '../src/lib/literal-use.ts';
+import { literalAccess, tsLiteralUses, tsUseVariable } from '../src/lib/literal-use.ts';
 import { clickInHead, clickInJson, headText, marksFor, segments, toShown } from '../src/lib/pick-view.ts';
 import { bodySelection, menuHeadSelection } from '../src/lib/response-actions.ts';
 import { prettyJson } from '../src/lib/format-body.ts';
@@ -91,8 +90,8 @@ test('extractor preview: regex groups, match numbers, all, template, defaults an
   // A group the pattern does not have is the whole match.
   assert.equal(previewExtractor('id', { regex: 'id=\\d+', group: 1 }, html).value, 'id=42');
   assert.equal(previewExtractor('id', { regex: 'id=(\\d)(\\d)', template: '$2$-$1$' }, html).value, '2-4');
-  // A YAML default is a template: `$$` is a `$`; an unknown variable is left as a reference.
-  assert.equal(previewExtractor('x', { regex: 'zz(z)', default: 'a$$b' }, html).value, 'a$b');
+  // A default is text: `$` stays `$`; an unknown variable is left as a reference.
+  assert.equal(previewExtractor('x', { regex: 'zz(z)', default: 'a$$b' }, html).value, 'a$$b');
   assert.equal(previewExtractor('x', { regex: 'zz(z)', default: '${other}' }, html).value, '${other}');
   assert.match(previewExtractor('x', { regex: '(' }, html).error!, /not a valid regular expression/);
 });
@@ -151,8 +150,9 @@ test('check preview: every kind, with the engine messages and the actual value',
   assert.equal(pass({ size: { min: 1000 } }), false);
   assert.equal(pass({ duration: { max: '1s' } }), true);
   assert.equal(pass({ maxDuration: '10ms' }), false);
-  // A YAML value is a template: `$$` is a `$`; a variable not known here cannot be told.
-  assert.equal(pass({ contains: 'a$$b' }, responseFromRecorded(recording('a$b', 'text/plain'))), true);
+  // A value is text: `$` is a `$`; a variable not known here cannot be told.
+  assert.equal(pass({ contains: 'a$b' }, responseFromRecorded(recording('a$b', 'text/plain'))), true);
+  assert.equal(pass({ contains: 'a$$b' }, responseFromRecorded(recording('a$b', 'text/plain'))), false);
   assert.equal(pass({ contains: '${token}' }), null);
   // Several conditions: all must hold.
   const both = previewCheck({ status: 200, contains: 'nope' }, json);
@@ -232,22 +232,22 @@ test('a pick proposes: header vs body, the header name, JSONPath for a JSON valu
   // A whole header value: equals, and an extractor by the header's name.
   const location = pickHead(json, '/api/orders/ORD-77');
   assert.equal(location.selection.part, 'header');
-  assert.deepEqual(assertionFromDraft(proposeAssertion(location, 'yaml')!), { header: { name: 'location', equals: '/api/orders/ORD-77' } });
+  assert.deepEqual(assertionFromDraft(proposeAssertion(location)!), { header: { name: 'location', equals: '/api/orders/ORD-77' } });
   assert.deepEqual({ name: proposeExtractor(location)!.name, e: extractorFromDraft(proposeExtractor(location)!) }, { name: 'location', e: { header: 'location' } });
   // Part of a header value: contains, and a regex on the headers.
   const part = pickHead(json, 'ORD-77');
-  assert.deepEqual(assertionFromDraft(proposeAssertion(part, 'yaml')!), { header: { name: 'location', contains: 'ORD-77' } });
+  assert.deepEqual(assertionFromDraft(proposeAssertion(part)!), { header: { name: 'location', contains: 'ORD-77' } });
   const partX = extractorFromDraft(proposeExtractor(part)!);
   assert.equal(partX.from, 'headers');
   assert.equal(previewExtractor('x', partX, json).value, 'ORD-77');
   // A header name: present.
   const head = headOf(json), at = head.indexOf('X-Trace');
-  assert.deepEqual(assertionFromDraft(proposeAssertion({ selection: menuHeadSelection(head, at, at + 8)!, text: 'X-Trace:' }, 'yaml')!), { header: { name: 'x-trace' } });
+  assert.deepEqual(assertionFromDraft(proposeAssertion({ selection: menuHeadSelection(head, at, at + 8)!, text: 'X-Trace:' })!), { header: { name: 'x-trace' } });
   // The status line.
-  assert.deepEqual(assertionFromDraft(proposeAssertion(pickHead(json, '200'), 'yaml')!), { status: 200 });
+  assert.deepEqual(assertionFromDraft(proposeAssertion(pickHead(json, '200'))!), { status: 200 });
   // A JSON value: its path, equals its value; an extractor named after its key.
   const csrf = pickBody(JSON_BODY, 't-0a11', 'application/json');
-  assert.deepEqual(assertionFromDraft(proposeAssertion(csrf, 'yaml')!), { jsonpath: '$.csrf', equals: 't-0a11' });
+  assert.deepEqual(assertionFromDraft(proposeAssertion(csrf)!), { jsonpath: '$.csrf', equals: 't-0a11' });
   const csrfX = proposeExtractor(csrf, ['csrf'])!;
   assert.deepEqual({ name: csrfX.name, e: extractorFromDraft(csrfX) }, { name: 'csrf2', e: { jsonpath: '$.csrf' } });
   // HTML: a regex that captures exactly the selection, named after the field; contains for a check.
@@ -256,14 +256,13 @@ test('a pick proposes: header vs body, the header name, JSONPath for a JSON valu
   assert.equal(tokenX.name, 'token');
   assert.equal(tokenX.kind, 'regex');
   assert.equal(previewExtractor('token', extractorFromDraft(tokenX), html).value, 'abc123');
-  assert.deepEqual(assertionFromDraft(proposeAssertion(token, 'yaml')!), { contains: 'abc123' });
+  assert.deepEqual(assertionFromDraft(proposeAssertion(token)!), { contains: 'abc123' });
   // Switching the kind after a pick fills in that kind's expression.
   const boundary = expressionFor('boundary', token)!;
   assert.equal(previewExtractor('t', { boundary: { left: boundary.left!, right: boundary.right! } }, html).value, 'abc123');
-  // `$` is doubled in YAML templates, kept in TypeScript.
+  // `$` is written as it is.
   const dollar = pickBody('price $5 now', '$5', 'text/plain');
-  assert.deepEqual(assertionFromDraft(proposeAssertion(dollar, 'yaml')!), { contains: '$$5' });
-  assert.deepEqual(assertionFromDraft(proposeAssertion(dollar, 'typescript')!), { contains: '$5' });
+  assert.deepEqual(assertionFromDraft(proposeAssertion(dollar)!), { contains: '$5' });
 });
 
 test('boundaries are as short as they can be while the first value between them is the selection', () => {
@@ -283,7 +282,7 @@ test('clicks pick a header line, a header name or a JSON value; marks are placed
   assert.equal(value.text, 'anna');
   const ok = clickInJson(JSON_BODY, JSON_BODY.indexOf('true') + 1, 'application/json')!;
   assert.equal(ok.text, 'true');
-  assert.deepEqual(assertionFromDraft(proposeAssertion(ok, 'yaml')!), { jsonpath: '$.ok', equals: true });
+  assert.deepEqual(assertionFromDraft(proposeAssertion(ok)!), { jsonpath: '$.ok', equals: true });
   // Raw places on the laid-out JSON.
   const laid = prettyJson(JSON_BODY);
   const raw = JSON_BODY.indexOf('t-0a11');
@@ -314,52 +313,6 @@ test('the menu reads header selections as the user makes them: lines with their 
 
 // ---- Later requests that send the value ----------------------------------------------------
 
-const PLAN = `flows:
-  shop:
-    steps:
-      - request: {name: Login, path: /login, id: a1, extract: {token: {jsonpath: $.token}}}
-      - request:
-          name: Cart
-          path: /cart/t-0a11
-          headers: {X-Token: t-0a11}
-          extract: {other: {regex: "t-0a11"}}
-      - transaction:
-          name: Buy
-          steps:
-            - request: {path: /buy, body: {json: {token: t-0a11, n: 1}}, query: {t: "\${__time()}t-0a11"}}
-  other:
-    steps:
-      - request: {path: /x/t-0a11}
-`;
-
-test('YAML: later requests of the flow that send the value literally, and one edit that sends the variable', () => {
-  const path = ['flows', 'shop', 'steps', '0', 'request'];
-  const uses = yamlLiteralUses(PLAN, path, 't-0a11');
-  assert.deepEqual(uses.map((u) => [u.label, u.count]), [['Cart', 2], ['GET /buy', 2]]);
-  const done = yamlUseVariable(PLAN, path, 't-0a11', 'token');
-  assert.equal(done.replaced, 4);
-  const plan = parse(done.text);
-  const cart = plan.flows.shop.steps[1].request;
-  assert.equal(cart.path, '/cart/${token}');
-  assert.equal(cart.headers['X-Token'], '${token}');
-  assert.equal(cart.extract.other.regex, 't-0a11');
-  const buy = plan.flows.shop.steps[2].transaction.steps[0].request;
-  assert.equal(buy.body.json.token, '${token}');
-  assert.equal(buy.query.t, '${__time()}${token}');
-  // Another flow is not touched; neither is the request itself.
-  assert.equal(plan.flows.other.steps[0].request.path, '/x/t-0a11');
-  // Lines that do not change stay as written.
-  assert.equal(done.text.split('\n')[3], PLAN.split('\n')[3]);
-  // One undo step takes it all back.
-  let text = PLAN;
-  const access = literalAccess(() => text, (next) => { text = next; }, (t, l) => yamlLiteralUses(t, path, l), (t, l, n) => yamlUseVariable(t, path, l, n));
-  assert.equal(access.replace('t-0a11', 'token').ok, true);
-  assert.equal(text, done.text);
-  assert.equal(access.undo().ok, true);
-  assert.equal(text, PLAN);
-  assert.equal(access.undo().ok, false);
-});
-
 const FLOW = `import { flow } from "breaktest";
 
 export const shop = flow({ name: "Shop" }, async (vu) => {
@@ -377,6 +330,18 @@ function requestNode(text: string, index: number): OutlineNode {
   return all[index];
 }
 
+test('one edit sends the variable instead, and one undo step takes it back', () => {
+  const login = requestNode(FLOW, 0);
+  let text = FLOW;
+  const access = literalAccess(() => text, (next) => { text = next; }, (t, l) => tsLiteralUses(t, login, l), (t, l, n) => tsUseVariable(t, FLOW, login, l, n));
+  assert.deepEqual(access.find('t-0a11').map((u) => u.count), [2, 2]);
+  assert.equal(access.replace('t-0a11', 'token').ok, true);
+  assert.equal(text, tsUseVariable(FLOW, FLOW, login, 't-0a11', 'token').text);
+  assert.equal(access.undo().ok, true);
+  assert.equal(text, FLOW);
+  assert.equal(access.undo().ok, false);
+});
+
 test('TypeScript: later requests that send the value, and one edit to vu.vars', () => {
   const login = requestNode(FLOW, 0);
   const uses = tsLiteralUses(FLOW, login, 't-0a11');
@@ -391,20 +356,19 @@ test('TypeScript: later requests that send the value, and one edit to vu.vars', 
   assert.deepEqual(tsLiteralUses(FLOW, requestNode(FLOW, 2), 't-0a11'), []);
 });
 
-test('extractor preview in TypeScript: all matches are a list, as code indexes it', () => {
-  const all = previewExtractor('items', { jsonpath: '$.items[*].sku', which: 'all' }, json, 'typescript');
+test('extractor preview: all matches are a list, as code indexes it', () => {
+  const all = previewExtractor('items', { jsonpath: '$.items[*].sku', which: 'all' }, json);
   assert.deepEqual(all.list, ['A1', 'B2']);
   assert.equal(all.problem, null);
   // `match: "all"` is the same; nothing found gives [default] or [].
-  assert.deepEqual(previewExtractor('items', { jsonpath: '$.items[*].sku', match: 'all' }, json, 'typescript').list, ['A1', 'B2']);
-  assert.deepEqual(previewExtractor('items', { jsonpath: '$.none[*]', which: 'all', default: 'none' }, json, 'typescript').list, ['none']);
-  const empty = previewExtractor('items', { jsonpath: '$.none[*]', which: 'all', required: false }, json, 'typescript');
+  assert.deepEqual(previewExtractor('items', { jsonpath: '$.items[*].sku', match: 'all' }, json).list, ['A1', 'B2']);
+  assert.deepEqual(previewExtractor('items', { jsonpath: '$.none[*]', which: 'all', default: 'none' }, json).list, ['none']);
+  const empty = previewExtractor('items', { jsonpath: '$.none[*]', which: 'all', required: false }, json);
   assert.deepEqual(empty.list, []); assert.equal(empty.problem, null);
-  assert.match(previewExtractor('items', { jsonpath: '$.none[*]', which: 'all' }, json, 'typescript').problem!, /found nothing/);
-  // YAML keeps one value per line; other extractors have no list.
-  assert.equal(previewExtractor('items', { jsonpath: '$.items[*].sku', which: 'all' }, json).list, null);
+  assert.match(previewExtractor('items', { jsonpath: '$.none[*]', which: 'all' }, json).problem!, /found nothing/);
+  // Shown one value per line; other extractors have no list.
   assert.equal(previewExtractor('items', { jsonpath: '$.items[*].sku', which: 'all' }, json).value, 'A1\nB2');
-  assert.equal(previewExtractor('sku', { jsonpath: '$.items[*].sku' }, json, 'typescript').list, null);
+  assert.equal(previewExtractor('sku', { jsonpath: '$.items[*].sku' }, json).list, null);
   const use = listUse('items');
   assert.equal(use.element(0), 'vu.vars.items[0]');
   assert.equal(use.element(9), 'vu.vars.items[9]');

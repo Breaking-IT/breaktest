@@ -1,6 +1,45 @@
 import {templateFunctions, templatePrefix} from './template-functions.ts';
-import {variableNames} from './yaml-complete.ts';
+import {isMap,isSeq,isScalar,parseDocument} from 'yaml';
 type Options={text:string;path?:string[]};
+// The form fields of a step complete `${…}` with the variables its form model (the step as the
+// forms show it, typescript-forms.ts) defines, and with the template functions.
+function find(value:unknown,predicate:(v:any)=>boolean,path:string[]=[]):string[]|null {
+  if(predicate(value))return path;
+  if(isMap(value))for(const p of value.items){if(predicate(p.key))return [...path,String(p.key)]; const found=find(p.value,predicate,[...path,String(p.key)]);if(found)return found;}
+  if(isSeq(value))for(let i=0;i<value.items.length;i++){const found=find(value.items[i],predicate,[...path,String(i)]);if(found)return found;}
+  return null;
+}
+/** The variables the form model `text` defines, before `position` or for the item at `contextPath`. */
+export function variableNames(text:string,position:number,contextPath?:string[]):string[] {
+  const doc=parseDocument(text);const root=doc.toJS() ?? {};const names=new Set<string>();
+  for(const profile of Object.values(root.profiles ?? {}) as any[])for(const name of Object.keys(profile?.variables ?? {}))names.add(name);
+  const transactions=root.shared?.transactions ?? {};
+  const path=contextPath??find(doc.contents,v=>isScalar(v)&&!!v.range&&position>=v.range[0]&&position<=v.range[1]);
+  const visited = new Set<string>();
+  function steps(items:any[]) {for(const item of items ?? []){
+    if(!item||typeof item!=='object')continue;
+    for(const name of Object.keys(item.set ?? {}))names.add(name);
+    for(const name of Object.keys(item.request?.extract ?? {}))names.add(name);
+    for(const name of item.csv?.variables ?? [])names.add(String(name));
+    if(item.forEach?.as)names.add(item.forEach.as);
+    if(item.repeat?.index)names.add(item.repeat.index);
+    if(item.counter?.variable)names.add(item.counter.variable);
+    if(item.random?.variable)names.add(item.random.variable);
+    for(const [name,extract] of Object.entries(item.request?.extract ?? {}) as [string,any][])if((extract.which ?? extract.match)==='all'){names.add(name+'_count'); if(extract.compat==='jmeterNames')names.add(name+'_matchNr');}
+    if(item.call && transactions[item.call] && !visited.has(item.call)){visited.add(item.call);steps(transactions[item.call].steps);}
+    for(const script of [item.script,...(item.request?.before??[]).map((h:any)=>h.script),...(item.request?.after??[]).map((h:any)=>h.script)]) {
+      for(const match of String(script?.inline??'').matchAll(/vars\.(?:set|put)\(\s*["']([^"']+)["']/g))names.add(match[1]);
+    }
+    for(const value of Object.values(item) as any[]){if(Array.isArray(value)){steps(value);}else if(value&&typeof value==='object'){steps(value.steps);steps(value.then);steps(value.else); for(const option of value.options ?? [])steps(option.steps);}}
+  }}
+  const flows=path?.[0]==='flows'?[root.flows?.[path[1]]]:Object.values(root.flows ?? {});
+  for(const flow of flows as any[]){for(const name of Object.keys(flow?.overrides?.variables ?? {}))names.add(name);steps(flow?.setup);steps(flow?.steps);steps(flow?.teardown);}
+  if(path?.[0]==='shared'&&path[1]==='transactions')steps(transactions[path[2]]?.steps);
+  // A flow or shared transaction file of a project: its steps (and a flow's overrides) are at the top.
+  if(!root.flows&&!root.shared){for(const name of Object.keys(root.overrides?.variables ?? {}))names.add(name);steps(root.setup);steps(root.steps);steps(root.teardown);}
+  return [...names].sort();
+}
+
 type Suggestion={label:string;value:string;cursor:number};
 export function variableInputSuggestions(options:Options,value:string,position:number):Suggestion[] {
   const prefix=value.slice(0,position),match=templatePrefix(prefix);

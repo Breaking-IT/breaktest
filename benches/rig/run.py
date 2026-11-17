@@ -44,31 +44,29 @@ def run_measured(command, cwd, env=None):
 
 
 def plan(work, name, url, version, users, duration, pacing_ms, ramp_s=1, script=False, iterations=None):
-    before = "before: [{script: {file: iban.js}}], headers: {X-Iban: '${iban}'}, " if script else ""
+    """Write the TypeScript project `work/name/` (breaktest.config.ts) and return its directory."""
+    headers = ', headers: { "X-Iban": generateIban() }' if script else ""
+    imports = 'import { generateIban } from "./iban";\n' if script else ""
     # A number of iterations ends the run by itself; otherwise the test's duration does.
-    stages = f"stages: [{{users: {users}, ramp: {ramp_s}s}}]"
-    load = f"{stages}, loops: {iterations}" if iterations else f"{stages}, pacing: {pacing_ms}ms"
+    load = f"loops: {iterations}" if iterations else f'pacing: "{pacing_ms}ms"'
     total = "10m" if iterations else f"{duration}s"
-    text = f"""version: 3
-name: rig
-tests:
-  rig:
-    duration: {total}
-    flows:
-      - {{flow: get, {load}}}
-profiles:
-  rig:
-    http: {{version: "{version}"}}
-    cookies: false
-flows:
-  get:
-    steps:
-      - request: {{name: GET, {before}url: "{url}"}}
+    text = f"""import {{ flow, defineProject }} from "breaktest";
+{imports}export const get = flow({{ name: "get" }}, async vu => {{
+    await vu.get("{url}", {{ name: "GET"{headers} }});
+}});
+export default defineProject({{
+    name: "rig",
+    profiles: {{ rig: {{ http: {{ version: "{version}" }}, cookies: false }} }},
+    tests: {{
+        rig: {{ duration: "{total}", profile: "rig", flows: [{{ flow: get, stages: [{{ users: {users}, ramp: "{ramp_s}s" }}], {load} }}] }},
+    }},
+}});
 """
-    path = work / f"{name}.yaml"
-    path.write_text(text)
+    path = work / name
+    path.mkdir()
+    (path / "breaktest.config.ts").write_text(text)
     if script:
-        shutil.copy(ROOT / "benches/http/iban.js", work / "iban.js")
+        shutil.copy(ROOT / "benches/http/keepalive-script/iban.ts", path / "iban.ts")
     return path
 
 

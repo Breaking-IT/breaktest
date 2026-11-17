@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { typescriptOutline, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, moveTypeScriptStep, extractTypeScriptTransaction, nodeFrom, nodeNear } from "../src/lib/typescript-plan.ts";
-import { accepts, canRemove, canDuplicate, canInsert, canDisable, toggleEnabled, TS_DISABLE } from "../src/lib/plan-edit.ts";
+import { accepts, canRemove, canDuplicate, canInsert, movable, TS_DISABLE } from "../src/lib/outline-rules.ts";
 
 const source = `import { flow } from "breaktest";
 export default flow({ name: "Shop" }, async (vu) => {
@@ -129,8 +129,12 @@ test("the explorer offers remove, duplicate and add for TypeScript steps, and no
   assert.ok(canRemove(step) && canDuplicate(step) && canInsert(step));
   assert.ok(canInsert({ kind: "transaction", path: ["@ts", "1", "2"] }));
   assert.ok(!canRemove(flow) && !canDuplicate(flow));
-  assert.ok(!canDisable(step));
-  assert.throws(() => toggleEnabled(source, step), (e: Error) => e.message === TS_DISABLE && /Remove it, or comment it out/.test(e.message));
+  assert.ok(movable(step) && !movable(flow));
+  // A file in the tree or a node outside a TypeScript file takes none of these edits.
+  for (const other of [{ kind: "file", path: ["@file"] }, { kind: "request", path: ["flows", "f", "steps", "0", "request"] }]) assert.ok(!canRemove(other) && !canDuplicate(other) && !canInsert(other) && !movable(other));
+  assert.ok(!accepts(step, { kind: "transaction", path: ["flows", "f"] }, "inside"));
+  // Disable has no TypeScript form: what Studio says instead.
+  assert.match(TS_DISABLE, /Remove it, or comment it out/);
 });
 
 const branchy = `import { flow } from "breaktest";

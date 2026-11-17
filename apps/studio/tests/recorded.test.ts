@@ -1,9 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parse } from 'yaml';
 import { compareDocuments } from '../src/lib/compare-document.ts';
-import { collapse, diffLines, dropRecId, normalHeaders, prettyBody, prettyMarkup, recIds, sideBySide, splitHead, unified, volatileHeader, type Recorded } from '../src/lib/recorded.ts';
-import { canDuplicate, duplicateNode, removeNode } from '../src/lib/plan-edit.ts';
+import { collapse, diffLines, normalHeaders, prettyBody, prettyMarkup, sideBySide, splitHead, unified, volatileHeader, type Recorded } from '../src/lib/recorded.ts';
+import { dropRequestId, duplicateTypeScriptStep, requestIds, typescriptOutline } from '../src/lib/typescript-plan.ts';
 
 const ops = (a: string[], b: string[], max?: number) => diffLines(a, b, max).map((line) => `${line.op === 'same' ? ' ' : line.op === 'removed' ? '-' : '+'}${line.text}`);
 
@@ -72,64 +71,47 @@ test('heads are split and headers made comparable', () => {
   assert.equal(volatileHeader('content-type: text/html'), false);
 });
 
-const plan = `version: 3
-name: Shop
-flows:
-  main:
-    steps:
-      - transaction:
-          name: Open
-          steps:
-            # the home page
-            - request:
-                path: /home
-                rec: k1f3 # recorded
-                assert:
-                  - status: 200
-            - request: {path: /api, rec: m2a7}
-      - request: {path: /last}
+const plan = `import { flow } from "breaktest";
+
+export const main = flow({ name: "Main" }, async (vu) => {
+    await vu.transaction("Home", async () => {
+        // the home page
+        await vu.get("/home", { id: "k1f3", check: { status: 200 } }); // recorded
+        await vu.get("/api", { rec: "m2a7" });
+    });
+    await vu.get("/last");
+});
 `;
 
-test('a duplicated request does not share its recording, and a duplicated block drops them all', () => {
-  const request = { kind: 'request', path: ['flows', 'main', 'steps', '0', 'transaction', 'steps', '0', 'request'] };
-  assert.equal(canDuplicate(request), true);
-  assert.equal(canDuplicate({ kind: 'flow', path: ['flows', 'main'] }), false);
-  const copied = duplicateNode(plan, request);
-  assert.deepEqual(copied.path, ['flows', 'main', 'steps', '0', 'transaction', 'steps', '1', 'request']);
-  const steps = parse(copied.text).flows.main.steps[0].transaction.steps;
-  assert.deepEqual(steps.map((s: any) => s.request), [{ path: '/home', rec: 'k1f3', assert: [{ status: 200 }] }, { path: '/home', assert: [{ status: 200 }] }, { path: '/api', rec: 'm2a7' }]);
-  // The original keeps its id and its comments.
-  assert.match(copied.text, /# the home page\n\s+- request:\n\s+path: \/home\n\s+rec: k1f3 # recorded/);
-  assert.deepEqual(recIds(copied.text), ['k1f3', 'm2a7']);
+const steps = (text: string) => typescriptOutline(text).outline[0].children;
 
-  const block = duplicateNode(plan, { kind: 'transaction', path: ['flows', 'main', 'steps', '0', 'transaction'] });
-  assert.deepEqual(block.path, ['flows', 'main', 'steps', '1', 'transaction']);
-  const flow = parse(block.text).flows.main.steps;
-  assert.equal(flow.length, 3);
-  assert.deepEqual(flow[1].transaction.steps.map((s: any) => s.request.rec), [undefined, undefined]);
-  assert.deepEqual(flow[1].transaction.steps.map((s: any) => s.request.path), ['/home', '/api']);
-  assert.deepEqual(recIds(block.text), ['k1f3', 'm2a7']);
-  assert.throws(() => duplicateNode(plan, { kind: 'flow', path: ['flows', 'main'] }));
+test('a duplicated request does not share its recording, and a duplicated block drops them all', () => {
+  const request = steps(plan)[0].children[0];
+  const copied = duplicateTypeScriptStep(plan, plan, request);
+  assert.deepEqual(requestIds(copied.text), ['k1f3', 'm2a7']);
+  assert.equal(steps(copied.text)[0].children.length, 3);
+  // The original keeps its id and its comments.
+  assert.match(copied.text, /\/\/ the home page\n\s+await vu\.get\("\/home", \{ id: "k1f3", check: \{ status: 200 \} \}\); \/\/ recorded/);
+  const block = duplicateTypeScriptStep(plan, plan, steps(plan)[0]);
+  assert.equal(steps(block.text).length, 3);
+  assert.deepEqual(requestIds(block.text), ['k1f3', 'm2a7']);
 });
 
-test('the recordings of a removed item are known, and shared ids can be given up', () => {
-  const transaction = { kind: 'transaction', path: ['flows', 'main', 'steps', '0', 'transaction'] };
-  assert.deepEqual(recIds(plan, transaction.path), ['k1f3', 'm2a7']);
-  assert.deepEqual(recIds(plan, ['flows', 'main', 'steps', '0', 'transaction', 'steps', '1', 'request']), ['m2a7']);
-  assert.deepEqual(recIds(plan, ['flows', 'main', 'steps', '1', 'request']), []);
-  assert.deepEqual(recIds(plan, ['flows', 'main']), ['k1f3', 'm2a7']);
-  assert.deepEqual(recIds(removeNode(plan, transaction)), []);
-
+test('the ids of a file are known, and shared ids can be given up', () => {
+  assert.deepEqual(requestIds(plan), ['k1f3', 'm2a7']);
   // Pasted text: two requests with one id. The first keeps it.
-  const pasted = plan.replace('{path: /last}', '{path: /last, rec: k1f3}');
-  assert.deepEqual(recIds(pasted), ['k1f3', 'm2a7', 'k1f3']);
-  const kept = dropRecId(pasted, 'k1f3', true);
-  assert.deepEqual(recIds(kept), ['k1f3', 'm2a7']);
-  assert.equal(parse(kept).flows.main.steps[1].request.rec, undefined);
-  assert.deepEqual(recIds(dropRecId(pasted, 'k1f3', false)), ['m2a7']);
+  const pasted = plan.replace('vu.get("/last")', 'vu.get("/last", { id: "k1f3" })');
+  assert.deepEqual(requestIds(pasted), ['k1f3', 'm2a7', 'k1f3']);
+  const kept = dropRequestId(pasted, 'k1f3', true);
+  assert.deepEqual(requestIds(kept), ['k1f3', 'm2a7']);
+  assert.match(kept, /await vu\.get\("\/last", \{\s*\}\);/);
+  assert.deepEqual(requestIds(dropRequestId(pasted, 'k1f3', false)), ['m2a7']);
+  // The old spelling is given up too, and other properties stay as they were written.
+  assert.equal(dropRequestId(plan, 'm2a7', false), plan.replace('vu.get("/api", { rec: "m2a7" })', 'vu.get("/api", { })'));
+  assert.equal(dropRequestId(plan, 'k1f3', false), plan.replace('{ id: "k1f3", check', '{ check'));
   // Nothing to do: the text is handed back untouched.
-  assert.equal(dropRecId(plan, 'k1f3', true), plan);
-  assert.equal(dropRecId(plan, 'nope', false), plan);
+  assert.equal(dropRequestId(plan, 'k1f3', true), plan);
+  assert.equal(dropRequestId(plan, 'nope', false), plan);
 });
 
 test('JSON bodies keep their numbers and repeated keys when laid out', () => {
@@ -150,15 +132,4 @@ test('JSON bodies keep their numbers and repeated keys when laid out', () => {
   assert.equal(prettyBody(sample, 'application/json').text, JSON.stringify({ a: 'é', e: {}, f: [], z: [true, null, { p: '"x"', q: -1500 }] }, null, 2).replace('-1500', '-1.5e3'));
   // Text that is not JSON stays as it is.
   for (const bad of ['{"a":1,}', '{a:1}', '[1 2]', '{"a":01}', '"\u0001"', '{"a":1} x']) assert.equal(prettyBody(bad, 'application/json').format, 'text', bad);
-});
-
-test('removing a rec id keeps flow mappings as they were written', () => {
-  const text = 'flows:\n  main:\n    steps:\n      - request: {path: /a, rec: r1}\n      - request: {path: /b, rec: r1}\n      - think: {min: 1s, max: 2s}\n';
-  assert.equal(dropRecId(text, 'r1', true), 'flows:\n  main:\n    steps:\n      - request: {path: /a, rec: r1}\n      - request: {path: /b}\n      - think: {min: 1s, max: 2s}\n');
-});
-
-test('a duplicated step keeps flow mappings as they were written', () => {
-  const text = 'flows:\n  main:\n    steps:\n      - request: {path: /a, rec: r1}\n      - think: {min: 1s, max: 2s}\n';
-  const copied = duplicateNode(text, { kind: 'request', path: ['flows', 'main', 'steps', '0', 'request'] });
-  assert.equal(copied.text, 'flows:\n  main:\n    steps:\n      - request: {path: /a, rec: r1}\n      - request: {path: /a}\n      - think: {min: 1s, max: 2s}\n');
 });

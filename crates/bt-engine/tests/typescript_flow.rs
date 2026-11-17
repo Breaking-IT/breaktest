@@ -18,6 +18,8 @@ static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 struct Fixture {
     dir: PathBuf,
+    /// The server's base URL, as `http://127.0.0.1:port`.
+    base: String,
     loaded: bt_plan::load::Loaded,
     /// Path and Cookie header of every request the server saw.
     seen: Arc<Mutex<Vec<(String, String)>>>,
@@ -54,12 +56,26 @@ fn respond(path: &str) -> hyper::Response<Full<Bytes>> {
     response.body(Full::new(Bytes::from_static(body))).unwrap()
 }
 
-fn fixture(body: &str) -> Fixture {
-    fixture_with("", body)
+/// The plan of the one flow `main` running `source` (a `"use flow"` module), given as data
+/// and loaded without YAML: the plan a TypeScript flow becomes. Test `test` runs `workload` (its
+/// entry of `flows`). The flow goes on after a failed step, as the checks in its scripts expect.
+fn flow_fixture(source: &str, workload: serde_json::Value) -> Fixture {
+    fixture_of(|dir, address| {
+        let mut main = bt_plan::json::script_flow(source);
+        main["onError"] = serde_json::json!("continue");
+        let plan = serde_json::json!({
+            "version": 3,
+            "name": "Script API",
+            "profiles": {"local": {"http": {"baseUrl": format!("http://{address}")}}},
+            "flows": {"main": main},
+            "tests": {"test": {"duration": "1m", "flows": [workload]}},
+        });
+        bt_plan::from_json(&dir.join("plan.json"), &plan)
+    })
 }
 
-/// `defaults` holds more of the profile than the base URL, for example `scripts: {timeout: 1s}, `.
-fn fixture_with(defaults: &str, body: &str) -> Fixture {
+/// The server and a folder for the plan `load` makes, given the server's address.
+fn fixture_of(load: impl FnOnce(&std::path::Path, std::net::SocketAddr) -> bt_plan::load::Loaded) -> Fixture {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = seen.clone();
     let custom = Arc::new(Mutex::new(Vec::new()));
@@ -131,17 +147,10 @@ fn fixture_with(defaults: &str, body: &str) -> Fixture {
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&dir).unwrap();
-    // These plans go on after a failed step, as the checks in their scripts expect.
-    let body = body.replace("  main:\n", "  main:\n    onError: continue\n");
-    let yaml = format!(
-        "version: 3\nname: Script API\nprofiles: {{local: {{{defaults}http: {{baseUrl: 'http://{}'}}}}}}\n{body}",
-        rx.recv().unwrap()
-    );
-    let path = dir.join("plan.yaml");
-    std::fs::write(&path, &yaml).unwrap();
-    let loaded = bt_plan::check(&path);
+    let address = rx.recv().unwrap();
+    let loaded = load(&dir, address);
     assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
-    Fixture { dir, loaded, seen, custom, waiting }
+    Fixture { dir, base: format!("http://{address}"), loaded, seen, custom, waiting }
 }
 
 fn run(f: &Fixture) -> Summary {
@@ -181,12 +190,9 @@ fn paths(f: &Fixture) -> Vec<String> {
         .collect()
 }
 
+/// A plan whose flow `main` runs `code` once.
 fn js(code: &str) -> Fixture {
-    let code = format!("\"use flow\";\nasync function main(vu) {{\n{code}\n}}\n")
-        .replace('\n', "\n            ");
-    fixture(&format!(
-        "flows:\n  main:\n    steps:\n      - script:\n          inline: |\n            {code}\ntests: {{test: {{duration: 1m, flows: [{{flow: main, loops: 1}}]}}}}\n"
-    ))
+    flow_fixture(&bt_plan::json::flow_script(code), serde_json::json!({"flow": "main", "loops": 1}))
 }
 #[test]
 fn native_requests_parallel_extraction_and_after() {
@@ -203,6 +209,44 @@ fn native_requests_parallel_extraction_and_after() {
     let s = run(&f);
     assert_clean(&s);
     assert_eq!(paths(&f).len(), 3);
+}
+/// TypeScript projects written by earlier importers read variables through `vars`
+/// (`(globalThis as any).vars`): it is the flow's `vu.vars`.
+#[test]
+fn the_vars_global_of_earlier_imported_projects_is_vu_vars() {
+    let f = js(r#"
+        await vu.get('/json', {extract: {id: {jsonpath: '$.order.id'}}});
+        if (vars.get('id') !== '42') throw new Error('get ' + vars.get('id'));
+        vars.put('seen', 7);
+        if (vu.vars.seen !== '7' || !vars.has('seen')) throw new Error('put');
+        vars.remove('seen');
+        if ('seen' in vu.vars || vars.get('seen') !== undefined) throw new Error('remove');
+        await vu.get('/done');
+    "#);
+    assert_clean(&run(&f));
+    assert_eq!(paths(&f), ["/json", "/done"]);
+}
+/// The same flow, given as plan data and as a real `breaktest.config.ts` project, runs the same:
+/// the same requests in the same order, reported under the same names with the same results.
+#[test]
+fn a_flow_given_as_plan_data_runs_as_the_typescript_project_does() {
+    let code = r#"
+        await vu.transaction("checkout", async () => {
+            const a = await vu.get('/json', {extract:{id:{jsonpath:'$.order.id'}}, check:{status:200}});
+            if(a.extracted.id !== '42') throw new Error('bad id');
+            await vu.post('/done', {json:{id:a.extracted.id},check:{status:200}});
+        });
+        await vu.get('/missing', {check:{status:404}});
+    "#;
+    let data = js(code);
+    let project = ts_flow("continue", code);
+    let (from_data, from_project) = (run(&data), run(&project));
+    assert_clean(&from_data);
+    assert_clean(&from_project);
+    assert_eq!(paths(&data), ["/json", "/done", "/missing"]);
+    assert_eq!(paths(&data), paths(&project));
+    assert_eq!(from_data.requests(), from_project.requests());
+    assert_eq!(entries(&from_data), entries(&from_project));
 }
 #[test]
 fn after_fails_original_sample_and_body_is_explicit() {
@@ -280,11 +324,9 @@ fn validation_events_include_dynamic_extractions_without_panicking() {
     assert_eq!(paths(&f).len(), 1);
 }
 
+/// A plan whose flow `main` is the module `source`, run twice.
 fn js_module(source: &str) -> Fixture {
-    let code = format!("\"use flow\";\n{source}\n").replace('\n', "\n            ");
-    fixture(&format!(
-        "flows:\n  main:\n    steps:\n      - script:\n          inline: |\n            {code}\ntests: {{test: {{duration: 1m, flows: [{{flow: main, loops: 2}}]}}}}\n"
-    ))
+    flow_fixture(&format!("\"use flow\";\n{source}\n"), serde_json::json!({"flow": "main", "loops": 2}))
 }
 #[test]
 fn state_setup_teardown_and_expired_response_handles() {
@@ -574,10 +616,8 @@ fn live_response_caches_are_owned_by_their_user_during_interleaved_traffic() {
             for(let i=0;i<100;i++)await vu.get('/done');
             if(own.json()!==cached||own.header('x-trace')!=='abc')throw new Error('live user handle lost');
         }
-    "#.replace('\n',"\n            ");
-    let f = fixture(&format!(
-        "flows:\n  main:\n    steps:\n      - script:\n          inline: |\n            {code}\ntests: {{test: {{duration: 1m, flows: [{{flow: main, stages: [{{users: 3}}], loops: 1}}]}}}}\n"
-    ));
+    "#;
+    let f = flow_fixture(code, serde_json::json!({"flow": "main", "stages": [{"users": 3}], "loops": 1}));
     let summary = run(&f);
     assert_clean(&summary);
     assert_eq!(summary.requests(), 303);
@@ -601,14 +641,18 @@ fn unsupported_gc_callbacks_cannot_escape_the_flow_scheduler() {
 }
 
 
+/// An invalid sleep range is not left to the flow (a `catch` around it would hide it): it fails
+/// the flow and stops the test. Valid pauses, and a retry's wait, are skipped in validation.
 #[test]
 fn shaped_sleeps_validate_ranges_and_skip_validation_pauses() {
+    let options=Options{test:Some("test".into()),workers:Some(1),insecure:false,validate:true,quiet:true,writer:None,events:false,csv:None,stop:None};
+    for shape in ["{random:{min:'2s',max:'1s'}}","{gaussian:{min:'2s',max:'1s'}}"] {
+        let f=js(&format!("try{{await vu.sleep({shape});}}catch(e){{}}\nawait vu.get('/done');"));
+        let summary=bt_engine::run(Arc::new(bt_engine::compile(&f.loaded).unwrap()),&options).unwrap();
+        assert_eq!(summary.script_errors,1,"{shape}: invalid sleep range accepted");
+        assert_eq!(summary.requests(),0,"{shape}: the flow went on");
+    }
     let f=js(r#"
-        let rejected=0;
-        for(const shape of [{random:{min:'2s',max:'1s'}},{gaussian:{min:'2s',max:'1s'}}]){
-            try{await vu.sleep(shape);}catch(e){rejected++;}
-        }
-        if(rejected!==2)throw new Error('invalid sleep range accepted');
         await vu.sleep('1m30s');
         let attempt=0;
         const retried=await vu.retry({times:1,wait:'1m30s',report:'last'},async()=>{if(attempt++===0)throw new Error('retry');});
@@ -617,7 +661,6 @@ fn shaped_sleeps_validate_ranges_and_skip_validation_pauses() {
         await vu.sleep({gaussian:{min:'10s',max:'20s'}});
         await vu.get('/done');
     "#);
-    let options=Options{test:Some("test".into()),workers:Some(1),insecure:false,validate:true,quiet:true,writer:None,events:false,csv:None,stop:None};
     let started=std::time::Instant::now();
     let summary=bt_engine::run(Arc::new(bt_engine::compile(&f.loaded).unwrap()),&options).unwrap();
     assert_clean(&summary);assert_eq!(summary.requests(),1);assert!(started.elapsed()<std::time::Duration::from_secs(2));
@@ -659,8 +702,7 @@ fn direct_request_options_preserve_json_conversion_and_exceptions() {
 #[test]
 fn compiled_unused_requests_skip_handles_but_used_results_and_after_remain_live() {
     let mut f=js("");
-    let yaml=std::fs::read_to_string(f.dir.join("plan.yaml")).unwrap();
-    let base=yaml.split("baseUrl: '").nth(1).unwrap().split('\'').next().unwrap();
+    let base=f.base.clone();
     let source=format!(r#"import {{flow,defineProject}} from 'breaktest';
         export const main=flow({{onError:'continue'}},async vu=>{{
             const factory=globalThis.__flowResponse;let wrappers=0;
@@ -677,7 +719,7 @@ fn compiled_unused_requests_skip_handles_but_used_results_and_after_remain_live(
             }}finally{{globalThis.__flowResponse=factory;}}
         }});
         export default defineProject({{profiles:{{local:{{http:{{baseUrl:{base}}}}}}},tests:{{test:{{duration:'10s',profile:'local',flows:[{{flow:main,loops:1}}]}}}}}});
-    "#,base=serde_json::to_string(base).unwrap());
+    "#,base=serde_json::to_string(&base).unwrap());
     let path=f.dir.join("breaktest.config.ts");std::fs::write(&path,source).unwrap();
     let project=bt_plan::typescript::prepare(&path).unwrap();
     let json=bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
@@ -704,8 +746,8 @@ fn rejection_of_a_shared_promise_is_reported_once_for_the_rejecting_user() {
                 await vu.get('/rejector-done');
             }
         }
-    "#.replace('\n',"\n            ");
-    let f=fixture(&format!("flows:\n  main:\n    steps:\n      - script:\n          inline: |\n            {code}\ntests: {{test: {{duration: 1m, flows: [{{flow: main, stages: [{{users: 2}}], loops: 1}}]}}}}\n"));
+    "#;
+    let f=flow_fixture(code,serde_json::json!({"flow":"main","stages":[{"users":2}],"loops":1}));
     let summary=run(&f);
     assert_eq!(summary.script_errors,1);assert_eq!(summary.errors(),0);
     assert!(paths(&f).is_empty(),"{:?}",paths(&f));
@@ -731,8 +773,7 @@ fn cached_request_templates_preserve_changing_bodies_and_header_values() {
 #[test]
 fn call_sites_send_each_calls_own_values() {
     let mut f=js("");
-    let yaml=std::fs::read_to_string(f.dir.join("plan.yaml")).unwrap();
-    let base=yaml.split("baseUrl: '").nth(1).unwrap().split('\'').next().unwrap();
+    let base=f.base.clone();
     let source=format!(r#"import {{flow,defineProject}} from 'breaktest';
         const common={{Accept:'text/plain'}};
         export const main=flow({{onError:'continue'}},async vu=>{{
@@ -745,7 +786,7 @@ fn call_sites_send_each_calls_own_values() {
             for(let n=0;n<2;n++)await vu.get('/done?bare='+n);
         }});
         export default defineProject({{profiles:{{local:{{http:{{baseUrl:{base}}}}}}},tests:{{test:{{duration:'10s',profile:'local',flows:[{{flow:main,stages:[{{users:2}}],loops:2}}]}}}}}});
-    "#,base=serde_json::to_string(base).unwrap());
+    "#,base=serde_json::to_string(&base).unwrap());
     let path=f.dir.join("breaktest.config.ts");std::fs::write(&path,source).unwrap();
     let project=bt_plan::typescript::prepare(&path).unwrap();
     let code:String=project.files[0].code.split_whitespace().collect();
@@ -849,8 +890,7 @@ fn bodiless_handles_stay_live_in_their_scope_and_expire_after_it() {
 #[test]
 fn pooled_call_site_requests_carry_only_their_own_values() {
     let mut f=js("");
-    let yaml=std::fs::read_to_string(f.dir.join("plan.yaml")).unwrap();
-    let base=yaml.split("baseUrl: '").nth(1).unwrap().split('\'').next().unwrap();
+    let base=f.base.clone();
     let source=format!(r#"import {{flow,defineProject}} from 'breaktest';
         export const main=flow({{onError:'continue'}},async vu=>{{
             for(let n=0;n<150;n++){{
@@ -863,7 +903,7 @@ fn pooled_call_site_requests_carry_only_their_own_values() {
             }}
         }});
         export default defineProject({{profiles:{{local:{{http:{{baseUrl:{base}}}}}}},tests:{{test:{{duration:'10s',profile:'local',flows:[{{flow:main,loops:2}}]}}}}}});
-    "#,base=serde_json::to_string(base).unwrap());
+    "#,base=serde_json::to_string(&base).unwrap());
     let path=f.dir.join("breaktest.config.ts");std::fs::write(&path,source).unwrap();
     let project=bt_plan::typescript::prepare(&path).unwrap();
     let json=bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
@@ -891,8 +931,7 @@ fn pooled_call_site_requests_carry_only_their_own_values() {
 #[test]
 fn extracted_values_are_kept_in_vu_vars_per_user() {
     let mut f=js("");
-    let yaml=std::fs::read_to_string(f.dir.join("plan.yaml")).unwrap();
-    let base=yaml.split("baseUrl: '").nth(1).unwrap().split('\'').next().unwrap();
+    let base=f.base.clone();
     let source=format!(r#"import {{flow,defineProject}} from 'breaktest';
         export const main=flow({{onError:'continue'}},async vu=>{{
             const me=String(vu.id);
@@ -920,7 +959,7 @@ fn extracted_values_are_kept_in_vu_vars_per_user() {
             await vu.get(`/done?sent=${{vu.vars.who}}-${{vu.vars.par}}`);
         }});
         export default defineProject({{profiles:{{local:{{http:{{baseUrl:{base}}}}}}},tests:{{test:{{duration:'10s',profile:'local',flows:[{{flow:main,stages:[{{users:2}}],loops:2}}]}}}}}});
-    "#,base=serde_json::to_string(base).unwrap());
+    "#,base=serde_json::to_string(&base).unwrap());
     let path=f.dir.join("breaktest.config.ts");std::fs::write(&path,source).unwrap();
     let project=bt_plan::typescript::prepare(&path).unwrap();
     // The first extracting request is a statement: compiled as discarded, without a handle.
@@ -945,8 +984,7 @@ fn extracted_values_are_kept_in_vu_vars_per_user() {
 #[test]
 fn profile_variables_are_in_vu_vars_and_undefined_values_fail_the_request() {
     let mut f=js("");
-    let yaml=std::fs::read_to_string(f.dir.join("plan.yaml")).unwrap();
-    let base=yaml.split("baseUrl: '").nth(1).unwrap().split('\'').next().unwrap();
+    let base=f.base.clone();
     std::fs::write(f.dir.join("users.csv"),"user,pass\nanna,a1\nbert,b2\n").unwrap();
     let source=format!(r#"import {{flow,defineProject}} from 'breaktest';
         export const main=flow({{name:'main',onError:'continue',overrides:{{variables:{{flowVar:'from-flow'}}}}}},async vu=>{{
@@ -965,7 +1003,7 @@ fn profile_variables_are_in_vu_vars_and_undefined_values_fail_the_request() {
             if(!failures[2].includes('request path is undefined'))throw new Error(failures[2]);
         }});
         export default defineProject({{profiles:{{local:{{http:{{baseUrl:{base}}},files:['users.csv'],variables:{{region:'eu',thinkMin:'1ms',thinkMax:'2ms',fromParam:'${{param(origin, none)}}'}}}}}},tests:{{test:{{duration:'10s',profile:'local',flows:[{{flow:main,loops:2}}]}}}}}});
-    "#,base=serde_json::to_string(base).unwrap());
+    "#,base=serde_json::to_string(&base).unwrap());
     let path=f.dir.join("breaktest.config.ts");std::fs::write(&path,source).unwrap();
     let project=bt_plan::typescript::prepare(&path).unwrap();
     let json=bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
@@ -994,11 +1032,10 @@ fn ts_flow(on_error: &str, body: &str) -> Fixture {
 /// As `ts_flow`, with the flow's module as the loader compiled it.
 fn ts_flow_code(on_error: &str, body: &str) -> (Fixture, String) {
     let mut f = js("");
-    let yaml = std::fs::read_to_string(f.dir.join("plan.yaml")).unwrap();
-    let base = yaml.split("baseUrl: '").nth(1).unwrap().split('\'').next().unwrap();
+    let base = f.base.clone();
     let source = format!(
         "import {{flow,defineProject}} from 'breaktest';\nexport const main=flow({{name:'main',onError:'{on_error}'}},async vu=>{{\n{body}\n}});\nexport default defineProject({{profiles:{{local:{{http:{{baseUrl:{base}}}}}}},tests:{{test:{{duration:'10s',profile:'local',flows:[{{flow:main,loops:1}}]}}}}}});\n",
-        base = serde_json::to_string(base).unwrap()
+        base = serde_json::to_string(&base).unwrap()
     );
     let path = f.dir.join("breaktest.config.ts");
     std::fs::write(&path, source).unwrap();

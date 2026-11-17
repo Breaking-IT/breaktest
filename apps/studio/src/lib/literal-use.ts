@@ -6,9 +6,6 @@
 // so one undo step takes all of it back.
 
 import ts from "typescript";
-import { isMap, isScalar, isSeq, parseDocument, type Node as YamlNode } from "yaml";
-import { writeYaml } from "./yaml-write.ts";
-import { templateLiteral } from "./response-actions.ts";
 import { spanOf, typescriptOutline } from "./typescript-plan.ts";
 import type { OutlineNode } from "./backend.ts";
 
@@ -39,76 +36,6 @@ export function literalProblem(literal: string): string | null {
   if (/[\r\n]/.test(literal)) return "The value spans lines.";
   if (literal.includes("${")) return "The value holds `${`.";
   return null;
-}
-
-// ---- YAML ----------------------------------------------------------------------------------
-
-type YamlRequest = { node: YamlNode; start: number; label: string; line: number };
-function yamlRequests(text: string, requestPath: (string | number)[]): { doc: ReturnType<typeof parseDocument>; source: YamlRequest | null; later: YamlRequest[] } {
-  const doc = parseDocument(text);
-  const keys = requestPath.map((part) => (typeof part === "string" && /^\d+$/.test(part) ? Number(part) : part));
-  // The flow the request is in: its path up to the first `steps`.
-  const stepsAt = keys.indexOf("steps");
-  const container = stepsAt <= 0 ? doc.contents : doc.getIn(keys.slice(0, stepsAt), true);
-  const sourceNode = doc.getIn(keys, true) as YamlNode | undefined;
-  const all: YamlRequest[] = [];
-  const lineOf = (offset: number) => text.slice(0, offset).split("\n").length;
-  const walk = (node: unknown) => {
-    if (isMap(node)) for (const pair of node.items) {
-      const key = String((pair.key as { value?: unknown })?.value ?? pair.key);
-      if (key === "request" && isMap(pair.value)) {
-        const request = pair.value, start = request.range?.[0] ?? 0;
-        const get = (k: string) => { const v = request.get(k); return v === undefined || v === null ? "" : String(v); };
-        all.push({ node: request, start, label: get("name") || `${get("method") || "GET"} ${get("path") || get("url")}`, line: lineOf(start) });
-      }
-      walk(pair.value);
-    } else if (isSeq(node)) node.items.forEach(walk);
-  };
-  walk(container);
-  const source = all.find((r) => r.node === sourceNode) ?? null;
-  const end = (sourceNode as { range?: number[] } | undefined)?.range?.[1] ?? Infinity;
-  return { doc, source, later: source ? all.filter((r) => r.start >= end) : [] };
-}
-/** The string values a YAML request sends, each with a way to set it. */
-function yamlValues(request: YamlNode): { value: string; set: (next: string) => void }[] {
-  const out: { value: string; set: (next: string) => void }[] = [];
-  const walk = (node: unknown, top: boolean) => {
-    if (isMap(node)) for (const pair of node.items) {
-      const key = String((pair.key as { value?: unknown })?.value ?? pair.key);
-      if (top && NOT_SENT.includes(key)) continue;
-      if (isScalar(pair.value) && typeof pair.value.value === "string") { const scalar = pair.value; out.push({ value: scalar.value as string, set: (next) => { scalar.value = next; } }); }
-      else walk(pair.value, false);
-    } else if (isSeq(node)) for (const item of node.items) {
-      if (isScalar(item) && typeof item.value === "string") out.push({ value: item.value as string, set: (next) => { item.value = next; } });
-      else walk(item, false);
-    }
-  };
-  walk(request, true);
-  return out;
-}
-
-/** The later requests of the flow that send `literal`, with how often. */
-export function yamlLiteralUses(text: string, requestPath: (string | number)[], literal: string): LiteralTarget[] {
-  if (literalProblem(literal)) return [];
-  const needle = templateLiteral(literal);
-  const { doc, later } = yamlRequests(text, requestPath);
-  if (doc.errors.length) return [];
-  return later.map((r) => ({ label: r.label, line: r.line, count: yamlValues(r.node).reduce((n, v) => n + spots(v.value, needle).length, 0) })).filter((t) => t.count > 0);
-}
-
-/** The text with `${name}` sent instead of `literal` by the later requests. */
-export function yamlUseVariable(text: string, requestPath: (string | number)[], literal: string, name: string): { text: string; replaced: number } {
-  const problem = literalProblem(literal);
-  if (problem) throw new Error(problem);
-  const needle = templateLiteral(literal);
-  const { doc, later } = yamlRequests(text, requestPath);
-  if (doc.errors.length) throw new Error("Fix the YAML syntax first.");
-  let replaced = 0;
-  for (const request of later) for (const v of yamlValues(request.node)) {
-    const n = spots(v.value, needle).length;
-    if (n) { v.set(replaceSpots(v.value, needle, `\${${name}}`)); replaced += n; }
-  }
-  return { text: replaced ? writeYaml(doc) : text, replaced };
 }
 
 // ---- TypeScript --------------------------------------------------------------------------

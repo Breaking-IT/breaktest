@@ -1,4 +1,5 @@
-//! The agent server for a TypeScript project (`breaktest.config.ts` and its modules).
+//! The guide and tools of the agent server for a TypeScript project (`breaktest.config.ts` and
+//! its modules).
 //!
 //! TypeScript is code: the agent reads and edits the project's files itself, with its own file
 //! tools. This server gives it what a file tool cannot: the checked and evaluated project, a
@@ -194,11 +195,6 @@ fn shell_word(text: &str) -> String {
 }
 
 impl Server {
-    /// Whether the open plan (or, before one is opened, the plan the server was started for)
-    /// is TypeScript.
-    pub(crate) fn typescript_plan(&self) -> bool {
-        self.plan.as_deref().map_or(self.typescript, bt_plan::typescript::is_typescript)
-    }
     /// The configuration as the agent should name it on a command line: relative to the root.
     pub(crate) fn config_word(&self) -> String {
         match &self.plan {
@@ -343,36 +339,12 @@ impl Server {
             let value = value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string());
             cmd.arg("--param").arg(format!("{name}={value}"));
         }
-        let mut started = self.spawn(cmd, timeout, None)?;
+        let mut started = self.spawn(cmd, timeout)?;
         self.status()?;
         if !unsaved.is_empty() {
             started["unsavedInStudio"] = json!(unsaved);
             started["note"] = json!("These files have unsaved text in Studio's editor; validation used the files on disk.");
         }
         Ok(started)
-    }
-}
-
-/// The tools of a TypeScript project: no YAML editing, import or script tools.
-pub(crate) const TOOLS: [&str; 15] = [
-    "plan_open", "plan_outline", "plan_check", "validate", "run_status", "run_events", "run_event", "run_stop",
-    "response_search", "recorded_compare", "recorded_get", "correlation_suggest", "guide", "script_api", "run_start",
-];
-
-/// What a TypeScript project's tools say about themselves where it differs from YAML.
-pub(crate) fn describe(tool: &mut Value) {
-    let text = match tool["name"].as_str().unwrap_or("") {
-        "plan_open" => "Open the TypeScript project (the folder, or its breaktest.config.ts): its modules, the text of the configuration or of `file`, where its recordings are. Edit the .ts files with your own file tools.",
-        "plan_outline" => "The evaluated project: modules, profiles (with baseUrl), tests and their flows, flows, request ids, diagnostics.",
-        "plan_check" => "Check the project as `bt check` does (syntax, imports, duplicate ids), then evaluate breaktest.config.ts and check the profiles, tests and flows it produces. Includes Studio's unsaved text.",
-        "validate" => "Run every flow once with one user (with `test`, that test's flows) from the files on disk, as `bt validate`; returns immediately. `profile` overrides the profile, `params` sets --param values. Poll run_status. Results can contain credentials.",
-        "script_api" => "The `breaktest` TypeScript API declarations (index.d.ts and native.d.ts).",
-        "guide" => "The full TypeScript guide: project layout, the API how-to, the repair recipe and the declarations. Call it first.",
-        "correlation_suggest" => "Suggest response values reused in later requests of the last validation: rule matches (OAuth, CSRF, SAML, ...) with the extractor to add to the request's `extract`, and JSON values. Edits nothing.",
-        _ => return,
-    };
-    tool["description"] = json!(text);
-    if tool["name"] == "validate" {
-        tool["inputSchema"]["properties"]["params"] = json!({"type":"object","additionalProperties":{"type":"string"}});
     }
 }

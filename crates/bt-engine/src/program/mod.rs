@@ -1,6 +1,6 @@
-//! The plan compiled once into what the engine runs: includes resolved, `${...}` parsed,
-//! headers merged, regular expressions and JSONPaths built, variables given a slot number.
-//! A program is immutable and shared by every virtual user on every worker thread.
+//! The plan compiled once into what the engine runs: every flow's `"use flow"` script, the
+//! profiles' `${...}` parsed, headers merged, variables given a slot number. A program is
+//! immutable and shared by every virtual user on every worker thread.
 
 use bt_plan::load::Loaded;
 use bt_plan::model as m;
@@ -18,11 +18,7 @@ mod flow;
 mod extract;
 mod assert;
 mod data;
-mod condition;
-pub use condition::*;
 mod workload;
-mod retry;
-pub use retry::*;
 
 pub use request::*;
 pub use flow::*;
@@ -39,7 +35,6 @@ pub struct Program {
     /// Variable name per slot.
     pub vars: Vec<String>,
     pub flows: IndexMap<String, Flow>,
-    pub fragments: IndexMap<String, Vec<Node>>,
     pub seed: Option<u64>,
     /// The profiles the flows of this program run under.
     pub profiles: IndexMap<String, Profile>,
@@ -57,19 +52,17 @@ pub struct Program {
     pub csv_sources: usize,
     /// Number of per-user rate limits, for each user's next turn.
     pub user_turns: usize,
-    /// Whether any flow has a `background` step: users then drive background branches.
+    /// Whether users drive background branches (`vu.background`): any plan with a flow.
     pub background: bool,
-    /// Whether any flow has a `retry` step: failures then end the attempt they happen in.
+    /// Whether failures can end a retry attempt (`vu.retry`): any plan with a flow.
     pub retry: bool,
-    /// Whether any flow has an `endIfFailed` step: users then note failures per iteration.
-    pub end_if_failed: bool,
     /// Proxy, fixed host addresses, source address and keep-alive.
     pub http: Arc<crate::settings::HttpSettings>,
     /// Credentials by URL prefix, first match wins.
     pub auth: Vec<AuthRule>,
     /// Certificate chain and key files for mutual TLS.
     pub client_certificate: Option<(std::path::PathBuf, std::path::PathBuf)>,
-    /// Every script of the plan; steps refer to them by index.
+    /// Every flow script of the plan; flows refer to them by index.
     pub scripts: Vec<crate::script::Source>,
     /// Slot per variable name, for scripts.
     pub slots: std::collections::HashMap<String, usize>,
@@ -97,16 +90,18 @@ pub struct AuthRule {
 }
 
 pub struct Flow {
-    pub setup: Vec<Node>,
-    pub teardown: Vec<Node>,
+    /// The flow's script in its three phases: `setup` once per user before the first
+    /// iteration, `steps` every iteration, `teardown` once per user at its end.
+    pub setup: JsFlow,
+    pub teardown: JsFlow,
     pub name: String,
-    pub steps: Vec<Node>,
+    pub steps: JsFlow,
     /// The profile its users run under.
     pub profile: Option<String>,
     /// Variables the flow's overrides set, after the profile's.
     pub variables: Vec<(usize, Tpl)>,
     pub cookies: bool,
-    /// What a failed step does to the iteration.
+    /// What a failed request does to the iteration.
     pub on_error: OnError,
 }
 
@@ -155,8 +150,6 @@ pub enum Seg {
     Var(usize),
     /// A built-in function; its arguments are filled in first.
     Call(crate::functions::Function, Vec<Tpl>),
-    /// A JavaScript expression: the index of its compiled script.
-    Expr(usize),
 }
 
 impl Tpl {
@@ -165,15 +158,15 @@ impl Tpl {
     }
 
     /// Fills in the variables. A variable that is not set stays as `${name}`, so the gap shows
-    /// up in the request instead of silently becoming empty. Function calls and expressions
-    /// need the user they run for: use `User::render`, which handles every kind.
+    /// up in the request instead of silently becoming empty. Function calls need the user
+    /// they run for: use `User::render`, which handles every kind.
     pub fn render_into(&self, vars: &[Option<String>], names: &[String], out: &mut String) {
         for seg in &self.0 {
             Self::segment_into(seg, vars, names, out);
         }
     }
 
-    /// One text or variable segment; function calls and expressions write nothing here.
+    /// One text or variable segment; function calls write nothing here.
     pub fn segment_into(seg: &Seg, vars: &[Option<String>], names: &[String], out: &mut String) {
         match seg {
             Seg::Text(text) => out.push_str(text),
@@ -185,13 +178,13 @@ impl Tpl {
                     out.push('}');
                 }
             },
-            Seg::Call(..) | Seg::Expr(_) => {}
+            Seg::Call(..) => {}
         }
     }
 
     /// Whether filling this in needs more than the variables.
     pub fn is_dynamic(&self) -> bool {
-        self.0.iter().any(|s| matches!(s, Seg::Call(..) | Seg::Expr(_)))
+        self.0.iter().any(|s| matches!(s, Seg::Call(..)))
     }
 
     pub fn render(&self, vars: &[Option<String>], names: &[String]) -> String {
@@ -210,11 +203,6 @@ struct Compiler<'a> {
     contexts: Vec<Context>,
     /// The context of the flow being compiled.
     context: usize,
-    /// Whether any step runs requests in parallel.
-    concurrent: bool,
-    /// Shared transactions to compile, with the context they are called in.
-    calls: Vec<(String, usize)>,
-    routes: Vec<Arc<crate::settings::HttpSettings>>,
     loaded: &'a Loaded,
     plan: &'a m::Plan,
     slots: IndexMap<String, usize>,
@@ -223,20 +211,12 @@ struct Compiler<'a> {
     errors: Vec<String>,
     /// Per-user rate limits handed out so far.
     user_turns: usize,
-    background: bool,
-    retry: bool,
-    end_if_failed: bool,
 }
 
 /// Compiles a plan that passed `bt check`, to run under the default profile. Use
 /// [`compile_for`] for a test that names a profile, a validation run or `--profile`.
 pub fn compile(loaded: &Loaded) -> Result<Program, Vec<String>> {
     compile_for(loaded, &Target::default())
-}
-
-/// The key of a shared transaction compiled for a context.
-fn call_key(id: &str, context: usize) -> String {
-    if context == 0 { id.to_owned() } else { format!("{id}\u{0}{context}") }
 }
 
 /// Compiles a plan that passed `bt check`. Errors here are features the engine does not
@@ -262,16 +242,7 @@ pub fn compile_for(loaded: &Loaded, target: &Target) -> Result<Program, Vec<Stri
             return Err(none_chosen(&format!("flow `{id}`")));
         }
     }
-    fn parallel(steps: &[m::Step]) -> bool {
-        steps.iter().any(|s| match s {
-            m::Step::Parallel(_) => true,
-            other => bt_plan::load::child_blocks(other).iter().any(|(_, steps)| parallel(steps)),
-        })
-    }
-    let concurrent = plan.flows.values().any(|f| parallel(&f.setup) || parallel(&f.steps) || parallel(&f.teardown))
-        || plan.shared.transactions.values().any(|f| parallel(&f.steps))
-        || loaded.fragments.values().any(|(_, f)| parallel(&f.steps));
-    let mut c = Compiler { contexts: Vec::new(), context: 0, concurrent, calls: Vec::new(), routes: Vec::new(), loaded, plan, slots: IndexMap::new(), csv_sources: 0, scripts: Vec::new(), errors: Vec::new(), user_turns: 0, background: false, retry: false, end_if_failed: false };
+    let mut c = Compiler { contexts: Vec::new(), context: 0, loaded, plan, slots: IndexMap::new(), csv_sources: 0, scripts: Vec::new(), errors: Vec::new(), user_turns: 0 };
     c.context_for(plan.effective(run_profile, None));
 
     let mut profiles: IndexMap<String, Profile> = IndexMap::new();
@@ -289,39 +260,12 @@ pub fn compile_for(loaded: &Loaded, target: &Target) -> Result<Program, Vec<Stri
         let cookies = settings.cookies;
         let variables = flow.overrides.iter().flat_map(|o| o.variables.iter()).map(|(key, value)| (c.slot(key), c.tpl(&value.as_text()))).collect();
         c.context = c.context_for(settings);
-        let steps = c.steps(0, &flow.steps, &format!("flow `{id}`"), &["flows".into(), id.clone(), "steps".into()]);
-        let mut setup = c.steps(0, &flow.setup, id, &["flows".into(), id.clone(), "setup".into()]);
-        let mut teardown = c.steps(0, &flow.teardown, id, &["flows".into(), id.clone(), "teardown".into()]);
-        if steps.iter().any(|n| matches!(n, Node::JsFlow(_))) {
-            let mut js_setup = c.steps(0, &flow.steps, id, &["flows".into(), id.clone(), "setup".into()]);
-            js_setup.retain(|n| matches!(n, Node::JsFlow(_)));
-            for n in &mut js_setup { if let Node::JsFlow(f)=n { f.phase="setup"; } }
-            setup.extend(js_setup);
-            let mut js_teardown = c.steps(0, &flow.steps, id, &["flows".into(), id.clone(), "teardown".into()]);
-            js_teardown.retain(|n| matches!(n, Node::JsFlow(_)));
-            for n in &mut js_teardown { if let Node::JsFlow(f)=n { f.phase="teardown"; } }
-            teardown.extend(js_teardown);
-        }
+        let Some([setup, steps, teardown]) = c.flow(id, flow) else { continue };
         let on_error = match flow.on_error.unwrap_or_default() {
             m::OnError::Stop => OnError::NextIteration,
             m::OnError::Continue => OnError::Continue,
         };
         flows.insert(id.clone(), Flow { name: flow.name.clone().unwrap_or_else(|| id.clone()), setup, teardown, steps, profile: profile.map(str::to_owned), variables, cookies, on_error });
-    }
-
-    // Every shared transaction under the run's settings, and those called from a flow with
-    // other settings once more under these.
-    let mut fragments: IndexMap<String, Vec<Node>> = IndexMap::new();
-    c.calls.extend(plan.shared.transactions.keys().map(|id| (id.clone(), 0)));
-    while let Some((id, context)) = c.calls.pop() {
-        let key = call_key(&id, context);
-        let Some(fragment) = plan.shared.transactions.get(&id) else { continue };
-        if fragments.contains_key(&key) { continue; }
-        // Reserved first, so a call cycle (rejected by the checker) cannot loop here.
-        fragments.insert(key.clone(), Vec::new());
-        c.context = context;
-        let steps = c.steps(0, &fragment.steps, &id, &["shared".into(), "transactions".into(), id.clone(), "steps".into()]);
-        fragments.insert(key, steps);
     }
     c.context = 0;
 
@@ -350,8 +294,9 @@ pub fn compile_for(loaded: &Loaded, target: &Target) -> Result<Program, Vec<Stri
         scripts: c.scripts,
         script_dir: loaded.dir_of(0),
         script_timeout,
+        background: !flows.is_empty(),
+        retry: !flows.is_empty(),
         flows,
-        fragments,
         seed: plan.seed,
         profiles,
         profile: run_profile.map(str::to_owned),
@@ -365,9 +310,6 @@ pub fn compile_for(loaded: &Loaded, target: &Target) -> Result<Program, Vec<Stri
         think_time: false,
         csv_sources: if c.csv_sources == 0 { 0 } else { c.csv_sources + 1 },
         user_turns: c.user_turns,
-        background: c.background,
-        retry: c.retry,
-        end_if_failed: c.end_if_failed,
     })
 }
 
@@ -437,15 +379,17 @@ impl Compiler<'_> {
                         Seg::Text("".into())
                     }
                 },
+                // `${= ...}` ran JavaScript in plan text; a TypeScript project computes
+                // the value in its configuration or its flow instead.
                 Segment::Expression(code) => {
-                    self.scripts.push(crate::script::Source { name: format!("expression `{}`", code.trim()), code, kind: crate::script::Kind::Value });
-                    Seg::Expr(self.scripts.len() - 1)
+                    self.errors.push(format!("`${{={}}}`: expressions in text are not supported; compute the value in TypeScript", code.trim()));
+                    Seg::Text("".into())
                 }
             })
             .collect())
     }
 
-    /// Registers a script and returns its index.
+    /// Registers a flow script and returns its index.
     fn script(&mut self, file: usize, script: &m::ScriptRef) -> Option<usize> {
         let (name, code) = match (&script.file, &script.inline) {
             (Some(relative), _) => {
@@ -465,17 +409,7 @@ impl Compiler<'_> {
         if let Some(existing) = self.scripts.iter().position(|s| s.name == name && s.code == code) {
             return Some(existing);
         }
-        self.scripts.push(crate::script::Source { name, code, kind: crate::script::Kind::Body });
+        self.scripts.push(crate::script::Source { name, code });
         Some(self.scripts.len() - 1)
-    }
-
-    fn jsonpath(&mut self, text: &str) -> Option<JsonPath> {
-        match JsonPath::parse(text) {
-            Ok(path) => Some(path),
-            Err(e) => {
-                self.errors.push(format!("`{text}` is not a valid JSONPath: {e}"));
-                None
-            }
-        }
     }
 }

@@ -1,7 +1,9 @@
-//! The plan as it is written in YAML, version 3 (see docs/PLAN-FORMAT-V3.md).
+//! The plan data, version 3: what a TypeScript project's configuration resolves to, what a
+//! packed project holds and what the importers build.
 //!
-//! These types mirror the file one to one: field names are the YAML keys (camelCase), unknown
-//! keys are rejected, and the JSON Schema for editors is generated from them.
+//! Field names are the keys of the data (camelCase), unknown keys are rejected, and the JSON
+//! Schema (`schemas/plan.schema.json`) and the `native.d.ts` declarations are generated from
+//! these types.
 
 use crate::duration::Dur;
 use indexmap::IndexMap;
@@ -38,11 +40,8 @@ pub struct Plan {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// The files of a project, in its `breaktest.yaml`: folders (`flows/`: every YAML file
-    /// directly in it), patterns (`flows/checkout-*.yaml`) and single files, relative to this
-    /// file; hidden files (`.name.yaml`) only when named. A file in `flows/` is a flow, in `shared/headers/` a header set and in
-    /// `shared/transactions/` a shared transaction; its id is its file name. A file that no
-    /// entry includes is not read.
+    /// Not supported: the list of files of a project in the old text format. A TypeScript
+    /// project imports its modules; a plan that sets this is refused.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub include: Vec<String>,
     /// Optional reproducible per-user seed for native flow choices and random functions.
@@ -128,8 +127,8 @@ pub struct Profile {
     /// from them.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub variables: Map<Scalar>,
-    /// Files of this environment, relative to the plan file. A `.yaml`, `.yml`, `.json` or
-    /// `.xml` file holds values that become variables when a user starts; a `.csv` file is a
+    /// Files of this environment, relative to the plan file. A `.json` or `.xml` file holds
+    /// values that become variables when a user starts; a `.csv` file is a
     /// data source that gives every iteration its next row.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<ProfileFile>,
@@ -139,9 +138,8 @@ pub struct Profile {
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum ProfileFile {
-    /// The extension says what it is: `.yaml`, `.yml`, `.json` and `.xml` hold values (nested
-    /// ones are named by their path, as `db.host`); `.csv` holds rows, the first names the
-    /// columns.
+    /// The extension says what it is: `.json` and `.xml` hold values (nested ones are named by
+    /// their path, as `db.host`); `.csv` holds rows, the first names the columns.
     Path(String),
     /// A CSV file (whatever its extension) with `sharing`, `onEnd`, `order` and the other
     /// options of the `csv` step.

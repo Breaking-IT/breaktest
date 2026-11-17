@@ -11,7 +11,7 @@ export function countCurl(text: string): number {
   return joined.split(/\r?\n|;|&&|\|\|/).filter((part) => /^\s*(\$\s*)?curl(\.exe)?(\s|$)/.test(part)).length;
 }
 
-/** A file name for the plan, from the host of the first URL in the command: `api.example.com.yaml`. */
+/** A name for the plan, from the host of the first URL in the command: `api.example.com`. */
 export function curlPlanName(text: string): string {
   const url = text.match(/https?:\/\/([^\/\s'"?#:]+)/i);
   const host = url?.[1]?.replace(/[^A-Za-z0-9._-]/g, "") ?? "";

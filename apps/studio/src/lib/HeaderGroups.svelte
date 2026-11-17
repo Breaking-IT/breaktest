@@ -1,6 +1,6 @@
 <script lang="ts">
   // The shared header sets a request pulls in with `useHeaders`, in order. The sets themselves
-  // live under Shared › Headers in the explorer (`shared.headers`, or shared/headers/*.yaml).
+  // live under Shared › Headers in the explorer (`const name = { ... }` objects of the project).
   import {isSeq, parseDocument} from 'yaml';
   import { parsed } from './yaml-cache.ts';
   import { writeYaml } from "./yaml-write.ts";

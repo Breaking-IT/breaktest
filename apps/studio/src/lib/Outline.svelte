@@ -8,15 +8,14 @@
   import { nodeKey, type OutlineNode } from "./backend";
   import Dropdown from "./Dropdown.svelte";
   import type { FlagMark } from "./plan-flags";
-  import { accepts, movable, planLevel, canInsert, canDisable, canRemove, canDuplicate, elements, elementGroups, type Placement } from "./plan-edit";
+  import { accepts, movable, canInsert, canRemove, canDuplicate, type Placement } from "./outline-rules";
 
 
-  let { nodes, selected, onSelect, onMove, onAdd, onNew, flags = {}, onToggleFlag, onToggleEnabled, onRemove, onDefaultProfile, onDuplicate, onExtract, onUndo, current = true, remembered = [] }: { remembered?: OutlineNode[]; onDuplicate?: (node: OutlineNode) => void; onExtract?: (node: OutlineNode) => void; onUndo?: (redo: boolean) => void | Promise<void>; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void | Promise<void>; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onNew: () => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onToggleEnabled: (node: OutlineNode) => void; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
+  let { nodes, selected, onSelect, onMove, onAdd, onNew, flags = {}, onToggleFlag, onRemove, onDefaultProfile, onDuplicate, onExtract, onUndo, current = true, remembered = [] }: { remembered?: OutlineNode[]; onDuplicate?: (node: OutlineNode) => void; onExtract?: (node: OutlineNode) => void; onUndo?: (redo: boolean) => void | Promise<void>; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void | Promise<void>; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onNew: () => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
   const fallback: Record<string, string> = { test: "tests", flow: "flows", fragment: "shared", headerProfile: "shared", profile: "profiles" };
   const sectionOf = (node: OutlineNode) => node.section ?? fallback[node.kind] ?? "files";
   /** Shared is organised in two groups: the reusable header sets and the shared transactions. */
   const group = (id: string, label: string, kind: string): OutlineNode => ({ kind: "sharedGroup", label, detail: id, path: ["@shared", id], section: "shared", line: 0, children: nodes.filter(node => node.kind === kind) });
-  const addKind: Record<string, string> = { headers: "headers", transactions: "fragment" };
   // Every section shows with a heading, Tests, Profiles, Flows and Shared even when empty.
   const sections = $derived(SECTIONS.map(section => {
     const items = section.id === "shared" ? [group("headers", "Headers", "headerProfile"), group("transactions", "Transactions", "fragment")] : nodes.filter(node => sectionOf(node) === section.id);
@@ -33,8 +32,7 @@
     void tick().then(() => menuElement?.querySelector<HTMLButtonElement>("button")?.focus());
   }
   const removable = (node: OutlineNode | null) => !!node && (canRemove(node) || (!!node.file && (node.kind === "file" || !node.path.length)));
-  // A test or profile belongs to the plan, not to the node the menu was opened on.
-  function add(kind: string) { if (menu) onAdd(planLevel(kind) ? null : menu.node, kind, insertion); menu = null; }
+  function add(kind: string) { if (menu) onAdd(menu.node, kind, insertion); menu = null; }
   let dragging = $state<OutlineNode | null>(null);
   let drop = $state<{ key: string; placement: Placement } | null>(null);
   let pending: { node: OutlineNode; x: number; y: number; id: number } | null = null;
@@ -292,7 +290,6 @@
     {@const open = expanded[`section:${section.id}`] ?? true}
     <div class="section" class:cursor={cursor === sectionRowId(section.id)} role="treeitem" tabindex="-1" id={domId(sectionRowId(section.id))} aria-level={1} aria-selected={cursor === sectionRowId(section.id)} aria-expanded={section.nodes.length ? open : undefined}>
       <button class="section-head ghost" tabindex="-1" onclick={() => { pointAt(sectionRowId(section.id)); expanded[`section:${section.id}`] = !open; }}><span class="caret">{open ? "▾" : "▸"}</span>{section.label}{#if !open}{@render inside(flagsIn(section.id === "shared" ? section.nodes.flatMap((g) => g.children) : section.nodes))}{/if}<span class="count">{section.count}</span></button>
-      {#if section.add}<button class="section-add ghost" disabled={!current} title="Add to {section.label}" aria-label="Add to {section.label}" onclick={() => onAdd(null, section.add!, "inside")}>+</button>{/if}
     </div>
     {#if open}{#if section.count || section.id === "shared"}{@render branch(section.nodes, 0)}{:else}<p class="section-empty">None yet</p>{/if}{/if}
   {/each}
@@ -313,7 +310,6 @@
             <span class="label">{labelOf(node)}</span>{#if node.kind === "profile" && node.detail === "default"}<span class="default-mark" title="Used by validation and by tests and flows that name no profile">default</span>{/if}{#if node.disabled}<span class="disabled-label">disabled</span>{/if}{#if mark?.colors.length}<span class="flag" role="img" aria-label="Flagged">{#each mark.colors as color}<span style:color={color}>⚑</span>{/each}</span>{/if}{#if !shown.length || !isOpen(node, depth)}{@render inside(node.kind === "sharedGroup" ? flagsIn(node.children) : mark?.inside ?? [])}{/if}
             {#if shown.length}<span class="count">{shown.length}</span>{:else if node.kind === "think" && node.detail}<span class="count" title="Average pause">{node.detail}</span>{/if}
           </button>
-          {#if node.kind === "sharedGroup"}<button class="group-add ghost" disabled={!current} title="Add a shared {node.detail === 'headers' ? 'header set' : 'transaction'}" aria-label="Add a shared {node.detail === 'headers' ? 'header set' : 'transaction'}" onclick={() => onAdd(null, addKind[node.detail], "inside")}>+</button>{/if}
         </div>
         {#if shown.length && isOpen(node, depth)}{@render branch(shown, depth + 1)}{/if}
       </li>
@@ -330,33 +326,17 @@
   <div class="add-menu" bind:this={menuElement} role="dialog" aria-label="Add plan element" style:left="{menu.x}px" style:top="{menu.y}px">
     <strong>{menu.node?.label ?? "Plan"}</strong>
     <button onclick={() => { menu = null; onNew(); }}>New project…</button>
-    {#if menu.node?.path[0] !== "@ts"}
-      <button disabled={!current} onclick={() => add("flow")}>Add flow</button>
-      <button disabled={!current} onclick={() => add("fragment")}>Add shared transaction</button>
-      <button disabled={!current} onclick={() => add("headers")}>Add shared header set</button>
-      <button disabled={!current} onclick={() => add("test")}>Add test</button>
-      <button disabled={!current} onclick={() => add("profile")}>Add profile</button>
-    {/if}
     {#if menu.node?.kind === "profile" && menu.node.detail !== "default"}<button disabled={!current} onclick={()=>{if(menu?.node)onDefaultProfile(menu.node);menu=null;}}>Set as default profile</button>{/if}
-    {#if menu.node?.kind === "profile" && menu.node.path[0] === "@ts" && onDuplicate}<button disabled={!current} onclick={()=>{if(menu?.node)onDuplicate(menu.node);menu=null;}}>Duplicate profile</button>{/if}
-    {#if menu.node?.kind === "transaction" && menu.node.path[0] === "@ts" && onExtract}<button disabled={!current} onclick={()=>{if(menu?.node)onExtract(menu.node);menu=null;}}>Extract to function</button>{/if}
+    {#if menu.node?.kind === "profile" && onDuplicate}<button disabled={!current} onclick={()=>{if(menu?.node)onDuplicate(menu.node);menu=null;}}>Duplicate profile</button>{/if}
+    {#if menu.node?.kind === "transaction" && onExtract}<button disabled={!current} onclick={()=>{if(menu?.node)onExtract(menu.node);menu=null;}}>Extract to function</button>{/if}
     {#if removable(menu.node)}<button class="danger" disabled={!current} onclick={()=>{if(menu?.node)onRemove(menu.node);menu=null;}}>{menu.node?.kind === "file" || !menu.node?.path.length ? "Delete file…" : "Delete"}<kbd>⌫</kbd></button>{/if}
     {#if onDuplicate && canDuplicate(menu.node)}<button disabled={!current} onclick={()=>{if(menu?.node)onDuplicate(menu.node);menu=null;}}>Duplicate</button>{/if}
     {#if menu.node}<button onclick={()=>{if(menu?.node)onToggleFlag(menu.node);menu=null;}}>Toggle flag</button>{/if}
-    {#if canDisable(menu.node)}<button disabled={!current} onclick={()=>{if(menu?.node)onToggleEnabled(menu.node);menu=null;}}>{menu.node?.disabled || menu.node?.detail === 'off' ? 'Enable' : 'Disable'}</button>{/if}
     {#if canInsert(menu.node)}
       <label>Insert <Dropdown aria-label="Where to insert" value={insertion} onchange={(v) => (insertion = v as Placement)} options={[{ value: "inside", label: "Inside controller / after step" }, ...(!["flow", "fragment"].includes(menu.node?.kind ?? "") ? [{ value: "before", label: "Before selected" }, { value: "after", label: "After selected" }] : [])]} /></label>
-      {#if menu.node?.path[0] === "@ts"}
-        <div class="element-groups">
-          {#each [["request", "Request"], ["think", "Pause"], ["transaction", "Transaction"], ["parallel", "Parallel"]] as [kind, label]}<button disabled={!current} onclick={() => add(kind)}>Add {label.toLowerCase()}</button>{/each}
-        </div>
-      {:else}
       <div class="element-groups">
-        {#each elementGroups as group}
-          <details><summary>{group.label}</summary><div class="submenu">{#each elements.filter(element=>group.kinds.includes(element.kind)) as element}<button disabled={!current} onclick={() => add(element.kind)}>{element.label}</button>{/each}</div></details>
-        {/each}
+        {#each [["request", "Request"], ["think", "Pause"], ["transaction", "Transaction"], ["parallel", "Parallel"]] as [kind, label]}<button disabled={!current} onclick={() => add(kind)}>Add {label.toLowerCase()}</button>{/each}
       </div>
-      {/if}
     {:else if !menu.node}<span class="dim">Right-click a flow or step to add elements to it.</span>{/if}
   </div>
 {/if}
@@ -365,9 +345,6 @@
   .disabled-node > .item, .disabled-node > ul { opacity: .5; }
   .disabled-label { font-size: 10px; color: var(--dim); }
   .element-groups { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 4px; }
-  .element-groups summary { padding: 6px 8px; cursor: pointer; border-radius: 4px; }
-  .element-groups summary:hover { background: var(--raised); }
-  .submenu { display: flex; flex-direction: column; padding-left: 14px; border-left: 1px solid var(--line); margin-left: 12px; }
   .flag { display: inline-flex; gap: 1px; flex: none; }
   .flag-inside { display: inline-flex; gap: 2px; flex: none; }
   .flag-inside span { width: 5px; height: 5px; border-radius: 50%; opacity: .75; }
@@ -461,7 +438,5 @@
   .section { display: flex; align-items: center; margin-top: 10px; border-top: 1px solid var(--line); padding-top: 4px; }
   .section-head { flex: 1; justify-content: flex-start; gap: 6px; padding: 4px 8px; font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); border-radius: 0; }
   .section-head .caret { width: 12px; text-align: center; }
-  .section-add { flex: none; width: 24px; height: 22px; padding: 0; justify-content: center; margin-right: 6px; color: var(--dim); }
-  .group-add { flex: none; width: 22px; height: 22px; padding: 0; justify-content: center; margin-right: 6px; color: var(--dim); }
   .section-empty { margin: 2px 0 4px 34px; color: var(--dim); font-size: 11px; }
 </style>

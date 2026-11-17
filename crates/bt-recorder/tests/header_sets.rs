@@ -1,7 +1,7 @@
 //! Header sets of an imported recording: layered sets send exactly what each request recorded,
-//! and what the importer wrote before this design sent (`fixtures/header-sets/old.yaml`, made by
-//! the importer of before from `recording.har` with `--delay random --min-ms 1 --max-ms 2
-//! --think-variables`).
+//! and what the importer wrote before this design sent (`fixtures/header-sets/old.json`, the
+//! plan the importer of before made from `recording.har` with `--delay random --min-ms 1
+//! --max-ms 2 --think-variables`, as data).
 use bt_plan::model::{Plan, Request, Step};
 use bt_recorder::har::{self, Delay, Options};
 use std::collections::BTreeMap;
@@ -14,8 +14,8 @@ fn fixture(name: &str) -> String {
 fn options() -> Options {
     Options { delay: Delay::Random { min_ms: 1, max_ms: 2 }, think_variables: Some(Default::default()), name: "recording".into(), ..Options::default() }
 }
-fn plan(yaml: &str) -> Plan {
-    let loaded = bt_plan::check_text(std::path::Path::new("/tmp/header-sets.yaml"), yaml);
+fn plan(data: &serde_json::Value) -> Plan {
+    let loaded = bt_plan::from_json(std::path::Path::new("/tmp/header-sets.json"), data);
     assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
     loaded.plan.unwrap()
 }
@@ -46,8 +46,8 @@ fn sent(plan: &Plan) -> Vec<BTreeMap<String, String>> {
 fn layered_sets_send_what_each_request_recorded_and_what_the_old_output_sent() {
     let recording = har::parse(&fixture("recording.har")).unwrap();
     let converted = har::convert(&recording, &options());
-    let new = plan(&converted.yaml);
-    let old = plan(&fixture("old.yaml"));
+    let new = plan(&converted.plan);
+    let old = plan(&serde_json::from_str(&fixture("old.json")).unwrap());
     let (new_sent, old_sent) = (sent(&new), sent(&old));
     assert_eq!(new_sent.len(), 20);
     for (i, (new, old)) in new_sent.iter().zip(&old_sent).enumerate() {
@@ -68,7 +68,7 @@ fn layered_sets_send_what_each_request_recorded_and_what_the_old_output_sent() {
     let own: Vec<usize> = all.iter().enumerate().filter(|(_, r)| r.headers.keys().any(|n| n != "x-csrf-token")).map(|(i, _)| i).collect();
     // The cross-site home page, the one style and script request, a revalidated script with its
     // `origin`, an `if-none-match`, and the request that lacks `accept-language`.
-    assert_eq!(own, [0, 1, 2, 11, 12, 14], "{}", converted.yaml);
+    assert_eq!(own, [0, 1, 2, 11, 12, 14], "{:#}", converted.plan);
     assert_eq!(all[3].use_headers, ["from-home", "browser-headers", "api-headers"]);
     assert_eq!(all[18].use_headers, ["from-product-1", "browser-headers", "api-headers", "api-post-headers"]);
     assert_eq!(all[10].use_headers, ["from-product-1"], "a revalidation sends only its referer");
@@ -81,17 +81,17 @@ fn layered_sets_send_what_each_request_recorded_and_what_the_old_output_sent() {
 /// output put the token in a set the two requests shared, so it was sent as recorded.
 #[test]
 fn a_correlated_value_is_never_frozen_into_a_shared_set() {
-    let old = fixture("old.yaml");
-    assert!(old.split("\nflows:").next().unwrap().contains(TOKEN), "the old output froze it");
+    let old: serde_json::Value = serde_json::from_str(&fixture("old.json")).unwrap();
+    assert!(old["shared"].to_string().contains(TOKEN), "the old output froze it");
     let converted = har::convert(&har::parse(&fixture("recording.har")).unwrap(), &options());
-    let new = plan(&converted.yaml);
-    assert!(new.shared.headers.values().flat_map(|set| set.values()).all(|v| !v.contains(TOKEN) && !v.contains("${")), "{}", converted.yaml);
-    assert!(!converted.yaml.contains(TOKEN), "{}", converted.yaml);
+    let new = plan(&converted.plan);
+    assert!(new.shared.headers.values().flat_map(|set| set.values()).all(|v| !v.contains(TOKEN) && !v.contains("${")), "{:#}", converted.plan);
+    assert!(!converted.plan.to_string().contains(TOKEN), "{:#}", converted.plan);
     let mut all = Vec::new();
     requests(&new.flows["recorded"].steps, &mut all);
     let sending: Vec<&str> = all.iter().filter_map(|r| r.headers.get("x-csrf-token").map(String::as_str)).collect();
     assert_eq!(sending, ["fetch", "${sap_csrf_token}", "${sap_csrf_token}"]);
     // In TypeScript the request reads it from `vu.vars`, beside the set it spreads.
-    let ts = bt_recorder::typescript::from_yaml(&converted.yaml).unwrap();
+    let ts = bt_recorder::typescript::emit(&converted.plan).unwrap();
     assert!(ts.contains(r#"headers: { ...fromProduct1, ...apiPostHeaders, "x-csrf-token": vu.vars.sap_csrf_token },"#), "{ts}");
 }

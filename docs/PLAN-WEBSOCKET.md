@@ -1,3 +1,5 @@
+> Historical: written when bt had YAML plans; YAML support was removed on 2026-11-17.
+
 # Plan: WebSocket, at parity with Java BreakTest
 
 Written 2026-11-12. Follows [PLAN-K6-GATLING.md](PLAN-K6-GATLING.md), whose work packages end
