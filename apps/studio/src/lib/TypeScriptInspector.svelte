@@ -1,33 +1,87 @@
 <script lang="ts">
+  // UI-mode for a TypeScript file. A step written as data gets the same form as in a plan; a
+  // form edit changes only that option in the source. Anything else is edited as code.
   import type { Backend, OutlineNode } from "./backend";
-  import { editTypeScriptProperty, replaceTypeScriptNode, addTypeScriptResponseRule } from "./typescript-plan";
-  import RecordedMessage from "./RecordedMessage.svelte";
-  import type { Recorded } from "./recorded";
-  import type { ResponseActions } from "./response-actions";
-  let { node, text, onEdit, api, planPath }: {node:OutlineNode|null;text:string;onEdit:(text:string)=>void;api:Backend;planPath:string}=$props();
-  let recorded=$state<Recorded|null>(null),recordingError=$state('');
-  const rec=$derived((node as (OutlineNode&{rec?:string})|null)?.rec);
-  $effect(()=>{const id=rec;recorded=null;recordingError='';if(id)api.recordedRead(planPath,id).then(r=>{if(rec===id)recorded=r;},e=>{if(rec===id)recordingError=String(e);});});
-  const responseActions:ResponseActions={add:async addition=>{try{if(!node)throw new Error('Select a request.');const result=addTypeScriptResponseRule(text,snapshot,node,addition);onEdit(result.text);return {ok:true,message:result.message};}catch(e){return {ok:false,message:String(e)};}}};
-  let snapshot=$state(''), selected=$state(''), code=$state(''), error=$state(''), property=$state('name'), expression=$state('');
-  $effect(()=>{const key=node?.path.join('/')??'';if(key!==selected){selected=key;snapshot=text;code=node?text.slice(Number(node.path[1]),Number(node.path[2])):'';error='';}});
-  function apply(){try{if(!node)return;onEdit(replaceTypeScriptNode(text,snapshot,node,code));error='';}catch(e){error=String(e);}}
-  function setProperty(){try{if(!node)return;onEdit(editTypeScriptProperty(text,snapshot,node,property,expression));error='';}catch(e){error=String(e);}}
+  import Inspector from "./Inspector.svelte";
+  import { replaceTypeScriptNode, sourceRevision, spanOf, type TypeScriptNode } from "./typescript-plan";
+  import { applyForm, formModel, type FormModel } from "./typescript-forms";
+
+  let { node, text, onEdit, api, planPath, outline = [] }: { node: OutlineNode | null; text: string; onEdit: (text: string) => void; api: Backend; planPath: string; outline?: OutlineNode[] } = $props();
+
+  /** The outline's positions are of the text it was made from; edits wait for the next outline. */
+  const current = $derived(!!node && (node as TypeScriptNode).source?.revision === sourceRevision(text));
+  const key = $derived(node ? `${node.file ?? ""}:${node.path.join("/")}` : "");
+  // The form keeps showing an edit until the outline of the new text arrives.
+  let shown = $state<{ key: string; model: FormModel } | null>(null);
+  let error = $state(""), code = $state(""), codeOf = "", showCode = $state(false);
+  $effect(() => {
+    if (!node) { shown = null; return; }
+    if (!current) { if (shown && shown.key !== key) shown = null; return; }
+    const model = formModel(text, node);
+    shown = model ? { key, model } : null;
+    const span = text.slice(spanOf(node).start, spanOf(node).end), id = `${key}:${node.path.join("/")}`;
+    if (id !== codeOf) { codeOf = id; code = span; error = ""; }
+  });
+  // The form's own state (tab, scroll) follows `file` and `path`: one identity per step.
+  const formNode = $derived(shown && node ? { kind: shown.model.kind, label: node.label, detail: node.detail, line: node.line, path: shown.model.path, children: [], file: shown.key } as OutlineNode : null);
+
+  function formEdit(edited: string) {
+    try {
+      if (!node || !shown) return;
+      if (!current) throw new Error("Wait a moment: the outline is updating.");
+      const next = applyForm(text, text, node, edited);
+      shown = { key, model: { ...shown.model, yaml: edited } };
+      error = "";
+      if (next !== text) onEdit(next);
+    } catch (e) { error = String(e).replace(/^Error: /, ""); }
+  }
+  function applyCode() {
+    try {
+      if (!node) return;
+      if (!current) throw new Error("Wait a moment: the outline is updating.");
+      onEdit(replaceTypeScriptNode(text, text, node, code)); error = "";
+    } catch (e) { error = String(e).replace(/^Error: /, ""); }
+  }
+  const changed = $derived(!!node && current && code !== text.slice(spanOf(node).start, spanOf(node).end));
 </script>
+
 <div class="typescript-inspector">
-  {#if node}
-    <h2>{node.label}</h2>
-    <p>{node.kind === 'code' ? 'Edit this code directly. Its behaviour is not inferred by Studio.' : 'Changes replace only the selected source span, preserving surrounding comments and formatting.'}</p>
-    {#if node.kind==='request'}
-      <div class="property"><label>Request option <input bind:value={property} placeholder="name" /></label><label>TypeScript expression <input bind:value={expression} placeholder={'"Request name"'} /></label><button onclick={setProperty}>Set option</button></div>
-    {/if}
-    <label>Source<textarea bind:value={code} spellcheck="false" rows="18"></textarea></label>
-    <button onclick={apply}>Apply source edit</button>
-    {#if text!==snapshot}<p class="warning">The source changed. Select the item again before applying an edit.</p>{/if}
-    {#if error}<p class="warning" role="alert">{error}</p>{/if}
-    {#if rec}<h3>Recording {rec}</h3>{#if recorded}<details><summary>Recorded request</summary><RecordedMessage {recorded} side="request" /></details><details><summary>Recorded response</summary><RecordedMessage {recorded} side="response" actions={responseActions} /></details>{:else if recordingError}<p class="warning">{recordingError}</p>{:else}<p>Loading recording…</p>{/if}{/if}
-  {:else}<p>Select a TypeScript request, transaction or code node.</p>{/if}
+  {#if !node}
+    <p class="dim pad">Select an item in the outline to edit it.</p>
+  {:else if formNode && shown}
+    <div class="form"><Inspector node={formNode} text={shown.model.yaml} onEdit={formEdit} {api} {planPath} {outline} planText={shown.model.plan ?? ""} typescript /></div>
+    {#if error}<p class="warning pad" role="alert">{error}</p>{/if}
+    {#if shown.model.notes.length}<ul class="notes dim">{#each shown.model.notes as note}<li>{note}</li>{/each}</ul>{/if}
+    <details class="code" bind:open={showCode}>
+      <summary>Code of this step</summary>
+      <textarea aria-label="Code of this step" bind:value={code} spellcheck="false" rows={Math.min(24, Math.max(4, code.split("\n").length + 1))}></textarea>
+      <button onclick={applyCode} disabled={!changed}>Apply code</button>
+    </details>
+  {:else}
+    <div class="pad">
+      <header><span class="kind">{node.kind}</span><span class="title">{node.label}</span><span class="dim">line {node.line}</span></header>
+      <p class="dim">{node.kind === "code" ? "This is code: Studio shows it and leaves what it does to you." : "This step is written with computed values, so it is edited as code."} Only this part of the file changes; comments and layout around it stay.</p>
+      <textarea aria-label="Code" bind:value={code} spellcheck="false" rows={Math.min(30, Math.max(6, code.split("\n").length + 1))}></textarea>
+      <button onclick={applyCode} disabled={!changed}>Apply code</button>
+      {#if error}<p class="warning" role="alert">{error}</p>{/if}
+    </div>
+  {/if}
 </div>
+
 <style>
-  .typescript-inspector{padding:24px;overflow:auto;height:100%;box-sizing:border-box}h2{font-size:18px}p{color:var(--dim);line-height:1.5}label{display:block;font-size:12px;margin:12px 0}textarea,input{display:block;box-sizing:border-box;width:100%;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:5px;padding:9px;font-family:var(--mono)}textarea{resize:vertical;line-height:1.5}.warning{color:var(--warn)}button{padding:8px 12px}.property{padding:8px 12px;background:var(--raised);border-radius:6px}
+  .typescript-inspector { height: 100%; overflow: auto; display: flex; flex-direction: column; }
+  .form { flex: none; }
+  .form :global(.inspector) { height: auto; overflow: visible; }
+  .pad { padding: 12px 16px; }
+  header { display: flex; align-items: baseline; gap: 8px; margin-bottom: 12px; }
+  .kind { text-transform: uppercase; font-size: 11px; color: var(--dim); }
+  .title { font-weight: 600; overflow-wrap: anywhere; }
+  .dim { color: var(--dim); }
+  p { line-height: 1.5; margin: 0 0 10px; }
+  .notes { margin: 0; padding: 0 16px 8px 32px; font-size: 12px; line-height: 1.6; }
+  .code { margin: 4px 16px 24px; }
+  .code summary { cursor: pointer; color: var(--dim); font-size: 12px; margin-bottom: 8px; }
+  textarea { display: block; box-sizing: border-box; width: 100%; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 5px; padding: 9px; font-family: var(--mono); font-size: 12px; line-height: 1.5; resize: vertical; white-space: pre; overflow: auto; margin-bottom: 8px; }
+  .warning { color: var(--warn); }
+  button { padding: 6px 12px; }
 </style>

@@ -6,7 +6,7 @@
   import { groupNotes, noteTarget } from "./lib/jmx-report";
   import { newProjectFiles } from "./lib/new-project";
   import { createIncluded, uninclude, type ManifestState } from "./lib/manifest-edit";
-  import { elements, moveNode, insertNode, insertFileOf, planLevel, toggleEnabled, canDisable, removeNode, duplicateNode, setDefaultProfile, newItemFile, type Placement } from "./lib/plan-edit";
+  import { elements, moveNode, insertNode, insertFileOf, planLevel, toggleEnabled, canDisable, tsContainer, TS_DISABLE, removeNode, duplicateNode, setDefaultProfile, newItemFile, type Placement } from "./lib/plan-edit";
   import Recordings from "./lib/Recordings.svelte";
   import PlanSearch from "./lib/PlanSearch.svelte";
   import FlagPanel from "./lib/FlagPanel.svelte";
@@ -28,7 +28,7 @@
   import { explorerKey } from "./lib/outline-nav";
   import Inspector from "./lib/Inspector.svelte";
   import TypeScriptInspector from "./lib/TypeScriptInspector.svelte";
-  import { isTypeScript, moveTypeScriptStatement, locateTypeScriptCall, addTypeScriptResponseRule } from "./lib/typescript-plan";
+  import { isTypeScript, moveTypeScriptStep, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, nodeFrom, nodeNear, locateTypeScriptCall, addTypeScriptResponseRule } from "./lib/typescript-plan";
   import Results from "./lib/Results.svelte";
   import ValidationPanel from "./lib/ValidationPanel.svelte";
   import ValidationView from "./lib/ValidationView.svelte";
@@ -914,7 +914,24 @@
     if (picked) await openPath(picked);
   }
 
+  /** A request, pause, transaction or parallel in a TypeScript flow: before or after a step, or
+   * at the end of a container. A step that is no container takes it after itself. */
+  function addTypeScript(target: OutlineNode, kind: string, placement: Placement) {
+    return queued(async () => {
+      try {
+        await editIn(target.file ?? "", target);
+        const added = addTypeScriptStep(text, checkedText!, target, kind, placement === "inside" && !tsContainer(target) ? "after" : placement);
+        await showEdit(added.text, null, undefined, nodeKey(target));
+        clearTimeout(checkTimer); await recheck();
+        const created = nodeFrom(checked.outline, target.file ?? "", added.at, added.kind);
+        if (created) await select(created, "scroll");
+        message = `Added ${kind === "think" ? "pause" : kind}`;
+      } catch (error) { message = String(error instanceof Error ? error.message : error); }
+    });
+  }
+
   async function add(target: OutlineNode | null, kind: string, placement: Placement) {
+    if (target?.path[0] === "@ts") return addTypeScript(target, kind, placement);
     if (root && (kind === "flow" || kind === "fragment" || kind === "headers")) return addFile(kind);
     try {
       // Tests, profiles and a single-file plan's flows are written in the plan file, also when
@@ -1021,9 +1038,13 @@
         if ((source.file ?? "") !== (target.file ?? "")) throw new Error("Items move within their own file.");
         await editIn(source.file ?? "", source, target);
         if (source.path[0] === "@ts") {
-          if (placement === "inside") throw new Error("Move TypeScript statements before or after a sibling.");
-          changed(moveTypeScriptStatement(text, checkedText!, source, target, placement));
-          await recheck(); message = `Moved ${source.label}`; return;
+          const moved = moveTypeScriptStep(text, checkedText!, source, target, placement);
+          changed(moved.text);
+          await recheck();
+          // The step has another place in the tree now: the selection goes with it.
+          const landed = nodeFrom(checked.outline, source.file ?? "", moved.at, source.kind);
+          if (landed) await select(landed, "scroll");
+          message = `Moved ${source.label}`; return;
         }
         const result = timed("moveNode", () => moveNode(text, source, target, placement));
         await showEdit(result.text, quickOutline(() => moveInOutline(checked.outline, source, target, placement, result.path)), { file: source.file, path: result.path }, nodeKey(source));
@@ -1065,6 +1086,14 @@
     return queued(async () => {
       try {
         await editIn(node.file ?? "", node);
+        if (node.path[0] === "@ts") {
+          const copied = duplicateTypeScriptStep(text, checkedText!, node);
+          await showEdit(copied.text, null, undefined, nodeKey(node));
+          clearTimeout(checkTimer); await recheck();
+          const copy = nodeFrom(checked.outline, node.file ?? "", copied.at, node.kind);
+          if (copy) await select(copy, "scroll");
+          message = `Duplicated ${node.label}`; return;
+        }
         const result = timed("duplicateNode", () => duplicateNode(text, node));
         const outline = quickOutline(() => duplicateInOutline(checked.outline, node, result.path));
         await showEdit(result.text, outline, outline ? { file: node.file, path: result.path } : undefined, nodeKey(node));
@@ -1077,6 +1106,7 @@
   }
 
   function toggleNode(node: OutlineNode) {
+    if (node.path[0] === "@ts") { message = TS_DISABLE; return Promise.resolve(); }
     return queued(async () => {
       try {
         await editIn(node.file ?? "", node);
@@ -1116,6 +1146,16 @@
         return;
       }
       await editIn(node.file ?? "", node);
+      if (node.path[0] === "@ts") {
+        const removed = removeTypeScriptStep(text, checkedText!, node);
+        await showEdit(removed.text, null, null, nodeKey(node));
+        clearTimeout(checkTimer); await recheck();
+        // The step that took its place, or the container, is selected.
+        const near = nodeNear(checked.outline, node.file ?? "", removed.at);
+        if (near) await select(near, "scroll");
+        offerUndo(`Removed ${node.label}`, "");
+        return;
+      }
       const next = timed("removeNode", () => removeNode(text, node));
       const outline = quickOutline(() => removeFromOutline(checked.outline, node));
       await showEdit(next, outline, null, nodeKey(node));
@@ -1381,7 +1421,7 @@
       if (event.shiftKey && event.key.toLowerCase() === "i") { event.preventDefault(); runMenu("import-jmx"); return; }
       if (event.altKey && event.code === "KeyS") { event.preventDefault(); runMenu("save-all"); return; }
       const actions: Record<string, string> = { s: "save", o: "open-plan", i: "import-har", k: "palette", p: "palette", e: "toggle-mode", r: "run", ".": "stop", Enter: "validate" };
-      if (event.key.toLowerCase() === "t" && !event.shiftKey && !event.altKey) { if (typing) return; event.preventDefault(); if (selected && canDisable(selected)) void toggleNode(selected); return; }
+      if (event.key.toLowerCase() === "t" && !event.shiftKey && !event.altKey) { if (typing) return; event.preventDefault(); if (selected && (canDisable(selected) || selected.path[0] === "@ts")) void toggleNode(selected); return; }
       const action = actions[event.key];
       if (action) {
         event.preventDefault();
@@ -1533,7 +1573,7 @@
         <div class="pane" class:hidden={!textView}>
           <Editor bind:this={yamlEditor} {text} file={path ?? ""} diagnostics={activeDiagnostics} onChange={(next) => { pendingLine = null; changed(next); }} project={editorProject} />
         </div>
-        {#if !textView}<div class="pane">{#if isTypeScript(path ?? "")}<TypeScriptInspector node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} onEdit={changed} api={api!} planPath={plan!} />{:else}<Inspector node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} api={api!} planPath={plan!} onEdit={changed} outline={checked.outline} planText={activeFile === "" ? text : others[plan!]?.text ?? ""} folder={base} files={(function all(list: FileEntry[]): string[] { return list.flatMap((f) => f.dir ? all(f.children) : [f.path]); })(files)} onOpenFile={(file) => void openFile(file)} onSelectPath={(target) => void selectPath(target)} onFilesChanged={() => void refreshFiles()} />{/if}</div>{/if}
+        {#if !textView}<div class="pane">{#if isTypeScript(path ?? "")}<TypeScriptInspector node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} onEdit={changed} api={api!} planPath={plan!} outline={checked.outline} />{:else}<Inspector node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} api={api!} planPath={plan!} onEdit={changed} outline={checked.outline} planText={activeFile === "" ? text : others[plan!]?.text ?? ""} folder={base} files={(function all(list: FileEntry[]): string[] { return list.flatMap((f) => f.dir ? all(f.children) : [f.path]); })(files)} onOpenFile={(file) => void openFile(file)} onSelectPath={(target) => void selectPath(target)} onFilesChanged={() => void refreshFiles()} />{/if}</div>{/if}
       {/snippet}
       {#snippet chat()}<Assistant path={plan!} preview={!isDesktop} sync={syncAgent} onClose={()=>assistantOpen=false} onUndo={lastAgentEdit?.after===text ? ()=>{changed(lastAgentEdit!.before);lastAgentEdit=null;} : undefined} />{/snippet}
       {#snippet results()}<Results {api} {plan} onNavigate={navigateSample} onRequestEdit={editRequest} mode={dockMode} pending={NONE} phase="" running={running && runMode === "run"} samples={NONE} {ticks} {summary} {logs} {exitCode} />{/snippet}

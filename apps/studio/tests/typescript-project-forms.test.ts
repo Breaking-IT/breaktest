@@ -1,0 +1,134 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parse, stringify } from "yaml";
+import { typescriptOutline } from "../src/lib/typescript-plan.ts";
+import { formModel, applyForm } from "../src/lib/typescript-forms.ts";
+
+const source = `import { defineProject, flow, secret } from "breaktest";
+const state = () => ({ token: "" });
+export const login = flow({
+    name: "Login",
+    onError: "continue",
+    state,
+    setup: async (vu) => { vu.state.token = "x"; },
+}, async (vu) => {
+    await vu.get("/login");
+});
+export const browse = flow({ name: "Browse", profile: "staging" }, async (vu) => { await vu.get("/"); });
+export default defineProject({
+    profiles: {
+        // the shop under test
+        dev: {
+            default: true,
+            http: { baseUrl: "https://dev.example" },
+            headers: { "x-env": "dev" },
+            variables: { user: secret("USER") },
+        },
+        staging: { http: { baseUrl: "https://staging.example" } },
+    },
+    tests: {
+        smoke: {
+            duration: "1m",
+            profile: "dev",
+            order: "sequence",
+            flows: [
+                { flow: login, loops: 1 },
+                { flow: browse, name: "Browsing", stages: [{ users: 10, ramp: "30s", hold: "1m" }] },
+            ],
+            setup: [login],
+        },
+    },
+});`;
+const all = (nodes: any[]): any[] => nodes.flatMap((n) => [n, ...all(n.children)]);
+const pick = (text: string, kind: string, label: string) => all(typescriptOutline(text).outline).find((n) => n.kind === kind && n.label === label);
+const data = (text: string, kind: string, label: string) => { const model = formModel(text, pick(text, kind, label))!; return { model, item: parse(model.yaml)[model.path[0]][model.path[1]] }; };
+/** A form edit: change the plan data of the item and write it back. */
+function edit(text: string, kind: string, label: string, change: (item: any) => void): string {
+  const node = pick(text, kind, label), { model, item } = data(text, kind, label), plan = parse(model.yaml);
+  change(item);
+  plan[model.path[0]][model.path[1]] = item;
+  return applyForm(text, text, node, stringify(plan));
+}
+const clean = (text: string) => assert.equal(typescriptOutline(text).diagnostics.length, 0, text);
+
+test("a flow is read as name, error handling and profile; its code is left to the code", () => {
+  const { model, item } = data(source, "flow", "Login");
+  assert.equal(model.kind, "flow");
+  assert.deepEqual(model.path, ["flows", "login"]);
+  assert.deepEqual(item, { name: "Login", onError: "continue" });
+  assert.match(model.notes.join(" "), /`state`, `setup` are code/);
+  assert.deepEqual(data(source, "flow", "Browse").item, { name: "Browse", profile: "staging" });
+  assert.deepEqual(parse(model.plan!), { profiles: { dev: { default: true }, staging: {} } });
+});
+
+test("a flow form edit changes only that member and leaves state, setup and layout", () => {
+  const renamed = edit(source, "flow", "Login", (f) => { f.name = "Sign in"; });
+  assert.equal(renamed, source.replace('name: "Login"', 'name: "Sign in"'));
+  const calmer = edit(source, "flow", "Login", (f) => { delete f.onError; });
+  clean(calmer);
+  assert.equal(calmer, source.replace('    onError: "continue",\n', ""));
+  const profiled = edit(source, "flow", "Login", (f) => { f.profile = "dev"; });
+  clean(profiled);
+  assert.ok(profiled.includes('profile: "dev"') && profiled.includes("setup: async (vu) => { vu.state.token = \"x\"; },") && profiled.includes("    state,\n"));
+  const other = edit(source, "flow", "Browse", (f) => { f.onError = "stop"; delete f.profile; });
+  clean(other);
+  assert.ok(other.includes('flow({ name: "Browse", onError: "stop" }'), other);
+  assert.equal(applyForm(source, source, pick(source, "flow", "Login"), formModel(source, pick(source, "flow", "Login"))!.yaml), source);
+  assert.throws(() => edit(source, "flow", "Login", (f) => { f.name = ""; }), /needs a name/);
+});
+
+test("a flow of which the options are not an object is edited as code", () => {
+  const code = `const options = { name: "X" };\nexport default flow(options, async (vu) => {});`;
+  assert.equal(formModel(code, pick(code, "flow", "Flow")), null);
+});
+
+test("a test is read as the plan form expects it, with the flow as its name", () => {
+  const { model, item } = data(source, "test", "smoke");
+  assert.equal(model.kind, "test");
+  assert.deepEqual(model.path, ["tests", "smoke"]);
+  assert.equal(item.duration, "1m");
+  assert.equal(item.order, "sequence");
+  assert.deepEqual(item.flows, [{ flow: "login", loops: 1 }, { flow: "browse", name: "Browsing", stages: [{ users: 10, ramp: "30s", hold: "1m" }] }]);
+  assert.deepEqual(item.setup, ["${login}"], "other flow references are shown as code");
+});
+
+test("a test form edit changes only what changed; a flow stays an identifier", () => {
+  assert.equal(edit(source, "test", "smoke", (t) => { t.duration = "5m"; }), source.replace('duration: "1m"', 'duration: "5m"'));
+  assert.equal(edit(source, "test", "smoke", (t) => { t.flows[1].stages[0].users = 20; }), source.replace("users: 10", "users: 20"));
+  const swapped = edit(source, "test", "smoke", (t) => { t.flows[0].flow = "browse"; });
+  assert.equal(swapped, source.replace("{ flow: login, loops: 1 }", "{ flow: browse, loops: 1 }"));
+  const added = edit(source, "test", "smoke", (t) => { t.flows.push({ flow: "login", users: 3 }); });
+  clean(added);
+  assert.ok(added.includes("{ flow: login, users: 3 }"), added);
+  assert.ok(added.includes("setup: [login],") && added.includes('{ flow: browse, name: "Browsing"'));
+  const dropped = edit(source, "test", "smoke", (t) => { delete t.order; });
+  clean(dropped);
+  assert.equal(dropped, source.replace('            order: "sequence",\n', ""));
+  assert.throws(() => edit(source, "test", "smoke", (t) => { t.flows[0].flow = "not a name"; }), /cannot be written as the flow/);
+  assert.throws(() => edit(source, "test", "smoke", (t) => { t.flows[0].flow = "default"; }), /cannot be written/);
+});
+
+test("a profile is read and written back as plan data, keeping code values and comments", () => {
+  const { model, item } = data(source, "profile", "dev");
+  assert.equal(model.kind, "profile");
+  assert.deepEqual(model.path, ["profiles", "dev"]);
+  assert.deepEqual(item, { default: true, http: { baseUrl: "https://dev.example" }, headers: { "x-env": "dev" }, variables: { user: '${secret("USER")}' } });
+  assert.equal(edit(source, "profile", "dev", (p) => { p.http.baseUrl = "https://dev2.example"; }), source.replace("https://dev.example", "https://dev2.example"));
+  const headed = edit(source, "profile", "dev", (p) => { p.headers.accept = "text/html"; });
+  clean(headed);
+  assert.ok(headed.includes('"x-env": "dev"') && headed.includes('accept: "text/html"') && headed.includes('secret("USER")') && headed.includes("// the shop under test"));
+  const added = edit(source, "profile", "staging", (p) => { p.variables = { who: "me" }; p.http.responseTimeout = "10s"; });
+  clean(added);
+  assert.ok(added.includes('who: "me"') && added.includes('responseTimeout: "10s"'), added);
+  const marked = edit(source, "profile", "staging", (p) => { p.default = true; });
+  assert.ok(marked.includes('baseUrl: "https://staging.example" }, default: true }'), marked);
+});
+
+test("a stale file or a computed member is refused or left alone", () => {
+  assert.throws(() => applyForm(source + "\n", source, pick(source, "test", "smoke"), formModel(source, pick(source, "test", "smoke"))!.yaml), /changed/);
+  const computed = source.replace('duration: "1m"', "...base, duration: \"1m\"");
+  const { model } = data(computed, "test", "smoke");
+  assert.match(model.notes.join(" "), /Settings from `base`/);
+  const next = edit(computed, "test", "smoke", (t) => { t.profile = "staging"; });
+  assert.ok(next.includes("...base") && next.includes('profile: "staging"'));
+});

@@ -22,7 +22,9 @@
   import { onRequestTab } from "./inspector-tab";
   import { untrack } from "svelte";
 
-  let { node, text, onEdit, api, planPath, outline = [], planText = text, folder = "", files = [], onOpenFile = () => {}, onSelectPath = () => {}, onFilesChanged }: {
+  let { node, text, onEdit, api, planPath, outline = [], planText = text, folder = "", files = [], onOpenFile = () => {}, onSelectPath = () => {}, onFilesChanged, typescript = false }: {
+    /** The step is TypeScript shown in plan form: only what TypeScript steps have is offered. */
+    typescript?: boolean;
     api: Backend; planPath: string; node: OutlineNode | null; text: string; onEdit: (text: string) => void;
     /** The explorer's nodes: flows, header sets and profiles of the whole project. */
     outline?: OutlineNode[];
@@ -66,7 +68,7 @@
     recorded = { id: key, read: null, error: "" };
     api.recordedRead(plan, id).then((read) => { if (untrack(() => recorded?.id) === key) recorded = { id: key, read, error: "" }; }, (problem) => { if (untrack(() => recorded?.id) === key) recorded = { id: key, read: null, error: String(problem) }; });
   });
-  const requestTabs = $derived(["Parameters", "Body", "Headers", "Assertions", "Extractors", "Scripts", "Advanced", ...(rec ? RECORDED_TABS : [])]);
+  const requestTabs = $derived(["Parameters", "Body", "Headers", "Assertions", "Extractors", ...(typescript ? [] : ["Scripts"]), "Advanced", ...(rec ? RECORDED_TABS : [])]);
   const tabDisabled = (tab: string) => RECORDED_TABS.includes(tab) && !recorded?.read;
   const tabId = (tab: string) => tab.replace(/\s+/g, "-");
   let requestTab = $state("Parameters");
@@ -343,7 +345,7 @@
         {/each}
       </div>
       <div class="tab-panel" role="tabpanel" id="request-panel-Advanced" aria-labelledby="request-tab-Advanced" hidden={requestTab !== "Advanced"}>
-      <SchemaForm {text} path={base} {onEdit} only={["response", "report", "encoding", "timeout", "connectTimeout", "keepAlive", "version", "followRedirects", "sourceAddress", "proxy", "hosts", "auth"]}/>
+      <SchemaForm {text} path={base} {onEdit} only={typescript ? ["response", "report", "timeout", "connectTimeout", "keepAlive", "version", "followRedirects"] : ["response", "report", "encoding", "timeout", "connectTimeout", "keepAlive", "version", "followRedirects", "sourceAddress", "proxy", "hosts", "auth"]}/>
 
       </div>
       {#if recorded?.read && RECORDED_TABS.includes(requestTab)}
@@ -353,7 +355,7 @@
         </div>
       {/if}
     {:else if node.kind === "headerProfile"}
-      <p class="dim note">A shared header set. Requests add it with <code>useHeaders: [{node.label}]</code>, after the profile's headers and before their own.</p>
+      <p class="dim note">A shared header set. Requests add it with {#if typescript}<code>headers: {"{"} ...{node.label} {"}"}</code>, before their own headers.{:else}<code>useHeaders: [{node.label}]</code>, after the profile's headers and before their own.{/if}</p>
       <HeaderTable {text} path={base} title={node.label} onEdit={onEdit}/>
     {:else if node.kind === "fragment"}
       <p class="dim note">A shared transaction. A flow runs its steps with <code>call: {node.label}</code>. Add steps to it in the explorer.</p>
@@ -367,16 +369,18 @@
       <ScriptEditor {text} path={base} {api} {planPath} {onEdit}/>
     {:else if node.kind === "transaction"}
       <label><span>Name</span><input value={show(get("name"))} onchange={e=>set(e.currentTarget.value,"name")}/></label>
+      {#if !typescript}
       <DelayEditor {text} path={[...base,"delay"]} label="Transaction delay" optional {onEdit}/>
       <DelayEditor {text} path={[...base,"pacing"]} label="Transaction pacing" optional {onEdit}/>
       <small class="dim">Delay precedes timing. Pacing sets the minimum full cycle duration, including delay and execution.</small>
+      {/if}
     {:else if node.kind === "think"}
       <DelayEditor {text} path={base} label="Think time" {onEdit}/>
     {:else if node.kind === "sample"}
       <SchemaForm {text} path={base} {onEdit} only={["name"]}/>
       <ScriptEditor {text} path={[...base,"script"]} {api} {planPath} {onEdit}/>
     {:else}
-      <SchemaForm {text} path={base} {onEdit} label={node.label} exclude={node.kind === "parallel" ? ["steps"] : []}/>
+      <SchemaForm {text} path={base} {onEdit} label={node.label} only={typescript && node.kind === "parallel" ? ["maxConcurrency"] : undefined} exclude={node.kind === "parallel" ? ["steps"] : []}/>
     {/if}
   {/if}
 </div>

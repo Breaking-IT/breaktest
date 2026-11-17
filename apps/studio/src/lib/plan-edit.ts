@@ -14,11 +14,13 @@ const containers = new Set(["flow", "fragment", "transaction", "parallel", "back
 export function movable(node: TreeNode): boolean {
   // A flow or shared block that is a whole file of a project has nowhere to move to.
   if (!node.path.length) return false;
-  if (node.path[0] === "@ts") return ["request", "transaction", "parallel", "think"].includes(node.kind);
+  // TypeScript: the steps of a flow. What is part of other code says so when it is dropped.
+  if (node.path[0] === "@ts") return !["flow", "fragment", "profile", "test", "file"].includes(node.kind) && node.path.length > 2;
   return [...named, "workload"].includes(node.kind) || /^\d+$/.test(node.path.at(-2) ?? "");
 }
 export function accepts(source: TreeNode, target: TreeNode, placement: Placement): boolean {
-  if (source.path[0] === "@ts" || target.path[0] === "@ts") return source.path[0] === "@ts" && target.path[0] === "@ts" && placement !== "inside" && movable(source) && movable(target);
+  if (source.path[0] === "@ts" || target.path[0] === "@ts") return source.path[0] === "@ts" && target.path[0] === "@ts" && movable(source) && !source.path.every((s, i) => target.path[i] === s)
+    && (placement === "inside" ? ["flow", "fragment", "transaction", "parallel", "group", "repeat", "retry", "background"].includes(target.kind) : movable(target));
   if (!movable(source) || source.path.every((s, i) => target.path[i] === s)) return false;
   if (named.includes(source.kind)) return placement !== "inside" && source.kind === target.kind;
   if (source.kind === "workload") return placement === "inside" ? target.kind === "test" : target.kind === "workload";
@@ -162,8 +164,12 @@ export function planLevel(kind: string): boolean {
 export function insertFileOf(target: { file?: string | null } | null, kind: string): string {
   return planLevel(kind) ? "" : target?.file ?? "";
 }
+/** The containers of a TypeScript flow that steps can be added to. */
+const TS_CONTAINERS = ["flow", "fragment", "transaction", "parallel", "group", "repeat", "retry", "background"];
+/** Whether steps can be added to a TypeScript node: inside a container, or before or after a step. */
+export const tsContainer = (node: TreeNode) => TS_CONTAINERS.includes(node.kind);
 export function canInsert(target: TreeNode | null): boolean {
-  if (target?.path[0] === "@ts") return false;
+  if (target?.path[0] === "@ts") return tsContainer(target) || movable(target);
   return !!target && (containers.has(target.kind) || target.kind === "if" || /^\d+$/.test(target.path.at(-2) ?? ""));
 }
 /** `flow` is the flow a new test starts with (in a project flows are files, not in this text). */
@@ -212,11 +218,14 @@ export const elementGroups = [
   {label: 'Timers', kinds: ['think', 'throttle']},
   {label: 'Data and configuration', kinds: ['csv', 'set', 'counter', 'random', 'include', 'call']},
 ];
+/** What a TypeScript step answers to Disable: it has no disabled form. */
+export const TS_DISABLE = "A TypeScript step cannot be disabled. Remove it, or comment it out in the code.";
 export function canDisable(node: TreeNode | null): boolean {
   if (node?.path[0] === "@ts") return false;
   return !!node && /^\d+$/.test(node.path.at(-2) ?? '') && node.kind !== 'workload';
 }
 export function toggleEnabled(text: string, node: TreeNode): string {
+  if (node.path[0] === "@ts") throw new Error(TS_DISABLE);
   if (!canDisable(node)) throw new Error('Select a step to enable or disable.');
   const doc = editable(text);
   if (doc.errors.length) throw new Error('Fix the YAML syntax before disabling elements.');
@@ -230,7 +239,7 @@ export function toggleEnabled(text: string, node: TreeNode): string {
 
 /** Whether a node can be taken out of its file: steps, workloads and named items. */
 export function canRemove(node: TreeNode | null): boolean {
-  if (node?.path[0] === "@ts") return false;
+  if (node?.path[0] === "@ts") return movable(node);
   if (!node || !node.path.length) return false;
   if (node.kind === "workload") return true;
   if (named.includes(node.kind)) return node.path.length === collectionOf[node.kind].length + 1;
@@ -254,7 +263,7 @@ export function removeNode(text: string, node: TreeNode): string {
 }
 /** Whether a node can be copied in place: any step. */
 export function canDuplicate(node: TreeNode | null): boolean {
-  if (node?.path[0] === "@ts") return false;
+  if (node?.path[0] === "@ts") return movable(node);
   return !!node && /^\d+$/.test(node.path.at(-2) ?? "");
 }
 /** Puts a copy of a step right after it. The copy's requests carry no `rec`: a recording

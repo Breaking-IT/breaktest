@@ -53,7 +53,7 @@ test("runtime call spans use UTF-8 bytes and reject stale source hashes", async 
   const call='vu.get("/b", {})', start=source.indexOf(call);
   const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(source))),b=>b.toString(16).padStart(2,'0')).join('');
   const path=['@ts','flow.ts',String(new TextEncoder().encode(source.slice(0,start)).length),String(new TextEncoder().encode(source.slice(0,start+call.length)).length),hash];
-  assert.equal((await locateTypeScriptCall(source,path))?.label,'GET "/b"');
+  assert.equal((await locateTypeScriptCall(source,path))?.label,'GET /b');
   assert.equal(await locateTypeScriptCall(source+'\n',path),null);
 });
 
