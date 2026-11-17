@@ -219,3 +219,12 @@ test("a single check written as an object stays an object when the form edits it
   const two = applyForm(text, text, node, yaml.replace("- status: 200", "- status: 200\n            - contains: ok"));
   assert.ok(/check: \[/.test(two), two);
 });
+
+test("an extractor of all matches round-trips through the form", () => {
+  const rules = edit(source, "GET /a", (r) => { r.extract = { items: { jsonpath: "$.items[*].id", which: "all" } }; });
+  assert.ok(rules.includes('extract: { items: { jsonpath: "$.items[*].id", which: "all" } }'), rules);
+  assert.equal(typescriptOutline(rules).diagnostics.length, 0);
+  assert.deepEqual(step(rules, "GET /a").data.request.extract, { items: { jsonpath: "$.items[*].id", which: "all" } });
+  const again = edit(rules, "GET /a", (r) => { r.name = "A"; });
+  assert.deepEqual(step(again, "A").data.request.extract, { items: { jsonpath: "$.items[*].id", which: "all" } });
+});

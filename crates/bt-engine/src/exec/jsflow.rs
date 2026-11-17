@@ -1,6 +1,6 @@
 //! Executes asynchronous JavaScript through the same native HTTP/check/report path as YAML.
 use super::*;
-use crate::script::{FlowOps, FlowState, NativeResponse, Op, Resolver, Settle};
+use crate::script::{Extracted, FlowOps, FlowState, NativeResponse, Op, Resolver, Settle};
 use futures_util::stream::FuturesUnordered;
 use serde_json::Value;
 type Waiting<'a> =
@@ -282,17 +282,31 @@ impl<'p> User<'p> {
                             let mut hook=|response:&crate::http::Response,problems:&mut Vec<String>|{
                                 let hook_started=Instant::now();
                                 responded=true;
-                                // The user's `vu.vars` keeps each extracted name that has a value.
-                                if !shape.extracted.is_empty() {
+                                // The user's `vu.vars` keeps each extracted name that has a value. A
+                                // `which: "all"` extractor always gives a list: its matches (taken, not
+                                // copied, from what `extract` collected), `[default]`, or `[]`. Other
+                                // extractors pay nothing for it.
+                                let mut values:Vec<(String,Extracted)>=if shape.extracted.is_empty(){Vec::new()}else{
                                     let vars=self.vars.borrow();
-                                    ops.vars.borrow_mut().extend(shape.extracted.iter().filter_map(|(n,s)|Some((n.clone(),vars.get(*s)?.clone()?))));
-                                }
+                                    shape.extracted.iter().filter_map(|(n,s,all)|{
+                                        let value=if *all {
+                                            Extracted::List(match self.lists.borrow_mut().remove(s){
+                                                Some(found)=>found.into(),
+                                                None=>vars.get(*s).cloned().flatten().map_or_else(||Rc::from([]),|default|Rc::from([default])),
+                                            })
+                                        }else{Extracted::Text(vars.get(*s)?.clone()?)};
+                                        Some((n.clone(),value))
+                                    }).collect()
+                                };
+                                // Without a handle the values go to `vu.vars` only: moved, not copied.
+                                if discard {ops.vars.borrow_mut().extend(std::mem::take(&mut values));}
+                                else if !values.is_empty(){ops.vars.borrow_mut().extend(values.iter().cloned());}
                                 if discard {
                                     if shape.request.response==Some(bt_plan::model::ResponsePolicy::Keep) && response.body.len()>16*1024*1024 { problems.push("retained response exceeds 16 MiB limit".into()); }
                                     sample_failed=!problems.is_empty();
                                     return None;
                                 }
-                                let extracted=shape.extracted.iter().map(|(n,s)|(n.clone(),self.vars.borrow().get(*s).cloned().flatten())).collect();
+                                let extracted=values.into_iter().collect();
                                 let keep=shape.request.response==Some(bt_plan::model::ResponsePolicy::Keep);
                                 if keep&&response.body.len()>16*1024*1024{problems.push("retained response exceeds 16 MiB limit".into());}
                                 let native=NativeResponse{ok:problems.is_empty(),latency:response.latency.as_secs_f64()*1000.0,size:response.received,status:response.status,duration:response.elapsed.as_secs_f64()*1000.0,headers:crate::script::FlatHeaders::new(&response.headers),body:(keep&&response.body.len()<=16*1024*1024).then(||response.body.clone()),extracted};
@@ -303,7 +317,7 @@ impl<'p> User<'p> {
                             {
                                 let mut vars=self.vars.borrow_mut();
                                 if vars.len()<=shape.last_slot{vars.resize(shape.last_slot+1,None);}
-                                for (name,slot) in shape.extracted.iter() { vars[*slot]=None; self.js_names.borrow_mut().insert(*slot,name.clone()); }
+                                for (name,slot,_) in shape.extracted.iter() { vars[*slot]=None; self.js_names.borrow_mut().insert(*slot,name.clone()); }
                             }
                             let request=self.request_with_hook(&shape.request,tx.as_deref().or(outer),Some(&mut hook));
                             let result=match attempt.as_ref(){Some(a)=>a.clone().scope(request).await,None=>request.await};
@@ -432,7 +446,7 @@ impl<'p> User<'p> {
         let mut seed = ops.vars.borrow_mut();
         let mut add = |slot: usize| {
             if let (Some(Some(value)), Some(name)) = (vars.get(slot), self.program.vars.get(slot)) {
-                seed.push((name.clone(), value.clone()));
+                seed.push((name.clone(), Extracted::Text(value.clone())));
             }
         };
         if new_user {
@@ -880,7 +894,7 @@ impl<'p> User<'p> {
                 let model: bt_plan::model::Extract = serde_json::from_value(e)
                     .map_err(|e| format!("invalid extractor {name}: {e}"))?;
                 let extractor = crate::program::flow_extractor(name, &model, &slot_of)?;
-                extracted.push((name.clone(), extractor.slot));
+                extracted.push((name.clone(), extractor.slot, matches!(extractor.which, crate::program::Which::All)));
                 extract.push(extractor);
             }
         }
@@ -1059,7 +1073,8 @@ fn scalar(v: &Value) -> String {
 #[derive(Clone)]
 struct Shape {
     request: Request,
-    extracted: Rc<[(String, usize)]>,
+    /// Name, slot, and whether the extractor keeps every match (`which: "all"`).
+    extracted: Rc<[(String, usize, bool)]>,
     last_slot: usize,
 }
 

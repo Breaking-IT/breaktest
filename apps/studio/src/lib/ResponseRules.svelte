@@ -12,7 +12,7 @@
     emptyAssertDraft, emptyExtractDraft, expressionFor, extractProblem, extractorFromDraft, fixDraft, isText, proposeAssertion, proposeExtractor,
     type AssertDraft, type ExtractDraft, type PickedPart,
   } from "./rule-builder";
-  import { defaultStatusProblem, describeCheck, describeExtractor, previewCheck, previewExtractor, splitHeader, type Assertion, type Dialect, type Extractor, type Place, type PreviewResponse } from "./rule-preview";
+  import { defaultStatusProblem, describeCheck, describeExtractor, listUse, previewCheck, previewExtractor, splitHeader, type Assertion, type Dialect, type Extractor, type Place, type PreviewResponse } from "./rule-preview";
   import type { LiteralAccess } from "./literal-use";
 
   let {
@@ -202,7 +202,7 @@
             <button class="row" onclick={() => editExtractor(name)} title="Edit in the builder">
               {#if p}<span class="badge {p.error || p.problem ? 'fail' : p.unavailable ? 'unknown' : 'pass'}">{p.error || p.problem ? "✕" : p.unavailable ? "?" : "✓"}</span>{/if}
               <span class="words">{describeExtractor(name, item as Extractor)}</span>
-              {#if p?.value !== null && p?.value !== undefined}<span class="actual mono">= {short(p.value, 50)}{p.usedDefault ? " (default)" : ""}</span>{:else if p?.problem || p?.error}<span class="actual bad">{short(p.error ?? p.problem ?? "")}</span>{/if}
+              {#if p?.list}<span class="actual mono">= [{p.list.length} value{p.list.length === 1 ? "" : "s"}]{p.usedDefault ? " (default)" : ""}</span>{:else if p?.value !== null && p?.value !== undefined}<span class="actual mono">= {short(p.value, 50)}{p.usedDefault ? " (default)" : ""}</span>{:else if p?.problem || p?.error}<span class="actual bad">{short(p.error ?? p.problem ?? "")}</span>{/if}
             </button>
           </li>
         {:else}<li class="empty dim">No extractors yet. Pick a value in the response to make one.</li>{/each}
@@ -286,7 +286,7 @@
           <div class="step"><span class="label">Between</span><input class="mono grow" bind:value={xdraft.left} placeholder="left" aria-label="Left boundary" /><input class="mono grow" bind:value={xdraft.right} placeholder="right" aria-label="Right boundary" /></div>
         {/if}
         <div class="step"><span class="label">Match</span>
-          <Dropdown aria-label="Which match" value={xdraft.which} options={[{ value: "first", label: "First" }, { value: "n", label: "Number…" }, { value: "all", label: "All (one per line)" }, { value: "random", label: "Random" }]} onchange={(v) => { xdraft = { ...xdraft, which: v as ExtractDraft["which"] }; }} />
+          <Dropdown aria-label="Which match" value={xdraft.which} options={[{ value: "first", label: "First" }, { value: "n", label: "Number…" }, { value: "all", label: dialect === "yaml" ? "All (one per line)" : "All (a list)" }, { value: "random", label: "Random" }]} onchange={(v) => { xdraft = { ...xdraft, which: v as ExtractDraft["which"] }; }} />
           {#if xdraft.which === "n"}<input class="mono small" bind:value={xdraft.n} aria-label="Match number" />{/if}
         </div>
         <div class="step"><span class="label">If none</span>
@@ -300,12 +300,23 @@
             {#if xPreview.error}<strong class="fail">Invalid</strong> {xPreview.error}
             {:else if xPreview.unavailable}<strong class="unknown">Not previewed</strong> {xPreview.unavailable}
             {:else}
+              {#if xPreview.list !== null}
+                {@const use = listUse(xdraft.name || "value")}
+                <div><span class="dim">{xdraft.name || "value"} =</span> <span class="dim">a list of {xPreview.list.length} value{xPreview.list.length === 1 ? "" : "s"}{xPreview.usedDefault ? " (the default)" : ""}</span></div>
+                {#if xPreview.problem}<p class="msg">{xPreview.problem}: the request would fail.</p>{/if}
+                {#if xPreview.list.length}
+                  <ol class="matches list-uses" aria-label="The list in code">{#each xPreview.list.slice(0, 50) as value, i}<li><code class="dim">{use.element(i)}</code> <code>{short(value, 100)}</code></li>{/each}</ol>
+                  {#if xPreview.list.length > 50}<p class="dim">… and {xPreview.list.length - 50} more.</p>{/if}
+                {/if}
+                <p class="dim hint">Use it as {use.hint}</p>
+              {:else}
               <div><span class="dim">{xdraft.name || "value"} =</span> {#if xPreview.value !== null}<code class="value">{short(xPreview.value, 300)}</code>{#if xPreview.usedDefault}<span class="dim"> (the default)</span>{/if}{:else}<span class="dim">(unset)</span>{/if}</div>
               {#if xPreview.problem}<p class="msg">{xPreview.problem}: the request would fail.</p>{/if}
               <div class="dim">{xPreview.found.length} match{xPreview.found.length === 1 ? "" : "es"}{xPreview.found.length ? `; taking ${matchLabel(xdraft.which, xdraft.n)}` : ""}</div>
               {#if xPreview.found.length > 1 || (xPreview.found.length && xdraft.which === "n")}
                 <ol class="matches">{#each xPreview.found.slice(0, 50) as f, i}<li class:taken={i === xPreview.chosen}><button type="button" class="ghost" title="Take this match" onclick={() => { xdraft = { ...xdraft, which: i === 0 ? "first" : "n", n: String(i + 1) }; }}>{i + 1}</button><code>{short(f.value, 100)}</code></li>{/each}</ol>
                 {#if xPreview.found.length > 50}<p class="dim">… and {xPreview.found.length - 50} more.</p>{/if}
+              {/if}
               {/if}
             {/if}
             {#each xPreview.notes as note}<div class="note">{note}</div>{/each}
@@ -376,6 +387,7 @@
   .matches li { display: flex; gap: 6px; align-items: baseline; }
   .matches li.taken code { background: color-mix(in srgb, var(--ok) 14%, transparent); }
   .matches button { font-size: 11px; padding: 0 6px; min-width: 28px; }
+  .hint { margin: 6px 0 0; }
   .uses { font-size: 12px; padding: 8px; border-radius: 6px; border: 1px dashed var(--line); }
   .uses ul { margin: 4px 0 6px; padding-left: 18px; }
   .buttons { display: flex; gap: 6px; align-items: center; }

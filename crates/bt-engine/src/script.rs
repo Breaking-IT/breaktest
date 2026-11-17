@@ -18,7 +18,7 @@ mod host;
 mod runtime;
 mod web;
 
-pub use flow::{FlatHeaders, FlowOps, FlowState, Op, Resolver, Settle, NativeResponse};
+pub use flow::{Extracted, FlatHeaders, FlowOps, FlowState, Op, Resolver, Settle, NativeResponse};
 
 pub use runtime::Runtime;
 

@@ -241,7 +241,9 @@ pub fn flow_extractor(
         which,
         default: e.default.as_ref().map(|v| Tpl::literal(v)),
         required: e.required.unwrap_or(e.default.is_none()),
-        jmeter_names: e.compat == Some(m::Compat::JmeterNames),
+        // A TypeScript flow gets every match of `which: "all"` as an array; it has no
+        // numbered JMeter names, and `compat` changes nothing there.
+        jmeter_names: false,
         what: format!("extractor {name}"),
     })
 }

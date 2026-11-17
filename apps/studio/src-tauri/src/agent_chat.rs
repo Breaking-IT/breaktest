@@ -17,6 +17,26 @@ mod history;
 const MAX_TEXT: usize = 128 * 1024;
 const MAX_LINE: u64 = 1024 * 1024;
 
+/// Reads past the rest of a line without keeping it.
+fn skip_line(reader: &mut impl BufRead) -> std::io::Result<()> {
+    loop {
+        let buffer = reader.fill_buf()?;
+        if buffer.is_empty() {
+            return Ok(());
+        }
+        match buffer.iter().position(|&b| b == b'\n') {
+            Some(at) => {
+                reader.consume(at + 1);
+                return Ok(());
+            }
+            None => {
+                let n = buffer.len();
+                reader.consume(n);
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Chat {
     path: String,
@@ -550,12 +570,16 @@ pub fn agent_send(
                 Err(_) => break,
                 _ => {}
             }
+            // One event larger than the limit (a tool call that returned a whole large file) is
+            // left out; the agent goes on and the turn says what was not shown.
             if line.len() as u64 > MAX_LINE {
-                terminate(&mut out_child.lock().unwrap());
-                if let Some(chat) = out_state.0.lock().unwrap().chats.get_mut(&out_id) {
-                    chat.failure("Agent output exceeded the message limit");
+                if !line.ends_with('\n') && skip_line(&mut reader).is_err() {
+                    break;
                 }
-                break;
+                if let Some(chat) = out_state.0.lock().unwrap().chats.get_mut(&out_id) {
+                    chat.activity(&uuid::Uuid::new_v4().to_string(), "a tool result over 1 MiB was not shown", "completed");
+                }
+                continue;
             }
             let mut inner = out_state.0.lock().unwrap();
             let Some(chat) = inner.chats.get_mut(&out_id) else {
@@ -652,6 +676,15 @@ mod tests {
             .push(json!({"text":"","activity":[],"error":null,"status":"running"}));
         c
     }
+    #[test]
+    fn a_long_line_is_skipped_to_its_end() {
+        let mut reader = std::io::BufReader::with_capacity(4, &b"xxxxxxxxxxxx\nnext\n"[..]);
+        skip_line(&mut reader).unwrap();
+        let mut rest = String::new();
+        reader.read_line(&mut rest).unwrap();
+        assert_eq!(rest, "next\n");
+    }
+
     #[test]
     fn codex_stream_replaces_partial_text_and_retains_session() {
         let mut c = chat();

@@ -1102,3 +1102,68 @@ fn direct_and_callback_branches_behave_alike() {
         }
     }
 }
+
+/// An extractor with `which: "all"` gives an array of strings in `vu.vars` and in
+/// `response.extracted`: every match in order, a match holding a newline as one element,
+/// `[default]` or `[]` when nothing matched, and no numbered JMeter names, also not with
+/// `compat: "jmeterNames"`. Other extractors still give a string, and an extractor reading the
+/// variable natively still reads the matches one per line.
+#[test]
+fn all_matches_are_an_array() {
+    let f = ts_flow("continue", r#"
+        const fail = (what, value) => { throw new Error(what + ': ' + JSON.stringify(value)); };
+        const r = await vu.post('/echo', {
+            json: {items: [{id: 'a'}, {id: 'b\nc'}, {id: 'd'}]},
+            extract: {
+                items: {jsonpath: '$.items[*].id', which: 'all'},
+                first: {jsonpath: '$.items[*].id'},
+                joined: {from: {variable: 'items'}},
+            },
+            after(r, s) {
+                const x = r.extracted.items;
+                if (!Array.isArray(x) || x.length !== 3 || x[1] !== 'b\nc') s.fail('after saw ' + JSON.stringify(x));
+                if (!Array.isArray(vu.vars.items)) s.fail('vu.vars in after: ' + JSON.stringify(vu.vars.items));
+            },
+        });
+        if (JSON.stringify(vu.vars.items) !== '["a","b\\nc","d"]') fail('vu.vars.items', vu.vars.items);
+        if (JSON.stringify(r.extracted.items) !== '["a","b\\nc","d"]') fail('extracted.items', r.extracted.items);
+        if (vu.vars.first !== 'a' || r.extracted.first !== 'a') fail('first', vu.vars.first);
+        if (vu.vars.joined !== 'a\nb\nc\nd') fail('joined', vu.vars.joined);
+        let count = 0;
+        for (const id of vu.vars.items) count += id.length;
+        if (count !== 5) fail('for of', count);
+        await vu.get(`/done?second=${vu.vars.items[1].replace('\n', '-')}&n=${vu.vars.items.length}`);
+
+        await vu.post('/echo', {json: {}, extract: {items: {jsonpath: '$.items[*].id', which: 'all', required: false}}});
+        if (!Array.isArray(vu.vars.items) || vu.vars.items.length !== 0) fail('no match', vu.vars.items);
+        await vu.post('/echo', {json: {}, extract: {items: {jsonpath: '$.items[*].id', match: 'all', default: 'none'}}});
+        if (JSON.stringify(vu.vars.items) !== '["none"]') fail('default', vu.vars.items);
+
+        const j = await vu.post('/echo', {json: {items: [{id: 'x'}, {id: 'y'}]}, extract: {items: {jsonpath: '$.items[*].id', which: 'all', compat: 'jmeterNames'}}});
+        if (JSON.stringify(j.extracted.items) !== '["x","y"]') fail('compat', j.extracted.items);
+        for (const name of ['items_1', 'items_2', 'items_matchNr', 'items_rand']) if (name in vu.vars) fail('numbered name', name);
+
+        const one = await vu.post('/echo', {json: {items: [{id: 'z'}]}, extract: {items: {jsonpath: '$.items[*].id', which: 'all'}}});
+        if (JSON.stringify(vu.vars.items) !== '["z"]' || JSON.stringify(one.extracted.items) !== '["z"]') fail('one match', vu.vars.items);
+        // The response keeps its own list: a later request does not change it.
+        if (r.extracted.items.length !== 3) fail('first response changed', r.extracted.items);
+    "#);
+    let s = run(&f);
+    assert_clean(&s);
+    assert!(paths(&f).contains(&"/done?second=b-c&n=3".to_owned()), "{:?}", paths(&f));
+}
+
+/// An all-match extractor that is required and matches nothing fails its request and leaves
+/// `[]` in `vu.vars`.
+#[test]
+fn required_all_match_without_match_fails_and_gives_an_empty_array() {
+    let f = ts_flow("continue", r#"
+        vu.vars.items = ['old'];
+        await vu.post('/echo', {name: 'E', json: {}, extract: {items: {jsonpath: '$.items[*].id', which: 'all'}}});
+        await vu.get(`/done?n=${vu.vars.items.length}&array=${Array.isArray(vu.vars.items)}`);
+    "#);
+    let s = run(&f);
+    assert_eq!(s.errors(), 1, "{:#?}", reasons(&s));
+    assert!(reasons(&s).iter().any(|r| r.contains("found nothing")), "{:#?}", reasons(&s));
+    assert!(paths(&f).contains(&"/done?n=0&array=true".to_owned()), "{:?}", paths(&f));
+}

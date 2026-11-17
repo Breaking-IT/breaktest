@@ -135,6 +135,9 @@ current CSV row when the user starts, the flow's `overrides.variables`, and ever
 `vu.vars.name` anywhere (headers, query, path, json, sleep bounds); assign `vu.vars.x = "..."` to set
 one. A header, query value or path that is `undefined` fails the request with an error naming it
 (`header "x-csrf-token" is undefined`): the extractor that should have set it found nothing.
+An extractor with `which: "all"` (or `match: "all"`) stores a `string[]` of every match, in
+`vu.vars.items` and `response.extracted.items`: `vu.vars.items[1]`, `vu.vars.items.length`,
+`for (const id of vu.vars.items)`; `[]` when nothing matched (`[default]` with a default). Never split it.
 `vu.secret(name)` reads a runtime secret the project declares in `secrets: [...]` (given with
 `--secret NAME=VALUE`); `env(name, fallback)` and `secret(name)` from "breaktest" are for the
 configuration only.
@@ -224,12 +227,21 @@ impl Server {
             None => path.clone(),
         };
         let (text, doc) = self.read_doc(&target)?;
+        // The agent reads files itself; a large file is not repeated here, where it would flood
+        // the agent's context and the chat's event stream.
+        const SHOWN: usize = 32 * 1024;
+        let lines = text.lines().count();
+        let shown = if text.len() <= SHOWN { json!(text) } else { Value::Null };
         let mut opened = json!({
-            "kind":"typescript","path":target,"plan":path,"project":root,"file":self.relative(&target),"text":text,
+            "kind":"typescript","path":target,"plan":path,"project":root,"file":self.relative(&target),"text":shown,
+            "bytes":text.len(),"lines":lines,
             "studio":doc == Doc::Live,"unsavedInStudio":doc != Doc::Disk,
             "recordings":self.relative(&bt_recorder::recorded::dir_for(&path)),
             "note":"Read and edit the project's .ts files directly with your file tools; validate runs the files as saved on disk. Call guide for the API declarations.",
         });
+        if shown.is_null() {
+            opened["textOmitted"] = json!(format!("{} bytes, {lines} lines: read the parts you need with your file tools (search for an `id: \"…\"` or a transaction name)", text.len()));
+        }
         match self.modules() {
             Ok(modules) => opened["modules"] = json!(modules),
             Err(diagnostics) => opened["diagnostics"] = json!(diagnostics),

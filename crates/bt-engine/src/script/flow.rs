@@ -84,7 +84,35 @@ pub struct FlowOps {
     /// Values stored on the user's `vu.vars` at the next entry into V8: the user's variables
     /// when its flow starts, and extracted values of finished requests, before the request's
     /// promise settles and before its `after` runs.
-    pub vars: RefCell<Vec<(String, String)>>,
+    pub vars: RefCell<Vec<(String, Extracted)>>,
+}
+/// A value for `vu.vars` or `response.extracted`: a text, or every match of an extractor with
+/// `which: "all"`, which JavaScript sees as an array of strings.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Extracted {
+    Text(String),
+    /// Shared by `vu.vars` and the response handle: the matches are not copied twice.
+    List(Rc<[String]>),
+}
+impl Extracted {
+    fn len(&self) -> usize {
+        match self {
+            Extracted::Text(text) => text.len(),
+            Extracted::List(list) => list.iter().map(|s| s.len() + 24).sum(),
+        }
+    }
+    fn to_v8<'s>(&self, scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::Value>> {
+        match self {
+            Extracted::Text(text) => v8::String::new(scope, text).map(Into::into),
+            Extracted::List(list) => {
+                let mut elements = Vec::with_capacity(list.len());
+                for item in list.iter() {
+                    elements.push(v8::String::new(scope, item)?.into());
+                }
+                Some(v8::Array::new_with_elements(scope, &elements).into())
+            }
+        }
+    }
 }
 struct TrackedOperation {
     promise: v8::Global<v8::Promise>,
@@ -100,7 +128,8 @@ pub struct NativeResponse {
     pub size: u64,
     pub headers: FlatHeaders,
     pub body: Option<Bytes>,
-    pub extracted: HashMap<String, Option<String>>,
+    /// Each extracted name that has a value.
+    pub extracted: HashMap<String, Extracted>,
 }
 impl NativeResponse {
     fn retained_size(&self) -> usize {
@@ -110,7 +139,7 @@ impl NativeResponse {
             + self
                 .extracted
                 .iter()
-                .map(|(k, v)| k.len() + v.as_ref().map_or(0, |v| v.len()) + 64)
+                .map(|(k, v)| k.len() + v.len() + 64)
                 .sum::<usize>()
     }
 }
@@ -758,9 +787,9 @@ pub(super) fn read_callback(
             }
         }
         7 => {
-            if let Some(Some(value)) = response.extracted.get(&key) {
-                if let Some(s) = v8::String::new(scope, value) {
-                    rv.set(s.into())
+            if let Some(value) = response.extracted.get(&key) {
+                if let Some(value) = value.to_v8(scope) {
+                    rv.set(value)
                 }
             }
         }
@@ -862,8 +891,8 @@ fn store_vars(scope: &mut v8::PinScope, ops: &FlowOps) {
     let Some(vars) = user.get(scope, key.into()).and_then(|v| v8::Local::<v8::Object>::try_from(v).ok()) else { return };
     for (name, value) in values {
         let name = v8::String::new(scope, &name).unwrap();
-        let value = v8::String::new(scope, &value).unwrap();
-        vars.set(scope, name.into(), value.into());
+        let Some(value) = value.to_v8(scope) else { continue };
+        vars.set(scope, name.into(), value);
     }
 }
 impl Engine {
