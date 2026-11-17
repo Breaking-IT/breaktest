@@ -348,7 +348,7 @@ impl Converter<'_> {
                         element,
                         Outcome::Review("unknown Flow Control Action; no action converted".into()),
                     );
-                    return vec![];
+                    return vec![self.not_converted(element)];
                 }
             };
             self.record(
@@ -650,6 +650,8 @@ impl Converter<'_> {
         if let Some(name) = name {
             self.path.push(name);
         }
+        // A controller that is not converted takes its steps with it: the TypeScript says so.
+        let step = step.or_else(|| Some(self.not_converted(element)));
         before.into_iter().chain(step).collect()
     }
 
@@ -667,12 +669,12 @@ impl Converter<'_> {
             Ok(source) => source,
             Err(problem) => {
                 self.record(element, Outcome::Review(format!("the included plan is not converted: {problem}")));
-                return vec![];
+                return vec![self.not_converted(element)];
             }
         };
         if self.path.len() > 64 {
             self.record(element, Outcome::Review("includes nest more than 64 levels".into()));
-            return vec![];
+            return vec![self.not_converted(element)];
         }
         // The included test plan's own elements; a test fragment there only holds them.
         let mut children = Vec::new();
@@ -912,7 +914,7 @@ impl Converter<'_> {
                     element,
                     Outcome::Review("computed dummy status/time is not converted".into()),
                 );
-                vec![]
+                vec![self.not_converted(element)]
             }
         }
     }

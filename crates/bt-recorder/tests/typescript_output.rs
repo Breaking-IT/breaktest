@@ -79,10 +79,15 @@ fn inline_after_and_lifecycle_emit_structured_callbacks() {
     assert!(bt_plan::typescript::prepare(&path).is_ok());
 }
 #[test]
-fn force_success_is_diagnosed_before_har_assets_are_written() {
+fn force_success_is_never_written_as_a_passing_hook() {
     let source = json!({"version": 3, "name": "X", "flows": {"x": {"steps": [{"request": {"path": "/", "after": [{"script": {"inline": "response.ok = true;"}}]}}]}}});
-    let problem = bt_recorder::typescript::emit(&source).unwrap_err();
-    assert!(problem.contains("forces success"));
+    let emitted = bt_recorder::typescript::emit_project(&source, &Default::default()).unwrap();
+    // `sample.fail` cannot clear a failure: the script is a TODO with its code, not a hook.
+    assert!(emitted.source.contains("// TODO(bt import): translate this script"), "{}", emitted.source);
+    assert!(emitted.source.contains("//     response.ok = true;"), "{}", emitted.source);
+    assert!(!emitted.source.contains("after(received"), "{}", emitted.source);
+    assert_eq!(emitted.manual.len(), 1);
+    assert_eq!(emitted.manual[0].status, bt_recorder::typescript::Status::Todo);
 }
 
 #[test]

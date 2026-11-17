@@ -49,6 +49,9 @@ pub struct Script {
     pub status: &'static str,
     /// How many elements carry this same script.
     pub uses: usize,
+    /// The first element that carries it: its JMeter class and name.
+    pub element: String,
+    pub name: String,
 }
 
 #[derive(Debug, Default, Clone, Serialize)]
@@ -67,6 +70,9 @@ pub struct Report {
     /// Correlations applied from the recorded responses of a BreakTest archive.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub correlations: Vec<String>,
+    /// Places in the TypeScript that do not say what the JMX said, each marked there with a
+    /// `TODO(bt import)` or `REVIEW(bt import)` comment: to translate, approximated, left out.
+    pub manual: Vec<bt_recorder::typescript::Manual>,
 }
 
 impl Report {
@@ -112,5 +118,17 @@ impl Report {
             self.scripts.len(),
             self.functions.values().sum::<usize>(),
         ) + &if self.correlations.is_empty() { String::new() } else { format!("; {} correlations applied", self.correlations.len()) }
+            + &if self.manual.is_empty() {
+                String::new()
+            } else {
+                use bt_recorder::typescript::Status;
+                let count = |status: Status| self.manual.iter().filter(|m| m.status == status).count();
+                format!(
+                    "; in the TypeScript: {} TODO, {} approximated, {} left out (search for \"(bt import)\")",
+                    count(Status::Todo),
+                    count(Status::Approximated),
+                    count(Status::LeftOut)
+                )
+            }
     }
 }

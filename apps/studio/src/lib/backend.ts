@@ -73,7 +73,7 @@ export type Sample = {
 export type TickRow = { kind: string; name: string; count: number; errors: number; avgMs: number; maxMs: number };
 export type Tick = { type: "tick"; seconds: number; users: number; requests: number; errors: number; rows: TickRow[] };
 export type SummaryRow = { kind: string; name: string; count: number; errors: number; avgMs: number; p50Ms: number; p95Ms: number; p99Ms: number; maxMs: number; perSecond: number; reasons: Record<string, number> };
-export type Summary = { scriptErrors?: number; type: "summary"; seconds: number; requests: number; errors: number; rows: SummaryRow[]; startupMs: number | null; csv?: { rows?: number; error?: string } | null };
+export type Summary = { scriptErrors?: number; /** Requests cut off because the test ended: neither samples nor failures. */ interrupted?: number; type: "summary"; seconds: number; requests: number; errors: number; rows: SummaryRow[]; startupMs: number | null; csv?: { rows?: number; error?: string } | null };
 export type EngineEvent = { type: "diagnostic"; severity: "error"; name: string; message: string; sourcePath?: string[] | null } | { type: "phase"; message: string } | { type: "requestStart"; name: string } | Sample | Tick | Summary | { type: "engine"; path: string; pid: number } | { type: "flow"; name: string };
 
 export type HarAnalysis = { requests: number; hosts: [string, number][]; uploads: string[]; explicitTransactions: boolean };
@@ -94,9 +94,13 @@ export type StoredRules = { path: string; data: unknown; error?: string | null }
 export type RuleSet = { builtin: unknown; user: StoredRules; project: StoredRules | null };
 /** One element of a JMX import that needs a look: names from the test plan down to it. */
 export type ImportNote = { path: string; element: string; reason: string };
-export type ImportReport = { requests: number; flows: number; review: ImportNote[]; unsupported: ImportNote[]; scripts: ImportScript[]; correlations?: string[] };
-/** A script the import saved beside the plan; `file` is the original source. */
-export type ImportScript = { file: string; language: string; lines: number; uses: number; status: string };
+export type ImportReport = { requests: number; flows: number; review: ImportNote[]; unsupported: ImportNote[]; scripts: ImportScript[]; correlations?: string[]; manual: ManualNote[] };
+/** A script the import saved beside the plan; `file` is the original source, `element` and
+ * `name` the first JMeter element that carried it. */
+export type ImportScript = { file: string; language: string; lines: number; uses: number; status: string; element?: string; name?: string };
+/** A place in the converted TypeScript that does not say what the JMX said, marked there with a
+ * `TODO(bt import)` or `REVIEW(bt import)` comment: `path` is the flow and the steps down to it. */
+export type ManualNote = { path: string; element: string; status: "todo" | "approximated" | "leftOut"; reason: string };
 /** A JMX opened by converting it: `path` is the new breaktest.config.ts beside the JMX. */
 export type JmxImported = { path: string; summary: string; report: ImportReport };
 
@@ -354,8 +358,11 @@ function previewBackend(): Transport {
     pickJmx: async () => "shop.jmx",
     jmxImport: async () => { const path = "shop-plan/breaktest.config.ts"; if (!files.has(path)) files.set(path, newTypeScriptProject("Shop")); return { path, summary: "3 requests in 2 flows; 1 to review, 1 script", report: { requests: 3, flows: 2, review: [
       { path: "Test Plan / Browse / Products", element: "ResponseAssertion", reason: "checks on `response_message` are not converted" },
-      { path: "Test Plan / Purchase / Pay / Sign", element: "JSR223PreProcessor", reason: "the script is not translated yet; its placeholder fails" },
-    ], unsupported: [{ path: "Test Plan / Browse / Socket", element: "OpenWebSocketSampler", reason: "outside what the engine does (HTTP only)" }], scripts: [{ file: "scripts/sign-1a2b3c4d.groovy", language: "groovy", lines: 12, uses: 1, status: "untranslated" }] } }; },
+      { path: "Test Plan / Purchase / Pay / Sign", element: "JSR223PreProcessor", reason: "the script is not translated: the original is in scripts/sign-1a2b3c4d.groovy, and a TODO(bt import) comment marks where it ran" },
+    ], unsupported: [{ path: "Test Plan / Browse / Socket", element: "OpenWebSocketSampler", reason: "outside what the engine does (HTTP only)" }], scripts: [{ file: "scripts/sign-1a2b3c4d.groovy", language: "groovy", lines: 12, uses: 1, status: "untranslated", element: "JSR223PreProcessor", name: "Sign" }], manual: [
+      { path: "Purchase / Pay / request \"Pay\"", element: "JSR223PreProcessor", status: "todo", reason: "translate the JSR223 pre-processor \"Sign\" (groovy, 12 lines) from scripts/sign-1a2b3c4d.groovy; it ran before this request in JMeter" },
+      { path: "Browse", element: "HTTPSamplerProxy", status: "leftOut", reason: "HTTPSamplerProxy \"Old page\", disabled" },
+    ] } }; },
     pickSavePlan: async (suggested) => suggested,
     harAnalyze: async () => ({ requests: 42, hosts: [["shop.example.com", 31], ["api.example.com", 8], ["cdn.example.net", 3]], uploads: ["photo.png"], explicitTransactions: false }),
     harImport: async (_path, out, options) => ({ path: standIn(out), requests: 39, transactions: 4, notes: ["3 request(s) were answered from the browser cache or never sent, and are left out", ...previewThinkNotes(options)] }),
