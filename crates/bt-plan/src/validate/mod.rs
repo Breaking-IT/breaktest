@@ -38,6 +38,8 @@ struct Checker<'a> {
     /// Pauses written as templates (`think`, a transaction's `delay` and `pacing`), checked
     /// against the profiles once every step is read: `[min, max]`, or one value twice.
     pauses: Vec<(usize, Vec<String>, [String; 2])>,
+    /// Where each request `id` was first seen, for the warning on a second request with it.
+    ids: std::collections::BTreeMap<String, String>,
 }
 
 fn at(base: &[String], more: &[&str]) -> Vec<String> {
@@ -47,7 +49,7 @@ fn at(base: &[String], more: &[&str]) -> Vec<String> {
 pub fn validate(loaded: &mut Loaded) {
     let Some(plan) = loaded.plan.clone() else { return };
     let fragments: Vec<(usize, Fragment)> = loaded.fragments.values().cloned().collect();
-    let mut c = Checker { loaded, plan: &plan, defined: BTreeSet::new(), used: Vec::new(), has_script: false, dynamic_prefixes: Vec::new(), no_base_url: None, profiles_read: false, runtime_defined: BTreeSet::new(), pauses: Vec::new() };
+    let mut c = Checker { loaded, plan: &plan, defined: BTreeSet::new(), used: Vec::new(), has_script: false, dynamic_prefixes: Vec::new(), no_base_url: None, profiles_read: false, runtime_defined: BTreeSet::new(), pauses: Vec::new(), ids: Default::default() };
 
     if plan.version != 3 {
         c.error(0, &at(&[], &["version"]), "unsupported-version", format!("this is plan format version 3; found version {} (see docs/PLAN-FORMAT-V3.md for what changed)", plan.version));

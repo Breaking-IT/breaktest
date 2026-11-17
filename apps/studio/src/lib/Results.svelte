@@ -193,7 +193,7 @@
             <div class="recorded-actions">
               <button onclick={() => (recordedView = 'diff')} title="Status, headers and body of the recorded response beside this run's">Compare with recording</button>
               <button class="ghost" onclick={() => (recordedView = 'response')} title="The request and response as they were recorded">View recording</button>
-              <span class="dim">rec <span class="rec-id">{detail.rec}</span></span>
+              <span class="dim">id <span class="rec-id">{detail.rec}</span></span>
             </div>
           {/if}
           <div class="inspector-tabs" role="tablist" aria-label="Request inspector">

@@ -209,21 +209,44 @@ ResponseExpiredError; already copied strings/objects remain ordinary JS values. 
 handle in vu.state does not keep native memory alive. Keeping user-copied JSON in state is
 user-managed memory. Access without retention throws BodyUnavailableError.
 
-## Extracted values (`vu.vars`)
+## User variables (`vu.vars`)
 
-`vu.vars` holds the values a user's requests extracted, by name. When a response of a request
-with `extract` has been received and extraction ran, every extracted name that has a value is
-stored as `vu.vars[name]` (a string). A name without a value (no match, no default) keeps its
-previous entry. Values are stored before the request's promise settles and before its `after`
-runs; this holds for requests in transactions, parallel branches, retry attempts (failed
-attempts included) and background flows, for responses that fail their checks, and for
-requests whose result is discarded. A request without a response stores nothing.
+`vu.vars` is the one place for a user's variables, by name, as text. When the user starts its
+first flow (setup or iteration) it holds every variable the YAML runtime gives that user at that
+point: the variables of the profile the flow runs with and the values of the profile's value
+files, with templates resolved per user exactly as for a YAML plan (`${param(name)}` reads
+`--param`/parameter files, `${env(…)}` and other functions), then the flow's `overrides.variables`, then
+the first row of the profile's CSV files. At the start of every later iteration the next CSV row
+is stored again (only the CSV columns; other entries are left as they are). This is done once per
+user start and once per iteration, never per request. Not included: values a native `${store(…)}`
+or a script's `vars.put` sets later (YAML-only mechanisms), and data a flow reads itself with
+`vu.csv()`.
 
-The object belongs to the user, like `vu.state`: it is created empty with the user, kept
-across iterations, shared with the user's background flows, and never seen by other users.
-Reading a name that was never stored gives undefined. Concurrent requests that store the same
-name are last-writer-wins, in the order their responses complete. Code may also assign entries.
-`response.extracted` is unchanged: it reads only that response's values.
+When a response of a request with `extract` has been received and extraction ran, every
+extracted name that has a value is stored as `vu.vars[name]` (a string), replacing any profile
+value of that name. A name without a value (no match, no default) keeps its previous entry.
+Values are stored before the request's promise settles and before its `after` runs; this holds
+for requests in transactions, parallel branches, retry attempts (failed attempts included) and
+background flows, for responses that fail their checks, and for requests whose result is
+discarded. A request without a response stores nothing.
+
+The object belongs to the user, like `vu.state`: kept across iterations, shared with the user's
+background flows, and never seen by other users. Concurrent requests that store the same name are
+last-writer-wins, in the order their responses complete. Code may assign entries
+(`vu.vars.token = "…"`); an assignment is seen by the flow only, not by native `${name}`
+templates. `response.extracted` is unchanged: it reads only that response's values. `vu.state`
+remains for user-defined typed state.
+
+The type is `Record<string, string>`, so `vu.vars.thinkMin` can be sent as a header value, a
+query value, a path or a pause bound as it is. A name that was never set reads as `undefined` at
+run time. A request whose path, header value or query value is `undefined` therefore fails
+before it is sent, with an error naming it (`header "x-csrf-token" is undefined`,
+`query parameter "q" is undefined`, `request path is undefined`) instead of leaving the header
+out or sending the text "undefined" (before, an undefined header or query value was left out
+silently; to leave one out, leave it out of the object, for example with
+`...(token ? { "x-token": token } : {})`). The check is made where the engine reads those values, so it
+costs nothing per request. A template literal (`` `/orders/${vu.vars.id}` ``) has already turned
+`undefined` into the text "undefined" before the request sees it; that cannot be detected.
 
 ## Background compatibility
 
@@ -255,7 +278,7 @@ interface SourceCall {
     module: string;             // normalized project-relative POSIX path
     sourceSha256: string;
     span: { startByte: number; endByte: number }; // UTF-8, half-open
-    recId?: string;             // stable recording identity, preserved by edits
+    recId?: string;             // the request option `id` (or old `rec`): stable identity and recording link, preserved by edits
 }
 interface OperationOrigin {
     callId: string;
@@ -282,7 +305,10 @@ interface PackageManifest {
 ```
 
 Call IDs combine source hash/span/kind; they are not expected to survive arbitrary source edits.
-Recorder IDs provide cross-revision recording correspondence. A saved run carries its source
+Recorder IDs provide cross-revision recording correspondence: the request option `id` (`rec` is the
+deprecated spelling; `id` wins when a call gives both) is a stable identity, unique in the project, that
+never changes what is sent. Two call sites with one literal `id` are the warning `duplicate-id` in `bt check`
+and Studio; a loop or a shared function is one call site. A saved run carries its source
 revision/maps; Studio never blindly maps old line numbers onto a newer buffer. Before edits,
 check source hash/revision. Config evaluates once; workers receive validated data and load only
 flow modules. Packing lists dependencies explicitly, validates hashes and rejects path escapes

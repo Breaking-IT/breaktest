@@ -21,6 +21,8 @@ struct Fixture {
     loaded: bt_plan::load::Loaded,
     /// Path and Cookie header of every request the server saw.
     seen: Arc<Mutex<Vec<(String, String)>>>,
+    /// Path and `x-*` headers of every request the server saw.
+    custom: Arc<Mutex<Vec<(String, Vec<(String, String)>)>>>,
 }
 
 impl Drop for Fixture {
@@ -58,6 +60,8 @@ fn fixture(body: &str) -> Fixture {
 fn fixture_with(defaults: &str, body: &str) -> Fixture {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = seen.clone();
+    let custom = Arc::new(Mutex::new(Vec::new()));
+    let custom_log = custom.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         tokio::runtime::Builder::new_current_thread()
@@ -70,6 +74,7 @@ fn fixture_with(defaults: &str, body: &str) -> Fixture {
                 loop {
                     let (stream, _) = listener.accept().await.unwrap();
                     let log = log.clone();
+                    let custom_log = custom_log.clone();
                     tokio::spawn(async move {
                         let _ = hyper_util::server::conn::auto::Builder::new(
                             hyper_util::rt::TokioExecutor::new(),
@@ -84,6 +89,8 @@ fn fixture_with(defaults: &str, body: &str) -> Fixture {
                                     .unwrap_or("")
                                     .to_owned();
                                 log.lock().unwrap().push((r.uri().to_string(), cookie));
+                                let own = r.headers().iter().filter(|(n, _)| n.as_str().starts_with("x-")).map(|(n, v)| (n.to_string(), v.to_str().unwrap_or("").to_owned())).collect();
+                                custom_log.lock().unwrap().push((r.uri().to_string(), own));
                                 let slow = r.uri().path() == "/slow";
                                 let response = respond(r.uri().path());
                                 let echo = if r.uri().path() == "/echo" { Some(r.into_body()) } else { None };
@@ -121,7 +128,7 @@ fn fixture_with(defaults: &str, body: &str) -> Fixture {
     std::fs::write(&path, &yaml).unwrap();
     let loaded = bt_plan::check(&path);
     assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
-    Fixture { dir, loaded, seen }
+    Fixture { dir, loaded, seen, custom }
 }
 
 fn run(f: &Fixture) -> Summary {
@@ -607,7 +614,7 @@ fn shaped_sleeps_validate_ranges_and_skip_validation_pauses() {
 fn direct_request_options_preserve_json_conversion_and_exceptions() {
     let f = js(r#"
         let reads=0, conversions=0;
-        const query={integer:200,omit:undefined,nan:NaN,array:[undefined,,3],date:new Date('2020-01-01T00:00:00Z'),
+        const query={integer:200,nan:NaN,array:[undefined,,3],date:new Date('2020-01-01T00:00:00Z'),
           large:1000000000000000100, boxed:new Boolean(false),
           get getter(){reads++;return 'once';},custom:{toJSON(key){conversions++;return key;}}};
         if(JSON.rawJSON)query.raw=JSON.rawJSON('123');
@@ -621,11 +628,14 @@ fn direct_request_options_preserve_json_conversion_and_exceptions() {
         try{await vu.get('/never',{query:{get bad(){throw new Error('getter sentinel');}}});}
         catch(e){caught=e.message==='getter sentinel';}
         if(!caught)throw new Error('getter exception changed');
+        let undefinedValue='';
+        try{await vu.get('/never',{query:{omit:undefined}});}catch(e){undefinedValue=e.message;}
+        if(!undefinedValue.includes('query parameter "omit" is undefined'))throw new Error('undefined query value: '+undefinedValue);
     "#);
     let s=run(&f);assert_clean(&s);assert_eq!(s.requests(),1);
     let url=url::Url::parse(&format!("http://local{}",paths(&f)[0])).unwrap();
     let values:std::collections::HashMap<_,_>=url.query_pairs().into_owned().collect();
-    assert_eq!(values["integer"],"200");assert!(!values.contains_key("omit"));
+    assert_eq!(values["integer"],"200");
     assert_eq!(values["nan"],"null");assert_eq!(values["array"],"[null,null,3]");
     assert_eq!(values["date"],"2020-01-01T00:00:00.000Z");
     assert_eq!(values["large"],"1000000000000000100");
@@ -718,7 +728,7 @@ fn call_sites_send_each_calls_own_values() {
                 if(r.json().n!==n)throw new Error('stale body '+n);
             }}
             for(let n=0;n<3;n++)await vu.get('/done?fixed='+n,{{headers:{{Cookie:'fixed'}}}});
-            for(let n=0;n<3;n++)await vu.get('/done',{{name:'optional',headers:{{Cookie:n===1?undefined:'opt='+n}}}});
+            for(let n=0;n<3;n++)await vu.get('/done',{{name:'optional',headers:{{Cookie:n===1?'':'opt='+n}}}});
             for(let n=0;n<2;n++)await vu.get('/done?bare='+n);
         }});
         export default defineProject({{profiles:{{local:{{http:{{baseUrl:{base}}}}}}},tests:{{test:{{duration:'10s',profile:'local',flows:[{{flow:main,stages:[{{users:2}}],loops:2}}]}}}}}});
@@ -912,4 +922,52 @@ fn extracted_values_are_kept_in_vu_vars_per_user() {
         assert_eq!(sent.iter().filter(|p|**p==format!("/done?who={user}")).count(),2,"{sent:?}");
         assert_eq!(sent.iter().filter(|p|**p==format!("/done?sent={user}-p{user}")).count(),2,"{sent:?}");
     }
+}
+
+/// `vu.vars` holds the user's variables from its start: the profile's variables (with their
+/// templates resolved for the user, here a `--param`), the flow's overrides and the current
+/// row of the profile's CSV file, which moves on each iteration. They are sent as they are,
+/// as header values, a query value and pause bounds; an assignment is kept; a header, query
+/// value or path that is undefined fails the request before it is sent, naming it.
+#[test]
+fn profile_variables_are_in_vu_vars_and_undefined_values_fail_the_request() {
+    let mut f=js("");
+    let yaml=std::fs::read_to_string(f.dir.join("plan.yaml")).unwrap();
+    let base=yaml.split("baseUrl: '").nth(1).unwrap().split('\'').next().unwrap();
+    std::fs::write(f.dir.join("users.csv"),"user,pass\nanna,a1\nbert,b2\n").unwrap();
+    let source=format!(r#"import {{flow,defineProject}} from 'breaktest';
+        export const main=flow({{name:'main',onError:'continue',overrides:{{variables:{{flowVar:'from-flow'}}}}}},async vu=>{{
+            await vu.get('/vars',{{query:{{q:vu.vars.region}},headers:{{"x-region":vu.vars.region,"x-user":vu.vars.user,"x-flow":vu.vars.flowVar,"x-param":vu.vars.fromParam}}}});
+            await vu.sleep({{random:{{min:vu.vars.thinkMin,max:vu.vars.thinkMax}}}});
+            vu.vars.region='us';
+            await vu.get('/assigned',{{headers:{{"x-region":vu.vars.region}}}});
+            const failures=[];
+            for(const call of [
+                ()=>vu.get('/never',{{headers:{{"x-csrf-token":vu.vars.missing}}}}),
+                ()=>vu.get('/never',{{query:{{token:vu.vars.missing}}}}),
+                ()=>vu.get(vu.vars.missing),
+            ]) {{ try {{ await call(); failures.push('sent'); }} catch(e) {{ failures.push(String(e)); }} }}
+            if(!failures[0].includes('header "x-csrf-token" is undefined'))throw new Error(failures[0]);
+            if(!failures[1].includes('query parameter "token" is undefined'))throw new Error(failures[1]);
+            if(!failures[2].includes('request path is undefined'))throw new Error(failures[2]);
+        }});
+        export default defineProject({{profiles:{{local:{{http:{{baseUrl:{base}}},files:['users.csv'],variables:{{region:'eu',thinkMin:'1ms',thinkMax:'2ms',fromParam:'${{param(origin, none)}}'}}}}}},tests:{{test:{{duration:'10s',profile:'local',flows:[{{flow:main,loops:2}}]}}}}}});
+    "#,base=serde_json::to_string(base).unwrap());
+    let path=f.dir.join("breaktest.config.ts");std::fs::write(&path,source).unwrap();
+    let project=bt_plan::typescript::prepare(&path).unwrap();
+    let json=bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    f.loaded=project.resolve(&json).unwrap();
+    let mut program=bt_engine::compile(&f.loaded).unwrap();
+    program.params.insert("origin".into(),"cli".into());
+    let options=Options{test:Some("test".into()),workers:Some(1),insecure:false,validate:false,quiet:true,writer:None,events:false,csv:None,stop:None};
+    let s=bt_engine::run(Arc::new(program),&options).unwrap();
+    assert_clean(&s);
+    let custom=f.custom.lock().unwrap().clone();
+    let header=|at:usize,name:&str|custom[at].1.iter().find(|(n,_)|n==name).map(|(_,v)|v.clone()).unwrap_or_default();
+    assert_eq!(custom.iter().map(|(p,_)|p.as_str()).collect::<Vec<_>>(),["/vars?q=eu","/assigned","/vars?q=us","/assigned"],"nothing undefined was sent");
+    // The first iteration: the profile's values, the flow's, the param and the first CSV row.
+    assert_eq!([header(0,"x-region"),header(0,"x-user"),header(0,"x-flow"),header(0,"x-param")],["eu","anna","from-flow","cli"]);
+    assert_eq!(header(1,"x-region"),"us");
+    // The next iteration: the assignment is kept, the CSV row moved on.
+    assert_eq!([header(2,"x-region"),header(2,"x-user")],["us","bert"]);
 }

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { blankRule, deleteRule, filterList, putRule, readRuleFile, ruleFileData, ruleId, ruleList, ruleProblems, setEnabled, variableName, type RuleDef } from '../src/lib/correlation-rules.ts';
 import { correlationChoice, groupProposals, groupState, setGroup } from '../src/lib/correlation-review.ts';
-import { flowIdFor, menuDispatcher, recentTarget } from '../src/lib/app-menu.ts';
+import { flowIdFor, menuDispatcher, projectFlowFile, recentTarget, takenFlowIds } from '../src/lib/app-menu.ts';
 import type { CorrelationProposal } from '../src/lib/backend.ts';
 
 const rule = (id: string, extra: Partial<RuleDef> = {}): RuleDef => ({ id, name: id, variableName: id.replace(/-/g, '_'), expression: `${id}=(\\w+)`, ...extra });
@@ -107,4 +107,12 @@ test('the menu runs an action once when the menu and the shortcut both deliver i
   assert.equal(flowIdFor('Shop Checkout.har'), 'shop-checkout');
   assert.equal(flowIdFor('shop.har', ['shop']), 'shop-2');
   assert.equal(flowIdFor('.har'), 'recorded');
+  // The open project's flows: YAML ids, TypeScript flows by module file and export.
+  const taken = takenFlowIds(['checkout', 'breaktest.config.ts#main', 'flows/shop.ts#shop', 'flows/a-b.ts#aB']);
+  assert.deepEqual(taken, ['checkout', 'breaktest.config', 'main', 'shop', 'shop', 'a-b', 'aB']);
+  assert.equal(flowIdFor('shop.har', taken), 'shop-2');
+  assert.equal(flowIdFor('A b.har', taken), 'a-b-2');
+  assert.equal(projectFlowFile('/p/breaktest.config.ts', 'shop'), 'flows/shop.ts');
+  assert.equal(projectFlowFile('/p/breaktest.yaml', 'shop'), 'flows/shop.yaml');
+  assert.equal(projectFlowFile('/p/breaktest.yaml', ''), 'flows/….yaml');
 });

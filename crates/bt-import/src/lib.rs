@@ -5,6 +5,7 @@
 //! an element that is not converted is listed in the [`Report`].
 
 pub mod convert;
+pub mod har_project;
 pub mod jmx;
 pub mod k6;
 pub mod registry;

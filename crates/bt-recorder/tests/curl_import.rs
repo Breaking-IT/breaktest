@@ -40,13 +40,13 @@ fn a_browser_copy_becomes_a_valid_plan() {
     assert!(yaml.contains("method: POST"), "{yaml}");
     assert!(yaml.contains("baseUrl: https://shop.example.com"), "{yaml}");
     assert!(yaml.contains("path: \"/api/orders?draft=1\""), "{yaml}");
-    assert!(yaml.contains("Cookie: session=abc123; theme=dark"), "the cookie is sent as given: {yaml}");
-    assert!(yaml.contains("User-Agent: Mozilla/5.0 Test") && yaml.contains("Referer: https://shop.example.com/cart"), "{yaml}");
+    assert!(yaml.contains("cookie: session=abc123; theme=dark"), "the cookie is sent as given: {yaml}");
+    assert!(yaml.contains("user-agent: Mozilla/5.0 Test") && yaml.contains("referer: https://shop.example.com/cart"), "{yaml}");
     assert!(yaml.contains(r#"body: "{\"item\":7,\"note\":\"$${not_a_var}\"}""#), "{yaml}");
     // Redirects are not followed unless asked, so curl without -L writes nothing.
     assert!(!yaml.contains("followRedirects"), "{yaml}");
-    // A curl command is not a recording: no `rec` ids, and no name beside the path.
-    assert!(!yaml.contains("rec:") && converted.recorded.is_empty(), "{yaml}");
+    // A curl command is not a recording: no request ids, and no name beside the path.
+    assert!(!yaml.contains("id:") && converted.recorded.is_empty(), "{yaml}");
     assert!(!yaml.contains("name: /") && yaml.contains("version: 3\nname: Order\n\ntests:\n  recorded:\n    duration: 1h\n    flows:\n      - flow: recorded\n        loops: 1\n\nprofiles:\n  recorded:\n    default: true\n    http:\n      baseUrl: https://shop.example.com\n"), "{yaml}");
     assert!(converted.notes.is_empty(), "{:?}", converted.notes);
 }
@@ -66,7 +66,7 @@ fn data_options_form_encode_and_join_as_curl_does() {
     assert!(!get.yaml.contains("method:") && get.yaml.contains("q: shoes") && get.yaml.contains("page: \"2\""), "{}", get.yaml);
 
     let json = curl::convert(r#"curl --json '{"a":1}' http://localhost/api"#, &dir, "Json").unwrap();
-    assert!(json.yaml.contains("Content-Type: application/json") && json.yaml.contains("Accept: application/json"), "{}", json.yaml);
+    assert!(json.yaml.contains("content-type: application/json") && json.yaml.contains("accept: application/json"), "{}", json.yaml);
 }
 
 #[test]
@@ -102,7 +102,7 @@ fn connection_options_become_profile_settings() {
     assert!(yaml.contains("api.example.com: 127.0.0.1"), "{yaml}");
     assert!(yaml.contains("username: alice") && yaml.contains("password: s3cret") && yaml.contains("mechanism: digest"), "{yaml}");
     assert!(yaml.contains("cert: client.pem") && yaml.contains("key: client.key"), "{yaml}");
-    assert!(yaml.contains("method: PUT") && yaml.contains("X-Trace: \"1\""), "{yaml}");
+    assert!(yaml.contains("method: PUT") && yaml.contains("x-trace: \"1\""), "{yaml}");
     assert!(converted.notes.iter().any(|n| n.contains("--insecure")), "{:?}", converted.notes);
     // The certificate files do not exist here; everything else checks clean.
     let other: Vec<_> = errors(yaml, &dir).into_iter().filter(|e| !e.contains("client.")).collect();

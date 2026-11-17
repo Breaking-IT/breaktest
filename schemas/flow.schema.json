@@ -877,12 +877,20 @@
             }
           ]
         },
-        "rec": {
-          "description": "Short id of the recorded request and response this request was made from, for example\n`a1f3`. The engine ignores it.",
+        "id": {
+          "description": "Stable identity of this request, unique in the project, optional: it links the request\nto its recording (`recorded/<id>.json`) and lets tools find it, for example\n`api-csrf`. It never changes what is sent. `rec` is the deprecated spelling, still read;\ngiving both is an error.",
           "type": [
             "string",
             "null"
           ]
+        },
+        "rec": {
+          "description": "Deprecated spelling of `id`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "deprecated": true
         }
       },
       "additionalProperties": false

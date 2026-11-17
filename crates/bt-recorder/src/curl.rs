@@ -671,6 +671,7 @@ fn entry(command: &Command, url: &str, index: usize, _connection: &Connection, n
         response_headers: Vec::new(),
         response_body: None,
         response_mime: String::new(),
+        resource_type: String::new(),
     }
 }
 

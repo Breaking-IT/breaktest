@@ -1644,11 +1644,12 @@
     onImported={async (imported, importNotes) => {
       importing = false;
       importFrom = null;
-      // A new flow of the open project: read the project again and show the flow.
+      // A new flow of the open project (flows/<id>.yaml, or a TypeScript module the
+      // configuration imports): read the project again and show the flow.
       const file = root ? fileOf(imported) : null;
       if (file && plan) {
         await openPath(plan);
-        const node = checked.outline.find((n) => n.file === file);
+        const node = checked.outline.find((n) => n.file === file && n.kind === "flow") ?? checked.outline.find((n) => n.file === file);
         if (node) await select(node);
       } else await openPath(imported);
       notes = importNotes;
