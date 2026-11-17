@@ -1,4 +1,7 @@
 /// <reference path="./native.d.ts" />
+/** Write a message to the engine log from a flow. */
+declare const log: Readonly<Pick<Console, "debug" | "info" | "warn" | "error">>;
+
 /** BreakTest authoring API. Runtime capabilities are checked by the installed bt binary. */
 declare module "breaktest" {
     import type * as Native from "breaktest/native";
@@ -181,7 +184,7 @@ declare module "breaktest" {
          *  `ListVars`. Code may assign entries. */
         readonly vars: Vars;
         /** Write a message from this virtual user. */
-        readonly log: Pick<Console, "debug" | "info" | "warn" | "error">;
+        readonly log: typeof log;
         /** Send an HTTP GET request. A relative path uses the profile’s baseUrl. */
         get<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;
         /** Send an HTTP PUT request. A relative path uses the profile’s baseUrl. */

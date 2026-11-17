@@ -203,6 +203,7 @@ fn start(app: AppHandle, running: State<Running>, path: String, test: Option<Str
     }
     let engine = engine();
     let mut command = Command::new(&engine);
+    command.env("BT_STUDIO_INFO_LOG", "1");
     command.arg(if validate { "validate" } else { "run" }).arg(&path).arg("--events").arg("--control");
     if let Some(csv) = csv { command.arg("--csv").arg(csv); }
     if let Some(test) = test {
@@ -219,7 +220,13 @@ fn start(app: AppHandle, running: State<Running>, path: String, test: Option<Str
     let _ = app.emit("bt-event", serde_json::json!({"type": "engine", "path": engine, "pid": child.id()}));
     *slot = Some(ActiveEngine { child, validate });
 
-    let events = app.clone();
+    let logs = app.clone();
+    let log_thread = std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            let _ = logs.emit("bt-log", line);
+        }
+    });
+    let events = app;
     std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             if let Ok(event) = serde_json::from_str::<serde_json::Value>(&line) {
@@ -227,15 +234,10 @@ fn start(app: AppHandle, running: State<Running>, path: String, test: Option<Str
             }
         }
         // Standard output closing means the engine is done.
+        let _ = log_thread.join();
         let state = events.state::<Running>();
         let code = state.0.lock().unwrap().take().and_then(|mut active| active.child.wait().ok()).and_then(|status| status.code());
         let _ = events.emit("bt-exit", code);
-    });
-    let logs = app;
-    std::thread::spawn(move || {
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            let _ = logs.emit("bt-log", line);
-        }
     });
     Ok(())
 }

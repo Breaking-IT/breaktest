@@ -15,6 +15,7 @@ brotli = "8"
 bytes = "1"
 flate2 = "1"
 http = "1"
+url = "2"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio", "server-auto"] }

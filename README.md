@@ -126,6 +126,12 @@ and `target/debug/bt` was built last (release on a tie); `BT_BIN=/absolute/path/
 one. `pnpm dev` alone serves the interface in a browser with stand-in data, for interface
 work. The browser version (`bt studio`) does not launch local chat CLIs.
 
+Open **Engine log** in the validation window or load results dock to follow engine messages and
+`vu.log` output. The Info, Warning, and Error filters switch independently. Each view retains
+the latest 500 lines for its run. Load results also show **Dropped arrivals**, the number of
+scheduled iterations skipped because an open workload reached `maxUsers`. JSON ticks and the
+final summary report this cumulative count as `droppedArrivals`.
+
 Studio shows the engine's path and PID during a run. **CSV results…** chooses a new results
 file for Validate or Run. **Stop** cancels active validation requests and skips the remaining
 steps, flushing completed results; load runs finish active iterations and flush both writers.
