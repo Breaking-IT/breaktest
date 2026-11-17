@@ -42,6 +42,10 @@ impl Capture {
     /// Keeps an event within the limits: detail first goes from passed requests, failures and
     /// the run's own messages stay longest, so the end of a run is never lost.
     fn push(&mut self, mut value: Value) {
+        if let Some(fields) = value.as_object_mut() {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+            fields.insert("capturedAtMs".into(), (now.as_millis() as u64).into());
+        }
         let mut size = results::cap_fields(&mut value);
         let passed = value["type"] == "sample" && value["ok"] != false;
         if self.events.len() >= MAX_EVENTS && (passed || value["type"] == "tick") {
