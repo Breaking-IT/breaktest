@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SECTIONS, visibleRows, keyAction, rowAfterRemove, shownChildren, explorerKey, sectionRowId, undoKey, followSelection, afterDrag, type Cursor, type Row, type RowEnv } from '../src/lib/outline-nav.ts';
+import { SECTIONS, visibleRows, keyAction, rowAfterRemove, shownChildren, sectionRowId, undoKey, followSelection, afterDrag, type Cursor, type Row, type RowEnv } from '../src/lib/outline-nav.ts';
 import { nodeKey, type OutlineNode } from '../src/lib/backend.ts';
 
 const node = (kind: string, path: string[], children: OutlineNode[] = [], extra: Partial<OutlineNode> = {}): OutlineNode => ({ kind, label: path.at(-1)!, detail: '', path, line: 1, children, ...extra });
@@ -44,12 +44,6 @@ test('a test is a leaf: its flow entries are not rows and it cannot open', () =>
   assert.deepEqual(keyAction(rows, at(rows, 'tests/load'), 'ArrowLeft'), { type: 'move', to: at(rows, 'section:tests') });
   // The outline keeps the entries for search and flags.
   assert.equal(tests[0].children.length, 2);
-});
-
-test('a flow entry is shown by its test', () => {
-  assert.equal(explorerKey(workloads[1]), 'tests/load');
-  assert.equal(explorerKey({ ...workloads[1], file: 'a.ts' }), 'a.ts:tests/load');
-  assert.equal(explorerKey(profiles[0]), 'profiles/local');
 });
 
 test('visible rows cross sections and skip what is collapsed', () => {

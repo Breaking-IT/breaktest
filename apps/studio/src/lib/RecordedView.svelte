@@ -39,7 +39,7 @@
     <div class="content">
       {#if error}
         <p class="bad" role="alert">{error}</p>
-        <p class="dim">The request names the recording <span class="mono">{sample.rec}</span>, but the store beside the plan does not have it. Recordings are written when a HAR file is imported.</p>
+        <p class="dim">The request names the recording <span class="mono">{sample.rec}</span>, but the project's <span class="mono">recorded/</span> folder does not have it. Recordings are written when a HAR file is imported.</p>
       {:else if !recorded}
         <p class="dim" role="status">Reading the recording…</p>
       {:else}
