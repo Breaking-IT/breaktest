@@ -626,7 +626,7 @@ export default flow({{ name: "f" }}, async (vu) => {{
     let output = f.bt(&["init-types", "."]);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let vars = std::fs::read_to_string(f.dir.join("vars.d.ts")).unwrap();
-    assert!(vars.contains("\"items\": string[];") && !vars.contains("token"), "{vars}");
+    assert!(vars.contains("\"items\": string[];") && vars.contains("\"token\": string;") && vars.contains("extracted by GET /list, flow.ts line 3"), "{vars}");
     f.write("flow.ts", &flow(r#", ids: { regex: "id=(\\d+)", match: "all" }"#));
     let tsc = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/studio/node_modules/typescript");
     if tsc.is_dir() {
@@ -675,4 +675,70 @@ fn an_imported_untranslated_script_sampler_fails_as_its_transaction_and_the_rest
     // The ForEach over every match, the CSV row and the counter, in the requests after the sampler.
     assert!(sample("Item")["url"].as_str().unwrap().ends_with("/items/order1"), "{}", sample("Item"));
     assert!(sample("Page")["url"].as_str().unwrap().ends_with("/list?page=001&m=anna@example.com"), "{}", sample("Page"));
+}
+
+/// A project whose flow (`body`, run once per iteration) reads `data/users.csv` with `csv()`
+/// as `users`; `bt validate` runs one iteration, so bodies loop for several rows.
+fn csv_project(f: &Fixture, data: &str, options: &str, body: &str) {
+    f.write("data/users.csv", data);
+    f.write("breaktest.config.ts", &format!("import {{csv,flow,defineProject}} from 'breaktest';\nconst users = csv('data/users.csv', {options});\nexport const main = flow({{name:'Users'}}, async vu => {{\n    {body}\n}});\nexport default defineProject({{profiles:{{local:{{http:{{baseUrl:{:?}}}}}}},tests:{{smoke:{{duration:'5s',profile:'local',flows:[{{flow:main,loops:1}}]}}}}}});\n", f.base));
+}
+fn request_urls(output: &Output) -> Vec<String> {
+    String::from_utf8_lossy(&output.stdout).lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).filter(|v| v["type"] == "sample" && v["kind"] == "request").map(|v| v["url"].as_str().unwrap().rsplit_once("/u/").map_or_else(|| v["url"].as_str().unwrap().to_owned(), |(_, tail)| tail.to_owned())).collect()
+}
+fn stderr_of(output: &Output) -> String { String::from_utf8_lossy(&output.stderr).into_owned() }
+const FOUR_ROWS: &str = "for (let i = 0; i < 4; i++) { const row: any = users.next(vu); await vu.get(`/u/${row.id}/${row.email}/${row.name}`); }";
+
+#[test]
+fn ragged_csv_rows_are_padded_or_trimmed_and_reported_once() {
+    let f = Fixture::new();
+    csv_project(&f, "id,email,name\n1,a@x,Ann\n\n2,b@x\n3,c@x,Cy,extra\n4,d@x,Di,more,more\n", "{onEnd:'stopUser'}", FOUR_ROWS);
+    let output = f.bt(&["--format", "json", "validate", ".", "--test", "smoke", "--events"]);
+    assert!(output.status.success(), "{}", stderr_of(&output));
+    // The blank line is skipped, the short row's name is "", extra fields are ignored.
+    assert_eq!(request_urls(&output), ["1/a@x/Ann", "2/b@x/", "3/c@x/Cy", "4/d@x/Di"]);
+    let err = stderr_of(&output);
+    assert_eq!(err.matches("data/users.csv").count(), 2, "{err}");
+    assert_eq!(err.matches("line 4 has 2 of 3 fields; the missing columns are empty").count(), 1, "{err}");
+    assert_eq!(err.matches("line 5 has 4 fields, more than the 3 columns; the extra fields are ignored in 2 row(s)").count(), 1, "{err}");
+}
+
+#[test]
+fn a_csv_column_the_file_lacks_fails_validation_and_names_the_columns_but_a_load_run_reads_undefined() {
+    let f = Fixture::new();
+    csv_project(&f, "id,email,name\n1,a@x,Ann\n", "{}", "const row: any = users.next(vu); await vu.get(`/u/${row.id}/${row.emial}`);");
+    let output = f.bt(&["--format", "json", "validate", ".", "--test", "smoke"]);
+    assert!(!output.status.success());
+    let text = format!("{}{}", String::from_utf8_lossy(&output.stdout), stderr_of(&output));
+    assert!(text.contains(r#"CSV data/users.csv has no column \"emial\" (columns: id, email, name)"#) || text.contains(r#"CSV data/users.csv has no column "emial" (columns: id, email, name)"#), "{text}");
+    // Load runs keep the plain row: the guard exists in validation only, so no per-row cost.
+    let run = f.bt(&["--format", "json", "run", ".", "--test", "smoke"]);
+    assert!(run.status.success(), "{}{}", String::from_utf8_lossy(&run.stdout), stderr_of(&run));
+    let s = summary(&run);
+    assert_eq!(s["requests"], 1);
+    assert_eq!(s["scriptErrors"], 0);
+}
+
+#[test]
+fn profile_csv_files_give_empty_text_for_missing_fields_and_warn_once() {
+    let f = Fixture::new();
+    f.write("data/users.csv", "id,email,name\n1,a@x,Ann\n2,b@x\n3,c@x,Cy,extra\n");
+    // A load run does not show requests, so the flow fails when a row is not what it expects.
+    f.write("breaktest.config.ts", &format!("import {{flow,defineProject}} from 'breaktest';\nconst expected = ['1/a@x/Ann', '2/b@x/', '3/c@x/Cy'];\nexport const main = flow({{name:'Users'}}, async vu => {{ const got = `${{vu.vars.id}}/${{vu.vars.email}}/${{vu.vars.name}}`; if (got !== expected[vu.iteration]) throw new Error('row ' + vu.iteration + ' was ' + got); await vu.get('/ok'); }});\nexport default defineProject({{profiles:{{local:{{http:{{baseUrl:{:?}}},files:['data/users.csv']}}}},tests:{{smoke:{{duration:'5s',profile:'local',flows:[{{flow:main,loops:3}}]}}}}}});\n", f.base));
+    let output = f.bt(&["--format", "json", "run", ".", "--test", "smoke", "--workers", "1", "--quiet"]);
+    assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), stderr_of(&output));
+    let s = summary(&output);
+    assert_eq!((s["requests"].as_u64(), s["scriptErrors"].as_u64()), (Some(3), Some(0)), "{s}");
+    let err = stderr_of(&output);
+    assert_eq!(err.matches("line 3 has 2 of 3 fields").count(), 1, "{err}");
+    assert_eq!(err.matches("line 4 has 4 fields, more than the 3 columns").count(), 1, "{err}");
+}
+
+#[test]
+fn csv_delimiter_and_quoting_still_apply_to_ragged_files() {
+    let f = Fixture::new();
+    csv_project(&f, "id;email;name\n1;\"a;b@x\";Ann\n2;\"c@x\"\n", "{delimiter:';',onEnd:'stopUser'}", &FOUR_ROWS.replace("i < 4", "i < 2"));
+    let output = f.bt(&["--format", "json", "validate", ".", "--test", "smoke", "--events"]);
+    assert!(output.status.success(), "{}", stderr_of(&output));
+    assert_eq!(request_urls(&output), ["1/a;b@x/Ann", "2/c@x/"]);
 }

@@ -1286,23 +1286,32 @@ pub(super) fn csv_callback(
             let mut reader = csv::ReaderBuilder::new()
                 .delimiter(delimiter.as_bytes()[0])
                 .has_headers(has_headers)
+                .flexible(true)
                 .quoting(spec.quoted.unwrap_or(true))
                 .from_reader(bytes.as_slice());
+            let header_line: Option<Vec<String>> = if has_headers {
+                Some(reader.headers().map_err(|e| e.to_string())?.iter().map(str::to_owned).collect())
+            } else {
+                None
+            };
             let headers = if spec.variables.is_empty() {
-                reader
-                    .headers()
-                    .map_err(|e| e.to_string())?
-                    .iter()
-                    .map(str::to_owned)
-                    .collect()
+                header_line.clone().unwrap_or_default()
             } else {
                 spec.variables.clone()
             };
-            let mut rows = reader
+            let mut lines = crate::csvrows::Lines::new(&bytes);
+            let records = reader
                 .records()
-                .map(|r| r.map(|r| r.iter().map(str::to_owned).collect()))
-                .collect::<Result<Vec<Vec<String>>, _>>()
+                .map(|r| r.map(|r| (lines.of(r.position().map_or(0, |p| p.byte())), r.iter().map(str::to_owned).collect::<Vec<_>>())))
+                .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| e.to_string())?;
+            let expected = header_line.as_ref().map_or(headers.len(), Vec::len);
+            let (mut rows, warnings) = crate::csvrows::fit(&path, expected, headers.len(), records);
+            for warning in warnings {
+                if runtime.csv_warned.lock().unwrap().insert(warning.clone()) {
+                    eprintln!("warning: {warning}");
+                }
+            }
             if spec.order == Some(bt_plan::model::CsvOrder::Random) {
                 fastrand::Rng::with_seed(spec.seed.unwrap_or(0)).shuffle(&mut rows);
             }
@@ -1353,7 +1362,12 @@ pub(super) fn csv_callback(
         .zip(row)
         .map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone())))
         .collect();
-    if let Some(s) = v8::String::new(scope, &serde_json::Value::Object(object).to_string()) {
+    let mut text = serde_json::Value::Object(object).to_string();
+    if call.verbose {
+        // Validation runs only: the leading `!` tells `vu.csv` to guard unknown columns.
+        text.insert(0, '!');
+    }
+    if let Some(s) = v8::String::new(scope, &text) {
         rv.set(s.into())
     }
 }
