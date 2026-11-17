@@ -5,6 +5,7 @@
   import { backend, isPreview, isDesktop, nodeKey, fileNodes, type FileEntry, type Backend, type Checked, type EngineEvent, type ImportNote, type JmxImported, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
   import { groupNotes, noteTarget } from "./lib/jmx-report";
   import { importJmxFile, errorText, type JmxImportState } from "./lib/jmx-import";
+  import { applyTranslation, findMarkers, scriptOfNote, translationJob, type Marker } from "./lib/script-translate";
   import { newTypeScriptProject } from "./lib/new-project";
   import { tsContainer, TS_DISABLE, type Placement } from "./lib/outline-rules";
   import Recordings from "./lib/Recordings.svelte";
@@ -437,6 +438,14 @@
   let jmxOpen = $state(false);
   /** A JMX being converted, or why it could not be opened: shown over everything until done. */
   let jmxImport = $state<JmxImportState>(null);
+  // Coding-agent CLIs on PATH (none in the browser), the one that translates imported scripts
+  // (the chat's choice to start with), and the translations of the report's entries, by index.
+  let agents = $state<string[]>([]);
+  let translator = $state("");
+  type Translation = { status: "running" | "done" | "failed"; message: string; notes?: string };
+  let translations = $state<Record<number, Translation>>({});
+  /** A translation started from the explorer, code or palette that could not be applied. */
+  let translateFailure = $state<{ title: string; error: string } | null>(null);
   let ready = $state(false);
   let help = $state(false);
 
@@ -696,6 +705,7 @@
     });
     if (converted) {
       jmx = { ...converted, source };
+      translations = {};
       jmxOpen = true;
     }
   }
@@ -718,6 +728,92 @@
     jmxOpen = false;
     select(node);
   }
+
+  const agentName = (agent: string) => (agent === "codex" ? "Codex" : "Claude Code");
+
+  /** Translates the script of a marker with `agent` and puts the code in its place: the file is
+   * brought into the editor and changed there, as one step that Undo takes back. The marker
+   * must still be as it was when the agent was asked; nothing is saved. */
+  async function translateMarker(file: string, script: string, pick: (markers: Marker[]) => Marker | undefined, agent: string): Promise<{ notes: string; seconds: number; agent: string }> {
+    if (!api || !plan) throw new Error("Open the project first");
+    const project = plan;
+    const target = absOf(file);
+    const current = file === activeFile ? text : others[target]?.text ?? await api.readFile(target);
+    const marker = pick(findMarkers(current).filter((m) => m.script === script));
+    if (!marker) throw new Error(`The TODO(bt import) marker of ${script} is not in ${file || nameOf(project)}: translated already, or changed`);
+    const job = translationJob(current, marker);
+    const done = await api.translateScript({ ...job, project, agent });
+    if (plan !== project) throw new Error("Another project was opened meanwhile; nothing was written");
+    await queued(async () => {
+      try {
+        if (file !== activeFile) await switchFile(file);
+        if (file !== activeFile) throw new Error("Another file was opened meanwhile; nothing was written");
+        await showEdit(applyTranslation(text, job, done, done.agent), null);
+      } catch (error) {
+        throw new Error(`${errorText(error)}\n\n${done.agent}'s reply:\n${done.raw}`);
+      }
+    });
+    markTranslated(script);
+    return { notes: done.notes, seconds: done.seconds, agent: done.agent };
+  }
+
+  /** The report's first entry still to translate for `script` is translated now. */
+  function markTranslated(script: string) {
+    const note = jmx?.report.manual?.find((n) => n.status === "todo" && scriptOfNote(n.reason) === script);
+    if (note) note.status = "translated";
+  }
+
+  /** Report entries an agent can translate: scripts still to translate, not running or done. */
+  function translatable(): number[] {
+    return (jmx?.report.manual ?? []).flatMap((note, i) => (note.status === "todo" && scriptOfNote(note.reason) && !["running", "done"].includes(translations[i]?.status ?? "") ? [i] : []));
+  }
+
+  /** Translates report entries, three at a time. An entry is matched to the markers of its
+   * script in the plan file in order, skipping the entries of that script already translated. */
+  async function translateEntries(indexes: number[]) {
+    if (!jmx || !translator) return;
+    const report = jmx.report, agent = translator;
+    const queue = indexes.filter((i) => translations[i]?.status !== "running");
+    for (const i of queue) translations[i] = { status: "running", message: `Translating with ${agentName(agent)}…` };
+    const one = async (i: number) => {
+      const note = report.manual[i], script = scriptOfNote(note.reason)!;
+      const earlier = report.manual.slice(0, i).filter((n, j) => n.status === "todo" && j !== i && scriptOfNote(n.reason) === script).length;
+      try {
+        const done = await translateMarker("", script, (markers) => markers[earlier] ?? markers[0], agent);
+        note.status = "translated";
+        translations[i] = { status: "done", message: `Translated by ${done.agent} in ${done.seconds} s — review it in the editor, then save`, notes: done.notes };
+      } catch (error) {
+        translations[i] = { status: "failed", message: errorText(error) };
+      }
+    };
+    const worker = async () => { for (let i = queue.shift(); i !== undefined; i = queue.shift()) await one(i); };
+    await Promise.all([worker(), worker(), worker()]);
+    const results = Object.values(translations);
+    const failed = results.filter((t) => t.status === "failed").length, done = results.filter((t) => t.status === "done").length;
+    message = failed ? `${done} script${done === 1 ? "" : "s"} translated, ${failed} not: see the JMX import report` : `${done} script${done === 1 ? "" : "s"} translated; review the code, then save`;
+  }
+
+  /** Translates the marker at a step of the file in the editor (explorer, code, palette). */
+  async function translateHere(marker: Marker, agent: string) {
+    const file = activeFile, line = marker.line;
+    message = `Translating "${marker.name}" with ${agentName(agent)}…`;
+    try {
+      const done = await translateMarker(file, marker.script, (markers) => markers.find((m) => m.line === line && m.block === marker.block) ?? markers.find((m) => m.block === marker.block), agent);
+      message = `Translated "${marker.name}" with ${done.agent} in ${done.seconds} s — review it, then save${done.notes ? `. ${done.notes}` : ""}`;
+    } catch (error) {
+      message = `"${marker.name}" was not translated`;
+      translateFailure = { title: `Could not translate "${marker.name}" (${marker.script})`, error: errorText(error) };
+    }
+  }
+
+  /** The explorer's actions on a step that a script marker is about: one per marker and agent. */
+  function scriptActions(node: OutlineNode): { label: string; run: () => void }[] {
+    if (!agents.length || (node.file ?? "") !== activeFile || !["request", "transaction"].includes(node.kind)) return [];
+    return findMarkers(text).filter((m) => m.intact && m.targetLine === node.line)
+      .flatMap((m) => agents.map((agent) => ({ label: `Translate ${m.element} "${m.name}" with ${agentName(agent)}`, run: () => void translateHere(m, agent) })));
+  }
+  /** The script markers of the file in the editor, as last checked: for the command palette. */
+  const scriptMarkers = $derived(agents.length && checkedText ? findMarkers(checkedText).filter((m) => m.intact) : []);
 
   /** Saves one file; a file changed on disk since it was read is only replaced after asking. */
   async function saveFile(file: string, next: string): Promise<boolean> {
@@ -1253,6 +1349,7 @@
     ...(path ? [{ id: "recordings", title: "Recordings…", hint: "what was recorded per request, and what is left over", run: () => (recordingsOpen = true) }, { id: "clean-recordings", title: "Remove orphaned recordings", hint: "recordings no request uses", run: cleanRecordings }] : []),
     ...(path ? [{ id: "save-all", title: "Save all", keys: `${mod}⌥S`, run: async () => { await save(); } }, { id: "close-project", title: "Close project", run: closeProject }] : []),
     ...(jmx ? [{ id: "jmx-report", title: "Show JMX import report", hint: jmx.summary, run: () => (jmxOpen = true) }] : []),
+    ...scriptMarkers.flatMap((m) => agents.map((agent) => ({ id: `translate-${m.line}-${agent}`, title: `Translate ${m.element} "${m.name}" with ${agentName(agent)}`, hint: `imported script · line ${m.line} · ${m.script}`, run: () => void translateHere(m, agent) }))),
     { id: "toggle", title: view === "code" ? "Switch to UI" : "Switch to Code", keys: `${mod}E`, run: () => (view = view === "code" ? "ui" : "code") },
     { id: "help", title: "Keyboard shortcuts", keys: "?", run: () => (help = true) },
     { id: "theme-light", title: "Appearance: light", run: () => (theme = "light") },
@@ -1294,6 +1391,8 @@
   onMount(async () => {
     api = await backend;
     ready = true;
+    // The translator starts as the chat's agent (Assistant.svelte keeps it), else the first found.
+    api.agents().then((found) => { agents = found; const chat = localStorage.getItem("bt-agent") ?? ""; translator = found.includes(chat) ? chat : (found[0] ?? ""); }).catch(() => {});
     api.onEvent((event) => {
       if (event.type === "engine") engineInfo = `${event.path} · PID ${event.pid}`;
       else if (event.type === "diagnostic") {
@@ -1416,7 +1515,7 @@
     <Workspace bind:this={workspace} showChat={assistantOpen}>
       {#snippet outline()}
         {#if flagsOpen}<FlagPanel bind:sets={flagSets} results={flagResults} selectedKey={selected ? nodeKey(selected) : null} kinds={flagKinds} manual={flags.length} onStep={stepToFlag} onClearManual={() => (flags = [])} onClose={() => (flagsOpen = false)} />{/if}
-        {#key plan}<Outline bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onDuplicate={duplicateItem} onExtract={extractItem} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? explorerKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onNew={newPlan} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
+        {#key plan}<Outline bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? explorerKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onNew={newPlan} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
       {/snippet}
       {#snippet editor()}
@@ -1536,14 +1635,35 @@
       {#if jmx.report.manual?.length}
         <h4>In the TypeScript ({jmx.report.manual.length})</h4>
         <p class="dim">Each is marked where it stands with a <code>TODO(bt import)</code> or <code>REVIEW(bt import)</code> comment; search the project for <code>(bt import)</code>.</p>
-        {#each [["todo", "To translate"], ["approximated", "Approximated"], ["leftOut", "Left out"]] as [status, title] (status)}
-          {@const marked = jmx.report.manual.filter((note) => note.status === status)}
+        {@const open = translatable()}
+        {#if agents.length && open.length}
+          <div class="translate-row">
+            {#if agents.length > 1}
+              <Dropdown aria-label="Agent to translate with" bind:value={translator} disabled={Object.values(translations).some((t) => t.status === "running")} options={agents.map((agent) => ({ value: agent, label: agentName(agent) }))} />
+            {/if}
+            <button onclick={() => translateEntries(open)} disabled={!translator}>Translate all {open.length} script{open.length === 1 ? "" : "s"}{agents.length === 1 ? ` with ${agentName(translator)}` : ""}</button>
+            <span class="dim">One request per script to your own agent, without tools; Studio puts the code in place of the script's TODO(bt import) marker, as an edit you can undo, and keeps the original. Review it, then save.</span>
+          </div>
+        {/if}
+        {#each [["todo", "To translate"], ["translated", "Translated"], ["approximated", "Approximated"], ["leftOut", "Left out"]] as [status, title] (status)}
+          {@const marked = jmx.report.manual.map((note, i) => ({ note, i })).filter(({ note, i }) => note.status === status || (status === "translated" && note.status === "todo" && translations[i]?.status === "done"))}
           {#if marked.length}
-            <details open={marked.length <= 10}>
+            <details open={marked.length <= 10 || status === "todo"}>
               <summary><strong>{title}</strong> <span class="dim">({marked.length})</span></summary>
               <ul class="jmx-notes">
-                {#each marked as note, i (i)}
-                  <li><strong>{note.element}</strong> · {note.reason} <span class="dim">— {note.path}</span></li>
+                {#each marked as { note, i } (i)}
+                  {@const t = translations[i]}
+                  <li>
+                    <strong>{note.element}</strong> · {note.reason} <span class="dim">— {note.path}</span>
+                    {#if note.status === "todo" && agents.length && scriptOfNote(note.reason) && t?.status !== "running"}
+                      <button class="link" onclick={() => translateEntries([i])} disabled={!translator}>{t?.status === "failed" ? "Try again" : "Translate"} with {agentName(translator)}</button>
+                    {/if}
+                    {#if t}
+                      <div class="translation" class:bad={t.status === "failed"} role={t.status === "failed" ? "alert" : "status"}>
+                        {#if t.status === "failed"}<pre class="jmx-error">{t.message}</pre>{:else}<span class:dim={t.status === "running"}>{t.message}</span>{#if t.notes}<span class="dim"> {t.notes}</span>{/if}{/if}
+                      </div>
+                    {/if}
+                  </li>
                 {/each}
               </ul>
             </details>
@@ -1552,7 +1672,7 @@
       {/if}
       {#if jmx.report.scripts.length}
         <h4>Scripts ({jmx.report.scripts.length})</h4>
-        <p class="dim">The original scripts are saved beside the plan under <code>scripts/</code>; a <code>TODO(bt import)</code> comment marks where each one ran. A script sampler fails there, as a transaction named after it, until it is translated.</p>
+        <p class="dim">The original scripts are saved beside the plan under <code>scripts/</code>; a <code>TODO(bt import)</code> comment marks where each one ran. A script sampler fails there, as a transaction named after it, until it is translated{agents.length ? " (Translate, above, or right-click the step in the explorer)" : ""}.</p>
         <ul class="jmx-notes jmx-scripts">
           {#each jmx.report.scripts as script (script.file)}
             <li>
@@ -1563,6 +1683,19 @@
         </ul>
       {/if}
       <div class="sheet-actions"><button class="primary" onclick={() => (jmxOpen = false)}>OK</button></div>
+    </div>
+  </div>
+{/if}
+
+{#if translateFailure}
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+  <div class="backdrop" onclick={() => (translateFailure = null)}>
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+    <div class="sheet jmx-report" role="alertdialog" tabindex="-1" aria-labelledby="translate-failure-title" onclick={(event) => event.stopPropagation()}>
+      <h3 id="translate-failure-title">{translateFailure.title}</h3>
+      <p class="dim">Nothing was written. The marker and the original script are as they were; the agent's reply is below, to copy from.</p>
+      <pre class="jmx-error">{translateFailure.error}</pre>
+      <div class="sheet-actions"><button class="primary" onclick={() => (translateFailure = null)}>OK</button></div>
     </div>
   </div>
 {/if}
@@ -1805,6 +1938,10 @@
   .jmx-notes { list-style: none; margin: 4px 0 8px; padding-left: 16px; font-size: 12px; }
   .jmx-scripts li { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; padding: 2px 0; }
   .jmx-notes li { padding: 1px 0; }
+  .translate-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+  .translate-row .dim { font-size: 11px; flex-basis: 100%; }
+  .translation { margin: 2px 0 6px; }
+  .translation .jmx-error { max-height: 240px; overflow: auto; }
   .jmx-report .link { background: none; border: none; padding: 0; color: var(--accent); cursor: pointer; text-align: left; font: inherit; }
   .jmx-report .link:hover { text-decoration: underline; }
   .sheet-actions { display: flex; justify-content: flex-end; margin-top: 12px; }

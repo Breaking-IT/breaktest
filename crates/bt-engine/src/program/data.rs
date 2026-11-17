@@ -27,19 +27,19 @@ impl Compiler<'_> {
     pub(super) fn csv(&mut self, file: usize, c: &m::Csv) -> Option<CsvSource> {
         let path = self.loaded.dir_of(file).join(&c.file);
         let delimiter = c.delimiter.as_deref().unwrap_or(",").as_bytes()[0];
-        let mut reader = match bt_plan::archive::reader(&path).map(|file| {
-            csv::ReaderBuilder::new().delimiter(delimiter).has_headers(false).quoting(c.quoted != Some(false)).flexible(true).from_reader(file)
-        }) {
-            Ok(r) => r,
+        let bytes = match bt_plan::archive::read(&path) {
+            Ok(b) => b,
             Err(e) => {
                 self.errors.push(format!("CSV {}: {e}", path.display()));
                 return None;
             }
         };
-        let mut rows = Vec::new();
+        let mut reader = csv::ReaderBuilder::new().delimiter(delimiter).has_headers(false).quoting(c.quoted != Some(false)).flexible(true).from_reader(bytes.as_slice());
+        let mut lines = crate::csvrows::Lines::new(&bytes);
+        let mut rows: Vec<(u64, Vec<String>)> = Vec::new();
         for row in reader.records() {
             match row {
-                Ok(r) => rows.push(r.iter().map(str::to_owned).collect::<Vec<_>>()),
+                Ok(r) => rows.push((lines.of(r.position().map_or(0, |p| p.byte())), r.iter().map(str::to_owned).collect::<Vec<_>>())),
                 Err(e) => {
                     self.errors.push(format!("CSV {}: {e}", path.display()));
                     return None;
@@ -47,8 +47,10 @@ impl Compiler<'_> {
             }
         }
         let header = c.header.unwrap_or(c.variables.is_empty());
+        let mut header_len = None;
         let names = if header && !rows.is_empty() {
-            let first = rows.remove(0);
+            let first = rows.remove(0).1;
+            header_len = Some(first.len());
             if c.variables.is_empty() {
                 first.into_iter().map(|s| s.trim().to_string()).collect()
             } else {
@@ -57,25 +59,20 @@ impl Compiler<'_> {
         } else {
             c.variables.clone()
         };
-        if names.is_empty() || rows.is_empty() {
+        let numbered = rows;
+        if names.is_empty() || numbered.is_empty() {
             self.errors.push(format!(
                 "CSV {} needs column names and data rows",
                 path.display()
             ));
             return None;
         }
-        let explicit_names = !c.variables.is_empty();
-        if rows.iter().any(|r| if explicit_names { r.len() < names.len() } else { r.len() != names.len() }) {
-            self.errors.push(format!(
-                "CSV {}: each record must have {}{} fields",
-                path.display(),
-                if explicit_names { "at least " } else { "" },
-                names.len()
-            ));
-            return None;
+        // A header line sets the declared width; explicit names select the leading columns.
+        let expected = header_len.unwrap_or(names.len());
+        let (mut rows, warnings) = crate::csvrows::fit(&c.file, expected, names.len(), numbered);
+        for warning in warnings {
+            eprintln!("warning: {warning}");
         }
-        // Explicit variables select the leading columns; discard unused trailing data.
-        if explicit_names { for row in &mut rows { row.truncate(names.len()); } }
         if c.order == Some(m::CsvOrder::Random) {
             let mut rng = c.seed.map(fastrand::Rng::with_seed).unwrap_or_default();
             rng.shuffle(&mut rows);

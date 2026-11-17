@@ -153,6 +153,16 @@ export default flow({ name: "Signup" }, async (vu) => {
 });
 ```
 
+Rows are read like this, in `csv()` and in a profile's `files` alike: the first line names the
+columns (unless `header: false` with `variables`), blank lines are skipped, and every column is
+text. A row with fewer fields than columns gets `""` for the missing trailing ones (JMeter keeps
+the previous value instead); a row with more fields has the extra ones ignored. Each problem is
+reported once per file as `warning: CSV <file>: line N ...`, not per row. Declare the columns in
+the type argument (`csv<{ email: string }>`) so TypeScript rejects a misspelt column. At run time
+`bt validate` throws `CSV data/users.csv has no column "emial" (columns: id, email, ...)` for a
+column the file does not have; a load run does not check, because the check would cost time on
+every row, and reads `undefined`.
+
 A file the code builds a path to at run time is declared with `assets: ["data/file.json"]`
 in `defineProject` so `bt pack` includes it.
 

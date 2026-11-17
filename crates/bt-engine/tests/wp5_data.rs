@@ -128,10 +128,9 @@ fn csv_explicit_names_header_skip_unquoted_and_stop_test() {
     assert_eq!(names(&run(&loaded)), [("\"literal\"".into(), 1)].into());
     std::fs::remove_dir_all(dir).unwrap();
 }
-/// `vu.csv` reads rows of one width (a ragged file fails to load) and does not check that a
-/// row has a field for every selected name: the name reads undefined.
+/// A ragged file loads: surplus fields are ignored and a missing field is the empty text.
 #[test]
-fn csv_explicit_names_ignore_surplus_columns_but_reject_missing_fields() {
+fn csv_explicit_names_ignore_surplus_columns_and_pad_missing_fields() {
     for (header,csv) in [(false,"alice,one,ignored\nbob,two,ignored\n"),(true,"a,b,c\nalice,one,ignored\nbob,two,ignored\n")] {
         let (dir,loaded)=fixture(
             &format!("const row = vu.csv('data.csv', {{variables: ['name', 'value'], header: {header}, onEnd: 'stopUser'}});\nawait vu.get('/headers', {{name: `${{row.name}}/${{row.value}}`}});"),
@@ -140,7 +139,17 @@ fn csv_explicit_names_ignore_surplus_columns_but_reject_missing_fields() {
         std::fs::remove_dir_all(dir).unwrap();
     }
     let (dir,loaded)=fixture("const row = vu.csv('data.csv', {variables: ['a', 'b'], header: false});\nawait vu.get('/headers', {name: `${row.a}/${typeof row.b}`});",json!([{"flow": "main", "loops": 1}]),"only-one\n");
-    assert_eq!(names(&run(&loaded)),[("only-one/undefined".into(),1)].into());
+    assert_eq!(names(&run(&loaded)),[("only-one/string".into(),1)].into());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Short rows of a file with a header are padded with empty text, blank lines are skipped.
+#[test]
+fn csv_header_short_rows_are_empty_text_and_blank_lines_are_skipped() {
+    let (dir,loaded)=fixture(
+        "const row = vu.csv('data.csv', {onEnd: 'stopUser'});\nawait vu.get('/headers', {name: `${row.id}/${row.name}/${row.note.length}`});",
+        json!([{"flow": "main", "loops": 5}]),"id,name,note\n1,a,x\n\n2,b\n3\n4,d,e,f\n");
+    assert_eq!(names(&run(&loaded)),[("1/a/1".into(),1),("2/b/0".into(),1),("3//0".into(),1),("4/d/1".into(),1)].into());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
