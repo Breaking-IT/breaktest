@@ -7,12 +7,13 @@
   import type { Backend, CorrelationProposal, HarAnalysis, HarOptions } from "./backend";
   import { correlationChoice, groupProposals, groupState, setGroup } from "./correlation-review";
   import { flowIdFor } from "./app-menu";
+  import { isTypeScript } from "./typescript-plan";
   import { DEFAULT_THINK_NAMES, thinkChoice, thinkOffered, thinkProblem } from "./think-time";
 
   let { api, initial = null, project = null, flows = [], beforeImport, onClose, onImported }: {
     api: Backend;
     initial?: string | null;
-    /** The open project's breaktest.yaml: the recording can become a new flow of it. */
+    /** The open project's manifest: a YAML project's recording can become a new flow of it. */
     project?: string | null;
     /** The project's flow ids, which a new flow cannot take. */
     flows?: string[];
@@ -22,6 +23,8 @@
     onImported: (path: string, notes: string[]) => void;
   } = $props();
   const projectRoot = $derived(project ? project.replace(/[\\/][^\\/]*$/, "") : null);
+  // A flow cannot be added to a TypeScript project yet: its recording goes to a new file.
+  const tsProject = $derived(!!project && isTypeScript(project));
   // Into the open project (a new flow) or a new plan file.
   let target = $state<"project" | "file">("file");
   let flowId = $state("");
@@ -168,13 +171,12 @@
       problem = "Paste a command that starts with curl.";
       return;
     }
-    let target = curlOut.trim() || `${curlName}.yaml`;
-    // A bare file name has no folder yet: ask where to save it.
+    let target = curlOut.trim();
+    // No folder yet: ask for the new project's folder.
     if (!/[\\/]/.test(target)) {
-      const picked = await api.pickSavePlan(target);
+      const picked = await api.pickFolder();
       if (!picked) return;
-      target = picked;
-      curlOut = picked;
+      target = curlOut = `${picked}/${MANIFEST}`;
     }
     busy = true;
     problem = "";
@@ -188,8 +190,8 @@
   }
 
   async function browseCurl() {
-    const picked = await api.pickSavePlan(curlOut.trim() || `${curlName}.yaml`);
-    if (picked) curlOut = picked;
+    const picked = await api.pickFolder();
+    if (picked) curlOut = `${picked}/${MANIFEST}`;
   }
 
   const chosen = $derived(Object.entries(hosts).filter(([, on]) => on).map(([host]) => host));
@@ -205,6 +207,17 @@
     if (picked) await load(picked);
   }
 
+  /** An import makes a project: a folder with this file, and the recordings beside it. */
+  const MANIFEST = "breaktest.config.ts";
+  /** The project file in the first of `folder`, `folder-2`, … that has none yet. */
+  async function freeProject(folder: string): Promise<string> {
+    for (let n = 1; n < 50; n++) {
+      const file = `${n === 1 ? folder : `${folder}-${n}`}/${MANIFEST}`;
+      try { await api.readFile(file); } catch { return file; }
+    }
+    return `${folder}/${MANIFEST}`;
+  }
+
   async function load(picked: string) {
     harPath = picked;
     problem = "";
@@ -212,7 +225,7 @@
     try {
       analysis = await api.harAnalyze(picked);
       hosts = Object.fromEntries(analysis.hosts.map(([host]) => [host, true]));
-      out = picked.replace(/\.har$/i, "") + ".yaml";
+      out = await freeProject(picked.replace(/\.har$/i, ""));
       flowId = flowIdFor(picked.split(/[\\/]/).pop() ?? "", flows);
     } catch (error) {
       analysis = null;
@@ -230,13 +243,13 @@
   $effect(() => {
     if (rulesRead) return;
     rulesRead = true;
-    if (project) target = "project";
+    if (project && !isTypeScript(project)) target = "project";
     void api.ruleFiles(projectRoot).then((files) => (ruleFiles = [...new Set([...files, ...ruleFiles])])).catch(() => {});
   });
 
   async function browse() {
-    const picked = await api.pickSavePlan(out);
-    if (picked) out = picked;
+    const picked = await api.pickFolder();
+    if (picked) out = `${picked}/${MANIFEST}`;
   }
 
   function setAll(on: boolean) {
@@ -317,9 +330,9 @@
         {/if}
         <p class="dim small">Headers, cookies, data and form fields, authentication, proxy, <span class="mono">--resolve</span>, timeouts, redirects and client certificates are taken over. Files named with <span class="mono">@file</span> are read from the plan's folder.</p>
         <label class="row out">
-          <span>Save plan as</span>
-          <input class="mono" bind:value={curlOut} placeholder={`${curlName}.yaml`} />
-          <button onclick={browseCurl}>Browse…</button>
+          <span>New project</span>
+          <input class="mono" bind:value={curlOut} placeholder="Choose a folder for the project" />
+          <button onclick={browseCurl}>Folder…</button>
         </label>
       {:else if step === 1}
         <p>Select a HAR file captured with a HAR recorder or your browser's network tab.</p>
@@ -451,18 +464,19 @@
         {#if project}
           <fieldset class="target">
             <legend>Import into</legend>
-            <label class="check"><input type="radio" name="target" value="project" bind:group={target} /> The open project, as a new flow</label>
+            <label class="check"><input type="radio" name="target" value="project" bind:group={target} disabled={tsProject} /> The open project, as a new flow</label>
+            {#if tsProject}<p class="dim small">Adding a flow to a TypeScript project is not supported yet. Import it as a new project and copy its flow into this one.</p>{/if}
             {#if target === "project"}
               <label class="row out"><span>Flow id</span><input class="mono" bind:value={flowId} placeholder="recorded" /><span class="dim small">flows/{flowId || "…"}.yaml</span></label>
             {/if}
-            <label class="check"><input type="radio" name="target" value="file" bind:group={target} /> A new plan file</label>
+            <label class="check"><input type="radio" name="target" value="file" bind:group={target} /> A new project</label>
           </fieldset>
         {/if}
         {#if !project || target === "file"}
           <label class="row out">
-            <span>Save plan as</span>
+            <span>New project</span>
             <input class="mono" bind:value={out} />
-            <button onclick={browse}>Browse…</button>
+            <button onclick={browse}>Folder…</button>
           </label>
         {/if}
       {/if}

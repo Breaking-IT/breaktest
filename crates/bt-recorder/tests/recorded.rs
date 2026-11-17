@@ -48,6 +48,47 @@ fn the_store_folder_is_beside_the_plan() {
 }
 
 #[test]
+fn a_typescript_project_has_recorded_beside_its_config_and_keeps_an_earlier_store() {
+    let dir = scratch("ts-where");
+    assert_eq!(recorded::dir_for(&dir.join("shop.ts")), dir.join("shop.recorded"));
+    std::fs::write(dir.join("breaktest.config.ts"), "export default {};\n").unwrap();
+    assert_eq!(recorded::dir_for(&dir.join("breaktest.config.ts")), dir.join("recorded"));
+    assert_eq!(recorded::dir_for(&dir), dir.join("recorded"));
+    // The store of earlier versions, `breaktest.config.recorded/`, is still the one in use.
+    std::fs::create_dir_all(dir.join("breaktest.config.recorded")).unwrap();
+    assert_eq!(recorded::dir_for(&dir), dir.join("breaktest.config.recorded"));
+    std::fs::create_dir_all(dir.join("recorded")).unwrap();
+    assert_eq!(recorded::dir_for(&dir), dir.join("recorded"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_har_import_into_a_typescript_project_stores_a_recording_for_every_request() {
+    let dir = scratch("ts-import");
+    let har_file = dir.join("shop.har");
+    std::fs::write(&har_file, recording().to_string()).unwrap();
+    // The folder does not exist yet: the import makes it.
+    let out = dir.join("project/breaktest.config.ts");
+    let converted = har::import(&har_file, &out, &Options::default()).unwrap();
+    assert_eq!(converted.requests, 4);
+    assert!(std::fs::read_to_string(&out).unwrap().contains("defineProject"));
+    let project = bt_plan::typescript::prepare(&out).unwrap_or_else(|e| panic!("{e:?}"));
+    let (used, dynamic) = project.recording_uses();
+    assert!(!dynamic);
+    assert_eq!(used.len(), 4, "{used:?}");
+    let store = recorded::dir_for(&out);
+    assert_eq!(store, dir.join("project/recorded"));
+    let status = recorded::status(&store, &used);
+    assert_eq!(status.stored.len(), 4);
+    assert!(status.orphaned.is_empty() && status.missing.is_empty(), "{status:?}");
+    // A single `.ts` file keeps its store beside it.
+    let single = dir.join("shop.ts");
+    har::import(&har_file, &single, &Options::default()).unwrap();
+    assert_eq!(recorded::stored(&dir.join("shop.recorded")).len(), 4);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn recordings_are_made_from_the_har_entries_and_read_back_whole() {
     let root = recording();
     let pairs: Vec<(String, usize)> = vec![("ka1".into(), 0), ("kb2".into(), 1), ("kc3".into(), 2), ("kd4".into(), 3), ("none".into(), 99)];

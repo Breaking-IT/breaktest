@@ -51,6 +51,14 @@ pub fn import(source: &Path, out: &Path) -> Result<Imported, String> {
     Ok(imported)
 }
 
+/// Converts `source` into a new folder beside it (`folder_beside`) as a TypeScript project;
+/// returns the project's `breaktest.config.ts` with what was imported.
+pub fn import_typescript_beside(source: &Path) -> Result<(PathBuf, Imported), String> {
+    let out = folder_beside(source);
+    let imported = import_typescript(source, &out)?;
+    Ok((out.join("breaktest.config.ts"), imported))
+}
+
 /// Converts supported JMX semantics to a structured TypeScript project. Unsupported flow
 /// steps/hooks fail before creating the destination, preserving the original JMX untouched.
 pub fn import_typescript(source: &Path, out: &Path) -> Result<Imported, String> {

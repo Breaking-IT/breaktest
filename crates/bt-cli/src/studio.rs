@@ -506,11 +506,8 @@ fn dispatch(state: &Arc<State>, command: &str, args: &Value) -> Result<Value, St
         }
         "jmx_import" => {
             let path = state.path(arg(args, "path")?, false)?;
-            let out = bt_import::folder_beside(&path);
-            let imported = bt_import::import_typescript(&path, &out)?;
-            Ok(
-                json!({"path":out.join("breaktest.config.ts"),"summary":imported.report.summary(),"report":imported.report}),
-            )
+            let (config, imported) = bt_import::import_typescript_beside(&path)?;
+            Ok(json!({"path":config,"summary":imported.report.summary(),"report":imported.report}))
         }
         "recorded_read" => {
             let plan = state.path(arg(args, "plan")?, false)?;
@@ -752,6 +749,55 @@ fn start(state: &Arc<State>, args: &Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn state(root: &Path) -> Arc<State> {
+        Arc::new(State {
+            root: root.to_path_buf(),
+            path: root.to_path_buf(),
+            authority: String::new(),
+            events: Mutex::new((0, VecDeque::new())),
+            running: AtomicBool::new(false),
+            files: Mutex::new(()),
+            stdin: Mutex::new(None),
+            recording: Mutex::new(None),
+        })
+    }
+
+    #[test]
+    fn imports_make_typescript_projects_that_bt_plan_accepts() {
+        let root = std::env::temp_dir().join(format!("bt-studio-ts-imports-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let state = state(&root);
+        let entry = |second: u32, url: &str| json!({
+            "startedDateTime": format!("2026-11-10T10:00:{second:02}.000Z"), "time": 50.0, "serverIPAddress": "10.0.0.1",
+            "request": {"method": "GET", "url": url, "headers": [{"name": "Accept", "value": "application/json"}]},
+            "response": {"status": 200, "headers": [{"name": "Content-Type", "value": "application/json"}], "content": {"mimeType": "application/json", "text": "{}"}},
+        });
+        let har = json!({"log": {"entries": [entry(0, "https://shop.example.com/api/home"), entry(1, "https://shop.example.com/api/products")]}});
+        fs::write(root.join("shop.har"), har.to_string()).unwrap();
+        let accepted = |config: &Path| {
+            assert!(fs::read_to_string(config).unwrap().contains("defineProject"));
+            let project = bt_plan::typescript::prepare(config).unwrap_or_else(|e| panic!("{e:?}"));
+            let used = project.recording_uses().0;
+            let status = bt_recorder::recorded::status(&bt_recorder::recorded::dir_for(config), &used);
+            assert!(status.missing.is_empty() && status.orphaned.is_empty(), "{status:?}");
+            used.len()
+        };
+        let imported = dispatch(&state, "har_import", &json!({"path": "shop.har", "out": "har/breaktest.config.ts", "options": {}})).unwrap();
+        assert_eq!(imported["requests"], 2);
+        assert_eq!(accepted(&root.join("har/breaktest.config.ts")), 2);
+        assert!(root.join("har/recorded").is_dir());
+        dispatch(&state, "curl_import", &json!({"text": "curl https://api.example.com/items", "out": "curl.ts", "name": "api"})).unwrap();
+        accepted(&root.join("curl.ts"));
+        let jmx = root.join("shop.jmx");
+        fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("../bt-import/tests/fixtures/extractors.jmx"), &jmx).unwrap();
+        let imported = dispatch(&state, "jmx_import", &json!({"path": "shop.jmx"})).unwrap();
+        assert_eq!(imported["path"], json!(root.join("shop-plan/breaktest.config.ts")));
+        accepted(&root.join("shop-plan/breaktest.config.ts"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn paths_cannot_escape_project() {
         let root = std::env::temp_dir().canonicalize().unwrap();

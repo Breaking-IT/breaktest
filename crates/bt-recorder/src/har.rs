@@ -572,6 +572,8 @@ pub fn import(har_path: &std::path::Path, out: &std::path::Path, options: &Optio
 pub fn write(out: &std::path::Path, converted: &Converted) -> Result<(), String> {
     let text = if out.extension().is_some_and(|ext| ext == "ts") { crate::typescript::from_yaml(&converted.yaml)? } else { converted.yaml.clone() };
     let dir = out.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+    // A project folder made for this plan may not exist yet.
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     for (relative, bytes) in &converted.files {
         let target = dir.join(relative);
         if let Some(parent) = target.parent() {
