@@ -4,6 +4,7 @@ import { httpBackend } from "./http-backend.ts";
 // browser (for interface work with `pnpm dev`) it falls back to a small stand-in.
 
 import type { Recorded, RecordedStatus, Variable } from "./recorded.ts";
+import type { TranslationJob, TranslationReply } from "./script-translate.ts";
 import { requestIds } from "./typescript-plan.ts";
 import { streamValidation } from "./mock-validation.ts";
 import { projectFlowFile } from "./app-menu.ts";
@@ -100,7 +101,12 @@ export type ImportReport = { requests: number; flows: number; review: ImportNote
 export type ImportScript = { file: string; language: string; lines: number; uses: number; status: string; element?: string; name?: string };
 /** A place in the converted TypeScript that does not say what the JMX said, marked there with a
  * `TODO(bt import)` or `REVIEW(bt import)` comment: `path` is the flow and the steps down to it. */
-export type ManualNote = { path: string; element: string; status: "todo" | "approximated" | "leftOut"; reason: string };
+export type ManualNote = { path: string; element: string; status: "todo" | "approximated" | "leftOut" | "translated"; reason: string };
+/** A script of a JMX import to translate with an agent: what script-translate.ts found at its
+ *  marker, the project (`breaktest.config.ts`) and the agent CLI (`codex`, `claude`). */
+export type TranslateScriptRequest = TranslationJob & { project: string; agent: string };
+/** The agent's validated reply (translate.rs): code to apply, and `raw`, the whole reply. */
+export type TranslatedScript = TranslationReply & { agent: string; seconds: number; raw: string };
 /** A JMX opened by converting it: `path` is the new breaktest.config.ts beside the JMX. */
 export type JmxImported = { path: string; summary: string; report: ImportReport };
 
@@ -114,6 +120,10 @@ export interface Backend {
   pickHar(): Promise<string | null>;
   pickJmx(): Promise<string | null>;
   jmxImport(path: string): Promise<JmxImported>;
+  /** Coding-agent CLIs on PATH that can translate scripts; none in the browser. */
+  agents(): Promise<string[]>;
+  /** Asks an agent, once and without tools, to translate an imported script; nothing is written. */
+  translateScript(request: TranslateScriptRequest): Promise<TranslatedScript>;
   pickSavePlan(suggested: string): Promise<string | null>;
   harAnalyze(path: string): Promise<HarAnalysis>;
   harImport(path: string, out: string, options: HarOptions): Promise<HarImported>;
@@ -206,6 +216,8 @@ async function tauriBackend(): Promise<Transport> {
       return typeof picked === "string" ? picked : null;
     },
     jmxImport: (path) => invoke("jmx_import", { path }),
+    agents: () => invoke("agent_list"),
+    translateScript: (request) => invoke("translate_script", { request }),
     pickSavePlan: (suggested) => dialog.save({ defaultPath: suggested, filters: [{ name: "Plans", extensions: ["ts"] }] }),
     harAnalyze: (path) => invoke("har_analyze", { path }),
     harImport: (path, out, options) => invoke("har_import", { path, out, options }),
@@ -363,6 +375,9 @@ function previewBackend(): Transport {
       { path: "Purchase / Pay / request \"Pay\"", element: "JSR223PreProcessor", status: "todo", reason: "translate the JSR223 pre-processor \"Sign\" (groovy, 12 lines) from scripts/sign-1a2b3c4d.groovy; it ran before this request in JMeter" },
       { path: "Browse", element: "HTTPSamplerProxy", status: "leftOut", reason: "HTTPSamplerProxy \"Old page\", disabled" },
     ] } }; },
+    // The preview has no agent CLI: translating is not offered.
+    agents: async () => [],
+    translateScript: async () => { throw new Error("Translating scripts needs the desktop app"); },
     pickSavePlan: async (suggested) => suggested,
     harAnalyze: async () => ({ requests: 42, hosts: [["shop.example.com", 31], ["api.example.com", 8], ["cdn.example.net", 3]], uploads: ["photo.png"], explicitTransactions: false }),
     harImport: async (_path, out, options) => ({ path: standIn(out), requests: 39, transactions: 4, notes: ["3 request(s) were answered from the browser cache or never sent, and are left out", ...previewThinkNotes(options)] }),

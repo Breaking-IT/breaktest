@@ -11,7 +11,10 @@ fn fixture(name: &str) -> PathBuf {
 
 /// A new folder with the fixture and the data files it names, and the project imported from it.
 fn import(name: &str) -> (PathBuf, String, bt_import::Imported) {
-    let dir = std::env::temp_dir().join(format!("bt-import-todo-{}-{}", std::process::id(), name.replace('.', "-")));
+    // Tests run at once and may import the same fixture: each import has a folder of its own.
+    static IMPORTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = IMPORTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("bt-import-todo-{}-{}-{n}", std::process::id(), name.replace('.', "-")));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::copy(fixture(name), dir.join(name)).unwrap();
@@ -75,6 +78,17 @@ fn script_elements_and_other_jmeter_controls_become_typescript_that_checks_clean
     assert_eq!(written["manual"].as_array().unwrap().len(), 5);
     assert_eq!(written["manual"][0]["status"], "leftOut");
     assert!(imported.report.summary().ends_with("in the TypeScript: 3 TODO, 0 approximated, 2 left out (search for \"(bt import)\")"), "{}", imported.report.summary());
+    let _ = std::fs::remove_dir_all(out.parent().unwrap());
+}
+
+/// Studio finds and replaces the script markers by their exact text (script-translate.ts); its
+/// tests run on this import's output, kept as a fixture there.
+#[test]
+fn studios_translation_fixture_is_this_imports_output() {
+    let (out, source, _) = import("untranslated.jmx");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/studio/tests/fixtures/untranslated.config.ts");
+    let kept = std::fs::read_to_string(&fixture).unwrap();
+    assert!(kept == source, "the markers changed: copy {} to {}", out.join("breaktest.config.ts").display(), fixture.display());
     let _ = std::fs::remove_dir_all(out.parent().unwrap());
 }
 
