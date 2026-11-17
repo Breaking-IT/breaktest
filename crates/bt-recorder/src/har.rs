@@ -532,6 +532,40 @@ fn exportable_in(name: &str, connection: &Connection) -> bool {
     exportable(name) || (connection.keep_cookie_headers && name.eq_ignore_ascii_case("cookie"))
 }
 
+/// Whether a content type is JSON: `application/json`, `text/json` or a `+json` type, with any parameters.
+fn says_json(content_type: &str) -> bool {
+    let essence = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    essence == "application/json" || essence == "text/json" || (essence.starts_with("application/") && essence.ends_with("+json"))
+}
+
+/// The body as the JSON a plan's `json` writes, when sending that gives exactly the bytes that were
+/// recorded: compact text of one value, keys once, numbers that print the same everywhere (whole
+/// numbers up to 2^53 or short decimals, never `1.0`, `1e3` or a number too big for JavaScript) and no
+/// `${` in the recorded text. `templated` is the body with its correlated values as `${name}`; they
+/// must sit inside strings. None keeps the body as text.
+fn exact_json(recorded: &str, templated: &str) -> Option<Value> {
+    fn representable(value: &Value) -> bool {
+        match value {
+            Value::Number(n) => {
+                if let Some(i) = n.as_i64() { i.unsigned_abs() <= 1 << 53 }
+                else if n.as_u64().is_some() { false }
+                else {
+                    let text = n.to_string();
+                    !text.contains(['e', 'E']) && !text.ends_with(".0") && text.chars().filter(char::is_ascii_digit).count() <= 15
+                }
+            }
+            Value::Array(items) => items.iter().all(representable),
+            Value::Object(fields) => fields.keys().all(|k| !k.contains("${")) && fields.values().all(representable),
+            _ => true,
+        }
+    }
+    if recorded.contains("${") || recorded.trim() != recorded {
+        return None;
+    }
+    let value: Value = serde_json::from_str(templated).ok()?;
+    (matches!(value, Value::Object(_) | Value::Array(_)) && representable(&value) && serde_json::to_string(&value).ok()? == templated).then_some(value)
+}
+
 fn is_multipart(value: &str) -> bool {
     value.to_ascii_lowercase().starts_with("multipart/")
 }
@@ -1180,8 +1214,18 @@ fn request(out: &mut String, indent: &str, entry: &Entry, counter: usize, option
                 let _ = writeln!(out, "{inner}    {}: {}", scalar(key), template_scalar(&correlated.text(entry, value, Decoded)));
             }
         } else if let Some(body) = post.text.as_deref().filter(|t| !t.is_empty()) {
-            // Always quoted: the body is sent exactly as it was recorded.
-            let _ = writeln!(out, "{inner}body: {}", serde_json::to_string(&correlated.text(entry, body, Raw)).unwrap_or_default());
+            let content_type = entry.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case("content-type")).map(|(_, v)| v.as_str());
+            let templated = correlated.text(entry, body, Raw);
+            if let Some(json) = content_type.filter(|c| says_json(c)).and_then(|_| exact_json(body, &templated)) {
+                // The content type is written with the headers as recorded, so the request sends it unchanged.
+                let _ = writeln!(out, "{inner}body:\n{inner}  json:");
+                for line in bt_plan::write::yaml(&json).lines() {
+                    let _ = writeln!(out, "{inner}    {line}");
+                }
+            } else {
+                // Always quoted: the body is sent exactly as it was recorded.
+                let _ = writeln!(out, "{inner}body: {}", serde_json::to_string(&templated).unwrap_or_default());
+            }
         }
     }
     if let Some(extracts) = correlated.applied.extracts.get(&correlated.position(entry)) {

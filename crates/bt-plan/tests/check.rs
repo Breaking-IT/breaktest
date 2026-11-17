@@ -267,3 +267,24 @@ fn two_requests_with_one_id_are_a_warning_naming_both() {
     assert!(duplicates[0].message.contains("first") && duplicates[0].message.contains("steps.0.request"), "{}", duplicates[0].message);
     assert!(!loaded.has_errors());
 }
+
+#[test]
+fn a_think_step_in_the_outline_shows_its_duration_or_average() {
+    fn details(steps: &str) -> Vec<String> {
+        let dir = std::env::temp_dir().join(format!("bt-think-outline-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = format!("version: 3\nname: T\nprofiles:\n  p: {{default: true, http: {{baseUrl: 'http://x'}}, variables: {{a: 1s}}}}\nflows:\n  f:\n    name: F\n    steps:\n{steps}tests:\n  t: {{duration: 1s, flows: [{{flow: f}}]}}\n");
+        let loaded = bt_plan::check_text(&dir.join("plan.yaml"), &text);
+        fn collect(nodes: &[bt_plan::outline::Node], out: &mut Vec<String>) {
+            for n in nodes {
+                if n.kind == "think" { out.push(format!("{} {}", n.label, n.detail)); }
+                collect(&n.children, out);
+            }
+        }
+        let mut out = Vec::new();
+        collect(&bt_plan::outline::outline(&loaded), &mut out);
+        out
+    }
+    let found = details("      - think: 5s\n      - think: {fixed: 750ms}\n      - think: {random: {min: 10s, max: 20s}}\n      - think: {gaussian: {min: 1s, max: 2s}}\n      - think: '${a}'\n      - think: {random: {min: '${a}', max: 2s}}\n");
+    assert_eq!(found, ["Think 5s", "Think 750ms", "Think ~15s", "Think ~1500ms", "Think ${a}", "Think random"]);
+}

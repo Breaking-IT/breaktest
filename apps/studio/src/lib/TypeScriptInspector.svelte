@@ -5,8 +5,10 @@
   import Inspector from "./Inspector.svelte";
   import { replaceTypeScriptNode, sourceRevision, spanOf, type TypeScriptNode } from "./typescript-plan";
   import { applyForm, formModel, type FormModel } from "./typescript-forms";
+  import { lastSampleFor } from "./rule-preview";
+  import { literalAccess, tsLiteralUses, tsUseVariable } from "./literal-use";
 
-  let { node, text, onEdit, api, planPath, outline = [] }: { node: OutlineNode | null; text: string; onEdit: (text: string) => void; api: Backend; planPath: string; outline?: OutlineNode[] } = $props();
+  let { node, text, onEdit, api, planPath, outline = [], validationSamples = [], validationStale = false }: { node: OutlineNode | null; text: string; onEdit: (text: string) => void; api: Backend; planPath: string; outline?: OutlineNode[]; validationSamples?: readonly unknown[]; validationStale?: boolean } = $props();
 
   /** The outline's positions are of the text it was made from; edits wait for the next outline. */
   const current = $derived(!!node && (node as TypeScriptNode).source?.revision === sourceRevision(text));
@@ -24,6 +26,21 @@
   });
   // The form's own state (tab, scroll) follows `file` and `path`: one identity per step.
   const formNode = $derived(shown && node ? { kind: shown.model.kind, label: node.label, detail: node.detail, line: node.line, path: shown.model.path, children: [], file: shown.key } as OutlineNode : null);
+
+  // The request's last validation response: by its `id`, else by where the call is in the file
+  // (the engine reports UTF-8 offsets).
+  const bytes = (at: number) => new TextEncoder().encode(text.slice(0, at)).length;
+  const validationSample = $derived.by(() => {
+    if (!node || node.kind !== "request" || !current || !validationSamples.length) return null;
+    const id = (node as TypeScriptNode).rec;
+    const { start, end } = spanOf(node);
+    return lastSampleFor(validationSamples, id ? { id } : { span: { start: bytes(start), end: bytes(end) } });
+  });
+  // Later requests that send an extracted value, and the edit that sends the variable instead.
+  const literals = literalAccess(() => text, (next) => onEdit(next), (current, literal) => (node ? tsLiteralUses(current, node, literal) : []), (current_, literal, name) => {
+    if (!node || !current) throw new Error("Wait a moment: the outline is updating.");
+    return tsUseVariable(current_, text, node, literal, name);
+  });
 
   function formEdit(edited: string) {
     try {
@@ -49,7 +66,7 @@
   {#if !node}
     <p class="dim pad">Select an item in the outline to edit it.</p>
   {:else if formNode && shown}
-    <div class="form"><Inspector node={formNode} text={shown.model.yaml} onEdit={formEdit} {api} {planPath} {outline} planText={shown.model.plan ?? ""} typescript /></div>
+    <div class="form"><Inspector node={formNode} text={shown.model.yaml} onEdit={formEdit} {api} {planPath} {outline} planText={shown.model.plan ?? ""} typescript {validationSample} {validationStale} {literals} /></div>
     {#if error}<p class="warning pad" role="alert">{error}</p>{/if}
     {#if shown.model.notes.length}<ul class="notes dim">{#each shown.model.notes as note}<li>{note}</li>{/each}</ul>{/if}
     <details class="code" bind:open={showCode}>
