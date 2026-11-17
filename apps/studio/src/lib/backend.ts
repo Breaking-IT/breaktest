@@ -13,7 +13,7 @@ import { newTypeScriptProject } from "./new-project.ts";
 export type Diagnostic = { severity: "error" | "warning"; code: string; message: string; file: string; line: number; column: number; path: string };
 /** `path` is the place inside `file`: relative to the project folder, empty for the plan file.
  * Top-level nodes carry the explorer `section` they belong to. */
-export type OutlineNode = { /** The explorer's row identity, kept across checks (outline-edit.ts). */ uid?: number; disabled?: boolean; kind: string; label: string; detail: string; path: string[]; file?: string; section?: string; line: number; children: OutlineNode[] };
+export type OutlineNode = { /** The explorer's row identity, kept across checks (outline-edit.ts). */ uid?: number; kind: string; label: string; detail: string; path: string[]; file?: string; section?: string; line: number; children: OutlineNode[] };
 /** `root` is the project folder: the folder of its `breaktest.config.ts`. */
 export type Checked = { name: string | null; diagnostics: Diagnostic[]; outline: OutlineNode[]; tests: [string, boolean][]; root?: string | null };
 
@@ -115,8 +115,9 @@ export type JmxImported = { path: string; summary: string; report: ImportReport 
  * (typescript-backend.ts); the transports provide the rest (`Transport`). */
 export interface Backend {
   pickCsv(): Promise<string | null>;
-  /** A data or value file to copy into the project (CSV, JSON, XML, a value file or text). */
-  pickDataFile(): Promise<string | null>;
+  /** A data or value file (CSV, JSON, XML) the user picks to copy into the project: its name and
+   *  text. The browser reads it from the file picker, as `bt studio` reads only project files. */
+  chooseDataFile(): Promise<{ name: string; text: string } | null>;
   pickHar(): Promise<string | null>;
   pickJmx(): Promise<string | null>;
   jmxImport(path: string): Promise<JmxImported>;
@@ -194,9 +195,9 @@ async function tauriBackend(): Promise<Transport> {
   const readFile = async (path: string) => { const text = await invoke<string>("read_file", { path }); revisions.set(path, text); return text; };
   return {
     pickCsv: () => dialog.save({ defaultPath: `results-${Date.now()}.csv`, filters: [{ name: "CSV results", extensions: ["csv"] }] }),
-    pickDataFile: async () => {
+    chooseDataFile: async () => {
       const picked = await dialog.open({ multiple: false, filters: [{ name: "Data and value files", extensions: ["csv", "tsv", "txt", "json", "xml"] }] });
-      return typeof picked === "string" ? picked : null;
+      return typeof picked === "string" ? { name: picked.split(/[\\/]/).pop() || "data.csv", text: await readFile(picked) } : null;
     },
     initialPath: () => invoke("initial_path"),
     pickPlan: async () => {
@@ -362,7 +363,7 @@ function previewBackend(): Transport {
   const standIn = (out: string, name = "Recording") => { if (!files.has(out)) files.set(out, newTypeScriptProject(name)); return out; };
   return {
     pickCsv: async () => "preview-results.csv",
-    pickDataFile: async () => "/elsewhere/customers.csv",
+    chooseDataFile: async () => ({ name: "customers.csv", text: "email,firstName\ncarla@example.com,Carla\n" }),
     initialPath: async () => PREVIEW_CONFIG,
     pickPlan: async () => PREVIEW_CONFIG,
     pickFolder: async () => PREVIEW,
@@ -403,7 +404,6 @@ function previewBackend(): Transport {
     recordCancel: async () => {},
     curlImport: async (text, out, name) => ({ path: standIn(out, name), requests: Math.max(1, (text.match(/(^|[\s;&])curl\s/g) ?? []).length), transactions: 1, notes: [] }),
     readFile: async (path) => {
-      if (path === "/elsewhere/customers.csv") return "email,firstName\ncarla@example.com,Carla\n";
       const text = files.get(path);
       if (text === undefined) throw new Error(`${path} does not exist in the browser preview`);
       return text;

@@ -623,9 +623,9 @@ export function duplicateTypeScriptProfile(current: string, expected: string, no
 }
 
 /** The names the recorder keeps for itself when it names a function. */
-const RESERVED = ["break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum", "export", "extends", "false", "finally", "for", "function", "if", "import", "in", "instanceof", "new", "null", "return", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with", "let", "static", "yield", "await", "async", "flow", "defineProject", "vu", "state", "variable", "State"];
+export const RESERVED = ["break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum", "export", "extends", "false", "finally", "for", "function", "if", "import", "in", "instanceof", "new", "null", "return", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with", "let", "static", "yield", "await", "async", "flow", "defineProject", "vu", "state", "variable", "State"];
 /** `Check out` → `checkOut`, as the recorder names a shared transaction's function. */
-function camelCase(label: string): string {
+export function camelCase(label: string): string {
   let out = "", upper = false;
   for (const c of label) {
     if (!/[A-Za-z0-9_$]/.test(c)) { upper = true; continue; }
