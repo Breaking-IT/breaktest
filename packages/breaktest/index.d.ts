@@ -1,4 +1,7 @@
 /// <reference path="./native.d.ts" />
+/** Write a message to the engine log from a flow. */
+declare const log: Readonly<Pick<Console, "debug" | "info" | "warn" | "error">>;
+
 /** BreakTest authoring API. Runtime capabilities are checked by the installed bt binary. */
 declare module "breaktest" {
     import type * as Native from "breaktest/native";
@@ -120,7 +123,7 @@ declare module "breaktest" {
          *  (`vu.vars.items[0]`, `vu.vars.items.length`); those names are typed `string[]` through
          *  `ListVars`. Code may assign entries. */
         readonly vars: Vars;
-        readonly log: Pick<Console, "debug" | "info" | "warn" | "error">;
+        readonly log: typeof log;
         get<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;
         put<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;
         patch<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;
