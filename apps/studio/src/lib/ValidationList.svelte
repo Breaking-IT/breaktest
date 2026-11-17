@@ -17,7 +17,6 @@
     running,
     pending,
     phase,
-    logs,
     exitCode,
     seconds = 0,
     run = 1,
@@ -31,7 +30,6 @@
     running: boolean;
     pending: string[];
     phase: string;
-    logs: string[];
     exitCode: number | null | undefined;
     seconds?: number;
     /** The number of the run shown; 0 before the first. A new number forgets what was expanded by hand. */
@@ -134,10 +132,9 @@
       </section>
     {/each}
     {#if running}<div class="dim pad" role="status">{pending.length ? `Waiting for ${pending.length} request(s): ${pending.slice(0, 4).join(", ")}` : samples.length ? "Executing flow…" : phase} · {seconds.toFixed(0)} s · {completed} completed</div>{/if}
-    {#if logs.length}<details class="pad"><summary>Engine log ({logs.length})</summary><pre>{logs.slice(-30).join("\n")}</pre></details>{/if}
     {#if run === 0 && !running && samples.length === 0}<div class="dim pad">Start runs every flow once and shows each request here.</div>
     {:else if !running}<div class="pad">{exitCode === 0 ? "Validation finished" : `Validation ended (exit ${exitCode ?? "unknown"})`}</div>
-      {#if samples.length === 0}<div class="dim pad">Nothing ran. {logs.at(-1) ?? ""}</div>{/if}
+      {#if samples.length === 0}<div class="dim pad">Nothing ran. See the engine log for details.</div>{/if}
     {/if}
   </div>
   {#if away}<button class="latest" onclick={toBottom} title="Follow the newest result again">↓ Newest</button>{/if}
@@ -169,6 +166,5 @@
   .mark.live { color: var(--dim); }
   .bad { color: var(--bad); }
   .name { flex: 1; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  pre { margin: 0; font: 12px/1.5 var(--mono); white-space: pre-wrap; word-break: break-all; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
   .latest { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); font-size: 11px; padding: 3px 10px; border-radius: 999px; background: var(--accent); border-color: var(--accent); color: var(--accent-text); box-shadow: 0 4px 14px #0005; }
 </style>

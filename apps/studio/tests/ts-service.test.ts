@@ -66,6 +66,12 @@ test("vu. offers the members of the virtual user", () => {
   assert.ok(!found.includes("setTimeout") && !found.includes("Array"), "only members after a dot");
 });
 
+test("flows can use and complete the global logger without an import", () => {
+  const { service, at } = open(body('log.|info("ready"); log.warn("retry", 2); log.error(new Error("failed"));'));
+  assert.deepEqual(service.diagnostics(FLOW), []);
+  assert.deepEqual(names(service, FLOW, at).sort(), ["debug", "error", "info", "warn"]);
+});
+
 test("completion details carry the signature and the doc comment", () => {
   const { service, at } = open(body("  vu.|"));
   const vars = service.complete(FLOW, at, true)!.entries.find((e) => e.name === "vars")!;
