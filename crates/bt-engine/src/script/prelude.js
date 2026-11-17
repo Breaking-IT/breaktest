@@ -343,3 +343,301 @@ globalThis.structuredClone = (value) => {
     };
     return clone(value);
 };
+
+globalThis.__btErrors = freeze({
+    TransportError: class TransportError extends Error {},
+    ScopeClosedError: class ScopeClosedError extends Error {},
+    BodyUnavailableError: class BodyUnavailableError extends Error {},
+    ResponseExpiredError: class ResponseExpiredError extends Error {},
+});
+globalThis.__flowError = message => {
+    const prefix=text(message).split(":",1)[0];
+    const ErrorType=__btErrors[prefix] || Error;
+    const error=new ErrorType(text(message)); error.name=prefix.endsWith("Error")?prefix:"Error";
+    return error;
+};
+// Async execution context follows promises, not a mutable property on a shared VU.
+const flowContextGet = globalThis.__flowContextGet;
+const flowContextSet = globalThis.__flowContextSet;
+globalThis.__flowRejection = (promise, reason, unhandled, context, vu) => {
+    const root = context ? context.root : vu?.__scope;
+    if (!root || root.closed) return;
+    const rejected = root.rejections || (root.rejections = new Map());
+    if (unhandled) {
+        // Conversion occurs during the watched V8 entry, never in the Rust poll.
+        let message;
+        try { message = "Unhandled promise rejection: " + String(reason).slice(0,4096); }
+        catch (_) { message = "Unhandled promise rejection (unprintable reason)"; }
+        rejected.set(promise, message);
+    } else rejected.delete(promise);
+};
+globalThis.__flowUnhandled = (promise, vu) => {
+    const rejected = vu?.__scope?.rejections;
+    if (!rejected) return undefined;
+    // The executor itself consumes the root promise rejection.
+    rejected.delete(promise);
+    if (!rejected.size) return undefined;
+    return rejected.values().next().value;
+};
+globalThis.__flowModuleStart=()=>{flowContextSet({root:{closed:false}});};
+globalThis.__flowModuleEnd=()=>{
+    const root=flowContextGet()?.root;
+    flowContextSet(null);
+    if(!root)return undefined;
+    root.closed=true;
+    return root.rejections?.values().next().value;
+};
+const flowScope = vu => {
+    const c = flowContextGet();
+    if (!c || c.vu !== vu || c.root.closed) throw __flowError("ScopeClosedError: flow scope is not active");
+    if (c.transactions) for (const scope of c.transactions) if (scope.closed) throw __flowError("ScopeClosedError: transaction scope is closing");
+    if (c.attempt && (c.attempt.failed || c.attempt.closed)) throw new Error("AttemptFailed: retry attempt ended");
+    if (c.hook) throw new Error("after hooks cannot initiate asynchronous operations");
+    return c;
+};
+const durationMs = value => {
+    if(typeof value!=="string")throw new TypeError("duration must be a string such as 1s");
+    let rest=value.trim(), total=0;
+    if(rest==="0")return 0;
+    if(!rest)throw new TypeError("duration must not be empty");
+    while(rest){
+        const match=/^([0-9.]+)([^0-9]*)/.exec(rest);
+        if(!match)throw new TypeError("invalid duration: "+value);
+        const number=Number(match[1]), unit=match[2].trim();
+        let factor;
+        switch(unit){case "ms":factor=1;break;case "s":factor=1000;break;case "m":case "min":factor=60000;break;case "h":factor=3600000;break;default:throw new TypeError("invalid duration unit: "+unit);}
+        total+=number*factor;
+        if(!Number.isFinite(number)||number<0||!Number.isFinite(total))throw new TypeError("duration must be finite and non-negative");
+        rest=rest.slice(match[0].length);
+    }
+    return total;
+};
+const flowTrack = (c, promise) => {
+    // The native executor already owns root work, and counts what a transaction outside a
+    // retry attempt has pending (each operation passes c.tx). Only attempts need lists.
+    if (!c.attempt) return promise;
+    return __flowTrack(promise, [...(c.transactions||[]),c.attempt.pending], c.attempt);
+};
+const retryId = c => c.attempt ? c.attempt.id : -1;
+globalThis.__flowRawJSON = JSON.isRawJSON || (()=>false);
+globalThis.__flowBooleanValue = Function.prototype.call.bind(Boolean.prototype.valueOf);
+const FlowVu = freeze({
+    // `site` is added by the compiler: the call's place in the source and which of its
+    // options can differ between calls. The options go to the engine as they are; it reads
+    // them all once for a site, and after that only the ones that can differ.
+    request(method, path, opts, site) {
+        const c = flowScope(this);
+        let o = opts || undefined, after;
+        if (o !== undefined) {
+            after = o.after;
+            if (after !== undefined) {
+                if (typeof after !== "function") throw new TypeError("after must be a synchronous function");
+                if (after.constructor.name === "AsyncFunction") throw new TypeError("after must be synchronous");
+            }
+            if (o.body instanceof Uint8Array) o = {...o, body: Array.from(o.body)};
+        }
+        const native = site !== undefined && typeof site.id === "number"
+            ? __send(text(method), text(path), o, after, c.tx, c.attempt ? c.attempt.id : -1, site.id, site.mode, site)
+            : __send(text(method), text(path), o, after, c.tx, c.attempt ? c.attempt.id : -1, 0, 0, undefined);
+        // Track the original promise; no forwarding promise is needed for native-only requests.
+        return flowTrack(c,native);
+    },
+    get(path, opts, site) { return this.request("GET", path, opts, site); },
+    post(path, opts, site) { return this.request("POST", path, opts, site); },
+    put(path, opts, site) { return this.request("PUT", path, opts, site); },
+    patch(path, opts, site) { return this.request("PATCH", path, opts, site); },
+    delete(path, opts, site) { return this.request("DELETE", path, opts, site); },
+    head(path, opts, site) { return this.request("HEAD", path, opts, site); },
+    sleep(duration) { const c=flowScope(this);return flowTrack(c,__sleep(JSON.stringify(duration),c.tx,retryId(c))); },
+    async transaction(name, body) {
+        const c = flowScope(this), t = __txBegin(text(name), c.tx, c.attempt ? c.attempt.id : -1);
+        const owned = new Set(), nested = {...c, tx:t, transactions:[...(c.transactions || []), owned]};
+        let pending, value, error, failed=false;
+        flowContextSet(nested);
+        try { pending = body(); } catch(e) { failed=true; error = e; }
+        finally { flowContextSet(c); }
+        try { value = await pending; } catch(e) { failed=true; error = e; }
+        owned.closed=true;
+        // `owned` holds what retry attempts inside started; the engine counts the rest.
+        let waiting = __txWait(t);
+        if (owned.size || waiting) {
+            if (!failed) {failed=true; error = new Error("transaction returned with unawaited operations");}
+            __flowDrain(true);
+            try {
+                while(owned.size || waiting) {
+                    await Promise.allSettled(waiting ? [...owned, waiting] : [...owned]);
+                    waiting = __txWait(t);
+                }
+            } finally {__flowDrain(false);}
+        }
+        __txEnd(t, failed);
+        if (failed) throw error;
+        return value;
+    },
+    async parallel(branches, options = {}) {
+        const c = flowScope(this);
+        if (!Array.isArray(branches) || branches.some(f => typeof f !== "function")) throw new TypeError("parallel requires deferred callbacks");
+        const limit = options.concurrency === undefined ? Math.max(1, branches.length) : options.concurrency;
+        if (!Number.isInteger(limit) || limit <= 0) throw new TypeError("concurrency must be a positive integer");
+        const results = new Array(branches.length); let next = 0, failed = false, first;
+        const run = async () => {
+            while (!failed && !c.root.closed && next < branches.length) {
+                const i = next++;
+                try { results[i] = await branches[i](); }
+                catch(e) { if (!failed) { failed = true; first = e; __flowDrain(true); } }
+            }
+        };
+        // Array.from on an array-like takes V8's slow generic path; a loop starts the same runners in order.
+        const runners = [];
+        for (let k = Math.min(limit, branches.length); k > 0; k--) runners.push(run());
+        await Promise.all(runners);
+        if (failed) {__flowDrain(false); throw first;}
+        return results;
+    },
+    async background(options, body) {
+        const c=flowScope(this);
+        if(!options || typeof options.key!=="string" || !options.key) throw new TypeError("background requires a stable key");
+        const key=await flowTrack(c,__background(JSON.stringify(options),body,c.tx,retryId(c)));
+        return freeze({join:()=>{const c=flowScope(this);return flowTrack(c,__backgroundControl(key,"join",c.tx,retryId(c)));},stop:(mode="drain")=>{const c=flowScope(this);return flowTrack(c,__backgroundControl(key,mode,c.tx,retryId(c)));}});
+    },
+    async retry(options, body) {
+        const c = flowScope(this), times=options.times;
+        if(!Number.isInteger(times)||times<0) throw new TypeError("retry times must be a non-negative integer");
+        const backoff=options.backoff===undefined?1:options.backoff;
+        if(!Number.isFinite(backoff)||backoff<1) throw new TypeError("retry backoff must be at least 1");
+        const wait=options.wait===undefined?undefined:durationMs(options.wait);
+        const report=options.report || "all";
+        if(report!=="all"&&report!=="last") throw new TypeError("retry report must be all or last");
+        let error;
+        for(let n=0;n<=times;n++) {
+            const attempt={id:__retryBegin(n+1,report==="last"&&n<times,c.attempt?c.attempt.id:-1,c.tx),failed:false,pending:new Set()};
+            let pending, value;
+            flowContextSet({...c,attempt});
+            try { pending=body(); } catch(e) { attempt.failed=true;error=e; }
+            finally {flowContextSet(c);}
+            if(pending!==undefined) {try{value=await pending;}catch(e){attempt.failed=true;error=e;}}
+            attempt.closed=true;
+            if (attempt.pending.size) {
+                if (!attempt.failed) { attempt.failed=true; error=new Error("retry returned with unawaited operations"); }
+                __flowDrain(true);
+                try {await Promise.allSettled([...attempt.pending]);} finally {__flowDrain(false);}
+            }
+            const success=!attempt.failed,last=n===times;
+            __retryEnd(attempt.id,success||last,!success&&!last);
+            if(success) return {ok:true,value};
+            if(!last&&wait!==undefined) await this.sleep(String(wait*Math.pow(backoff,n))+"ms");
+        }
+        if(this.__onError!=="continue") this.stop(this.__onError==="stopTest"?"test":this.__onError==="stopUser"?"user":"iteration");
+        return {ok:false,error:error||new Error("retry exhausted")};
+    },
+    stop(scope = "iteration") {
+        const c = flowScope(this); c.root.closed = true;
+        __flowStop(scope);
+        throw new Error("ScopeClosedError: " + scope);
+    },
+    fail(message) { throw new Error(text(message)); },
+    secret(name) { const c=flowContextGet();if(!c||c.vu!==this||c.root.closed)throw __flowError("ScopeClosedError: flow scope is not active");return __secret(text(name)); },
+    csv(path, options = {}) { flowScope(this); return JSON.parse(__flowCsv(text(path), JSON.stringify(options))); },
+    cookies,
+    log,
+});
+// `vars` holds the user's extracted values; the engine sets them when a request settles.
+// Background scopes share their user's object.
+const flowVars = (vu, vars) => Object.defineProperty(vu, "vars", {value:vars, enumerable:true});
+globalThis.__flowVu = id => flowVars(Object.assign(Object.create(FlowVu), {id, iteration:0, state:{}}), Object.create(null));
+globalThis.__flowChild = parent => flowVars(Object.assign(Object.create(FlowVu), {id:parent.id,iteration:parent.iteration,state:parent.state,__initialized:true}), parent.vars);
+const flowStates = new WeakSet();
+globalThis.__flowStart = (vu, main, iteration, phase) => {
+    const previous = flowContextGet();
+    const root = {closed:false, responses:null};
+    flowContextSet({vu, root, tx:-1, hook:false});
+    vu.iteration = iteration;
+    vu.__scope = root;
+    try {
+        if (vu.__initializationFailed) {if(phase==="teardown")return Promise.resolve();throw new Error("StateInitializationError: state factory previously failed");}
+        if (!vu.__initialized) {
+            try { vu.state = main.__options?.state ? main.__options.state() : {}; if(!vu.state || typeof vu.state!=="object" || typeof vu.state.then==="function") throw new TypeError("state factory must synchronously return an object"); if(flowStates.has(vu.state)) throw new TypeError("state factory returned an object shared with another user"); flowStates.add(vu.state); }
+            catch(e) { vu.__initializationFailed = true; throw new Error("StateInitializationError: " + e); }
+            vu.__initialized = true;
+        }
+        const options = main.__options || {};
+        vu.__onError = options.onError || "stop";
+        __flowPolicy(options.onError);
+        if (phase === "setup") return options.setup ? Promise.resolve(options.setup(vu)) : Promise.resolve();
+        if (phase === "teardown") return options.teardown ? Promise.resolve(options.teardown(vu)) : Promise.resolve();
+        return Promise.resolve(main(vu)).catch(error=>{root.closed=true;throw error;});
+    } finally { flowContextSet(previous); }
+};
+globalThis.__flowClose = vu => {
+    const root=vu.__scope;
+    if (!root) return;
+    root.closed=true;
+    // Made by the first cached body of the scope.
+    if (root.responses) {
+        for (const ref of root.responses) {
+            const data=ref.deref();
+            if(data) {data.cachedText=data.cachedJson=undefined;data.hasText=data.hasJson=false;data.root=null;}
+        }
+        root.responses.clear();
+    }
+    if(root.rejections)root.rejections.clear();
+};
+// A handle's data is a private field stamped on it: no WeakMap entry per response.
+const [responseHandle,responseData]=(()=>{
+    class Stamp{constructor(target){return target;}}
+    class Handle extends Stamp{
+        #data;
+        constructor(target,data){super(target);this.#data=data;}
+        static of(response){
+            if(response===null||typeof response!=="object"||!(#data in response))throw new TypeError("invalid response receiver");
+            return response.#data;
+        }
+    }
+    return [(target,data)=>new Handle(target,data),Handle.of];
+})();
+const cacheData=response=>{
+    const data=responseData(response);
+    __flowRead(data.id,0);
+    if(!data.cacheRef){
+        const root=data.root;
+        root.cacheRegistrations=(root.cacheRegistrations||0)+1;
+        if(root.cacheRegistrations%256===0&&root.responses)for(const ref of root.responses)if(!ref.deref())root.responses.delete(ref);
+        data.cacheRef=new WeakRef(data);(root.responses||(root.responses=new Set())).add(data.cacheRef);
+    }
+    return data;
+};
+const extractedHandler=freeze({
+    get(target,key){return typeof key==="string"?__flowRead(responseData(target.owner).id,7,key):undefined;},
+    set(){throw new TypeError("response values are readonly");},
+});
+const FlowResponse=freeze({
+    get ok(){return __flowRead(responseData(this).id,1);},
+    get latency(){return __flowRead(responseData(this).id,2);},
+    get size(){return __flowRead(responseData(this).id,3);},
+    get status(){return __flowRead(responseData(this).id,4);},
+    get duration(){return __flowRead(responseData(this).id,5);},
+    get extracted(){
+        const data=responseData(this);
+        if(!data.extracted){const target=Object.create(null);Object.defineProperty(target,"owner",{value:this,configurable:true});data.extracted=new Proxy(target,extractedHandler);}
+        return data.extracted;
+    },
+    header(name){return __flowRead(responseData(this).id,8,text(name));},
+    text(){const data=cacheData(this);if(!data.hasText){data.cachedText=__flowRead(data.id,9);data.hasText=true;}return data.cachedText;},
+    json(){const data=cacheData(this);if(!data.hasJson){data.cachedJson=JSON.parse(data.hasText?data.cachedText:__flowRead(data.id,9));data.hasJson=true;}return data.cachedJson;},
+    releaseBody(){const data=responseData(this);__flowRead(data.id,6);data.cachedText=data.cachedJson=undefined;data.hasText=data.hasJson=false;},
+});
+globalThis.__flowResponse = (id,vu) => freeze(responseHandle(Object.create(FlowResponse),{id,root:vu.__scope}));
+globalThis.__flowAfter = (callback, response, failures, vu) => {
+    const previous = flowContextGet();
+    flowContextSet({vu,root:vu.__scope,hook:true});
+    let active = true;
+    const sample = freeze({fail(message) {
+        if (!active) throw __flowError("ScopeClosedError: sample is finalized");
+        if (failures.length < 64) failures.push(text(message).slice(0,4096));
+    }});
+    try {
+        const result = callback(response, sample);
+        if (result && typeof result.then === "function") throw new Error("after returned a promise/thenable");
+    } catch(e) { failures.push("after-script error: " + text(e)); }
+    finally { active = false; flowContextSet(previous); }
+};

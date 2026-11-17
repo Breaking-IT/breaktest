@@ -24,6 +24,8 @@ mod workload;
 mod background;
 mod retry;
 mod inspect;
+mod jsflow;
+pub(crate) use jsflow::{reset_flow_caches, site_known};
 
 pub use background::{Backgrounds, Held};
 pub use retry::Attempt;
@@ -85,6 +87,10 @@ pub struct User<'p> {
     pub background: Option<Box<Backgrounds<'p>>>,
     /// Something failed in this iteration; noted only when the plan has `endIfFailed`.
     pub failed: Cell<bool>,
+    /// PROTOTYPE: the user's object in an async JavaScript flow, kept across iterations.
+    pub js_vu: RefCell<Option<v8::Global<v8::Object>>>,
+    pub js_names: RefCell<std::collections::HashMap<usize,String>>,
+    pub js_background_keys: RefCell<std::collections::HashMap<String,usize>>,
 }
 
 /// A response as assertions and extractors see it. The body is parsed as JSON at most once.
@@ -131,6 +137,9 @@ impl<'p> User<'p> {
             me: std::rc::Weak::new(),
             background: program.background.then(|| Box::new(Backgrounds::new())),
             failed: Cell::new(false),
+            js_vu: RefCell::new(None),
+            js_names: RefCell::new(Default::default()),
+            js_background_keys: RefCell::new(Default::default()),
         }
     }
 
@@ -146,7 +155,7 @@ impl<'p> User<'p> {
     }
 
     fn script_call<'a>(&'a self, request: Option<&'a RefCell<Prepared>>, response: Option<&'a Response>, result: Option<&'a RefCell<crate::script::Outcome>>) -> crate::script::Call<'a> {
-        crate::script::Call { vars: &self.vars, extra: &self.extra, slots: &self.program.slots, request, response, user: self.id, iteration: self.iteration.get(), verbose: self.verbose, client: Some(&self.client), result, state: self.script.as_deref() }
+        crate::script::Call { params: Some(&self.program.params), vars: &self.vars, extra: &self.extra, slots: &self.program.slots, request, response, user: self.id, iteration: self.iteration.get(), verbose: self.verbose, client: Some(&self.client), result, state: self.script.as_deref() }
     }
 
     /// A `stop.*()` a script asked for, once.

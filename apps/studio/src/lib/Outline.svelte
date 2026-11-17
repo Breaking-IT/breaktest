@@ -11,7 +11,7 @@
   import { accepts, movable, planLevel, canInsert, canDisable, canRemove, canDuplicate, elements, elementGroups, type Placement } from "./plan-edit";
 
 
-  let { nodes, selected, onSelect, onMove, onAdd, onNew, flags = {}, onToggleFlag, onToggleEnabled, onRemove, onDefaultProfile, onDuplicate, onUndo, current = true, remembered = [] }: { remembered?: OutlineNode[]; onDuplicate?: (node: OutlineNode) => void; onUndo?: (redo: boolean) => void | Promise<void>; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void | Promise<void>; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onNew: () => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onToggleEnabled: (node: OutlineNode) => void; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
+  let { nodes, selected, onSelect, onMove, onAdd, onNew, flags = {}, onToggleFlag, onToggleEnabled, onRemove, onDefaultProfile, onDuplicate, onExtract, onUndo, current = true, remembered = [] }: { remembered?: OutlineNode[]; onDuplicate?: (node: OutlineNode) => void; onExtract?: (node: OutlineNode) => void; onUndo?: (redo: boolean) => void | Promise<void>; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void | Promise<void>; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onNew: () => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onToggleEnabled: (node: OutlineNode) => void; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
   const fallback: Record<string, string> = { test: "tests", flow: "flows", fragment: "shared", headerProfile: "shared", profile: "profiles" };
   const sectionOf = (node: OutlineNode) => node.section ?? fallback[node.kind] ?? "files";
   /** Shared is organised in two groups: the reusable header sets and the shared transactions. */
@@ -330,23 +330,33 @@
   <div class="add-menu" bind:this={menuElement} role="dialog" aria-label="Add plan element" style:left="{menu.x}px" style:top="{menu.y}px">
     <strong>{menu.node?.label ?? "Plan"}</strong>
     <button onclick={() => { menu = null; onNew(); }}>New project…</button>
-    <button disabled={!current} onclick={() => add("flow")}>Add flow</button>
-    <button disabled={!current} onclick={() => add("fragment")}>Add shared transaction</button>
-    <button disabled={!current} onclick={() => add("headers")}>Add shared header set</button>
-    <button disabled={!current} onclick={() => add("test")}>Add test</button>
-    <button disabled={!current} onclick={() => add("profile")}>Add profile</button>
+    {#if menu.node?.path[0] !== "@ts"}
+      <button disabled={!current} onclick={() => add("flow")}>Add flow</button>
+      <button disabled={!current} onclick={() => add("fragment")}>Add shared transaction</button>
+      <button disabled={!current} onclick={() => add("headers")}>Add shared header set</button>
+      <button disabled={!current} onclick={() => add("test")}>Add test</button>
+      <button disabled={!current} onclick={() => add("profile")}>Add profile</button>
+    {/if}
     {#if menu.node?.kind === "profile" && menu.node.detail !== "default"}<button disabled={!current} onclick={()=>{if(menu?.node)onDefaultProfile(menu.node);menu=null;}}>Set as default profile</button>{/if}
+    {#if menu.node?.kind === "profile" && menu.node.path[0] === "@ts" && onDuplicate}<button disabled={!current} onclick={()=>{if(menu?.node)onDuplicate(menu.node);menu=null;}}>Duplicate profile</button>{/if}
+    {#if menu.node?.kind === "transaction" && menu.node.path[0] === "@ts" && onExtract}<button disabled={!current} onclick={()=>{if(menu?.node)onExtract(menu.node);menu=null;}}>Extract to function</button>{/if}
     {#if removable(menu.node)}<button class="danger" disabled={!current} onclick={()=>{if(menu?.node)onRemove(menu.node);menu=null;}}>{menu.node?.kind === "file" || !menu.node?.path.length ? "Delete file…" : "Delete"}<kbd>⌫</kbd></button>{/if}
     {#if onDuplicate && canDuplicate(menu.node)}<button disabled={!current} onclick={()=>{if(menu?.node)onDuplicate(menu.node);menu=null;}}>Duplicate</button>{/if}
     {#if menu.node}<button onclick={()=>{if(menu?.node)onToggleFlag(menu.node);menu=null;}}>Toggle flag</button>{/if}
     {#if canDisable(menu.node)}<button disabled={!current} onclick={()=>{if(menu?.node)onToggleEnabled(menu.node);menu=null;}}>{menu.node?.disabled || menu.node?.detail === 'off' ? 'Enable' : 'Disable'}</button>{/if}
     {#if canInsert(menu.node)}
       <label>Insert <Dropdown aria-label="Where to insert" value={insertion} onchange={(v) => (insertion = v as Placement)} options={[{ value: "inside", label: "Inside controller / after step" }, ...(!["flow", "fragment"].includes(menu.node?.kind ?? "") ? [{ value: "before", label: "Before selected" }, { value: "after", label: "After selected" }] : [])]} /></label>
+      {#if menu.node?.path[0] === "@ts"}
+        <div class="element-groups">
+          {#each [["request", "Request"], ["think", "Pause"], ["transaction", "Transaction"], ["parallel", "Parallel"]] as [kind, label]}<button disabled={!current} onclick={() => add(kind)}>Add {label.toLowerCase()}</button>{/each}
+        </div>
+      {:else}
       <div class="element-groups">
         {#each elementGroups as group}
           <details><summary>{group.label}</summary><div class="submenu">{#each elements.filter(element=>group.kinds.includes(element.kind)) as element}<button disabled={!current} onclick={() => add(element.kind)}>{element.label}</button>{/each}</div></details>
         {/each}
       </div>
+      {/if}
     {:else if !menu.node}<span class="dim">Right-click a flow or step to add elements to it.</span>{/if}
   </div>
 {/if}

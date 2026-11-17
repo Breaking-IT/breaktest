@@ -1,0 +1,100 @@
+version: 3
+name: Scripted gzip HTTPS users
+profiles:
+  local:
+    http: {baseUrl: 'https://127.0.0.1:18443', version: '2', maxConnectionsPerHost: 10}
+    headers: {User-Agent: benchmark-client, Accept: application/octet-stream, Accept-Encoding: gzip}
+    cookies: false
+tests:
+  many:
+    duration: 50s
+    flows:
+      - flow: main
+        stages: [{users: 4000, ramp: 26s}]
+        pacing: 26s
+flows:
+  main:
+    steps:
+      - transaction:
+          name: T1
+          steps:
+            - script:
+                inline: |
+                  if (Date.now() >= 1794856658850) stop.user();
+                  const counter = Number(vars.get('counter') || '0') + 1;
+                  const token = vars.get('token') || 'benchmark-token-0123456789';
+                  const stamp = new Date().toISOString();
+                  const random = Math.floor(Math.random() * 1000000);
+                  vars.set('user', vars.get('user') || String(Math.random()) + String(Date.now()));
+                  vars.set('counter', String(counter));
+                  vars.set('stamp', stamp);
+                  vars.set('encoded', btoa(token + '|' + counter + '|' + stamp + '|' + random));
+            - request:
+                name: T1-large
+                path: /request/0
+                headers: {X-Bench-Encoded: '${encoded}', X-Bench-User: '${user}'}
+                extract:
+                  token: {regex: 'token=(benchmark-token-[0-9]+)'}
+                assert:
+                  - status: 200
+                  - contains: END-OF-PAYLOAD
+                  - {equals: benchmark-token-0123456789, in: {variable: token}}
+            - think: 250ms
+            - request: {name: T1-small4k, path: /request/1}
+            - think: 250ms
+            - request: {name: T1-small1k, path: /request/2}
+            - parallel:
+                maxConcurrency: 10
+                steps:
+                  - request: {name: T1-asset01, path: /request/6}
+                  - request: {name: T1-asset02, path: /request/7}
+                  - request: {name: T1-asset03, path: /request/8}
+                  - request: {name: T1-asset04, path: /request/9}
+                  - request: {name: T1-asset05, path: /request/10}
+                  - request: {name: T1-asset06, path: /request/11}
+                  - request: {name: T1-asset07, path: /request/12}
+                  - request: {name: T1-asset08, path: /request/13}
+                  - request: {name: T1-asset09, path: /request/14}
+                  - request: {name: T1-asset10, path: /request/15}
+      - think: 2500ms
+      - transaction:
+          name: T2
+          steps:
+            - script:
+                inline: |
+                  if (Date.now() >= 1794856658850) stop.user();
+                  const counter = Number(vars.get('counter') || '0') + 1;
+                  const token = vars.get('token') || 'benchmark-token-0123456789';
+                  const stamp = new Date().toISOString();
+                  const random = Math.floor(Math.random() * 1000000);
+                  vars.set('user', vars.get('user') || String(Math.random()) + String(Date.now()));
+                  vars.set('counter', String(counter));
+                  vars.set('stamp', stamp);
+                  vars.set('encoded', btoa(token + '|' + counter + '|' + stamp + '|' + random));
+            - request:
+                name: T2-large
+                path: /request/3
+                headers: {X-Bench-Encoded: '${encoded}', X-Bench-User: '${user}'}
+                extract:
+                  token: {regex: 'token=(benchmark-token-[0-9]+)'}
+                assert:
+                  - status: 200
+                  - contains: END-OF-PAYLOAD
+                  - {equals: benchmark-token-0123456789, in: {variable: token}}
+            - think: 250ms
+            - request: {name: T2-small4k, path: /request/4}
+            - think: 250ms
+            - request: {name: T2-small1k, path: /request/5}
+            - parallel:
+                maxConcurrency: 10
+                steps:
+                  - request: {name: T2-asset01, path: /request/16}
+                  - request: {name: T2-asset02, path: /request/17}
+                  - request: {name: T2-asset03, path: /request/18}
+                  - request: {name: T2-asset04, path: /request/19}
+                  - request: {name: T2-asset05, path: /request/20}
+                  - request: {name: T2-asset06, path: /request/21}
+                  - request: {name: T2-asset07, path: /request/22}
+                  - request: {name: T2-asset08, path: /request/23}
+                  - request: {name: T2-asset09, path: /request/24}
+                  - request: {name: T2-asset10, path: /request/25}

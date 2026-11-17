@@ -1,0 +1,628 @@
+/** Structural TypeScript editing. Never evaluates the file or rewrites unsupported code. */
+import ts from "typescript";
+import type { Checked, OutlineNode } from "./backend.ts";
+
+export type SourceSpan = { start: number; end: number; revision: string };
+/** `unit` is what moves with the node when it is not the node itself: the branch around a
+ *  single step of `vu.parallel`. */
+export type TypeScriptNode = OutlineNode & { source: SourceSpan; rec?: string; unit?: { start: number; end: number } };
+/** The request methods of `vu`; any other method is `vu.request("HEAD", …)`. */
+export const HTTP_METHODS = ["get", "post", "put", "patch", "delete"];
+export const isTypeScript = (file: string) => /\.[cm]?[jt]s$/.test(file);
+export function sourceRevision(text: string): string {
+  let a = 2166136261;
+  for (let i = 0; i < text.length; i++) a = Math.imul(a ^ text.charCodeAt(i), 16777619);
+  return `${text.length}:${(a >>> 0).toString(16)}`;
+}
+function parse(text: string, file: string) { return ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS); }
+function name(node: ts.PropertyName | ts.Expression | undefined): string {
+  return node && (ts.isIdentifier(node) || ts.isStringLiteralLike(node) || ts.isNumericLiteral(node)) ? node.text : "";
+}
+function property(object: ts.Node | undefined, key: string): ts.ObjectLiteralElementLike | undefined {
+  return object && ts.isObjectLiteralExpression(object) ? object.properties.find(p => p.name && name(p.name) === key) : undefined;
+}
+function value(object: ts.Node | undefined, key: string): ts.Expression | undefined {
+  const p = property(object, key); return p && ts.isPropertyAssignment(p) ? p.initializer : undefined;
+}
+function callOf(node: ts.Node): ts.CallExpression | undefined {
+  if (ts.isCallExpression(node)) return node;
+  if (ts.isAwaitExpression(node) || ts.isParenthesizedExpression(node)) return callOf(node.expression);
+  if (ts.isExpressionStatement(node)) return callOf(node.expression);
+  if (ts.isVariableStatement(node) && node.declarationList.declarations.length === 1) {
+    const init = node.declarationList.declarations[0].initializer; return init ? callOf(init) : undefined;
+  }
+  if (ts.isReturnStatement(node) && node.expression) return callOf(node.expression);
+}
+/** The name of `const name = { "header": "text", … }`, at the top of a file. */
+export function headerSet(node: ts.Node): string | null {
+  if (!ts.isVariableStatement(node) || node.declarationList.declarations.length !== 1) return null;
+  const { name: declared, initializer } = node.declarationList.declarations[0];
+  if (!ts.isIdentifier(declared) || !initializer || !ts.isObjectLiteralExpression(initializer) || !initializer.properties.length) return null;
+  return initializer.properties.every((p) => ts.isPropertyAssignment(p) && !ts.isComputedPropertyName(p.name) && (ts.isStringLiteral(p.initializer) || ts.isNoSubstitutionTemplateLiteral(p.initializer))) ? declared.text : null;
+}
+/** The `default` property of a profile written as `name: { default: true, … }`. */
+function defaultOf(item: ts.Node): ts.PropertyAssignment | undefined {
+  const found = ts.isPropertyAssignment(item) ? property(item.initializer, "default") : undefined;
+  return found && ts.isPropertyAssignment(found) ? found : undefined;
+}
+const defaultMark = (item: ts.Node): boolean => defaultOf(item)?.initializer.kind === ts.SyntaxKind.TrueKeyword;
+function callback(node: ts.Node | undefined): ts.ConciseBody | undefined {
+  return node && (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) ? node.body : undefined;
+}
+export function typescriptOutline(text: string, file = "flow.ts"): Checked {
+  const root = parse(text, file), revision = sourceRevision(text);
+  const make = (node: ts.Node, kind: string, label: string, children: OutlineNode[] = [], detail = ""): TypeScriptNode => {
+    const start = node.getStart(root), end = node.end;
+    return { kind, label, detail, path: [], line: root.getLineAndCharacterOfPosition(start).line + 1,
+      source: { start, end, revision }, children };
+  };
+  /** A string as written, without its quotes; other expressions as their source. */
+  const literal = (node: ts.Node | undefined): string => !node ? "" : ts.isStringLiteralLike(node) ? node.text : ts.isTemplateExpression(node) ? node.getText(root).slice(1, -1) : node.getText(root);
+  const body = (node: ts.Node | undefined): OutlineNode[] => !node ? [] : ts.isBlock(node) ? node.statements.map(statement) : [statement(node)];
+  function statement(node: ts.Node): TypeScriptNode {
+    const call = callOf(node);
+    if (call && ts.isPropertyAccessExpression(call.expression) && call.expression.expression.getText(root) === "vu") {
+      const method = call.expression.name.text;
+      if (method === "request" || HTTP_METHODS.includes(method)) {
+        const at = method === "request" ? 1 : 0, options = call.arguments[at + 1], target = call.arguments[at];
+        const verb = (method === "request" ? literal(call.arguments[0]) || "request" : method).toUpperCase();
+        const result = make(node, "request", name(value(options, "name")) || `${verb} ${literal(target)}`, [], verb);
+        result.rec = name(value(options, "rec")) || undefined;
+        const after = property(options, "after");
+        if (after) result.children.push(make(after, "code", "After response", [], "after"));
+        return result;
+      }
+      if (method === "transaction") return make(node, "transaction", name(call.arguments[0]) || "Transaction", body(callback(call.arguments[1])));
+      if (method === "parallel") {
+        const branches = call.arguments[0];
+        return make(node, "parallel", "Parallel", branches && ts.isArrayLiteralExpression(branches)
+          ? branches.elements.map((branch, i) => {
+              // A branch of one step is shown as that step; the branch moves with it.
+              const steps = body(callback(branch)) as TypeScriptNode[];
+              if (steps.length !== 1) return make(branch, "group", `Branch ${i + 1}`, steps);
+              steps[0].unit = { start: branch.getStart(root), end: branch.end };
+              return steps[0];
+            })
+          : branches ? [make(branches, "code", "Computed branches")] : []);
+      }
+      if (method === "sleep") return make(node, "think", `Sleep ${call.arguments[0]?.getText(root) ?? ""}`);
+      if (method === "retry" || method === "background") return make(node, method, method, body(callback(call.arguments[1])));
+    }
+    if (call && ts.isIdentifier(call.expression)) return make(node, "call", call.expression.text, [], call.expression.text);
+    if (ts.isBlock(node)) return make(node, "group", "Scope", body(node));
+    if (ts.isTryStatement(node)) return make(node, "group", "Try", [make(node.tryBlock, "group", "Body", body(node.tryBlock)), ...(node.catchClause ? [make(node.catchClause, "group", "Catch", body(node.catchClause.block))] : []), ...(node.finallyBlock ? [make(node.finallyBlock, "group", "Finally", body(node.finallyBlock))] : [])]);
+    if (ts.isSwitchStatement(node)) return make(node, "group", `Switch ${node.expression.getText(root)}`, node.caseBlock.clauses.map(clause => make(clause, "group", ts.isCaseClause(clause) ? `Case ${clause.expression.getText(root)}` : "Default", clause.statements.map(statement))));
+    if (ts.isIfStatement(node)) return make(node, "if", `If ${node.expression.getText(root)}`, [make(node.thenStatement, "group", "Then", body(node.thenStatement)), ...(node.elseStatement ? [make(node.elseStatement, "group", "Else", body(node.elseStatement))] : [])]);
+    if (ts.isForStatement(node) || ts.isForOfStatement(node) || ts.isWhileStatement(node) || ts.isDoStatement(node) || ts.isForInStatement(node)) return make(node, "repeat", ts.isWhileStatement(node) ? "While" : "For", body(node.statement));
+    return make(node, "code", node.getText(root).split("\n")[0].slice(0, 90) || "Code");
+  }
+  const outline: OutlineNode[] = [];
+  // A node is identified by its place in the tree, not in the text: an edit elsewhere in
+  // the file leaves the selection and the open folders as they are.
+  const place = (node: OutlineNode, path: string[]) => { node.path = path; node.children.forEach((child, i) => place(child, [...path, String(i)])); };
+  for (const [index, node] of root.statements.entries()) {
+    const first = outline.length;
+    let expr: ts.Expression | undefined;
+    if (ts.isExportAssignment(node)) expr = node.expression;
+    if (ts.isVariableStatement(node)) expr = node.declarationList.declarations[0]?.initializer;
+    if (expr && ts.isCallExpression(expr) && name(expr.expression) === "flow") {
+      const exported = ts.isExportAssignment(node) ? "default" : ts.isVariableStatement(node) ? node.declarationList.declarations[0]?.name.getText(root) ?? "default" : "default";
+      outline.push({ ...make(node, "flow", name(value(expr.arguments[0], "name")) || "Flow", body(callback(expr.arguments[1])), exported), section: "flows" });
+    } else if (expr && ts.isCallExpression(expr) && name(expr.expression) === "defineProject") {
+      for (const [key, kind] of [["profiles", "profile"], ["tests", "test"]]) {
+        const collection = value(expr.arguments[0], key);
+        if (collection && ts.isObjectLiteralExpression(collection)) for (const item of collection.properties) {
+          outline.push({ ...make(item, kind, item.name ? name(item.name) : "Code", [], kind === "profile" && defaultMark(item) ? "default" : ""), section: key });
+        }
+      }
+    } else if (headerSet(node)) {
+      // A constant of only texts is a set of headers that requests spread: `{ ...common }`.
+      outline.push({ ...make(node, "headerProfile", headerSet(node)!), section: "shared" });
+    } else if (ts.isFunctionDeclaration(node) && node.body) {
+      outline.push({ ...make(node, "fragment", node.name?.text ?? "Function", body(node.body)), section: "shared" });
+    } else if (!ts.isImportDeclaration(node)) outline.push({ ...statement(node), section: "files" });
+    outline.slice(first).forEach((added, i) => place(added, ["@ts", String(index), ...(outline.length - first > 1 ? [`#${i}`] : [])]));
+  }
+  const diagnostics = ((root as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics ?? []).map(d => {
+    const pos = root.getLineAndCharacterOfPosition(d.start ?? 0);
+    return { severity: "error" as const, code: `TS${d.code}`, message: ts.flattenDiagnosticMessageText(d.messageText, "\n"), file, line: pos.line + 1, column: pos.character + 1, path: "" };
+  });
+  return { name: file.split(/[\\/]/).at(-1) ?? null, diagnostics, outline, tests: outline.filter(n => n.kind === "test").map(n => [n.label, true]) };
+}
+/** Where a node of the outline is in the text the outline was made from. */
+export function spanOf(node: OutlineNode): { start: number; end: number } {
+  const span = (node as TypeScriptNode).source;
+  if (!span) throw new Error("Select a TypeScript item.");
+  return span;
+}
+function selected(text: string, node: OutlineNode): { root: ts.SourceFile; syntax: ts.Node } {
+  const root = parse(text, "flow.ts"), { start, end } = spanOf(node);
+  let found: ts.Node | undefined;
+  const visit = (n: ts.Node) => { if (n.getStart(root) === start && n.end === end && !found) found = n; ts.forEachChild(n, visit); };
+  visit(root);
+  if (!found) throw new Error("The TypeScript outline changed. Select the item again.");
+  return { root, syntax: found };
+}
+export function editTypeScriptProperty(current: string, expected: string, node: OutlineNode, key: string, expression: string): string {
+  if (current !== expected) throw new Error("The file changed since this form opened. Reload before editing.");
+  if (!/^[A-Za-z_$][\w$]*$/.test(key)) throw new Error("Invalid property name.");
+  const parsedValue = parse(`const value = (${expression});`, "value.ts") as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] };
+  if (parsedValue.parseDiagnostics?.length) throw new Error("Enter a valid TypeScript expression.");
+  const { root, syntax } = selected(current, node), call = callOf(syntax);
+  if (!call || !ts.isPropertyAccessExpression(call.expression)) throw new Error("This node is edited as code.");
+  const index = call.expression.name.text === "request" ? 2 : 1, options = call.arguments[index];
+  if (!options || !ts.isObjectLiteralExpression(options) || options.properties.some(ts.isSpreadAssignment)) throw new Error("Computed or missing options must be edited as code.");
+  const p = property(options, key);
+  if (p && !ts.isPropertyAssignment(p)) throw new Error("Methods and computed properties must be edited as code.");
+  if (p && ts.isPropertyAssignment(p)) return current.slice(0, p.initializer.getStart(root)) + expression + current.slice(p.initializer.end);
+  const at = options.end - 1, prefix = options.properties.length && !options.properties.hasTrailingComma ? "," : "";
+  return current.slice(0, at) + `${prefix}\n    ${key}: ${expression}\n` + current.slice(at);
+}
+export function replaceTypeScriptNode(current: string, expected: string, node: OutlineNode, replacement: string): string {
+  if (current !== expected) throw new Error("The file changed since this form opened. Reload before editing.");
+  const { root, syntax } = selected(current, node);
+  const result = current.slice(0, syntax.getStart(root)) + replacement + current.slice(syntax.end);
+  if (typescriptOutline(result).diagnostics.length) throw new Error("The edit would produce invalid TypeScript.");
+  return result;
+}
+
+const STALE = "The file changed since this form opened. Reload before editing.";
+const UNBRACED = "A branch of an `if` without braces cannot take steps. Add braces in the code first.";
+type Slot = { parent: ts.Node; list: ts.NodeArray<ts.Node>; index: number; array: boolean };
+function nodeAt(root: ts.SourceFile, start: number, end: number): ts.Node {
+  let found: ts.Node | undefined;
+  const visit = (n: ts.Node) => { if (!found && n.getStart(root) === start && n.end === end) found = n; if (!found) ts.forEachChild(n, visit); };
+  visit(root);
+  if (!found) throw new Error("The TypeScript outline changed. Select the item again.");
+  return found;
+}
+/** The statement or array element that an outline node moves as. */
+function slotOf(root: ts.SourceFile, node: OutlineNode): Slot {
+  const unit = (node as TypeScriptNode).unit ?? spanOf(node);
+  let syntax = nodeAt(root, unit.start, unit.end);
+  for (;;) {
+    const parent = syntax.parent;
+    if (parent && (ts.isBlock(parent) || ts.isSourceFile(parent) || ts.isCaseOrDefaultClause(parent))) return { parent, list: parent.statements, index: parent.statements.indexOf(syntax as ts.Statement), array: false };
+    if (parent && ts.isArrayLiteralExpression(parent)) return { parent, list: parent.elements, index: parent.elements.indexOf(syntax as ts.Expression), array: true };
+    if (parent && ts.isIfStatement(parent) && (parent.thenStatement === syntax || parent.elseStatement === syntax)) throw new Error(UNBRACED);
+    // Only wrappers that are the same step: `await (call)`, `call;`.
+    if (!parent || !(ts.isAwaitExpression(parent) || ts.isParenthesizedExpression(parent) || ts.isExpressionStatement(parent))) throw new Error("This item is part of other code and cannot be moved here. Edit the code instead.");
+    syntax = parent;
+  }
+}
+/** The list a container's steps are in: the callback of a transaction, the branches of a parallel. */
+function bodyOf(root: ts.SourceFile, node: OutlineNode): Slot {
+  const syntax = nodeAt(root, spanOf(node).start, spanOf(node).end);
+  const block = (found: ts.Node | undefined): Slot | null => found && ts.isBlock(found) ? { parent: found, list: found.statements, index: found.statements.length, array: false } : null;
+  const fn = (found: ts.Node | undefined): Slot | null => found && (ts.isArrowFunction(found) || ts.isFunctionExpression(found) || ts.isFunctionDeclaration(found)) ? block(found.body) : null;
+  // The `if` takes steps in its then-block; an `else if` (the Else group) has no block of its own.
+  if (ts.isIfStatement(syntax)) { if (node.kind === "group" || !ts.isBlock(syntax.thenStatement)) throw new Error(UNBRACED); return block(syntax.thenStatement)!; }
+  const call = callOf(ts.isExportAssignment(syntax) ? syntax.expression : syntax);
+  let slot = block(syntax) ?? fn(syntax);
+  if (!slot && call) {
+    const first = call.arguments[0];
+    if (ts.isPropertyAccessExpression(call.expression) && call.expression.name.text === "parallel" && first && ts.isArrayLiteralExpression(first)) slot = { parent: first, list: first.elements, index: first.elements.length, array: true };
+    else for (const argument of [...call.arguments].reverse()) if ((slot = fn(argument))) break;
+  }
+  if (!slot && (ts.isForStatement(syntax) || ts.isForOfStatement(syntax) || ts.isForInStatement(syntax) || ts.isWhileStatement(syntax) || ts.isDoStatement(syntax))) slot = block(syntax.statement);
+  if (!slot) throw new Error("Steps cannot be moved into this item. Drop before or after a step instead.");
+  return slot;
+}
+function bound(n: ts.BindingName, names: string[]) { if (ts.isIdentifier(n)) names.push(n.text); else for (const e of n.elements) if (!ts.isOmittedExpression(e)) bound(e.name, names); }
+function declared(node: ts.Node): string[] {
+  const names: string[] = [];
+  if (ts.isVariableStatement(node)) for (const d of node.declarationList.declarations) bound(d.name, names);
+  if ((ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node)) && node.name) names.push(node.name.text);
+  return names;
+}
+function used(node: ts.Node): Set<string> {
+  const names = new Set<string>();
+  const visit = (n: ts.Node) => {
+    if (ts.isIdentifier(n) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) && !(ts.isPropertyAssignment(n.parent) && n.parent.name === n)) names.add(n.text);
+    ts.forEachChild(n, visit);
+  };
+  visit(node);
+  return names;
+}
+const multilineTemplate = (node: ts.Node): boolean => (ts.isTemplateLiteral(node) && node.getText().includes("\n")) || !!ts.forEachChild(node, (n) => multilineTemplate(n) || undefined);
+/** A step with its comments: from after the previous step up to its end and a comment on that line. */
+function chunk(text: string, item: ts.Node): { start: number; end: number } {
+  const trailing = ts.isStatement(item) ? ts.getTrailingCommentRanges(text, item.end) : undefined;
+  return { start: item.getFullStart(), end: trailing?.length ? trailing[trailing.length - 1].end : item.end };
+}
+const indentOf = (code: string): string => /^[ \t]*/.exec(code.replace(/^(\s*\n)*/, "").split("\n").find((line) => line.trim() && !/^\s*(\/\/|\/\*|\*)/.test(line)) ?? "")![0];
+function reindent(code: string, to: string, syntax: ts.Node): string {
+  const from = indentOf(code);
+  if (from === to || multilineTemplate(syntax)) return code;
+  return code.split("\n").map((line) => line.startsWith(from) ? to + line.slice(from.length) : line).join("\n");
+}
+/** A step as it is written in the other kind of list: `await call;` in a body, `() => call` as a branch. */
+function convert(root: ts.SourceFile, text: string, item: ts.Node, toArray: boolean): string {
+  const span = chunk(text, item), lead = text.slice(span.start, item.getStart(root)), code = text.slice(item.getStart(root), span.end);
+  if (toArray) {
+    const awaited = ts.isExpressionStatement(item) && ts.isAwaitExpression(item.expression) ? item.expression.expression : undefined;
+    return awaited ? `${lead}() => ${awaited.getText(root)}` : `${lead}async () => {\n${indentOf(lead + code)}    ${code}\n${indentOf(lead + code)}}`;
+  }
+  if ((ts.isArrowFunction(item) || ts.isFunctionExpression(item)) && !item.parameters.length) {
+    if (!ts.isBlock(item.body)) return `${lead}await ${item.body.getText(root)};`;
+    const inner = text.slice(item.body.statements.pos, item.body.statements.end);
+    return reindent(inner.replace(/^\n?/, "\n"), indentOf(lead + code), item.body);
+  }
+  throw new Error("This branch is computed and cannot become a step. Edit the code instead.");
+}
+/** Moves a step among the steps and branches the explorer shows: before or after another one,
+ *  or to the end of a container. Refuses a move that would put a variable's use before its
+ *  declaration; never touches code outside the two lists. */
+export function moveTypeScriptStatement(current: string, expected: string, source: OutlineNode, target: OutlineNode, placement: "before" | "after" | "inside"): string {
+  return moveTypeScriptStep(current, expected, source, target, placement).text;
+}
+/** The first node of a kind at or after a place in the text: the step a move put there. */
+export function nodeFrom(outline: OutlineNode[], file: string, at: number, kind: string): OutlineNode | null {
+  let best: TypeScriptNode | null = null;
+  const visit = (nodes: OutlineNode[]) => { for (const node of nodes) { const n = node as TypeScriptNode; if ((n.file ?? "") === file && n.path[0] === "@ts" && !n.path.includes("@caller") && n.kind === kind && n.source?.start >= at && (!best || n.source.start < best.source.start)) best = n; visit(n.children); } };
+  visit(outline);
+  return best;
+}
+/** As moveTypeScriptStatement, with where the step is in the new text. */
+export function moveTypeScriptStep(current: string, expected: string, source: OutlineNode, target: OutlineNode, placement: "before" | "after" | "inside"): { text: string; at: number } {
+  if (current !== expected) throw new Error(STALE);
+  const root = parse(current, "flow.ts"), from = slotOf(root, source);
+  const to = placement === "inside" ? bodyOf(root, target) : slotOf(root, target);
+  const item = from.list[from.index], same = from.list === to.list;
+  const insertAt = placement === "inside" ? to.list.length : to.index + (placement === "after" ? 1 : 0);
+  if (same && (insertAt === from.index || insertAt === from.index + 1)) return { text: current, at: spanOf(source).start };
+  for (let up: ts.Node | undefined = to.parent; up; up = up.parent) if (up === item) throw new Error("A step cannot be moved into itself.");
+  // Variables: a declaration stays above its uses.
+  const names = declared(item);
+  if (same) {
+    const crossed = insertAt > from.index ? from.list.slice(from.index + 1, insertAt) : from.list.slice(insertAt, from.index);
+    if (insertAt > from.index) { const hit = names.find((n) => crossed.some((c) => used(c).has(n))); if (hit) throw new Error(`This step declares \`${hit}\`, which a step it would move below uses.`); }
+    else { const needs = used(item), hit = crossed.flatMap(declared).find((n) => needs.has(n)); if (hit) throw new Error(`This step uses \`${hit}\`, which is declared by a step it would move above.`); }
+  } else {
+    if (names.length) throw new Error(`This step declares \`${names[0]}\`. Move it in the code, with the steps that use it.`);
+    const needs = used(item), hit = from.list.flatMap(declared).find((n) => needs.has(n));
+    if (hit) throw new Error(`This step uses \`${hit}\`, which is declared next to it. Move it in the code.`);
+  }
+  const neighbour = to.list[Math.min(insertAt, to.list.length - 1)];
+  const containerIndent = indentOf(current.slice(current.lastIndexOf("\n", to.parent.getStart(root)) + 1));
+  const targetIndent = neighbour ? indentOf(current.slice(chunk(current, neighbour).start, neighbour.end)) : containerIndent + "    ";
+  const own = chunk(current, item);
+  let moved = from.array === to.array ? current.slice(own.start, own.end) : convert(root, current, item, to.array);
+  if (!same) moved = reindent(moved, targetIndent, item);
+  if (!/^\s*\n/.test(moved)) moved = `\n${targetIndent}${moved.trimStart()}`;
+  // Put the copy in, then take the original out: both are edits at one point, so lists
+  // that contain each other need no special case.
+  let at: number, inserted: string;
+  if (insertAt < to.list.length) { at = chunk(current, to.list[insertAt]).start; inserted = moved + (to.array ? "," : ""); }
+  else if (!to.list.length) { at = to.list.pos; inserted = `${moved}\n${containerIndent}`; }
+  else {
+    const last = chunk(current, to.list[to.list.length - 1]).end;
+    if (to.array && to.list.hasTrailingComma) { at = current.indexOf(",", last) + 1; inserted = moved + ","; }
+    else { at = last; inserted = (to.array ? "," : "") + moved; }
+  }
+  const withCopy = current.slice(0, at) + inserted + current.slice(at);
+  const shift = at <= item.getStart(root) ? inserted.length : 0;
+  const again = parse(withCopy, "flow.ts"), original = nodeAt(again, item.getStart(root) + shift, item.end + shift);
+  const list = (ts.isArrayLiteralExpression(original.parent) ? original.parent.elements : (original.parent as ts.Block).statements) as ts.NodeArray<ts.Node>;
+  const index = list.indexOf(original), gone = chunk(withCopy, original);
+  let start = gone.start, end = gone.end;
+  if (from.array) {
+    if (index < list.length - 1) end = list[index + 1].getFullStart();
+    else if (list.hasTrailingComma) end = withCopy.indexOf(",", end) + 1;
+    else if (index > 0) start = list[index - 1].end;
+  }
+  const result = withCopy.slice(0, start) + withCopy.slice(end);
+  if (typescriptOutline(result).diagnostics.length) throw new Error("The move would produce invalid TypeScript.");
+  return { text: result, at: start < at ? at - (end - start) : at };
+}
+
+/** A step with the comments written for it, but not the comment at the end of the previous
+ *  step's line: from after that comment to the end of the step and a comment on its line. */
+function own(text: string, item: ts.Node): { start: number; end: number } {
+  const before = ts.getTrailingCommentRanges(text, item.getFullStart());
+  return { start: before?.length ? before[before.length - 1].end : item.getFullStart(), end: chunk(text, item).end };
+}
+const lineIndent = (text: string, at: number): string => /^[ \t]*/.exec(text.slice(text.lastIndexOf("\n", at - 1) + 1))![0];
+/** The range of property `index` of an object, with its comma and a comment on its line. */
+function propertyRange(text: string, object: ts.ObjectLiteralExpression, index: number): { start: number; end: number } {
+  const props = object.properties, property = props[index], last = index === props.length - 1;
+  const comma = text.indexOf(",", property.end), hasComma = comma >= 0 && comma < (last ? object.end : props[index + 1].getStart());
+  let end = hasComma ? comma + 1 : property.end;
+  const trailing = ts.getTrailingCommentRanges(text, end);
+  if (trailing?.length) end = trailing[trailing.length - 1].end;
+  return { start: last && !hasComma && index > 0 ? props[index - 1].end : property.getFullStart(), end };
+}
+/** The text of a step as a copy of it: without the `rec` of its requests, as a recording
+ *  belongs to the request it was made from. */
+function withoutRecordings(root: ts.SourceFile, text: string, item: ts.Node): string {
+  const base = item.getStart(root), cuts: { start: number; end: number }[] = [];
+  const visit = (n: ts.Node) => {
+    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.expression.getText(root) === "vu") {
+      for (const argument of n.arguments) if (ts.isObjectLiteralExpression(argument)) {
+        const index = argument.properties.findIndex((p) => p.name && name(p.name) === "rec");
+        if (index >= 0) cuts.push(propertyRange(text, argument, index));
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(item);
+  let code = text.slice(base, item.end);
+  for (const cut of cuts.sort((a, b) => b.start - a.start)) code = code.slice(0, cut.start - base) + code.slice(cut.end - base);
+  return code;
+}
+const NOT_STEPS = ["flow", "fragment", "profile", "test", "file", "headerProfile"];
+function assertStep(node: OutlineNode, what: string) {
+  if (node.path[0] !== "@ts" || node.path.length < 3 || NOT_STEPS.includes(node.kind)) throw new Error(`Only steps of a flow can be ${what}.`);
+}
+/** Takes a step out, with the comments written for it. Refuses when a later step uses a
+ *  variable the step declares. `at` is where the step that took its place starts (the one
+ *  before it when it was last, else the container). */
+export function removeTypeScriptStep(current: string, expected: string, node: OutlineNode): { text: string; at: number } {
+  if (current !== expected) throw new Error(STALE);
+  assertStep(node, "removed");
+  const root = parse(current, "flow.ts"), from = slotOf(root, node), item = from.list[from.index];
+  for (const variable of declared(item)) if (from.list.slice(from.index + 1).some((later) => used(later).has(variable))) throw new Error(`This step declares \`${variable}\`, which a later step uses. Remove those steps first, or edit the code.`);
+  let { start, end } = own(current, item);
+  if (from.array) {
+    const list = from.list, index = from.index;
+    start = item.getFullStart();
+    if (index < list.length - 1) end = list[index + 1].getFullStart();
+    else if (list.hasTrailingComma) end = current.indexOf(",", item.end) + 1;
+    else if (index > 0) { start = list[index - 1].end; end = item.end; }
+    else end = item.end;
+  }
+  const text = current.slice(0, start) + current.slice(end);
+  if (typescriptOutline(text).diagnostics.length) throw new Error("The removal would produce invalid TypeScript.");
+  const next = from.list[from.index + 1], before = from.list[from.index - 1];
+  let at: number;
+  if (next) at = next.getStart(root) - (end - start);
+  else if (before) at = before.getStart(root);
+  else { let up: ts.Node = from.parent; while (up.parent && (ts.isBlock(up) || !ts.isStatement(up))) up = up.parent; at = up.getStart(root); }
+  return { text, at };
+}
+/** Puts a copy of a step right after it. Refuses a step that declares a variable (the copy
+ *  would declare it again). */
+export function duplicateTypeScriptStep(current: string, expected: string, node: OutlineNode): { text: string; at: number } {
+  if (current !== expected) throw new Error(STALE);
+  assertStep(node, "duplicated");
+  const root = parse(current, "flow.ts"), from = slotOf(root, node), item = from.list[from.index];
+  const variable = declared(item)[0];
+  if (variable) throw new Error(`This step declares \`${variable}\`: a copy would declare it twice. Copy it in the code.`);
+  const indent = lineIndent(current, item.getStart(root)), code = withoutRecordings(root, current, item);
+  let at = item.end, lead = `\n${indent}`, tail = "";
+  if (from.array) {
+    const comma = current.indexOf(",", item.end), nextStart = from.list[from.index + 1]?.getStart(root) ?? Infinity;
+    if (comma >= 0 && comma < Math.min(nextStart, from.parent.end) && /^\s*$/.test(current.slice(item.end, comma))) { at = comma + 1; tail = ","; }
+    else lead = `,\n${indent}`;
+  }
+  const trailing = ts.getTrailingCommentRanges(current, at);
+  if (trailing?.length) at = trailing[trailing.length - 1].end;
+  const text = current.slice(0, at) + lead + code + tail + current.slice(at);
+  if (typescriptOutline(text).diagnostics.length) throw new Error("The copy would produce invalid TypeScript.");
+  return { text, at: at + lead.length };
+}
+/** The steps that can be added, as they are written in a list of statements. */
+export const NEW_STEPS = ["request", "think", "transaction", "parallel"] as const;
+export type NewStep = (typeof NEW_STEPS)[number];
+const NEW_STEP_CODE: Record<NewStep, string> = {
+  request: `vu.get("/", { name: "New request" })`,
+  think: `vu.sleep("1s")`,
+  transaction: `vu.transaction("New transaction", async () => {})`,
+  parallel: `vu.parallel([() => vu.get("/", { name: "New branch" })])`,
+};
+/** Adds a request, pause, transaction or parallel step before or after a step, or at the end
+ *  of a container. In a parallel the step is a branch: `() => vu.get(…)`. `at` is where it
+ *  starts in the new text; the node of `kind` there is the new step. */
+export function addTypeScriptStep(current: string, expected: string, target: OutlineNode, kind: string, placement: "before" | "after" | "inside"): { text: string; at: number; kind: NewStep } {
+  if (current !== expected) throw new Error(STALE);
+  if (!(NEW_STEPS as readonly string[]).includes(kind)) throw new Error(`A ${kind} cannot be added to TypeScript. Write it in the code.`);
+  if (target.path[0] !== "@ts") throw new Error("Select a TypeScript item.");
+  const root = parse(current, "flow.ts");
+  let to: Slot;
+  try { to = placement === "inside" ? bodyOf(root, target) : slotOf(root, target); }
+  catch (error) { if (error instanceof Error && error.message === UNBRACED) throw error; throw new Error(placement === "inside" ? "Steps cannot be added inside this item. Add before or after a step instead." : "A step cannot be added here: this item is part of other code. Edit the code instead."); }
+  const insertAt = placement === "inside" ? to.list.length : to.index + (placement === "after" ? 1 : 0);
+  const code = NEW_STEP_CODE[kind as NewStep], snippet = to.array ? `() => ${code}` : `await ${code};`;
+  const container = lineIndent(current, to.parent.getStart(root)), neighbour = to.list[Math.min(insertAt, to.list.length - 1)];
+  const sameLine = neighbour && current.slice(to.parent.getStart(root), neighbour.getStart(root)).indexOf("\n") < 0;
+  const indent = neighbour && !sameLine ? lineIndent(current, neighbour.getStart(root)) : container + "    ";
+  let at: number, inserted: string;
+  if (insertAt < to.list.length) { at = own(current, to.list[insertAt]).start; inserted = `\n${indent}${snippet}${to.array ? "," : ""}`; }
+  else if (!to.list.length) { at = to.list.pos; inserted = `\n${indent}${snippet}\n${container}`; }
+  else {
+    const last = to.list[to.list.length - 1];
+    if (to.array && to.list.hasTrailingComma) { at = current.indexOf(",", last.end) + 1; inserted = `\n${indent}${snippet},`; }
+    else { at = own(current, last).end; inserted = `${to.array ? "," : ""}\n${indent}${snippet}`; }
+  }
+  const text = current.slice(0, at) + inserted + current.slice(at);
+  if (typescriptOutline(text).diagnostics.length) throw new Error("The new step would produce invalid TypeScript.");
+  return { text, at: at + inserted.indexOf(snippet), kind: kind as NewStep };
+}
+/** The profile property of `defineProject({ profiles: { name: { … } } })` that a node is. */
+function profileAt(current: string, node: OutlineNode): { root: ts.SourceFile; item: ts.PropertyAssignment; profiles: ts.ObjectLiteralExpression } {
+  const { root, syntax } = selected(current, node);
+  if (node.kind !== "profile" || !ts.isPropertyAssignment(syntax) || !ts.isObjectLiteralExpression(syntax.parent)) throw new Error("Select a profile of defineProject.");
+  if (!ts.isObjectLiteralExpression(syntax.initializer)) throw new Error("This profile is not written as an object. Edit the code instead.");
+  return { root, item: syntax, profiles: syntax.parent };
+}
+const afterLineComment = (text: string, at: number): number => ts.getTrailingCommentRanges(text, at)?.at(-1)?.end ?? at;
+function applyEdits(text: string, edits: { start: number; end: number; text: string }[]): string {
+  // Edits at one place end up in the text in the order they were given in.
+  return edits.map((edit, i) => ({ edit, i })).sort((a, b) => b.edit.start - a.edit.start || b.i - a.i).reduce((out, { edit }) => out.slice(0, edit.start) + edit.text + out.slice(edit.end), text);
+}
+/** Marks one profile `default: true`, as the first property, and takes the mark off the others. */
+export function setDefaultTypeScriptProfile(current: string, expected: string, node: OutlineNode): string {
+  if (current !== expected) throw new Error(STALE);
+  const { root, item, profiles } = profileAt(current, node);
+  const edits: { start: number; end: number; text: string }[] = [];
+  for (const p of profiles.properties) {
+    const mark = defaultOf(p), object = ts.isPropertyAssignment(p) && ts.isObjectLiteralExpression(p.initializer) ? p.initializer : undefined;
+    if (!object) continue;
+    if (p !== item) {
+      if (mark && defaultMark(p)) { const range = propertyRange(current, object, object.properties.indexOf(mark)); edits.push({ start: range.start, end: range.end, text: "" }); }
+    } else if (mark) {
+      if (!defaultMark(p)) edits.push({ start: mark.initializer.getStart(root), end: mark.initializer.end, text: "true" });
+    } else if (!object.properties.length) {
+      edits.push(/^\{\s*\}$/.test(object.getText(root)) ? { start: object.getStart(root), end: object.end, text: "{ default: true }" } : { start: object.getStart(root) + 1, end: object.getStart(root) + 1, text: " default: true," });
+    } else {
+      const first = object.properties[0], multiline = current.slice(object.getStart(root), first.getStart(root)).includes("\n");
+      const at = multiline ? afterLineComment(current, first.getFullStart()) : first.getStart(root);
+      edits.push({ start: at, end: at, text: multiline ? `\n${lineIndent(current, first.getStart(root))}default: true,` : "default: true, " });
+    }
+  }
+  if (!edits.length) return current;
+  const text = applyEdits(current, edits);
+  if (typescriptOutline(text).diagnostics.length) throw new Error("The edit would produce invalid TypeScript.");
+  return text;
+}
+/** Puts a copy of a profile after it as `name-copy` (`name-copy-2`, … when taken). The copy is
+ *  never the default profile. `at` is where the copy starts in the new text. */
+export function duplicateTypeScriptProfile(current: string, expected: string, node: OutlineNode): { text: string; at: number } {
+  if (current !== expected) throw new Error(STALE);
+  const { root, item, profiles } = profileAt(current, node), key = name(item.name);
+  if (!key) throw new Error("The name of this profile is computed. Copy it in the code.");
+  const taken = new Set(profiles.properties.map((p) => p.name && name(p.name)));
+  let copy = `${key}-copy`, number = 1;
+  while (taken.has(copy)) copy = `${key}-copy-${++number}`;
+  const object = item.initializer as ts.ObjectLiteralExpression, mark = defaultOf(item), base = object.getStart(root);
+  const range = mark ? propertyRange(current, object, object.properties.indexOf(mark)) : null;
+  const rest = range ? current.slice(base, range.start) + current.slice(range.end, object.end) : object.getText(root), value = /^\{\s*\}$/.test(rest) ? "{}" : rest;
+  const written = `${/^[A-Za-z_$][\w$]*$/.test(copy) ? copy : JSON.stringify(copy)}: ${value}`;
+  const index = profiles.properties.indexOf(item), last = index === profiles.properties.length - 1, comma = current.indexOf(",", item.end);
+  const hasComma = comma >= 0 && comma < (last ? profiles.end : profiles.properties[index + 1].getStart(root));
+  const sep = profiles.getText(root).includes("\n") ? `\n${lineIndent(current, item.getStart(root))}` : " ";
+  const end = propertyRange(current, profiles, index).end;
+  const edits = hasComma ? [{ start: end, end, text: `${sep}${written},` }] : [{ start: item.end, end: item.end, text: "," }, { start: end, end, text: `${sep}${written}` }];
+  const text = applyEdits(current, edits);
+  if (typescriptOutline(text).diagnostics.length) throw new Error("The copy would produce invalid TypeScript.");
+  return { text, at: end + (hasComma ? 0 : 1) + sep.length };
+}
+
+/** The names the recorder keeps for itself when it names a function. */
+const RESERVED = ["break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum", "export", "extends", "false", "finally", "for", "function", "if", "import", "in", "instanceof", "new", "null", "return", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with", "let", "static", "yield", "await", "async", "flow", "defineProject", "vu", "state", "variable", "State"];
+/** `Check out` → `checkOut`, as the recorder names a shared transaction's function. */
+function camelCase(label: string): string {
+  let out = "", upper = false;
+  for (const c of label) {
+    if (!/[A-Za-z0-9_$]/.test(c)) { upper = true; continue; }
+    if (!out && /\d/.test(c)) out = "_";
+    out += !out ? c.toLowerCase() : upper ? c.toUpperCase() : c;
+    upper = false;
+  }
+  return out || "transaction";
+}
+/** Moves `await vu.transaction("Login", async () => { … });` of a flow into a function of its
+ *  own, written as the recorder writes a shared transaction: `async function login(vu: VU)`
+ *  right before the flow's statement, and `await login(vu);` in the transaction's place.
+ *  Refuses a transaction that uses a variable the flow declares outside it. `at` is where the
+ *  call starts in the new text. */
+export function extractTypeScriptTransaction(current: string, expected: string, node: OutlineNode): { text: string; at: number } {
+  if (current !== expected) throw new Error(STALE);
+  if (node.kind !== "transaction" || node.path[0] !== "@ts") throw new Error("Only a transaction of a flow can be extracted.");
+  const root = parse(current, "flow.ts"), from = slotOf(root, node), item = from.list[from.index];
+  if (from.array) throw new Error("A transaction in a parallel branch cannot be extracted. Edit the code instead.");
+  const call = ts.isExpressionStatement(item) && ts.isAwaitExpression(item.expression) ? callOf(item) : undefined, body = call?.arguments[1];
+  if (!call || !ts.isPropertyAccessExpression(call.expression) || call.expression.name.text !== "transaction" || !ts.isIdentifier(call.expression.expression) || call.arguments.length !== 2 || !(body && (ts.isArrowFunction(body) || ts.isFunctionExpression(body)))) throw new Error("Only `await vu.transaction(\"…\", async () => { … });` can be extracted.");
+  let flowFn: ts.ArrowFunction | ts.FunctionExpression | undefined;
+  for (let up: ts.Node | undefined = item.parent; up && !flowFn; up = up.parent) {
+    if ((ts.isArrowFunction(up) || ts.isFunctionExpression(up)) && ts.isCallExpression(up.parent) && ts.isIdentifier(up.parent.expression) && up.parent.expression.text === "flow" && up.parent.arguments[1] === up) flowFn = up;
+  }
+  if (!flowFn) throw new Error("Only a transaction inside a flow can be extracted.");
+  const param = flowFn.parameters[0]?.name, receiver = call.expression.expression.text;
+  if (!param || !ts.isIdentifier(param) || param.text !== receiver) throw new Error(`The transaction is not called on the flow's parameter${param && ts.isIdentifier(param) ? ` \`${param.text}\`` : ""}. Edit the code instead.`);
+  // Names the flow declares outside the transaction: the function would not see them.
+  const outside: string[] = [];
+  const collect = (n: ts.Node) => {
+    if (n === item) return;
+    if (ts.isVariableDeclaration(n) || ts.isParameter(n)) bound(n.name, outside);
+    else if ((ts.isFunctionDeclaration(n) || ts.isClassDeclaration(n)) && n.name) outside.push(n.name.text);
+    ts.forEachChild(n, collect);
+  };
+  collect(flowFn.body);
+  const uses = used(item), hit = outside.find((n) => uses.has(n));
+  if (hit) throw new Error(`The transaction uses \`${hit}\`, which the flow declares outside it. Pass it in by editing the code.`);
+  // The function's name: unique among the file's names and those of the flow.
+  const taken = new Set([...RESERVED, ...outside]);
+  for (const s of root.statements) {
+    declared(s).forEach((n) => taken.add(n));
+    if ((ts.isInterfaceDeclaration(s) || ts.isTypeAliasDeclaration(s) || ts.isEnumDeclaration(s)) && s.name) taken.add(s.name.text);
+    const clause = ts.isImportDeclaration(s) ? s.importClause : undefined, bindings = clause?.namedBindings;
+    if (clause?.name) taken.add(clause.name.text);
+    if (bindings && ts.isNamespaceImport(bindings)) taken.add(bindings.name.text);
+    if (bindings && ts.isNamedImports(bindings)) bindings.elements.forEach((e) => taken.add(e.name.text));
+  }
+  const label = ts.isStringLiteralLike(call.arguments[0]) ? call.arguments[0].text : "", base = camelCase(label);
+  let fn = base, number = 1;
+  while (taken.has(fn)) fn = `${base}${++number}`;
+  // `VU` comes from the `breaktest` import, as the recorder writes it.
+  const imports = root.statements.filter(ts.isImportDeclaration).filter((s) => ts.isStringLiteral(s.moduleSpecifier) && s.moduleSpecifier.text === "breaktest");
+  const named = imports.flatMap((s) => s.importClause?.namedBindings && ts.isNamedImports(s.importClause.namedBindings) ? [{ declaration: s, imports: s.importClause.namedBindings }] : []);
+  const existing = named.flatMap((n) => n.imports.elements).find((e) => (e.propertyName ?? e.name).text === "VU");
+  const typeName = existing?.name.text ?? "VU";
+  if (!existing && taken.has("VU")) throw new Error("`VU` is already a name in this file, so it cannot be imported for the new function.");
+  const edits: { start: number; end: number; text: string }[] = [];
+  const start = item.getStart(root), top = (() => { let up: ts.Node = item; while (up.parent !== root) up = up.parent; return up; })();
+  const lead = lineIndent(current, start), code = reindent(lead + current.slice(start, item.end), "    ", item);
+  if (!existing) {
+    const target = named.find((n) => n.imports.elements.length);
+    if (target) {
+      const elements = target.imports.elements, tail = elements[elements.length - 1], word = target.declaration.importClause!.isTypeOnly ? "VU" : "type VU";
+      if (elements.hasTrailingComma) {
+        const place = current.indexOf(",", tail.end) + 1, multiline = current.slice(target.imports.getStart(root), tail.getStart(root)).includes("\n");
+        edits.push({ start: place, end: place, text: multiline ? `\n${lineIndent(current, tail.getStart(root))}${word},` : ` ${word},` });
+      } else edits.push({ start: tail.end, end: tail.end, text: `, ${word}` });
+    } else {
+      const lastImport = root.statements.filter(ts.isImportDeclaration).at(-1), place = lastImport ? afterLineComment(current, lastImport.end) : 0;
+      edits.push({ start: place, end: place, text: lastImport ? '\nimport type { VU } from "breaktest";' : 'import type { VU } from "breaktest";\n' });
+    }
+  }
+  const at = afterLineComment(current, top.getFullStart()), first = at > 0;
+  edits.push({ start: at, end: at, text: `${first ? "\n\n" : ""}async function ${fn}(${receiver}: ${typeName}) {\n${code}\n}${first ? "" : "\n\n"}` });
+  const shift = edits.reduce((sum, edit) => edit.start <= start ? sum + edit.text.length : sum, 0);
+  edits.push({ start, end: item.end, text: `await ${fn}(${receiver});` });
+  const text = applyEdits(current, edits);
+  if (typescriptOutline(text).diagnostics.length) throw new Error("The extraction would produce invalid TypeScript.");
+  return { text, at: start + shift };
+}
+
+/** The node that starts first at or after a place in the text, in any kind: the step that
+ *  took the place of a removed one. */
+export function nodeNear(outline: OutlineNode[], file: string, at: number): OutlineNode | null {
+  let best: TypeScriptNode | null = null;
+  const visit = (nodes: OutlineNode[]) => { for (const node of nodes) { const n = node as TypeScriptNode; if ((n.file ?? "") === file && n.path[0] === "@ts" && !n.path.includes("@caller") && n.kind !== "file" && n.source?.start >= at && (!best || n.source.start < best.source.start)) best = n; visit(n.children); } };
+  visit(outline);
+  return best;
+}
+
+/** Runtime sourcePath: @ts, module, UTF-8 start/end offsets, source SHA-256. */
+export async function locateTypeScriptCall(text: string, sourcePath: string[]): Promise<OutlineNode | null> {
+  if (sourcePath[0] !== "@ts" || sourcePath.length < 5) return null;
+  const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))), byte => byte.toString(16).padStart(2,"0")).join("");
+  if (digest !== sourcePath[4]) return null;
+  const bytes = new TextEncoder().encode(text), startByte=Number(sourcePath[2]), endByte=Number(sourcePath[3]);
+  if (!Number.isInteger(startByte) || !Number.isInteger(endByte) || startByte<0 || endByte>bytes.length || endByte<startByte) return null;
+  const decoder=new TextDecoder(), start=decoder.decode(bytes.slice(0,startByte)).length, end=decoder.decode(bytes.slice(0,endByte)).length;
+  const candidates:TypeScriptNode[]=[];
+  function visit(nodes:OutlineNode[]){for(const node of nodes){const n=node as TypeScriptNode;if(n.source.start<=start&&n.source.end>=end)candidates.push(n);visit(n.children);}}
+  visit(typescriptOutline(text,sourcePath[1]).outline);
+  return candidates.sort((a,b)=>(a.source.end-a.source.start)-(b.source.end-b.source.start))[0]??null;
+}
+
+export function addTypeScriptResponseRule(text:string, expected:string, node:OutlineNode, addition:import('./response-actions.ts').RequestAddition):{text:string;message:string} {
+  if(text!==expected)throw new Error('The file changed since this form opened. Reload before editing.');
+  const {root,syntax}=selected(text,node),call=callOf(syntax);
+  if(!call||!ts.isPropertyAccessExpression(call.expression))throw new Error('Select a structured request.');
+  const options=call.arguments[call.expression.name.text==='request'?2:1];
+  const key=addition.kind==='assert'?'check':'extract',current=value(options,key);
+  let expression:string;
+  if(addition.kind==='assert'){
+    if(current&&!ts.isArrayLiteralExpression(current)&&!ts.isObjectLiteralExpression(current))throw new Error('Computed checks must be edited as code.');
+    expression=current ? ts.isArrayLiteralExpression(current) ? `${current.getText(root).slice(0,-1)}${current.elements.length&&!current.elements.hasTrailingComma?',':''} ${JSON.stringify(addition.value)}]` : `[${current.getText(root)}, ${JSON.stringify(addition.value)}]` : JSON.stringify([addition.value]);
+  }else{
+    if(current&&(!ts.isObjectLiteralExpression(current)||current.properties.some(ts.isSpreadAssignment)))throw new Error('Computed extractors must be edited as code.');
+    let chosen=addition.name;
+    if(current&&ts.isObjectLiteralExpression(current)){let n=2;while(property(current,chosen))chosen=`${addition.name}${n++}`;}
+    expression=current&&ts.isObjectLiteralExpression(current)?`${current.getText(root).slice(0,-1)}${current.properties.length&&!current.properties.hasTrailingComma?',':''} ${JSON.stringify(chosen)}: ${JSON.stringify(addition.value)} }`:JSON.stringify({[chosen]:addition.value});
+  }
+  return {text:editTypeScriptProperty(text,expected,node,key,expression),message:`Added ${addition.label}`};
+}

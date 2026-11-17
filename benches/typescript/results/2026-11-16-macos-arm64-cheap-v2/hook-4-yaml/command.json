@@ -1,0 +1,1 @@
+["/Users/jvangaalen/git/breakingit/breaktest-rs/target/release/bt", "--format", "json", "run", "/Users/jvangaalen/git/breakingit/breaktest-rs/benches/typescript/results/2026-11-16-macos-arm64-cheap-v2/hook-4-yaml/plan.yaml", "--test", "many", "--workers", "2", "--quiet"]

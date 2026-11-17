@@ -6,6 +6,7 @@
 
 pub mod convert;
 pub mod jmx;
+pub mod k6;
 pub mod registry;
 pub mod report;
 
@@ -47,5 +48,32 @@ pub fn import(source: &Path, out: &Path) -> Result<Imported, String> {
         write(relative, bytes)?;
     }
     write("import-report.json", serde_json::to_string_pretty(&imported.report).map_err(|e| e.to_string())?.as_bytes())?;
+    Ok(imported)
+}
+
+/// Converts `source` into a new folder beside it (`folder_beside`) as a TypeScript project;
+/// returns the project's `breaktest.config.ts` with what was imported.
+pub fn import_typescript_beside(source: &Path) -> Result<(PathBuf, Imported), String> {
+    let out = folder_beside(source);
+    let imported = import_typescript(source, &out)?;
+    Ok((out.join("breaktest.config.ts"), imported))
+}
+
+/// Converts supported JMX semantics to a structured TypeScript project. Unsupported flow
+/// steps/hooks fail before creating the destination, preserving the original JMX untouched.
+pub fn import_typescript(source: &Path, out: &Path) -> Result<Imported, String> {
+    if out.exists() { return Err(format!("{} exists; give a new folder", out.display())); }
+    let read = jmx::read(source)?;
+    let name = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Imported".into());
+    let imported = convert(&read, source.parent(), &name);
+    let typescript = bt_recorder::typescript::from_yaml(&imported.yaml)?;
+    std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
+    std::fs::write(out.join("breaktest.config.ts"), typescript).map_err(|e| e.to_string())?;
+    for (relative, bytes) in &imported.files {
+        let path = out.join(relative);
+        if let Some(parent) = path.parent() { std::fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
+        std::fs::write(path, bytes).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(out.join("import-report.json"), serde_json::to_vec_pretty(&imported.report).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     Ok(imported)
 }

@@ -2,11 +2,11 @@
   import { onMount, tick, untrack } from "svelte";
   import { timed, measure } from "./lib/perf";
   import { reconcile, outlineMemory, moveInOutline, removeFromOutline, duplicateInOutline, insertInOutline, toggleInOutline } from "./lib/outline-edit";
-  import { backend, isPreview, nodeKey, fileNodes, type FileEntry, type Backend, type Checked, type EngineEvent, type ImportNote, type JmxImported, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
+  import { backend, isPreview, isDesktop, nodeKey, fileNodes, type FileEntry, type Backend, type Checked, type EngineEvent, type ImportNote, type JmxImported, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
   import { groupNotes, noteTarget } from "./lib/jmx-report";
-  import { newProjectFiles } from "./lib/new-project";
+  import { newTypeScriptProject } from "./lib/new-project";
   import { createIncluded, uninclude, type ManifestState } from "./lib/manifest-edit";
-  import { elements, moveNode, insertNode, insertFileOf, planLevel, toggleEnabled, canDisable, removeNode, duplicateNode, setDefaultProfile, newItemFile, type Placement } from "./lib/plan-edit";
+  import { elements, moveNode, insertNode, insertFileOf, planLevel, toggleEnabled, canDisable, tsContainer, TS_DISABLE, removeNode, duplicateNode, setDefaultProfile, newItemFile, type Placement } from "./lib/plan-edit";
   import Recordings from "./lib/Recordings.svelte";
   import PlanSearch from "./lib/PlanSearch.svelte";
   import FlagPanel from "./lib/FlagPanel.svelte";
@@ -27,6 +27,8 @@
   import Outline from "./lib/Outline.svelte";
   import { explorerKey } from "./lib/outline-nav";
   import Inspector from "./lib/Inspector.svelte";
+  import TypeScriptInspector from "./lib/TypeScriptInspector.svelte";
+  import { isTypeScript, moveTypeScriptStep, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, setDefaultTypeScriptProfile, duplicateTypeScriptProfile, extractTypeScriptTransaction, nodeFrom, nodeNear, locateTypeScriptCall, addTypeScriptResponseRule } from "./lib/typescript-plan";
   import Results from "./lib/Results.svelte";
   import ValidationPanel from "./lib/ValidationPanel.svelte";
   import ValidationView from "./lib/ValidationView.svelte";
@@ -299,7 +301,7 @@
   const lastSummary = $derived(runMode === "validate" ? validation.summary : summary);
 
   async function syncAgent() {
-    if (isPreview || !path) return;
+    if (!isDesktop || !path) return;
     await invoke("bridge_publish", { snapshot: snapshotNow() });
   }
   /** What the agent bridge sees: the plan, the file in the editor and its live text, and the
@@ -309,13 +311,13 @@
     return { path: plan, file: path, text, dirtyFiles, revision, selected, checked, validation: { samples: validation.samples.slice(-100), logs: (runMode === "validate" ? validation.logs : logs).slice(-100), summary: lastSummary, running, agent: agentRun, mode: runMode } };
   }
   $effect(() => {
-    if (isPreview || !path) return;
+    if (!isDesktop || !path) return;
     const snapshot = snapshotNow();
     const timer = setTimeout(() => { void invoke("bridge_publish", { snapshot }).catch(error => { message = String(error); }); }, 100);
     return () => clearTimeout(timer);
   });
   onMount(() => {
-    if (isPreview) return;
+    if (!isDesktop) return;
     let disposed = false;
     const removers: (() => void)[] = [];
     const keep = (off: () => void) => { if (disposed) off(); else removers.push(off); };
@@ -772,11 +774,11 @@
     else runMenu(id, "menu");
   }
   $effect(() => {
-    if (isPreview) return;
+    if (!isDesktop) return;
     void invoke("menu_recent", { items: recentPlans.map(({ name, path }) => ({ name, path })) }).catch(() => {});
   });
   $effect(() => {
-    if (isPreview) return;
+    if (!isDesktop) return;
     void invoke("menu_state", { hasPlan: path !== null, running, hasJmx: !!jmx }).catch(() => {});
   });
 
@@ -878,31 +880,35 @@
     catch (error) { message = String(error); }
   }
 
-  /** A new project: a folder with breaktest.yaml and a first flow. A folder that already is a
-   * project is opened instead. */
+  /** A new project: a folder with a breaktest.config.ts and a first flow. A folder that already
+   * is a project (a breaktest.config.ts, or an existing YAML project's breaktest.yaml) is opened
+   * instead, as it is. */
   async function newPlan() {
     if (!api) return;
     if (dirty && !(await save())) return;
     try {
       const folder = await api.pickFolder();
       if (!folder) return;
-      const manifest = `${folder}/breaktest.yaml`;
-      try { await api.readFile(manifest); await openPath(manifest); return; } catch { /* not a project yet */ }
-      const files = newProjectFiles(folder.split(/[\\/]/).pop() || "New test");
-      await api.save(`${folder}/flows/main.yaml`, files.flow);
-      await api.save(manifest, files.manifest);
+      let manifest = "";
+      for (const file of ["breaktest.config.ts", "breaktest.yaml"]) {
+        try { await api.readFile(`${folder}/${file}`); manifest = `${folder}/${file}`; break; } catch { /* not there */ }
+      }
+      if (!manifest) {
+        manifest = `${folder}/breaktest.config.ts`;
+        await api.save(manifest, newTypeScriptProject(folder.split(/[\\/]/).pop() || "New test"));
+      }
       await openPath(manifest);
     } catch (error) { message = String(error); }
   }
 
-  /** A plan in one YAML file, as before projects. */
+  /** A plan in one TypeScript file, without a project folder. */
   async function newSingleFilePlan() {
     if (!api) return;
     if (dirty && !(await save())) return;
     try {
-      const target = await api.pickSavePlan("untitled.yaml");
+      const target = await api.pickSavePlan("untitled.ts");
       if (!target) return;
-      await api.save(target, "version: 3\nname: New test\ntests:\n  load:\n    duration: 1m\n    flows:\n      - {flow: main, loops: 1}\nflows:\n  main:\n    steps: []\n");
+      await api.save(target, newTypeScriptProject("New test"));
       await openPath(target);
     } catch (error) { message = String(error); }
   }
@@ -912,7 +918,24 @@
     if (picked) await openPath(picked);
   }
 
+  /** A request, pause, transaction or parallel in a TypeScript flow: before or after a step, or
+   * at the end of a container. A step that is no container takes it after itself. */
+  function addTypeScript(target: OutlineNode, kind: string, placement: Placement) {
+    return queued(async () => {
+      try {
+        await editIn(target.file ?? "", target);
+        const added = addTypeScriptStep(text, checkedText!, target, kind, placement === "inside" && !tsContainer(target) ? "after" : placement);
+        await showEdit(added.text, null, undefined, nodeKey(target));
+        clearTimeout(checkTimer); await recheck();
+        const created = nodeFrom(checked.outline, target.file ?? "", added.at, added.kind);
+        if (created) await select(created, "scroll");
+        message = `Added ${kind === "think" ? "pause" : kind}`;
+      } catch (error) { message = String(error instanceof Error ? error.message : error); }
+    });
+  }
+
   async function add(target: OutlineNode | null, kind: string, placement: Placement) {
+    if (target?.path[0] === "@ts") return addTypeScript(target, kind, placement);
     if (root && (kind === "flow" || kind === "fragment" || kind === "headers")) return addFile(kind);
     try {
       // Tests, profiles and a single-file plan's flows are written in the plan file, also when
@@ -1018,6 +1041,15 @@
       try {
         if ((source.file ?? "") !== (target.file ?? "")) throw new Error("Items move within their own file.");
         await editIn(source.file ?? "", source, target);
+        if (source.path[0] === "@ts") {
+          const moved = moveTypeScriptStep(text, checkedText!, source, target, placement);
+          changed(moved.text);
+          await recheck();
+          // The step has another place in the tree now: the selection goes with it.
+          const landed = nodeFrom(checked.outline, source.file ?? "", moved.at, source.kind);
+          if (landed) await select(landed, "scroll");
+          message = `Moved ${source.label}`; return;
+        }
         const result = timed("moveNode", () => moveNode(text, source, target, placement));
         await showEdit(result.text, quickOutline(() => moveInOutline(checked.outline, source, target, placement, result.path)), { file: source.file, path: result.path }, nodeKey(source));
         message = `Moved ${source.label}`;
@@ -1058,6 +1090,14 @@
     return queued(async () => {
       try {
         await editIn(node.file ?? "", node);
+        if (node.path[0] === "@ts") {
+          const copied = node.kind === "profile" ? duplicateTypeScriptProfile(text, checkedText!, node) : duplicateTypeScriptStep(text, checkedText!, node);
+          await showEdit(copied.text, null, undefined, nodeKey(node));
+          clearTimeout(checkTimer); await recheck();
+          const copy = nodeFrom(checked.outline, node.file ?? "", copied.at, node.kind);
+          if (copy) await select(copy, "scroll");
+          message = `Duplicated ${node.label}`; return;
+        }
         const result = timed("duplicateNode", () => duplicateNode(text, node));
         const outline = quickOutline(() => duplicateInOutline(checked.outline, node, result.path));
         await showEdit(result.text, outline, outline ? { file: node.file, path: result.path } : undefined, nodeKey(node));
@@ -1070,6 +1110,7 @@
   }
 
   function toggleNode(node: OutlineNode) {
+    if (node.path[0] === "@ts") { message = TS_DISABLE; return Promise.resolve(); }
     return queued(async () => {
       try {
         await editIn(node.file ?? "", node);
@@ -1109,6 +1150,16 @@
         return;
       }
       await editIn(node.file ?? "", node);
+      if (node.path[0] === "@ts") {
+        const removed = removeTypeScriptStep(text, checkedText!, node);
+        await showEdit(removed.text, null, null, nodeKey(node));
+        clearTimeout(checkTimer); await recheck();
+        // The step that took its place, or the container, is selected.
+        const near = nodeNear(checked.outline, node.file ?? "", removed.at);
+        if (near) await select(near, "scroll");
+        offerUndo(`Removed ${node.label}`, "");
+        return;
+      }
       const next = timed("removeNode", () => removeNode(text, node));
       const outline = quickOutline(() => removeFromOutline(checked.outline, node));
       await showEdit(next, outline, null, nodeKey(node));
@@ -1117,9 +1168,31 @@
     } catch (error) { message = String(error); }
   }
 
+  /** Moves a transaction of a TypeScript flow into a function of its own. */
+  function extractItem(node: OutlineNode) {
+    return queued(async () => {
+      try {
+        await editIn(node.file ?? "", node);
+        const extracted = extractTypeScriptTransaction(text, checkedText!, node);
+        await showEdit(extracted.text, null, undefined, nodeKey(node));
+        clearTimeout(checkTimer); await recheck();
+        const call = nodeFrom(checked.outline, node.file ?? "", extracted.at, "call");
+        if (call) await select(call, "scroll");
+        message = `Extracted ${node.label} to a function`;
+      } catch (error) { message = String(error instanceof Error ? error.message : error); }
+    });
+  }
+
   async function makeDefaultProfile(node: OutlineNode) {
     try {
       await editIn(node.file ?? "", node);
+      if (node.path[0] === "@ts") {
+        await queued(async () => {
+          await showEdit(setDefaultTypeScriptProfile(text, checkedText!, node), null, undefined, nodeKey(node));
+          clearTimeout(checkTimer); await recheck();
+        });
+        message = `${node.label} is the default profile`; return;
+      }
       changed(setDefaultProfile(text, node.path[1])); clearTimeout(checkTimer); await recheck();
       message = `${node.label} is the default profile`;
     } catch (error) { message = String(error); }
@@ -1166,8 +1239,18 @@
     }catch(error){notes=[String(error)];}
   }
 
-  function navigateSample(sample:Sample) {
+  async function navigateSample(sample:Sample) {
     if(!sample.sourcePath)return;
+    if (sample.sourcePath[0] === "@ts") {
+      try {
+        const file = sample.sourcePath[1] === plan?.split(/[\\/]/).at(-1) ? "" : sample.sourcePath[1];
+        if (file !== activeFile) await switchFile(file);
+        const node = await locateTypeScriptCall(text, sample.sourcePath);
+        if (!node) { message = "The source changed since this run; validate again."; return; }
+        await select({ ...node, file });
+      } catch (error) { message = String(error); }
+      return;
+    }
     let target=sample.sourcePath;
     let node=findNode(checked.outline,planKey(target));
     while(!node&&target.length){target=target.slice(0,-1);node=findNode(checked.outline,planKey(target));}
@@ -1183,6 +1266,14 @@
       // The plan's files are found through the outline: it must be that of the text.
       for (let tries = 0; tries < 5 && !outlineCurrent(); tries++) { clearTimeout(checkTimer); await recheck(); }
       if (!outlineCurrent()) return { ok: false, message: "Wait for the outline to finish updating." };
+      if ("sourcePath" in target && target.sourcePath[0] === "@ts") {
+        const file = target.sourcePath[1] === plan?.split(/[\\/]/).at(-1) ? "" : target.sourcePath[1];
+        if(file!==activeFile)await switchFile(file);
+        const request=await locateTypeScriptCall(text,target.sourcePath);
+        if(!request)return {ok:false,message:PLAN_CHANGED};
+        if(edit.add){const result=addTypeScriptResponseRule(text,text,request,edit.add);changed(result.text);return {ok:true,message:result.message};}
+        await select({...request,file}); view="ui";return {ok:true,message:"Selected request"};
+      }
       const place = "sourcePath" in target ? planPlace(target.sourcePath) : { file: target.file, path: target.path };
       if (place.file !== activeFile) await switchFile(place.file);
       if (place.file !== activeFile) return { ok: false, message: PLAN_CHANGED };
@@ -1326,9 +1417,9 @@
     { id: "stop", title: "Stop", keys: `${mod}.`, run: stop },
     { id: "save", title: "Save", hint: "the file in the editor", keys: `${mod}S`, run: saveCurrent },
     { id: "open", title: "Open plan…", keys: `${mod}O`, run: open },
-    { id: "open-folder", title: "Open project folder…", hint: "a folder with breaktest.yaml", run: openFolder },
-    { id: "new-project", title: "New project…", hint: "a folder with breaktest.yaml and flows/", run: newPlan },
-    { id: "new-single-file", title: "New single-file plan…", run: newSingleFilePlan },
+    { id: "open-folder", title: "Open project folder…", hint: "a folder with breaktest.config.ts or breaktest.yaml", run: openFolder },
+    { id: "new-project", title: "New project…", hint: "a folder with breaktest.config.ts", run: newPlan },
+    { id: "new-single-file", title: "New single-file plan (.ts)…", run: newSingleFilePlan },
     { id: "import-har", title: "Import HAR…", hint: "create a plan from a recording", keys: `${mod}I`, run: () => (importing = true) },
     { id: "import-jmx", title: "Open JMeter plan (JMX)…", hint: "convert it to a plan beside the JMX", keys: `${mod}⇧I`, run: importJmx },
     { id: "correlation-rules", title: "Correlation rules…", hint: "built-in, your own and the project's", run: () => (rulesOpen = true) },
@@ -1356,7 +1447,7 @@
       if (event.shiftKey && event.key.toLowerCase() === "i") { event.preventDefault(); runMenu("import-jmx"); return; }
       if (event.altKey && event.code === "KeyS") { event.preventDefault(); runMenu("save-all"); return; }
       const actions: Record<string, string> = { s: "save", o: "open-plan", i: "import-har", k: "palette", p: "palette", e: "toggle-mode", r: "run", ".": "stop", Enter: "validate" };
-      if (event.key.toLowerCase() === "t" && !event.shiftKey && !event.altKey) { if (typing) return; event.preventDefault(); if (selected && canDisable(selected)) void toggleNode(selected); return; }
+      if (event.key.toLowerCase() === "t" && !event.shiftKey && !event.altKey) { if (typing) return; event.preventDefault(); if (selected && (canDisable(selected) || selected.path[0] === "@ts")) void toggleNode(selected); return; }
       const action = actions[event.key];
       if (action) {
         event.preventDefault();
@@ -1379,6 +1470,10 @@
     api.agents().then((found) => { agents = found; translator = found.includes("claude") ? "claude" : (found[0] ?? ""); }).catch(() => {});
     api.onEvent((event) => {
       if (event.type === "engine") engineInfo = `${event.path} · PID ${event.pid}`;
+      else if (event.type === "diagnostic") {
+        const line = `${event.name}: ${event.message}`;
+        if (runMode === "validate") queueValidation({ type: "log", line }); else logs.push(line);
+      }
       else if (runMode === "validate") queueValidation(event);
       else if (event.type === "tick") ticks.push(event);
       else if (event.type === "summary") summary = event;
@@ -1418,7 +1513,7 @@
       <button class:on={assistantOpen} onclick={() => assistantOpen = !assistantOpen}>Chat</button>
       <div class="modes" role="tablist">
         <button class:on={view === "ui"} onclick={() => (view = "ui")} role="tab" aria-selected={view === "ui"}>UI</button>
-        <button class:on={view === "yaml"} onclick={() => (view = "yaml")} role="tab" aria-selected={view === "yaml"}>YAML</button>
+        <button class:on={view === "yaml"} onclick={() => (view = "yaml")} role="tab" aria-selected={view === "yaml"}>{isTypeScript(path ?? "") ? "TypeScript" : "YAML"}</button>
       </div>
       <div class="joined">
         <button onclick={() => start(true)} disabled={running} title="Runs every flow once and shows each request in the validation window">Validate <kbd>{mod}↵</kbd></button>
@@ -1445,7 +1540,7 @@
 
   {#if path}
     <div class="run-settings">
-      <button onclick={inlineAllScripts} disabled={running} title="Embed all referenced JavaScript in this YAML plan">Inline all scripts</button>
+      <button onclick={inlineAllScripts} disabled={running || isTypeScript(path ?? "")} title="Embed all referenced JavaScript in this YAML plan">Inline all scripts</button>
       <button class:on={searchOpen} onclick={() => (searchOpen = !searchOpen)} title="Find and replace text in the plan ({mod}⇧F)">Search / Replace</button>
       <button class:on={flagsOpen} onclick={() => (flagsOpen ? (flagsOpen = false) : openFlags())} title="Highlight elements that match a pattern in the plan explorer">⚑ Flags{flagCount ? ` · ${flagCount}` : ""}</button>
       <span title={engineInfo || "Validate and Run launch the standalone bt process"}>{isPreview ? "Preview engine (simulated)" : engineInfo || "Standalone bt engine"}</span>
@@ -1497,16 +1592,16 @@
     <Workspace bind:this={workspace} showChat={assistantOpen}>
       {#snippet outline()}
         {#if flagsOpen}<FlagPanel bind:sets={flagSets} results={flagResults} selectedKey={selected ? nodeKey(selected) : null} kinds={flagKinds} manual={flags.length} onStep={stepToFlag} onClearManual={() => (flags = [])} onClose={() => (flagsOpen = false)} />{/if}
-        {#key plan}<Outline bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onDuplicate={duplicateItem} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? explorerKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onNew={newPlan} onToggleEnabled={toggleNode} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
+        {#key plan}<Outline bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onDuplicate={duplicateItem} onExtract={extractItem} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? explorerKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onNew={newPlan} onToggleEnabled={toggleNode} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
       {/snippet}
       {#snippet editor()}
         <div class="pane" class:hidden={!textView}>
           <Editor bind:this={yamlEditor} {text} file={path ?? ""} diagnostics={activeDiagnostics} onChange={(next) => { pendingLine = null; changed(next); }} project={editorProject} />
         </div>
-        {#if !textView}<div class="pane"><Inspector node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} api={api!} planPath={plan!} onEdit={changed} outline={checked.outline} planText={activeFile === "" ? text : others[plan!]?.text ?? ""} folder={base} files={(function all(list: FileEntry[]): string[] { return list.flatMap((f) => f.dir ? all(f.children) : [f.path]); })(files)} onOpenFile={(file) => void openFile(file)} onSelectPath={(target) => void selectPath(target)} onFilesChanged={() => void refreshFiles()} /></div>{/if}
+        {#if !textView}<div class="pane">{#if isTypeScript(path ?? "")}<TypeScriptInspector node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} onEdit={changed} api={api!} planPath={plan!} outline={checked.outline} />{:else}<Inspector node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} api={api!} planPath={plan!} onEdit={changed} outline={checked.outline} planText={activeFile === "" ? text : others[plan!]?.text ?? ""} folder={base} files={(function all(list: FileEntry[]): string[] { return list.flatMap((f) => f.dir ? all(f.children) : [f.path]); })(files)} onOpenFile={(file) => void openFile(file)} onSelectPath={(target) => void selectPath(target)} onFilesChanged={() => void refreshFiles()} />{/if}</div>{/if}
       {/snippet}
-      {#snippet chat()}<Assistant path={plan!} preview={isPreview} sync={syncAgent} onClose={()=>assistantOpen=false} onUndo={lastAgentEdit?.after===text ? ()=>{changed(lastAgentEdit!.before);lastAgentEdit=null;} : undefined} />{/snippet}
+      {#snippet chat()}<Assistant path={plan!} preview={!isDesktop} sync={syncAgent} onClose={()=>assistantOpen=false} onUndo={lastAgentEdit?.after===text ? ()=>{changed(lastAgentEdit!.before);lastAgentEdit=null;} : undefined} />{/snippet}
       {#snippet results()}<Results {api} {plan} onNavigate={navigateSample} onRequestEdit={editRequest} mode={dockMode} pending={NONE} phase="" running={running && runMode === "run"} samples={NONE} {ticks} {summary} {logs} {exitCode} />{/snippet}
     </Workspace>
     <footer class="status">
@@ -1758,7 +1853,7 @@
   .recent-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
   .recent-heading h2 { margin: 0; font-size: 14px; font-weight: 600; }
   .recent-heading > span { font-size: 12px; }
-  .recent ul { list-style: none; padding: 4px; margin: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); max-height: min(440px, 46vh); overflow-y: auto; }
+  .recent ul { list-style: none; padding: 4px; margin: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); max-height: min(440px, max(170px, 100vh - 520px)); overflow-y: auto; }
   .recent li { display: flex; align-items: center; border-radius: 8px; }
   .recent li:hover, .recent li:focus-within { background: var(--raised); }
   .recent-open { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; text-align: left; border: 0; background: transparent; padding: 10px 12px; }

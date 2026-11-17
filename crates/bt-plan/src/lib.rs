@@ -64,3 +64,5 @@ pub fn fragment_schema() -> serde_json::Value {
 }
 
 pub mod condition;
+
+pub mod typescript;

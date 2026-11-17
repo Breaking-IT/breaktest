@@ -1,0 +1,29 @@
+import type { Backend, EngineEvent } from "./backend.ts";
+/** Browser bridge uses the same command/argument contract as Tauri. */
+export async function httpBackend(): Promise<Backend | null> {
+  let session:{path:string|null;root:string};
+  try { const r=await fetch('/api/session'); if(!r.ok)return null; session=await r.json(); if(!('root' in session))return null; }catch{return null;}
+  const revisions=new Map<string,string>();
+  const command=async(name:string,args:unknown={})=>{const r=await fetch(`/api/${name}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(args)});const result=await r.json();if(!r.ok)throw new Error(result.error??`Command ${name} failed`);return result;};
+  const readFile=async(path:string)=>{const text=await command('read_file',{path});revisions.set(path,text);return text;};
+  const handlers=new Map<string,Set<(payload:any)=>void>>();let cursor=0,polling=false;
+  function listen(event:string,handler:(payload:any)=>void){if(!handlers.has(event))handlers.set(event,new Set());handlers.get(event)!.add(handler);if(!polling){polling=true;void poll();}}
+  async function poll(){while(polling){try{const r=await fetch(`/api/events?after=${cursor}`);if(r.ok){const batch=await r.json();cursor=batch.cursor;for(const e of batch.events??[])for(const handler of handlers.get(e.event)??[])handler(e.payload);}}catch{} await new Promise(resolve=>setTimeout(resolve,250));}}
+  const pick=(label:string,suggested='')=>Promise.resolve(window.prompt(label,suggested));
+  const target:Record<string,unknown>={
+    initialPath:async()=>session.path,pickPlan:()=>pick('Plan path',session.path??''),pickFolder:()=>pick('Project folder',session.root),pickSavePlan:(suggested:string)=>pick('Save plan as',suggested),
+    readFile,open:async(path:string)=>{const opened=await command('open_plan',{path});revisions.set(path,opened.text);return opened;},check:(plan:string,buffers:Record<string,string>)=>command('check_files',{plan,buffers}),
+    save:async(path:string,text:string)=>{await command('save_plan',{path,text,expected:revisions.get(path)??null});revisions.set(path,text);},
+    listFiles:(dir:string)=>command('list_files',{dir}),deleteFile:(path:string)=>command('delete_file',{path}),confirm:async(message:string)=>window.confirm(message),
+    start:(path:string,test:string|null,validate:boolean,csv:string|null,onError:string|null,thinkTime=false)=>command('start',{path,test,validate,csv,onError,thinkTime,insecure:false}),stop:()=>command('stop'),
+    onEvent:(handler:(event:EngineEvent)=>void)=>listen('bt-event',handler),onLog:(handler:(line:string)=>void)=>listen('bt-log',handler),onExit:(handler:(code:number|null)=>void)=>listen('bt-exit',handler),
+    readScript:(plan:string,reference:string)=>command('read_script',{plan,reference}),writeScript:(plan:string,reference:string,text:string,expected:string|null)=>command('write_script',{plan,reference,text,expected}),
+    pickCsv:()=>pick('CSV file path'),pickDataFile:()=>pick('Data file path'),pickHar:()=>pick('HAR file path'),pickJmx:()=>pick('JMX file path'),pickRules:()=>pick('Rules file path'),pickSaveScript:(plan:string)=>pick('Script path',plan.replace(/[^/]+$/,'scripts/script.ts')),
+    jmxImport:(path:string)=>command('jmx_import',{path}),harAnalyze:(path:string)=>command('har_analyze',{path}),harImport:(path:string,out:string,options:unknown)=>command('har_import',{path,out,options}),curlImport:(text:string,out:string,name:string)=>command('curl_import',{text,out,name}),
+    agents:()=>command('agent_list'),recordStart:(port:number,include:string,exclude:string)=>command('record_start',{port,include,exclude}),recordMark:(name:string)=>command('record_mark',{name}),recordStatus:()=>command('record_status'),recordStop:()=>command('record_stop'),recordCancel:()=>command('record_cancel'),
+    recordedRead:(plan:string,id:string)=>command('recorded_read',{plan,id}),recordedStatus:(plan:string,buffers:Record<string,string>)=>command('recorded_status',{plan,buffers}),recordedClean:(plan:string,buffers:Record<string,string>)=>command('recorded_clean',{plan,buffers}),
+    ruleFiles:(project:string|null)=>command('rules_files',{project}),rulesLoad:(project:string|null)=>command('rules_load',{project}),rulesSave:(scope:string,project:string|null,data:unknown)=>command('rules_save',{scope,project,data}),rulesTest:(rule:unknown,sample:string)=>command('rules_test',{rule,sample}),
+    harCorrelations:(path:string,options:unknown)=>command('har_correlations',{path,options}),harImportProject:(path:string,manifest:string,flow:string,options:unknown)=>command('har_import_project',{path,manifest,flow,options}),translateScript:(plan:string,file:string,language:string,agent:string)=>command('translate_script',{plan,file,language,agent}),
+  };
+  return target as unknown as Backend;
+}

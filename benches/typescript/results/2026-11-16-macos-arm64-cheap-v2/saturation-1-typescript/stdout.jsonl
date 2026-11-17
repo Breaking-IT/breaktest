@@ -1,0 +1,22 @@
+{"type":"phase","message":"Checking and compiling plan…"}
+{"type":"tick","seconds":1.029334,"users":64,"requests":93451,"errors":0,"rows":[{"kind":"request","name":"GET","count":91183,"errors":0,"avgMs":0.6863283177785332,"maxMs":2.904}]}
+{"type":"tick","seconds":2.052965542,"users":64,"requests":189225,"errors":0,"rows":[{"kind":"request","name":"GET","count":93669,"errors":0,"avgMs":0.6692855480468458,"maxMs":5.396}]}
+{"type":"tick","seconds":3.085740542,"users":64,"requests":285382,"errors":0,"rows":[{"kind":"request","name":"GET","count":92875,"errors":0,"avgMs":0.6745199246298789,"maxMs":5.23}]}
+{"type":"tick","seconds":4.111413917,"users":64,"requests":381410,"errors":0,"rows":[{"kind":"request","name":"GET","count":93763,"errors":0,"avgMs":0.6684857246461824,"maxMs":5.285}]}
+{"type":"tick","seconds":5.140795583,"users":64,"requests":476353,"errors":0,"rows":[{"kind":"request","name":"GET","count":92528,"errors":0,"avgMs":0.6773296947950891,"maxMs":5.028}]}
+{"type":"tick","seconds":6.154514417,"users":64,"requests":569172,"errors":0,"rows":[{"kind":"request","name":"GET","count":91774,"errors":0,"avgMs":0.6827688234140388,"maxMs":5.657}]}
+{"type":"tick","seconds":7.179311167,"users":64,"requests":664479,"errors":0,"rows":[{"kind":"request","name":"GET","count":92801,"errors":0,"avgMs":0.6755078285794334,"maxMs":5.471}]}
+{"type":"tick","seconds":8.202069333,"users":64,"requests":760472,"errors":0,"rows":[{"kind":"request","name":"GET","count":94389,"errors":0,"avgMs":0.6642803610590218,"maxMs":5.478}]}
+{"type":"tick","seconds":9.226654833,"users":64,"requests":854768,"errors":0,"rows":[{"kind":"request","name":"GET","count":92517,"errors":0,"avgMs":0.6773240377444145,"maxMs":5.476}]}
+{"type":"tick","seconds":10.257773625,"users":64,"requests":948395,"errors":0,"rows":[{"kind":"request","name":"GET","count":90802,"errors":0,"avgMs":0.6905039977093015,"maxMs":5.372}]}
+{"type":"tick","seconds":11.288021958,"users":64,"requests":1042854,"errors":0,"rows":[{"kind":"request","name":"GET","count":91907,"errors":0,"avgMs":0.6820735199712753,"maxMs":5.231}]}
+{"type":"tick","seconds":12.320239375,"users":64,"requests":1140376,"errors":0,"rows":[{"kind":"request","name":"GET","count":93188,"errors":0,"avgMs":0.6725819526119243,"maxMs":5.21}]}
+{"type":"tick","seconds":13.328712917,"users":64,"requests":1233195,"errors":0,"rows":[{"kind":"request","name":"GET","count":93583,"errors":0,"avgMs":0.6697088680636439,"maxMs":5.445}]}
+{"type":"tick","seconds":14.351585208,"users":64,"requests":1327283,"errors":0,"rows":[{"kind":"request","name":"GET","count":91125,"errors":0,"avgMs":0.6873635445816186,"maxMs":5.519}]}
+{"type":"tick","seconds":15.375414167,"users":64,"requests":1423421,"errors":0,"rows":[{"kind":"request","name":"GET","count":94836,"errors":0,"avgMs":0.6608578387953942,"maxMs":5.314}]}
+{"type":"tick","seconds":16.396709,"users":64,"requests":1519411,"errors":0,"rows":[{"kind":"request","name":"GET","count":93899,"errors":0,"avgMs":0.6671596396127755,"maxMs":5.349}]}
+{"type":"tick","seconds":17.434513625,"users":64,"requests":1616547,"errors":0,"rows":[{"kind":"request","name":"GET","count":93724,"errors":0,"avgMs":0.6689422346464086,"maxMs":5.145}]}
+{"type":"tick","seconds":18.454841167,"users":64,"requests":1712327,"errors":0,"rows":[{"kind":"request","name":"GET","count":94343,"errors":0,"avgMs":0.6648107225761317,"maxMs":5.242}]}
+{"type":"tick","seconds":19.4878075,"users":64,"requests":1808863,"errors":0,"rows":[{"kind":"request","name":"GET","count":92928,"errors":0,"avgMs":0.6743842975206611,"maxMs":5.161}]}
+{"type":"tick","seconds":20.520847333,"users":64,"requests":1906746,"errors":0,"rows":[{"kind":"request","name":"GET","count":94494,"errors":0,"avgMs":0.6639217833936547,"maxMs":5.16}]}
+{"type":"summary","seconds":21.523690625,"requests":2000000,"errors":0,"scriptErrors":0,"rows":[{"kind":"request","name":"GET","count":2000000,"errors":0,"avgMs":0.6727746555,"p50Ms":0.643,"p95Ms":0.866,"p99Ms":0.946,"maxMs":5.659,"perSecond":92920.86728272233,"reasons":{}}],"startupMs":6.682125,"csv":null,"written":null}

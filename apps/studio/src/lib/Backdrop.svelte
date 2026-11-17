@@ -1,5 +1,5 @@
 <script lang="ts">
-  // The start screen's backdrop: the BreakTest mark in motion. Bars grow like a rising
+  // The start screen's mark, above its title: the BreakTest mark in motion. Bars grow like a rising
   // chart; the hammer comes down on top of them three times, each blow pressing the chart
   // lower, until it lies flat; then the hammer lifts and the chart grows again.
   //
@@ -50,21 +50,21 @@
 </div>
 
 <style>
+  /* The mark stands above the title, in the flow of the start screen: nothing covers it, and
+     it leaves the screen when the window is too low for it and the list below. */
   .backdrop {
-    position: absolute;
-    inset: 0;
+    position: relative;
+    flex: none;
+    width: 300px;
+    height: 150px;
     overflow: hidden;
     pointer-events: none;
-    opacity: 0.2;
+    opacity: 0.85;
   }
 
-  :global(:root[data-theme="light"]) .backdrop {
-    opacity: 0.26;
-  }
-
-  @media (prefers-color-scheme: light) {
-    :global(:root:not([data-theme="dark"])) .backdrop {
-      opacity: 0.26;
+  @media (max-height: 620px) {
+    .backdrop {
+      display: none;
     }
   }
 
@@ -74,7 +74,7 @@
     top: 50%;
     width: 460px;
     height: 280px;
-    transform: translate(-50%, -42%) scale(1.75);
+    transform: translate(-50%, -50%) scale(0.52);
   }
 
   .stage * {

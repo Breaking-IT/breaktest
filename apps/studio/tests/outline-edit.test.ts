@@ -172,3 +172,15 @@ test('a check that cannot read the plan does not cost the rows their identities'
   const uids = flat(back).map((n) => n.uid);
   assert.equal(new Set(uids).size, uids.length, 'row identities stay unique');
 });
+
+test('reconcile never keeps a TypeScript item of an older text', async () => {
+  const { typescriptOutline } = await import('../src/lib/typescript-plan.ts');
+  const before = 'import { defineProject } from "breaktest";\nexport default defineProject({ profiles: { a: { http: { baseUrl: "https://a.example" } } } });\n';
+  const after = before.replace('" }', '", maxConnectionsPerHost: 8 }');
+  const first = reconcile([], typescriptOutline(before).outline), next = reconcile(first, typescriptOutline(after).outline);
+  const profile = (nodes: typeof first) => nodes.find((n) => n.kind === 'profile') as (typeof first)[number] & { source: { revision: string } };
+  assert.notEqual(profile(next), profile(first));
+  assert.equal(profile(next).uid, profile(first).uid);
+  assert.notEqual(profile(next).source.revision, profile(first).source.revision);
+  assert.equal(reconcile(next, typescriptOutline(after).outline), next);
+});
