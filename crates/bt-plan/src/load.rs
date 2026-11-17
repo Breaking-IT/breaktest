@@ -19,7 +19,7 @@ pub type Buffers = HashMap<PathBuf, String>;
 
 /// The manifest of a project folder, or the path itself when it is a file.
 pub fn resolve(path: &Path) -> PathBuf {
-    if path.is_dir() { path.join(MANIFEST) } else { path.to_path_buf() }
+    if path.is_dir() { let ts = path.join(crate::typescript::MANIFEST); if ts.is_file() { ts } else { path.join(MANIFEST) } } else { path.to_path_buf() }
 }
 
 /// Whether this plan file is the manifest of a project folder.
@@ -43,6 +43,8 @@ pub struct FileInfo {
 
 /// A plan with its included files and everything found wrong with it so far.
 pub struct Loaded {
+    /// Required runtime-only secret binding names; never configuration values.
+    pub required_secrets: Vec<String>,
     pub plan: Option<Plan>,
     /// `files[0]` is the plan file.
     pub files: Vec<FileInfo>,
@@ -86,6 +88,26 @@ pub struct FileRef {
 }
 
 impl Loaded {
+    pub(crate) fn empty_for(path: &Path) -> Self {
+        Self {
+            required_secrets: vec![],
+            plan: None,
+            files: vec![FileInfo {
+                path: path.into(),
+                source: None,
+            }],
+            fragments: IndexMap::new(),
+            diagnostics: vec![],
+            root: None,
+            origins: vec![],
+            unreadable: vec![],
+            buffers: Buffers::new(),
+            skipped: vec![],
+            references: vec![],
+        }
+    }
+
+
     pub fn has_errors(&self) -> bool {
         self.diagnostics.iter().any(|d| d.severity == Severity::Error)
     }
@@ -332,8 +354,19 @@ pub fn load_text(path: &Path, text: Option<&str>) -> Loaded {
 /// Loads a plan or project folder; files in `buffers` are read from there instead of disk.
 pub fn load_buffers(path: &Path, buffers: Buffers) -> Loaded {
     let path = resolve(path);
+    if crate::typescript::is_typescript(&path) {
+        return match crate::typescript::prepare_buffers(&path, buffers) {
+            Ok(project) => project.static_loaded(),
+            Err(diagnostics) => {
+                let mut loaded = Loaded::empty_for(&path);
+                loaded.diagnostics = diagnostics;
+                loaded
+            }
+        };
+    }
+
     let buffers = buffers.into_iter().map(|(p, t)| (normalise(&p), t)).collect();
-    let mut loaded = Loaded { plan: None, files: Vec::new(), fragments: IndexMap::new(), diagnostics: Vec::new(), root: None, origins: Vec::new(), unreadable: Vec::new(), buffers, skipped: Vec::new(), references: Vec::new() };
+    let mut loaded = Loaded { required_secrets: vec![], plan: None, files: Vec::new(), fragments: IndexMap::new(), diagnostics: Vec::new(), root: None, origins: Vec::new(), unreadable: Vec::new(), buffers, skipped: Vec::new(), references: Vec::new() };
     // A plan archive opens at its entry plan (a packed project at its manifest).
     let path = match crate::archive::entry_path(&path) {
         Ok(entry) => entry,
@@ -343,6 +376,33 @@ pub fn load_buffers(path: &Path, buffers: Buffers) -> Loaded {
             return loaded;
         }
     };
+    if path.file_name().and_then(|s| s.to_str()) == Some("breaktest.resolved.json") {
+        let metadata = path.with_file_name("breaktest.project.json");
+        if crate::archive::is_file(&metadata) {
+            match crate::archive::read(&metadata)
+                .map_err(|e| e.to_string())
+                .and_then(|bytes| {
+                    let value: serde_json::Value =
+                        serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                    serde_json::from_value::<Vec<String>>(
+                        value
+                            .get("requiredSecretBindings")
+                            .cloned()
+                            .unwrap_or(serde_json::json!([])),
+                    )
+                    .map_err(|e| e.to_string())
+                }) {
+                Ok(names) => loaded.required_secrets = names,
+                Err(message) => loaded.report(
+                    Severity::Error,
+                    "archive",
+                    0,
+                    &[],
+                    format!("invalid TypeScript package metadata: {message}"),
+                ),
+            }
+        }
+    }
     let root = is_manifest(&path).then(|| normalise(path.parent().unwrap_or(Path::new(""))));
     loaded.root = root.clone();
     let root_file = loaded.open(&path);

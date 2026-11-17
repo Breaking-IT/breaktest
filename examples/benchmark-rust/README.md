@@ -70,3 +70,28 @@ checking the Luhn checksum, per-call generation, and outgoing request body:
 ```sh
 cargo test -p bt-engine --test benchmark_reference
 ```
+
+## TypeScript counterpart
+
+`breaktest.config.ts` now imports `purchase.ts` and the typed card generator. The counterpart
+retains all 97 requests, 11 transactions and 20 parallel groups with their original limits.
+The card value is generated before constructing the payment request, so the script no
+longer needs to mutate an already prepared body. Generated expiry/CVV remain unused in
+the payment body, matching the reference. The quote response is explicitly retained and
+read with `response.text()` in `after`; other responses use native checks/extraction.
+
+```sh
+bt check examples/benchmark-rust --typecheck
+bt validate examples/benchmark-rust --test purchase --param HTTP_VERSION=2
+```
+
+These validation commands send traffic to the demo site, including simulated order creation;
+the migration checks themselves were offline. `HTTP_VERSION` accepts `auto`, `1.1`, `2`, or
+`3`. `--param baseUrl=...` changes the destination. Configuration `env()` reads explicit
+`--param`/`--params` inputs, not ambient OS environment variables; those inputs are serialized
+and must not contain secrets. The demo credentials remain example data from the reference.
+
+The TypeScript think times use native seeded `vu.sleep({ random: { min: "2500ms",
+max: "7500ms" } })` over the same interval. No external replay or performance parity is
+claimed for this counterpart. The YAML variants and historical validation evidence above
+are retained unchanged and remain the baseline for exact reference comparisons.

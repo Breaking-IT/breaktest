@@ -570,7 +570,10 @@ pub fn import(har_path: &std::path::Path, out: &std::path::Path, options: &Optio
 
 /// Writes a converted plan to `out` and its files next to it.
 pub fn write(out: &std::path::Path, converted: &Converted) -> Result<(), String> {
+    let text = if out.extension().is_some_and(|ext| ext == "ts") { crate::typescript::from_yaml(&converted.yaml)? } else { converted.yaml.clone() };
     let dir = out.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+    // A project folder made for this plan may not exist yet.
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     for (relative, bytes) in &converted.files {
         let target = dir.join(relative);
         if let Some(parent) = target.parent() {
@@ -578,7 +581,7 @@ pub fn write(out: &std::path::Path, converted: &Converted) -> Result<(), String>
         }
         std::fs::write(&target, bytes).map_err(|e| format!("cannot write {}: {e}", target.display()))?;
     }
-    std::fs::write(out, &converted.yaml).map_err(|e| format!("cannot write {}: {e}", out.display()))
+    std::fs::write(out, &text).map_err(|e| format!("cannot write {}: {e}", out.display()))
 }
 
 /// The requests an import keeps, in order, with notes on what it leaves out.

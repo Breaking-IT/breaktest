@@ -15,6 +15,8 @@
   import { breaktestVariables } from "./yaml-variables";
   import { planCompletion } from "./yaml-complete";
   import { yaml } from "@codemirror/lang-yaml";
+  import { javascript } from "@codemirror/lang-javascript";
+  import { isTypeScript } from "./typescript-plan";
   import { setDiagnostics, type Diagnostic as Mark } from "@codemirror/lint";
   import { unfoldAll, HighlightStyle, syntaxHighlighting } from "@codemirror/language";
   import { tags } from "@lezer/highlight";
@@ -50,6 +52,8 @@
   /** Marks a change of the text made from outside the editor. */
   const external = Annotation.define<boolean>();
   const indentation = new Compartment();
+  const language = new Compartment();
+  const syntaxFor = () => isTypeScript(file) ? [javascript({typescript:true})] : [yaml(), breaktestVariables, yamlNavigation(() => project), namedYamlFolding, Prec.high(keymap.of(yamlIndentKeys))];
   const unitFor = (doc: string) => indentUnit.of(" ".repeat(indentWidth(doc)));
   // Names from the other files of the project, refreshed in the background for completion.
   const projectIndex = indexCache(() => project);
@@ -103,17 +107,13 @@
         doc: text,
         extensions: [
           basicSetup,
-          yaml(),
-          breaktestVariables,
+          language.of(syntaxFor()),
           autocompletion({ override: [planCompletion(() => ({
             file: project?.file,
             names: (kind) => kind === "file" ? (project?.files ?? []) : known ? namesOf(known, kind) : [],
             variables: () => known ? namesOf(known, "variable") : [],
           }))] }),
-          yamlNavigation(() => project),
           indentation.of(unitFor(text)),
-          Prec.high(keymap.of(yamlIndentKeys)),
-          namedYamlFolding,
           hideRecordingIds(showIds),
           theme,
           syntaxHighlighting(colours),
@@ -126,7 +126,7 @@
             const doc = update.state.doc.toString();
             // Text set from outside is the app's already.
             if (!update.transactions.some((tr) => tr.annotation(external))) onChange(doc);
-            if (project) refreshKnown(doc);
+            if (project && !isTypeScript(file)) refreshKnown(doc);
           }),
         ],
       }),
@@ -155,6 +155,7 @@
       const next = switchFile(states, shownFile, view.state, target, text, fresh);
       shownFile = target;
       view.setState(next.state);
+      view.dispatch({ effects: language.reconfigure(syntaxFor()) });
       view.dispatch({ effects: setShowRecordingIds.of(showIds) });
       if (next.change) view.dispatch({ changes: next.change, annotations: external.of(true) });
       return;
@@ -168,7 +169,7 @@
     timed("editor-update", () => view!.dispatch({ changes: change, effects, annotations }));
   });
 
-  $effect(() => { if (view && project) refreshKnown(view.state.doc.toString()); });
+  $effect(() => { if (view && project && !isTypeScript(file)) refreshKnown(view.state.doc.toString()); });
 
   $effect(() => {
     if (!view) return;
@@ -191,7 +192,7 @@
   export function goToLine(line: number, focus = true) {
     if (!view || line < 1) return;
     const target = view.state.doc.line(Math.min(line, view.state.doc.lines));
-    view.dispatch({ selection: { anchor: target.from }, effects: [...revealLine(view.state, target.from), EditorView.scrollIntoView(target.from, { y: "center" })] });
+    view.dispatch({ selection: { anchor: target.from }, effects: [...(isTypeScript(file) ? [] : revealLine(view.state, target.from)), EditorView.scrollIntoView(target.from, { y: "center" })] });
     if (focus) view.focus();
   }
 
@@ -223,13 +224,15 @@
 </script>
 
 <div class="yaml-editor">
-  <div class="fold-toolbar" aria-label="YAML folding">
+  <div class="fold-toolbar" aria-label={isTypeScript(file) ? "Source tools" : "YAML folding"}>
     <button class="ghost" onclick={() => {if(view)openSearchPanel(view);}}>Find / Replace</button>
-    <button class="ghost" onclick={() => { if (view) { unfoldAll(view); view.dispatch({ effects: collapseNamed(view.state) }); } }}>Collapse all</button>
-    <button class="ghost" onclick={() => { if (view) { unfoldAll(view); view.dispatch({ effects: collapseNamed(view.state, true) }); } }}>Collapse requests</button>
+    {#if !isTypeScript(file)}
+    <button class="ghost" disabled={isTypeScript(file)} onclick={() => { if (view) { unfoldAll(view); view.dispatch({ effects: collapseNamed(view.state) }); } }}>Collapse all</button>
+    <button class="ghost" disabled={isTypeScript(file)} onclick={() => { if (view) { unfoldAll(view); view.dispatch({ effects: collapseNamed(view.state, true) }); } }}>Collapse requests</button>
     <button class="ghost" onclick={() => { if (view) unfoldAll(view); }}>Expand all</button>
     <label class="toggle" title="Requests imported from a HAR keep the id of their recording (rec: …). Hidden ids stay in the file."><input type="checkbox" checked={showIds} onchange={toggleIds} /> Show recording ids</label>
     <span>Collapsed steps keep their names</span>
+    {/if}
   </div>
   <div class="editor" bind:this={host}></div>
 </div>

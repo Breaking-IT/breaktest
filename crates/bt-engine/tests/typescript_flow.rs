@@ -1,0 +1,915 @@
+//! TypeScript async flow runtime parity against an in-process HTTP server.
+//!
+//! Most checks run inside the scripts: `check(condition, what)` fails the step with `what`,
+//! which shows up in the summary's error reasons.
+
+use bt_engine::{Options, Summary};
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::{Response, service::service_fn};
+use hyper_util::rt::TokioIo;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+/// `check` for inline scripts.
+
+struct Fixture {
+    dir: PathBuf,
+    loaded: bt_plan::load::Loaded,
+    /// Path and Cookie header of every request the server saw.
+    seen: Arc<Mutex<Vec<(String, String)>>>,
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn respond(path: &str) -> hyper::Response<Full<Bytes>> {
+    let mut response = Response::builder();
+    let body: &'static [u8] = match path {
+        "/xml" => b"<shop><item id=\"1\" kind=\"book\"><name>Dune</name><price>9.50</price></item><item id=\"2\"><name>Emma</name><price>4</price></item></shop>",
+        "/json" => {
+            response = response.header("content-type", "application/json").header("x-trace", "abc").header("x-multi", "a").header("x-multi", "b");
+            br##"{"order": {"id": 42, "lines": [1, 2]}}"##
+        }
+        "/login" => {
+            response = response.header("set-cookie", "session=s3cr3t; Path=/");
+            b"welcome"
+        }
+        "/missing" => {
+            response = response.status(404);
+            b"no"
+        }
+        _ => b"ok",
+    };
+    response.body(Full::new(Bytes::from_static(body))).unwrap()
+}
+
+fn fixture(body: &str) -> Fixture {
+    fixture_with("", body)
+}
+
+/// `defaults` holds more of the profile than the base URL, for example `scripts: {timeout: 1s}, `.
+fn fixture_with(defaults: &str, body: &str) -> Fixture {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                tx.send(listener.local_addr().unwrap()).unwrap();
+                loop {
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let log = log.clone();
+                    tokio::spawn(async move {
+                        let _ = hyper_util::server::conn::auto::Builder::new(
+                            hyper_util::rt::TokioExecutor::new(),
+                        )
+                        .serve_connection(
+                            TokioIo::new(stream),
+                            service_fn(move |r: hyper::Request<hyper::body::Incoming>| {
+                                let cookie = r
+                                    .headers()
+                                    .get("cookie")
+                                    .and_then(|v| v.to_str().ok())
+                                    .unwrap_or("")
+                                    .to_owned();
+                                log.lock().unwrap().push((r.uri().to_string(), cookie));
+                                let slow = r.uri().path() == "/slow";
+                                let response = respond(r.uri().path());
+                                let echo = if r.uri().path() == "/echo" { Some(r.into_body()) } else { None };
+                                async move {
+                                    if slow {
+                                        tokio::time::sleep(std::time::Duration::from_secs(10))
+                                            .await;
+                                    }
+                                    let response = if let Some(body) = echo {
+                                        Response::builder().header("content-type", "application/json")
+                                            .body(Full::new(body.collect().await.unwrap().to_bytes())).unwrap()
+                                    } else { response };
+                                    Ok::<_, std::convert::Infallible>(response)
+                                }
+                            }),
+                        )
+                        .await;
+                    });
+                }
+            })
+    });
+    let dir = std::env::temp_dir().join(format!(
+        "bt-wp6-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    // These plans go on after a failed step, as the checks in their scripts expect.
+    let body = body.replace("  main:\n", "  main:\n    onError: continue\n");
+    let yaml = format!(
+        "version: 3\nname: Script API\nprofiles: {{local: {{{defaults}http: {{baseUrl: 'http://{}'}}}}}}\n{body}",
+        rx.recv().unwrap()
+    );
+    let path = dir.join("plan.yaml");
+    std::fs::write(&path, &yaml).unwrap();
+    let loaded = bt_plan::check(&path);
+    assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
+    Fixture { dir, loaded, seen }
+}
+
+fn run(f: &Fixture) -> Summary {
+    let options = Options {
+        test: Some("test".into()),
+        workers: Some(1),
+        insecure: false,
+        validate: false,
+        quiet: true,
+        writer: None,
+        events: false,
+        csv: None,
+        stop: None,
+    };
+    bt_engine::run(Arc::new(bt_engine::compile(&f.loaded).unwrap()), &options).unwrap()
+}
+
+/// Every error reason of the run, for assertion messages.
+fn reasons(s: &Summary) -> Vec<String> {
+    s.entries
+        .iter()
+        .flat_map(|((_, name), stats)| stats.reasons.keys().map(move |r| format!("{name}: {r}")))
+        .collect()
+}
+
+fn assert_clean(s: &Summary) {
+    assert_eq!(s.errors(), 0, "{:#?}", reasons(s));
+    assert_eq!(s.script_errors, 0, "script failures");
+}
+
+fn paths(f: &Fixture) -> Vec<String> {
+    f.seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect()
+}
+
+fn js(code: &str) -> Fixture {
+    let code = format!("\"use flow\";\nasync function main(vu) {{\n{code}\n}}\n")
+        .replace('\n', "\n            ");
+    fixture(&format!(
+        "flows:\n  main:\n    steps:\n      - script:\n          inline: |\n            {code}\ntests: {{test: {{duration: 1m, flows: [{{flow: main, loops: 1}}]}}}}\n"
+    ))
+}
+#[test]
+fn native_requests_parallel_extraction_and_after() {
+    let f = js(r#"
+        await vu.transaction("checkout", async () => {
+            const [a,b] = await vu.parallel([
+                () => vu.get('/json', {extract:{id:{jsonpath:'$.order.id'}}, check:{status:200}, after(r,s){ if(r.extracted.id!=='42') s.fail('bad id'); }}),
+                () => vu.get('/login', {check:{status:200}}),
+            ], {concurrency:2});
+            if(a.extracted.id !== '42' || b.status !== 200) throw new Error('bad results');
+            await vu.post('/done', {json:{id:a.extracted.id},check:{status:200}});
+        });
+    "#);
+    let s = run(&f);
+    assert_clean(&s);
+    assert_eq!(paths(&f).len(), 3);
+}
+#[test]
+fn after_fails_original_sample_and_body_is_explicit() {
+    let f = js(r#"
+        await vu.get('/json',{name:'manual',response:'keep',after(r,s){
+            if(r.json().order.id!==42) throw new Error('bad body');
+            if(r.json()!==r.json()) throw new Error('body not cached');
+            s.fail('manual failure');
+        }});
+        await vu.get('/json',{name:'unretained',after(r,s){r.text();}});
+        await vu.get('/done');
+    "#);
+    let s = run(&f);
+    assert_eq!(s.errors(), 2, "{:?}", reasons(&s));
+    assert_eq!(paths(&f).len(), 3);
+    assert!(reasons(&s).iter().any(|r| r.contains("manual failure")));
+    assert!(
+        reasons(&s)
+            .iter()
+            .any(|r| r.contains("BodyUnavailableError"))
+    );
+}
+#[test]
+fn parallel_transactions_have_independent_parentage() {
+    let f = js(r#"
+        await vu.parallel([
+            () => vu.transaction('left',async()=>{await vu.get('/json',{name:'left-request'});await vu.get('/done');}),
+            () => vu.transaction('right',async()=>{await vu.get('/login',{name:'right-request'});}),
+        ]);
+    "#);
+    assert_clean(&run(&f));
+    assert_eq!(paths(&f).len(), 3);
+}
+#[test]
+fn rejects_async_after_before_sending_request() {
+    let f = js(r#"
+        let caught=false;
+        try { await vu.get('/json',{after:async()=>{}}); } catch(e) { caught=true; }
+        if(!caught) throw new Error('async hook accepted');
+        await vu.get('/done');
+    "#);
+    assert_clean(&run(&f));
+    assert_eq!(paths(&f), vec!["/done"]);
+}
+#[test]
+fn explicit_sleep_and_standard_promises() {
+    let f = js(r#"
+        await Promise.resolve();
+        await vu.sleep('1ms');
+        await Promise.all([vu.get('/json'),vu.get('/done')]);
+    "#);
+    assert_clean(&run(&f));
+    assert_eq!(paths(&f).len(), 2);
+}
+
+#[test]
+fn validation_events_include_dynamic_extractions_without_panicking() {
+    let f = js(
+        r#"await vu.get('/json',{extract:{id:{jsonpath:'$.order.id'}},check:{equals:'42',in:{variable:'id'}}});"#,
+    );
+    let options = Options {
+        test: Some("test".into()),
+        workers: Some(1),
+        insecure: false,
+        validate: true,
+        quiet: true,
+        writer: None,
+        events: true,
+        csv: None,
+        stop: None,
+    };
+    let summary =
+        bt_engine::run(Arc::new(bt_engine::compile(&f.loaded).unwrap()), &options).unwrap();
+    assert_clean(&summary);
+    assert_eq!(paths(&f).len(), 1);
+}
+
+fn js_module(source: &str) -> Fixture {
+    let code = format!("\"use flow\";\n{source}\n").replace('\n', "\n            ");
+    fixture(&format!(
+        "flows:\n  main:\n    steps:\n      - script:\n          inline: |\n            {code}\ntests: {{test: {{duration: 1m, flows: [{{flow: main, loops: 2}}]}}}}\n"
+    ))
+}
+#[test]
+fn state_setup_teardown_and_expired_response_handles() {
+    let f = js_module(
+        r#"
+        async function main(vu) {
+            if(vu.state.count>0) {
+                let expired=false;try{vu.state.previous.text();}catch(e){expired=String(e).includes('ResponseExpired');}
+                if(!expired) throw new Error('previous response survived its iteration');
+            }
+            vu.state.previous=await vu.get('/json',{response:'keep'});
+            vu.state.previous.json();
+            vu.state.count++;
+        }
+        main.__options={onError:'continue',state:()=>({count:0}),
+            setup:async vu=>{await vu.get('/setup');},
+            teardown:async vu=>{if(vu.state.count!==2)throw new Error('lost state');await vu.get('/teardown');}};
+    "#,
+    );
+    assert_clean(&run(&f));
+    assert_eq!(paths(&f), vec!["/setup", "/json", "/json", "/teardown"]);
+}
+#[test]
+fn retry_last_buffers_failed_attempt_and_restores_transaction() {
+    let f = js(r#"
+        let count=0;
+        await vu.transaction('retried',async()=>{
+            const result=await vu.retry({times:1,report:'last'},async()=>{
+                count++;await vu.get(count===1?'/missing':'/json',{name:'attempt'});return 42;
+            });
+            if(!result.ok || result.value!==42) throw new Error('retry result');
+        });
+    "#);
+    let s = run(&f);
+    assert_clean(&s);
+    assert_eq!(paths(&f), vec!["/missing", "/json"]);
+}
+#[test]
+fn unknown_native_checks_are_rejected_instead_of_ignored() {
+    let f = js(r#"
+        let rejected=false;try{await vu.get('/json',{check:{invented:true}});}catch(e){rejected=true;}
+        if(!rejected)throw new Error('unknown check accepted');
+        await vu.get('/done');
+    "#);
+    assert_clean(&run(&f));
+    assert_eq!(paths(&f), vec!["/done"]);
+}
+#[test]
+fn background_join_and_shared_user_state() {
+    let f = js(r#"
+        vu.state.ready=false;
+        const branch=await vu.background({key:'fetch',onIterationEnd:'wait'},async bg=>{
+            await bg.get('/json');bg.state.ready=true;
+        });
+        await vu.get('/login');await branch.join();
+        if(!vu.state.ready)throw new Error('background state not shared');
+        await vu.get('/done');
+    "#);
+    assert_clean(&run(&f));
+    assert_eq!(paths(&f).len(), 3);
+}
+#[test]
+fn csv_rows_have_explicit_user_scope() {
+    let f = js(r#"
+        const a=vu.csv('customers.csv',{sharing:'user'});
+        const b=vu.csv('customers.csv',{sharing:'user'});
+        if(a.name!=='Alice'||b.name!=='Bob')throw new Error('CSV order');
+        await vu.get('/done');
+    "#);
+    std::fs::write(
+        f.dir.join("customers.csv"),
+        "name,email\nAlice,a@example.test\nBob,b@example.test\n",
+    )
+    .unwrap();
+    assert_clean(&run(&f));
+    assert_eq!(paths(&f), vec!["/done"]);
+}
+#[test]
+fn after_cannot_schedule_deferred_javascript() {
+    let f = js(r#"
+        await vu.get('/json',{after(r,s){Promise.resolve().then(()=>{throw new Error('escaped');});}});
+        await vu.get('/should-not-run');
+    "#);
+    let s = run(&f);
+    assert!(s.errors() > 0);
+    assert!(!paths(&f).contains(&"/should-not-run".to_owned()));
+}
+
+#[test]
+fn response_ok_reflects_final_after_verdict() {
+    let f = js(
+        r#"const r=await vu.get('/json',{after(r,s){s.fail('manual');}});if(r.ok)await vu.get('/stale');"#,
+    );
+    let s = run(&f);
+    assert_eq!(s.errors(), 1);
+    assert_eq!(paths(&f), vec!["/json"]);
+}
+#[test]
+fn transaction_drains_unawaited_children_and_fails() {
+    let f = js(
+        r#"try{await vu.transaction('parent',async()=>{vu.get('/json');});}catch(e){} await vu.get('/done');"#,
+    );
+    let s = run(&f);
+    assert!(
+        s.entries
+            .iter()
+            .any(|((_, name), stats)| name == "parent" && stats.errors > 0)
+    );
+    assert_eq!(paths(&f), vec!["/json", "/done"]);
+}
+#[test]
+fn retry_drains_siblings_before_next_attempt() {
+    let f = js(r#"
+        let attempt=0, siblingDone=false;
+        const result=await vu.retry({times:1,report:'last'},async()=>{
+            if(attempt++===0)await Promise.all([vu.get('/missing'),vu.get('/json').then(()=>{siblingDone=true;})]);
+            else {if(!siblingDone)throw new Error('attempt overlapped');await vu.get('/done');}
+        });
+        if(!result.ok)throw new Error('retry failed');
+    "#);
+    assert_clean(&run(&f));
+    assert_eq!(paths(&f).len(), 3);
+}
+#[test]
+fn failing_state_factory_stops_before_requests() {
+    let f = js_module(
+        r#"async function main(vu){await vu.get('/should-not-run');}main.__options={state(){throw new Error('state failed');}};"#,
+    );
+    let s = run(&f);
+    assert!(s.script_errors > 0);
+    assert!(paths(&f).is_empty());
+}
+
+#[test]
+fn detached_rejection_fails_its_invocation() {
+    let f = js(r#"
+        Promise.reject(new Error('detached review regression'));
+        await vu.get('/done');
+    "#);
+    let summary = run(&f);
+    assert_eq!(summary.script_errors, 1);
+    assert_eq!(summary.errors(), 0);
+    assert_eq!(summary.requests(), 1);
+}
+
+#[test]
+fn rejection_handled_in_same_checkpoint_and_caught_root_are_not_detached() {
+    let f = js(r#"
+        const p=Promise.reject(new Error('handled'));
+        await Promise.resolve();
+        await p.catch(()=>undefined);
+        try { await Promise.reject(new Error('caught')); } catch (_) {}
+        await vu.get('/done');
+    "#);
+    assert_clean(&run(&f));
+    assert_eq!(paths(&f), vec!["/done"]);
+}
+
+#[test]
+fn detached_rejection_after_native_await_is_attributed_to_invocation() {
+    let f = js(r#"
+        await vu.get('/json');
+        Promise.resolve().then(()=>{throw new Error('deferred detached');});
+        await vu.get('/done');
+    "#);
+    let summary = run(&f);
+    assert_eq!(summary.script_errors, 1);
+    assert_eq!(summary.errors(), 0);
+    assert_eq!(summary.requests(), 2);
+}
+
+#[test]
+fn background_cancellation_publishes_dispatched_request_once() {
+    let f = js(r#"
+        const bg=await vu.background({key:'canceled',onIterationEnd:'cancel'},async child=>{await child.get('/slow',{name:'canceled-child'});});
+        await vu.sleep('25ms');await bg.stop('cancel');
+        await vu.get('/done');
+    "#);
+    let s = run(&f);
+    let stats = s
+        .entries
+        .iter()
+        .find(|((_, name), _)| name == "canceled-child")
+        .map(|(_, s)| s)
+        .expect("canceled child sample");
+    assert_eq!(stats.count, 1);
+    assert_eq!(stats.errors, 1);
+    assert_eq!(paths(&f), vec!["/slow", "/done"]);
+}
+
+#[test]
+fn rejected_root_has_one_bounded_cleanup_deadline() {
+    let f = js(
+        r#"await Promise.all([vu.get('/slow',{name:'draining-child'}),(async()=>{await vu.sleep('10ms');throw new Error('root failed');})()]);"#,
+    );
+    let started = std::time::Instant::now();
+    let s = run(&f);
+    assert!(started.elapsed() < std::time::Duration::from_secs(7));
+    assert!(s.script_errors > 0);
+    assert_eq!(s.requests(), 1);
+    assert_eq!(s.errors(), 1);
+    assert_eq!(paths(&f), vec!["/slow"]);
+}
+#[test]
+fn state_factory_cannot_return_a_promise() {
+    let f = js_module(
+        r#"async function main(vu){await vu.get('/should-not-run');}main.__options={state:async()=>({})};"#,
+    );
+    let s = run(&f);
+    assert_eq!(s.script_errors, 1);
+    assert!(paths(&f).is_empty());
+}
+
+#[test]
+fn transaction_preserves_falsy_thrown_values() {
+    let f = js(
+        r#"let caught=false;try{await vu.transaction('falsy',async()=>{throw undefined;});}catch(e){caught=e===undefined;}if(!caught)throw new Error('falsy failure swallowed');await vu.get('/done');"#,
+    );
+    let s = run(&f);
+    assert_eq!(s.script_errors, 0);
+    assert!(
+        s.entries
+            .iter()
+            .any(|((_, n), s)| n == "falsy" && s.errors == 1)
+    );
+}
+#[test]
+fn transaction_owns_unawaited_sleep_descendants() {
+    let f = js(
+        r#"try{await vu.transaction('sleeping',async()=>{vu.sleep('1ms').then(()=>vu.get('/late'));});}catch(e){}await vu.get('/done');"#,
+    );
+    let s = run(&f);
+    assert!(s.script_errors > 0);
+    assert!(
+        s.entries
+            .iter()
+            .any(|((_, n), s)| n == "sleeping" && s.errors == 1)
+    );
+    assert_eq!(paths(&f), vec!["/done"]);
+}
+
+#[test]
+fn unreachable_handles_are_reclaimed_during_one_long_invocation() {
+    let f = js(r#"
+        const live=await vu.get('/json',{response:'keep',name:'live-response'});
+        const cached=live.json(), extracted=live.extracted;
+        for(let i=0;i<66000;i++) await vu.get('/done',{name:'ignored-response'});
+        if(live.status!==200||live.json()!==cached||cached.order.id!==42)throw new Error('live response was collected');
+        if(live.header('x-trace')!=='abc')throw new Error('live headers lost');
+        if(extracted.absent!==undefined)throw new Error('extraction changed');
+        live.releaseBody();
+        let unavailable=false;try{live.text();}catch(e){unavailable=e instanceof __btErrors.BodyUnavailableError;}
+        if(!unavailable)throw new Error('release did not discard cached body');
+    "#);
+    let summary = run(&f);
+    assert_clean(&summary);
+    assert_eq!(summary.requests(), 66001);
+}
+
+#[test]
+fn unreachable_cached_bodies_are_reclaimed_within_one_invocation() {
+    let f = js(r#"
+        const live=await vu.get('/json',{response:'keep',name:'retained'}), cached=live.json();
+        for(let i=0;i<66000;i++) {
+            const r=await vu.get('/json',{response:'keep',name:'cached-then-discarded'});
+            if(r.json().order.id!==42||!r.text().includes('order'))throw new Error('body changed');
+        }
+        if(live.json()!==cached)throw new Error('live cache was reclaimed');
+    "#);
+    let summary = run(&f);
+    assert_clean(&summary);
+    assert_eq!(summary.requests(), 66001);
+}
+
+#[test]
+fn live_response_caches_are_owned_by_their_user_during_interleaved_traffic() {
+    let code=r#""use flow";
+        const handles=new Map();
+        async function main(vu){
+            const own=await vu.get('/json',{response:'keep'}), cached=own.json();
+            handles.set(vu.id,own);
+            await vu.sleep('10ms');
+            for(const [id,other] of handles){if(id!==vu.id){
+                let expired=false;try{other.json();}catch(e){expired=e instanceof __btErrors.ResponseExpiredError;}
+                if(!expired)throw new Error('another user read a cached response');
+            }}
+            for(let i=0;i<100;i++)await vu.get('/done');
+            if(own.json()!==cached||own.header('x-trace')!=='abc')throw new Error('live user handle lost');
+        }
+    "#.replace('\n',"\n            ");
+    let f = fixture(&format!(
+        "flows:\n  main:\n    steps:\n      - script:\n          inline: |\n            {code}\ntests: {{test: {{duration: 1m, flows: [{{flow: main, stages: [{{users: 3}}], loops: 1}}]}}}}\n"
+    ));
+    let summary = run(&f);
+    assert_clean(&summary);
+    assert_eq!(summary.requests(), 303);
+}
+
+#[test]
+fn unsupported_gc_callbacks_cannot_escape_the_flow_scheduler() {
+    let f = js_module(
+        r#"
+        const missing=typeof FinalizationRegistry==='undefined';
+        async function main(vu){
+            if(!missing)throw new Error('GC callbacks available during module evaluation');
+            let rejected=false;try{new FinalizationRegistry(()=>{});}catch(e){rejected=true;}
+            if(!rejected)throw new Error('GC callbacks constructed');
+            await vu.get('/done',{after(){if(typeof FinalizationRegistry!=='undefined')throw new Error('GC callbacks available in after');}});
+        }
+    "#,
+    );
+    assert_clean(&run(&f));
+    assert_eq!(paths(&f).len(), 2);
+}
+
+
+#[test]
+fn shaped_sleeps_validate_ranges_and_skip_validation_pauses() {
+    let f=js(r#"
+        let rejected=0;
+        for(const shape of [{random:{min:'2s',max:'1s'}},{gaussian:{min:'2s',max:'1s'}}]){
+            try{await vu.sleep(shape);}catch(e){rejected++;}
+        }
+        if(rejected!==2)throw new Error('invalid sleep range accepted');
+        await vu.sleep('1m30s');
+        let attempt=0;
+        const retried=await vu.retry({times:1,wait:'1m30s',report:'last'},async()=>{if(attempt++===0)throw new Error('retry');});
+        if(!retried.ok)throw new Error('compound retry wait failed');
+        await vu.sleep({random:{min:'10s',max:'20s'}});
+        await vu.sleep({gaussian:{min:'10s',max:'20s'}});
+        await vu.get('/done');
+    "#);
+    let options=Options{test:Some("test".into()),workers:Some(1),insecure:false,validate:true,quiet:true,writer:None,events:false,csv:None,stop:None};
+    let started=std::time::Instant::now();
+    let summary=bt_engine::run(Arc::new(bt_engine::compile(&f.loaded).unwrap()),&options).unwrap();
+    assert_clean(&summary);assert_eq!(summary.requests(),1);assert!(started.elapsed()<std::time::Duration::from_secs(2));
+}
+
+#[test]
+fn direct_request_options_preserve_json_conversion_and_exceptions() {
+    let f = js(r#"
+        let reads=0, conversions=0;
+        const query={integer:200,omit:undefined,nan:NaN,array:[undefined,,3],date:new Date('2020-01-01T00:00:00Z'),
+          large:1000000000000000100, boxed:new Boolean(false),
+          get getter(){reads++;return 'once';},custom:{toJSON(key){conversions++;return key;}}};
+        if(JSON.rawJSON)query.raw=JSON.rawJSON('123');
+        await vu.get('/done',{query,check:{status:200}});
+        if(reads!==1||conversions!==1)throw new Error('conversion repeated');
+        for(const value of [1n, '\uD800', (()=>{const x={};x.self=x;return x;})()]) {
+            let rejected=false;try{await vu.post('/never',{json:value});}catch(e){rejected=typeof value==='string'||e instanceof TypeError;}
+            if(!rejected)throw new Error('invalid JSON accepted or wrong error type');
+        }
+        let caught=false;
+        try{await vu.get('/never',{query:{get bad(){throw new Error('getter sentinel');}}});}
+        catch(e){caught=e.message==='getter sentinel';}
+        if(!caught)throw new Error('getter exception changed');
+    "#);
+    let s=run(&f);assert_clean(&s);assert_eq!(s.requests(),1);
+    let url=url::Url::parse(&format!("http://local{}",paths(&f)[0])).unwrap();
+    let values:std::collections::HashMap<_,_>=url.query_pairs().into_owned().collect();
+    assert_eq!(values["integer"],"200");assert!(!values.contains_key("omit"));
+    assert_eq!(values["nan"],"null");assert_eq!(values["array"],"[null,null,3]");
+    assert_eq!(values["date"],"2020-01-01T00:00:00.000Z");
+    assert_eq!(values["large"],"1000000000000000100");
+    assert_eq!(values["boxed"],"false");assert_eq!(values["custom"],"custom");
+    if let Some(raw)=values.get("raw"){assert_eq!(raw,"123");}
+}
+
+#[test]
+fn compiled_unused_requests_skip_handles_but_used_results_and_after_remain_live() {
+    let mut f=js("");
+    let yaml=std::fs::read_to_string(f.dir.join("plan.yaml")).unwrap();
+    let base=yaml.split("baseUrl: '").nth(1).unwrap().split('\'').next().unwrap();
+    let source=format!(r#"import {{flow,defineProject}} from 'breaktest';
+        export const main=flow({{onError:'continue'}},async vu=>{{
+            const factory=globalThis.__flowResponse;let wrappers=0;
+            globalThis.__flowResponse=(...args)=>{{wrappers++;return factory(...args);}};
+            try{{
+                await vu.get('/done');
+                const used=await vu.get('/json');
+                if(used.header('x-trace')!=='abc')throw new Error('used metadata missing');
+                await vu.get('/json',{{after(r,s){{if(r.status!==200)s.fail('status');}}}});
+                await Promise.all([vu.get('/done')]).then(([r])=>{{if(r.status!==200)throw new Error('composed handle missing');}});
+                await vu.get('/json').then(r=>{{if(r.status!==200)throw new Error('chained handle missing');}});
+                if(wrappers!==4)throw new Error('unexpected wrappers '+wrappers);
+                await vu.get('/missing',{{check:{{status:200}}}});
+            }}finally{{globalThis.__flowResponse=factory;}}
+        }});
+        export default defineProject({{profiles:{{local:{{http:{{baseUrl:{base}}}}}}},tests:{{test:{{duration:'10s',profile:'local',flows:[{{flow:main,loops:1}}]}}}}}});
+    "#,base=serde_json::to_string(base).unwrap());
+    let path=f.dir.join("breaktest.config.ts");std::fs::write(&path,source).unwrap();
+    let project=bt_plan::typescript::prepare(&path).unwrap();
+    let json=bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    f.loaded=project.resolve(&json).unwrap();
+    let s=run(&f);assert_eq!(s.requests(),6);assert_eq!(s.errors(),1,"{:?}",reasons(&s));
+    assert_eq!(s.script_errors,0);
+}
+
+#[test]
+// A promise shared between users through module state is outside the contract. Its unhandled
+// rejection is still reported exactly once: for the user whose code rejected it. Promises are
+// not tagged with the user that made them; that needed a hook on every promise of every user.
+fn rejection_of_a_shared_promise_is_reported_once_for_the_rejecting_user() {
+    let code=r#""use flow";
+        let creator=null, reject;
+        async function main(vu){
+            if(creator===null){
+                creator=vu.id;
+                new Promise((resolve,fail)=>{reject=fail;});
+                await vu.sleep('50ms');
+            }else{
+                reject(new Error('belongs to creator'));
+                await vu.sleep('5ms');
+                await vu.get('/rejector-done');
+            }
+        }
+    "#.replace('\n',"\n            ");
+    let f=fixture(&format!("flows:\n  main:\n    steps:\n      - script:\n          inline: |\n            {code}\ntests: {{test: {{duration: 1m, flows: [{{flow: main, stages: [{{users: 2}}], loops: 1}}]}}}}\n"));
+    let summary=run(&f);
+    assert_eq!(summary.script_errors,1);assert_eq!(summary.errors(),0);
+    assert!(paths(&f).is_empty(),"{:?}",paths(&f));
+}
+
+#[test]
+fn cached_request_templates_preserve_changing_bodies_and_header_values() {
+    let f=js(r#"
+        for(let n=0;n<3;n++) {
+            const text=String(n).repeat(16384);
+            const r=await vu.post('/echo',{json:{n,text},headers:{Cookie:'n='+n},response:'keep',check:{status:200}});
+            if(r.json().n!==n||r.json().text!==text)throw new Error('cached request body is stale');
+        }
+    "#);
+    let summary=run(&f);assert_clean(&summary);assert_eq!(summary.requests(),3);
+    let seen=f.seen.lock().unwrap();
+    assert_eq!(seen.iter().map(|(_,cookie)|cookie.as_str()).collect::<Vec<_>>(),vec!["n=0","n=1","n=2"]);
+}
+
+/// A compiled call site is prepared once. What can differ between its calls (the name, the
+/// address, header and query values, a JSON body) must be what each call sends, and options
+/// that stop fitting the prepared request are prepared again in full.
+#[test]
+fn call_sites_send_each_calls_own_values() {
+    let mut f=js("");
+    let yaml=std::fs::read_to_string(f.dir.join("plan.yaml")).unwrap();
+    let base=yaml.split("baseUrl: '").nth(1).unwrap().split('\'').next().unwrap();
+    let source=format!(r#"import {{flow,defineProject}} from 'breaktest';
+        const common={{Accept:'text/plain'}};
+        export const main=flow({{onError:'continue'}},async vu=>{{
+            for(let n=0;n<4;n++){{
+                const r=await vu.post('/echo',{{name:`echo-${{n}}`,json:{{n}},headers:{{...common,Cookie:'n='+n}},query:{{q:String(n)}},response:'keep',check:{{status:200}}}});
+                if(r.json().n!==n)throw new Error('stale body '+n);
+            }}
+            for(let n=0;n<3;n++)await vu.get('/done?fixed='+n,{{headers:{{Cookie:'fixed'}}}});
+            for(let n=0;n<3;n++)await vu.get('/done',{{name:'optional',headers:{{Cookie:n===1?undefined:'opt='+n}}}});
+            for(let n=0;n<2;n++)await vu.get('/done?bare='+n);
+        }});
+        export default defineProject({{profiles:{{local:{{http:{{baseUrl:{base}}}}}}},tests:{{test:{{duration:'10s',profile:'local',flows:[{{flow:main,stages:[{{users:2}}],loops:2}}]}}}}}});
+    "#,base=serde_json::to_string(base).unwrap());
+    let path=f.dir.join("breaktest.config.ts");std::fs::write(&path,source).unwrap();
+    let project=bt_plan::typescript::prepare(&path).unwrap();
+    let code:String=project.files[0].code.split_whitespace().collect();
+    assert!(code.contains(r#"2,["name","json","headers","query"])"#),"{code}");
+    assert!(code.contains(r#"2,["headers"])"#),"{code}");
+    assert_eq!(code.matches("1,null)").count(),2,"{code}");
+    let json=bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    f.loaded=project.resolve(&json).unwrap();
+    let s=run(&f);assert_clean(&s);assert_eq!(s.requests(),48);
+    let mut seen=f.seen.lock().unwrap().clone();seen.sort();
+    let mut expected=Vec::new();
+    for _ in 0..4 {
+        for n in 0..4 {expected.push((format!("/echo?q={n}"),format!("n={n}")));}
+        for n in 0..3 {expected.push((format!("/done?fixed={n}"),"fixed".to_owned()));}
+        for n in 0..3 {expected.push(("/done".to_owned(),if n==1 {String::new()} else {format!("opt={n}")}));}
+        for n in 0..2 {expected.push((format!("/done?bare={n}"),String::new()));}
+    }
+    expected.sort();
+    assert_eq!(seen,expected);
+    let mut names:Vec<String>=s.entries.keys().map(|(_,name)|name.clone()).filter(|name|name.starts_with("echo-")).collect();names.sort();names.dedup();
+    assert_eq!(names,["echo-0","echo-1","echo-2","echo-3"]);
+}
+
+/// What a transaction outside a retry attempt has pending is counted by the engine, not kept
+/// in a list: a nested transaction still drains its own unawaited work before it ends, and the
+/// transaction around it sees nothing left over.
+#[test]
+fn nested_transactions_drain_their_own_unawaited_work() {
+    let f = js(r#"
+        let innerFailed=false, settled=false;
+        await vu.transaction('outer',async()=>{
+            try{await vu.transaction('inner',async()=>{vu.sleep('20ms').then(()=>{settled=true;});vu.get('/json');});}
+            catch(e){innerFailed=String(e).includes('unawaited');}
+            if(!settled)throw new Error('inner ended before its unawaited sleep settled');
+            await vu.get('/done');
+        });
+        if(!innerFailed)throw new Error('inner did not report unawaited operations');
+        await vu.get('/after');
+    "#);
+    let s = run(&f);
+    assert_eq!(s.script_errors, 0, "{:?}", reasons(&s));
+    assert!(s.entries.iter().any(|((_, name), stats)| name == "inner" && stats.errors > 0));
+    assert_eq!(paths(&f), vec!["/json", "/done", "/after"]);
+}
+
+/// Inside a retry attempt a transaction's operations are still tracked through the attempt's
+/// lists; both kinds of tracking drain before the transaction ends.
+#[test]
+fn transactions_inside_retry_attempts_drain_unawaited_work() {
+    let f = js(r#"
+        const result=await vu.retry({times:0},async()=>{
+            try{await vu.transaction('in-retry',async()=>{vu.get('/json');});}
+            catch(e){if(!String(e).includes('unawaited'))throw e;return 'drained';}
+            return 'not drained';
+        });
+        if(!result.ok||result.value!=='drained')throw new Error('retry result '+JSON.stringify(result));
+        await vu.transaction('around',async()=>{
+            await vu.retry({times:0},async()=>{await vu.get('/done');});
+        });
+        await vu.get('/after');
+    "#);
+    let s = run(&f);
+    assert_eq!(s.script_errors, 0, "{:?}", reasons(&s));
+    assert!(s.entries.iter().any(|((_, name), stats)| name == "in-retry" && stats.errors > 0));
+    assert!(s.entries.iter().any(|((_, name), stats)| name == "around" && stats.errors == 0));
+    assert_eq!(paths(&f), vec!["/json", "/done", "/after"]);
+}
+
+/// Handles without a body are kept until their scope ends; past a bound per scope they are
+/// tracked weakly again. Both stay readable while reachable, header names compare without case
+/// and give the first value, and a handle read in a later iteration has expired.
+#[test]
+fn bodiless_handles_stay_live_in_their_scope_and_expire_after_it() {
+    let f = js_module(
+        r#"
+        async function main(vu) {
+            if(vu.state.previous) {
+                let expired=false;try{vu.state.previous.status;}catch(e){expired=e instanceof __btErrors.ResponseExpiredError;}
+                if(!expired) throw new Error('bodiless response survived its iteration');
+            }
+            const kept=[];
+            for(let i=0;i<1500;i++) kept.push(await vu.get('/json'));
+            for(const r of kept) {
+                if(r.status!==200||!r.ok||r.header('X-Trace')!=='abc'||r.header('x-multi')!=='a'||r.header('absent')!==undefined) throw new Error('handle lost');
+            }
+            let invalid=false;try{Reflect.get(Object.getPrototypeOf(kept[0]),'status',{});}catch(e){invalid=e instanceof TypeError;}
+            if(!invalid) throw new Error('a foreign receiver was accepted');
+            if(!Object.isFrozen(kept[0])) throw new Error('handle is not frozen');
+            vu.state.previous=kept[0];
+        }
+        main.__options={onError:'continue',state:()=>({})};
+    "#,
+    );
+    let s = run(&f);
+    assert_clean(&s);
+    assert_eq!(s.requests(), 3000);
+}
+
+/// A call site whose values are new on almost every call binds requests of a pool in place.
+/// The address and the name a call gave one must not leak into the next call that uses it.
+#[test]
+fn pooled_call_site_requests_carry_only_their_own_values() {
+    let mut f=js("");
+    let yaml=std::fs::read_to_string(f.dir.join("plan.yaml")).unwrap();
+    let base=yaml.split("baseUrl: '").nth(1).unwrap().split('\'').next().unwrap();
+    let source=format!(r#"import {{flow,defineProject}} from 'breaktest';
+        export const main=flow({{onError:'continue'}},async vu=>{{
+            for(let n=0;n<150;n++){{
+                const path=n%5===1?'/done?x='+n:'/done';
+                await vu.get(path,{{headers:{{Cookie:'c='+n+'-'+vu.iteration}}}});
+            }}
+            for(let n=0;n<150;n++){{
+                const path=n%5===1?'/json?y='+n:'/json';
+                await vu.get(path,{{name:'pool-'+(n%3),headers:{{Cookie:'d='+n+'-'+vu.iteration}}}});
+            }}
+        }});
+        export default defineProject({{profiles:{{local:{{http:{{baseUrl:{base}}}}}}},tests:{{test:{{duration:'10s',profile:'local',flows:[{{flow:main,loops:2}}]}}}}}});
+    "#,base=serde_json::to_string(base).unwrap());
+    let path=f.dir.join("breaktest.config.ts");std::fs::write(&path,source).unwrap();
+    let project=bt_plan::typescript::prepare(&path).unwrap();
+    let json=bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    f.loaded=project.resolve(&json).unwrap();
+    let s=run(&f);assert_clean(&s);assert_eq!(s.requests(),600);
+    let mut seen=f.seen.lock().unwrap().clone();seen.sort();
+    let mut expected=Vec::new();
+    for i in 0..2 {
+        for n in 0..150 {expected.push((if n%5==1 {format!("/done?x={n}")} else {"/done".to_owned()},format!("c={n}-{i}")));}
+        for n in 0..150 {expected.push((if n%5==1 {format!("/json?y={n}")} else {"/json".to_owned()},format!("d={n}-{i}")));}
+    }
+    expected.sort();
+    assert_eq!(seen,expected);
+    // Without a name a request is named after its address; with one, by the name.
+    let mut names:Vec<String>=s.entries.keys().map(|(_,name)|name.clone()).filter(|name|!name.starts_with("pool-")).collect();names.sort();names.dedup();
+    let mut unnamed:Vec<String>=std::iter::once("/done".to_owned()).chain((0..150).filter(|n|n%5==1).map(|n|format!("/done?x={n}"))).collect();unnamed.sort();
+    assert_eq!(names,unnamed);
+    let pooled:Vec<(String,u64)>={let mut v:Vec<_>=s.entries.iter().filter(|((_,name),_)|name.starts_with("pool-")).map(|((_,name),stats)|(name.clone(),stats.count)).collect();v.sort();v};
+    assert_eq!(pooled,vec![("pool-0".to_owned(),100),("pool-1".to_owned(),100),("pool-2".to_owned(),100)]);
+}
+
+/// Extracted values land in `vu.vars` of their own user: from discarded requests, parallel
+/// branches, transactions, retry attempts and background flows, before `after` runs, and a
+/// name without a match keeps its value. Each user sends its own values.
+#[test]
+fn extracted_values_are_kept_in_vu_vars_per_user() {
+    let mut f=js("");
+    let yaml=std::fs::read_to_string(f.dir.join("plan.yaml")).unwrap();
+    let base=yaml.split("baseUrl: '").nth(1).unwrap().split('\'').next().unwrap();
+    let source=format!(r#"import {{flow,defineProject}} from 'breaktest';
+        export const main=flow({{onError:'continue'}},async vu=>{{
+            const me=String(vu.id);
+            if(vu.iteration===0&&vu.vars.who!==undefined)throw new Error('vars not empty at start');
+            if(vu.iteration>0&&vu.vars.who!==me)throw new Error('vars lost between iterations');
+            await vu.post('/echo',{{json:{{u:me}},extract:{{who:{{jsonpath:'$.u'}}}}}});
+            if(vu.vars.who!==me)throw new Error('discarded request stored '+vu.vars.who);
+            await vu.get(`/done?who=${{vu.vars.who}}`);
+            await vu.transaction('t',async()=>{{
+                await vu.parallel([
+                    ()=>vu.post('/echo',{{json:{{p:'p'+me}},extract:{{par:{{jsonpath:'$.p'}}}}}}),
+                    ()=>vu.get('/login'),
+                ]);
+            }});
+            if(vu.vars.par!=='p'+me)throw new Error('parallel branch stored '+vu.vars.par);
+            await vu.post('/echo',{{json:{{x:'1'}},extract:{{who:{{regex:'nothing-(\\d+)',required:false}}}},check:{{status:200}}}});
+            if(vu.vars.who!==me)throw new Error('no match replaced '+vu.vars.who);
+            const tried=await vu.retry({{times:0}},async()=>{{await vu.post('/echo',{{json:{{r:'r'+me}},extract:{{r:{{jsonpath:'$.r'}}}}}});}});
+            if(!tried.ok||vu.vars.r!=='r'+me)throw new Error('retry stored '+vu.vars.r);
+            const bg=await vu.background({{key:'bg',onIterationEnd:'wait'}},async b=>{{await b.post('/echo',{{json:{{b:'b'+me}},extract:{{bg:{{jsonpath:'$.b'}}}}}});}});
+            await bg.join();
+            if(vu.vars.bg!=='b'+me)throw new Error('background stored '+vu.vars.bg);
+            await vu.post('/echo',{{json:{{a:'a'+me}},extract:{{a:{{jsonpath:'$.a'}}}},after(r,s){{if(vu.vars.a!=='a'+me)s.fail('after saw '+vu.vars.a);}}}});
+            if(vu.vars.unknown!==undefined)throw new Error('unknown name has a value');
+            await vu.get(`/done?sent=${{vu.vars.who}}-${{vu.vars.par}}`);
+        }});
+        export default defineProject({{profiles:{{local:{{http:{{baseUrl:{base}}}}}}},tests:{{test:{{duration:'10s',profile:'local',flows:[{{flow:main,stages:[{{users:2}}],loops:2}}]}}}}}});
+    "#,base=serde_json::to_string(base).unwrap());
+    let path=f.dir.join("breaktest.config.ts");std::fs::write(&path,source).unwrap();
+    let project=bt_plan::typescript::prepare(&path).unwrap();
+    // The first extracting request is a statement: compiled as discarded, without a handle.
+    assert!(project.files[0].code.contains("__btSite(") && project.files[0].code.contains(", true, "),"{}",project.files[0].code);
+    let json=bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    f.loaded=project.resolve(&json).unwrap();
+    let s=run(&f);assert_clean(&s);
+    let mut sent:Vec<String>=paths(&f).into_iter().filter(|p|p.starts_with("/done")).collect();sent.sort();
+    let mut users:Vec<String>=sent.iter().filter_map(|p|p.strip_prefix("/done?who=")).map(str::to_owned).collect();users.dedup();
+    assert_eq!(users.len(),2,"{sent:?}");
+    for user in &users {
+        assert_eq!(sent.iter().filter(|p|**p==format!("/done?who={user}")).count(),2,"{sent:?}");
+        assert_eq!(sent.iter().filter(|p|**p==format!("/done?sent={user}-p{user}")).count(),2,"{sent:?}");
+    }
+}

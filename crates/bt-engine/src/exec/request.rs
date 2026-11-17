@@ -53,6 +53,44 @@ pub(super) fn render_json(user: &User<'_>, json: &Json) -> serde_json::Value {
     }
 }
 
+// A dispatched TypeScript request publishes exactly once even when its scope is canceled.
+struct CanceledFlowRequest<'a, 'p> {
+    user: &'a User<'p>,
+    request: &'a Request,
+    tx: Option<&'a Tx>,
+    name: &'a str,
+    started: Option<Instant>,
+}
+impl Drop for CanceledFlowRequest<'_, '_> {
+    fn drop(&mut self) {
+        let Some(started) = self.started else { return };
+        self.user.inspect_cancel(self.request);
+        if let Some(tx) = self.tx {
+            tx.failed.set(true);
+        }
+        if self.request.report != bt_plan::model::ReportPolicy::Never {
+            self.user.recorder.borrow_mut().record(&Sample {
+                transaction_id: self.tx.map(|t| t.id.as_str()),
+                transaction_started: self.tx.map(|t| t.started),
+                response_stats: None,
+                source_path: Some(&self.request.source_path),
+                kind: Kind::Request,
+                name: self.name,
+                parent: self.tx.map(|t| t.name.as_str()),
+                detail: None,
+                ok: false,
+                elapsed: started.elapsed(),
+                latency: Duration::ZERO,
+                connect: None,
+                sent: 0,
+                received: 0,
+                status: 0,
+                error: Some("request canceled when flow scope closed"),
+            });
+        }
+    }
+}
+
 impl<'p> User<'p> {
     pub(super) fn prepare(&self, request: &Request) -> Result<Prepared, String> {
         let target = self.render(&request.url);
@@ -163,7 +201,25 @@ impl<'p> User<'p> {
     }
 
     pub(super) async fn request(&self, request: &Request, tx: Option<&Tx>) -> Result<(), Abort> {
+        self.request_with_hook(request, tx, None).await
+    }
+
+    /// The flow callback contributes to the verdict before recording; native-only YAML is unchanged.
+    pub(super) async fn request_with_hook(
+        &self,
+        request: &Request,
+        tx: Option<&Tx>,
+        mut hook: Option<&mut dyn FnMut(&Response, &mut Vec<String>) -> Option<Duration>>,
+    ) -> Result<(), Abort> {
+        let flow_request = hook.is_some();
         let name = self.render(&request.name);
+        let mut cancellation = CanceledFlowRequest {
+            user: self,
+            request,
+            tx,
+            name: &name,
+            started: None,
+        };
         if self.verbose && self.recorder.borrow().json {
             if request.report == bt_plan::model::ReportPolicy::Always {
                 println!("{}", serde_json::json!({"type": "requestStart", "name": name}));
@@ -201,6 +257,9 @@ impl<'p> User<'p> {
                 }
                 let sent_request = refused.is_none();
                 let sending = Instant::now();
+                if flow_request && sent_request {
+                    cancellation.started = Some(sending);
+                }
                 let result = match refused {
                     Some(error) => Err(error),
                     None => self.client.send(&mut prepared, if request.needs_body || capture || request.response == Some(bt_plan::model::ResponsePolicy::Keep) { crate::http::BodyMode::Keep } else if request.response == Some(bt_plan::model::ResponsePolicy::KeepOnError) { crate::http::BodyMode::OnError } else { crate::http::BodyMode::Discard }, request.follow_redirects).await,
@@ -222,6 +281,19 @@ impl<'p> User<'p> {
                 let mut problems = self.evaluate(request, &response, elapsed, prepared.as_ref());
                 if !request.after.is_empty() {
                     problems = self.after_scripts(request, &response, problems);
+                }
+                if let Some(hook) = hook.as_mut() {
+                    let duration = hook(&response, &mut problems);
+                    if let Some(duration) = duration {
+                        let stats =
+                            response
+                                .stats
+                                .get_or_insert_with(|| crate::http::ResponseStats {
+                                    total_ms: elapsed.as_secs_f64() * 1000.0,
+                                    ..Default::default()
+                                });
+                        stats.after_duration_ms = Some(duration.as_secs_f64() * 1000.0);
+                    }
                 }
                 (problems.is_empty(), if problems.is_empty() { None } else { Some(problems.join("\n       ")) }, Some(response))
             }
@@ -306,13 +378,14 @@ impl<'p> User<'p> {
             error: error.as_deref(),
         });
         }
-        if let Some(tx) = tx.filter(|_| report) {
+        if let Some(tx) = tx.filter(|_| report || flow_request) {
             tx.sent.set(tx.sent.get() + sent);
             tx.received.set(tx.received.get() + received);
             if !ok {
                 tx.failed.set(true);
             }
         }
+        cancellation.started = None;
         if ok {
             return Ok(());
         }

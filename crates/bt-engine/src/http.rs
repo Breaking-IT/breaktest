@@ -178,6 +178,9 @@ pub struct ResponseStats {
     pub wait_ms: f64,
     /// Preparation, before scripts and decoding, excluded from response time.
     pub overhead_ms: f64,
+    /// Post-response JavaScript processing, excluded from HTTP duration.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_duration_ms: Option<f64>,
     /// Network time for earlier redirect/authentication/retry exchanges.
     pub prior_ms: f64,
     /// Gaps within the network interval before request sending.

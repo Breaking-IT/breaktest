@@ -49,7 +49,14 @@ pub struct Status {
 }
 
 fn status(plan: &str, buffers: HashMap<String, String>) -> Status {
-    let loaded = bt_plan::check_buffers(Path::new(plan), buffers.into_iter().map(|(p, t)| (PathBuf::from(p), t)).collect());
+    let buffers = buffers.into_iter().map(|(p, t)| (PathBuf::from(p), t)).collect();
+    if bt_plan::typescript::is_typescript(Path::new(plan)) {
+        return match bt_plan::typescript::prepare_buffers(Path::new(plan), buffers) {
+            Ok(project) => { let (used, dynamic) = project.recording_uses(); Status { store: recorded::status(&recorded::dir_for(Path::new(plan)), &used), plan_errors: dynamic } }
+            Err(_) => Status { store: recorded::status(&recorded::dir_for(Path::new(plan)), &[]), plan_errors: true },
+        };
+    }
+    let loaded = bt_plan::check_buffers(Path::new(plan), buffers);
     Status { store: recorded::status(&recorded::dir_for(Path::new(plan)), &loaded.rec_uses()), plan_errors: loaded.plan.is_none() || loaded.has_errors() }
 }
 

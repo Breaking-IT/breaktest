@@ -1,0 +1,106 @@
+//! Explicit execution boundary: static checking never evaluates project code.
+use std::path::Path;
+
+pub fn load_for_execution(
+    path: &Path,
+    inputs: &std::collections::HashMap<String, String>,
+) -> Result<bt_plan::Loaded, Vec<String>> {
+    if !bt_plan::typescript::is_typescript(path) {
+        return Ok(bt_plan::check(path));
+    }
+    let project = bt_plan::typescript::prepare(path)
+        .map_err(|errors| errors.iter().map(ToString::to_string).collect::<Vec<_>>())?;
+    let json = bt_engine::script::evaluate_project(&project.evaluation_script_with_inputs(
+        &inputs.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+    ))
+    .map_err(|error| {
+        vec![format!(
+            "{}: configuration evaluation failed: {error}",
+            path.display()
+        )]
+    })?;
+    project
+        .resolve(&json)
+        .map_err(|errors| errors.iter().map(ToString::to_string).collect())
+}
+
+pub fn pack(
+    path: &Path,
+    options: &bt_plan::pack::Options,
+) -> Result<bt_plan::pack::Packed, bt_plan::pack::Refused> {
+    if !bt_plan::typescript::is_typescript(path) {
+        return bt_plan::pack::pack(path, options);
+    }
+    let result = (|| -> Result<_, String> {
+        if !options.include.is_empty() || options.params.is_some() || options.include_secrets {
+            return Err("TypeScript packing does not yet support --include, --params or --include-secrets; declare project assets and runtime bindings explicitly".into());
+        }
+        let project = bt_plan::typescript::prepare(path).map_err(|errors| {
+            errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        })?;
+        let json = bt_engine::script::evaluate_project(&project.evaluation_script())?;
+        let output = options
+            .output
+            .clone()
+            .unwrap_or_else(|| bt_plan::load::resolve(path).with_extension("btz"));
+        project.pack(&json, &output)
+    })();
+    result.map_err(|error| bt_plan::pack::Refused {
+        errors: vec![error],
+        warnings: vec![],
+    })
+}
+
+pub fn init_types(directory: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(directory).map_err(|e| e.to_string())?;
+    let files = [
+        ("breaktest.d.ts", include_str!("../../../packages/breaktest/index.d.ts").to_owned()),
+        ("native.d.ts", include_str!("../../../packages/breaktest/native.d.ts").to_owned()),
+        ("tsconfig.json", serde_json::to_string_pretty(&serde_json::json!({
+            "compilerOptions":{"target":"ES2022","module":"ESNext","moduleResolution":"Bundler","strict":true,"noEmit":true,"paths":{"breaktest":["./breaktest.d.ts"]}},
+            "include":["**/*.ts"],"exclude":["node_modules"]
+        })).unwrap()+"\n"),
+    ];
+    for (name, _) in &files {
+        if directory.join(name).exists() {
+            return Err(format!(
+                "{} already exists; no files were overwritten",
+                directory.join(name).display()
+            ));
+        }
+    }
+    for (name, text) in files {
+        std::fs::write(directory.join(name), text).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+pub fn typecheck(path: &Path) -> Result<(), String> {
+    let path = bt_plan::load::resolve(path);
+    let root = path.parent().unwrap_or(Path::new("."));
+    let config = root
+        .ancestors()
+        .map(|p| p.join("tsconfig.json"))
+        .find(|p| p.is_file())
+        .ok_or("No tsconfig.json found; use bt init-types in the project folder")?;
+    let root = config.parent().unwrap();
+    let local = root.join("node_modules/typescript/bin/tsc");
+    let mut command = if local.is_file() {
+        let mut command = std::process::Command::new("node");
+        command.arg(local);
+        command
+    } else {
+        std::process::Command::new("tsc")
+    };
+    let status=command.arg("--noEmit").arg("--project").arg(&config).status()
+        .map_err(|e|format!("Cannot run TypeScript checking: install typescript in the project (npm install --save-dev typescript) or put tsc on PATH: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("TypeScript checking failed".into())
+    }
+}

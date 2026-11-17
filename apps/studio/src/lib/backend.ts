@@ -1,3 +1,5 @@
+import { withTypeScript } from "./typescript-backend.ts";
+import { httpBackend } from "./http-backend.ts";
 // The Studio's link to the desktop shell. Inside Tauri it calls the Rust commands; in a plain
 // browser (for interface work with `pnpm dev`) it falls back to a small stand-in.
 
@@ -12,7 +14,7 @@ export type Diagnostic = { severity: "error" | "warning"; code: string; message:
 /** `path` is the place inside `file`: relative to the project folder, empty for the plan file.
  * Top-level nodes carry the explorer `section` they belong to. */
 export type OutlineNode = { /** The explorer's row identity, kept across checks (outline-edit.ts). */ uid?: number; disabled?: boolean; kind: string; label: string; detail: string; path: string[]; file?: string; section?: string; line: number; children: OutlineNode[] };
-/** `root` is the project folder when the plan is a project's `breaktest.yaml`. */
+/** `root` is the project folder when the plan is a project's manifest (`breaktest.config.ts` or `breaktest.yaml`). */
 export type Checked = { name: string | null; diagnostics: Diagnostic[]; outline: OutlineNode[]; tests: [string, boolean][]; root?: string | null };
 
 /** Identifies a node across the files of a project: its file and its place in that file. */
@@ -72,8 +74,8 @@ export type Sample = {
 export type TickRow = { kind: string; name: string; count: number; errors: number; avgMs: number; maxMs: number };
 export type Tick = { type: "tick"; seconds: number; users: number; requests: number; errors: number; rows: TickRow[] };
 export type SummaryRow = { kind: string; name: string; count: number; errors: number; avgMs: number; p50Ms: number; p95Ms: number; p99Ms: number; maxMs: number; perSecond: number; reasons: Record<string, number> };
-export type Summary = { type: "summary"; seconds: number; requests: number; errors: number; rows: SummaryRow[]; startupMs: number | null; csv?: { rows?: number; error?: string } | null };
-export type EngineEvent = { type: "phase"; message: string } | { type: "requestStart"; name: string } | Sample | Tick | Summary | { type: "engine"; path: string; pid: number } | { type: "flow"; name: string };
+export type Summary = { scriptErrors?: number; type: "summary"; seconds: number; requests: number; errors: number; rows: SummaryRow[]; startupMs: number | null; csv?: { rows?: number; error?: string } | null };
+export type EngineEvent = { type: "diagnostic"; severity: "error"; name: string; message: string; sourcePath?: string[] | null } | { type: "phase"; message: string } | { type: "requestStart"; name: string } | Sample | Tick | Summary | { type: "engine"; path: string; pid: number } | { type: "flow"; name: string };
 
 export type HarAnalysis = { requests: number; hosts: [string, number][]; uploads: string[]; explicitTransactions: boolean };
 export type HarDelay = { mode: "asRecorded"; percent: number } | { mode: "fixed"; ms: number } | { mode: "random" | "gaussian"; minMs: number; maxMs: number } | { mode: "none" };
@@ -98,7 +100,7 @@ export type ImportReport = { requests: number; flows: number; review: ImportNote
 export type ImportScript = { file: string; language: string; lines: number; uses: number; status: string };
 /** A script translated by a coding agent: its JavaScript file and text. */
 export type TranslatedScript = { file: string; text: string };
-/** A JMX opened by converting it: `path` is the new plan.yaml beside the JMX. */
+/** A JMX opened by converting it: `path` is the new breaktest.config.ts beside the JMX. */
 export type JmxImported = { path: string; summary: string; report: ImportReport };
 
 export interface Backend {
@@ -151,7 +153,7 @@ export interface Backend {
   curlImport(text: string, out: string, name: string): Promise<HarImported>;
   initialPath(): Promise<string | null>;
   pickPlan(): Promise<string | null>;
-  /** A project folder (one with a breaktest.yaml). */
+  /** A project folder (one with a breaktest.config.ts or breaktest.yaml). */
   pickFolder(): Promise<string | null>;
   open(path: string): Promise<Opened>;
   /** Checks `plan` (a plan file or a project's manifest), reading `buffers` (unsaved text by
@@ -188,7 +190,7 @@ async function tauriBackend(): Promise<Backend> {
     },
     initialPath: () => invoke("initial_path"),
     pickPlan: async () => {
-      const picked = await dialog.open({ multiple: false, filters: [{ name: "Plans", extensions: ["yaml", "yml", "jmx"] }] });
+      const picked = await dialog.open({ multiple: false, filters: [{ name: "Plans", extensions: ["ts", "js", "yaml", "yml", "jmx"] }] });
       return typeof picked === "string" ? picked : null;
     },
     pickFolder: async () => {
@@ -206,7 +208,7 @@ async function tauriBackend(): Promise<Backend> {
     jmxImport: (path) => invoke("jmx_import", { path }),
     agents: () => invoke("agent_list"),
     translateScript: (plan, file, language, agent) => invoke("translate_script", { plan, file, language, agent }),
-    pickSavePlan: (suggested) => dialog.save({ defaultPath: suggested, filters: [{ name: "Plans", extensions: ["yaml", "yml"] }] }),
+    pickSavePlan: (suggested) => dialog.save({ defaultPath: suggested, filters: [{ name: "Plans", extensions: ["ts", "yaml", "yml"] }] }),
     harAnalyze: (path) => invoke("har_analyze", { path }),
     harImport: (path, out, options) => invoke("har_import", { path, out, options }),
     curlImport: (text, out, name) => invoke("curl_import", { text, out, name }),
@@ -634,5 +636,7 @@ function previewBackend(): Backend {
   };
 }
 
-export const backend: Promise<Backend> = inTauri ? tauriBackend() : Promise.resolve(previewBackend());
-export const isPreview = !inTauri;
+export const backend: Promise<Backend> = (inTauri ? tauriBackend() : httpBackend().then(api => { if (api) isPreview = false; return api ?? previewBackend(); })).then(withTypeScript);
+export let isPreview = !inTauri;
+
+export const isDesktop = inTauri;

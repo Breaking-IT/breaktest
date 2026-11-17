@@ -84,6 +84,8 @@ pub enum Node {
     Random(RandomSource),
     Set(Vec<(usize, Tpl)>),
     Script(usize),
+    /// PROTOTYPE: an async JavaScript flow.
+    JsFlow(Box<JsFlow>),
     If {
         condition: Condition,
         then: Vec<Node>,
@@ -238,6 +240,7 @@ impl Compiler<'_> {
                 }
                 m::Step::Retry(r) => {
                     self.retry = true;
+                            self.background = true;
                     let steps = self.steps(file, &r.steps, place, &children_path);
                     out.push(Node::Retry(Box::new(Retry::compile(r, steps))));
                 }
@@ -324,7 +327,20 @@ impl Compiler<'_> {
                 }
                 m::Step::Script(script) => {
                     if let Some(id) = self.script(file, script) {
-                        out.push(Node::Script(id));
+                        if self.scripts[id].code.trim_start().starts_with("\"use flow\"") {
+                            // PROTOTYPE: an async JavaScript flow. Its requests start from a
+                            // request compiled with the flow's settings and headers.
+                            self.scripts[id].kind = crate::script::Kind::Flow;
+                            self.retry = true;
+                            self.background = true;
+                            let base = self.contexts[self.context].settings.http.base_url.clone().unwrap_or_default().trim_end_matches('/').to_owned();
+                            let template = m::Request { path: Some("/".into()), ..Default::default() };
+                            if let Some(template) = self.request(file, &template) {
+                                out.push(Node::JsFlow(Box::new(JsFlow { id: NEXT_FLOW_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed), script: id, phase: "iteration", template, base, slots: Default::default() })));
+                            }
+                        } else {
+                            out.push(Node::Script(id));
+                        }
                     }
                 }
                 m::Step::Throttle(throttle) => {
@@ -378,4 +394,18 @@ impl Compiler<'_> {
             }
         }
     }
+}
+
+/// PROTOTYPE: an async JavaScript flow and what its requests are built from.
+static NEXT_FLOW_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+pub struct JsFlow {
+    pub id: u64,
+    pub phase: &'static str,
+    pub script: usize,
+    /// A request compiled with the flow's settings and headers; each request the flow
+    /// sends copies it and changes the URL, name, headers, extractors and checks.
+    pub template: Request,
+    pub base: String,
+    /// Variable slots for extracted values, after the plan's own.
+    pub slots: std::sync::Mutex<std::collections::HashMap<String, usize>>,
 }

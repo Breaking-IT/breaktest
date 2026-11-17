@@ -433,6 +433,7 @@ impl<'p> User<'p> {
                             self.set(*slot, value);
                         }
                     }
+                    Node::JsFlow(flow) => self.js_flow(flow, tx).await?,
                     Node::Script(id) => {
                         if let Err(error) = self.script(*id, None, None) {
                             self.script_failed(*id, &error, tx)?;

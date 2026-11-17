@@ -260,13 +260,13 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
                         });
                         if validate {
                             // A validation run shows one flow after the other.
-                            let _ = handle.await;
+                            handle.await.expect("virtual-user task failed");
                         } else {
                             running.push(handle);
                         }
                     }
                     for task in running {
-                        let _ = task.await;
+                        task.await.expect("virtual-user task failed");
                     }
                     if let Some(handover) = handover {
                         handover.abort();
@@ -409,6 +409,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
         written,
         csv_written,
         entries: merged.entries,
+        script_errors: merged.script_errors,
         elapsed,
         dropped_arrivals: progress.dropped_arrivals.load(Ordering::Relaxed),
         time_to_first_byte: crate::startup::time_to_first_byte(),
@@ -706,7 +707,7 @@ impl Worker {
         }
         // Users that already arrived finish their flow, or stop at the end of the test.
         for task in running {
-            let _ = task.await;
+            task.await.expect("virtual-user task failed");
         }
     }
 }

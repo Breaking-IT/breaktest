@@ -15,6 +15,7 @@ pub struct Runtime {
     pub timeout: Duration,
     /// `shared.get` / `shared.set`: one map for every user of the run.
     pub(super) shared: Mutex<HashMap<String, String>>,
+    pub(super) flow_csv: Mutex<HashMap<String, super::flow::CsvData>>,
     appender: OnceLock<Mutex<mpsc::Sender<Append>>>,
     watched: Arc<Mutex<Vec<Weak<Watch>>>>,
     watchdog: OnceLock<()>,
@@ -25,7 +26,7 @@ pub struct Runtime {
 
 impl Runtime {
     pub fn new(dir: impl Into<PathBuf>, timeout: Duration) -> Arc<Runtime> {
-        Arc::new(Runtime { dir: dir.into(), timeout, shared: Mutex::default(), appender: OnceLock::new(), watched: Arc::default(), watchdog: OnceLock::new(), code: OnceLock::new() })
+        Arc::new(Runtime { dir: dir.into(), timeout, shared: Mutex::default(), flow_csv: Mutex::default(), appender: OnceLock::new(), watched: Arc::default(), watchdog: OnceLock::new(), code: OnceLock::new() })
     }
 
     pub(super) fn path(&self, relative: &str) -> PathBuf {

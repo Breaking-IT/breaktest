@@ -141,6 +141,9 @@ pub fn har_import_project(path: String, manifest: String, flow: String, mut opti
         return Err(format!("`{flow}` cannot be a flow id: use letters, digits, - and _"));
     }
     let manifest_path = Path::new(&manifest);
+    if bt_plan::typescript::is_typescript(manifest_path) {
+        return Err("Adding a recording as a flow to a TypeScript project is not supported yet. Import it into a new .ts file and copy the flow into the project.".into());
+    }
     if !bt_plan::load::is_manifest(manifest_path) {
         return Err(format!("{manifest} is not the {} of a project folder", bt_plan::load::MANIFEST));
     }
@@ -499,6 +502,22 @@ mod tests {
         let bad = bt_recorder::har::Options { think_variables: Some(bt_recorder::har::ThinkVariables { min: "1 bad".into(), ..Default::default() }), ..think_options(5000, 25000) };
         assert!(har_import_project(har.to_string_lossy().into(), manifest.to_string_lossy().into(), "second".into(), bad).unwrap_err().contains("1 bad"));
         assert!(!dir.join("flows/second.yaml").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_typescript_project_is_refused_with_a_message_and_left_alone() {
+        let dir = std::env::temp_dir().join(format!("bt-studio-har-ts-project-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("breaktest.config.ts");
+        std::fs::write(&config, "export default {};\n").unwrap();
+        let har = dir.join("shop.har");
+        std::fs::write(&har, recording("http://localhost")).unwrap();
+        let error = har_import_project(har.to_string_lossy().into(), config.to_string_lossy().into(), "recorded".into(), Default::default()).unwrap_err();
+        assert!(error.contains("TypeScript project") && error.contains("not supported"), "{error}");
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), "export default {};\n");
+        assert!(!dir.join("flows").exists() && !dir.join("recorded").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
