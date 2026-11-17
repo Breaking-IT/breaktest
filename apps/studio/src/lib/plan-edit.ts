@@ -266,7 +266,7 @@ export function canDuplicate(node: TreeNode | null): boolean {
   if (node?.path[0] === "@ts") return movable(node);
   return !!node && /^\d+$/.test(node.path.at(-2) ?? "");
 }
-/** Puts a copy of a step right after it. The copy's requests carry no `rec`: a recording
+/** Puts a copy of a step right after it. The copy's requests carry no `id`: a recording
  * belongs to the request it was made from. */
 export function duplicateNode(text: string, node: TreeNode): { text: string; path: string[] } {
   if (!canDuplicate(node)) throw new Error("Only steps can be duplicated.");

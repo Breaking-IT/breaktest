@@ -1111,7 +1111,7 @@ exit 101"#);
 fn recorded_compare_finds_the_first_divergence_and_what_differs() {
     use bt_recorder::recorded::{self, Body, Recording};
     let f = Fixture::new();
-    f.write("plan.yaml", "version: 3\nname: Test\nflows:\n  main:\n    steps:\n      - request: {url: 'https://example.invalid/login', rec: ga1}\n      - request: {url: 'https://example.invalid/callback', rec: gb2}\n");
+    f.write("plan.yaml", "version: 3\nname: Test\nflows:\n  main:\n    steps:\n      - request: {url: 'https://example.invalid/login', id: ga1}\n      - request: {url: 'https://example.invalid/callback', rec: gb2}\n");
     let rec = |id: &str, url: &str, status: u16, headers: Vec<String>, body: &str| Recording {
         version: recorded::VERSION,
         id: id.into(),
@@ -1151,6 +1151,9 @@ fn recorded_compare_finds_the_first_divergence_and_what_differs() {
     assert_eq!(login["responseHeaders"]["changed"], json!([]), "date is noise: {login}");
     let got = server.call("recorded_get", &json!({"index":1})).unwrap();
     assert_eq!(got["response"]["status"], 302);
+    // By id, and by the old name `rec`; the first request is spelled `id`, the second `rec`.
+    assert_eq!(server.call("recorded_get", &json!({"id":"ga1"})).unwrap()["response"]["status"], 200);
+    assert_eq!(server.call("recorded_get", &json!({"rec":"gb2"})).unwrap()["response"]["status"], 302);
     assert!(server.call("run_event", &json!({"index":1})).unwrap()["hasRecording"] == true);
 }
 /// The plan in the reference is valid: an agent copying it gets no schema errors.
@@ -1177,7 +1180,7 @@ fn feature_doc_and_schema_answer_in_parts() {
     let list = server.call("schema", &json!({})).unwrap();
     assert!(list.to_string().len() < 30_000);
     let request = server.call("schema", &json!({"definition":"Request"})).unwrap();
-    assert!(request["schema"]["properties"]["rec"].is_object());
+    assert!(request["schema"]["properties"]["id"].is_object() && request["schema"]["properties"]["rec"].is_object());
     assert!(server.call("guide", &json!({})).unwrap()["markdown"].as_str().unwrap().contains("recorded_compare"));
 }
 

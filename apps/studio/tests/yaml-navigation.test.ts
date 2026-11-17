@@ -177,7 +177,8 @@ test('hover shows header sets, static values and where other variables come from
   const key = keyInfo('steps:\n  - request:\n      useHeaders: [a]\n', 28, schemas.flow)!;
   assert.equal(key.title, 'useHeaders — list');
   assert.match(key.lines[0], /shared\.headers/);
-  assert.match(keyInfo('steps:\n  - request:\n      rec: a1f3\n', 27, schemas.flow)!.lines[0], /recorded request/);
+  assert.match(keyInfo('steps:\n  - request:\n      id: a1f3\n', 27, schemas.flow)!.lines[0], /Stable identity of this request/);
+  assert.match(keyInfo('steps:\n  - request:\n      rec: a1f3\n', 27, schemas.flow)!.lines[0], /Deprecated spelling of `id`/);
   assert.match(keyInfo('tests:\n  t:\n    duration: 1m\n', 18, schemas.plan)!.lines[0], /hard stop/);
   assert.match(keyInfo('profile: x\nsteps: []\n', 2, schemas.flow)!.lines[0], /validation runs/);
   assert.match(keyInfo('steps:\n  - request: {}\n', 12, schemas.flow)!.lines[0], /Send an HTTP request/);

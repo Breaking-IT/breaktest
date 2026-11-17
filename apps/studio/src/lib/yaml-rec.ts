@@ -1,20 +1,20 @@
-// Recording ids (`rec: h3b0`) of requests imported from a HAR: which text the YAML editor hides
-// while "Show recording ids" is off. Which keys are recording ids comes from the parsed document
-// (a `rec` key of a request step); how much text around such a key is hidden is read from the
+// Request ids (`id: api-csrf`, or the old `rec: h3b0`) of requests imported from a HAR: which text the
+// YAML editor hides while "Show recording ids" is off. Which keys are ids comes from the parsed
+// document (an `id` or `rec` key of a request step, never another `id`); how much text around such a key is hidden is read from the
 // text next to it, so a key found by the last parse can be followed through edits until the next
 // parse. Plain data, tested without an editor; yaml-rec-hide.ts makes it decorations.
 import {isMap, isScalar, isSeq, type Document} from 'yaml';
 import {parsed} from './yaml-cache.ts';
 
-/** A recording id found by a parse: where its `rec` key starts, where the `request` key of its
- * step starts, and whether it is written in a flow mapping (`{…, rec: c7d2}`). */
+/** A recording id found by a parse: where its `id` (or `rec`) key starts, where the `request` key of its
+ * step starts, and whether it is written in a flow mapping (`{…, id: c7d2}`). */
 export type RecKey = {key: number; owner: number; flow: boolean};
 
 /** Hidden text for one recording id.
- * - `from`..`to` is what is not shown. A block `rec` line is hidden with the line break before
- *   it (`from` is the end of the line above, `to` the end of the `rec` line), so the line above
+ * - `from`..`to` is what is not shown. A block `id` line is hidden with the line break before
+ *   it (`from` is the end of the line above, `to` the end of the `id` line), so the line above
  *   keeps its own line number and the line below too. In a flow mapping one separator goes with
- *   it: `, rec: c7d2` (after another entry) or `rec: c7d2, ` (the first entry).
+ *   it: `, id: c7d2` (after another entry) or `id: c7d2, ` (the first entry).
  * - `end` is where the cursor may stand again after it: past the line break that follows a
  *   block line, `to` otherwise. The editor treats `from`..`end` as one atomic step.
  * - `safe` is the side where typing goes into the visible text next to it, not into the id:
@@ -41,7 +41,7 @@ export function recKeys(text: string, doc: Document.Parsed = parsed(text)): RecK
       const request = pair.value;
       if (!isMap(request)) continue;
       for (const field of request.items) {
-        if (!isScalar(field.key) || field.key.value !== 'rec' || !field.key.range) continue;
+        if (!isScalar(field.key) || (field.key.value !== 'id' && field.key.value !== 'rec') || !field.key.range) continue;
         // An id is a short text; a null, list or mapping is not one and stays visible.
         if (!isScalar(field.value) || field.value.value === null || typeof field.value.value === 'object') continue;
         out.push({key: field.key.range[0], owner: pair.key.range[0], flow: !!request.flow});
@@ -66,13 +66,13 @@ export function recKeys(text: string, doc: Document.Parsed = parsed(text)): RecK
 
 const WINDOW = 400;
 // A plain id in a block line: no flow indicators, no comment, nothing that makes it a mapping.
-const BLOCK_LINE = /^rec[ \t]*:[ \t]+(?:"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\r\n]|'')*'|[^\s#'"{}[\],&*!|>%@`](?:[^,{}[\]\r\n#]*?[^\s,{}[\]#])?)[ \t]*(?:#[^\r\n]*)?$/;
-const FLOW_KEY = /^rec[ \t]*:[ \t]*/;
+const BLOCK_LINE = /^(?:id|rec)[ \t]*:[ \t]+(?:"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\r\n]|'')*'|[^\s#'"{}[\],&*!|>%@`](?:[^,{}[\]\r\n#]*?[^\s,{}[\]#])?)[ \t]*(?:#[^\r\n]*)?$/;
+const FLOW_KEY = /^(?:id|rec)[ \t]*:[ \t]*/;
 
-/** The text hidden for the `rec` key at `key`, or null when the text there is not (or no longer)
+/** The text hidden for the `id` (or `rec`) key at `key`, or null when the text there is not (or no longer)
  * a recording id that can be hidden cleanly. Reads only the text near the key. */
 export function spanAt(src: Source, key: number, owner: number, flow: boolean): HiddenSpan | null {
-  if (key < 0 || key + 3 > src.length || src.slice(key, key + 3) !== 'rec') return null;
+  if (key < 0 || key + 2 > src.length || !/^(?:id|rec)/.test(src.slice(key, key + 3))) return null;
   const before = src.slice(Math.max(0, key - WINDOW), key), after = src.slice(key, Math.min(src.length, key + WINDOW));
   return flow ? flowSpan(before, after, key, owner) : blockSpan(src, before, after, key, owner);
 }

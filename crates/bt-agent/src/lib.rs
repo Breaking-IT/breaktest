@@ -24,7 +24,7 @@ once for the full reference: plan syntax, every tool and the repair playbook.
 2. validate (all flows once, one user) or validate_from {path:["flows",id,"steps",n]} (a step
    and everything after it, fresh user). Poll run_status until state is "finished".
 3. run_status is a short digest, never the raw events: counts, `firstFailure` (status, error,
-   url, rec, start of the response body), `failures`, `summary`, `unfinishedRequest` (the
+   url, rec (the request's `id`), start of the response body), `failures`, `summary`, `unfinishedRequest` (the
    request the run was in when it ended), `log` (stderr/engine messages) and `lastEvents`.
    Every event has an `index`.
 4. Drill in with: run_events {failedOnly, query, from, limit} (one line per event),
@@ -32,7 +32,7 @@ once for the full reference: plan syntax, every tool and the repair playbook.
    variables after the request), response_search {query} (where a value first appeared and
    where it was sent back), recorded_compare (no index: every request whose status/path/redirect
    differs from its recording, in run order; {index}: full diff with the recording),
-   recorded_get {rec | index} (what was recorded).
+   recorded_get {id | index} (what was recorded; `rec` is the old name of `id`).
 5. Fix the YAML with node_set / node_add / node_remove / node_move / plan_patch (expectedText =
    the latest text from plan_open/node tools), plan_check, then validate_from the failing step.
 Never stop at "output was truncated": the digest always keeps failures and the end of the run.
@@ -90,7 +90,7 @@ flows:
       - transaction:
           name: Open home
           steps:
-            - request: {path: /, rec: g1a2}
+            - request: {path: /, id: home}
       - request:
           name: Login
           method: POST
@@ -140,7 +140,7 @@ plan_patch (replace one unique exact passage), file_create / file_delete (projec
 proposal_status.
 Run: validate {test?, profile?, timeoutSeconds?}, validate_from {path, file?}, run_status
 (digest), run_events, run_event, run_stop, response_search.
-Recordings: recorded_compare, recorded_get. Requests imported from a HAR carry `rec: <id>`;
+Recordings: recorded_compare, recorded_get. Every request may carry a stable `id: <id>` (unique in the project; `rec` is the old spelling, still read), and requests imported from a HAR do, readable ones such as `api-csrf`. It names the request to tools and links it to its recording;
 the recording (request + response as recorded) is in the store beside the plan (`recorded/`
 in a project, `<plan>.recorded/` beside a single plan file). Comparing a failing request with
 its recording shows which header, cookie, query parameter or body value differs.
@@ -1022,14 +1022,14 @@ impl Server {
                 results::one(&capture.events, args, has)
             }
             "recorded_get" => {
-                let id = match (args["rec"].as_str(), args["index"].as_u64()) {
+                let id = match (args["id"].as_str().or(args["rec"].as_str()), args["index"].as_u64()) {
                     (Some(id), _) => id.to_owned(),
                     (None, Some(index)) => {
-                        let run = self.run.as_ref().ok_or("No validation yet: pass `rec` or validate first")?;
+                        let run = self.run.as_ref().ok_or("No validation yet: pass `id` or validate first")?;
                         let capture = run.refresh()?;
-                        capture.events.get(index as usize).and_then(|e| e["rec"].as_str()).map(str::to_owned).ok_or(format!("Event {index} has no `rec` id: its request was not made from a recording"))?
+                        capture.events.get(index as usize).and_then(|e| e["rec"].as_str()).map(str::to_owned).ok_or(format!("Event {index} has no request `id`: its request was not made from a recording"))?
                     }
-                    _ => return Err("Pass `rec` (a request's rec id) or `index` (a run event)".into()),
+                    _ => return Err("Pass `id` (a request's id; `rec` also works) or `index` (a run event)".into()),
                 };
                 let r = self.recording(&id)?;
                 let max = args["maxBodyBytes"].as_u64().unwrap_or(6000).clamp(200, 100_000) as usize;
@@ -1041,7 +1041,7 @@ impl Server {
                 match args["index"].as_u64() {
                     Some(index) => {
                         let event = capture.events.get(index as usize).ok_or(format!("No event {index}"))?;
-                        let id = event["rec"].as_str().ok_or("This request has no `rec` id, so there is no recording to compare with")?;
+                        let id = event["rec"].as_str().ok_or("This request has no `id`, so there is no recording to compare with")?;
                         let mut out = results::compare(index as usize, event, &self.recording(id)?);
                         let stale = results::stale_values(index as usize, &capture.events, &|id| self.recording(id).ok());
                         if !stale.is_empty() {
@@ -1979,14 +1979,14 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         ),
         tool(
             "recorded_compare",
-            "Compare the run with what was recorded (requests imported from a HAR carry `rec` ids). Without index: every request whose status, path or redirect differs from its recording, or that failed, in run order; the first is usually the cause. With index: that request against its recording: method, path, query parameters, status, request and response header differences (volatile headers ignored), and differing request/response body lines.",
+            "Compare the run with what was recorded (requests imported from a HAR carry `id`s). Without index: every request whose status, path or redirect differs from its recording, or that failed, in run order; the first is usually the cause. With index: that request against its recording: method, path, query parameters, status, request and response header differences (volatile headers ignored), and differing request/response body lines.",
             json!({"index":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),
             &[],
         ),
         tool(
             "recorded_get",
-            "Read a recording from the store beside the plan: by `rec` id, or by `index` of a run event. Request (method, url, headers, body) and response (status, headers, body in a window). May contain credentials.",
-            json!({"rec":s,"index":{"type":"integer","minimum":0},"maxBodyBytes":{"type":"integer","minimum":200,"maximum":100000},"bodyOffset":{"type":"integer","minimum":0}}),
+            "Read a recording from the store beside the plan: by request `id` (`rec` also works), or by `index` of a run event. Request (method, url, headers, body) and response (status, headers, body in a window). May contain credentials.",
+            json!({"id":s,"rec":s,"index":{"type":"integer","minimum":0},"maxBodyBytes":{"type":"integer","minimum":200,"maximum":100000},"bodyOffset":{"type":"integer","minimum":0}}),
             &[],
         ),
         tool(

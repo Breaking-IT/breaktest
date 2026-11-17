@@ -85,7 +85,7 @@ function searchIndexed(text:string,index:OwnerIndex,options:SearchOptions,file:s
     if(isScalar(value)&&value.value!==null){
       if(!within(path,options.scope))return;
       // A request's recording id, hidden in the YAML editor: not found (nor replaced) unseen.
-      if(options.hideRecordingIds&&path.at(-1)==='rec'&&path.at(-2)==='request'&&/^\d+$/.test(path.at(-3)??''))return;
+      if(options.hideRecordingIds&&(path.at(-1)==='rec'||path.at(-1)==='id')&&path.at(-2)==='request'&&/^\d+$/.test(path.at(-3)??''))return;
       const sharedHeaders=headerFile||path[0]==='shared'&&path[1]==='headers';
       const depth=headerFile?0:sharedHeaders?3:2;
       const owner=ownerOf(index,path) ?? {kind:sharedHeaders?'headerProfile':'plan',path:path.slice(0,depth),label:headerFile?file.replace(/^.*\/|\.ya?ml$/gi,''):path.slice(0,depth).join(' / ')||file||'plan',detail:'',line:1,children:[],...(file?{file}:{})};

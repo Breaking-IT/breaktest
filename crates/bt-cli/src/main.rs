@@ -128,6 +128,14 @@ enum Command {
         /// Where to write the plan. Default: next to the HAR file, with the same name.
         #[arg(long)]
         out: Option<PathBuf>,
+        /// Add the recording to this project as a new flow instead of making a new plan: the
+        /// project folder, its breaktest.config.ts or its breaktest.yaml.
+        #[arg(long, value_name = "PROJECT", conflicts_with = "out")]
+        into: Option<PathBuf>,
+        /// With --into: the id of the new flow (flows/<id>.ts or flows/<id>.yaml). Default: from
+        /// the HAR file's name.
+        #[arg(long, value_name = "ID", requires = "into")]
+        flow: Option<String>,
         /// Only show what the recording contains (requests per host), as JSON.
         #[arg(long)]
         info: bool,
@@ -603,7 +611,7 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Command::ImportHar { har, out, info, name, hosts, keep_errors, add_index, idle, delay, spread, fixed_ms, min_ms, max_ms, think_variables, think_min_var, think_max_var, think_var, uploads, correlations, no_correlate, correlate_generic, rule_files, skip, include } => {
+        Command::ImportHar { har, out, into, flow, info, name, hosts, keep_errors, add_index, idle, delay, spread, fixed_ms, min_ms, max_ms, think_variables, think_min_var, think_max_var, think_var, uploads, correlations, no_correlate, correlate_generic, rule_files, skip, include } => {
             use bt_recorder::har as recorder;
             if info {
                 let analysis = std::fs::read_to_string(&har).map_err(|e| format!("cannot read {}: {e}", har.display())).and_then(|json| recorder::parse(&json)).map(|parsed| recorder::analyze(&parsed));
@@ -659,6 +667,28 @@ fn main() -> ExitCode {
                             proposal.enabled = options.correlation.applies(proposal);
                         }
                         println!("{}", serde_json::to_string_pretty(&proposals).expect("json"));
+                        ExitCode::SUCCESS
+                    }
+                    Err(message) => {
+                        eprintln!("error: {message}");
+                        ExitCode::FAILURE
+                    }
+                };
+            }
+            if let Some(into) = into {
+                let manifest = if into.is_dir() { [bt_plan::typescript::MANIFEST, bt_plan::load::MANIFEST].iter().map(|name| into.join(name)).find(|m| m.is_file()).unwrap_or_else(|| into.join(bt_plan::typescript::MANIFEST)) } else { into };
+                let flow = flow.unwrap_or_else(|| {
+                    let id: String = har.file_stem().unwrap_or_default().to_string_lossy().to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '-' }).collect();
+                    Some(id.trim_matches('-').to_owned()).filter(|id| !id.is_empty()).unwrap_or_else(|| "recorded".into())
+                });
+                return match bt_import::har_project::import(&har, &manifest, &flow, options) {
+                    Ok(imported) => {
+                        if matches!(format, Format::Json) {
+                            println!("{}", serde_json::to_string(&imported).expect("json"));
+                        } else {
+                            for note in &imported.notes { eprintln!("note: {note}"); }
+                            eprintln!("{}: {} request(s) in {} transaction(s), added to {}", imported.path, imported.requests, imported.transactions, manifest.display());
+                        }
                         ExitCode::SUCCESS
                     }
                     Err(message) => {

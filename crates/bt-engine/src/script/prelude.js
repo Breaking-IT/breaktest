@@ -427,6 +427,7 @@ const FlowVu = freeze({
     // them all once for a site, and after that only the ones that can differ.
     request(method, path, opts, site) {
         const c = flowScope(this);
+        if (path === undefined) throw new TypeError("request path is undefined");
         let o = opts || undefined, after;
         if (o !== undefined) {
             after = o.after;
@@ -541,7 +542,8 @@ const FlowVu = freeze({
     cookies,
     log,
 });
-// `vars` holds the user's extracted values; the engine sets them when a request settles.
+// `vars` holds the user's variables: the engine fills it with the profile's when the user
+// starts and adds each extracted value when a request settles.
 // Background scopes share their user's object.
 const flowVars = (vu, vars) => Object.defineProperty(vu, "vars", {value:vars, enumerable:true});
 globalThis.__flowVu = id => flowVars(Object.assign(Object.create(FlowVu), {id, iteration:0, state:{}}), Object.create(null));

@@ -79,7 +79,7 @@ fn rules_find_values_and_later_requests_use_the_variable() {
     // A header extractor for the redirect, used decoded in the query table and in the form.
     assert!(yaml.contains("oauth_code:\n                    from: headers"), "{yaml}");
     assert!(yaml.contains("code: ${oauth_code}") || yaml.contains("code: \"${oauth_code}\""), "{yaml}");
-    assert!(yaml.contains("Authorization: Bearer ${oauth_access_token}") || yaml.contains("Authorization: \"Bearer ${oauth_access_token}\""), "{yaml}");
+    assert!(yaml.contains("authorization: Bearer ${oauth_access_token}") || yaml.contains("authorization: \"Bearer ${oauth_access_token}\""), "{yaml}");
     // Generic candidates are off unless asked for.
     assert!(yaml.contains("/api/orders/ORD-778899"), "{yaml}");
     assert!(converted.notes.iter().any(|n| n.contains("not applied")), "{:?}", converted.notes);

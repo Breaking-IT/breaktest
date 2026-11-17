@@ -1,0 +1,276 @@
+# Imported from a HAR recording.
+version: 3
+name: recording
+
+tests:
+  recorded:
+    duration: 1h
+    flows:
+      - flow: recorded
+        loops: 1
+
+profiles:
+  recorded:
+    default: true
+    http:
+      baseUrl: http://shop.test
+    variables:
+      thinkMin: 1ms
+      thinkMax: 2ms
+
+shared:
+  headers:
+    recorded-headers-1:
+      accept: "*/*"
+      accept-encoding: gzip, deflate, br
+      accept-language: nl-NL,nl;q=0.9
+      origin: http://shop.test
+      priority: u=1, i
+      referer: http://shop.test/product/1
+      sec-ch-ua: "\"Chromium\";v=\"153\""
+      sec-ch-ua-mobile: "?0"
+      sec-ch-ua-platform: "\"macOS\""
+      sec-fetch-dest: empty
+      sec-fetch-mode: cors
+      sec-fetch-site: same-origin
+      user-agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/153.0.0.0
+      x-csrf-token: m38ECtZ0vHFibtDq-GD3bFg-9Srm84XG3zAvrqQl
+    recorded-headers-2:
+      accept: "*/*"
+      accept-encoding: gzip, deflate, br
+      accept-language: nl-NL,nl;q=0.9
+      priority: u=1, i
+      referer: http://shop.test/
+      sec-ch-ua: "\"Chromium\";v=\"153\""
+      sec-ch-ua-mobile: "?0"
+      sec-ch-ua-platform: "\"macOS\""
+      sec-fetch-dest: empty
+      sec-fetch-mode: cors
+      sec-fetch-site: same-origin
+      user-agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/153.0.0.0
+    recorded-headers-3:
+      accept: "*/*"
+      accept-encoding: gzip, deflate, br
+      accept-language: nl-NL,nl;q=0.9
+      priority: u=1, i
+      referer: http://shop.test/product/1
+      sec-ch-ua: "\"Chromium\";v=\"153\""
+      sec-ch-ua-mobile: "?0"
+      sec-ch-ua-platform: "\"macOS\""
+      sec-fetch-dest: empty
+      sec-fetch-mode: cors
+      sec-fetch-site: same-origin
+      user-agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/153.0.0.0
+    recorded-headers-4:
+      accept: image/avif,image/*
+      accept-encoding: gzip, deflate, br
+      accept-language: nl-NL,nl;q=0.9
+      priority: i
+      referer: http://shop.test/
+      sec-ch-ua: "\"Chromium\";v=\"153\""
+      sec-ch-ua-mobile: "?0"
+      sec-ch-ua-platform: "\"macOS\""
+      sec-fetch-dest: image
+      sec-fetch-mode: no-cors
+      sec-fetch-site: same-origin
+      user-agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/153.0.0.0
+    recorded-headers-5:
+      accept: image/avif,image/*
+      accept-encoding: gzip, deflate, br
+      accept-language: nl-NL,nl;q=0.9
+      priority: i
+      referer: http://shop.test/product/1
+      sec-ch-ua: "\"Chromium\";v=\"153\""
+      sec-ch-ua-mobile: "?0"
+      sec-ch-ua-platform: "\"macOS\""
+      sec-fetch-dest: image
+      sec-fetch-mode: no-cors
+      sec-fetch-site: same-origin
+      user-agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/153.0.0.0
+
+flows:
+  recorded:
+    name: recording
+    steps:
+      - transaction:
+          name: 01_Home
+          steps:
+            - request:
+                path: /
+                id: home-2
+                headers:
+                  user-agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/153.0.0.0
+                  accept-language: nl-NL,nl;q=0.9
+                  accept-encoding: gzip, deflate, br
+                  sec-ch-ua: "\"Chromium\";v=\"153\""
+                  sec-ch-ua-mobile: "?0"
+                  sec-ch-ua-platform: "\"macOS\""
+                  accept: text/html,application/xhtml+xml
+                  priority: u=0, i
+                  sec-fetch-dest: document
+                  sec-fetch-mode: navigate
+                  sec-fetch-user: "?1"
+                  upgrade-insecure-requests: "1"
+                  sec-fetch-site: cross-site
+            - request:
+                path: /styles.css
+                id: styles-3
+                headers:
+                  user-agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/153.0.0.0
+                  accept-language: nl-NL,nl;q=0.9
+                  accept-encoding: gzip, deflate, br
+                  sec-ch-ua: "\"Chromium\";v=\"153\""
+                  sec-ch-ua-mobile: "?0"
+                  sec-ch-ua-platform: "\"macOS\""
+                  accept: text/css,*/*;q=0.1
+                  priority: u=0
+                  sec-fetch-dest: style
+                  sec-fetch-mode: no-cors
+                  sec-fetch-site: same-origin
+                  referer: http://shop.test/
+            - request:
+                path: /app.js
+                id: app-3
+                headers:
+                  user-agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/153.0.0.0
+                  accept-language: nl-NL,nl;q=0.9
+                  accept-encoding: gzip, deflate, br
+                  sec-ch-ua: "\"Chromium\";v=\"153\""
+                  sec-ch-ua-mobile: "?0"
+                  sec-ch-ua-platform: "\"macOS\""
+                  accept: "*/*"
+                  origin: http://shop.test
+                  priority: u=1
+                  sec-fetch-dest: script
+                  sec-fetch-mode: cors
+                  sec-fetch-site: same-origin
+                  referer: http://shop.test/
+            - request:
+                path: /api/config
+                useHeaders: [recorded-headers-2]
+                id: api-config-3
+                headers:
+                  content-type: application/json
+            - request:
+                path: /api/csrf
+                useHeaders: [recorded-headers-2]
+                id: api-csrf-2
+                headers:
+                  content-type: application/json
+                  x-csrf-token: fetch
+                extract:
+                  sap_csrf_token:
+                    from: headers
+                    regex: (?i)(?:^|\n)x-csrf-token:\s*([^\r\n]+)
+            - request:
+                path: /api/session
+                useHeaders: [recorded-headers-2]
+                id: api-session-2
+                headers:
+                  content-type: application/json
+            - request:
+                path: /img/a0.jpg
+                useHeaders: [recorded-headers-4]
+                id: img-a0-2
+            - request:
+                path: /img/a1.jpg
+                useHeaders: [recorded-headers-4]
+                id: img-a1-2
+            - request:
+                path: /img/a2.jpg
+                useHeaders: [recorded-headers-4]
+                id: img-a2-2
+      - transaction:
+          name: 02_Product
+          delay: {random: {min: "${thinkMin}", max: "${thinkMax}"}}
+          steps:
+            - request:
+                path: /product/1
+                id: product-2
+                headers:
+                  user-agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/153.0.0.0
+                  accept-language: nl-NL,nl;q=0.9
+                  accept-encoding: gzip, deflate, br
+                  sec-ch-ua: "\"Chromium\";v=\"153\""
+                  sec-ch-ua-mobile: "?0"
+                  sec-ch-ua-platform: "\"macOS\""
+                  accept: text/html,application/xhtml+xml
+                  priority: u=0, i
+                  sec-fetch-dest: document
+                  sec-fetch-mode: navigate
+                  sec-fetch-user: "?1"
+                  upgrade-insecure-requests: "1"
+                  sec-fetch-site: same-origin
+                  referer: http://shop.test/
+            - request:
+                path: /styles.css
+                id: styles-4
+                headers:
+                  referer: http://shop.test/product/1
+            - request:
+                path: /app.js
+                id: app-4
+                headers:
+                  origin: http://shop.test
+                  referer: http://shop.test/product/1
+            - request:
+                path: /api/config
+                useHeaders: [recorded-headers-3]
+                id: api-config-4
+                headers:
+                  content-type: application/json
+                  if-none-match: "W/\"240-GBAX\""
+            - request:
+                path: /api/products/1
+                useHeaders: [recorded-headers-3]
+                id: api-products-2
+                headers:
+                  content-type: application/json
+            - request:
+                path: /api/products/1/reviews
+                id: products-reviews-2
+                headers:
+                  user-agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/153.0.0.0
+                  accept-encoding: gzip, deflate, br
+                  sec-ch-ua: "\"Chromium\";v=\"153\""
+                  sec-ch-ua-mobile: "?0"
+                  sec-ch-ua-platform: "\"macOS\""
+                  accept: "*/*"
+                  priority: u=1, i
+                  sec-fetch-dest: empty
+                  sec-fetch-mode: cors
+                  sec-fetch-site: same-origin
+                  content-type: application/json
+                  referer: http://shop.test/product/1
+            - request:
+                path: /api/recommendations
+                query:
+                  productId: "1"
+                useHeaders: [recorded-headers-3]
+                id: api-recommendations-2
+                headers:
+                  Content-Type: application/json
+            - request:
+                path: /img/p0.jpg
+                useHeaders: [recorded-headers-5]
+                id: img-p0-2
+            - request:
+                path: /img/p1.jpg
+                useHeaders: [recorded-headers-5]
+                id: img-p1-2
+            - request:
+                method: POST
+                path: /api/cart
+                useHeaders: [recorded-headers-1, recorded-headers-3]
+                id: post-api-cart-2
+                headers:
+                  content-type: application/json
+                body: "{\"id\":1,\"qty\":1}"
+            - request:
+                method: POST
+                path: /api/cart/quote
+                useHeaders: [recorded-headers-1, recorded-headers-3]
+                id: post-cart-quote-2
+                headers:
+                  content-type: application/json
+                body: "{\"id\":1}"

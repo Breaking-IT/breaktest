@@ -28,7 +28,7 @@ fn shown(body: &Body) -> Value {
     out
 }
 
-/// What was recorded for the request with this `rec` id, for the plan at `plan`.
+/// What was recorded for the request with this `id` (or old `rec`), for the plan at `plan`.
 #[tauri::command]
 pub fn recorded_read(plan: String, id: String) -> Result<Value, String> {
     let recording = recorded::load(&recorded::dir_for(Path::new(&plan)), &id)?;
@@ -86,7 +86,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let plan = dir.join("shop.yaml");
-        std::fs::write(&plan, "version: 3\nname: Shop\nflows:\n  main:\n    steps:\n      - request: {url: 'http://localhost/a', rec: ka1}\n      - request: {url: 'http://localhost/b', rec: kb2}\n").unwrap();
+        std::fs::write(&plan, "version: 3\nname: Shop\nflows:\n  main:\n    steps:\n      - request: {url: 'http://localhost/a', id: ka1}\n      - request: {url: 'http://localhost/b', rec: kb2}\n").unwrap();
         let recording = |id: &str, body: Body| recorded::Recording {
             version: recorded::VERSION,
             id: id.into(),
@@ -128,7 +128,7 @@ mod tests {
         let saved = recorded_status(path.clone(), HashMap::new());
         assert_eq!((saved.store.orphaned.clone(), saved.plan_errors), (vec!["kc3".to_owned()], false));
         // Unsaved: the second request is deleted and the first one copied with its id.
-        let edited = "version: 3\nname: Shop\nflows:\n  main:\n    steps:\n      - request: {url: 'http://localhost/a', rec: ka1}\n      - request: {url: 'http://localhost/c', rec: ka1}\n      - request: {url: 'http://localhost/d', rec: kd4}\n";
+        let edited = "version: 3\nname: Shop\nflows:\n  main:\n    steps:\n      - request: {url: 'http://localhost/a', id: ka1}\n      - request: {url: 'http://localhost/c', rec: ka1}\n      - request: {url: 'http://localhost/d', id: kd4}\n";
         let unsaved = recorded_status(path.clone(), HashMap::from([(path.clone(), edited.to_owned())]));
         assert_eq!(unsaved.store.orphaned, ["kb2", "kc3"]);
         assert_eq!(unsaved.store.shared, ["ka1"]);
@@ -141,6 +141,20 @@ mod tests {
         assert_eq!(recorded_clean(path.clone(), HashMap::new()).unwrap(), ["kc3"]);
         assert_eq!(recorded::stored(&dir.join("shop.recorded")).keys().collect::<Vec<_>>(), ["ka1", "kb2"]);
         assert!(recorded_clean(path, HashMap::new()).unwrap().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_typescript_project_names_its_recordings_by_id_or_the_old_rec() {
+        let dir = std::env::temp_dir().join(format!("bt-studio-recorded-ts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let plan = dir.join("breaktest.config.ts");
+        std::fs::write(&plan, "import {flow} from 'breaktest';\nexport default flow({}, async (vu) => {\n    await vu.get('/a', { id: 'ka1', json: { id: 'not-a-recording' } });\n    await vu.get('/b', { rec: 'kb2' });\n});\n").unwrap();
+        let recording = |id: &str| recorded::Recording { version: recorded::VERSION, id: id.into(), request: recorded::Request { method: "GET".into(), url: format!("http://localhost/{id}"), ..Default::default() }, response: recorded::Response { status: 200, ..Default::default() }, ..Default::default() };
+        recorded::save(&dir.join("recorded"), &[recording("ka1"), recording("kb2"), recording("kc3"), recording("not-a-recording")]).unwrap();
+        let status = recorded_status(plan.to_string_lossy().into_owned(), HashMap::new());
+        assert_eq!((status.store.orphaned, status.store.missing, status.plan_errors), (vec!["kc3".to_owned(), "not-a-recording".to_owned()], vec![], false));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

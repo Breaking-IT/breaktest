@@ -1,5 +1,5 @@
 import type { Backend, Checked, OutlineNode } from "./backend.ts";
-import { isTypeScript, typescriptOutline } from "./typescript-plan.ts";
+import { isTypeScript, typescriptOutline, type TypeScriptNode } from "./typescript-plan.ts";
 import ts from "typescript";
 
 function resolve(from: string, relative: string): string {
@@ -7,6 +7,25 @@ function resolve(from: string, relative: string): string {
   const out: string[]=[];
   for (const part of parts) { if(part==='..') out.pop(); else if(part!=='.') out.push(part); }
   return out.join('/');
+}
+/** A warning for each request whose literal `id` (or old `rec`) an earlier request call site already has; it
+ *  names both places. A call in a loop or a shared function is one site, so the unexpanded outline is read. */
+export function duplicateIds(outline: OutlineNode[], entry: string, root: string): Checked["diagnostics"] {
+  const first = new Map<string, string>(), out: Checked["diagnostics"] = [];
+  const place = (n: OutlineNode) => n.file ? (n.file.startsWith("/") ? n.file : `${root}/${n.file}`) : entry;
+  const visit = (nodes: OutlineNode[]) => {
+    for (const n of nodes) {
+      const id = (n as TypeScriptNode).rec;
+      if (n.kind === "request" && id) {
+        const at = `${n.file || entry.split("/").at(-1)}:${n.line}`, earlier = first.get(id);
+        if (earlier) out.push({ severity: "warning", code: "duplicate-id", message: `Request id \`${id}\` is also used at ${earlier}; an id names one request.`, file: place(n), line: n.line, column: 1, path: "" });
+        else first.set(id, at);
+      }
+      visit(n.children);
+    }
+  };
+  visit(outline);
+  return out;
 }
 /** The outline is static; it never executes a config merely to render Studio. */
 export function withTypeScript(api: Backend): Backend {
@@ -39,6 +58,7 @@ export function withTypeScript(api: Backend): Backend {
       }
     }
     await read(path);
+    diagnostics.push(...duplicateIds(outline, path, rootDir));
     const fragments=outline.filter(n=>n.kind==='fragment');
     const expand=(nodes:OutlineNode[],ancestors:Set<string>):OutlineNode[]=>nodes.map(node=>{
       const identity=`${node.file}:${node.detail}`;

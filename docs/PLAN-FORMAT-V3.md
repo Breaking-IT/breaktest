@@ -317,20 +317,22 @@ There is no converter from projects written before `include` existed: add
 - `name` defaults to the path as written in the plan: `${variables}` unresolved, no query
   string, no method. With `url` it is the part after the host. Results use this name.
   Importers write `name` only when it differs from that.
-- `rec`: optional short id of the recorded request and response this request was made from,
-  for example `rec: k1f3`. Letters, digits, `-` and `_`, at most 32. The engine ignores it;
-  HAR import writes one per request, after the target, `query` and `useHeaders`. An id it
-  makes starts with a letter from `g` to `v`, followed by hex digits, so it is never read as
-  a number and is written without quotes, and it differs from every id already in the plan
-  or project it is imported into. What was recorded is kept beside the plan, by this id:
-  see [RECORDED-STORE.md](RECORDED-STORE.md).
+- `id`: optional stable identity of this request, unique in the project, for example
+  `id: api-csrf`. Letters, digits, `-` and `_`, at most 32. It links the request to its
+  recording and lets tools find it; it never changes what is sent. `rec` is the old name,
+  still read (giving both is an error). Two requests with one `id` are a warning. HAR import
+  writes one per request, after the target, `query` and `useHeaders`, made from the request
+  (`/api/csrf` is `api-csrf`, `POST /api/orders` is `post-api-orders`, `/` is `home`; `-2`,
+  `-3` when taken), and it differs from every id already in the plan or project it is
+  imported into. What was recorded is kept beside the plan, by this id: see
+  [RECORDED-STORE.md](RECORDED-STORE.md).
 - `useHeaders` is written on one line: `useHeaders: [api, json]`.
 
 ```yaml
 - request:
     path: /api/orders/${orderId}     # name in the results: /api/orders/${orderId}
     useHeaders: [api, json]
-    rec: k1f3
+    id: k1f3
 ```
 
 ## Other defaults

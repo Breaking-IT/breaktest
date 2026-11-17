@@ -275,7 +275,7 @@ export type Extractor = Record<string, unknown>;
 /** What to add to a request: one assertion, or one extractor under a variable name. */
 export type RequestAddition = { kind: "assert"; value: Assertion; label: string } | { kind: "extract"; name: string; value: Extractor; label: string };
 /** What a validation run knew of a request: the name in the results, the method and URL as
- * sent, and its `rec` id. Enough to tell whether the request at a place is still that one. */
+ * sent, and its `id` (a sample calls it `rec`). Enough to tell whether the request at a place is still that one. */
 export type RequestIdentity = { name: string; method?: string | null; url?: string | null; rec?: string | null };
 /** The request an edit is for: by where the engine ran it (`sourcePath` of a sample, in plan
  * coordinates) and what it was, or by its file and its path in that file. */
@@ -392,7 +392,7 @@ function requestsIn(node: unknown, path: string[], out: { path: string[]; reques
 export type Located = { ok: true; path: string[] } | { ok: false; message: string };
 
 /** Where in `text` (the request's file, as it is now) the request of a validation run is, that
- * stood at `path` when it ran. A request with a `rec` id is found by it wherever it moved in
+ * stood at `path` when it ran. A request with an `id` is found by it wherever it moved in
  * the file; one without must still be at `path` with the same name, method and path. When
  * that cannot be told for certain, nothing is: the edit would land on another request. */
 export function locateRequest(text: string, path: string[], identity: RequestIdentity): Located {
@@ -401,14 +401,14 @@ export function locateRequest(text: string, path: string[], identity: RequestIde
   const all = requestsIn(doc.contents, [], []);
   const same = (a: string[]) => a.length === path.length && a.every((part, i) => part === path[i]);
   if (identity.rec) {
-    const withRec = all.filter((r) => scalar(r.request.rec) === identity.rec);
+    const withRec = all.filter((r) => scalar(r.request.id ?? r.request.rec) === identity.rec);
     if (withRec.length === 1) return { ok: true, path: withRec[0].path };
     const here = withRec.find((r) => same(r.path));
     if (withRec.length > 1 && here && sameRequest(here.request, identity)) return { ok: true, path: here.path };
     return { ok: false, message: PLAN_CHANGED };
   }
   const here = all.find((r) => same(r.path));
-  if (here && scalar(here.request.rec) === null && sameRequest(here.request, identity)) return { ok: true, path: here.path };
+  if (here && scalar(here.request.id ?? here.request.rec) === null && sameRequest(here.request, identity)) return { ok: true, path: here.path };
   return { ok: false, message: PLAN_CHANGED };
 }
 

@@ -331,19 +331,22 @@ unresolved, no query string, no method. With `url` it is the part after the host
 use this name, so the same request with different ids stays one line. Importers write
 `name` only when it differs from that.
 
-### Recording id
+### Request id
 JMeter: none (the fork keeps a recorded exchange id on a sampler)
 ```yaml
-- request: {path: /api/cart, rec: k1f3}
+- request: {path: /api/cart, id: k1f3}
 ```
-`rec` is the short id of the recorded request and response this request was made from:
-letters, digits, `-` and `_`, at most 32 (`rec` otherwise). The engine ignores it; the model,
-schema and writers keep it. HAR import and the recording proxy write one per request, after
-the target, `query` and `useHeaders`: a letter from `g` to `v` and hex digits, so it is
-written without quotes, the same ids for the same recording, and never one of the ids
+`id` is the stable identity of a request, unique in the project and optional: it links the request
+to the recorded request and response it was made from, and lets tools find it. Letters, digits,
+`-` and `_`, at most 32. The engine never sends it; the model, schema and writers keep it.
+`rec` is the old name and is still read (both on one request is an error). Two requests with
+one `id` are the warning `duplicate-id`, naming both places. HAR import and the recording proxy
+write one per request, after the target, `query` and `useHeaders`, made from the request: the
+method when it is not GET and the last two meaningful path segments (`/api/csrf` is
+`api-csrf`, `POST /api/orders` is `post-api-orders`, `/` is `home`), lowercase, at most 32
+characters, `-2`, `-3` when taken. The same recording gives the same ids, never one of the ids
 already in use that the import is given (`Options.used_ids`, from `Loaded::rec_ids` of the
-plan or project it goes into). Curl import writes none. The store of recordings is not
-built yet.
+plan or project it goes into). Curl import writes none. Validation samples report it as `rec`.
 
 ### Scoped connection and manager settings
 ```yaml
@@ -1219,7 +1222,7 @@ effects, literal JSONPath dollar signs and scoped data settings.
 None of these add to the plan format: they write plans with the requests, `extract` and
 `${variables}` described above, in the written order (test, profile, shared header sets,
 flow): one profile `recorded` with the base URL in its `http`, one test `recorded` that runs
-the flow once (`duration: 1h`, `loops: 1`), a `rec` id on every request of a HAR import or a
+the flow once (`duration: 1h`, `loops: 1`), an `id` on every request of a HAR import or a
 recording, and a request `name` only where it differs from the path.
 
 ### curl import
@@ -1355,7 +1358,7 @@ verification, and [WP10 results](WP10-RESULTS.md) for the core MCP tool inventor
 ### Reading a validation run
 Agent clients cut long tool results, and the failure is nearly always at the end of a run, so
 the server never hands back the raw events at once. `run_status` is a digest of a few KB: counts,
-`firstFailure` (error, status, method, URL, `rec`, start of the response body), `failures`,
+`firstFailure` (error, status, method, URL, `rec` (the request `id`), start of the response body), `failures`,
 `summary` rows with errors, `unfinishedRequest` (a request the run ended in), the engine's own
 messages (`log`) and the last events. Each event has an `index`: `run_events` lists lines
 (`failedOnly`, `query`, `type`, `from`/`limit`), `run_event` reads one with its bodies in windows

@@ -57,8 +57,8 @@
   const base = $derived(node ? segments(node.path) : []);
   let jsonError = $state("");
   const RECORDED_TABS = ["Recorded request", "Recorded response"];
-  // The recording of the request (its `rec` id), read from the store beside the plan.
-  const rec = $derived(node?.kind === "request" ? show(get("rec")) : "");
+  // The recording of the request (its `id`, or the old `rec`), read from the store beside the plan.
+  const rec = $derived(node?.kind === "request" ? show(get("id")) || show(get("rec")) : "");
   let recorded = $state<{ id: string; read: Recorded | null; error: string } | null>(null);
   $effect(() => {
     const id = rec, plan = planPath, key = `${plan}\n${id}`;
@@ -350,7 +350,7 @@
       </div>
       {#if recorded?.read && RECORDED_TABS.includes(requestTab)}
         <div class="tab-panel recorded" role="tabpanel" id={`request-panel-${tabId(requestTab)}`} aria-labelledby={`request-tab-${tabId(requestTab)}`}>
-          <p class="dim note">As recorded{recorded.read.source ? ` in ${recorded.read.source}` : ""} · rec <code>{rec}</code>. Read-only.</p>
+          <p class="dim note">As recorded{recorded.read.source ? ` in ${recorded.read.source}` : ""} · id <code>{rec}</code>. Read-only.</p>
           <RecordedMessage recorded={recorded.read} side={requestTab === "Recorded request" ? "request" : "response"} actions={responseActions} />
         </div>
       {/if}

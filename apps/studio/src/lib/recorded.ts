@@ -1,6 +1,6 @@
 // What was recorded for a request (the store of recordings, docs/RECORDED-STORE.md) against
 // what a validation run got: the comparison the results view shows, and the edits that keep
-// `rec` ids and recordings in step.
+// request ids (`id`, or the old `rec`) and recordings in step.
 
 import { isMap, parseDocument, visit, type Node } from "yaml";
 import { writeYaml } from "./yaml-write.ts";
@@ -374,32 +374,36 @@ export function diffRecording(recorded: Recorded, run: Executed): RecordingDiff 
   return { status, headers, headerTable, body, differences };
 }
 
-// ---- Keeping `rec` ids in step with the plan --------------------------------------------
+// ---- Keeping request ids in step with the plan --------------------------------------------
 
-/** Takes `rec` off every request in a YAML node: a copy must not share its original's
+/** The keys that carry a request's id: `id`, and `rec`, its old name. */
+const ID_KEYS = ["id", "rec"];
+const idOf = (request: any): unknown => request.get("id") ?? request.get("rec");
+
+/** Takes `id` (and `rec`) off every request in a YAML node: a copy must not share its original's
  * recording. */
 export function dropRec(node: unknown): void {
   if (!node) return;
-  visit(node as Node, { Pair(_, pair) { if (String((pair.key as any)?.value ?? pair.key) === "request" && isMap(pair.value)) pair.value.delete("rec"); } });
+  visit(node as Node, { Pair(_, pair) { if (String((pair.key as any)?.value ?? pair.key) === "request" && isMap(pair.value)) for (const key of ID_KEYS) pair.value.delete(key); } });
 }
 
-/** The `rec` ids of the requests in a plan text, in order; with `path`, only those in the
+/** The ids (`id`, or the old `rec`) of the requests in a plan text, in order; with `path`, only those in the
  * item there (a step's path ends with its kind, as in the outline). */
 export function recIds(text: string, path?: string[]): string[] {
   const doc = parseDocument(text);
   const root = path ? doc.getIn(path.length && /^\d+$/.test(path.at(-2) ?? "") ? path.slice(0, -1) : path, true) : doc.contents;
   const out: string[] = [];
   if (!root) return out;
-  visit(root as Node, { Pair(_, pair) { if (String((pair.key as any)?.value ?? pair.key) === "request" && isMap(pair.value)) { const rec = pair.value.get("rec"); if (rec != null) out.push(String(rec)); } } });
+  visit(root as Node, { Pair(_, pair) { if (String((pair.key as any)?.value ?? pair.key) === "request" && isMap(pair.value)) { const rec = idOf(pair.value); if (rec != null) out.push(String(rec)); } } });
   return out;
 }
 
-/** Takes the `rec` id `id` off the requests in a plan text that carry it; with `keepFirst`
+/** Takes the request id `id` off the requests in a plan text that carry it; with `keepFirst`
  * the first of them keeps it. */
 export function dropRecId(text: string, id: string, keepFirst: boolean): string {
   const doc = parseDocument(text);
   if (doc.errors.length) throw new Error("Fix the YAML syntax first.");
   let seen = 0;
-  visit(doc, { Pair(_, pair) { if (String((pair.key as any)?.value ?? pair.key) === "request" && isMap(pair.value) && String(pair.value.get("rec") ?? "") === id && (seen++ > 0 || !keepFirst)) pair.value.delete("rec"); } });
+  visit(doc, { Pair(_, pair) { if (String((pair.key as any)?.value ?? pair.key) === "request" && isMap(pair.value) && String(idOf(pair.value) ?? "") === id && (seen++ > 0 || !keepFirst)) for (const key of ID_KEYS) pair.value.delete(key); } });
   return seen > (keepFirst ? 1 : 0) ? writeYaml(doc) : text;
 }

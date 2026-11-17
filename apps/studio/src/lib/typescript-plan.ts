@@ -38,7 +38,9 @@ export function headerSet(node: ts.Node): string | null {
   if (!ts.isVariableStatement(node) || node.declarationList.declarations.length !== 1) return null;
   const { name: declared, initializer } = node.declarationList.declarations[0];
   if (!ts.isIdentifier(declared) || !initializer || !ts.isObjectLiteralExpression(initializer) || !initializer.properties.length) return null;
-  return initializer.properties.every((p) => ts.isPropertyAssignment(p) && !ts.isComputedPropertyName(p.name) && (ts.isStringLiteral(p.initializer) || ts.isNoSubstitutionTemplateLiteral(p.initializer))) ? declared.text : null;
+  // Other sets it builds on are spread first: `{ ...browserHeaders, "accept": "*/*" }`.
+  const own = initializer.properties.findIndex((p) => !(ts.isSpreadAssignment(p) && ts.isIdentifier(p.expression)));
+  return own >= 0 && initializer.properties.slice(own).every((p) => ts.isPropertyAssignment(p) && !ts.isComputedPropertyName(p.name) && (ts.isStringLiteral(p.initializer) || ts.isNoSubstitutionTemplateLiteral(p.initializer))) ? declared.text : null;
 }
 /** The `default` property of a profile written as `name: { default: true, … }`. */
 function defaultOf(item: ts.Node): ts.PropertyAssignment | undefined {
@@ -67,7 +69,7 @@ export function typescriptOutline(text: string, file = "flow.ts"): Checked {
         const at = method === "request" ? 1 : 0, options = call.arguments[at + 1], target = call.arguments[at];
         const verb = (method === "request" ? literal(call.arguments[0]) || "request" : method).toUpperCase();
         const result = make(node, "request", name(value(options, "name")) || `${verb} ${literal(target)}`, [], verb);
-        result.rec = name(value(options, "rec")) || undefined;
+        result.rec = name(value(options, "id")) || name(value(options, "rec")) || undefined; // `id`, or the old `rec`; the field keeps its name
         const after = property(options, "after");
         if (after) result.children.push(make(after, "code", "After response", [], "after"));
         return result;
@@ -332,15 +334,14 @@ function propertyRange(text: string, object: ts.ObjectLiteralExpression, index: 
   if (trailing?.length) end = trailing[trailing.length - 1].end;
   return { start: last && !hasComma && index > 0 ? props[index - 1].end : property.getFullStart(), end };
 }
-/** The text of a step as a copy of it: without the `rec` of its requests, as a recording
+/** The text of a step as a copy of it: without the `id` (or old `rec`) of its requests, as a recording
  *  belongs to the request it was made from. */
 function withoutRecordings(root: ts.SourceFile, text: string, item: ts.Node): string {
   const base = item.getStart(root), cuts: { start: number; end: number }[] = [];
   const visit = (n: ts.Node) => {
-    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.expression.getText(root) === "vu") {
+    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.expression.getText(root) === "vu" && (n.expression.name.text === "request" || HTTP_METHODS.includes(n.expression.name.text))) {
       for (const argument of n.arguments) if (ts.isObjectLiteralExpression(argument)) {
-        const index = argument.properties.findIndex((p) => p.name && name(p.name) === "rec");
-        if (index >= 0) cuts.push(propertyRange(text, argument, index));
+        argument.properties.forEach((p, index) => { if (p.name && ["id", "rec"].includes(name(p.name))) cuts.push(propertyRange(text, argument, index)); });
       }
     }
     ts.forEachChild(n, visit);

@@ -590,6 +590,8 @@ fn changing_options(expression: &oxc_ast::ast::Expression, constants: &std::coll
                 }
                 let key = if key == "name" {
                     "name"
+                } else if key == "id" {
+                    "id"
                 } else if key == "rec" {
                     "rec"
                 } else if key == "json" {
@@ -824,7 +826,9 @@ impl Project {
         self.bundle.replacen("const __btModules = (() => {",&format!("const __btModules = (globalThis.__btProjects ||= Object.create(null))[{}] ||= (() => {{",q(&key)),1)
     }
     /// Conservative recording references for Studio cleanup. `dynamic` forbids deletion:
-    /// arbitrary spreads/computed properties may conceal additional recording IDs.
+    /// arbitrary spreads/computed properties may conceal additional recording IDs. A `rec`
+    /// key counts wherever it is; an `id` only in the options of a request call (other
+    /// objects have ids of their own), and options that are not written out there are dynamic.
     pub fn recording_uses(&self) -> (Vec<String>, bool) {
         struct Uses {
             ids: Vec<String>,
@@ -865,11 +869,88 @@ impl Project {
             .parse();
             uses.visit_program(&parsed.program);
         }
+        for (_, found) in self.request_ids() {
+            for (key, id, _) in found {
+                match (key, id) {
+                    ("id", Some(id)) => uses.ids.push(id),
+                    ("id", None) => uses.dynamic = true,
+                    _ => {}
+                }
+            }
+        }
         (uses.ids, uses.dynamic)
+    }
+    /// The `id` and `rec` options written in the request calls of each module (`vu.get(path,
+    /// {id: "x"})`): key, literal value (None when it is not a string literal) and byte offset.
+    /// The key is empty for options that are not an object written out at the call.
+    fn request_ids(&self) -> Vec<(&ModuleSource, Vec<(&'static str, Option<String>, u32)>)> {
+        struct Ids<'s> {
+            receivers: bindings::Bindings<'s>,
+            found: Vec<(&'static str, Option<String>, u32)>,
+        }
+        impl<'a> Visit<'a> for Ids<'_> {
+            fn enter_node(&mut self, kind: AstKind<'a>) {
+                let AstKind::CallExpression(call) = kind else { return };
+                let oxc_ast::ast::Expression::StaticMemberExpression(member) = &call.callee else { return };
+                let method = member.property.name.as_str();
+                if !self.receivers.is_vu(&member.object) || !["get", "post", "put", "patch", "delete", "head", "options", "request"].contains(&method) {
+                    return;
+                }
+                let Some(options) = call.arguments.get(if method == "request" { 2 } else { 1 }).and_then(|a| a.as_expression()) else { return };
+                let oxc_ast::ast::Expression::ObjectExpression(options) = options else {
+                    self.found.push(("id", None, options.span().start));
+                    return;
+                };
+                for property in &options.properties {
+                    if let oxc_ast::ast::ObjectPropertyKind::ObjectProperty(property) = property
+                        && !property.computed
+                    {
+                        let key = if property.key.is_specific_static_name("id") { "id" } else if property.key.is_specific_static_name("rec") { "rec" } else { continue };
+                        let literal = match &property.value {
+                            oxc_ast::ast::Expression::StringLiteral(value) => Some(value.value.as_str().unwrap_or_default().to_owned()),
+                            _ => None,
+                        };
+                        self.found.push((key, literal, property.value.span().start));
+                    }
+                }
+            }
+        }
+        self.files
+            .iter()
+            .map(|module| {
+                let allocator = Allocator::default();
+                let parsed = Parser::new(&allocator, &module.source, SourceType::from_path(&module.path).unwrap_or(SourceType::ts())).parse();
+                let semantic = SemanticBuilder::new().build(&parsed.program);
+                let mut ids = Ids { receivers: bindings::Bindings::discover(&parsed.program, semantic.semantic.scoping()), found: vec![] };
+                ids.visit_program(&parsed.program);
+                (module, ids.found)
+            })
+            .collect()
+    }
+    /// A warning for every request whose literal `id` (or deprecated `rec`) was already given
+    /// to another request call site in the project; it names both places. One call site is one
+    /// request, however often a loop or a shared function runs it.
+    pub fn duplicate_ids(&self) -> Vec<Diagnostic> {
+        let mut first: BTreeMap<String, String> = BTreeMap::new();
+        let mut out = Vec::new();
+        for (module, found) in self.request_ids() {
+            for (_, id, start) in found {
+                let Some(id) = id else { continue };
+                let before = &module.source[..(start as usize).min(module.source.len())];
+                let (line, column) = (before.bytes().filter(|b| *b == b'\n').count() + 1, before.rsplit('\n').next().unwrap_or("").chars().count() + 1);
+                if let Some(earlier) = first.get(&id) {
+                    out.push(Diagnostic { severity: Severity::Warning, code: "duplicate-id", message: format!("request id `{id}` is also used at {earlier}; an id names one request"), file: self.root.join(&module.path), line, column, path: String::new() });
+                } else {
+                    first.insert(id, format!("{}:{line}:{column}", module.path));
+                }
+            }
+        }
+        out
     }
     pub fn static_loaded(&self) -> Loaded {
         let mut loaded = Loaded::empty_for(&self.root.join(&self.entry));
         loaded.root = Some(self.root.clone());
+        loaded.diagnostics.extend(self.duplicate_ids());
         loaded.files.extend(
             self.files
                 .iter()

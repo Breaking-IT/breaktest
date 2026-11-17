@@ -81,8 +81,9 @@ pub struct FlowOps {
     tx_waiters: RefCell<Vec<(i32, v8::Global<v8::PromiseResolver>)>>,
     next_retry: Cell<i32>,
     vu: RefCell<Option<v8::Global<v8::Object>>>,
-    /// Extracted values of finished requests, stored on the user's `vu.vars` at the next
-    /// entry into V8: before the request's promise settles and before its `after` runs.
+    /// Values stored on the user's `vu.vars` at the next entry into V8: the user's variables
+    /// when its flow starts, and extracted values of finished requests, before the request's
+    /// promise settles and before its `after` runs.
     pub vars: RefCell<Vec<(String, String)>>,
 }
 struct TrackedOperation {
@@ -327,7 +328,7 @@ pub(super) fn send_callback(
             for name in names.iter() {
                 let key = v8::String::new(scope, name).unwrap();
                 let read = object.get(scope, key.into()).ok_or_else(|| "cannot read request options".to_owned())
-                    .and_then(|value| request_json(scope, value, name, &mut Vec::new()));
+                    .and_then(|value| request_json(scope, value, name, &mut Vec::new(), 1));
                 match read {
                     Ok(value) => changing.push(value),
                     Err(error) => {
@@ -347,7 +348,7 @@ pub(super) fn send_callback(
         let converted = if input.is_null_or_undefined() {
             Ok(Some(serde_json::Value::Object(Default::default())))
         } else {
-            request_json(scope, input, "", &mut Vec::new())
+            request_json(scope, input, "", &mut Vec::new(), 0)
         };
         let mut value = match converted {
             Ok(Some(serde_json::Value::Object(fields))) => fields,
@@ -405,12 +406,14 @@ pub(super) fn send_callback(
     });
 }
 /// Transfer JSON-compatible options directly, preserving getters, toJSON, omissions and
-/// array holes. No JSON text is allocated or parsed on the ordinary request path.
+/// array holes. No JSON text is allocated or parsed on the ordinary request path. `depth` is 0
+/// for the options, 1 for the value of one option and 2 below that.
 fn request_json<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     mut value: v8::Local<'s, v8::Value>,
     key: &str,
     stack: &mut Vec<v8::Local<'s, v8::Object>>,
+    depth: u8,
 ) -> Result<Option<serde_json::Value>, String> {
     use serde_json::Value as J;
     if stack.len() >= 128 { return Err("request options exceed JSON nesting limit".into()); }
@@ -470,7 +473,7 @@ fn request_json<'s>(
         let mut items = Vec::with_capacity(array.length() as usize);
         for index in 0..array.length() {
             let value = array.get_index(scope, index).ok_or("cannot read request array")?;
-            items.push(request_json(scope, value, &index.to_string(), stack)?.unwrap_or(J::Null));
+            items.push(request_json(scope, value, &index.to_string(), stack, 2)?.unwrap_or(J::Null));
         }
         J::Array(items)
     } else {
@@ -480,11 +483,18 @@ fn request_json<'s>(
             ..Default::default()
         }).ok_or("cannot enumerate request options")?;
         let mut fields = serde_json::Map::new();
+        let field = key;
+        let strict = depth == 1 && (key == "headers" || key == "query");
         for index in 0..names.length() {
             let key = names.get_index(scope, index).ok_or("cannot read request key")?;
             let child = object.get(scope, key).ok_or("cannot read request property")?;
             let key = request_string(scope, key)?;
-            if let Some(value) = request_json(scope, child, &key, stack)? { fields.insert(key, value); }
+            // A header or query value that is undefined is a mistake (a variable never set),
+            // not an omitted value: sending nothing, or the text "undefined", would hide it.
+            if strict && child.is_undefined() {
+                return Err(format!("{} \"{key}\" is undefined", if field == "headers" { "header" } else { "query parameter" }));
+            }
+            if let Some(value) = request_json(scope, child, &key, stack, (depth + 1).min(2))? { fields.insert(key, value); }
         }
         J::Object(fields)
     };
@@ -840,7 +850,8 @@ fn response_object<'s>(scope: &mut v8::PinScope<'s, '_>, ops: &FlowOps, id: u64)
     }
     Some(response)
 }
-/// Stores the waiting extracted values on `vu.vars` of the scope's user.
+/// Stores the waiting values (extracted, or the user's variables at its start) on `vu.vars`
+/// of the scope's user.
 fn store_vars(scope: &mut v8::PinScope, ops: &FlowOps) {
     if ops.vars.borrow().is_empty() {
         return;
@@ -921,6 +932,8 @@ impl Engine {
                 }
             };
             *ops.vu.borrow_mut() = Some(v8::Global::new(tc, user));
+            // The user's variables the flow starts with (see `User::seed_vars`).
+            store_vars(tc, ops);
             let start = global_function(tc, "__flowStart");
             let function = v8::Local::new(tc, &function);
             let iteration = v8::Number::new(tc, call.iteration as f64);

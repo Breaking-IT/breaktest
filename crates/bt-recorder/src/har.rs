@@ -8,7 +8,7 @@
 //! extractors and variables.
 
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 #[derive(Debug, Clone)]
@@ -50,6 +50,9 @@ pub struct Entry {
     /// Response body as text, when the recording has it and it is not binary.
     pub response_body: Option<String>,
     pub response_mime: String,
+    /// The browser's kind of request (`document`, `fetch`, `image`, …), lowercase; empty when
+    /// the recording does not say.
+    pub resource_type: String,
 }
 
 #[derive(Default)]
@@ -198,6 +201,7 @@ pub fn from_root(root: &Value) -> Result<Har, String> {
             response_headers: response["headers"].as_array().map(|h| h.iter().map(|x| (text(&x["name"]), text(&x["value"]))).collect()).unwrap_or_default(),
             response_mime: text(&response["content"]["mimeType"]),
             response_body: response_text(&response["content"]),
+            resource_type: resource,
         });
     }
     entries.sort_by(|a, b| a.start_ms.total_cmp(&b.start_ms).then(a.index.cmp(&b.index)));
@@ -383,9 +387,9 @@ pub struct Options {
     pub correlation: crate::correlate::Choice,
     /// Keep the browser's `Sec-Fetch-*` request headers; when off they are dropped.
     pub include_sec_fetch: bool,
-    /// Give every request a `rec` id that names its recorded request and response.
+    /// Give every request a readable `id` that names its recorded request and response.
     pub record_ids: bool,
-    /// `rec` ids already in use where the import goes (the project or plan it is added to,
+    /// Request ids already in use where the import goes (the project or plan it is added to,
     /// see `bt_plan::load::Loaded::rec_ids`); the new ids avoid them.
     pub used_ids: std::collections::BTreeSet<String>,
 }
@@ -406,25 +410,55 @@ pub struct Converted {
     pub transactions: usize,
     /// The correlations applied, with their variables.
     pub correlations: Vec<crate::correlate::AppliedCorrelation>,
-    /// The `rec` id written on each request, with the index of its entry in the recording.
+    /// The `id` written on each request, with the index of its entry in the recording.
     pub recorded: Vec<(String, usize)>,
     /// The profile variables the plan defines for the think time (name and duration), in the
     /// default profile; empty unless `Options::think_variables` is set and a pause is written.
     pub variables: Vec<(String, String)>,
 }
 
-/// A short id for a recorded exchange: a letter from `g` to `v` and hex digits, from a hash
-/// of what was recorded, made longer until it is not in `taken`. The letter in front keeps
-/// YAML from reading an id as a number (`7724`, `12e4`), so every writer leaves it unquoted.
+/// A readable id for a recorded exchange, derived from the request: the method when it is not
+/// GET, then the last two meaningful path segments (not numbers, hashes or uuids, extension
+/// dropped): `/api/csrf` is `api-csrf`, `POST /api/orders` is `post-api-orders`, `/` is `home`.
+/// Lowercase `[a-z0-9-]`, at most 32 characters, made unique among `taken` with `-2`, `-3`, …
+/// No randomness: the same recording gives the same ids on every import into an empty plan.
 fn record_id(entry: &Entry, taken: &mut std::collections::BTreeSet<String>) -> String {
-    // FNV-1a: the same recording gives the same ids on every import into an empty plan.
-    let mut hash = 0xcbf29ce484222325u64;
-    for byte in entry.method.bytes().chain([b' ']).chain(entry.url.bytes()).chain([b'#']).chain(entry.index.to_string().bytes()) {
-        hash = (hash ^ byte as u64).wrapping_mul(0x100000001b3);
+    let path = entry.url.split(['?', '#']).next().unwrap_or("");
+    let path = path.split_once("://").map_or(path, |(_, rest)| rest.find('/').map_or("", |i| &rest[i..]));
+    let words = |segment: &str| -> Vec<String> {
+        let segment = percent_decode(segment).to_ascii_lowercase();
+        let stem = match segment.rsplit_once('.') {
+            Some((stem, ext)) if !stem.is_empty() && ext.len() <= 5 && ext.bytes().all(|b| b.is_ascii_alphanumeric()) => stem,
+            _ => &segment,
+        };
+        stem.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect()
+    };
+    // A segment is meaningful unless it is a number, a hash or a uuid: it has no letters, or it is
+    // a long run of hex digits or of letters and digits.
+    let meaningful = |segment: &&str| {
+        let text: String = segment.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+        let digits = text.bytes().any(|b| b.is_ascii_digit());
+        text.bytes().any(|b| b.is_ascii_alphabetic()) && !(digits && ((text.len() >= 8 && text.bytes().all(|b| b.is_ascii_hexdigit())) || text.len() >= 20))
+    };
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).filter(meaningful).collect();
+    let mut parts: Vec<String> = Vec::new();
+    if entry.method != "GET" {
+        parts.push(entry.method.to_ascii_lowercase());
     }
-    let first = (b'g' + (hash >> 60) as u8) as char;
-    let hex = format!("{first}{:015x}", hash & 0x0fff_ffff_ffff_ffff);
-    let id = (4..=16).map(|length| hex[..length].to_owned()).chain((1u64..).map(|n| format!("{hex}{n}"))).find(|id| !taken.contains(id)).expect("an endless series");
+    let tail = &segments[segments.len().saturating_sub(2)..];
+    let before = parts.len();
+    parts.extend(tail.iter().flat_map(|s| words(s)));
+    if parts.len() == before {
+        parts.push("home".into());
+    }
+    let mut base = parts.join("-");
+    base.truncate(26);
+    let mut base = base.trim_matches('-').to_owned();
+    // A bare number would read as a number in YAML.
+    if base.parse::<f64>().is_ok() || base.is_empty() {
+        base = format!("r-{base}");
+    }
+    let id = std::iter::once(base.clone()).chain((2u64..).map(|n| format!("{base}-{n}"))).find(|id| !taken.contains(id)).expect("an endless series");
     taken.insert(id.clone());
     id
 }
@@ -546,7 +580,7 @@ fn split_url(url: &str) -> (&str, &str) {
 }
 
 /// Reads a HAR file, converts it and writes the plan and any upload files next to it, and
-/// what was recorded for each request into the plan's store of recordings. The new `rec` ids
+/// what was recorded for each request into the plan's store of recordings. The new ids
 /// avoid every id the store already has a file for, and no recording in it is replaced; when
 /// the import fails, the recordings it added are removed again.
 pub fn import(har_path: &std::path::Path, out: &std::path::Path, options: &Options) -> Result<Converted, String> {
@@ -691,6 +725,162 @@ fn without_sec_fetch(har: &Har) -> Har {
     Har { entries: entries.collect(), connection: har.connection.clone() }
 }
 
+/// What kind of request an entry is, for its header set: a page navigation, an API call, or a
+/// static asset by type. From `Sec-Fetch-Dest`/`Sec-Fetch-Mode` when recorded, else from the
+/// browser's resource type, the `Accept` header and the file extension.
+fn kind(entry: &Entry) -> &'static str {
+    let header = |name: &str| entry.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.to_ascii_lowercase()).unwrap_or_default();
+    let path = entry.url.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
+    let extension = path.rsplit_once('.').map(|(_, e)| e).filter(|e| !e.contains('/')).unwrap_or("");
+    let accept = header("accept");
+    match (header("sec-fetch-dest").as_str(), header("sec-fetch-mode").as_str(), entry.resource_type.as_str()) {
+        ("document" | "iframe" | "frame", ..) | ("", "navigate", _) | ("", _, "document") => "page",
+        ("empty", ..) | ("", _, "xhr" | "fetch") => "api",
+        ("image", ..) | ("", _, "image") => "image",
+        ("script" | "worker" | "sharedworker" | "serviceworker", ..) | ("", _, "script") => "script",
+        ("style", ..) | ("", _, "stylesheet") => "style",
+        ("font", ..) | ("", _, "font") => "font",
+        ("", ..) if accept.contains("text/html") => "page",
+        ("", ..) if accept.starts_with("image/") || ["png", "jpg", "jpeg", "gif", "webp", "avif", "svg", "ico"].contains(&extension) => "image",
+        ("", ..) if accept.starts_with("text/css") || extension == "css" => "style",
+        ("", ..) if extension == "js" || extension == "mjs" => "script",
+        ("", ..) if ["woff", "woff2", "ttf", "otf"].contains(&extension) => "font",
+        ("", ..) => "api",
+        _ => "asset",
+    }
+}
+
+/// Headers that say where a request comes from: they differ per page, so a set holds one only
+/// when every request that uses the set sends the same value.
+const PAGE_HEADERS: [&str; 2] = ["referer", "origin"];
+
+/// The headers of a request a header set can hold, by lowercase name: not the dropped ones, not
+/// the `Content-Type` of a form or multipart body (the engine writes that one), not a value with
+/// a correlated variable in it (a set is literal text: the variable would be frozen in it) and
+/// not a name sent twice.
+fn groupable(entry: &Entry, connection: &Connection, correlated: &Correlated) -> BTreeMap<String, String> {
+    let structured = entry.post.as_ref().is_some_and(|p| is_multipart(&p.mime) || p.mime.to_ascii_lowercase().starts_with("application/x-www-form-urlencoded"));
+    let mut seen: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for (name, value) in entry.headers.iter().filter(|(n, _)| exportable_in(n, connection)) {
+        let key = name.to_ascii_lowercase();
+        let literal = correlated.text(entry, value, crate::correlate::Context::Raw) == value.replace("${", "$${");
+        let keep = !(key == "content-type" && structured) && literal && !seen.contains_key(&key);
+        seen.insert(key, keep.then(|| value.clone()));
+    }
+    seen.into_iter().filter_map(|(name, value)| Some((name, value?))).collect()
+}
+
+type Set = (String, Vec<(String, String)>);
+
+/// The headers most of `users` share, apart from the names in `skip`, and the users that send
+/// every name of them. A request that sends a name with another value still uses the set: its
+/// own value is written in the request and wins. A header joins while 90% of the users (of those
+/// that send the first header, with `from_first`) still send every name and 80% of them that
+/// value; a page header only when every user sends that value.
+fn shared(users: &[usize], headers: &[BTreeMap<String, String>], skip: &BTreeSet<String>, from_first: bool) -> Option<(Vec<(String, String)>, Vec<usize>)> {
+    let mut counts: BTreeMap<(&str, &str), usize> = BTreeMap::new();
+    for &user in users {
+        for (name, value) in headers[user].iter().filter(|(name, _)| !skip.contains(*name)) {
+            *counts.entry((name.as_str(), value.as_str())).or_default() += 1;
+        }
+    }
+    let mut candidates: Vec<((&str, &str), usize)> = counts.into_iter().filter(|(_, count)| *count >= 2 && count * 2 >= users.len()).collect();
+    candidates.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let (mut set, mut current): (Vec<(String, String)>, Vec<usize>) = (Vec::new(), users.to_vec());
+    let mut need = (users.len() * 9).div_ceil(10);
+    for ((name, value), _) in candidates {
+        let with: Vec<usize> = current.iter().copied().filter(|&user| headers[user].contains_key(name)).collect();
+        if set.is_empty() && from_first {
+            need = (with.len() * 9).div_ceil(10);
+        }
+        let same = with.iter().filter(|&&user| headers[user][name] == value).count();
+        let page = PAGE_HEADERS.contains(&name);
+        if set.iter().any(|(n, _)| n == name) || with.len() < need.max(2) || same * 5 < with.len() * 4 || (page && same < current.len()) {
+            continue;
+        }
+        set.push((name.to_owned(), value.to_owned()));
+        current = with;
+    }
+    (!set.is_empty() && current.len() >= 2).then_some((set, current))
+}
+
+/// The header sets of a recording and, per entry index, the sets each request uses, in order.
+/// Sets build on each other: one of what (nearly) every request sends (`browser-headers`); on it
+/// one per kind of request (`page-headers`, `api-headers`, `image-headers`…); on that one per
+/// method that sends a body (`api-post-headers`). Besides those, the `Referer` of a page that at
+/// least three requests come from (`from-checkout-delivery`), named first. A request uses a set
+/// only when it sends every name in it, so each request sends exactly what it recorded.
+fn header_sets(kept: &[&Entry], connection: &Connection, correlated: &Correlated) -> (Vec<Set>, HashMap<usize, Vec<usize>>) {
+    let headers: Vec<BTreeMap<String, String>> = kept.iter().map(|e| groupable(e, connection, correlated)).collect();
+    let mut sets: Vec<Set> = Vec::new();
+    let mut chains: Vec<Vec<usize>> = vec![Vec::new(); kept.len()];
+    let add = |sets: &mut Vec<Set>, chains: &mut Vec<Vec<usize>>, name: String, set: Vec<(String, String)>, users: &[usize]| {
+        let unique = std::iter::once(name.clone()).chain((2..).map(|n| format!("{name}-{n}"))).find(|n| !sets.iter().any(|(s, _)| s == n)).unwrap();
+        sets.push((unique, set));
+        users.iter().for_each(|&user| chains[user].push(sets.len() - 1));
+        sets.len() - 1
+    };
+    let mut users: Vec<usize> = (0..kept.len()).collect();
+    let mut skip = BTreeSet::new();
+    if let Some((base, based)) = shared(&users, &headers, &skip, true) {
+        skip.extend(base.iter().map(|(name, _)| name.clone()));
+        add(&mut sets, &mut chains, "browser-headers".into(), base, &based);
+        users = based;
+    }
+    // The page a request comes from is a set of its own (below), not part of its kind.
+    skip.insert("referer".to_owned());
+    let mut kinds: Vec<&str> = users.iter().map(|&user| kind(kept[user])).collect();
+    kinds.dedup();
+    let mut seen = BTreeSet::new();
+    kinds.retain(|kind| seen.insert(*kind));
+    for name in kinds {
+        let of_kind: Vec<usize> = users.iter().copied().filter(|&user| kind(kept[user]) == name).collect();
+        let Some((set, of_kind)) = shared(&of_kind, &headers, &skip, false) else { continue };
+        let mut skip = skip.clone();
+        skip.extend(set.iter().map(|(name, _)| name.clone()));
+        add(&mut sets, &mut chains, format!("{name}-headers"), set, &of_kind);
+        // Requests of this kind that send a body, by method: what they send more.
+        let mut methods: Vec<&str> = of_kind.iter().map(|&user| kept[user].method.as_str()).filter(|m| !matches!(*m, "GET" | "HEAD" | "OPTIONS")).collect();
+        methods.sort();
+        methods.dedup();
+        for method in methods {
+            let senders: Vec<usize> = of_kind.iter().copied().filter(|&user| kept[user].method == method).collect();
+            if let Some((set, senders)) = shared(&senders, &headers, &skip, false) {
+                add(&mut sets, &mut chains, format!("{name}-{}-headers", method.to_ascii_lowercase()), set, &senders);
+            }
+        }
+    }
+    // The page a request comes from, unless a set it uses says so already.
+    let mut pages: Vec<(&str, Vec<usize>)> = Vec::new();
+    for (user, chain) in chains.iter().enumerate() {
+        let said = chain.iter().any(|&set| sets[set].1.iter().any(|(name, _)| name == "referer"));
+        if let Some(referer) = headers[user].get("referer").filter(|_| !said) {
+            match pages.iter_mut().find(|(page, _)| page == referer) {
+                Some((_, users)) => users.push(user),
+                None => pages.push((referer, vec![user])),
+            }
+        }
+    }
+    for (referer, users) in pages.into_iter().filter(|(_, users)| users.len() >= 3) {
+        let at = add(&mut sets, &mut chains, format!("from-{}", page_name(referer)), vec![("referer".into(), referer.to_owned())], &[]);
+        users.iter().for_each(|&user| chains[user].insert(0, at));
+    }
+    (sets, kept.iter().zip(chains).map(|(entry, chain)| (entry.index, chain)).collect())
+}
+
+/// A page by its address, for a set name: the last two segments of its path, `home` for `/`.
+fn page_name(url: &str) -> String {
+    let (_, rest) = split_url(url);
+    let path = rest.split(['?', '#']).next().unwrap_or("");
+    let words: Vec<String> = path
+        .split('/')
+        .map(|s| percent_decode(s).to_ascii_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect::<String>().trim_matches('-').to_owned())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let name: String = words[words.len().saturating_sub(2)..].join("-").chars().take(40).collect();
+    if name.is_empty() { "home".into() } else { name.trim_end_matches('-').to_owned() }
+}
+
 pub fn convert(har: &Har, options: &Options) -> Converted {
     let stripped;
     let har = if options.include_sec_fetch { har } else { stripped = without_sec_fetch(har); &stripped };
@@ -740,33 +930,7 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
         previous_end = Some(previous_end.map_or(entry.end_ms, |end| end.max(entry.end_ms)));
     }
 
-    // Headers shared by regular requests become an explicitly applied common group.
-    let regular: Vec<&&Entry> = kept.iter().filter(|e| e.method != "OPTIONS").collect();
-    let common_ok = |name: &str, value: &str| exportable_in(name, connection) && !(name.eq_ignore_ascii_case("content-type") && is_multipart(value));
-    let mut common: Vec<(String, String)> = regular.first().map(|e| e.headers.iter().filter(|(n, v)| common_ok(n, v)).cloned().collect()).unwrap_or_default();
-    for entry in regular.iter().skip(1) {
-        common.retain(|(name, value)| entry.headers.iter().any(|(n, v)| n.eq_ignore_ascii_case(name) && v == value));
-    }
-    if regular.len() < 2 {
-        common.clear();
-    }
-
-    // Shared headers are opt-in profiles, never defaults: preflights and other origins
-    // must not acquire headers absent from their recording.
-    let mut groups: Vec<(String, Vec<(String, String)>)> = Vec::new();
-    if !common.is_empty() { groups.push(("recorded-common".into(), common.clone())); }
-    let mut sets: std::collections::BTreeMap<Vec<(String, String)>, usize> = Default::default();
-    for entry in &kept {
-        let mut headers: Vec<_> = entry.headers.iter()
-            .filter(|(n, _)| exportable_in(n, connection) && !n.eq_ignore_ascii_case("content-type"))
-            .filter(|(n, v)| !common.iter().any(|(cn, cv)| cn.eq_ignore_ascii_case(n) && cv == v))
-            .map(|(n, v)| (n.to_ascii_lowercase(), v.clone())).collect();
-        headers.sort(); headers.dedup();
-        if !headers.is_empty() { *sets.entry(headers).or_default() += 1; }
-    }
-    for (headers, count) in sets {
-        if count > 1 { groups.push((format!("recorded-headers-{}", groups.len() + 1), headers)); }
-    }
+    let (groups, chains) = header_sets(&kept, connection, &correlated);
 
     // The origin most requests go to becomes the base URL; the others keep their full URL.
     let mut origins: HashMap<&str, usize> = HashMap::new();
@@ -846,7 +1010,8 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
             for entry in wave {
                 counter += 1;
                 let rec = options.record_ids.then(|| record_id(entry, &mut taken));
-                request(&mut out, indent, entry, counter, options, connection, &correlated, &base, &groups, rec.as_deref(), &mut files, &mut notes);
+                let sets: Vec<&(String, Vec<(String, String)>)> = chains.get(&entry.index).into_iter().flatten().map(|&set| &groups[set]).collect();
+                request(&mut out, indent, entry, counter, options, connection, &correlated, &base, &sets, rec.as_deref(), &mut files, &mut notes);
                 recorded.extend(rec.map(|id| (id, entry.index)));
             }
         }
@@ -902,7 +1067,7 @@ fn write_connection(out: &mut String, c: &Connection) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn request(out: &mut String, indent: &str, entry: &Entry, counter: usize, options: &Options, connection: &Connection, correlated: &Correlated, base: &str, groups: &[(String, Vec<(String, String)>)], rec: Option<&str>, files: &mut Vec<(String, Vec<u8>)>, notes: &mut Vec<String>) {
+fn request(out: &mut String, indent: &str, entry: &Entry, counter: usize, options: &Options, connection: &Connection, correlated: &Correlated, base: &str, used: &[&(String, Vec<(String, String)>)], rec: Option<&str>, files: &mut Vec<(String, Vec<u8>)>, notes: &mut Vec<String>) {
     use crate::correlate::Context::{Decoded, Raw};
     let (origin, rest) = split_url(&entry.url);
     let rest = rest.split('#').next().unwrap_or(rest);
@@ -949,29 +1114,31 @@ fn request(out: &mut String, indent: &str, entry: &Entry, counter: usize, option
     });
     let form_table = form_fields.as_ref().filter(|f| !f.is_empty() && f.iter().map(|(k, _)| k).collect::<std::collections::HashSet<_>>().len() == f.len());
 
-    let used: Vec<_> = groups.iter().filter(|(_, headers)| headers.iter().all(|(name, value)| {
-        !(name.eq_ignore_ascii_case("content-type") && (structured_multipart || form_table.is_some()))
-            && entry.headers.iter().any(|(n, v)| n.eq_ignore_ascii_case(name) && v == value)
-    })).collect();
     if !used.is_empty() {
         let _ = writeln!(out, "{inner}useHeaders: [{}]", used.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", "));
     }
     // After the target and the header sets, as docs/PLAN-FORMAT-V3.md writes a request.
     if let Some(rec) = rec {
-        let _ = writeln!(out, "{inner}rec: {}", scalar(rec));
+        let _ = writeln!(out, "{inner}id: {}", scalar(rec));
     }
-    let headers: Vec<&(String, String)> = entry
+    // What the sets send, the later set winning; the request writes what differs from that.
+    let mut from_sets: HashMap<&str, &str> = HashMap::new();
+    for (_, set) in used {
+        from_sets.extend(set.iter().map(|(n, v)| (n.as_str(), v.as_str())));
+    }
+    let headers: Vec<(String, &String)> = entry
         .headers
         .iter()
         .filter(|(n, _)| exportable_in(n, connection))
-        .filter(|(n, v)| !used.iter().any(|(_, hs)| hs.iter().any(|(cn, cv)| cn.eq_ignore_ascii_case(n) && cv == v)))
+        .map(|(n, v)| (n.to_ascii_lowercase(), v))
+        .filter(|(n, v)| from_sets.get(n.as_str()) != Some(&v.as_str()))
         // The engine writes the Content-Type of structured bodies itself.
-        .filter(|(n, _)| !(n.eq_ignore_ascii_case("content-type") && (structured_multipart || form_table.is_some())))
+        .filter(|(n, _)| !(n == "content-type" && (structured_multipart || form_table.is_some())))
         .collect();
     if !headers.is_empty() {
         let _ = writeln!(out, "{inner}headers:");
         for (name, value) in headers {
-            let _ = writeln!(out, "{inner}  {}: {}", scalar(name), template_scalar(&correlated.text(entry, value, Raw)));
+            let _ = writeln!(out, "{inner}  {}: {}", scalar(&name), template_scalar(&correlated.text(entry, value, Raw)));
         }
     }
 

@@ -1,21 +1,20 @@
 <script lang="ts">
-  // Import a HAR recording as a new plan, or as a new flow of the open project: choose the
-  // file, the hosts, and how to shape it. Or paste curl commands ("Copy as cURL"), which become
-  // a plan in one step.
+  // Import a HAR recording: with a project open it becomes a new flow of that project (never a
+  // new project); with none, a new project. Choose the file, the hosts, and how to shape it. Or
+  // paste curl commands ("Copy as cURL"), which become a new project in one step.
   import { groupHosts, groupSelection } from "./host-groups";
   import { countCurl, curlPlanName, looksLikeCurl } from "./curl-paste";
   import type { Backend, CorrelationProposal, HarAnalysis, HarOptions } from "./backend";
   import { correlationChoice, groupProposals, groupState, setGroup } from "./correlation-review";
-  import { flowIdFor } from "./app-menu";
-  import { isTypeScript } from "./typescript-plan";
+  import { flowIdFor, projectFlowFile, takenFlowIds } from "./app-menu";
   import { DEFAULT_THINK_NAMES, thinkChoice, thinkOffered, thinkProblem } from "./think-time";
 
   let { api, initial = null, project = null, flows = [], beforeImport, onClose, onImported }: {
     api: Backend;
     initial?: string | null;
-    /** The open project's manifest: a YAML project's recording can become a new flow of it. */
+    /** The open project's manifest or configuration: the recording becomes a new flow of it. */
     project?: string | null;
-    /** The project's flow ids, which a new flow cannot take. */
+    /** The project's flows (outline details), whose ids a new flow cannot take. */
     flows?: string[];
     /** Saves the open project before the import changes its files; false stops the import. */
     beforeImport?: () => Promise<boolean>;
@@ -23,10 +22,6 @@
     onImported: (path: string, notes: string[]) => void;
   } = $props();
   const projectRoot = $derived(project ? project.replace(/[\\/][^\\/]*$/, "") : null);
-  // A flow cannot be added to a TypeScript project yet: its recording goes to a new file.
-  const tsProject = $derived(!!project && isTypeScript(project));
-  // Into the open project (a new flow) or a new plan file.
-  let target = $state<"project" | "file">("file");
   let flowId = $state("");
   let includeSecFetch = $state(true);
   let recordIds = $state(true);
@@ -226,7 +221,7 @@
       analysis = await api.harAnalyze(picked);
       hosts = Object.fromEntries(analysis.hosts.map(([host]) => [host, true]));
       out = await freeProject(picked.replace(/\.har$/i, ""));
-      flowId = flowIdFor(picked.split(/[\\/]/).pop() ?? "", flows);
+      flowId = flowIdFor(picked.split(/[\\/]/).pop() ?? "", takenFlowIds(flows));
     } catch (error) {
       analysis = null;
       problem = String(error);
@@ -243,7 +238,6 @@
   $effect(() => {
     if (rulesRead) return;
     rulesRead = true;
-    if (project && !isTypeScript(project)) target = "project";
     void api.ruleFiles(projectRoot).then((files) => (ruleFiles = [...new Set([...files, ...ruleFiles])])).catch(() => {});
   });
 
@@ -259,7 +253,7 @@
   async function finish() {
     if (!harPath || !analysis) return;
     const options = baseOptions();
-    if (target === "project" && project) {
+    if (project) {
       if (beforeImport && !(await beforeImport())) return;
       busy = true;
       problem = "";
@@ -376,7 +370,7 @@
         <label class="check"><input type="checkbox" bind:checked={ignoreErrors} /> Ignore requests with recorded 4xx or 5xx responses</label>
         <label class="check"><input type="checkbox" bind:checked={addIndex} /> Add index number -### to requests</label>
         <label class="check" title="Sec-Fetch-Site, Sec-Fetch-Mode, Sec-Fetch-Dest and Sec-Fetch-User, as the browser sent them"><input type="checkbox" bind:checked={includeSecFetch} /> Include sec-fetch headers</label>
-        <label class="check" title="Each request gets a short `rec` id that names the recorded request and response it was made from"><input type="checkbox" bind:checked={recordIds} /> Add recording ids (rec) to requests</label>
+        <label class="check" title="Each request gets a readable `id` (for example `api-csrf`) that names the recorded request and response it was made from"><input type="checkbox" bind:checked={recordIds} /> Give each request an id (links it to its recording)</label>
         <label class="row">
           <span>New transaction after idle (seconds)</span>
           <input type="number" min="1" bind:value={idleSeconds} disabled={analysis.explicitTransactions} />
@@ -462,17 +456,9 @@
       {/if}
       {#if step >= 3 && analysis}
         {#if project}
-          <fieldset class="target">
-            <legend>Import into</legend>
-            <label class="check"><input type="radio" name="target" value="project" bind:group={target} disabled={tsProject} /> The open project, as a new flow</label>
-            {#if tsProject}<p class="dim small">Adding a flow to a TypeScript project is not supported yet. Import it as a new project and copy its flow into this one.</p>{/if}
-            {#if target === "project"}
-              <label class="row out"><span>Flow id</span><input class="mono" bind:value={flowId} placeholder="recorded" /><span class="dim small">flows/{flowId || "…"}.yaml</span></label>
-            {/if}
-            <label class="check"><input type="radio" name="target" value="file" bind:group={target} /> A new project</label>
-          </fieldset>
-        {/if}
-        {#if !project || target === "file"}
+          <p class="dim small">The recording is added to the open project as a new flow.</p>
+          <label class="row out"><span>Flow id</span><input class="mono" bind:value={flowId} placeholder="recorded" /><span class="dim small">{projectFlowFile(project, flowId.trim())}</span></label>
+        {:else}
           <label class="row out">
             <span>New project</span>
             <input class="mono" bind:value={out} />
@@ -498,7 +484,7 @@
       {:else if step < 4}
         <button class="primary" onclick={next} disabled={!analysis || busy || (step === 2 && chosen.length === 0) || (step === 3 && !!rangeProblem)}>Next</button>
       {:else}
-        <button class="primary" onclick={finish} disabled={busy || proposing || !!rangeProblem || (target === "project" && project ? !flowId.trim() : !out.trim())}>{busy ? "Importing HAR…" : "Finish"}</button>
+        <button class="primary" onclick={finish} disabled={busy || proposing || !!rangeProblem || (project ? !flowId.trim() : !out.trim())}>{busy ? "Importing HAR…" : "Finish"}</button>
       {/if}
     </footer>
   </div>
@@ -663,10 +649,6 @@
   .group-bulk button {
     font-size: 11px;
     padding: 1px 6px;
-  }
-
-  .target .row.out {
-    margin: 4px 0 8px 24px;
   }
 
   .correlations ul {

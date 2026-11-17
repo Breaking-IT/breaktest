@@ -354,3 +354,32 @@ fn unsupported_vu_receiver_forms_have_actionable_diagnostics() {
         assert!(errors[0].message.contains("VU"), "{:?}", errors);
     }
 }
+
+#[test]
+fn request_ids_are_read_as_id_or_the_old_rec() {
+    let f = Fixture::new();
+    f.write("breaktest.config.ts", "import {flow} from 'breaktest'; export default flow({}, async vu => { await vu.get('/a', {id: 'a'}); await vu.get('/b', {rec: 'b'}); await vu.get('/c', {json: {id: 'not-a-request'}}); });");
+    let project = typescript::prepare(&f.0).unwrap();
+    let (mut ids, dynamic) = project.recording_uses();
+    ids.sort();
+    assert_eq!((ids, dynamic), (vec!["a".to_owned(), "b".to_owned()], false));
+}
+
+#[test]
+fn two_call_sites_with_one_id_warn_naming_both_places() {
+    let f = Fixture::new();
+    f.write("breaktest.config.ts", "import {flow} from 'breaktest'; import {again} from './again'; export default flow({}, async vu => { for (let i = 0; i < 2; i++) { await vu.get('/a', {id: 'home'}); } await again(vu); await vu.post('/b', {id: 'other', json: {id: 'home'}}); });");
+    f.write("again.ts", "import type {VU} from 'breaktest'; export async function again(vu: VU) { await vu.get('/c', {rec: 'home'}); await vu.get('/d', {id: 'unique'}); }");
+    let project = typescript::prepare(&f.0).unwrap();
+    let found = project.duplicate_ids();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].severity, bt_plan::Severity::Warning);
+    assert_eq!(found[0].code, "duplicate-id");
+    // Modules are read in path order: `again.ts` has the first place, the entry the second.
+    assert!(found[0].file.ends_with("breaktest.config.ts") && found[0].line == 1, "{found:?}");
+    assert!(found[0].message.contains("`home`") && found[0].message.contains("again.ts:1:"), "{}", found[0].message);
+    // `bt check` reports it, as a warning: the project is still accepted.
+    let loaded = bt_plan::check(&f.0);
+    assert!(loaded.diagnostics.iter().any(|d| d.code == "duplicate-id"), "{:?}", loaded.diagnostics);
+    assert!(!loaded.has_errors());
+}
