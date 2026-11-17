@@ -1,6 +1,5 @@
 import schema from '../../../../schemas/plan.schema.json' with {type: 'json'};
-import {parseDocument, isMap, isSeq, isScalar} from 'yaml';
-import { writeYaml } from "./yaml-write.ts";
+import { addIn, deleteIn, getIn, isObject, renameIn, setIn, type Json } from "./form-value.ts";
 export type FormSchema = { [key: string]: any };
 export type FormPath = (string | number)[];
 export function resolveSchema(s: FormSchema): FormSchema {
@@ -61,7 +60,7 @@ const documentedDefaults: Record<string, unknown> = {
   'http.keepAlive': true, 'http.maxConnectionsPerHost': 6,
   'scripts.timeout': '5s',
 };
-/** What applies when the field is not written: shown grey in the form, and never written to YAML. */
+/** What applies when the field is not written: shown grey in the form, and never written to the file. */
 export function formDefault(path: FormPath, s: FormSchema): unknown {
   if (s.default !== undefined && s.default !== null) return s.default;
   return documentedDefaults[path.slice(-2).join('.')];
@@ -96,35 +95,24 @@ export function fieldValue(raw: string, s: FormSchema): unknown {
   }
   return raw;
 }
-export function editFormValue(text: string, path: FormPath, value: unknown, remove = false): string {
-  const doc = parseDocument(text);
-  if (doc.errors.length) throw new Error('The form cannot be read. Select the step again.');
-  if (path.includes('extract') && path.at(-1) === 'which') doc.deleteIn([...path.slice(0,-1), 'match']);
-  if (path.includes('extract') && path.at(-1) === 'from') doc.deleteIn([...path.slice(0,-1), 'source']);
-  // Replacing a scalar's value retains its inline comment and quoting style.
-  const existing = doc.getIn(path, true);
-  if (remove) doc.deleteIn(path);
-  else if (isScalar(existing) && (value === null || typeof value !== 'object')) existing.value = value;
-  else doc.setIn(path, doc.createNode(value));
-  return writeYaml(doc);
+/** The form model with the value at `path` set, or taken out with `remove`. */
+export function editFormValue(data: unknown, path: FormPath, value: unknown, remove = false): Json {
+  let next = data as Json;
+  // An extractor's old spellings go when the new one is set.
+  if (path.includes('extract') && path.at(-1) === 'which') next = deleteIn(next, [...path.slice(0,-1), 'match']);
+  if (path.includes('extract') && path.at(-1) === 'from') next = deleteIn(next, [...path.slice(0,-1), 'source']);
+  return remove ? deleteIn(next, path) : setIn(next, path, value);
 }
-export function addFormItem(text: string, path: FormPath, value: unknown): string {
-  const doc = parseDocument(text);
-  if (doc.errors.length) throw new Error('The form cannot be read. Select the step again.');
-  const list = doc.getIn(path, true);
-  if (isSeq(list)) list.add(doc.createNode(value));
-  else doc.setIn(path, doc.createNode([value]));
-  return writeYaml(doc);
+/** The form model with `value` added to the list at `path`, made when missing. */
+export function addFormItem(data: unknown, path: FormPath, value: unknown): Json {
+  return addIn(data, path, value);
 }
-export function renameFormKey(text: string, path: FormPath, from: string, to: string): string {
-  const doc = parseDocument(text);
-  if (doc.errors.length) throw new Error('The form cannot be read. Select the step again.');
-  const map = doc.getIn(path, true);
-  if (!isMap(map) || !to.trim()) throw new Error('Enter a nonempty name.');
-  if (from !== to && map.has(to)) throw new Error('That name already exists.');
-  const pair = map.items.find(p => String(p.key) === from);
-  if (pair && isScalar(pair.key)) pair.key.value = to;
-  return writeYaml(doc);
+/** The form model with the key `from` of the mapping at `path` named `to`, in its place. */
+export function renameFormKey(data: unknown, path: FormPath, from: string, to: string): Json {
+  const map = getIn(data, path);
+  if (!isObject(map) || !to.trim()) throw new Error('Enter a nonempty name.');
+  if (from !== to && Object.prototype.hasOwnProperty.call(map, to)) throw new Error('That name already exists.');
+  return renameIn(data, path, from, to);
 }
 
 export function arrayItemSeed(path: FormPath, item: FormSchema): unknown {

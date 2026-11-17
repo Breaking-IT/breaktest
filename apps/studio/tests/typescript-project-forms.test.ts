@@ -1,6 +1,5 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parse, stringify } from "yaml";
 import { typescriptOutline, setDefaultTypeScriptProfile, duplicateTypeScriptProfile, nodeFrom } from "../src/lib/typescript-plan.ts";
 import { formModel, applyForm } from "../src/lib/typescript-forms.ts";
 
@@ -41,13 +40,13 @@ export default defineProject({
 });`;
 const all = (nodes: any[]): any[] => nodes.flatMap((n) => [n, ...all(n.children)]);
 const pick = (text: string, kind: string, label: string) => all(typescriptOutline(text).outline).find((n) => n.kind === kind && n.label === label);
-const data = (text: string, kind: string, label: string) => { const model = formModel(text, pick(text, kind, label))!; return { model, item: parse(model.yaml)[model.path[0]][model.path[1]] }; };
+const data = (text: string, kind: string, label: string) => { const model = formModel(text, pick(text, kind, label))!; return { model, item: structuredClone((model.data as any)[model.path[0]][model.path[1]]) }; };
 /** A form edit: change the plan data of the item and write it back. */
 function edit(text: string, kind: string, label: string, change: (item: any) => void): string {
-  const node = pick(text, kind, label), { model, item } = data(text, kind, label), plan = parse(model.yaml);
+  const node = pick(text, kind, label), { model, item } = data(text, kind, label), plan = structuredClone(model.data) as any;
   change(item);
   plan[model.path[0]][model.path[1]] = item;
-  return applyForm(text, text, node, stringify(plan));
+  return applyForm(text, text, node, plan);
 }
 const clean = (text: string) => assert.equal(typescriptOutline(text).diagnostics.length, 0, text);
 
@@ -58,7 +57,7 @@ test("a flow is read as name, error handling and profile; its code is left to th
   assert.deepEqual(item, { name: "Login", onError: "continue" });
   assert.match(model.notes.join(" "), /`state`, `setup` are code/);
   assert.deepEqual(data(source, "flow", "Browse").item, { name: "Browse", profile: "staging" });
-  assert.deepEqual(parse(model.plan!), { profiles: { dev: { default: true }, staging: {} } });
+  assert.deepEqual(model.plan, { profiles: { dev: { default: true }, staging: {} } });
 });
 
 test("a flow form edit changes only that member and leaves state, setup and layout", () => {
@@ -73,7 +72,7 @@ test("a flow form edit changes only that member and leaves state, setup and layo
   const other = edit(source, "flow", "Browse", (f) => { f.onError = "stop"; delete f.profile; });
   clean(other);
   assert.ok(other.includes('flow({ name: "Browse", onError: "stop" }'), other);
-  assert.equal(applyForm(source, source, pick(source, "flow", "Login"), formModel(source, pick(source, "flow", "Login"))!.yaml), source);
+  assert.equal(applyForm(source, source, pick(source, "flow", "Login"), formModel(source, pick(source, "flow", "Login"))!.data), source);
   assert.throws(() => edit(source, "flow", "Login", (f) => { f.name = ""; }), /needs a name/);
 });
 
@@ -125,7 +124,7 @@ test("a profile is read and written back as plan data, keeping code values and c
 });
 
 test("a stale file or a computed member is refused or left alone", () => {
-  assert.throws(() => applyForm(source + "\n", source, pick(source, "test", "smoke"), formModel(source, pick(source, "test", "smoke"))!.yaml), /changed/);
+  assert.throws(() => applyForm(source + "\n", source, pick(source, "test", "smoke"), formModel(source, pick(source, "test", "smoke"))!.data), /changed/);
   const computed = source.replace('duration: "1m"', "...base, duration: \"1m\"");
   const { model } = data(computed, "test", "smoke");
   assert.match(model.notes.join(" "), /Settings from `base`/);

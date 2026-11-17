@@ -1,7 +1,6 @@
-// Edits of a profile's files: value files (`.yaml`, `.json`, `.xml`) and CSV data files with
-// the options of the `csv` step. A file without options is written as its path alone.
-import { isMap, isSeq, parseDocument, type Document } from "yaml";
-import { writeYaml } from "./yaml-write.ts";
+// Edits of a profile's files in its form model: value files (`.yml`, `.json`, `.xml`) and CSV data
+// files with the options of the `csv` step. A file without options is written as its path alone.
+import { deleteIn, getIn, isObject, setIn, type Json } from "./form-value.ts";
 import { placeKey } from "./key-order.ts";
 
 export type Path = (string | number)[];
@@ -12,63 +11,48 @@ export type CsvKey = (typeof csvKeys)[number];
 export const isValueFile = (file: string) => /\.(ya?ml|json|xml)$/i.test(file);
 export const fileOf = (entry: unknown): string => entry && typeof entry === "object" ? String((entry as { file?: unknown }).file ?? "") : entry == null ? "" : String(entry);
 
-function load(text: string): Document {
-  const doc = parseDocument(text);
-  if (doc.errors.length) throw new Error("The form cannot be read. Select the step again.");
-  return doc;
-}
-const out = (doc: Document) => writeYaml(doc);
-
 /** Adds a file to a profile's `files`, once. */
-export function addProfileFile(text: string, profile: Path, file: string): string {
-  const doc = load(text);
-  const list = doc.getIn([...profile, "files"], true);
-  if (isSeq(list)) {
-    if (list.items.some((item) => fileOf((item as any)?.toJSON?.() ?? (item as any)?.value ?? item) === file)) return text;
-    list.add(doc.createNode(file));
-  } else placeKey(doc, profile, "files", doc.createNode([file]));
-  return out(doc);
+export function addProfileFile(data: Json, profile: Path, file: string): Json {
+  const list = getIn(data, [...profile, "files"]);
+  if (Array.isArray(list)) {
+    if (list.some((item) => fileOf(item) === file)) return data;
+    return setIn(data, [...profile, "files", list.length], file);
+  }
+  return placeKey(data, profile, "files", [file]);
 }
 
 /** Takes a file out of a profile; an emptied list goes too. */
-export function removeProfileFile(text: string, profile: Path, index: number): string {
-  const doc = load(text);
-  doc.deleteIn([...profile, "files", index]);
-  const list = doc.getIn([...profile, "files"], true);
-  if (isSeq(list) && !list.items.length) doc.deleteIn([...profile, "files"]);
-  return out(doc);
+export function removeProfileFile(data: Json, profile: Path, index: number): Json {
+  const next = deleteIn(data, [...profile, "files", index]);
+  const list = getIn(next, [...profile, "files"]);
+  return Array.isArray(list) && !list.length ? deleteIn(next, [...profile, "files"]) : next;
 }
 
 /** Sets or clears one CSV option of a profile file. The entry becomes `{file, ...}` when it has
  * options and its path alone again when the last one goes. `variables` is typed as a
  * comma-separated list. */
-export function setCsvOption(text: string, profile: Path, index: number, key: CsvKey, value: unknown): string {
-  const doc = load(text);
+export function setCsvOption(data: Json, profile: Path, index: number, key: CsvKey, value: unknown): Json {
   const path = [...profile, "files", index];
-  const current = doc.getIn(path, true);
+  const current = getIn(data, path);
   if (current === undefined) throw new Error("The file changed. Select the profile again.");
-  if (!isMap(current)) doc.setIn(path, doc.createNode({ file: fileOf((current as any)?.value ?? current) }));
-  if (value === undefined || value === null || value === "") doc.deleteIn([...path, key]);
+  let next = isObject(current) ? data : setIn(data, path, { file: fileOf(current) });
+  if (value === undefined || value === null || value === "") next = deleteIn(next, [...path, key]);
   else if (key === "variables") {
     const names = String(value).split(",").map((n) => n.trim()).filter(Boolean);
-    if (names.length) doc.setIn([...path, key], doc.createNode(names, { flow: true }));
-    else doc.deleteIn([...path, key]);
+    next = names.length ? setIn(next, [...path, key], names) : deleteIn(next, [...path, key]);
   } else if (key === "seed") {
     if (!/^\d+$/.test(String(value).trim())) throw new Error("The seed is a whole number.");
-    doc.setIn([...path, key], Number(value));
-  } else doc.setIn([...path, key], value);
-  const entry = doc.getIn(path, true);
-  if (isMap(entry) && entry.items.length === 1 && String(entry.items[0].key) === "file") doc.setIn(path, fileOf(entry.toJSON()));
-  return out(doc);
+    next = setIn(next, [...path, key], Number(value));
+  } else next = setIn(next, [...path, key], value);
+  const entry = getIn(next, path);
+  if (isObject(entry) && Object.keys(entry).length === 1 && Object.keys(entry)[0] === "file") next = setIn(next, path, fileOf(entry));
+  return next;
 }
 
 /** Renames the path of a profile file, keeping its options. */
-export function setFilePath(text: string, profile: Path, index: number, file: string): string {
-  const doc = load(text);
+export function setFilePath(data: Json, profile: Path, index: number, file: string): Json {
   const path = [...profile, "files", index];
-  if (isMap(doc.getIn(path, true))) doc.setIn([...path, "file"], file);
-  else doc.setIn(path, file);
-  return out(doc);
+  return isObject(getIn(data, path)) ? setIn(data, [...path, "file"], file) : setIn(data, path, file);
 }
 
 /** A free name for a file in a folder: `data/users.csv`, then `data/users-2.csv`. */

@@ -3,8 +3,7 @@
 // JSONPath of the JSON value it is. The result is a plain description of the edit, applied to
 // the request's form model (typescript-forms.ts) as the Assertions and Extractors tabs write it.
 
-import { isMap, isSeq, parseDocument } from "yaml";
-import { writeYaml } from "./yaml-write.ts";
+import { addIn, getIn, isObject, setIn, type Json } from "./form-value.ts";
 import { toRaw, type Laid } from "./format-body.ts";
 
 // ---- Regular expressions -----------------------------------------------------------------
@@ -386,32 +385,26 @@ export function jsonPathExtractor(selection: ResponseSelection): { value: Extrac
   return { value: { jsonpath: path }, name: (last && variableName(last)) || suggestName(selection.body, selection.start), path };
 }
 
-// ---- Applying an addition to the plan text -----------------------------------------------
+// ---- Applying an addition to the form model ---------------------------------------------
 
-/** The text with `addition` added to the request at `path` (a request's path as the outline
- * gives it, ending in `request`; in a flow or shared transaction file it starts at `steps`).
- * An assertion is appended to `assert`, unless the same one is there; an extractor is added to
- * `extract` under its name, made unique. */
-export function applyAddition(text: string, path: (string | number)[], addition: RequestAddition): { text: string; message: string; name?: string } {
-  const doc = parseDocument(text);
-  if (doc.errors.length) throw new Error("The request form cannot be read.");
+/** The form model with `addition` added to the request at `path` (a request's path as the
+ * outline gives it, ending in `request`; in a flow or shared transaction file it starts at
+ * `steps`). An assertion is appended to `assert`, unless the same one is there; an extractor is
+ * added to `extract` under its name, made unique. */
+export function applyAddition(data: Json, path: (string | number)[], addition: RequestAddition): { data: Json; message: string; name?: string } {
   const keys = path.map((part) => (typeof part === "string" && /^\d+$/.test(part) ? Number(part) : part));
-  const request = doc.getIn(keys, true);
-  if (!isMap(request)) throw new Error("The request is no longer at its place in the plan.");
+  const request = getIn(data, keys);
+  if (!isObject(request)) throw new Error("The request is no longer at its place in the plan.");
   if (addition.kind === "assert") {
-    const list = request.get("assert", true);
+    const list = request.assert;
     const same = JSON.stringify(addition.value);
-    if (isSeq(list) && list.items.some((item) => JSON.stringify((item as { toJSON?: () => unknown })?.toJSON?.() ?? item) === same)) return { text, message: "That assertion is already there." };
-    if (isSeq(list)) list.add(doc.createNode(addition.value));
-    else request.set("assert", doc.createNode([addition.value]));
-    return { text: writeYaml(doc), message: "Assertion added." };
+    if (Array.isArray(list) && list.some((item) => JSON.stringify(item) === same)) return { data, message: "That assertion is already there." };
+    return { data: addIn(data, [...keys, "assert"], addition.value), message: "Assertion added." };
   }
-  const map = request.get("extract", true);
-  const taken = isMap(map) ? map.items.map((pair) => String((pair.key as { value?: unknown })?.value ?? pair.key)) : [];
-  const name = uniqueName(addition.name, taken);
-  if (isMap(map)) map.set(name, doc.createNode(addition.value));
-  else request.set("extract", doc.createNode({ [name]: addition.value }));
-  return { text: writeYaml(doc), message: `Extractor “${name}” added.`, name };
+  const map = request.extract;
+  const name = uniqueName(addition.name, isObject(map) ? Object.keys(map) : []);
+  const next = isObject(map) ? setIn(data, [...keys, "extract", name], addition.value) : setIn(data, [...keys, "extract"], { [name]: addition.value });
+  return { data: next, message: `Extractor “${name}” added.`, name };
 }
 
 // ---- From what is on screen to what the response has ---------------------------------------

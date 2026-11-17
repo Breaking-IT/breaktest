@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parse, parseDocument } from "yaml";
+import { getIn, setIn } from "../src/lib/form-value.ts";
 import { typescriptOutline } from "../src/lib/typescript-plan.ts";
 import { formModel, applyForm } from "../src/lib/typescript-forms.ts";
 
@@ -27,13 +27,12 @@ export default flow({ name: "Recorded" }, async (vu) => {
 const all = (nodes: any[]): any[] => nodes.flatMap((n) => [n, ...all(n.children)]);
 const nodes = (text: string) => all(typescriptOutline(text).outline);
 const pick = (text: string, label: string) => nodes(text).find((n) => n.label === label);
-const step = (text: string, label: string) => { const model = formModel(text, pick(text, label))!; return { model, fields: parseDocument(model.yaml).getIn(model.path.map((s) => /^\d+$/.test(s) ? Number(s) : s), false) as any, data: parse(model.yaml).flows.flow.steps[0] }; };
+const step = (text: string, label: string) => { const model = formModel(text, pick(text, label))!; return { model, fields: getIn(model.data, model.path) as any, data: (model.data as any).flows.flow.steps[0] }; };
 /** A form edit: change the step's plan data and write it back. */
 function edit(text: string, label: string, change: (fields: any) => void): string {
-  const node = pick(text, label), model = formModel(text, node)!, plan = parse(model.yaml), item = plan.flows.flow.steps[0];
+  const node = pick(text, label), model = formModel(text, node)!, plan = structuredClone(model.data) as any, item = plan.flows.flow.steps[0];
   change(model.kind === "think" ? item : item[model.kind]);
-  const doc = parseDocument(model.yaml); doc.setIn(["flows", "flow", "steps", 0], item);
-  return applyForm(text, text, node, doc.toString());
+  return applyForm(text, text, node, plan);
 }
 
 test("a request written as data is read as plan fields", () => {
@@ -87,7 +86,7 @@ test("pause, transaction and parallel", () => {
 
 test("a stale form is refused", () => {
   const node = pick(source, "Login page"), model = formModel(source, node)!;
-  assert.throws(() => applyForm(source + "\n", source, node, model.yaml), /changed/);
+  assert.throws(() => applyForm(source + "\n", source, node, model.data), /changed/);
 });
 
 test("a constant of header texts is a shared header set with a form", () => {
@@ -96,9 +95,9 @@ test("a constant of header texts is a shared header set with a form", () => {
   assert.equal(set.kind, "headerProfile");
   assert.notEqual(nodes(text).find((n) => n.label.startsWith("const limit"))?.kind, "headerProfile");
   const model = formModel(text, set)!;
-  assert.deepEqual(parse(model.yaml), { shared: { headers: { common: { "user-agent": "bt", accept: "*/*" } } } });
-  const doc = parseDocument(model.yaml); doc.setIn(["shared", "headers", "common", "accept"], "text/html"); doc.setIn(["shared", "headers", "common", "x-new"], "1");
-  assert.ok(applyForm(text, text, set, doc.toString()).startsWith(`const common = { "user-agent": "bt", "accept": "text/html", "x-new": "1" };\n`));
+  assert.deepEqual(model.data, { shared: { headers: { common: { "user-agent": "bt", accept: "*/*" } } } });
+  const edited = setIn(setIn(model.data, ["shared", "headers", "common", "accept"], "text/html"), ["shared", "headers", "common", "x-new"], "1");
+  assert.ok(applyForm(text, text, set, edited).startsWith(`const common = { "user-agent": "bt", "accept": "text/html", "x-new": "1" };\n`));
 });
 
 test("values read from vu.vars round-trip through the form unchanged, with and without a fallback", () => {
@@ -113,17 +112,17 @@ export default flow({ name: "Vars" }, async (vu) => {
   const get = nodes(plain).find((n) => n.label.startsWith("GET /account/"));
   assert.ok(get, nodes(plain).map((n) => n.label).join(", "));
   const read = formModel(plain, get)!;
-  assert.deepEqual(parse(read.yaml).flows.flow.steps[0].request, {
+  assert.deepEqual((read.data as any).flows.flow.steps[0].request, {
     path: "/account/${vu.vars.csrf}",
     query: { token: "${vu.vars.csrf}" },
     useHeaders: ["apiHeaders"],
     headers: { "x-session": '${vu.vars["session-id"]}', "x-csrf": "${vu.vars.csrf}" },
   });
-  assert.equal(applyForm(plain, plain, get, read.yaml), plain);
+  assert.equal(applyForm(plain, plain, get, read.data), plain);
   const pause = nodes(plain).find((n) => n.label === "Sleep");
   const think = formModel(plain, pause)!;
-  assert.deepEqual(parse(think.yaml).flows.flow.steps[0], { think: { random: { min: "${vu.vars.thinkMin}", max: "${vu.vars.thinkMax}" } } });
-  assert.equal(applyForm(plain, plain, pause, think.yaml), plain);
+  assert.deepEqual((think.data as any).flows.flow.steps[0], { think: { random: { min: "${vu.vars.thinkMin}", max: "${vu.vars.thinkMax}" } } });
+  assert.equal(applyForm(plain, plain, pause, think.data), plain);
   // An edit next to them keeps them as they are.
   const renamed = edit(plain, get.label, (r) => { r.name = "Account"; });
   assert.equal(renamed, plain.replace("\n        query:", '\n        name: "Account",\n        query:'));
@@ -141,13 +140,13 @@ export default flow({ name: "Vars" }, async (vu) => {
   const node = nodes(text).find((n) => n.label.startsWith("GET /account/"));
   assert.ok(node, nodes(text).map((n) => n.label).join(", "));
   const model = formModel(text, node)!;
-  const request = parse(model.yaml).flows.flow.steps[0].request;
+  const request = (model.data as any).flows.flow.steps[0].request;
   assert.deepEqual(request, {
     path: '/account/${vu.vars.csrf ?? ""}',
     query: { token: '${vu.vars.csrf ?? ""}' },
     headers: { "x-session": '${vu.vars["session-id"] ?? ""}', "x-csrf": "${vu.vars.csrf}" },
   });
-  assert.equal(applyForm(text, text, node, model.yaml), text);
+  assert.equal(applyForm(text, text, node, model.data), text);
   const named = edit(text, node.label, (r) => { r.name = "Account"; });
   // A new name goes first, where the recorder writes it.
   assert.equal(named, text.replace("\n        query:", '\n        name: "Account",\n        query:'));
@@ -199,10 +198,9 @@ export default flow({ name: "Layers" }, async (vu) => {
   const set = pick(text, "apiHeaders");
   assert.equal(set?.kind, "headerProfile");
   const model = formModel(text, set)!;
-  assert.deepEqual(parse(model.yaml), { shared: { headers: { apiHeaders: { accept: "*/*" } } } });
+  assert.deepEqual(model.data, { shared: { headers: { apiHeaders: { accept: "*/*" } } } });
   assert.match(model.notes.join(" "), /browserHeaders/);
-  const doc = parseDocument(model.yaml); doc.setIn(["shared", "headers", "apiHeaders", "accept"], "application/json");
-  assert.ok(applyForm(text, text, set, doc.toString()).includes(`const apiHeaders = { ...browserHeaders, "accept": "application/json" };\n`));
+  assert.ok(applyForm(text, text, set, setIn(model.data, ["shared", "headers", "apiHeaders", "accept"], "application/json")).includes(`const apiHeaders = { ...browserHeaders, "accept": "application/json" };\n`));
   // The request reads both sets, in order.
   assert.deepEqual(step(text, "GET /api/a").data.request, { path: "/api/a", useHeaders: ["fromHome", "apiHeaders"] });
 });
@@ -213,10 +211,11 @@ test("a single check written as an object stays an object when the form edits it
   const text = 'import { flow } from "breaktest";\nexport default flow({}, async (vu) => {\n    await vu.get("/x", { check: { status: 200 } });\n});\n';
   const find = (nodes: any[]): any => nodes.map((n) => n.kind === "request" ? n : find(n.children)).find(Boolean);
   const node = find(typescriptOutline(text).outline as any[]);
-  const yaml = formModel(text, node)!.yaml;
-  const one = applyForm(text, text, node, yaml.replace("status: 200", "status: 201"));
+  const data = formModel(text, node)!.data;
+  const assertAt = ["flows", "flow", "steps", 0, "request", "assert"];
+  const one = applyForm(text, text, node, setIn(data, [...assertAt, 0, "status"], 201));
   assert.ok(one.includes("check: { status: 201 }"), one);
-  const two = applyForm(text, text, node, yaml.replace("- status: 200", "- status: 200\n            - contains: ok"));
+  const two = applyForm(text, text, node, setIn(data, [...assertAt, 1], { contains: "ok" }));
   assert.ok(/check: \[/.test(two), two);
 });
 

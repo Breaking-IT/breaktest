@@ -53,9 +53,6 @@ importers:
       tldts:
         specifier: ^7.4.19
         version: 7.4.19
-      yaml:
-        specifier: ^2.9.1
-        version: 2.9.1
     devDependencies:
       '@sveltejs/vite-plugin-svelte':
         specifier: ^7.3.1
@@ -1109,6 +1106,7 @@ snapshots:
 
   w3c-keyname@2.2.8: {}
 
-  yaml@2.9.1: {}
+  yaml@2.9.1:
+    optional: true
 
   zimmerframe@1.1.5: {}

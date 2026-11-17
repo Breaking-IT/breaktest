@@ -1,20 +1,17 @@
 <script lang="ts">
   // The test screen: how long the test runs, with which profile, and the load of each flow
   // entry (closed: users over stages; open: arrivals per second), with a chart of the result.
-  import { parseDocument, isSeq } from 'yaml';
-  import { parsed } from './yaml-cache.ts';
-  import { writeYaml } from "./yaml-write.ts";
+  import { getIn, moveIn, type Json } from './form-value';
   import SchemaForm from './SchemaForm.svelte';
   import LoadChart from './LoadChart.svelte';
   import Dropdown from './Dropdown.svelte';
   import { addEntry, addStage, limitOf, loadSeries, modelOf, modelSwitchLoses, pacingOf, parseDuration, parseRate, removeStage, setLimit, setModel, setPacing, setStageField, setValue, stagesOf, type Limit, type PacingMode, type Path } from './load-model';
   import { editFormValue } from './form-schema';
 
-  let { text, path, onEdit, flows, profiles, focus = null, confirm = async (message: string) => window.confirm(message) }: { text: string; path: Path; onEdit: (text: string) => void; flows: { id: string; name: string }[]; profiles: { id: string; isDefault: boolean }[]; focus?: number | null; confirm?: (message: string) => Promise<boolean> } = $props();
+  let { data, path, onEdit, flows, profiles, focus = null, confirm = async (message: string) => window.confirm(message) }: { data: Json; path: Path; onEdit: (data: Json) => void; flows: { id: string; name: string }[]; profiles: { id: string; isDefault: boolean }[]; focus?: number | null; confirm?: (message: string) => Promise<boolean> } = $props();
 
   const COLORS = ['#4e9af1', '#f0a04b', '#4fc28a', '#b48cf2', '#ef6f8e', '#45c4d6', '#c9b458', '#8f9bb3'];
-  const doc = $derived(parsed(text));
-  const test: any = $derived((doc.getIn(path, true) as any)?.toJSON?.() ?? {});
+  const test: any = $derived(getIn(data, path) ?? {});
   const entries: any[] = $derived(Array.isArray(test.flows) ? test.flows : []);
   const flowName = (id: string) => flows.find(f => f.id === id)?.name ?? id;
   const chart = $derived(loadSeries(test, flowName));
@@ -24,10 +21,10 @@
   let error = $state('');
   let entryErrors = $state<Record<number, string>>({});
 
-  function act(change: () => string, index?: number) {
+  function act(change: () => Json, index?: number) {
     try {
       const next = change();
-      if (next !== text) onEdit(next);
+      if (next !== data) onEdit(next);
       if (index === undefined) error = ''; else entryErrors[index] = '';
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
@@ -40,20 +37,13 @@
     const lost = modelSwitchLoses(entries[i], model);
     const names: Record<string, string> = { loops: 'loops', duration: 'user duration', pacing: 'pacing', stages: 'stages', arrivals: 'arrivals', maxUsers: 'max users' };
     if (lost.length && !(await confirm(`Switch to the ${model} model? This removes the ${lost.map(k => names[k] ?? k).join(', ').replace(/, ([^,]*)$/, ' and $1')} of this flow entry.`))) return;
-    act(() => setModel(text, entryPath(i), model), i);
+    act(() => setModel(data, entryPath(i), model), i);
   }
   function moveEntry(i: number, delta: number) {
-    act(() => {
-      const next = parseDocument(text);
-      const list = next.getIn([...path, 'flows'], true);
-      if (!isSeq(list)) return text;
-      const [item] = list.items.splice(i, 1);
-      list.items.splice(i + delta, 0, item);
-      return writeYaml(next);
-    });
+    act(() => moveIn(data, [...path, 'flows'], i, i + delta));
   }
   function removeEntry(i: number) {
-    act(() => editFormValue(text, entryPath(i), undefined, true));
+    act(() => editFormValue(data, entryPath(i), undefined, true));
   }
   // Scroll the entry picked in the explorer into view.
   let cards: HTMLElement[] = $state([]);
@@ -71,7 +61,7 @@
       return;
     }
     badRates[rateKey(i, s, key)] = false;
-    act(() => setStageField(text, at, s, key, value), i);
+    act(() => setStageField(data, at, s, key, value), i);
   }
 </script>
 
@@ -79,11 +69,11 @@
   <div class="fields">
     <label><span>Test duration<i title="Required">*</i></span>
       <input class="short" value={show(test.duration)} placeholder="10m" aria-invalid={parseDuration(test.duration) === null}
-        onchange={e => { const v = e.currentTarget.value.trim(); if (!v) { error = 'A test needs a duration, for example 10m.'; return; } if (parseDuration(v) === null) { error = 'Enter a time, for example 10m or 1h30m.'; return; } act(() => setValue(text, [...path, 'duration'], v)); }} />
+        onchange={e => { const v = e.currentTarget.value.trim(); if (!v) { error = 'A test needs a duration, for example 10m.'; return; } if (parseDuration(v) === null) { error = 'Enter a time, for example 10m or 1h30m.'; return; } act(() => setValue(data, [...path, 'duration'], v)); }} />
       <small class="dim">The hard stop of the run; the load is cut here.</small>
     </label>
     <label><span>Profile</span>
-      <Dropdown unset={test.profile == null} value={show(test.profile)} onchange={v => act(() => setValue(text, [...path, 'profile'], v))} options={[
+      <Dropdown unset={test.profile == null} value={show(test.profile)} onchange={v => act(() => setValue(data, [...path, 'profile'], v))} options={[
         { value: '', label: defaultProfile ? `Default profile (${defaultProfile})` : 'Default profile (none marked)' },
         ...profiles.map(p => ({ value: p.id, label: p.id })),
         ...(test.profile && !profiles.some(p => p.id === test.profile) ? [{ value: String(test.profile), label: `${test.profile} (missing)` }] : []),
@@ -91,7 +81,7 @@
       <small class="dim">Every flow of this test runs with it.</small>
     </label>
     <label><span>Flow entries start</span>
-      <Dropdown unset={test.order == null} value={show(test.order)} onchange={v => act(() => setValue(text, [...path, 'order'], v))} options={[{ value: '', label: 'Together (default)' }, { value: 'together', label: 'Together' }, { value: 'sequence', label: 'One after the other' }]} />
+      <Dropdown unset={test.order == null} value={show(test.order)} onchange={v => act(() => setValue(data, [...path, 'order'], v))} options={[{ value: '', label: 'Together (default)' }, { value: 'together', label: 'Together' }, { value: 'sequence', label: 'One after the other' }]} />
     </label>
   </div>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
@@ -109,11 +99,11 @@
     <section class="entry" class:focused={focus === i} bind:this={cards[i]}>
       <header>
         <span class="swatch" style:background={COLORS[i % COLORS.length]}></span>
-        <Dropdown class="flow" aria-label="Flow" value={show(entry.flow)} onchange={v => act(() => setValue(text, [...at, 'flow'], v), i)} options={[
+        <Dropdown class="flow" aria-label="Flow" value={show(entry.flow)} onchange={v => act(() => setValue(data, [...at, 'flow'], v), i)} options={[
           ...flows.map(f => ({ value: f.id, label: f.name, hint: f.name !== f.id ? f.id : undefined })),
           ...(!flows.some(f => f.id === entry.flow) ? [{ value: show(entry.flow), label: `${entry.flow ?? 'choose a flow'} (missing)` }] : []),
         ]} />
-        <input class="name" aria-label="Name in the results" value={show(entry.name)} placeholder={flowName(String(entry.flow ?? ''))} title="Name in the results; the flow's name when empty" onchange={e => act(() => setValue(text, [...at, 'name'], e.currentTarget.value.trim()), i)} />
+        <input class="name" aria-label="Name in the results" value={show(entry.name)} placeholder={flowName(String(entry.flow ?? ''))} title="Name in the results; the flow's name when empty" onchange={e => act(() => setValue(data, [...at, 'name'], e.currentTarget.value.trim()), i)} />
         <span class="tools">
           <button class="ghost" aria-label="Move up" disabled={i === 0} onclick={() => moveEntry(i, -1)}>↑</button>
           <button class="ghost" aria-label="Move down" disabled={i === entries.length - 1} onclick={() => moveEntry(i, 1)}>↓</button>
@@ -134,61 +124,61 @@
             <tr>
               <td class="dim">{s + 1}</td>
               {#if model === 'closed'}
-                <td><input aria-label="Users of stage {s + 1}" inputmode="numeric" value={show(stage.users)} placeholder={staged.written ? '' : '1'} onchange={e => act(() => setStageField(text, at, s, 'users', e.currentTarget.value), i)} /></td>
+                <td><input aria-label="Users of stage {s + 1}" inputmode="numeric" value={show(stage.users)} placeholder={staged.written ? '' : '1'} onchange={e => act(() => setStageField(data, at, s, 'users', e.currentTarget.value), i)} /></td>
               {:else}
                 {@const before = s === 0 ? '0' : show(staged.stages[s - 1].rampTo ?? staged.stages[s - 1].rate) || 'as before'}
                 <td><input aria-label="Start rate of stage {s + 1}" value={show(stage.rate)} placeholder={before} aria-invalid={rateInvalid(i, s, 'rate', stage)} onchange={e => setRate(i, at, s, 'rate', e.currentTarget)} /></td>
                 <td><input aria-label="Ramp-to rate of stage {s + 1}" value={show(stage.rampTo)} placeholder={show(stage.rate) || before} aria-invalid={rateInvalid(i, s, 'rampTo', stage)} onchange={e => setRate(i, at, s, 'rampTo', e.currentTarget)} /></td>
               {/if}
-              <td><input aria-label="Ramp time of stage {s + 1}" value={show(stage.ramp)} placeholder="0s" onchange={e => act(() => setStageField(text, at, s, 'ramp', e.currentTarget.value), i)} /></td>
-              <td><input aria-label="Hold of stage {s + 1}" value={show(stage.hold)} placeholder={last ? 'until the end' : 'none'} title={last ? 'The last stage holds until the test ends' : 'Time to stay before the next stage'} onchange={e => act(() => setStageField(text, at, s, 'hold', e.currentTarget.value), i)} /></td>
-              <td><button class="ghost" aria-label="Remove stage {s + 1}" disabled={!staged.written || (model === 'open' && staged.stages.length === 1)} onclick={() => act(() => removeStage(text, at, s), i)}>✕</button></td>
+              <td><input aria-label="Ramp time of stage {s + 1}" value={show(stage.ramp)} placeholder="0s" onchange={e => act(() => setStageField(data, at, s, 'ramp', e.currentTarget.value), i)} /></td>
+              <td><input aria-label="Hold of stage {s + 1}" value={show(stage.hold)} placeholder={last ? 'until the end' : 'none'} title={last ? 'The last stage holds until the test ends' : 'Time to stay before the next stage'} onchange={e => act(() => setStageField(data, at, s, 'hold', e.currentTarget.value), i)} /></td>
+              <td><button class="ghost" aria-label="Remove stage {s + 1}" disabled={!staged.written || (model === 'open' && staged.stages.length === 1)} onclick={() => act(() => removeStage(data, at, s), i)}>✕</button></td>
             </tr>
           {/each}
         </tbody>
       </table>
-      <button class="ghost add" onclick={() => act(() => addStage(text, at), i)}>+ Add stage</button>
+      <button class="ghost add" onclick={() => act(() => addStage(data, at), i)}>+ Add stage</button>
 
       {#if model === 'closed'}
         <div class="grid">
           <label><span>Each user</span>
-            <Dropdown unset={limit === 'none'} value={limit} onchange={v => act(() => setLimit(text, at, v as Limit), i)} options={[{ value: 'none', label: 'No limit (default)' }, { value: 'loops', label: 'Loop count' }, { value: 'duration', label: 'Duration' }, { value: 'both', label: 'Loop count or duration, first reached' }]} />
+            <Dropdown unset={limit === 'none'} value={limit} onchange={v => act(() => setLimit(data, at, v as Limit), i)} options={[{ value: 'none', label: 'No limit (default)' }, { value: 'loops', label: 'Loop count' }, { value: 'duration', label: 'Duration' }, { value: 'both', label: 'Loop count or duration, first reached' }]} />
           </label>
           {#if limit === 'loops' || limit === 'both'}
-            <label><span>Loops</span><input class="short" inputmode="numeric" value={show(entry.loops)} onchange={e => act(() => { const v = e.currentTarget.value.trim(); if (!/^\d+$/.test(v)) throw new Error('Enter a whole number of loops.'); return setValue(text, [...at, 'loops'], Number(v)); }, i)} /></label>
+            <label><span>Loops</span><input class="short" inputmode="numeric" value={show(entry.loops)} onchange={e => act(() => { const v = e.currentTarget.value.trim(); if (!/^\d+$/.test(v)) throw new Error('Enter a whole number of loops.'); return setValue(data, [...at, 'loops'], Number(v)); }, i)} /></label>
           {/if}
           {#if limit === 'duration' || limit === 'both'}
-            <label><span>User duration</span><input class="short" value={show(entry.duration)} placeholder="5m" title="A user starts no new iteration once it has run this long" onchange={e => act(() => { const v = e.currentTarget.value.trim(); if (parseDuration(v) === null) throw new Error('Enter a time, for example 5m.'); return setValue(text, [...at, 'duration'], v); }, i)} /></label>
+            <label><span>User duration</span><input class="short" value={show(entry.duration)} placeholder="5m" title="A user starts no new iteration once it has run this long" onchange={e => act(() => { const v = e.currentTarget.value.trim(); if (parseDuration(v) === null) throw new Error('Enter a time, for example 5m.'); return setValue(data, [...at, 'duration'], v); }, i)} /></label>
           {/if}
           <label><span>Pacing</span>
-            <Dropdown unset={pacing.mode === 'none'} value={pacing.mode} onchange={v => act(() => setPacing(text, at, v as PacingMode), i)} options={[{ value: 'none', label: 'None (default)' }, { value: 'fixed', label: 'Fixed' }, { value: 'random', label: 'Random' }, { value: 'gaussian', label: 'Gaussian' }]} />
+            <Dropdown unset={pacing.mode === 'none'} value={pacing.mode} onchange={v => act(() => setPacing(data, at, v as PacingMode), i)} options={[{ value: 'none', label: 'None (default)' }, { value: 'fixed', label: 'Fixed' }, { value: 'random', label: 'Random' }, { value: 'gaussian', label: 'Gaussian' }]} />
           </label>
           {#if pacing.mode !== 'none'}
-            <label><span>{pacing.mode === 'fixed' ? 'Pacing time' : 'Minimum'}</span><input class="short" value={pacing.min} placeholder="10s" title="Time from the start of one iteration to the start of the next" onchange={e => act(() => setPacing(text, at, pacing.mode, e.currentTarget.value), i)} /></label>
-            {#if pacing.mode !== 'fixed'}<label><span>Maximum</span><input class="short" value={pacing.max} placeholder="20s" onchange={e => act(() => setPacing(text, at, pacing.mode, undefined, e.currentTarget.value), i)} /></label>{/if}
+            <label><span>{pacing.mode === 'fixed' ? 'Pacing time' : 'Minimum'}</span><input class="short" value={pacing.min} placeholder="10s" title="Time from the start of one iteration to the start of the next" onchange={e => act(() => setPacing(data, at, pacing.mode, e.currentTarget.value), i)} /></label>
+            {#if pacing.mode !== 'fixed'}<label><span>Maximum</span><input class="short" value={pacing.max} placeholder="20s" onchange={e => act(() => setPacing(data, at, pacing.mode, undefined, e.currentTarget.value), i)} /></label>{/if}
           {/if}
         </div>
       {:else}
         <div class="grid">
           <label><span>Arrivals</span>
-            <Dropdown unset={entry.arrivals == null} value={show(entry.arrivals)} onchange={v => act(() => setValue(text, [...at, 'arrivals'], v), i)} options={[{ value: '', label: 'Even (default)' }, { value: 'even', label: 'Even' }, { value: 'random', label: 'Random' }]} />
+            <Dropdown unset={entry.arrivals == null} value={show(entry.arrivals)} onchange={v => act(() => setValue(data, [...at, 'arrivals'], v), i)} options={[{ value: '', label: 'Even (default)' }, { value: 'even', label: 'Even' }, { value: 'random', label: 'Random' }]} />
           </label>
-          <label><span>Max users</span><input class="short" inputmode="numeric" value={show(entry.maxUsers)} placeholder="no limit" title="Most users alive at once; arrivals beyond it are dropped and counted" onchange={e => act(() => { const v = e.currentTarget.value.trim(); if (v && !/^[1-9]\d*$/.test(v)) throw new Error('Max users is a whole number of at least 1.'); return setValue(text, [...at, 'maxUsers'], v ? Number(v) : ''); }, i)} /></label>
+          <label><span>Max users</span><input class="short" inputmode="numeric" value={show(entry.maxUsers)} placeholder="no limit" title="Most users alive at once; arrivals beyond it are dropped and counted" onchange={e => act(() => { const v = e.currentTarget.value.trim(); if (v && !/^[1-9]\d*$/.test(v)) throw new Error('Max users is a whole number of at least 1.'); return setValue(data, [...at, 'maxUsers'], v ? Number(v) : ''); }, i)} /></label>
         </div>
       {/if}
       {#if entryErrors[i]}<p class="error" role="alert">{entryErrors[i]}</p>{/if}
       <details>
         <summary>More: start delay, request rate limit, new user each iteration</summary>
-        <SchemaForm {text} document={doc} path={at} {onEdit} only={['startAfter', 'maxRate', 'rateScope', 'newUserEachIteration']} />
+        <SchemaForm {data} path={at} {onEdit} only={['startAfter', 'maxRate', 'rateScope', 'newUserEachIteration']} />
       </details>
     </section>
   {/each}
   {#if !entries.length}<p class="dim">No flows yet: add the flows this test runs.</p>{/if}
-  <div class="add-flow"><Dropdown aria-label="Add a flow to this test" value="" placeholder="+ Add flow…" disabled={!flows.length} onchange={id => { if (id) act(() => addEntry(text, path, id, flowName(id)).text); }} options={flows.map(f => ({ value: f.id, label: f.name }))} /></div>
+  <div class="add-flow"><Dropdown aria-label="Add a flow to this test" value="" placeholder="+ Add flow…" disabled={!flows.length} onchange={id => { if (id) act(() => addEntry(data, path, id, flowName(id)).data); }} options={flows.map(f => ({ value: f.id, label: f.name }))} /></div>
 
   <details class="hooks">
     <summary>Setup and teardown flows</summary>
-    <SchemaForm {text} document={doc} {path} {onEdit} only={['setup', 'teardown']} />
+    <SchemaForm {data} {path} {onEdit} only={['setup', 'teardown']} />
   </details>
 </div>
 

@@ -1,6 +1,5 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parse } from "yaml";
 import { typescriptOutline } from "../src/lib/typescript-plan.ts";
 import { formModel, applyForm, jsonOfText } from "../src/lib/typescript-forms.ts";
 
@@ -10,11 +9,11 @@ ${extra}export default flow({ name: "F" }, async (vu) => {
 });`;
 const all = (nodes: any[]): any[] => nodes.flatMap((n) => [n, ...all(n.children)]);
 const request = (text: string) => all(typescriptOutline(text).outline).find((n) => n.kind === "request");
-const body = (text: string) => parse(formModel(text, request(text))!.yaml).flows.flow.steps[0].request.body;
+const body = (text: string) => (formModel(text, request(text))!.data as any).flows.flow.steps[0].request.body;
 const edit = (text: string, change: (b: any, r: any) => void) => {
-  const model = formModel(text, request(text))!, plan = parse(model.yaml), r = plan.flows.flow.steps[0].request;
+  const model = formModel(text, request(text))!, plan = structuredClone(model.data) as any, r = plan.flows.flow.steps[0].request;
   change(r.body, r);
-  return applyForm(text, text, request(text), JSON.stringify(plan));
+  return applyForm(text, text, request(text), plan);
 };
 const JSON_TYPE = `headers: { "content-type": "application/json" }`;
 

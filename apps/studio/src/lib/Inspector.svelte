@@ -1,10 +1,8 @@
 <script lang="ts">
   // UI-mode: edit the selected step with a form. The form edits the step's form model (the step
-  // as data, typescript-forms.ts), written through the `yaml` document model; TypeScriptInspector
+  // as plain data, typescript-forms.ts) with the helpers of form-value.ts; TypeScriptInspector
   // writes each change back into the TypeScript source.
-  import { parseDocument, isMap, isSeq, type Document } from "yaml";
-  import { parsed } from './yaml-cache.ts';
-  import { writeYaml } from "./yaml-write.ts";
+  import { addIn, deleteIn, getIn, isEmpty, isObject, renameIn, setIn, type Json } from "./form-value";
   import { inputCompletions } from "./input-complete";
   import TestEditor from "./TestEditor.svelte";
   import FlowEditor from "./FlowEditor.svelte";
@@ -26,7 +24,7 @@
   import type { LiteralAccess } from "./literal-use";
   import type { PickedPart } from "./rule-builder";
 
-  let { node, text, onEdit, api, planPath, outline = [], planText = text, folder = "", files = [], onOpenFile = () => {}, onFilesChanged, validationSamples = [], validationSample, validationStale = false, literals }: {
+  let { node, data, onEdit, onError = () => {}, api, planPath, outline = [], plan = data, folder = "", files = [], onOpenFile = () => {}, onFilesChanged, validationSamples = [], validationSample, validationStale = false, literals }: {
     /** The results of the last validation run: a request's last response is tested against too. */
     validationSamples?: readonly unknown[];
     /** The request's last validation response, when the caller found it. */
@@ -35,11 +33,15 @@
     validationStale?: boolean;
     /** Later requests that send an extracted value, and the edit that sends the variable instead. */
     literals: LiteralAccess;
-    api: Backend; planPath: string; node: OutlineNode | null; text: string; onEdit: (text: string) => void;
+    api: Backend; planPath: string; node: OutlineNode | null;
+    /** The form model, and where an edited copy of it goes. */
+    data: Json; onEdit: (data: Json) => void;
+    /** An edit the form model refused (a name that is taken), for the user. */
+    onError?: (message: string) => void;
     /** The explorer's nodes: flows, header sets and profiles of the whole project. */
     outline?: OutlineNode[];
-    /** The plan file's text (with the profiles), also while another file of a project is open. */
-    planText?: string;
+    /** A plan with the profiles of the project (`{ profiles: { … } }`), for the forms that choose one. */
+    plan?: Json;
     /** The folder the plan's file paths are relative to, and the files in it. */
     folder?: string; files?: string[];
     onOpenFile?: (file: string) => void;
@@ -52,8 +54,8 @@
   const flows = $derived(outline.filter((n) => n.kind === "flow").map((n) => ({ id: n.detail, name: n.label })));
   const headerSets = $derived(outline.filter((n) => n.kind === "headerProfile").map((n) => n.label));
   const profiles = $derived.by(() => {
-    const map = parsed(planText).get("profiles", true);
-    return isMap(map) ? map.items.map((pair) => { const data = (pair.value as { toJSON?: () => any } | null)?.toJSON?.() ?? {}; return { id: String(pair.key), isDefault: data?.default === true, data }; }) : [];
+    const map = getIn(plan, ["profiles"]);
+    return isObject(map) ? Object.entries(map).map(([id, value]) => { const data: any = value ?? {}; return { id, isDefault: data?.default === true, data }; }) : [];
   });
 
   type Key = string | number;
@@ -61,7 +63,6 @@
 
   const segments = (path: string[]): Key[] => path.map((s) => (/^\d+$/.test(s) ? Number(s) : s));
 
-  const doc = $derived(parsed(text));
   const base = $derived(node ? segments(node.path) : []);
   let jsonError = $state("");
   const RECORDED_TABS = ["Recorded request", "Recorded response"];
@@ -93,8 +94,8 @@
     pick: (pick, tab) => { asForm[tab] = false; requestTab = tab; pendingPick = { tab, pick, n: (pendingPick?.n ?? 0) + 1 }; },
     add: async (addition) => {
       try {
-        const done = applyAddition(text, base, addition);
-        if (done.text !== text) onEdit(done.text);
+        const done = applyAddition(data, base, addition);
+        if (done.data !== data) onEdit(done.data);
         return { ok: true, message: done.message };
       } catch (error) { return { ok: false, message: error instanceof Error ? error.message : String(error) }; }
     },
@@ -109,14 +110,14 @@
     return out;
   });
   const checks = $derived.by(() => { const list = get("assert"); return Array.isArray(list) ? list : []; });
-  function setCheck(index: number, value: unknown) { edit((next) => next.setIn([...base, "assert", index], next.createNode(value))); }
+  function setCheck(index: number, value: unknown) { edit((next) => setIn(next, [...base, "assert", index], value)); }
   function setExtractor(from: string | null, name: string, value: unknown) {
     edit((next) => {
-      const map = next.getIn([...base, "extract"], true);
-      const pair = from === null || !isMap(map) ? undefined : map.items.find((p) => String((p.key as { value?: unknown })?.value ?? p.key) === from);
-      if (pair) { (pair.key as { value: unknown }).value = name; pair.value = next.createNode(value); }
-      else if (isMap(map)) map.set(name, next.createNode(value));
-      else next.setIn([...base, "extract"], next.createNode({ [name]: value }));
+      const at = [...base, "extract"], map = getIn(next, at);
+      // A renamed extractor keeps its place.
+      if (from !== null && isObject(map) && Object.prototype.hasOwnProperty.call(map, from)) return setIn(renameIn(next, at, from, name), [...at, name], value);
+      if (isObject(map)) return setIn(next, [...at, name], value);
+      return setIn(next, at, { [name]: value });
     });
   }
 
@@ -173,28 +174,25 @@
   }
 
   function get(...more: Key[]): unknown {
-    const found = doc.getIn([...base, ...more]);
-    return found && typeof found === "object" && "toJSON" in found ? (found as { toJSON(): unknown }).toJSON() : found;
+    return getIn(data, [...base, ...more]);
   }
 
-  /// The entries of a mapping at a path, in file order.
+  /// The entries of a mapping at a path, in the order of the form model.
   function entries(...more: Key[]): [string, unknown][] {
-    const found = doc.getIn([...base, ...more], true);
-    if (!isMap(found)) return [];
-    return found.items.map((p) => [String((p.key as { value: unknown }).value), (p.value as { toJSON?: () => unknown } | null)?.toJSON?.() ?? null]);
+    const found = getIn(data, [...base, ...more]);
+    return isObject(found) ? Object.entries(found) : [];
   }
 
   function count(...more: Key[]): number {
-    const found = doc.getIn([...base, ...more], true);
-    return isSeq(found) ? found.items.length : 0;
+    const found = getIn(data, [...base, ...more]);
+    return Array.isArray(found) ? found.length : 0;
   }
 
-  /// Applies a change to a fresh copy of the document and hands the new text back.
-  function edit(change: (next: Document) => void) {
-    const next = parseDocument(text);
-    change(next);
-    // No re-wrapping of long lines: only the edited value should change in the file.
-    onEdit(writeYaml(next));
+  /// Hands an edited copy of the form model on; one the form model refuses is told to the user.
+  function edit(change: (next: Json) => Json) {
+    let next: Json;
+    try { next = change(data); } catch (error) { onError(error instanceof Error ? error.message : String(error)); return; }
+    onEdit(next);
   }
 
   function set(raw: string, ...more: Key[]) {
@@ -204,42 +202,33 @@
         'csv:delimiter': ',', 'csv:sharing': 'shared',
       };
       const key = `${node?.kind}:${more.join('.')}`;
-      if ((raw.trim() === "" && more.length) || (key in defaults && typed(raw) === defaults[key])) next.deleteIn([...base, ...more]);
-      else next.setIn([...base, ...more], typed(raw));
+      if ((raw.trim() === "" && more.length) || (key in defaults && typed(raw) === defaults[key])) return deleteIn(next, [...base, ...more]);
+      return setIn(next, [...base, ...more], typed(raw));
     });
   }
 
   function remove(...more: Key[]) {
     edit((next) => {
-      next.deleteIn([...base, ...more]);
+      next = deleteIn(next, [...base, ...more]);
       // An emptied list or mapping is taken out too, rather than left as `{}` or `[]`.
-      const parent = next.getIn([...base, ...more.slice(0, -1)], true);
-      if (more.length > 1 && ((isMap(parent) && parent.items.length === 0) || (isSeq(parent) && parent.items.length === 0))) next.deleteIn([...base, ...more.slice(0, -1)]);
+      const parent = [...base, ...more.slice(0, -1)];
+      return more.length > 1 && isEmpty(getIn(next, parent)) ? deleteIn(next, parent) : next;
     });
   }
 
   function rename(from: string, to: string, ...more: Key[]) {
     if (!to.trim() || to === from) return;
-    edit((next) => {
-      const map = next.getIn([...base, ...more], true);
-      if (!isMap(map)) return;
-      const pair = map.items.find((p) => String((p.key as { value: unknown }).value) === from);
-      if (pair) (pair.key as { value: unknown }).value = to;
-    });
+    edit((next) => renameIn(next, [...base, ...more], from, to));
   }
 
   function addEntry(name: string, value: unknown, ...more: Key[]) {
     let unique = name;
     for (let n = 2; entries(...more).some(([key]) => key === unique); n++) unique = `${name}${n}`;
-    edit((next) => next.setIn([...base, ...more, unique], value));
+    edit((next) => setIn(next, [...base, ...more, unique], value));
   }
 
   function addItem(value: unknown, ...more: Key[]) {
-    edit((next) => {
-      const list = next.getIn([...base, ...more], true);
-      if (isSeq(list)) list.add(next.createNode(value));
-      else next.setIn([...base, ...more], next.createNode([value]));
-    });
+    edit((next) => addIn(next, [...base, ...more], value));
   }
 
   // --- request body -----------------------------------------------------------------------
@@ -255,12 +244,12 @@
     jsonError = "";
     edit((next) => {
       const path = [...base, "body"];
-      if (kind === "none") next.deleteIn(path);
-      else if (kind === "text") next.setIn(path, "");
-      else if (kind === "json") next.setIn(path, next.createNode({ json: {} }));
-      else if (kind === "form") next.setIn(path, next.createNode({ form: { field: "" } }));
-      else if (kind === "multipart") next.setIn(path, next.createNode({ multipart: { fields: { field: "" } } }));
-      else next.setIn(path, next.createNode({ file: "" }));
+      if (kind === "none") return deleteIn(next, path);
+      if (kind === "text") return setIn(next, path, "");
+      if (kind === "json") return setIn(next, path, { json: {} });
+      if (kind === "form") return setIn(next, path, { form: { field: "" } });
+      if (kind === "multipart") return setIn(next, path, { multipart: { fields: { field: "" } } });
+      return setIn(next, path, { file: "" });
     });
   }
 
@@ -268,7 +257,7 @@
     try {
       const parsed = JSON.parse(raw);
       jsonError = "";
-      edit((next) => next.setIn([...base, "body", "json"], next.createNode(parsed)));
+      edit((next) => setIn(next, [...base, "body", "json"], parsed));
     } catch (error) {
       jsonError = String(error).replace("SyntaxError: ", "");
     }
@@ -290,14 +279,14 @@
     {#each entries(...at) as [key, value] (key)}
       <div class="pair">
         <input aria-label={`${title} name`} value={key} placeholder={keyHint} onchange={(e) => rename(key, e.currentTarget.value, ...at)} />
-        <input aria-label={`${title} ${key} value`} value={show(value)} placeholder="value" onchange={(e) => edit((next) => next.setIn([...base, ...at, key], at.includes("headers") || at.includes("hosts") ? e.currentTarget.value : typed(e.currentTarget.value)))} />
+        <input aria-label={`${title} ${key} value`} value={show(value)} placeholder="value" onchange={(e) => { const value = e.currentTarget.value; edit((next) => setIn(next, [...base, ...at, key], value)); }} />
         <button class="ghost" title="Remove" onclick={() => remove(...at, key)}>✕</button>
       </div>
     {/each}
   </section>
 {/snippet}
 
-<div class="inspector" bind:this={pane} use:inputCompletions={{text,path:node?.path}}>
+<div class="inspector" bind:this={pane} use:inputCompletions={{data,path:node?.path}}>
   {#if !node}
     <p class="dim">Select an item in the outline to edit it.</p>
   {:else}
@@ -324,10 +313,7 @@
           options={[{ value: "path", label: "Path", hint: "after the base URL" }, { value: "url", label: "URL", hint: "on its own" }]}
           onchange={(kind) => {
             const current = show(get(target_kind));
-            edit((next) => {
-              next.deleteIn([...base, target_kind]);
-              next.setIn([...base, kind], current);
-            });
+            edit((next) => setIn(deleteIn(next, [...base, target_kind]), [...base, kind], current));
           }}
         />
         <input class="grow mono" value={show(get(target_kind))} placeholder={target_kind === "path" ? "/api/…" : "https://…"} onchange={(e) => set(e.currentTarget.value, target_kind)} />
@@ -343,8 +329,8 @@
         {#if !entries("query").length}<p class="empty-hint">Add parameters to append to the request URL. Use the Body tab for form fields or JSON.</p>{/if}
       </div>
       <div class="tab-panel" role="tabpanel" id="request-panel-Headers" aria-labelledby="request-tab-Headers" hidden={requestTab !== "Headers"}>
-      <HeaderGroups {text} requestPath={base} available={headerSets} onEdit={onEdit}/>
-      <HeaderTable {text} path={[...base,"headers"]} title="Request headers" onEdit={onEdit}/>
+      <HeaderGroups {data} requestPath={base} available={headerSets} onEdit={onEdit}/>
+      <HeaderTable {data} path={[...base,"headers"]} title="Request headers" onEdit={onEdit}/>
 
       </div>
       <div class="tab-panel" role="tabpanel" id="request-panel-Body" aria-labelledby="request-tab-Body" hidden={requestTab !== "Body"}>
@@ -354,7 +340,7 @@
           <Dropdown aria-label="Body kind" value={bodyKind} unset={bodyKind === "none"} onchange={(v) => setBodyKind(v)} options={[{ value: "none", label: "None" }, { value: "text", label: "Text" }, { value: "json", label: "JSON" }, { value: "form", label: "Form fields" }, { value: "multipart", label: "Multipart (file upload)" }, { value: "file", label: "File" }]} />
         </h4>
         {#if bodyKind === "text"}
-          <textarea class="mono" rows="5" value={show(get("body"))} onchange={(e) => edit((next) => next.setIn([...base, "body"], e.currentTarget.value))}></textarea>
+          <textarea class="mono" rows="5" value={show(get("body"))} onchange={(e) => { const value = e.currentTarget.value; edit((next) => setIn(next, [...base, "body"], value)); }}></textarea>
         {:else if bodyKind === "json"}
           <textarea class="mono" rows="7" value={JSON.stringify(get("body", "json"), null, 2)} onchange={(e) => setJson(e.currentTarget.value)}></textarea>
           {#if jsonError}<small class="bad">{jsonError}</small>{/if}
@@ -387,7 +373,7 @@
       <div class="tab-panel" role="tabpanel" id="request-panel-Assertions" aria-labelledby="request-tab-Assertions" hidden={requestTab !== "Assertions"}>
       {#if asForm.Assertions}
         <button class="ghost back" onclick={() => (asForm.Assertions = false)}>← Back to the builder</button>
-        <SchemaForm {text} path={[...base,"assert"]} {onEdit} label="Assertion"/>
+        <SchemaForm {data} path={[...base,"assert"]} {onEdit} label="Assertion"/>
         <small class="dim">Each assertion can combine checks. Status checks replace the default failure rule for HTTP 4xx/5xx.</small>
       {:else if requestTab === "Assertions"}
         <ResponseRules kind="assert" {checks} responses={previewResponses} onAddCheck={(value) => addItem(value, "assert")} onSetCheck={setCheck} onRemoveCheck={(i) => remove("assert", i)} onSetExtractor={setExtractor} onRemoveExtractor={(name) => remove("extract", name)} confirm={(message) => api.confirm(message)} pending={pendingPick} onPendingDone={() => (pendingPick = null)} onEditAsForm={() => (asForm.Assertions = true)} />
@@ -396,14 +382,14 @@
       <div class="tab-panel" role="tabpanel" id="request-panel-Extractors" aria-labelledby="request-tab-Extractors" hidden={requestTab !== "Extractors"}>
       {#if asForm.Extractors}
         <button class="ghost back" onclick={() => (asForm.Extractors = false)}>← Back to the builder</button>
-        <SchemaForm {text} path={[...base,"extract"]} {onEdit} label="Extractor"/>
+        <SchemaForm {data} path={[...base,"extract"]} {onEdit} label="Extractor"/>
         <small class="dim">Extractors run in order. Use Source to read headers, URL, status or a previously extracted variable.</small>
       {:else if requestTab === "Extractors"}
         <ResponseRules kind="extract" {checks} extractors={entries("extract")} responses={previewResponses} onAddCheck={(value) => addItem(value, "assert")} onSetCheck={setCheck} onRemoveCheck={(i) => remove("assert", i)} onSetExtractor={setExtractor} onRemoveExtractor={(name) => remove("extract", name)} {literals} confirm={(message) => api.confirm(message)} pending={pendingPick} onPendingDone={() => (pendingPick = null)} onEditAsForm={() => (asForm.Extractors = true)} />
       {/if}
       </div>
       <div class="tab-panel" role="tabpanel" id="request-panel-Advanced" aria-labelledby="request-tab-Advanced" hidden={requestTab !== "Advanced"}>
-      <SchemaForm {text} path={base} {onEdit} only={["response", "report", "timeout", "connectTimeout", "keepAlive", "version", "followRedirects"]}/>
+      <SchemaForm {data} path={base} {onEdit} only={["response", "report", "timeout", "connectTimeout", "keepAlive", "version", "followRedirects"]}/>
 
       </div>
       {#if recorded?.read && RECORDED_TABS.includes(requestTab)}
@@ -414,19 +400,19 @@
       {/if}
     {:else if node.kind === "headerProfile"}
       <p class="dim note">A shared header set. Requests add it with <code>headers: {"{"} ...{node.label} {"}"}</code>, before their own headers.</p>
-      <HeaderTable {text} path={base} title={node.label} onEdit={onEdit}/>
+      <HeaderTable {data} path={base} title={node.label} onEdit={onEdit}/>
     {:else if node.kind === "profile"}
-      <ProfileEditor {text} path={base} {onEdit} {api} {folder} {files} {onOpenFile} {onFilesChanged}/>
+      <ProfileEditor {data} path={base} {onEdit} {api} {folder} {files} {onOpenFile} {onFilesChanged}/>
     {:else if node.kind === "flow"}
-      <FlowEditor {text} path={base} {onEdit} id={node.detail} {profiles}/>
+      <FlowEditor {data} path={base} {onEdit} id={node.detail} {profiles}/>
     {:else if node.kind === "test" || node.kind === "workload"}
-      <TestEditor {text} path={base.slice(0, 2)} {onEdit} {flows} {profiles} confirm={(message) => api.confirm(message)} focus={node.kind === "workload" ? Number(node.path[3]) : null}/>
+      <TestEditor {data} path={base.slice(0, 2)} {onEdit} {flows} {profiles} confirm={(message) => api.confirm(message)} focus={node.kind === "workload" ? Number(node.path[3]) : null}/>
     {:else if node.kind === "transaction"}
       <!-- A transaction's name is edited in the title; its steps in the explorer. -->
     {:else if node.kind === "think"}
-      <DelayEditor {text} path={base} label="Think time" {onEdit}/>
+      <DelayEditor {data} path={base} label="Think time" {onEdit}/>
     {:else}
-      <SchemaForm {text} path={base} {onEdit} label={node.label} only={node.kind === "parallel" ? ["maxConcurrency"] : undefined} exclude={node.kind === "parallel" ? ["steps"] : []}/>
+      <SchemaForm {data} path={base} {onEdit} label={node.label} only={node.kind === "parallel" ? ["maxConcurrency"] : undefined} exclude={node.kind === "parallel" ? ["steps"] : []}/>
     {/if}
   {/if}
 </div>

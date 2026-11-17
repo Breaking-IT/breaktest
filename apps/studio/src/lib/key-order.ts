@@ -1,6 +1,6 @@
 // Writers keep the keys of a plan in a fixed order, so a key the UI adds lands where a person
 // (or an importer) would have written it rather than at the end of its mapping.
-import { isMap, type Document } from "yaml";
+import { getIn, isObject, plain, setIn, type Json, type Path } from "./form-value.ts";
 
 const orders: [RegExp, string[]][] = [
   [/^tests\/[^/]+$/, ["duration", "profile", "order", "setup", "teardown", "flows"]],
@@ -11,17 +11,20 @@ const orders: [RegExp, string[]][] = [
 
 /** The order of the keys of the mapping at `path`, when it is one writers keep in order. A
  * flow in a project is a whole file: its path is empty. */
-export function orderOf(path: (string | number)[]): string[] | undefined {
+export function orderOf(path: Path): string[] | undefined {
   const at = path.join("/");
   return orders.find(([pattern]) => pattern.test(at))?.[1];
 }
 
-/** Sets `key` in the mapping at `path`; a new key goes before the first key that follows it. */
-export function placeKey(doc: Document, path: (string | number)[], key: string, value: unknown) {
-  const map = path.length ? doc.getIn(path, true) : doc.contents;
+/** `data` with `key` set in the mapping at `path`; a new key goes before the first key that
+ * follows it. */
+export function placeKey(data: unknown, path: Path, key: string, value: unknown): Json {
+  const map = getIn(data, path);
   const order = orderOf(path);
-  if (!isMap(map) || map.has(key) || !order || !order.includes(key)) { doc.setIn([...path, key], value); return; }
+  if (!isObject(map) || Object.prototype.hasOwnProperty.call(map, key) || !order || !order.includes(key)) return setIn(data, [...path, key], value);
   const rank = order.indexOf(key);
-  const at = map.items.findIndex((pair) => { const other = order.indexOf(String(pair.key)); return other > rank; });
-  map.items.splice(at < 0 ? map.items.length : at, 0, doc.createPair(key, value));
+  const entries = Object.entries(map);
+  const at = entries.findIndex(([other]) => order.indexOf(other) > rank);
+  entries.splice(at < 0 ? entries.length : at, 0, [key, plain(value)]);
+  return setIn(data, path, Object.fromEntries(entries));
 }

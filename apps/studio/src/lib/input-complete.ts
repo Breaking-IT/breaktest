@@ -1,20 +1,13 @@
 import {templateFunctions, templatePrefix} from './template-functions.ts';
-import {isMap,isSeq,isScalar,parseDocument} from 'yaml';
-type Options={text:string;path?:string[]};
+type Options={data:unknown;path?:string[]};
 // The form fields of a step complete `${…}` with the variables its form model (the step as the
 // forms show it, typescript-forms.ts) defines, and with the template functions.
-function find(value:unknown,predicate:(v:any)=>boolean,path:string[]=[]):string[]|null {
-  if(predicate(value))return path;
-  if(isMap(value))for(const p of value.items){if(predicate(p.key))return [...path,String(p.key)]; const found=find(p.value,predicate,[...path,String(p.key)]);if(found)return found;}
-  if(isSeq(value))for(let i=0;i<value.items.length;i++){const found=find(value.items[i],predicate,[...path,String(i)]);if(found)return found;}
-  return null;
-}
-/** The variables the form model `text` defines, before `position` or for the item at `contextPath`. */
-export function variableNames(text:string,position:number,contextPath?:string[]):string[] {
-  const doc=parseDocument(text);const root=doc.toJS() ?? {};const names=new Set<string>();
+/** The variables the form model `data` defines for the item at `contextPath` (all flows without one). */
+export function variableNames(data:unknown,contextPath?:string[]):string[] {
+  const root:any=data && typeof data==='object' ? data : {};const names=new Set<string>();
   for(const profile of Object.values(root.profiles ?? {}) as any[])for(const name of Object.keys(profile?.variables ?? {}))names.add(name);
   const transactions=root.shared?.transactions ?? {};
-  const path=contextPath??find(doc.contents,v=>isScalar(v)&&!!v.range&&position>=v.range[0]&&position<=v.range[1]);
+  const path=contextPath;
   const visited = new Set<string>();
   function steps(items:any[]) {for(const item of items ?? []){
     if(!item||typeof item!=='object')continue;
@@ -47,7 +40,7 @@ export function variableInputSuggestions(options:Options,value:string,position:n
   const start=position-match[1].length;
   const end=position+(value.slice(position).match(/^[\w.-]*/)?.[0].length??0);
   const suffix=value.slice(end),brace=suffix.startsWith('}')?'':'}';
-  const variables = variableNames(options.text,options.text.length,options.path).filter(name=>name.startsWith(match[1])).map(label=>({
+  const variables = variableNames(options.data,options.path).filter(name=>name.startsWith(match[1])).map(label=>({
     label,value:value.slice(0,start)+label+brace+suffix,cursor:start+label.length+1,
   }));
   const functions = templateFunctions.filter(fn=>fn.name.startsWith(match[1])).map(fn=>({label:fn.signature,value:value.slice(0,start)+fn.name+'()'+brace+suffix,cursor:start+fn.name.length+1}));
