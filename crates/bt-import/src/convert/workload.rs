@@ -299,17 +299,16 @@ impl Converter<'_> {
 
     /// Settings every kind of flow entry has: error handling, new users, the rate limit.
     fn workload_common(&mut self, settings: &Element, flow: &str, workload: &mut Map<String, Value>, notes: &mut Vec<String>) {
-        // `onError` belongs to the flow: `stop` ends the iteration, `continue` goes on.
+        // `onError` belongs to the flow: `continue` goes on, `stop` ends the iteration,
+        // `stopUser` the user and `stopTest` the test.
         let on_error = match settings.text("ThreadGroup.on_sample_error").trim() {
             "" | "continue" => "continue",
             "startnextloop" => "stop",
-            "stopthread" => {
-                notes.push("stop the thread on a sampler error: the flow's `onError: stop` ends the iteration only, and the user goes on with its next one. An `endIfFailed` step is not reached under `onError: stop`; run with `--on-error stopUser`, or set `onError: continue` on the flow and put `endIfFailed: user` where the user must stop".into());
-                "stop"
-            }
-            "stoptest" | "stoptestnow" => {
-                notes.push("stop the test on a sampler error: the flow's `onError: stop` ends the iteration only, and the test goes on. An `endIfFailed` step is not reached under `onError: stop`; run with `--on-error stopTest`, or set `onError: continue` on the flow and put `endIfFailed: test` where the test must stop".into());
-                "stop"
+            "stopthread" => "stopUser",
+            "stoptest" => "stopTest",
+            "stoptestnow" => {
+                notes.push("stop the test now on a sampler error: `onError: \"stopTest\"` ends the test, and requests still in flight are cut as at the end of a test; JMeter's Stop Test Now interrupts them at once".into());
+                "stopTest"
             }
             other => {
                 notes.push(format!("unknown error action `{other}`"));
