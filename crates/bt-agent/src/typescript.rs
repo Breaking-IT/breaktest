@@ -131,7 +131,7 @@ The returned response has `status`, `ok`, `extracted`, `header()`, `text()`, `js
 
 ## Variables: `vu.vars`
 `vu.vars` holds every user variable as text: the profile's `variables`, its value files and the
-current CSV row when the user starts, the flow's `overrides.variables`, and every value a request
+current row of its CSV files (the next row each iteration), the flow's `overrides.variables`, and every value a request
 `extract`s (stored before the request's promise settles, even when its checks fail). Read
 `vu.vars.name` anywhere (headers, query, path, json, sleep bounds); assign `vu.vars.x = "..."` to set
 one. A header, query value or path that is `undefined` fails the request with an error naming it

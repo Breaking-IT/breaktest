@@ -1174,7 +1174,7 @@ fn request(entry: &Entry, counter: usize, options: &Options, connection: &Connec
     if !used.is_empty() {
         out.insert("useHeaders".into(), used.iter().map(|(name, _)| json!(name)).collect());
     }
-    // After the target and the header sets, as docs/PLAN-FORMAT-V3.md writes a request.
+    // The request's `id` (docs/TYPESCRIPT.md#requests), after the target and the header sets.
     if let Some(rec) = rec {
         out.insert("id".into(), literal(rec));
     }
