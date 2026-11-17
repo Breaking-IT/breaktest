@@ -1,92 +1,127 @@
 //! Imports a hand-written JMX that uses every element the importer converts, plus some it
 //! does not. The fixture is written by `fixtures/make_classic.py`.
 
+use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
 }
 
+/// Converts a fixture and writes the files the plan names into a new folder, where the plan
+/// (`plan.json`, not written) is checked.
 fn import(name: &str, test: &str) -> (PathBuf, bt_import::Imported) {
     let out = std::env::temp_dir().join(format!("bt-import-{}-{test}", std::process::id()));
     let _ = std::fs::remove_dir_all(&out);
-    let imported = bt_import::import(&fixture(name), &out).expect("import");
+    let source = fixture(name);
+    let stem = source.file_stem().unwrap().to_string_lossy().into_owned();
+    let imported = bt_import::convert(&bt_import::jmx::read(&source).expect("a test plan"), source.parent(), &stem);
+    for (relative, bytes) in &imported.files {
+        let path = out.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
     (out, imported)
+}
+
+/// Every request in the plan, wherever it is, in order.
+fn requests(value: &Value) -> Vec<&Map<String, Value>> {
+    fn walk<'a>(value: &'a Value, out: &mut Vec<&'a Map<String, Value>>) {
+        match value {
+            Value::Object(map) => {
+                for (key, inner) in map {
+                    match (key.as_str(), inner) {
+                        ("request", Value::Object(request)) => out.push(request),
+                        _ => walk(inner, out),
+                    }
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| walk(item, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(value, &mut out);
+    out
 }
 
 #[test]
 fn a_classic_plan_becomes_a_plan_that_checks_clean() {
     let (out, imported) = import("classic.jmx", "plan");
-    let yaml = &imported.yaml;
-    let loaded = bt_plan::check(&out.join("plan.yaml"));
+    let plan = &imported.plan;
+    let loaded = bt_plan::from_json(&out.join("plan.json"), plan);
     let problems: Vec<String> = loaded.diagnostics.iter().filter(|d| d.code != "unknown-fragment").map(|d| d.to_string()).collect();
-    assert_eq!(problems, Vec::<String>::new(), "{yaml}");
-    let normal = |s: &str| s.lines().map(str::trim).collect::<Vec<_>>().join("\n");
-    let has = |text: &str| assert!(normal(yaml).contains(&normal(text)), "missing `{text}` in:\n{yaml}");
-    let lacks = |text: &str| assert!(!yaml.contains(text), "unexpected `{text}` in:\n{yaml}");
+    assert_eq!(problems, Vec::<String>::new(), "{plan:#}");
+    let text = plan.to_string();
+    let lacks = |key: &str| assert!(!text.contains(&format!("\"{key}\"")), "unexpected `{key}` in:\n{plan:#}");
+    let all = requests(plan);
+    let request = |name: &str| *all.iter().find(|r| r["name"] == name).unwrap_or_else(|| panic!("no request {name}: {plan:#}"));
 
-    // The written order: tests and the profile first, flows last.
-    let plan = bt_plan::source::Source::parse(yaml).unwrap_or_else(|e| panic!("{}", e.message)).value;
-    assert_eq!(plan.as_object().unwrap().keys().collect::<Vec<_>>(), ["version", "name", "tests", "profiles", "flows"], "{yaml}");
+    // The plan's order: tests and the profile first, flows last.
+    assert_eq!(plan.as_object().unwrap().keys().collect::<Vec<_>>(), ["version", "name", "tests", "profiles", "flows"], "{plan:#}");
     // Settings every request starts from live on the one profile: connection, headers, variables.
-    has("version: 3\nname: Shop test");
-    has("profiles:\n  default:\n    default: true\n    http:\n      baseUrl: https://shop.example.com");
-    has("baseUrl: https://shop.example.com");
-    has("connectTimeout: 5s");
-    has("responseTimeout: 30s");
-    has("    headers:\n      User-Agent: Fixture/1.0\n      Accept: \"*/*\"");
-    lacks("defaults:");
-    has("      password: secret");
-    lacks("cookies:");
+    assert!(plan["version"] == 3 && plan["name"] == "Shop test", "{plan:#}");
+    let profile = &plan["profiles"]["default"];
+    assert_eq!(profile["default"], true);
+    assert_eq!(profile["http"], json!({"baseUrl": "https://shop.example.com", "connectTimeout": "5s", "responseTimeout": "30s"}));
+    assert_eq!(profile["headers"], json!({"User-Agent": "Fixture/1.0", "Accept": "*/*"}));
+    lacks("defaults");
+    assert_eq!(profile["variables"]["password"], "secret");
+    lacks("cookies");
 
     // The flow: data first, then steps with the pause that applies to every request.
-    has("  shop_users:\n    name: Shop users\n    steps:\n      - csv:\n          file: data/customers.csv\n          variables:\n            - email\n            - plan\n          quoted: false\n          sharing: perUser");
+    let flow = &plan["flows"]["shop_users"];
+    assert_eq!(flow["name"], "Shop users");
+    assert_eq!(flow["steps"][0], json!({"csv": {"file": "data/customers.csv", "variables": ["email", "plan"], "quoted": false, "sharing": "perUser"}}));
     assert_eq!(std::fs::read_to_string(out.join("data/customers.csv")).unwrap().lines().count(), 3);
     // JMeter applies a timer to every sampler in its scope, the Flow Control Action included.
-    assert_eq!(yaml.matches("- think: 250ms").count(), 10, "one pause before each of the 9 requests and the pause action\n{yaml}");
-    has("      - transaction:\n          name: Open shop");
-    lacks("Old page");
+    assert_eq!(text.matches(r#"{"think":"250ms"}"#).count(), 10, "one pause before each of the 9 requests and the pause action\n{plan:#}");
+    assert_eq!(flow["steps"][1]["transaction"]["name"], "Open shop");
+    assert!(!text.contains("Old page"), "{plan:#}");
 
     // Requests: tables where they send the same bytes, raw text where they would not.
-    has("path: /search\n                query:\n                  q: red shoes\n                  page: \"1\"");
-    has("path: /search?q=a%20b");
-    has("method: POST\n          path: /login\n          body:\n            form:\n              user: ${email}\n              pass: ${password}");
-    has("body: \"{\\\"item\\\": 7, \\\"price\\\": \\\"$$$$5\\\"}\"");
-    has("Content-Type: application/json");
-    has("url: https://cdn.example.net/app.js");
-    has("- think:\n          random:\n            min: 100ms\n            max: 500ms");
+    assert!(request("Search")["path"] == "/search" && request("Search")["query"] == json!({"q": "red shoes", "page": "1"}), "{plan:#}");
+    assert_eq!(request("Raw query")["path"], "/search?q=a%20b");
+    let login = request("Login");
+    assert!(login["method"] == "POST" && login["path"] == "/login", "{plan:#}");
+    assert_eq!(login["body"], json!({"form": {"user": "${email}", "pass": "${password}"}}));
+    let order = request("Order");
+    assert_eq!(order["body"], r#"{"item": 7, "price": "$$$$5"}"#);
+    assert_eq!(order["headers"]["Content-Type"], "application/json");
+    assert_eq!(request("Cdn")["url"], "https://cdn.example.net/app.js");
+    assert!(text.contains(r#"{"think":{"random":{"min":"100ms","max":"500ms"}}}"#), "{plan:#}");
 
     // Extractors and assertions.
-    has("token:\n                    from: headers\n                    regex: \"x-token: (\\\\w+)\"\n                    default: none");
-    has("first:\n                    jsonpath: $.items[0].id\n");
-    has("any:\n                    jsonpath: $.items[*].id\n                    which: random");
+    let home = request("Home");
+    assert_eq!(home["extract"]["token"], json!({"from": "headers", "regex": r"x-token: (\w+)", "default": "none"}));
+    assert_eq!(request("Search")["extract"], json!({"first": {"jsonpath": "$.items[0].id"}, "any": {"jsonpath": "$.items[*].id", "which": "random"}}));
     // All matches with JMeter's numbered names; no default, so a miss keeps the variable.
-    has("csrf:\n              boundary:\n                left: name=\"csrf\" value=\"\n                right: \"\\\"\"\n              compat: jmeterNames\n              which: all\n              required: false");
-    has("- contains: Welcome");
-    has("- not:\n                    contains: Error");
-    has("- status:\n                - 200\n                - 201");
-    has("- duration:\n                max: 2s");
+    assert_eq!(login["extract"]["csrf"], json!({"boundary": {"left": "name=\"csrf\" value=\"", "right": "\""}, "compat": "jmeterNames", "which": "all", "required": false}));
+    assert_eq!(home["assert"], json!([{"contains": "Welcome"}, {"not": {"contains": "Error"}}]));
+    assert_eq!(login["assert"], json!([{"status": [200, 201]}]));
+    assert_eq!(order["assert"], json!([{"duration": {"max": "2s"}}]));
 
     // Controllers. Simple Controller retains its untimed group.
-    has("      - repeat:\n          count: 2");
-    assert!(yaml.contains("followRedirects: true") && !yaml.contains("followRedirects: false"), "samplers that follow redirects say so: {yaml}");
-    assert!(yaml.contains("${plan}"), "simple conditions stay native");
+    let steps = flow["steps"].as_array().unwrap();
+    assert!(steps.iter().any(|step| step["repeat"]["count"] == 2), "{plan:#}");
+    assert!(all.iter().all(|r| r["followRedirects"] == true), "samplers that follow redirects say so: {plan:#}");
+    assert!(text.contains("${plan}"), "simple conditions stay native");
     // A simple JEXL condition becomes a native one.
-    has("      - while:\n          condition: \"\\\"${state}\\\" != \\\"done\\\"\"");
-    has("      - think: 1500ms");
-    has("name: Group");
+    assert!(steps.iter().any(|step| step["while"]["condition"] == r#""${state}" != "done""#), "{plan:#}");
+    assert!(steps.contains(&json!({"think": "1500ms"})), "{plan:#}");
+    assert!(steps.iter().any(|step| step["group"]["name"] == "Group"), "{plan:#}");
 
     // The workload.
     // The test: no duration in the JMX, so the hard stop is an hour; the loops end it earlier.
     // "Start next loop" is a flow's default `onError: stop`, which is not written.
-    has("tests:\n  load:\n    duration: 1h\n    flows:\n      - flow: shop_users\n        stages:\n          - users: 5\n            ramp: 10s\n        loops: 3\n        newUserEachIteration: true");
+    assert_eq!(plan["tests"], json!({"load": {"duration": "1h", "flows": [{"flow": "shop_users", "stages": [{"users": 5, "ramp": "10s"}], "loops": 3, "newUserEachIteration": true, "maxRate": "60/min"}]}}));
     lacks("onError");
-    lacks("enabled:");
+    lacks("enabled");
     // A name is written only where it says more than the path.
-    has("name: Home\n                path: /");
+    assert!(home["name"] == "Home" && home["path"] == "/", "{plan:#}");
 
     // Scripts are written out with a placeholder that fails.
-    has("after:\n            - script:\n                file: scripts/remember_order-");
+    assert!(login["after"][0]["script"]["file"].as_str().unwrap().starts_with("scripts/remember_order-"), "{plan:#}");
     let script = &imported.report.scripts[0];
     assert_eq!((script.language.as_str(), script.lines, script.uses, script.status), ("groovy", 2, 1, "untranslated"));
     assert!(std::fs::read_to_string(out.join(&script.file)).unwrap().contains("prev.getResponseDataAsString()"));
@@ -104,7 +139,7 @@ fn the_report_accounts_for_every_element() {
     assert_eq!(tally("ResultCollector").ignored, 1);
     // At the top of the thread group the Constant Throughput Timer limits the whole workload.
     assert_eq!(tally("ConstantThroughputTimer").converted, 1);
-    assert!(imported.yaml.contains("maxRate: 60/min"), "{}", imported.yaml);
+    assert_eq!(imported.plan["tests"]["load"]["flows"][0]["maxRate"], "60/min", "{:#}", imported.plan);
     assert_eq!(tally("ModuleController").review, 1);
     assert_eq!(tally("UDPSampler").unsupported, 1);
     assert_eq!(tally("SomethingNew").unsupported, 1);
@@ -154,7 +189,7 @@ fn native_functions_counters_and_csv_options_are_mapped_without_scripts() {
 <CSVDataSet testclass="CSVDataSet" testname="CSV"><stringProp name="filename">data.csv</stringProp><stringProp name="variableNames">name</stringProp><stringProp name="shareMode">shareMode.group</stringProp><boolProp name="ignoreFirstLine">true</boolProp><boolProp name="quotedData">true</boolProp></CSVDataSet><hashTree/>
 <HTTPSamplerProxy testclass="HTTPSamplerProxy" testname="${__P(label,sample)}"><stringProp name="HTTPSampler.domain">localhost</stringProp><stringProp name="HTTPSampler.protocol">http</stringProp><stringProp name="HTTPSampler.path">/${__UUID}/${__Random(1,9,saved)}/${__V(saved)}/${n}</stringProp></HTTPSamplerProxy><hashTree/>
 </hashTree></hashTree></hashTree></jmeterTestPlan>"#;
-    let source=bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();let imported=bt_import::convert(&source,None,"native");let plan:serde_json::Value=bt_plan::source::Source::parse(&imported.yaml).unwrap_or_else(|e|panic!("{}",e.message)).value;
+    let source=bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();let imported=bt_import::convert(&source,None,"native");let plan:serde_json::Value=imported.plan.clone();
     let steps=&plan["flows"]["users"]["steps"];
     assert_eq!(steps[0]["counter"]["variable"],"n");assert_eq!(steps[1]["random"]["seed"],42);assert_eq!(steps[2]["csv"]["sharing"],"workload");assert_eq!(steps[2]["csv"]["header"],true);
     let path=steps[3]["request"]["path"].as_str().unwrap();for name in ["uuid","random","store","var"]{assert!(path.contains(&format!("${{{name}(")),"{path}");}assert!(bt_plan::template::call_problems(path).is_empty());
@@ -176,12 +211,13 @@ fn wp2_fragments_loop_indices_actions_and_lifecycle_are_native() {
 <TestAction testclass="TestAction" testname="Next"><stringProp name="ActionProcessor.action">4</stringProp></TestAction><hashTree/>
 </hashTree></hashTree></hashTree></hashTree></jmeterTestPlan>"#;
     let source=bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();let imported=bt_import::convert(&source,None,"wp2");
-    let plan=bt_plan::check_text(Path::new("/tmp/wp2-import.yaml"),&imported.yaml);
-    assert!(!plan.has_errors(),"{:?}\n{}",plan.diagnostics,imported.yaml);
+    let plan=bt_plan::from_json(Path::new("/tmp/wp2-import.json"),&imported.plan);
+    assert!(!plan.has_errors(),"{:?}\n{:#}",plan.diagnostics,imported.plan);
     // Shared transactions sit between the profiles and the flows.
-    let keys: Vec<String> = bt_plan::source::Source::parse(&imported.yaml).unwrap_or_else(|e| panic!("{}", e.message)).value.as_object().unwrap().keys().cloned().collect();
-    assert_eq!(keys, ["version", "name", "tests", "profiles", "shared", "flows"], "{}", imported.yaml);
-    assert!(imported.yaml.contains("shared:\n  transactions:\n    login:"), "{}", imported.yaml);
+    let keys: Vec<&String> = imported.plan.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["version", "name", "tests", "profiles", "shared", "flows"], "{:#}", imported.plan);
+    assert_eq!(imported.plan["shared"].as_object().unwrap().keys().collect::<Vec<_>>(), ["transactions"]);
+    assert!(imported.plan["shared"]["transactions"]["login"].is_object(), "{:#}", imported.plan);
     let p=plan.plan.unwrap();assert!(p.shared.transactions.contains_key("login"));
     let bt_plan::model::Step::Call(id)=&p.flows["users"].steps[0] else {panic!("no call")};assert!(p.shared.transactions.contains_key(id));
     let bt_plan::model::Step::Repeat(r)=&p.flows["users"].steps[1] else {panic!("no repeat")};
@@ -205,14 +241,14 @@ fn module_targets_inherit_call_site_headers_and_cycles_fail_checks() {
 <ModuleController testclass="ModuleController" testname="Invoke"><collectionProp name="ModuleController.node_path"><stringProp name="0">Plan</stringProp><stringProp name="1">Users</stringProp><stringProp name="2">Original</stringProp><stringProp name="3">Target</stringProp></collectionProp></ModuleController><hashTree/>
 </hashTree></hashTree></hashTree></hashTree></jmeterTestPlan>"#;
     let source=bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();let imported=bt_import::convert(&source,None,"scope");
-    let p=bt_plan::check_text(Path::new("/tmp/wp2-scopes.yaml"),&imported.yaml);assert!(!p.has_errors(),"{:?}",p.diagnostics);
+    let p=bt_plan::from_json(Path::new("/tmp/wp2-scopes.json"),&imported.plan);assert!(!p.has_errors(),"{:?}",p.diagnostics);
     let plan=p.plan.unwrap();let fragment=plan.shared.transactions.values().next().unwrap();
     let bt_plan::model::Step::Group(g)=&fragment.steps[0] else {panic!("group")};
     let bt_plan::model::Step::Request(r)=&g.steps[0] else {panic!("request")};assert_eq!(r.headers["X-Scope"],"caller");
     assert_eq!(imported.report.elements["HTTPSamplerProxy"].converted,1,"target source is accounted once");
     let cyclic=xml.replace("<stringProp name=\"2\">Original</stringProp><stringProp name=\"3\">Target</stringProp>","<stringProp name=\"2\">Caller</stringProp>");
     let source=bt_import::jmx::read_bytes(cyclic.as_bytes()).unwrap();let imported=bt_import::convert(&source,None,"cycle");
-    let p=bt_plan::check_text(Path::new("/tmp/wp2-cycle.yaml"),&imported.yaml);assert!(p.diagnostics.iter().any(|d|d.code=="call-cycle"),"{:?}",p.diagnostics);
+    let p=bt_plan::from_json(Path::new("/tmp/wp2-cycle.json"),&imported.plan);assert!(p.diagnostics.iter().any(|d|d.code=="call-cycle"),"{:?}",p.diagnostics);
 }
 
 #[test]
@@ -224,11 +260,11 @@ fn wp1_transport_managers_and_reporting_keep_their_scope() {
 <HTTPSamplerProxy testclass="HTTPSamplerProxy" testname="A"><stringProp name="HTTPSampler.domain">app.test</stringProp><stringProp name="HTTPSampler.path">/</stringProp><stringProp name="HTTPSampler.proxyHost">127.0.0.1</stringProp><stringProp name="HTTPSampler.proxyPort">8080</stringProp><stringProp name="HTTPSampler.ipSource">127.0.0.1</stringProp><stringProp name="HTTPSampler.responseProcessingMode">response_processing_store_on_error</stringProp><stringProp name="Sampler.ignore_policy">on_success</stringProp></HTTPSamplerProxy><hashTree/>
 </hashTree><ThreadGroup testclass="ThreadGroup" testname="Other"><stringProp name="ThreadGroup.num_threads">1</stringProp></ThreadGroup><hashTree><HTTPSamplerProxy testclass="HTTPSamplerProxy" testname="B"><stringProp name="HTTPSampler.domain">app.test</stringProp><stringProp name="HTTPSampler.path">/</stringProp></HTTPSamplerProxy><hashTree/></hashTree></hashTree></hashTree></jmeterTestPlan>"#;
     let source=bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();let imported=bt_import::convert(&source,None,"wp1");
-    let plan=bt_plan::source::Source::parse(&imported.yaml).unwrap_or_else(|e|panic!("{}",e.message)).value;
+    let plan=imported.plan.clone();
     let a=&plan["flows"]["users"]["steps"][0]["request"];let b=&plan["flows"]["other"]["steps"][0]["request"];
     assert_eq!(a["hosts"]["app.test"],"127.0.0.1");assert_eq!(a["auth"][0]["mechanism"],"digest");assert!(a["cache"].is_null()&&a["cacheExpires"].is_null());assert_eq!(a["proxy"]["url"],"http://127.0.0.1:8080");assert_eq!(a["sourceAddress"],"127.0.0.1");assert_eq!(a["response"],"keepOnError");assert_eq!(a["report"],"onError");
     assert!(b["hosts"].is_null()&&b["auth"].is_null()&&b["cache"].is_null());
-    let checked=bt_plan::check_text(std::path::Path::new("/tmp/wp1-import.yaml"),&imported.yaml);assert!(!checked.has_errors(),"{:?}",checked.diagnostics);
+    let checked=bt_plan::from_json(std::path::Path::new("/tmp/wp1-import.json"),&imported.plan);assert!(!checked.has_errors(),"{:?}",checked.diagnostics);
     for class in ["DNSCacheManager","AuthManager"] {assert_eq!(imported.report.elements[class].converted,1);}
     // The HTTP Cache Manager is dropped with a note: requests are sent as written.
     let cache=&imported.report.elements["CacheManager"];assert_eq!((cache.converted,cache.unsupported),(0,1));
@@ -245,10 +281,12 @@ fn a_jmx_opened_in_the_studio_converts_into_a_new_folder_beside_it() {
     let original = std::fs::read(&source).unwrap();
     let first = bt_import::folder_beside(&source);
     assert_eq!(first, dir.join("Shop test-plan"));
-    bt_import::import(&source, &first).unwrap();
+    // The classic plan has steps a TypeScript project cannot take yet: nothing is written.
+    assert!(bt_import::import_typescript(&source, &first).err().unwrap().contains("manual TypeScript conversion"));
+    assert!(!first.exists());
+    std::fs::create_dir_all(&first).unwrap();
     // Opening it again never overwrites the earlier conversion, which may have been edited.
     assert_eq!(bt_import::folder_beside(&source), dir.join("Shop test-plan-2"));
-    assert!(first.join("plan.yaml").is_file());
     assert_eq!(std::fs::read(&source).unwrap(), original, "the JMX is left as it was");
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -279,9 +317,9 @@ fn fork_controllers_parallel_samplers_and_structured_conditions_are_native() {
     );
     let source = bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();
     let imported = bt_import::convert(&source, None, "fork");
-    let checked = bt_plan::check_text(Path::new("/tmp/fork-import.yaml"), &imported.yaml);
-    assert!(!checked.has_errors(), "{:?}\n{}", checked.diagnostics, imported.yaml);
-    let plan: serde_json::Value = bt_plan::source::Source::parse(&imported.yaml).unwrap_or_else(|e| panic!("{}", e.message)).value;
+    let checked = bt_plan::from_json(Path::new("/tmp/fork-import.json"), &imported.plan);
+    assert!(!checked.has_errors(), "{:?}\n{:#}", checked.diagnostics, imported.plan);
+    let plan: serde_json::Value = imported.plan.clone();
     let steps = &plan["flows"]["users"]["steps"];
     // Defaults are the plan's defaults, so the first fork writes none of them.
     assert_eq!(steps[0]["background"]["name"], "Keep alive");
@@ -294,7 +332,7 @@ fn fork_controllers_parallel_samplers_and_structured_conditions_are_native() {
     assert_eq!(steps[2]["transaction"]["steps"][0]["parallel"]["maxConcurrency"], 4);
     // Without the limit, every child runs at once.
     // No limit: nothing is written, the default of 100 at once covers the three children.
-    assert!(steps[3]["parallel"].get("maxConcurrency").is_none(), "{}", imported.yaml);
+    assert!(steps[3]["parallel"].get("maxConcurrency").is_none(), "{:#}", imported.plan);
     // `not_exists` has no native form: the condition is JavaScript.
     assert_eq!(steps[4]["if"]["condition"], r#"(Number(String(vars.get("n") ?? "")) >= Number("1")) || (!vars.has("token"))"#);
     for element in ["ForkController", "ParallelSampler"] {
@@ -314,11 +352,11 @@ fn script_assertions_become_after_hooks_behind_post_processors() {
 </hashTree></hashTree></hashTree></hashTree></jmeterTestPlan>"#;
     let source = bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();
     let imported = bt_import::convert(&source, None, "assertion");
-    let checked = bt_plan::check_text(Path::new("/tmp/assertion-import.yaml"), &imported.yaml);
+    let checked = bt_plan::from_json(Path::new("/tmp/assertion-import.json"), &imported.plan);
     // Only converted in memory: the script files are not on disk.
     let errors: Vec<_> = checked.diagnostics.iter().filter(|d| d.severity == bt_plan::Severity::Error && d.code != "missing-file").collect();
-    assert!(errors.is_empty(), "{errors:?}\n{}", imported.yaml);
-    let plan: serde_json::Value = bt_plan::source::Source::parse(&imported.yaml).unwrap_or_else(|e| panic!("{}", e.message)).value;
+    assert!(errors.is_empty(), "{errors:?}\n{:#}", imported.plan);
+    let plan: serde_json::Value = imported.plan.clone();
     let after = &plan["flows"]["users"]["steps"][0]["request"]["after"];
     let files: Vec<&str> = after.as_array().unwrap().iter().map(|h| h["script"]["file"].as_str().unwrap()).collect();
     assert_eq!(files.len(), 2, "{after}");
@@ -344,8 +382,8 @@ fn a_request_is_named_only_when_the_name_differs_from_its_path() {
         sampler("/asset.js", "cdn.test", "/asset.js"));
     let source = bt_import::jmx::read_bytes(xml.as_bytes()).unwrap();
     let imported = bt_import::convert(&source, None, "names");
-    let loaded = bt_plan::check_text(Path::new("/tmp/names-import.yaml"), &imported.yaml);
-    assert!(!loaded.has_errors(), "{:?}\n{}", loaded.diagnostics, imported.yaml);
+    let loaded = bt_plan::from_json(Path::new("/tmp/names-import.json"), &imported.plan);
+    assert!(!loaded.has_errors(), "{:?}\n{:#}", loaded.diagnostics, imported.plan);
     let plan = loaded.plan.unwrap();
     let requests: Vec<&bt_plan::model::Request> = plan.flows["users"].steps.iter().filter_map(|step| match step { bt_plan::model::Step::Request(r) => Some(r), _ => None }).collect();
     let names: Vec<(Option<&str>, String)> = requests.iter().map(|r| (r.name.as_deref(), r.default_name())).collect();
@@ -358,11 +396,12 @@ fn a_request_is_named_only_when_the_name_differs_from_its_path() {
         (Some("Named"), "/api/named".to_owned()),
         // A full URL is named after the part behind the host.
         (None, "/asset.js".to_owned()),
-    ], "{}", imported.yaml);
-    assert!(requests[4].url.is_some(), "{}", imported.yaml);
+    ], "{:#}", imported.plan);
+    assert!(requests[4].url.is_some(), "{:#}", imported.plan);
     // Start-next-loop is the flow's default; nothing equal to a default is written.
-    for unwanted in ["onError", "method: GET", "  version:", "model:", "followRedirects: false", "maxConcurrency"] {
-        assert!(!imported.yaml.contains(unwanted), "unexpected `{unwanted}` in {}", imported.yaml);
+    let text = imported.plan.to_string();
+    for unwanted in ["\"onError\"", "\"method\":\"GET\"", "\"version\":\"", "\"model\"", "\"followRedirects\":false", "\"maxConcurrency\""] {
+        assert!(!text.contains(unwanted), "unexpected `{unwanted}` in {:#}", imported.plan);
     }
 }
 
@@ -377,14 +416,15 @@ fn stop_thread_and_stop_test_get_a_note_that_can_be_followed() {
 <HTTPSamplerProxy testclass="HTTPSamplerProxy" testname="Home"><stringProp name="HTTPSampler.domain">shop.test</stringProp><stringProp name="HTTPSampler.protocol">https</stringProp><stringProp name="HTTPSampler.path">/</stringProp></HTTPSamplerProxy><hashTree/>
 </hashTree></hashTree></hashTree></jmeterTestPlan>"#);
         let imported = bt_import::convert(&bt_import::jmx::read_bytes(xml.as_bytes()).unwrap(), None, "stop");
-        assert!(!imported.yaml.contains("onError") && !imported.yaml.contains("endIfFailed"), "the import itself is unchanged: {}", imported.yaml);
+        let text = imported.plan.to_string();
+        assert!(!text.contains("onError") && !text.contains("endIfFailed"), "the import itself is unchanged: {:#}", imported.plan);
         let notes: Vec<&str> = imported.report.review.iter().map(|note| note.reason.as_str()).filter(|reason| reason.contains("sampler error")).collect();
         assert_eq!(notes.len(), 1, "{:?}", imported.report.review);
         let note = notes[0];
         assert!(note.contains("not reached under `onError: stop`") && note.contains(option), "{note}");
         assert!(note.contains(&format!("set `onError: continue` on the flow and put `endIfFailed: {level}`")), "{note}");
         // What the note says is what `bt check` says about such a flow.
-        let loaded = bt_plan::check_text(Path::new("/tmp/stop-import.yaml"), &imported.yaml);
+        let loaded = bt_plan::from_json(Path::new("/tmp/stop-import.json"), &imported.plan);
         assert!(!loaded.has_errors() && !loaded.diagnostics.iter().any(|d| d.code == "end-if-failed-unreached"), "{:?}", loaded.diagnostics);
     }
 }

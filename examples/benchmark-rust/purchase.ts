@@ -1,4 +1,3 @@
-// Migrated from purchase.yaml; preserve the YAML for historical evidence.
 // Random think time uses the native per-user seeded stream.
 import { flow, env } from "breaktest";
 import { generateCard } from "./typescript/card";

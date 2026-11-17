@@ -178,7 +178,7 @@ test('an addition goes into the request in a plan, keeping the rest of the file 
   assert.deepEqual(parse(flowStyle.text).flows.browse.steps[1].request, { path: '/api/other', assert: [{ status: 200 }] });
 });
 
-test('in a project flow file and a shared transaction file the path starts at steps', () => {
+test('an addition goes in at the request\'s path wherever its steps start', () => {
   const flow = 'name: Browse\nsteps:\n  - request: {name: Homepage, path: /api/home}\n  - think: 2s\n';
   const edited = applyAddition(flow, ['steps', '0', 'request'], { kind: 'extract', name: 'userId', value: { jsonpath: '$.user.id' }, label: '' });
   assert.deepEqual(parse(edited.text).steps[0].request.extract, { userId: { jsonpath: '$.user.id' } });
@@ -187,7 +187,7 @@ test('in a project flow file and a shared transaction file the path starts at st
   const sharedEdit = applyAddition(shared, ['steps', '0', 'transaction', 'steps', '0', 'request'], { kind: 'assert', value: { header: { name: 'Content-Type', contains: 'json' } }, label: '' });
   assert.deepEqual(parse(sharedEdit.text).steps[0].transaction.steps[0].request.assert, [{ header: { name: 'Content-Type', contains: 'json' } }]);
   assert.throws(() => applyAddition(flow, ['steps', '5', 'request'], { kind: 'assert', value: { status: 200 }, label: '' }), /no longer/);
-  assert.throws(() => applyAddition('a: [', ['a'], { kind: 'assert', value: { status: 200 }, label: '' }), /YAML syntax/);
+  assert.throws(() => applyAddition('a: [', ['a'], { kind: 'assert', value: { status: 200 }, label: '' }), /cannot be read/);
 });
 
 test('a selection in a head is the status, a header value or a header name', () => {

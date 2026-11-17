@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 #[derive(Parser)]
-#[command(name = "bt", version, about = "Performance testing: check, validate and run plans")]
+#[command(name = "bt", version, about = "Performance testing: check, validate and run TypeScript projects (breaktest.config.ts)")]
 struct Cli {
     /// Structured JSON output (JSON lines for execution).
     #[arg(long, global = true, value_enum, default_value_t = Format::Text)]
@@ -36,41 +36,32 @@ enum Command {
         #[arg(long)]
         no_open: bool,
     },
-    #[command(hide = true)]
-    ScriptProbe {},
-    /// Serve bounded plan tools over MCP stdio (stdout is protocol only).
+    /// Serve bounded project tools over MCP stdio (stdout is protocol only).
     Mcp {
         #[arg(long, default_value = ".")]
         root: PathBuf,
-        /// The plan open in the editor, inside the root: a TypeScript project gets the
-        /// TypeScript tools and guide. Without it, a breaktest.config.ts in the root does.
+        /// The project open in the editor, inside the root: its folder or breaktest.config.ts.
         #[arg(long)]
         plan: Option<PathBuf>,
         /// Permit explicit load runs, still bounded by a timeout.
         #[arg(long)]
         allow_load: bool,
-        /// Permit execution of trusted JavaScript (not an OS sandbox).
-        #[arg(long)]
-        allow_scripts: bool,
     },
-    /// Print the agent workflow guide.
+    /// Print the agent guide: the project layout, the `breaktest` API how-to, the repair
+    /// recipe and the API declarations.
     Guide {
-        /// The guide for a TypeScript project, with the full `breaktest` API declarations.
-        #[arg(long)]
+        /// Accepted for older scripts; the guide is always the TypeScript one.
+        #[arg(long, hide = true)]
         typescript: bool,
     },
     /// Create agent guides and MCP configuration without overwriting existing files.
     InitAgent {
         #[arg(default_value = ".")]
         directory: PathBuf,
-        /// Configure the server with --allow-scripts, so the agent can validate plans with
-        /// scripts and use script_run (trusted code, not an OS sandbox).
-        #[arg(long)]
-        allow_scripts: bool,
     },
-    /// Check a plan without running it: syntax, references, files, values.
+    /// Check a project without running it: syntax, imports, references, files, values.
     Check {
-        /// The plan file, or a plan archive (.btz).
+        /// The project folder or its breaktest.config.ts, or a packed project (.btz).
         plan: PathBuf,
         /// Treat warnings as errors.
         #[arg(long)]
@@ -81,6 +72,7 @@ enum Command {
     },
     /// Run every flow once (with `--test`, the flows of that test) and show each request.
     Validate {
+        /// The project folder or its breaktest.config.ts, or a packed project (.btz).
         plan: PathBuf,
         #[command(flatten)]
         target: Target,
@@ -92,6 +84,7 @@ enum Command {
     },
     /// Run the test named by `--test` and print the results.
     Run {
+        /// The project folder or its breaktest.config.ts, or a packed project (.btz).
         plan: PathBuf,
         #[command(flatten)]
         target: Target,
@@ -112,11 +105,11 @@ enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
     },
-    /// Create a plan from a JMeter or BreakTest test plan (.jmx, or a BreakTest archive).
+    /// Create a TypeScript project from a JMeter test plan (.jmx).
     ImportJmx {
         /// The .jmx file.
         jmx: PathBuf,
-        /// Folder to write the plan into; it must not exist. Default: next to the JMX, named after it.
+        /// Folder to write the project into; it must not exist. Default: next to the JMX, named after it.
         #[arg(long)]
         out: Option<PathBuf>,
         /// Print the whole import report as JSON instead of a summary.
@@ -125,22 +118,19 @@ enum Command {
         /// Convert and report only; write nothing.
         #[arg(long)]
         dry_run: bool,
-        /// Keep the legacy YAML output during migration.
-        #[arg(long)]
-        legacy_yaml: bool,
     },
-    /// Create a plan from a HAR recording (browser network tab or a HAR recorder).
+    /// Create a TypeScript project from a HAR recording (browser network tab or a HAR recorder).
     ImportHar {
         /// The .har file.
         har: PathBuf,
-        /// Where to write the plan. Default: next to the HAR file, with the same name.
+        /// Where to write the project file (.ts). Default: next to the HAR file, with the same name.
         #[arg(long)]
         out: Option<PathBuf>,
-        /// Add the recording to this project as a new flow instead of making a new plan: the
-        /// project folder, its breaktest.config.ts or its breaktest.yaml.
+        /// Add the recording to this project as a new flow instead of making a new project: the
+        /// TypeScript project folder or its breaktest.config.ts.
         #[arg(long, value_name = "PROJECT", conflicts_with = "out")]
         into: Option<PathBuf>,
-        /// With --into: the id of the new flow (flows/<id>.ts or flows/<id>.yaml). Default: from
+        /// With --into: the id of the new flow (flows/<id>.ts). Default: from
         /// the HAR file's name.
         #[arg(long, value_name = "ID", requires = "into")]
         flow: Option<String>,
@@ -216,7 +206,7 @@ enum Command {
         #[arg(long = "include")]
         include: Vec<String>,
     },
-    /// Create a plan from curl commands, as browsers copy them ("Copy as cURL").
+    /// Create a TypeScript project from curl commands, as browsers copy them ("Copy as cURL").
     ImportCurl {
         /// The command, quoted as one argument: `bt import-curl 'curl -H … https://…'`.
         /// Several commands may be given, one per line. Omit it to use `--file`.
@@ -224,14 +214,14 @@ enum Command {
         /// Read the commands from this file; `-` reads standard input.
         #[arg(long)]
         file: Option<PathBuf>,
-        /// Where to write the plan. Default: print it.
+        /// Where to write the project file (.ts). Default: print it.
         #[arg(long)]
         out: Option<PathBuf>,
         /// Name of the plan.
         #[arg(long, default_value = "curl")]
         name: String,
     },
-    /// Record a plan through a local proxy. Set the browser's HTTP and HTTPS proxy to
+    /// Record a TypeScript project through a local proxy. Set the browser's HTTP and HTTPS proxy to
     /// 127.0.0.1:<port> and trust the certificate authority it prints. Type a transaction name
     /// and Enter to start a transaction; `stop`, Ctrl+D or Ctrl+C ends the recording, which is
     /// then imported like a HAR file.
@@ -239,7 +229,7 @@ enum Command {
         /// Port to listen on, on 127.0.0.1.
         #[arg(long, default_value_t = 8888)]
         port: u16,
-        /// Where to write the plan.
+        /// Where to write the project file (.ts).
         #[arg(long, default_value = "breaktest.config.ts")]
         out: PathBuf,
         /// Also keep the recording as HAR here. Default: beside the plan, with `.har`.
@@ -270,12 +260,12 @@ enum Command {
         #[arg(long = "rules")]
         rule_files: Vec<PathBuf>,
     },
-    /// Pack a plan and every file it reads into one archive (.btz) that run, check and
-    /// validate open directly.
+    /// Pack a TypeScript project and every file it reads into one archive (.btz) that run,
+    /// check and validate open directly.
     Pack {
-        /// The plan file or project folder.
+        /// The project folder or its breaktest.config.ts.
         plan: PathBuf,
-        /// Where to write. Default: next to the plan (or folder), named after it, with `.btz`.
+        /// Where to write. Default: next to the project's breaktest.config.ts, with `.btz`.
         #[arg(short, long)]
         output: Option<PathBuf>,
         /// Also pack files matching this glob, relative to the plan folder (for paths a plan
@@ -290,18 +280,8 @@ enum Command {
         #[arg(long)]
         include_secrets: bool,
     },
-    /// Print the JSON Schema of the plan format, for editors.
-    Schema {
-        /// Schema of a shared transaction file (`shared/transactions/`) or an included file: a list of steps.
-        #[arg(long, conflicts_with = "flow")]
-        fragment: bool,
-        /// Schema of a flow file in a project's `flows/` folder.
-        #[arg(long)]
-        flow: bool,
-        /// Schema of a header set file in a project's `shared/headers/` folder.
-        #[arg(long, conflicts_with_all = ["flow", "fragment"])]
-        headers: bool,
-    },
+    /// Print the JSON Schema of the plan data a project's configuration resolves to.
+    Schema {},
 }
 
 /// Where results go besides the screen.
@@ -355,13 +335,13 @@ struct Target {
     /// Runtime secret binding; never used to evaluate or pack configuration.
     #[arg(long = "secret", value_name = "NAME=VALUE")]
     secret_values: Vec<String>,
-    /// Runtime secret mapping in a JSON or YAML file; excluded from packed projects.
+    /// Runtime secret mapping in a JSON file; excluded from packed projects.
     #[arg(long, value_name = "FILE")]
     secrets: Option<PathBuf>,
     /// Parameters as NAME=VALUE; repeated values override --params and earlier flags.
     #[arg(long = "param", value_name = "NAME=VALUE")]
     parameters: Vec<String>,
-    /// Parameter mapping in a JSON or YAML file.
+    /// Parameter mapping in a JSON file.
     #[arg(long, value_name = "FILE")]
     params: Option<PathBuf>,
     /// Test to run; `bt run` needs it. `bt validate` without it runs every flow once.
@@ -422,25 +402,20 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
         },
-        Command::ScriptProbe {} => { match bt_agent::script_probe() { Ok(v) => { println!("{v}"); ExitCode::SUCCESS }, Err(e) => { eprintln!("{e}"); ExitCode::FAILURE } } }
-        Command::Mcp { root, plan, allow_load, allow_scripts } => {
-            match std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| bt_agent::serve(&root, plan.as_deref(), exe, allow_load, allow_scripts)) {
+        Command::Mcp { root, plan, allow_load } => {
+            match std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| bt_agent::serve(&root, plan.as_deref(), exe, allow_load)) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(e) => { eprintln!("{e}"); ExitCode::FAILURE }
             }
         }
-        Command::Guide { typescript } => {
-            let guide = if typescript {
-                let exe = std::env::current_exe().unwrap_or_else(|_| "bt".into());
-                bt_agent::typescript::reference(&exe, bt_plan::typescript::MANIFEST)
-            } else {
-                format!("{}{}", bt_agent::GUIDE, bt_agent::REFERENCE)
-            };
+        Command::Guide { typescript: _ } => {
+            let exe = std::env::current_exe().unwrap_or_else(|_| "bt".into());
+            let guide = bt_agent::typescript::reference(&exe, bt_plan::typescript::MANIFEST);
             match format { Format::Text => print!("{guide}"), Format::Json => println!("{}", serde_json::json!({"guide":guide})) };
             ExitCode::SUCCESS
         }
-        Command::InitAgent { directory, allow_scripts } => {
-            match std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| bt_agent::init_agent(&directory, &exe, allow_scripts)) {
+        Command::InitAgent { directory } => {
+            match std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| bt_agent::init_agent(&directory, &exe)) {
                 Ok(v) => { println!("{v}"); ExitCode::SUCCESS }
                 Err(e) => { eprintln!("{e}"); ExitCode::FAILURE }
             }
@@ -475,12 +450,12 @@ fn main() -> ExitCode {
             })();
             match result { Ok(()) => ExitCode::SUCCESS, Err(error) => {eprintln!("{error}"); ExitCode::from(2)} }
         }
-        Command::ImportJmx { jmx, out, report, dry_run, legacy_yaml } => {
+        Command::ImportJmx { jmx, out, report, dry_run } => {
             let out = out.unwrap_or_else(|| jmx.with_extension(""));
             let imported = if dry_run {
                 bt_import::jmx::read(&jmx).map(|source| bt_import::convert(&source, jmx.parent(), &jmx.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()))
             } else {
-                if legacy_yaml { bt_import::import(&jmx, &out) } else { bt_import::import_typescript(&jmx, &out) }
+                bt_import::import_typescript(&jmx, &out)
             };
             match imported {
                 Ok(imported) => {
@@ -488,7 +463,7 @@ fn main() -> ExitCode {
                         println!("{}", serde_json::to_string_pretty(&imported.report).expect("json"));
                     } else {
                         if !dry_run {
-                            println!("{}", out.join(if legacy_yaml { "plan.yaml" } else { "breaktest.config.ts" }).display());
+                            println!("{}", out.join(bt_plan::typescript::MANIFEST).display());
                         }
                         println!("{}", imported.report.summary());
                         let (review, unsupported) = (imported.report.review.len(), imported.report.unsupported.len());
@@ -506,6 +481,11 @@ fn main() -> ExitCode {
         }
         Command::Record { port, out, har, name, hosts, exclude, ca_dir, insecure, no_correlate, correlate_generic, rule_files } => {
             use bt_recorder::{har as recorder, proxy};
+            // Refused before anything is recorded.
+            if let Err(message) = recorder::typescript_file(&out) {
+                eprintln!("error: {message}");
+                return ExitCode::FAILURE;
+            }
             let mut options = proxy::ProxyOptions::new(port);
             options.include = hosts;
             options.exclude = exclude;
@@ -605,7 +585,7 @@ fn main() -> ExitCode {
                     let written = match &out {
                         Some(out) => bt_recorder::har::write(out, &converted),
                         None => {
-                            bt_recorder::typescript::from_yaml(&converted.yaml).map(|source| print!("{source}"))
+                            bt_recorder::typescript::emit(&converted.plan).map(|source| print!("{source}"))
                         }
                     };
                     if let Err(message) = written {
@@ -693,7 +673,11 @@ fn main() -> ExitCode {
                 };
             }
             if let Some(into) = into {
-                let manifest = if into.is_dir() { [bt_plan::typescript::MANIFEST, bt_plan::load::MANIFEST].iter().map(|name| into.join(name)).find(|m| m.is_file()).unwrap_or_else(|| into.join(bt_plan::typescript::MANIFEST)) } else { into };
+                if let Err(message) = bt_plan::load::refuse_legacy(&into) {
+                    eprintln!("error: {message}");
+                    return ExitCode::FAILURE;
+                }
+                let manifest = bt_plan::load::resolve(&into);
                 let flow = flow.unwrap_or_else(|| {
                     let id: String = har.file_stem().unwrap_or_default().to_string_lossy().to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '-' }).collect();
                     Some(id.trim_matches('-').to_owned()).filter(|id| !id.is_empty()).unwrap_or_else(|| "recorded".into())
@@ -757,8 +741,8 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Command::Schema { fragment, flow, headers } => {
-            let schema = if headers { bt_plan::headers_schema() } else if fragment { bt_plan::fragment_schema() } else if flow { bt_plan::flow_schema() } else { bt_plan::schema() };
+        Command::Schema {} => {
+            let schema = bt_plan::schema();
             println!("{}", serde_json::to_string_pretty(&schema).expect("schema"));
             ExitCode::SUCCESS
         }
@@ -778,16 +762,8 @@ fn check(plan: &std::path::Path, format: Format, strict: bool) -> ExitCode {
             for diagnostic in &loaded.diagnostics {
                 eprintln!("{diagnostic}");
             }
-            if let (Some(plan), Some(_)) = (&loaded.plan, &loaded.root) {
-                eprintln!("{}: {} flow(s), {} shared transaction(s), {} test(s), {} file(s): {errors} error(s), {warnings} warning(s)", plan.name, plan.flows.len(), plan.shared.transactions.len(), plan.tests.len(), loaded.files.len());
-            } else if let Some(plan) = &loaded.plan {
-                eprintln!(
-                    "{}: {} flow(s), {} test(s), {} included file(s): {errors} error(s), {warnings} warning(s)",
-                    plan.name,
-                    plan.flows.len(),
-                    plan.tests.len(),
-                    loaded.fragments.len()
-                );
+            if let Some(plan) = &loaded.plan {
+                eprintln!("{}: {} flow(s), {} test(s), {} file(s): {errors} error(s), {warnings} warning(s)", plan.name, plan.flows.len(), plan.tests.len(), loaded.files.len());
             } else {
                 eprintln!("{errors} error(s), {warnings} warning(s)");
             }
@@ -850,7 +826,9 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
     }
     let secrets = match parameters::load(target.secrets.as_deref(), &target.secret_values) {
         Ok(values) => values,
-        Err(_) => { eprintln!("cannot read runtime secrets; expected a name/value mapping or NAME=VALUE override"); return ExitCode::FAILURE; }
+        // The file's own error could quote a secret; only the format is named.
+        Err(error) if error.contains("YAML is no longer supported") => { eprintln!("error: {error}"); return ExitCode::FAILURE; }
+        Err(_) => { eprintln!("cannot read runtime secrets; expected a JSON name/value mapping or NAME=VALUE override"); return ExitCode::FAILURE; }
     };
     for name in secrets.keys() {
         if name.is_empty() || !name.bytes().enumerate().all(|(i,b)| b.is_ascii_alphabetic() || b == b'_' || (i > 0 && b.is_ascii_digit())) {

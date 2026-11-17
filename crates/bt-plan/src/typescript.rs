@@ -975,7 +975,6 @@ impl Project {
                 .filter(|m| m.path != self.entry)
                 .map(|m| FileInfo {
                     path: self.root.join(&m.path),
-                    source: None,
                 }),
         );
         loaded
@@ -1132,7 +1131,6 @@ impl Project {
                 .filter(|m| m.path != self.entry)
                 .map(|m| FileInfo {
                     path: self.root.join(&m.path),
-                    source: None,
                 }),
         );
         loaded.required_secrets = required_secrets;

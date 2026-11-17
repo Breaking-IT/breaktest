@@ -1,11 +1,12 @@
-//! Runs real plans against the example shop server.
+//! Runs real flows against the example shop server.
 
 #[path = "../examples/shop_server.rs"]
 mod shop_server;
+mod common;
 
 use bt_engine::metrics::Kind;
 use bt_engine::{Options, Summary};
-use std::path::PathBuf;
+use serde_json::{Value, json};
 use std::sync::Arc;
 
 /// Starts the shop server on a free port and returns its base URL.
@@ -22,19 +23,14 @@ fn server() -> String {
     format!("http://{}", rx.recv().unwrap())
 }
 
-fn run(name: &str, yaml: &str, options: Options) -> Summary {
-    let dir = std::env::temp_dir().join(format!("bt-e2e-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+/// Loads and runs test `test` of the plan, in a folder that has `users.csv`.
+fn run(name: &str, plan: &Value, options: Options) -> Summary {
+    let dir = common::temp_dir(name);
     std::fs::write(dir.join("users.csv"), "email\nanna@example.com\nbram@example.com\n").unwrap();
-    let path: PathBuf = dir.join("plan.yaml");
-    std::fs::write(&path, yaml).unwrap();
-    let loaded = bt_plan::check(&path);
-    let problems: Vec<String> = loaded.diagnostics.iter().filter(|d| d.severity == bt_plan::Severity::Error).map(|d| d.to_string()).collect();
-    assert!(problems.is_empty(), "{}", problems.join("\n"));
-    // A load run names its test: the plan's first one unless the options say otherwise.
+    let loaded = common::load(&dir, plan);
     let mut options = options;
     if options.test.is_none() && !options.validate {
-        options.test = loaded.plan.as_ref().and_then(|plan| plan.tests.keys().next().cloned());
+        options.test = Some("test".into());
     }
     let target = bt_engine::Target { test: options.test.as_deref(), profile: None, validate: options.validate };
     let program = bt_engine::compile_for(&loaded, &target).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
@@ -49,63 +45,42 @@ fn count(summary: &Summary, kind: Kind, name: &str) -> (u64, u64) {
     summary.entries.get(&(kind, name.to_owned())).map(|s| (s.count, s.errors)).unwrap_or_else(|| panic!("no results for `{name}`; have {:?}", summary.entries.keys().collect::<Vec<_>>()))
 }
 
-const SHOP: &str = r#"
-version: 3
-name: Shop
-profiles:
-  local:
-    http:
-      baseUrl: BASE
-shared:
-  headers:
-    api: {Accept: application/json}
-flows:
-  buy:
-    steps:
-      - csv: {file: users.csv}
-      - transaction:
-          name: Open homepage
-          steps:
-            - parallel:
-                steps:
-                  - request: {name: Home, path: /api/home, assert: [{status: 200}, {jsonpath: $.ok, equals: true}]}
-                  - request:
-                      name: Categories
-                      path: /api/categories
-                      useHeaders: [api]
-                      extract:
-                        category: {regex: '"slug"\s*:\s*"([^"]+)"', match: random}
-      - request:
-          name: Products
-          path: /api/products
-          query: {category: '${category}'}
-          assert: [{contains: 'category='}]
-      - transaction:
-          name: Checkout
-          steps:
-            - request:
-                name: Pay
-                method: POST
-                path: /api/checkout
-                body: {json: {email: '${email}'}}
-                extract: {orderId: {jsonpath: $.id}}
-                assert: [{status: 201}]
-            - request:
-                name: Order status
-                path: /api/orders/${orderId}
-                assert: [{jsonpath: $.status, equals: paid}]
-      - request: {name: Redirected, path: /redirect, followRedirects: true, assert: [{contains: Shop}]}
-      - request: {name: Compressed, path: /gzip, extract: {token: {jsonpath: $.token}}, assert: [{contains: abc123}]}
-tests:
-  load:
-    duration: 30s
-    flows:
-      - {flow: buy, loops: 5, stages: [{users: 4}]}
-"#;
+/// A plan with one flow `main` and one test `test` (a workload given as JSON).
+fn single(base: &str, flow: Value, test: Value) -> Value {
+    common::plan(base, &[("main", flow)], test)
+}
+
+fn once(loops: u32) -> Value {
+    json!({"duration": "30s", "flows": [{"flow": "main", "loops": loops}]})
+}
+
+/// The shop flow: open the homepage, buy, follow a redirect, read a compressed answer.
+fn shop(base: &str) -> Value {
+    let buy = common::flow(
+        r#"
+        const row = vu.csv('users.csv');
+        await vu.transaction('Open homepage', async () => {
+            await vu.parallel([
+                () => vu.get('/api/home', {name: 'Home', check: [{status: 200}, {jsonpath: '$.ok', equals: true}]}),
+                () => vu.get('/api/categories', {name: 'Categories', headers: {Accept: 'application/json'},
+                    extract: {category: {regex: '"slug"\\s*:\\s*"([^"]+)"', match: 'random'}}}),
+            ]);
+        });
+        await vu.get('/api/products', {name: 'Products', query: {category: vu.vars.category}, check: {contains: 'category='}});
+        await vu.transaction('Checkout', async () => {
+            await vu.post('/api/checkout', {name: 'Pay', json: {email: row.email}, extract: {orderId: {jsonpath: '$.id'}}, check: {status: 201}});
+            await vu.get(`/api/orders/${vu.vars.orderId}`, {name: 'Order status', check: {jsonpath: '$.status', equals: 'paid'}});
+        });
+        await vu.get('/redirect', {name: 'Redirected', followRedirects: true, check: {contains: 'Shop'}});
+        await vu.get('/gzip', {name: 'Compressed', extract: {token: {jsonpath: '$.token'}}, check: {contains: 'abc123'}});
+        "#,
+    );
+    common::plan(base, &[("buy", buy)], json!({"duration": "30s", "flows": [{"flow": "buy", "loops": 5, "stages": [{"users": 4}]}]}))
+}
 
 #[test]
 fn whole_flow_runs_without_errors() {
-    let summary = run("shop", &SHOP.replace("BASE", &server()), options());
+    let summary = run("shop", &shop(&server()), options());
     assert_eq!(summary.errors(), 0, "{summary}");
     // 4 users x 5 iterations.
     for name in ["Home", "Categories", "Products", "Pay", "Order status", "Redirected", "Compressed"] {
@@ -119,80 +94,60 @@ fn whole_flow_runs_without_errors() {
 fn new_user_each_iteration_loses_the_session() {
     // The order belongs to the session cookie set by Pay. A new user per iteration must not
     // carry it over, so asking for the previous order in the next iteration is refused.
-    let yaml = r#"
-version: 3
-name: Sessions
-profiles: {local: {http: {baseUrl: BASE}}}
-flows:
-  main:
-    steps:
-      - request: {name: Previous order, path: '/api/orders/${orderId}', assert: [{status: [200, 401]}], extract: {seen: {jsonpath: $.status, default: refused}}}
-      - request: {name: 'Seen ${seen}', path: /api/home}
-      - request: {name: Pay, method: POST, path: /api/checkout, body: {json: {email: a@b.c}}, extract: {orderId: {jsonpath: $.id}}}
-tests:
-  keep: {duration: 30s, flows: [{flow: main, loops: 3}]}
-  fresh: {duration: 30s, flows: [{flow: main, loops: 3, newUserEachIteration: true}]}
-"#
-    .replace("BASE", &server());
-    let keep = run("keep", &yaml, options());
+    let main = common::flow(
+        r#"
+        await vu.get(`/api/orders/${vu.vars.orderId ?? 'none'}`, {name: 'Previous order', check: {status: [200, 401]}, extract: {seen: {jsonpath: '$.status', default: 'refused'}}});
+        await vu.get('/api/home', {name: `Seen ${vu.vars.seen}`});
+        await vu.post('/api/checkout', {name: 'Pay', json: {email: 'a@b.c'}, extract: {orderId: {jsonpath: '$.id'}}});
+        "#,
+    );
+    let base = server();
+    let plan = |fresh: bool| single(&base, main.clone(), json!({"duration": "30s", "flows": [{"flow": "main", "loops": 3, "newUserEachIteration": fresh}]}));
+    let keep = run("keep", &plan(false), options());
     // First iteration has no order yet; the next two see their own order.
     assert_eq!(count(&keep, Kind::Request, "Seen paid").0, 2, "{keep}");
-    let fresh = run("fresh", &yaml, Options { test: Some("fresh".into()), ..options() });
+    let fresh = run("fresh", &plan(true), options());
     assert_eq!(count(&fresh, Kind::Request, "Seen refused").0, 3, "{fresh}");
 }
 
 #[test]
 fn failures_are_counted_with_their_reason() {
-    let yaml = r#"
-version: 3
-name: Failing
-profiles: {local: {http: {baseUrl: BASE, responseTimeout: 100ms}}}
-flows:
-  main:
-    onError: continue
-    steps:
-      - transaction:
-          name: Broken
-          steps:
-            - request: {name: Missing, path: /nope}
-            - request: {name: Wrong value, path: /api/home, assert: [{jsonpath: $.title, equals: Bank}]}
-            - request: {name: No match, path: /api/home, extract: {x: {regex: 'zzz(.)'}}}
-            - request: {name: Too slow, path: /slow}
-      - request: {name: Refused, url: 'http://127.0.0.1:1/'}
-tests:
-  one: {duration: 30s, flows: [{flow: main, loops: 1}]}
-"#
-    .replace("BASE", &server());
-    let summary = run("failing", &yaml, options());
+    // Transport failures reject, so the flow catches them and goes on.
+    let main = common::flow_on_error(
+        "continue",
+        r#"
+        const attempt = async (call) => { try { await call(); } catch (e) {} };
+        await vu.transaction('Broken', async () => {
+            await attempt(() => vu.get('/nope', {name: 'Missing'}));
+            await attempt(() => vu.get('/api/home', {name: 'Wrong value', check: {jsonpath: '$.title', equals: 'Bank'}}));
+            await attempt(() => vu.get('/api/home', {name: 'No match', extract: {x: {regex: 'zzz(.)', required: true}}}));
+            await attempt(() => vu.get('/slow', {name: 'Too slow'}));
+        });
+        await attempt(() => vu.get('http://127.0.0.1:1/', {name: 'Refused'}));
+        "#,
+    );
+    let mut plan = single(&server(), main, once(1));
+    plan["profiles"]["local"]["http"]["responseTimeout"] = json!("100ms");
+    let summary = run("failing", &plan, options());
     for name in ["Missing", "Wrong value", "No match", "Too slow", "Refused"] {
         assert_eq!(count(&summary, Kind::Request, name), (1, 1), "{name}\n{summary}");
     }
     assert_eq!(count(&summary, Kind::Transaction, "Broken"), (1, 1));
     let text = summary.to_string();
-    for reason in ["status 404", "expected `Bank`", "extractor `x` found nothing", "no complete response within", "cannot connect"] {
+    for reason in ["status 404", "expected `Bank`", "found nothing: extractor x", "no complete response within", "cannot connect"] {
         assert!(text.contains(reason), "missing `{reason}` in\n{text}");
     }
 }
 
 #[test]
 fn duration_pacing_and_open_model_hold_their_rate() {
-    let yaml = r#"
-version: 3
-name: Rates
-profiles: {local: {http: {baseUrl: BASE}}}
-flows:
-  ping: {steps: [{request: {name: Ping, path: /api/home}}]}
-  arrive: {steps: [{request: {name: Arrive, path: /api/home}}]}
-tests:
-  timed:
-    duration: 2s
-    flows:
-      - {flow: ping, pacing: 100ms, stages: [{users: 5}]}
-      - {flow: arrive, model: open, stages: [{rate: 20/s}]}
-"#
-    .replace("BASE", &server());
-    let summary = run("rates", &yaml, options());
-    assert_eq!(summary.errors(), 0, "{summary}");
+    let ping = common::flow("await vu.get('/api/home', {name: 'Ping'});");
+    let arrive = common::flow("await vu.get('/api/home', {name: 'Arrive'});");
+    let test = json!({"duration": "2s", "flows": [{"flow": "ping", "pacing": "100ms", "stages": [{"users": 5}]}, {"flow": "arrive", "model": "open", "stages": [{"rate": "20/s"}]}]});
+    let summary = run("rates", &common::plan(&server(), &[("ping", ping), ("arrive", arrive)], test), options());
+    // A request still in flight when the duration ends may be cancelled with its flow's scope.
+    assert!(common::reasons(&summary).iter().all(|r| r.contains("canceled when flow scope closed")), "{summary}");
+    assert!(summary.errors() <= 1, "{summary}");
     // 5 users, one request per 100 ms for 2 s: about 100. 20 arrivals a second for 2 s: about 40.
     let (pings, _) = count(&summary, Kind::Request, "Ping");
     let (arrivals, _) = count(&summary, Kind::Request, "Arrive");
@@ -203,59 +158,35 @@ tests:
 
 #[test]
 fn scripts_hooks_and_conditions_run_per_user() {
-    let yaml = r#"
-version: 3
-name: Scripted
-profiles: {local: {http: {baseUrl: BASE}}}
-flows:
-  main:
-    onError: continue
-    steps:
-      - script:
-          inline: |
-            vars.put("email", "user" + vu.id + "@example.com");
-            vars.put("page", 0);
-      - request:
-          name: Pay
-          method: POST
-          path: /api/checkout
-          before:
-            - script: {file: iban.js}
-            - script:
-                inline: |
-                  request.setHeader("X-Iban", vars.get("iban"));
-                  request.body = JSON.stringify({ email: vars.get("email"), iban: vars.get("iban") });
-          after:
-            - script:
-                inline: |
-                  if (response.status !== 201) fail("checkout answered " + response.status);
-                  vars.put("orderId", response.json().id);
-                  vars.put("kind", response.header("content-type"));
-      - if:
-          condition: vars.get("kind") === "application/json"
-          then:
-            - request: {name: Order status, path: '/api/orders/${orderId}', assert: [{jsonpath: $.status, equals: paid}]}
-          else:
-            - request: {name: Never, path: /nope}
-      - while:
-          condition: Number(vars.get("page")) < 3
-          steps:
-            - request: {name: Page, path: /api/products, query: {page: '${page}'}}
-            - script: {inline: 'vars.put("page", Number(vars.get("page")) + 1)'}
-      - request:
-          name: Refused by script
-          path: /api/home
-          after:
-            - script: {inline: 'fail("title was " + response.json().title)'}
-      - script: {inline: 'undefinedFunction()'}
-tests:
-  one: {duration: 30s, flows: [{flow: main, loops: 2, stages: [{users: 3}]}]}
-"#
-    .replace("BASE", &server());
-    let dir = std::env::temp_dir().join(format!("bt-e2e-{}-scripted", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/shop/scripts/iban.js"), dir.join("iban.js")).unwrap();
-    let summary = run("scripted", &yaml, options());
+    let main = common::flow_on_error(
+        "continue",
+        r#"
+        const email = 'user' + vu.id + '@example.com';
+        const iban = 'NL91 ABNA 0417 1643 00';
+        await vu.post('/api/checkout', {
+            name: 'Pay',
+            headers: {'X-Iban': iban},
+            json: {email, iban},
+            extract: {orderId: {jsonpath: '$.id'}},
+            after(response, sample) {
+                if (response.status !== 201) sample.fail('checkout answered ' + response.status);
+                vu.vars.kind = response.header('content-type');
+            },
+        });
+        if (vu.vars.kind === 'application/json') {
+            await vu.get(`/api/orders/${vu.vars.orderId}`, {name: 'Order status', check: {jsonpath: '$.status', equals: 'paid'}});
+        } else {
+            await vu.get('/nope', {name: 'Never'});
+        }
+        for (let page = 0; page < 3; page++) {
+            await vu.get('/api/products', {name: 'Page', query: {page}});
+        }
+        await vu.get('/api/home', {name: 'Refused by script', response: 'keep', after(response, sample) { sample.fail('title was ' + response.json().title); }});
+        undefinedFunction();
+        "#,
+    );
+    let plan = single(&server(), main, json!({"duration": "30s", "flows": [{"flow": "main", "loops": 2, "stages": [{"users": 3}]}]}));
+    let summary = run("scripted", &plan, options());
     // 3 users x 2 iterations.
     assert_eq!(count(&summary, Kind::Request, "Pay"), (6, 0), "{summary}");
     assert_eq!(count(&summary, Kind::Request, "Order status"), (6, 0), "{summary}");
@@ -264,81 +195,62 @@ tests:
     assert!(!summary.entries.contains_key(&(Kind::Request, "Never".to_owned())));
     let text = summary.to_string();
     assert!(text.contains("title was Shop"), "{text}");
-    assert!(text.contains("undefinedFunction is not defined"), "{text}");
+    // The uncaught ReferenceError ends each iteration; it is a flow error, not an HTTP sample.
+    assert_eq!(summary.script_errors, 6, "{text}");
 }
 
 #[test]
 fn uploads_and_character_sets_go_out_as_a_browser_sends_them() {
-    let dir = std::env::temp_dir().join(format!("bt-e2e-{}-uploads", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = common::temp_dir("uploads");
     // Bytes that look like multipart framing must pass through untouched.
     std::fs::write(dir.join("photo.bin"), b"ab\r\n--cd\0").unwrap();
-    let yaml = r#"
-version: 3
-name: Uploads
-profiles: {local: {http: {baseUrl: BASE}}}
-flows:
-  main:
-    steps:
-      - set: {who: Anna}
-      - request:
-          name: Upload
-          method: POST
-          path: /echo
-          body:
-            multipart:
-              fields: {title: 'Photo of ${who}', count: 2}
-              files:
-                - {name: photo, file: photo.bin, contentType: image/png, filename: '${who}.png'}
-          assert:
-            - {contains: 'multipart/form-data; boundary=----BreakTestBoundary'}
-            - {jsonpath: '$.parts[0].name', equals: title}
-            - {jsonpath: '$.parts[0].size', equals: 13}
-            - {jsonpath: '$.parts[0].headers', equals: 1}
-            - {jsonpath: '$.parts[2].name', equals: photo}
-            - {jsonpath: '$.parts[2].filename', equals: Anna.png}
-            - {jsonpath: '$.parts[2].contentType', equals: image/png}
-            - {jsonpath: '$.parts[2].size', equals: 9}
-      - request:
-          name: Upload with every header
-          method: POST
-          path: /echo
-          body:
-            multipart:
-              browserCompatible: false
-              fields: {title: plain}
-          assert: [{jsonpath: '$.parts[0].headers', equals: 3}]
-      - request:
-          name: Latin form
-          method: POST
-          path: /echo
-          encoding: ISO-8859-1
-          body: {form: {name: 'café au lait'}}
-          assert:
-            - {contains: 'application/x-www-form-urlencoded; charset=ISO-8859-1'}
-            # name=caf%E9+au+lait : the e-acute is one byte in ISO-8859-1.
-            - {jsonpath: $.hex, equals: '6e616d653d6361662545392b61752b6c616974'}
-      - request:
-          name: Latin text
-          method: POST
-          path: /echo
-          encoding: windows-1252
-          headers: {Content-Type: text/plain}
-          body: 'café'
-          assert:
-            - {jsonpath: $.hex, equals: '636166e9'}
-            - {contains: 'text/plain; charset=windows-1252'}
-      - request:
-          name: Default is UTF-8
-          method: POST
-          path: /echo
-          body: 'café'
-          assert: [{jsonpath: $.hex, equals: '636166c3a9'}]
-tests:
-  one: {duration: 30s, flows: [{flow: main, loops: 1}]}
-"#
-    .replace("BASE", &server());
-    let summary = run("uploads", &yaml, options());
+    let main = common::flow(
+        r#"
+        const who = 'Anna';
+        await vu.post('/echo', {
+            name: 'Upload',
+            body: {multipart: {
+                fields: {title: `Photo of ${who}`, count: '2'},
+                files: [{name: 'photo', file: 'photo.bin', contentType: 'image/png', filename: `${who}.png`}],
+            }},
+            check: [
+                {contains: 'multipart/form-data; boundary=----BreakTestBoundary'},
+                {jsonpath: '$.parts[0].name', equals: 'title'},
+                {jsonpath: '$.parts[0].size', equals: 13},
+                {jsonpath: '$.parts[0].headers', equals: 1},
+                {jsonpath: '$.parts[2].name', equals: 'photo'},
+                {jsonpath: '$.parts[2].filename', equals: 'Anna.png'},
+                {jsonpath: '$.parts[2].contentType', equals: 'image/png'},
+                {jsonpath: '$.parts[2].size', equals: 9},
+            ],
+        });
+        await vu.post('/echo', {
+            name: 'Upload with every header',
+            body: {multipart: {browserCompatible: false, fields: {title: 'plain'}}},
+            check: {jsonpath: '$.parts[0].headers', equals: 3},
+        });
+        await vu.post('/echo', {
+            name: 'Latin form',
+            encoding: 'ISO-8859-1',
+            body: {form: {name: 'café au lait'}},
+            check: [
+                {contains: 'application/x-www-form-urlencoded; charset=ISO-8859-1'},
+                // name=caf%E9+au+lait : the e-acute is one byte in ISO-8859-1.
+                {jsonpath: '$.hex', equals: '6e616d653d6361662545392b61752b6c616974'},
+            ],
+        });
+        await vu.post('/echo', {
+            name: 'Latin text',
+            encoding: 'windows-1252',
+            headers: {'Content-Type': 'text/plain'},
+            body: 'café',
+            check: [{jsonpath: '$.hex', equals: '636166e9'}, {contains: 'text/plain; charset=windows-1252'}],
+        });
+        await vu.post('/echo', {name: 'Default is UTF-8', body: 'café', check: {jsonpath: '$.hex', equals: '636166c3a9'}});
+        "#,
+    );
+    let loaded = common::load(&dir, &single(&server(), main, once(1)));
+    let summary = common::run(&loaded, "test");
     assert_eq!(summary.errors(), 0, "{summary}");
     assert_eq!(summary.requests(), 5);
 }
@@ -398,63 +310,49 @@ fn proxy_fixed_hosts_keep_alive_and_connect_timeout() {
     let port: u16 = base.rsplit(':').next().unwrap().parse().unwrap();
     let (proxy_port, through_proxy) = proxy();
     // `direct.test` does not exist in DNS: the plan gives it an address, and it bypasses the proxy.
-    let yaml = format!(
+    let main = common::flow_on_error(
+        "continue",
         r#"
-version: 3
-name: Connections
-profiles:
-  local:
-    http:
-      baseUrl: http://127.0.0.1:{port}
-      hosts: {{direct.test: 127.0.0.1}}
-      proxy: {{url: 'http://127.0.0.1:{proxy_port}', username: proxyuser, password: proxypass, exclude: [direct.test]}}
-flows:
-  main:
-    steps:
-      - request: {{name: Via proxy, path: /headers, assert: [{{jsonpath: $.host, equals: '127.0.0.1:{port}'}}]}}
-      - request: {{name: Direct, url: 'http://direct.test:{port}/headers', assert: [{{jsonpath: $.host, equals: 'direct.test:{port}'}}]}}
-      - request: {{name: Closing, path: /headers, keepAlive: false, assert: [{{jsonpath: $.connection, equals: close}}]}}
-      - request: {{name: Kept, path: /headers, assert: [{{status: 200}}]}}
-      - request: {{name: Unreachable, url: 'http://10.255.255.1:81/', connectTimeout: 300ms}}
-tests:
-  one: {{duration: 30s, flows: [{{flow: main, loops: 2}}]}}
-"#
+        await vu.get('/headers', {name: 'Via proxy', check: {jsonpath: '$.host', equals: '127.0.0.1:PORT'}});
+        await vu.get('http://direct.test:PORT/headers', {name: 'Direct', check: {jsonpath: '$.host', equals: 'direct.test:PORT'}});
+        await vu.get('/headers', {name: 'Closing', keepAlive: false, check: {jsonpath: '$.connection', equals: 'close'}});
+        await vu.get('/headers', {name: 'Kept', check: {status: 200}});
+        try { await vu.get('http://10.255.255.1:81/', {name: 'Unreachable', connectTimeout: '300ms'}); } catch (e) {}
+        "#
+        .replace("PORT", &port.to_string())
+        .as_str(),
     );
-    let summary = run("connections", &yaml, options());
+    let mut plan = single(&format!("http://127.0.0.1:{port}"), main, once(2));
+    plan["profiles"]["local"]["http"]["hosts"] = json!({"direct.test": "127.0.0.1"});
+    plan["profiles"]["local"]["http"]["proxy"] = json!({"url": format!("http://127.0.0.1:{proxy_port}"), "username": "proxyuser", "password": "proxypass", "exclude": ["direct.test"]});
+    let summary = run("connections", &plan, options());
     for name in ["Via proxy", "Direct", "Closing", "Kept"] {
         assert_eq!(count(&summary, Kind::Request, name), (2, 0), "{name}\n{summary}");
     }
     // Three proxied requests per iteration; the direct one never reached the proxy.
-    assert_eq!(through_proxy.load(std::sync::atomic::Ordering::Relaxed) >= 2, true);
+    assert!(through_proxy.load(std::sync::atomic::Ordering::Relaxed) >= 2);
     assert_eq!(count(&summary, Kind::Request, "Unreachable"), (2, 2));
     assert!(summary.elapsed.as_secs_f64() < 5.0, "the connect timeout of 300 ms was not applied: {summary}");
 }
 
 #[test]
 fn authorization_works_per_user() {
-    let yaml = r#"
-version: 3
-name: Managers
-profiles:
-  local:
-    http:
-      baseUrl: BASE
-      auth:
-        - {url: BASE/auth/basic, username: '${user}', password: secret}
-        - {url: BASE/auth/digest, username: anna, password: secret, mechanism: digest}
-flows:
-  main:
-    steps:
-      - set: {user: anna}
-      - request: {name: Basic, path: /auth/basic, assert: [{jsonpath: $.user, equals: anna}]}
-      - request: {name: Digest, path: /auth/digest, assert: [{jsonpath: $.user, equals: anna}]}
-      - request: {name: Digest again, path: /auth/digest, assert: [{status: 200}]}
-      - request: {name: No credentials here, path: /api/home, assert: [{status: 200}]}
-tests:
-  one: {duration: 30s, flows: [{flow: main, loops: 1}]}
-"#
-    .replace("BASE", &server());
-    let summary = run("managers", &yaml, options());
+    let base = server();
+    let main = common::flow(
+        r#"
+        await vu.get('/auth/basic', {name: 'Basic', check: {jsonpath: '$.user', equals: 'anna'}});
+        await vu.get('/auth/digest', {name: 'Digest', check: {jsonpath: '$.user', equals: 'anna'}});
+        await vu.get('/auth/digest', {name: 'Digest again', check: {status: 200}});
+        await vu.get('/api/home', {name: 'No credentials here', check: {status: 200}});
+        "#,
+    );
+    let mut plan = single(&base, main, once(1));
+    plan["profiles"]["local"]["variables"] = json!({"user": "anna"});
+    plan["profiles"]["local"]["http"]["auth"] = json!([
+        {"url": format!("{base}/auth/basic"), "username": "${user}", "password": "secret"},
+        {"url": format!("{base}/auth/digest"), "username": "anna", "password": "secret", "mechanism": "digest"},
+    ]);
+    let summary = run("managers", &plan, options());
     assert_eq!(summary.errors(), 0, "{summary}");
     assert_eq!(summary.requests(), 4);
 }
@@ -463,39 +361,26 @@ tests:
 /// every iteration. Conditional headers are ordinary headers; none are added or dropped.
 #[test]
 fn conditional_requests_are_sent_as_written_every_iteration() {
-    let yaml = r#"
-version: 3
-name: As recorded
-profiles:
-  local:
-    http: {baseUrl: BASE}
-flows:
-  main:
-    steps:
-      - request: {name: Tag without validator, path: /conditional/tag, assert: [{status: 200}]}
-      - request: {name: Tag again without validator, path: /conditional/tag, assert: [{status: 200}]}
-      - request: {name: Tag with validator, path: /conditional/tag, headers: {If-None-Match: '"v1"'}, assert: [{status: 304}]}
-      - request: {name: Fresh, path: /conditional/fresh, assert: [{status: 200}]}
-      - request: {name: Fresh again, path: /conditional/fresh, assert: [{status: 200}]}
-      - request:
-          name: Headers as written
-          path: /headers
-          headers: {If-None-Match: '"v1"', If-Modified-Since: 'Tue, 10 Nov 2026 10:00:00 GMT', Cache-Control: max-age=0}
-          assert:
-            - {jsonpath: "$['if-none-match']", equals: '"v1"'}
-            - {jsonpath: "$['if-modified-since']", equals: 'Tue, 10 Nov 2026 10:00:00 GMT'}
-            - {jsonpath: "$['cache-control']", equals: max-age=0}
-      - request:
-          name: Nothing added
-          path: /headers
-          assert:
-            - {not: {jsonpath: "$['if-none-match']"}}
-            - {not: {jsonpath: "$['if-modified-since']"}}
-tests:
-  one: {duration: 30s, flows: [{flow: main, loops: 3}]}
-"#
-    .replace("BASE", &server());
-    let summary = run("as-recorded", &yaml, options());
+    let main = common::flow(
+        r#"
+        await vu.get('/conditional/tag', {name: 'Tag without validator', check: {status: 200}});
+        await vu.get('/conditional/tag', {name: 'Tag again without validator', check: {status: 200}});
+        await vu.get('/conditional/tag', {name: 'Tag with validator', headers: {'If-None-Match': '"v1"'}, check: {status: 304}});
+        await vu.get('/conditional/fresh', {name: 'Fresh', check: {status: 200}});
+        await vu.get('/conditional/fresh', {name: 'Fresh again', check: {status: 200}});
+        await vu.get('/headers', {
+            name: 'Headers as written',
+            headers: {'If-None-Match': '"v1"', 'If-Modified-Since': 'Tue, 10 Nov 2026 10:00:00 GMT', 'Cache-Control': 'max-age=0'},
+            check: [
+                {jsonpath: "$['if-none-match']", equals: '"v1"'},
+                {jsonpath: "$['if-modified-since']", equals: 'Tue, 10 Nov 2026 10:00:00 GMT'},
+                {jsonpath: "$['cache-control']", equals: 'max-age=0'},
+            ],
+        });
+        await vu.get('/headers', {name: 'Nothing added', check: [{not: {jsonpath: "$['if-none-match']"}}, {not: {jsonpath: "$['if-modified-since']"}}]});
+        "#,
+    );
+    let summary = run("as-recorded", &single(&server(), main, once(3)), options());
     assert_eq!(summary.errors(), 0, "{summary}");
     for name in ["Tag without validator", "Tag again without validator", "Tag with validator", "Fresh", "Fresh again", "Headers as written", "Nothing added"] {
         assert_eq!(count(&summary, Kind::Request, name), (3, 0), "{name}\n{summary}");
@@ -505,17 +390,18 @@ tests:
 /// The browser-cache settings were removed; a plan that still has one says what to do.
 #[test]
 fn removed_cache_settings_fail_with_a_clear_message() {
+    let step = |request: Value| json!({"steps": [{"request": request}]});
     let plans = [
-        ("profiles.local.http.cache", "profiles:\n  local:\n    http: {baseUrl: http://x.test, cache: true}\nflows:\n  main:\n    steps:\n      - request: {path: /}\n", "cache"),
-        ("profiles.local.http.cacheExpires", "profiles:\n  local:\n    http: {baseUrl: http://x.test, cacheExpires: false}\nflows:\n  main:\n    steps:\n      - request: {path: /}\n", "cacheExpires"),
-        ("flows.main.overrides.http.cache", "profiles:\n  local:\n    http: {baseUrl: http://x.test}\nflows:\n  main:\n    overrides: {http: {cache: true}}\n    steps:\n      - request: {path: /}\n", "cache"),
-        ("flows.main.overrides.http.cacheExpires", "profiles:\n  local:\n    http: {baseUrl: http://x.test}\nflows:\n  main:\n    overrides: {http: {cacheExpires: true}}\n    steps:\n      - request: {path: /}\n", "cacheExpires"),
-        ("flows.main.steps[0].request.cache", "profiles:\n  local:\n    http: {baseUrl: http://x.test}\nflows:\n  main:\n    steps:\n      - request: {path: /, cache: false}\n", "cache"),
-        ("flows.main.steps[0].request.cacheExpires", "profiles:\n  local:\n    http: {baseUrl: http://x.test}\nflows:\n  main:\n    steps:\n      - request: {path: /, cacheExpires: false}\n", "cacheExpires"),
+        ("profiles.local.http.cache", json!({"local": {"http": {"baseUrl": "http://x.test", "cache": true}}}), step(json!({"path": "/"})), "cache"),
+        ("profiles.local.http.cacheExpires", json!({"local": {"http": {"baseUrl": "http://x.test", "cacheExpires": false}}}), step(json!({"path": "/"})), "cacheExpires"),
+        ("flows.main.overrides.http.cache", json!({"local": {"http": {"baseUrl": "http://x.test"}}}), json!({"overrides": {"http": {"cache": true}}, "steps": [{"request": {"path": "/"}}]}), "cache"),
+        ("flows.main.overrides.http.cacheExpires", json!({"local": {"http": {"baseUrl": "http://x.test"}}}), json!({"overrides": {"http": {"cacheExpires": true}}, "steps": [{"request": {"path": "/"}}]}), "cacheExpires"),
+        ("flows.main.steps[0].request.cache", json!({"local": {"http": {"baseUrl": "http://x.test"}}}), step(json!({"path": "/", "cache": false})), "cache"),
+        ("flows.main.steps[0].request.cacheExpires", json!({"local": {"http": {"baseUrl": "http://x.test"}}}), step(json!({"path": "/", "cacheExpires": false})), "cacheExpires"),
     ];
-    for (place, body, key) in plans {
-        let yaml = format!("version: 3\nname: Old\n{body}tests:\n  one: {{duration: 1s, flows: [{{flow: main, loops: 1}}]}}\n");
-        let loaded = bt_plan::check_text(std::path::Path::new("/tmp/bt-removed-cache.yaml"), &yaml);
+    for (place, profiles, flow, key) in plans {
+        let plan = json!({"version": 3, "name": "Old", "profiles": profiles, "flows": {"main": flow}, "tests": {"one": {"duration": "1s", "flows": [{"flow": "main", "loops": 1}]}}});
+        let loaded = bt_plan::from_json(std::path::Path::new("/tmp/bt-removed-cache.json"), &plan);
         let expected = format!("`{key}` was removed: BreakTest no longer emulates a browser cache; delete this key");
         let found = loaded.diagnostics.iter().find(|d| d.severity == bt_plan::Severity::Error && d.message == expected);
         let found = found.unwrap_or_else(|| panic!("{place}: no clear error; got {:?}", loaded.diagnostics));
@@ -528,7 +414,7 @@ fn csv_contains_every_request_and_transaction() {
     let path = std::env::temp_dir().join(format!("bt-csv-e2e-{}-{}.csv", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
     let mut opts = options();
     opts.csv = Some(path.clone());
-    let summary = run("csv-results", &SHOP.replace("BASE", &server()), opts);
+    let summary = run("csv-results", &shop(&server()), opts);
     let count: u64 = summary.entries.values().map(|entry| entry.count).sum();
     assert_eq!(summary.csv_written.as_ref().unwrap().as_ref().unwrap(), &count);
     let contents = std::fs::read_to_string(&path).unwrap();
@@ -539,172 +425,119 @@ fn csv_contains_every_request_and_transaction() {
 }
 
 #[test]
-fn header_groups_merge_in_order_case_insensitively_before_request_headers() {
-    let yaml=r#"version: 3
-name: Header precedence
-profiles:
-  local:
-    http: {baseUrl: BASE}
-    headers: {X-Shared: default, X-Default: retained}
-shared:
-  headers:
-    first: {x-shared: first, X-First: retained}
-    last: {X-SHARED: last}
-flows:
-  main:
-    steps:
-      - request:
-          name: Group order
-          path: /headers
-          useHeaders: [first, last]
-          assert: [{jsonpath: '$["x-shared"]', equals: last}, {jsonpath: '$["x-default"]', equals: retained}, {jsonpath: '$["x-first"]', equals: retained}]
-      - request:
-          name: Request override
-          path: /headers
-          useHeaders: [last, first]
-          headers: {x-SHARED: request}
-          assert: [{jsonpath: '$["x-shared"]', equals: request}]
-tests:
-  smoke:
-    duration: 30s
-    flows: [{flow: main, loops: 1}]
-"#;
-    let summary=run("header-order",&yaml.replace("BASE",&server()),options());
-    assert_eq!(summary.requests(),2);
-    assert_eq!(summary.errors(),0);
+fn profile_headers_merge_case_insensitively_before_request_headers() {
+    let main = common::flow(
+        r#"
+        await vu.get('/headers', {name: 'Profile headers', check: [{jsonpath: '$["x-shared"]', equals: 'default'}, {jsonpath: '$["x-default"]', equals: 'retained'}]});
+        await vu.get('/headers', {name: 'Request override', headers: {'x-SHARED': 'request'}, check: [{jsonpath: '$["x-shared"]', equals: 'request'}, {jsonpath: '$["x-default"]', equals: 'retained'}]});
+        "#,
+    );
+    let mut plan = single(&server(), main, once(1));
+    plan["profiles"]["local"]["headers"] = json!({"X-Shared": "default", "X-Default": "retained"});
+    let summary = run("header-order", &plan, options());
+    assert_eq!(summary.requests(), 2);
+    assert_eq!(summary.errors(), 0);
 }
 
 #[test]
-fn runtime_think_time_waits_in_runs_but_not_validation() {
-    let yaml = format!(r#"
-version: 3
-name: Dynamic delay
-flows:
-  main:
-    steps:
-      - set: {{pause: '120'}}
-      - think: '${{pause}}ms'
-      - request: {{name: After pause, url: '{}/api/home'}}
-tests:
-  test:
-    duration: 30s
-    flows: [{{flow: main, loops: 1}}]
-"#, server());
-    let summary = run("dynamic-delay", &yaml, options());
+fn runtime_sleep_waits_in_runs_but_not_validation() {
+    let base = server();
+    let main = common::flow("await vu.sleep(vu.vars.pause + 'ms');\nawait vu.get('/api/home', {name: 'After pause'});");
+    let plan = |pause: &str, unit: bool| {
+        let main = if unit { main.clone() } else { common::flow("await vu.sleep(vu.vars.pause);\nawait vu.get('/api/home', {name: 'After pause'});") };
+        let mut plan = single(&base, main, once(1));
+        plan["profiles"]["local"]["variables"] = json!({"pause": pause});
+        plan
+    };
+    let summary = run("dynamic-delay", &plan("120", true), options());
     assert_eq!(count(&summary, Kind::Request, "After pause"), (1, 0));
     assert!(summary.elapsed.as_millis() >= 120);
     // A very long duration makes accidental sleeping during validation apparent.
-    let validation = yaml.replace("pause: '120'", "pause: '3600000'");
-    let summary = run("dynamic-delay-validation", &validation, Options { validate: true, ..options() });
+    let summary = run("dynamic-delay-validation", &plan("3600000", true), Options { validate: true, ..options() });
     assert_eq!(count(&summary, Kind::Request, "After pause"), (1, 0));
     assert!(summary.elapsed.as_secs() < 10);
-    let invalid = yaml.replace("pause: '120'", "pause: invalid");
-    let summary = run("dynamic-delay-invalid", &invalid, options());
-    assert_eq!(count(&summary, Kind::Request, "Think time"), (1, 1));
+    // An invalid duration fails the iteration before the request.
+    let summary = run("dynamic-delay-invalid", &plan("invalid", true), options());
+    assert_eq!(summary.script_errors, 1, "{summary}");
     assert!(!summary.entries.contains_key(&(Kind::Request, "After pause".into())));
-    // The failure names the template and what it became.
-    let unitless = yaml.replace("pause: '120'", "pause: '5'").replace("'${pause}ms'", "'${pause}'");
-    let summary = run("dynamic-delay-unitless", &unitless, options());
-    let reasons = &summary.entries[&(Kind::Request, "Think time".to_owned())].reasons;
-    assert!(reasons.keys().any(|r| r.contains("`${pause}` = `5`") && r.contains("needs a unit, e.g. 5s")), "{reasons:?}");
-    // A validation run that skips pauses does not evaluate them, so a bad value cannot fail it.
-    let summary = run("dynamic-delay-invalid-validation", &unitless, Options { validate: true, ..options() });
-    assert_eq!(count(&summary, Kind::Request, "After pause"), (1, 0));
-    assert!(!summary.entries.contains_key(&(Kind::Request, "Think time".into())));
+    // The failure says what is wrong with the value.
+    let summary = run("dynamic-delay-unitless", &plan("5", false), options());
+    assert_eq!(summary.script_errors, 1, "{summary}");
+    assert!(!summary.entries.contains_key(&(Kind::Request, "After pause".into())));
+    // A validation run skips pauses but still checks their durations (unlike the old think
+    // step, which did not evaluate them), so a bad value fails it too.
+    let summary = run("dynamic-delay-invalid-validation", &plan("5", false), Options { validate: true, ..options() });
+    assert_eq!(summary.script_errors, 1, "{summary}");
+    assert!(!summary.entries.contains_key(&(Kind::Request, "After pause".into())));
 }
 
 #[test]
 fn native_extractors_and_brotli_need_no_javascript() {
-    let yaml=r#"version: 3
-name: Native extraction
-flows:
-  main:
-    steps:
-      - request:
-          url: BASE/native-extract
-          extract:
-            state: {regex: '[?&]state=([^&\s]+)', source: responseHeaders}
-            hidden: {css: 'input[name="state"]', group: value}
-            tickets: {css: '.ticket', match: all}
-      - request:
-          url: BASE/brotli
-          extract: {token: {jsonpath: $.token}}
-          assert: [{contains: brotli-decoded}]
-      - request:
-          name: Extracted values
-          url: BASE/headers
-          headers: {X-State: '${state}', X-Hidden: '${hidden}', X-Token: '${token}'}
-          assert:
-            - {jsonpath: '$["x-state"]', equals: abc123}
-            - {jsonpath: '$["x-hidden"]', equals: 'html&value'}
-            - {jsonpath: '$["x-token"]', equals: brotli-decoded}
-tests:
-  test: {duration: 30s, flows: [{flow: main, loops: 1}]}
-"#;
-    let summary=run("native-extraction",&yaml.replace("BASE",&server()),options());
-    assert_eq!(summary.requests(),3);assert_eq!(summary.errors(),0);
+    let main = common::flow(
+        r#"
+        await vu.get('/native-extract', {extract: {
+            state: {regex: '[?&]state=([^&\\s]+)', from: 'headers'},
+            hidden: {css: 'input[name="state"]', group: 'value'},
+            tickets: {css: '.ticket', which: 'all'},
+        }});
+        await vu.get('/brotli', {extract: {token: {jsonpath: '$.token'}}, check: {contains: 'brotli-decoded'}});
+        await vu.get('/headers', {
+            name: 'Extracted values',
+            headers: {'X-State': vu.vars.state, 'X-Hidden': vu.vars.hidden, 'X-Token': vu.vars.token},
+            check: [
+                {jsonpath: '$["x-state"]', equals: 'abc123'},
+                {jsonpath: '$["x-hidden"]', equals: 'html&value'},
+                {jsonpath: '$["x-token"]', equals: 'brotli-decoded'},
+            ],
+        });
+        "#,
+    );
+    let summary = run("native-extraction", &single(&server(), main, once(1)), options());
+    assert_eq!(summary.requests(), 3);
+    assert_eq!(summary.errors(), 0, "{summary}");
 }
 
 #[test]
-fn native_transaction_delay_and_pacing_exclude_waits_from_transaction_sample() {
-    let yaml=r#"version: 3
-name: Native timing
-flows:
-  main:
-    steps:
-      - set: {minimum: '100', maximum: '100'}
-      - think: {random: {min: '${minimum}ms', max: '${maximum}ms'}}
-      - transaction:
-          name: Timed
-          delay: 100ms
-          pacing: 300ms
-          steps: [{request: {url: BASE/api/home}}]
-tests:
-  test: {duration: 30s, flows: [{flow: main, loops: 1}]}
-"#;
-    let summary=run("native-transaction-timing",&yaml.replace("BASE",&server()),options());
-    assert_eq!(summary.errors(),0);assert!(summary.elapsed.as_millis()>=400);
-    let tx=&summary.entries[&(Kind::Transaction,"Timed".into())];
-    assert!(tx.times.max()<summary.elapsed.as_micros() as u64-150_000);
-    let summary=run("native-transaction-timing-validation",&yaml.replace("BASE",&server()).replace("100ms","1h").replace("300ms","2h"),Options{validate:true,..options()});
-    assert_eq!(summary.errors(),0);assert!(summary.elapsed.as_secs()<10);
+fn sleeps_around_a_transaction_are_not_part_of_its_sample() {
+    let base = server();
+    let plan = |wait: &str| {
+        let main = common::flow(&format!("await vu.sleep('{wait}');\nawait vu.transaction('Timed', async () => {{ await vu.get('/api/home'); }});\nawait vu.sleep({{random: {{min: '{wait}', max: '{wait}'}}}});"));
+        single(&base, main, once(1))
+    };
+    let summary = run("transaction-timing", &plan("200ms"), options());
+    assert_eq!(summary.errors(), 0, "{summary}");
+    assert!(summary.elapsed.as_millis() >= 400);
+    let tx = &summary.entries[&(Kind::Transaction, "Timed".into())];
+    assert!(tx.times.max() < summary.elapsed.as_micros() as u64 - 150_000);
+    let summary = run("transaction-timing-validation", &plan("1h"), Options { validate: true, ..options() });
+    assert_eq!(summary.errors(), 0);
+    assert!(summary.elapsed.as_secs() < 10);
 }
 
 #[test]
-fn templates_call_functions_and_evaluate_expressions() {
-    let yaml = r#"version: 3
-name: Template functions
-profiles:
-  local:
-    http: {baseUrl: BASE}
-flows:
-  main:
-    steps:
-      - set: {name: Anna, count: "2"}
-      - request:
-          name: Functions
-          path: /headers
-          headers:
-            X-Upper: "${upper(${name})}"
-            X-Nested: "${lower(${upper(a${name})})}-${upper('x, y')}"
-            X-Sum: "n=${= Number(vars.get('count')) + 1 }"
-          assert:
-            - {jsonpath: '$["x-upper"]', equals: ANNA}
-            - {jsonpath: '$["x-nested"]', equals: "aanna-X, Y"}
-            - {jsonpath: '$["x-sum"]', equals: "n=3"}
-tests:
-  smoke:
-    duration: 30s
-    flows: [{flow: main, loops: 2, stages: [{users: 2}]}]
-"#;
-    let summary = run("template-functions", &yaml.replace("BASE", &server()), options());
-    assert_eq!((summary.requests(), summary.errors()), (4, 0));
+fn profile_templates_call_functions() {
+    let main = common::flow(
+        r#"
+        await vu.get('/headers', {name: 'Functions', check: [
+            {jsonpath: '$["x-upper"]', equals: 'ANNA'},
+            {jsonpath: '$["x-nested"]', equals: 'aanna-X, Y'},
+        ]});
+        "#,
+    );
+    let plan = |upper: &str, upper_args: &str| {
+        let mut plan = single(&server(), main.clone(), json!({"duration": "30s", "flows": [{"flow": "main", "loops": 2, "stages": [{"users": 2}]}]}));
+        plan["profiles"]["local"]["variables"] = json!({"name": "Anna", "count": "2"});
+        plan["profiles"]["local"]["headers"] = json!({
+            "X-Upper": format!("${{{upper}(${{name}})}}"),
+            "X-Nested": format!("${{lower(${{upper(a${{name}})}})}}-${{upper({upper_args})}}"),
+        });
+        plan
+    };
+    let summary = run("template-functions", &plan("upper", "'x, y'"), options());
+    assert_eq!((summary.requests(), summary.errors()), (4, 0), "{summary}");
 
     // An unknown function and a wrong argument count are reported by the checker.
-    let bad = yaml.replace("${upper(${name})}", "${nope(1)}").replace("${upper('x, y')}", "${upper()}");
-    let dir = std::env::temp_dir().join(format!("bt-template-check-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let loaded = bt_plan::check_text(&dir.join("plan.yaml"), &bad);
+    let loaded = bt_plan::from_json(&common::temp_dir("template-check").join("plan.json"), &plan("nope", ""));
     let messages: Vec<String> = loaded.diagnostics.iter().map(|d| d.to_string()).collect();
     assert!(messages.iter().any(|m| m.contains("`nope` is not a function")), "{messages:?}");
     assert!(messages.iter().any(|m| m.contains("`upper` takes 1 argument")), "{messages:?}");

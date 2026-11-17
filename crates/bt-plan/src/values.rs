@@ -1,4 +1,4 @@
-//! Value files of a profile: a YAML, JSON or XML file whose values become variables.
+//! Value files of a profile: a JSON or XML file whose values become variables.
 
 use serde_json::Value;
 use std::path::Path;
@@ -6,8 +6,8 @@ use std::path::Path;
 /// What a file named in a profile's `files` is, by its extension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// `.yaml`, `.yml`, `.json`: a mapping of values.
-    Yaml,
+    /// `.json`: a mapping of values.
+    Json,
     /// `.xml`: the elements under the root.
     Xml,
     /// `.csv`: a data source.
@@ -17,11 +17,25 @@ pub enum Kind {
 pub fn kind(path: &str) -> Option<Kind> {
     let extension = Path::new(path).extension()?.to_str()?.to_ascii_lowercase();
     match extension.as_str() {
-        "yaml" | "yml" | "json" => Some(Kind::Yaml),
+        "json" => Some(Kind::Json),
         "xml" => Some(Kind::Xml),
         "csv" => Some(Kind::Csv),
         _ => None,
     }
+}
+
+/// Why a profile file named `path` cannot be read, when its extension is not one of a value
+/// file or a CSV file.
+pub fn unsupported(path: &str) -> Option<String> {
+    if kind(path).is_some() {
+        return None;
+    }
+    let extension = Path::new(path).extension().and_then(|x| x.to_str()).unwrap_or_default().to_ascii_lowercase();
+    Some(if matches!(extension.as_str(), "yaml" | "yml") {
+        format!("profile file `{path}` is a YAML file; YAML is no longer supported: write the values as JSON (`.json`)")
+    } else {
+        format!("profile file `{path}` is not a `.json`, `.xml` or `.csv` file; for a CSV file with another extension write `{{file: {path}}}`")
+    })
 }
 
 /// Reads a value file (from the archive the plan is in, or from disk) into variables, in the
@@ -34,8 +48,11 @@ pub fn read(path: &Path) -> Result<Vec<(String, String)>, String> {
         let document = roxmltree::Document::parse(&text).map_err(|e| format!("is not valid XML: {e}"))?;
         elements(document.root_element(), "", &mut out)?;
     } else {
-        let source = crate::source::Source::parse(&text).map_err(|e| format!("is not valid YAML: line {}, column {}: {}", e.line, e.column, e.message))?;
-        match &source.value {
+        if kind(&path.to_string_lossy()) != Some(Kind::Json) {
+            return Err("is not a `.json` or `.xml` value file".into());
+        }
+        let value: Value = if text.trim().is_empty() { Value::Null } else { serde_json::from_str(&text).map_err(|e| format!("is not valid JSON: {e}"))? };
+        match &value {
             Value::Object(map) => mapping(map, "", &mut out)?,
             // An empty file sets nothing.
             Value::Null => {}
@@ -94,11 +111,19 @@ mod tests {
     }
 
     #[test]
-    fn yaml_and_json_flatten_nested_mappings() {
+    fn json_flattens_nested_mappings() {
         let expected = pairs(&[("baseUrl", "https://acc.example.com"), ("db.host", "db1"), ("db.port", "5432"), ("debug", "true"), ("empty", "")]);
-        assert_eq!(read_text("a.yaml", "baseUrl: https://acc.example.com\ndb:\n  host: db1\n  port: 5432\ndebug: true\nempty:\n").unwrap(), expected);
         assert_eq!(read_text("a.json", r#"{"baseUrl": "https://acc.example.com", "db": {"host": "db1", "port": 5432}, "debug": true, "empty": null}"#).unwrap(), expected);
-        assert_eq!(read_text("empty.yml", "").unwrap(), Vec::new());
+        assert_eq!(read_text("empty.json", "").unwrap(), Vec::new());
+    }
+
+    #[test]
+    fn yaml_value_files_are_refused() {
+        assert_eq!(kind("env/acc.yaml"), None);
+        assert_eq!(kind("env/acc.YML"), None);
+        assert!(unsupported("env/acc.yaml").unwrap().contains("YAML is no longer supported"));
+        assert!(unsupported("env/acc.txt").unwrap().contains("not a `.json`, `.xml` or `.csv` file"));
+        assert_eq!(unsupported("env/acc.json"), None);
     }
 
     #[test]
@@ -109,12 +134,12 @@ mod tests {
 
     #[test]
     fn lists_repeats_and_broken_files_are_refused() {
-        assert!(read_text("list.yaml", "hosts: [a, b]\n").unwrap_err().contains("holds a list at `hosts`"));
-        assert!(read_text("top.yaml", "- a\n").unwrap_err().contains("mapping"));
-        assert!(read_text("bad.yaml", "a: [\n").unwrap_err().contains("not valid YAML"));
+        assert!(read_text("list.json", r#"{"hosts": ["a", "b"]}"#).unwrap_err().contains("holds a list at `hosts`"));
+        assert!(read_text("top.json", r#"["a"]"#).unwrap_err().contains("mapping"));
+        assert!(read_text("bad.json", "{\"a\": [").unwrap_err().contains("not valid JSON"));
         assert!(read_text("bad.xml", "<env><a></env>").unwrap_err().contains("not valid XML"));
         assert!(read_text("twice.xml", "<env><a>1</a><a>2</a></env>").unwrap_err().contains("more than once"));
-        assert!(read(Path::new("/nonexistent/bt/values.yaml")).unwrap_err().contains("cannot be read"));
+        assert!(read(Path::new("/nonexistent/bt/values.json")).unwrap_err().contains("cannot be read"));
         assert_eq!(kind("data/users.CSV"), Some(Kind::Csv));
         assert_eq!(kind("data/users.txt"), None);
     }

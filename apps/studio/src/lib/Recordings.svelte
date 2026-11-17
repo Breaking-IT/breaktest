@@ -2,7 +2,8 @@
   // The store of recordings against the plan: recordings nothing uses, ids that are shared
   // by copies, and ids without a recording.
   import type { Backend } from "./backend";
-  import { dropRecId, recIds, type RecordedStatus } from "./recorded";
+  import type { RecordedStatus } from "./recorded";
+  import { dropRequestId, requestIds } from "./typescript-plan";
 
   let { api, plan, buffers, text, fileName, onEdit, onClose }: {
     api: Backend; plan: string;
@@ -28,7 +29,7 @@
   const size = (bytes: number) => (bytes < 1024 ? `${bytes} B` : bytes < 1048576 ? `${(bytes / 1024).toFixed(1)} KiB` : `${(bytes / 1048576).toFixed(1)} MiB`);
   const total = $derived(status ? status.stored.reduce((sum, [, bytes]) => sum + bytes, 0) : 0);
   const sizes = $derived(new Map(status?.stored ?? []));
-  const here = $derived.by(() => { try { return recIds(text); } catch { return []; } });
+  const here = $derived.by(() => { try { return requestIds(text); } catch { return []; } });
   const usesHere = (id: string) => here.filter((used) => used === id).length;
 
   async function clean() {
@@ -45,7 +46,7 @@
   }
 
   function giveUp(id: string, keepFirst: boolean) {
-    try { onEdit(dropRecId(text, id, keepFirst)); message = `Took id ${id} off ${keepFirst ? "the copies" : "the request"} in ${fileName}.`; } catch (error) { message = String(error); }
+    try { onEdit(dropRequestId(text, id, keepFirst)); message = `Took id ${id} off ${keepFirst ? "the copies" : "the request"} in ${fileName}.`; } catch (error) { message = String(error); }
   }
 </script>
 

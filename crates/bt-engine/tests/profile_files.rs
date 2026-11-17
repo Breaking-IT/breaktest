@@ -1,5 +1,5 @@
-//! Profiles with files: value files (YAML, JSON, XML) set variables when a user starts, CSV
-//! files give every iteration its next row.
+//! Profiles with files: value files (JSON, XML) set variables when a user starts, CSV
+//! files give every iteration its next row. The plans are TypeScript projects.
 use bt_engine::Options;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -48,64 +48,82 @@ fn write(dir: &Path, name: &str, contents: impl AsRef<[u8]>) {
     std::fs::write(path, contents).unwrap();
 }
 
-/// A plan whose default profile takes its base URL and names from value files and its users
-/// and orders from CSV files; the profile `plain` has no files.
+// The profile's `baseUrl` is literal: a `${baseUrl}` template there is no longer filled from the
+// profile's files.
+const MANIFEST: &str = r#"
+import {defineProject, flow} from 'breaktest';
+
+export const prepare = flow({name: 'prepare'}, async vu => {
+    await vu.get(`/prepare/${vu.vars.name}/${vu.vars.order}`, {name: 'Prepare'});
+});
+
+export const main = flow({
+    name: 'main',
+    setup: async vu => {
+        await vu.get(`/login/${vu.vars.name}/${vu.vars.order}`, {name: 'Login'});
+    },
+}, async vu => {
+    await vu.get(`/${vu.vars.env}/${vu.vars['db.host']}/${vu.vars.name}/${vu.vars.order}/${vu.vars.raw}`, {name: 'Order', headers: {'X-Key': vu.vars.key}});
+});
+
+export default defineProject({
+    name: 'Profile files',
+    profiles: {
+        acceptance: {
+            default: true,
+            http: {baseUrl: 'BASE'},
+            variables: {env: 'acc', key: '${region}-${db.port}-${limits.orders}-${cdn.host}'},
+            files: [
+                'env/acceptance.json',
+                'env/more.json',
+                'env/region.xml',
+                'data/users.csv',
+                {file: 'data/orders.csv', sharing: 'user', onEnd: 'stopUser'},
+            ],
+        },
+        plain: {
+            http: {baseUrl: 'BASE'},
+            variables: {baseUrl: 'BASE', env: 'plain', 'db.host': 'none', name: 'nobody', order: 'none', key: 'none', raw: 'none'},
+        },
+    },
+    tests: {
+        run: {setup: [prepare], duration: '30s', flows: [{flow: main, loops: 5}]},
+    },
+});
+"#;
+
+/// A TypeScript project whose default profile takes its names from value files and
+/// its users and orders from CSV files; the profile `plain` has no files. Returns its folder.
 fn plan(base: &str) -> PathBuf {
     let dir = folder("plan");
-    write(&dir, "env/acceptance.yaml", format!("baseUrl: '{base}'\nenv: from-file\ndb:\n  host: db1\n  port: 5432\nraw: '${{env}}'\n"));
+    write(&dir, "env/acceptance.json", serde_json::json!({"baseUrl": base, "env": "from-file", "db": {"host": "db1", "port": 5432}, "raw": "${env}"}).to_string());
     write(&dir, "env/more.json", r#"{"limits": {"orders": 3}}"#);
     write(&dir, "env/region.xml", "<settings>\n  <region>eu</region>\n  <cdn><host>cdn1</host></cdn>\n</settings>\n");
     write(&dir, "data/users.csv", "name,password\nann,a1\nbob,b1\n");
     write(&dir, "data/orders.csv", "order\no1\no2\no3\n");
-    write(
-        &dir,
-        "plan.yaml",
-        format!(
-            r#"version: 3
-name: Profile files
-profiles:
-  acceptance:
-    default: true
-    http: {{baseUrl: '${{baseUrl}}'}}
-    variables: {{env: acc, key: '${{region}}-${{db.port}}-${{limits.orders}}-${{cdn.host}}'}}
-    files:
-      - env/acceptance.yaml
-      - env/more.json
-      - env/region.xml
-      - data/users.csv
-      - {{file: data/orders.csv, sharing: user, onEnd: stopUser}}
-  plain:
-    http: {{baseUrl: '${{baseUrl}}'}}
-    variables: {{baseUrl: '{base}', env: plain, db.host: none, name: nobody, order: none, key: none, raw: none}}
-flows:
-  prepare:
-    steps:
-      - request: {{name: Prepare, path: '/prepare/${{name}}/${{order}}'}}
-  main:
-    setup:
-      - request: {{name: Login, path: '/login/${{name}}/${{order}}'}}
-    steps:
-      - request: {{name: Order, path: '/${{env}}/${{db.host}}/${{name}}/${{order}}/${{raw}}', headers: {{X-Key: '${{key}}'}}}}
-tests:
-  run:
-    setup: [prepare]
-    duration: 30s
-    flows: [{{flow: main, loops: 5}}]
-"#
-        ),
-    );
-    dir.join("plan.yaml")
+    write(&dir, "breaktest.config.ts", MANIFEST.replace("BASE", base));
+    dir
 }
 
-fn run(plan: &Path, profile: Option<&str>) -> bt_engine::Summary {
-    let loaded = bt_plan::check(plan);
+/// The project as a loaded plan: TypeScript evaluated as `bt` does.
+fn resolve(dir: &Path) -> bt_plan::Loaded {
+    let project = bt_plan::typescript::prepare(dir).unwrap_or_else(|e| panic!("{e:?}"));
+    let json = bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    let loaded = project.resolve(&json).unwrap_or_else(|e| panic!("{e:?}"));
     assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
-    let program = bt_engine::compile_for(&loaded, &bt_engine::Target { test: Some("run"), profile, validate: false }).unwrap_or_else(|e| panic!("{e:?}"));
-    assert!(program.scripts.is_empty(), "profile files must not load V8");
+    loaded
+}
+
+fn run_loaded(loaded: &bt_plan::Loaded, profile: Option<&str>) -> bt_engine::Summary {
+    let program = bt_engine::compile_for(loaded, &bt_engine::Target { test: Some("run"), profile, validate: false }).unwrap_or_else(|e| panic!("{e:?}"));
     let options = Options { test: Some("run".into()), workers: Some(1), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None };
     let summary = bt_engine::run(Arc::new(program), &options).unwrap();
     assert_eq!(summary.errors(), 0, "{summary}");
     summary
+}
+
+fn run(dir: &Path, profile: Option<&str>) -> bt_engine::Summary {
+    run_loaded(&resolve(dir), profile)
 }
 
 const WITH_FILES: [&str; 5] = [
@@ -147,11 +165,16 @@ fn profile_files_are_packed_and_run_from_the_archive() {
     let (base, seen) = server();
     let plan = plan(&base);
     let archive = folder("out").join("plan.btz");
-    let options = bt_plan::pack::Options { output: Some(archive.clone()), engine: "test".into(), ..Default::default() };
-    let packed = bt_plan::pack::pack(&plan, &options).unwrap_or_else(|r| panic!("{r:?}"));
-    assert_eq!(packed.files, ["plan.yaml", "data/orders.csv", "data/users.csv", "env/acceptance.yaml", "env/more.json", "env/region.xml"]);
-    // Nothing of the plan folder is left: everything must come from the archive.
-    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
-    run(&archive, None);
+    let project = bt_plan::typescript::prepare(&plan).unwrap_or_else(|e| panic!("{e:?}"));
+    let json = bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    let packed = project.pack(&json, &archive).unwrap_or_else(|r| panic!("{r:?}"));
+    for file in ["data/orders.csv", "data/users.csv", "env/acceptance.json", "env/more.json", "env/region.xml"] {
+        assert!(packed.files.iter().any(|f| f == file), "{file} not packed: {:?}", packed.files);
+    }
+    // Nothing of the project folder is left: everything must come from the archive.
+    std::fs::remove_dir_all(&plan).unwrap();
+    let loaded = bt_plan::check(&archive);
+    assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
+    run_loaded(&loaded, None);
     assert_eq!(seen.lock().unwrap().len(), WITH_FILES.len());
 }

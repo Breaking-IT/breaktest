@@ -60,7 +60,7 @@ export function parseRate(value: unknown): number | null {
 
 function load(text: string): Document {
   const doc = parseDocument(text);
-  if (doc.errors.length) throw new Error("Fix the YAML syntax before editing the test.");
+  if (doc.errors.length) throw new Error("The form cannot be read. Select the step again.");
   return doc;
 }
 const out = (doc: Document) => writeYaml(doc);

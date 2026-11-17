@@ -5,9 +5,12 @@ use std::{
 pub fn load(file: Option<&Path>, overrides: &[String]) -> Result<HashMap<String, String>, String> {
     let mut result = HashMap::new();
     if let Some(file) = file {
+        if file.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("yaml") || x.eq_ignore_ascii_case("yml")) {
+            return Err(format!("{} is a YAML file; YAML is no longer supported: write the name/value mapping as JSON", file.display()));
+        }
         let text = std::fs::read_to_string(file)
             .map_err(|e| format!("cannot read parameters {}: {e}", file.display()))?;
-        result = parse(&text)?;
+        result = parse(&text).map_err(|e| format!("{}: {e}", file.display()))?;
     }
     for arg in overrides {
         let (k, v) = arg.split_once('=').ok_or("--param expects NAME=VALUE")?;
@@ -30,12 +33,10 @@ pub fn packed(loaded: &bt_plan::load::Loaded) -> Result<HashMap<String, String>,
 fn parse(text: &str) -> Result<HashMap<String, String>, String> {
     let mut result = HashMap::new();
     {
-        let source = bt_plan::source::Source::parse(text)
-            .map_err(|e| format!("parameters line {}: {}", e.line, e.message))?;
-        let values = source
-            .value
+        let value: serde_json::Value = serde_json::from_str(text).map_err(|e| format!("parameters are not valid JSON: {e}"))?;
+        let values = value
             .as_object()
-            .ok_or("parameters file must be a name/value mapping")?;
+            .ok_or("parameters file must be a JSON name/value mapping")?;
         for (k, v) in values {
             let v = match v {
                 serde_json::Value::String(s) => s.clone(),
@@ -50,6 +51,7 @@ fn parse(text: &str) -> Result<HashMap<String, String>, String> {
     }
     Ok(result)
 }
+/// The names `${param(...)}` reads in the plan.
 pub fn used(loaded: &bt_plan::load::Loaded) -> Vec<String> {
     use bt_plan::template::{Segment, parse};
     fn segments(items: &[Segment], out: &mut BTreeSet<String>) {
@@ -90,10 +92,8 @@ pub fn used(loaded: &bt_plan::load::Loaded) -> Vec<String> {
         }
     }
     let mut out = BTreeSet::new();
-    for f in &loaded.files {
-        if let Some(s) = &f.source {
-            walk(&s.value, &mut out);
-        }
+    if let Some(plan) = loaded.plan.as_ref().and_then(|plan| serde_json::to_value(plan).ok()) {
+        walk(&plan, &mut out);
     }
     out.into_iter().collect()
 }

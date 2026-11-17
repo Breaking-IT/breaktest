@@ -1,4 +1,4 @@
-//! Executes asynchronous JavaScript through the same native HTTP/check/report path as YAML.
+//! Executes a flow's asynchronous JavaScript through the native HTTP, check and report path.
 use super::*;
 use crate::script::{Extracted, FlowOps, FlowState, NativeResponse, Op, Resolver, Settle};
 use futures_util::stream::FuturesUnordered;
@@ -14,7 +14,7 @@ struct FlowCleanup<'a, 'p> {
 impl Drop for FlowCleanup<'_, '_> {
     fn drop(&mut self) {
         if let Ok(mut engine) = self.engine.try_borrow_mut() {
-            engine.flow_close(&self.vu, &self.user.script_call(None, None, None), self.ops);
+            engine.flow_close(&self.vu, &self.user.script_call(), self.ops);
         }
     }
 }
@@ -50,7 +50,7 @@ impl<'p> User<'p> {
                 flow.phase
             },
             callback.as_ref(),
-            &self.script_call(None, None, None),
+            &self.script_call(),
             &mut instance.borrow_mut(),
             &ops,
         );
@@ -91,6 +91,10 @@ impl<'p> User<'p> {
         let mut reported_failure = false;
         let outcome = loop {
             if let Some(abort) = self.script_stop().or_else(|| self.interrupted()) {
+                if let Some(message) = ops.invalid.take() {
+                    self.recorder.borrow_mut().diagnostic("TypeScript flow", &format!("flow `{}`: {message}", flow.name), None);
+                    reported_failure = true;
+                }
                 stop = Some(abort);
             }
             if engine.borrow().flow_is_poisoned() {
@@ -143,7 +147,7 @@ impl<'p> User<'p> {
                             engine.borrow_mut().flow_resume(
                                 resolver,
                                 Settle::Reject("ScopeClosedError".into()),
-                                &self.script_call(None, None, None),
+                                &self.script_call(),
                                 &ops,
                             );
                             continue;
@@ -151,7 +155,7 @@ impl<'p> User<'p> {
                         let parent = instance.borrow().as_ref().unwrap().clone();
                         let child = engine.borrow_mut().flow_child(
                             &parent,
-                            &self.script_call(None, None, None),
+                            &self.script_call(),
                             &ops,
                         );
                         waiting.push(Box::pin(async move {
@@ -229,7 +233,7 @@ impl<'p> User<'p> {
                             engine.borrow_mut().flow_resume(
                                 resolver,
                                 Settle::Reject("ScopeClosedError: flow stopped".into()),
-                                &self.script_call(None, None, None),
+                                &self.script_call(),
                                 &ops,
                             );
                             continue;
@@ -259,7 +263,7 @@ impl<'p> User<'p> {
                             engine.borrow_mut().flow_resume(
                                 resolver,
                                 Settle::Reject("ScopeClosedError: flow stopped".into()),
-                                &self.script_call(None, None, None),
+                                &self.script_call(),
                                 &ops,
                             );
                             continue;
@@ -310,7 +314,7 @@ impl<'p> User<'p> {
                                 let keep=shape.request.response==Some(bt_plan::model::ResponsePolicy::Keep);
                                 if keep&&response.body.len()>16*1024*1024{problems.push("retained response exceeds 16 MiB limit".into());}
                                 let native=NativeResponse{ok:problems.is_empty(),latency:response.latency.as_secs_f64()*1000.0,size:response.received,status:response.status,duration:response.elapsed.as_secs_f64()*1000.0,headers:crate::script::FlatHeaders::new(&response.headers),body:(keep&&response.body.len()<=16*1024*1024).then(||response.body.clone()),extracted};
-                                match engine.borrow_mut().flow_response(native,after.as_ref(),&self.script_call(None,None,None),ops,problems){Ok(h)=>handle=Some(h),Err(e)=>problems.push(e)}
+                                match engine.borrow_mut().flow_response(native,after.as_ref(),&self.script_call(),ops,problems){Ok(h)=>handle=Some(h),Err(e)=>problems.push(e)}
                                 sample_failed=!problems.is_empty();
                                 after.as_ref().map(|_|hook_started.elapsed())
                             };
@@ -417,7 +421,7 @@ impl<'p> User<'p> {
             engine.borrow_mut().flow_resume(
                 resolver,
                 value,
-                &self.script_call(None, None, None),
+                &self.script_call(),
                 &ops,
             );
         };
@@ -1031,9 +1035,6 @@ impl<'p> User<'p> {
                 Some(v) => Some(serde_json::from_value(v.clone()).map_err(|e| e.to_string())?),
                 None => t.version,
             },
-            before: Vec::new(),
-            fill_after: 0,
-            after: Vec::new(),
         };
         Ok(Shape {
             request,

@@ -164,7 +164,7 @@ mod tests {
     #[test]
     fn restart_restores_transcript_and_exact_provider_sessions() {
         let f = Fixture::new();
-        let plan = f.plan("plan.yaml");
+        let plan = f.plan("breaktest.config.ts");
         for agent in ["codex", "claude"] {
             save(
                 &plan,
@@ -180,12 +180,12 @@ mod tests {
             assert_eq!(restored.turns[0]["text"], "**Reply**");
             assert_eq!(restored.turns[0]["prompt"], "Remember cobalt");
         }
-        assert!(load(&f.plan("other.yaml"), "codex").unwrap().is_none());
+        assert!(load(&f.plan("other.ts"), "codex").unwrap().is_none());
     }
     #[test]
     fn interrupted_reply_becomes_stopped_but_session_survives() {
         let f = Fixture::new();
-        let plan = f.plan("plan.yaml");
+        let plan = f.plan("breaktest.config.ts");
         save(
             &plan,
             "codex",
@@ -201,7 +201,7 @@ mod tests {
     #[test]
     fn new_chat_overwrites_checkpoint_and_corruption_is_reported() {
         let f = Fixture::new();
-        let plan = f.plan("plan.yaml");
+        let plan = f.plan("breaktest.config.ts");
         save(&plan, "claude", &Some("old".into()), &[turn("completed")]).unwrap();
         save(&plan, "claude", &None, &[]).unwrap();
         let h = load(&plan, "claude").unwrap().unwrap();
@@ -217,7 +217,7 @@ mod tests {
     fn history_is_private_and_symlink_directories_are_refused() {
         use std::os::unix::fs::{PermissionsExt, symlink};
         let f = Fixture::new();
-        let plan = f.plan("plan.yaml");
+        let plan = f.plan("breaktest.config.ts");
         save(&plan, "codex", &None, &[]).unwrap();
         assert_eq!(
             fs::metadata(location(&plan, "codex", false).unwrap())
@@ -229,11 +229,11 @@ mod tests {
         );
         assert!(f.0.join(".bt/.gitignore").exists());
         symlink(
-            f.0.join(".bt/chats/plan.yaml"),
-            f.0.join(".bt/chats/other.yaml"),
+            f.0.join(".bt/chats/breaktest.config.ts"),
+            f.0.join(".bt/chats/other.ts"),
         )
         .unwrap();
-        assert!(load(&f.plan("other.yaml"), "codex").is_err());
-        assert!(save(&f.plan("other.yaml"), "codex", &None, &[]).is_err());
+        assert!(load(&f.plan("other.ts"), "codex").is_err());
+        assert!(save(&f.plan("other.ts"), "codex", &None, &[]).is_err());
     }
 }

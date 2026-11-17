@@ -96,6 +96,7 @@ pub fn serve(path: &Path, port: u16, open: bool) -> Result<(), String> {
     } else {
         input.parent().unwrap().to_path_buf()
     };
+    bt_plan::load::refuse_legacy(&input)?;
     let plan = bt_plan::load::resolve(&input);
     if !ASSETS.iter().any(|(name, _)| *name == "index.html") {
         return Err("Studio assets are missing; build apps/studio before compiling bt".into());
@@ -313,38 +314,15 @@ fn handle(mut stream: TcpStream, state: &Arc<State>) -> std::io::Result<()> {
 fn arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
     args[key].as_str().ok_or_else(|| format!("missing {key}"))
 }
-fn checked(loaded: bt_plan::Loaded) -> Value {
-    json!({"name":loaded.plan.as_ref().map(|p|&p.name),"diagnostics":loaded.diagnostics,
-        "outline":bt_plan::outline::outline(&loaded),"tests":loaded.plan.as_ref().map(|p|p.tests.keys().map(|k|(k,true)).collect::<Vec<_>>()).unwrap_or_default(),"root":loaded.root})
-}
 fn dispatch(state: &Arc<State>, command: &str, args: &Value) -> Result<Value, String> {
     // Serialize browser read/compare/write sequences across tabs.
-    let _files = if matches!(command, "save_plan" | "write_script" | "delete_file") {
+    let _files = if matches!(command, "save_plan" | "delete_file") {
         Some(state.files.lock().unwrap())
     } else {
         None
     };
     match command {
         "initial_path" => Ok(json!(state.path)),
-        "open_plan" => {
-            let path = state.path(arg(args, "path")?, false)?;
-            let path = bt_plan::load::resolve(&path);
-            let text = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-            Ok(json!({"path":path,"text":text,"checked":checked(bt_plan::check_text(&path,&text))}))
-        }
-        "check_files" => {
-            let path = state.path(arg(args, "plan")?, false)?;
-            let mut buffers = bt_plan::Buffers::new();
-            if let Some(values) = args["buffers"].as_object() {
-                for (key, value) in values {
-                    buffers.insert(
-                        state.path(key, true)?,
-                        value.as_str().ok_or("buffer must be text")?.into(),
-                    );
-                }
-            }
-            Ok(checked(bt_plan::check_buffers(&path, buffers)))
-        }
         "read_file" => Ok(json!(
             fs::read_to_string(state.path(arg(args, "path")?, false)?).map_err(|e| e.to_string())?
         )),
@@ -371,23 +349,6 @@ fn dispatch(state: &Arc<State>, command: &str, args: &Value) -> Result<Value, St
         "list_files" => {
             let root = state.path(arg(args, "dir")?, false)?;
             Ok(Value::Array(list_files(&root, &root, 0, &mut 5000)))
-        }
-        "read_script" | "write_script" => {
-            let plan = state.path(arg(args, "plan")?, false)?;
-            let candidate = plan.parent().unwrap().join(arg(args, "reference")?);
-            let path = state.path(&candidate.to_string_lossy(), command == "write_script")?;
-            if command == "read_script" {
-                return Ok(json!(fs::read_to_string(path).map_err(|e| e.to_string())?));
-            }
-            let current = fs::read_to_string(&path).ok();
-            if current.as_deref() != args["expected"].as_str() {
-                return Err("script changed on disk; reload before saving".into());
-            }
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            fs::write(&path, arg(args, "text")?).map_err(|e| e.to_string())?;
-            Ok(json!(path))
         }
         "start" => start(state, args),
         "stop" => {
@@ -484,7 +445,7 @@ fn dispatch(state: &Arc<State>, command: &str, args: &Value) -> Result<Value, St
                     .map_err(|e| e.to_string());
             }
             if command == "har_import_project" {
-                // A new flow of the open project, YAML or TypeScript, as the desktop app adds it.
+                // A new flow of the open TypeScript project, as the desktop app adds it.
                 let manifest = state.path(arg(args, "manifest")?, false)?;
                 let imported = bt_import::har_project::import(&path, &manifest, arg(args, "flow")?, options)?;
                 return serde_json::to_value(imported).map_err(|e| e.to_string());
@@ -563,26 +524,19 @@ fn dispatch(state: &Arc<State>, command: &str, args: &Value) -> Result<Value, St
                     ))
                 })
                 .collect::<Result<bt_plan::Buffers, String>>()?;
-            let (used, errors) = if bt_plan::typescript::is_typescript(&plan) {
-                match bt_plan::typescript::prepare_buffers(&plan, buffers) {
-                    Ok(project) => {
-                        let (used, dynamic) = project.recording_uses();
-                        (used, dynamic)
-                    }
-                    Err(_) => (vec![], true),
-                }
-            } else {
-                let loaded = bt_plan::check_buffers(&plan, buffers);
-                (
-                    loaded.rec_uses(),
-                    loaded.has_errors() || loaded.plan.is_none(),
-                )
+            bt_plan::load::refuse_legacy(&plan)?;
+            if !bt_plan::typescript::is_typescript(&plan) {
+                return Err(format!("{} is not a TypeScript project ({})", plan.display(), bt_plan::typescript::MANIFEST));
+            }
+            let (used, errors) = match bt_plan::typescript::prepare_buffers(&plan, buffers) {
+                Ok(project) => project.recording_uses(),
+                Err(_) => (vec![], true),
             };
             let status =
                 bt_recorder::recorded::status(&bt_recorder::recorded::dir_for(&plan), &used);
             if command == "recorded_clean" {
                 if errors {
-                    return Err("fix plan errors before cleaning recordings".into());
+                    return Err("fix project errors before cleaning recordings".into());
                 }
                 bt_recorder::recorded::remove(Path::new(&status.dir), &status.orphaned)?;
                 return Ok(json!(status.orphaned));

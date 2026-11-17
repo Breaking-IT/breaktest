@@ -85,6 +85,9 @@ pub struct FlowOps {
     /// when its flow starts, and extracted values of finished requests, before the request's
     /// promise settles and before its `after` runs.
     pub vars: RefCell<Vec<(String, Extracted)>>,
+    /// A mistake in the flow's code that no data can make right, such as a pause that is not
+    /// a duration: reported once whatever the flow does with the exception, and it ends the test.
+    pub invalid: RefCell<Option<String>>,
 }
 /// A value for `vu.vars` or `response.extracted`: a text, or every match of an extractor with
 /// `which: "all"`, which JavaScript sees as an array of strings.
@@ -578,7 +581,13 @@ pub(super) fn sleep_callback(
                 DELAYS.with(|kept| { let mut kept = kept.borrow_mut(); if kept.len() < 1024 { kept.insert(source, delay.clone()); } });
                 delay
             }
-            Err(error) => return host::throw(scope, &error),
+            Err(error) => {
+                // Not left to the flow: a `catch` or a `vu.retry` around it would hide it.
+                let message = format!("vu.sleep({source}): {error}");
+                ops.invalid.borrow_mut().get_or_insert_with(|| message.clone());
+                host::host(scope).stop.set(Some(Stop::Test));
+                return host::throw(scope, &message);
+            }
         },
     };
     let tx = index_arg(&args, 1);

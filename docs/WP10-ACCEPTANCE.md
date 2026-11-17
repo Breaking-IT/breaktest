@@ -1,3 +1,5 @@
+> Historical: written when bt had YAML plans; YAML support was removed on 2026-11-17.
+
 # WP10 acceptance: agents repair an imported Demo plan (2026-11-11)
 
 The "Done when" test from [PLAN-PARITY.md](PLAN-PARITY.md#wp10-ai-support) is: *with each of

@@ -1,3 +1,5 @@
+> Historical: written when bt had YAML plans; YAML support was removed on 2026-11-17.
+
 # WP9 Studio forms — 2026-11-11
 
 Base: `5be1110`. Branch: `codex/wp9-studio`.

@@ -8,15 +8,23 @@ fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
 }
 
-/// Imports a fixture, checks the plan and returns it as data with the report.
+/// Imports a fixture, checks the plan (with the files it names beside it) and returns it as
+/// data with the report.
 fn import(name: &str) -> (Value, bt_import::Imported) {
     let out = std::env::temp_dir().join(format!("bt-wp7-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&out);
-    let imported = bt_import::import(&fixture(name), &out).expect("import");
-    let loaded = bt_plan::check(&out.join("plan.yaml"));
+    let source = fixture(name);
+    let stem = source.file_stem().unwrap().to_string_lossy().into_owned();
+    let imported = bt_import::convert(&bt_import::jmx::read(&source).expect("a test plan"), source.parent(), &stem);
+    for (relative, bytes) in &imported.files {
+        let path = out.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+    let loaded = bt_plan::from_json(&out.join("plan.json"), &imported.plan);
     let errors: Vec<String> = loaded.diagnostics.iter().filter(|d| d.severity == bt_plan::Severity::Error).map(|d| d.to_string()).collect();
-    assert!(errors.is_empty(), "{}\n{}", errors.join("\n"), imported.yaml);
-    let plan = bt_plan::source::Source::parse(&imported.yaml).unwrap_or_else(|e| panic!("{}", e.message)).value;
+    assert!(errors.is_empty(), "{}\n{:#}", errors.join("\n"), imported.plan);
+    let plan = imported.plan.clone();
     let _ = std::fs::remove_dir_all(&out);
     (plan, imported)
 }
@@ -35,12 +43,12 @@ fn throughput_timers_become_rate_limits_and_timers_take_variables() {
     let (plan, imported) = import("throughput.jmx");
     let workload = &plan["tests"]["load"]["flows"][0];
     // At the top of the thread group: the whole workload's rate.
-    assert_eq!(workload["maxRate"], "120/min", "{}", imported.yaml);
+    assert_eq!(workload["maxRate"], "120/min", "{:#}", imported.plan);
     assert!(workload.get("rateScope").is_none());
     let steps = steps(&plan);
     // In a controller: one throttle at its start, the rate shared over its two samplers.
     let group = &steps[0]["group"]["steps"];
-    assert_eq!(group[0], json!({ "throttle": { "rate": "30/min", "scope": "user" } }), "{}", imported.yaml);
+    assert_eq!(group[0], json!({ "throttle": { "rate": "30/min", "scope": "user" } }), "{:#}", imported.plan);
     // In a sampler: a throttle right before it. 30 per 60 seconds is 30/min.
     assert_eq!(steps[1], json!({ "throttle": "30/min" }));
     assert_eq!(steps[2]["think"], json!({ "random": { "min": "${thinkBase}ms", "max": "${sum(${thinkBase},${thinkExtra})}ms" } }));
@@ -60,9 +68,9 @@ fn thread_groups_become_test_flows_with_delays_stages_and_open_models() {
     let test = &plan["tests"]["load"];
     assert_eq!(test["order"], "sequence", "Run Thread Groups consecutively");
     let workloads = test["flows"].as_array().unwrap();
-    let by_flow = |flow: &str| workloads.iter().find(|w| w["flow"] == flow).unwrap_or_else(|| panic!("no {flow} in {}", imported.yaml));
+    let by_flow = |flow: &str| workloads.iter().find(|w| w["flow"] == flow).unwrap_or_else(|| panic!("no {flow} in {:#}", imported.plan));
     // The hard stop: every schedule after the other, and an hour for the group that only loops.
-    assert_eq!(test["duration"], "1h24m30s", "{}", imported.yaml);
+    assert_eq!(test["duration"], "1h24m30s", "{:#}", imported.plan);
     // `${__P(users,4)}` writes its default; `bt run --users` overrides it as -J did. The group
     // ran for 120s: the last stage would hold until the test ends, so a stage without users
     // closes it.
@@ -80,12 +88,13 @@ fn thread_groups_become_test_flows_with_delays_stages_and_open_models() {
     // The error action is the flow's: JMeter goes on unless told otherwise, a flow stops its
     // iteration unless told otherwise. `stop` (start next loop) is the default and not written.
     assert_eq!(plan["flows"]["delayed"]["onError"], "continue");
-    assert!(plan["flows"]["stepped"].get("onError").is_none(), "{}", imported.yaml);
+    assert!(plan["flows"]["stepped"].get("onError").is_none(), "{:#}", imported.plan);
     // Written order: tests and profiles first, flows last; no `enabled`, no `model: closed`.
     assert_eq!(plan.as_object().unwrap().keys().collect::<Vec<_>>(), ["version", "name", "tests", "profiles", "flows"]);
     assert_eq!(plan["version"], 3);
-    for old in ["enabled", "model: closed", "workloads", "defaults", "onError: stop", "version: auto", "method: GET"] {
-        assert!(!imported.yaml.contains(old), "unexpected `{old}` in {}", imported.yaml);
+    let text = plan.to_string();
+    for old in ["\"enabled\"", "\"model\":\"closed\"", "\"workloads\"", "\"defaults\"", "\"onError\":\"stop\"", "\"version\":\"auto\"", "\"method\":\"GET\""] {
+        assert!(!text.contains(old), "unexpected `{old}` in {plan:#}");
     }
     for class in ["ThreadGroup", "OpenModelThreadGroup", "CustomThreadGroup"] {
         assert_eq!(tally(&imported, class).review, 0, "{class}: {:?}", imported.report.review);
@@ -111,7 +120,7 @@ fn assertions_keep_field_not_or_and_ignore_status() {
         { "status": ["1xx", "2xx", "3xx", "4xx", "5xx"] },
         { "size": { "min": 100 } },
         { "not": { "size": { "min": 0, "max": 0 } } },
-    ]), "{}", imported.yaml);
+    ]), "{:#}", imported.plan);
     let feed = &steps[1]["request"];
     // An XPath assertion is an XPath extractor that must find something.
     assert_eq!(feed["extract"]["assert_has_items"], json!({ "xpath": "//atom:entry", "namespaces": { "atom": "http://www.w3.org/2005/Atom" }, "required": true }));
@@ -156,7 +165,7 @@ fn controllers_foreach_while_index_weighted_include_and_conditions() {
     let each = bt_import::convert::loop_index_name("Each item");
     let poll = bt_import::convert::loop_index_name("Poll");
     // ForEach reads the list `which: all` wrote, and counts its index from 0.
-    assert_eq!(steps[1], json!({ "set": { &each: "-1" } }), "{}", imported.yaml);
+    assert_eq!(steps[1], json!({ "set": { &each: "-1" } }), "{:#}", imported.plan);
     assert_eq!(steps[2]["forEach"]["in"], "${id}");
     assert_eq!(steps[2]["forEach"]["as"], "item");
     assert_eq!(steps[2]["forEach"]["steps"][0], json!({ "set": { &each: format!("${{sum(${{{each}}},1)}}") } }));
@@ -182,7 +191,7 @@ fn counters_reset_each_iteration_and_user_parameters_are_set() {
     let (plan, imported) = import("data.jmx");
     let steps = steps(&plan);
     // A sharing key of its own is the plan's default: one position for everyone.
-    assert_eq!(steps[0]["csv"], json!({ "file": "data/customers.csv", "variables": ["email", "plan"] }), "{}", imported.yaml);
+    assert_eq!(steps[0]["csv"], json!({ "file": "data/customers.csv", "variables": ["email", "plan"] }), "{:#}", imported.plan);
     assert_eq!(steps[1], json!({ "set": { "currency": "EUR", "country": "NL" } }));
     let pages = &steps[2]["repeat"]["steps"];
     assert_eq!(pages[0]["counter"], json!({ "variable": "page", "perUser": true, "start": 1, "step": 1, "resetEachIteration": true }));

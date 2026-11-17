@@ -3,19 +3,17 @@ import { httpBackend } from "./http-backend.ts";
 // The Studio's link to the desktop shell. Inside Tauri it calls the Rust commands; in a plain
 // browser (for interface work with `pnpm dev`) it falls back to a small stand-in.
 
-import { parseDocument, isMap, isSeq, Document } from "yaml";
-import { recIds, type Recorded, type RecordedStatus, type Variable } from "./recorded.ts";
-import { largePlan } from "./large-plan.ts";
+import type { Recorded, RecordedStatus, Variable } from "./recorded.ts";
+import { requestIds } from "./typescript-plan.ts";
 import { streamValidation } from "./mock-validation.ts";
-import { parsed } from "./yaml-cache.ts";
-import { includeCovers, includeEntries } from "./project-include.ts";
 import { projectFlowFile } from "./app-menu.ts";
+import { newTypeScriptProject } from "./new-project.ts";
 
 export type Diagnostic = { severity: "error" | "warning"; code: string; message: string; file: string; line: number; column: number; path: string };
 /** `path` is the place inside `file`: relative to the project folder, empty for the plan file.
  * Top-level nodes carry the explorer `section` they belong to. */
 export type OutlineNode = { /** The explorer's row identity, kept across checks (outline-edit.ts). */ uid?: number; disabled?: boolean; kind: string; label: string; detail: string; path: string[]; file?: string; section?: string; line: number; children: OutlineNode[] };
-/** `root` is the project folder when the plan is a project's manifest (`breaktest.config.ts` or `breaktest.yaml`). */
+/** `root` is the project folder: the folder of its `breaktest.config.ts`. */
 export type Checked = { name: string | null; diagnostics: Diagnostic[]; outline: OutlineNode[]; tests: [string, boolean][]; root?: string | null };
 
 /** Identifies a node across the files of a project: its file and its place in that file. */
@@ -99,26 +97,19 @@ export type ImportNote = { path: string; element: string; reason: string };
 export type ImportReport = { requests: number; flows: number; review: ImportNote[]; unsupported: ImportNote[]; scripts: ImportScript[]; correlations?: string[] };
 /** A script the import saved beside the plan; `file` is the original source. */
 export type ImportScript = { file: string; language: string; lines: number; uses: number; status: string };
-/** A script translated by a coding agent: its JavaScript file and text. */
-export type TranslatedScript = { file: string; text: string };
 /** A JMX opened by converting it: `path` is the new breaktest.config.ts beside the JMX. */
 export type JmxImported = { path: string; summary: string; report: ImportReport };
 
+/** What Studio asks of the desktop shell (or the browser stand-in). Opening and checking a
+ * project is done here, in the front end, on top of `readFile` and `listFiles`
+ * (typescript-backend.ts); the transports provide the rest (`Transport`). */
 export interface Backend {
-  readScript(plan:string,reference:string):Promise<string>;
-  writeScript(plan:string,reference:string,text:string,expected:string|null):Promise<string>;
-  /** Asks for a script file name; the dialog opens in the `scripts` folder next to the plan. */
-  pickSaveScript(plan:string):Promise<string|null>;
   pickCsv(): Promise<string | null>;
-  /** A data or value file to copy into the project (CSV, YAML, JSON, XML or text). */
+  /** A data or value file to copy into the project (CSV, JSON, XML, a value file or text). */
   pickDataFile(): Promise<string | null>;
   pickHar(): Promise<string | null>;
   pickJmx(): Promise<string | null>;
   jmxImport(path: string): Promise<JmxImported>;
-  /** Coding-agent CLIs found on PATH (`codex`, `claude`). */
-  agents(): Promise<string[]>;
-  /** Translates an imported script with an agent and writes its JavaScript file. */
-  translateScript(plan: string, file: string, language: string, agent: string): Promise<TranslatedScript>;
   pickSavePlan(suggested: string): Promise<string | null>;
   harAnalyze(path: string): Promise<HarAnalysis>;
   harImport(path: string, out: string, options: HarOptions): Promise<HarImported>;
@@ -154,11 +145,12 @@ export interface Backend {
   curlImport(text: string, out: string, name: string): Promise<HarImported>;
   initialPath(): Promise<string | null>;
   pickPlan(): Promise<string | null>;
-  /** A project folder (one with a breaktest.config.ts or breaktest.yaml). */
+  /** A project folder (one with a breaktest.config.ts). */
   pickFolder(): Promise<string | null>;
+  /** Opens a TypeScript project: a `.ts` file as it is, a folder by its `breaktest.config.ts`. */
   open(path: string): Promise<Opened>;
-  /** Checks `plan` (a plan file or a project's manifest), reading `buffers` (unsaved text by
-   * absolute file path) instead of those files on disk. */
+  /** Checks `plan` (a project's `breaktest.config.ts` or a single `.ts` plan) and the files it
+   * imports, reading `buffers` (unsaved text by absolute file path) instead of those files on disk. */
   check(plan: string, buffers: Record<string, string>): Promise<Checked>;
   readFile(path: string): Promise<string>;
   /** Files and folders under a folder, folders first. */
@@ -173,10 +165,12 @@ export interface Backend {
   onLog(handler: (line: string) => void): void;
   onExit(handler: (code: number | null) => void): void;
 }
+/** What a transport (Tauri, the HTTP bridge, the browser stand-in) provides. */
+export type Transport = Omit<Backend, "open" | "check">;
 
 const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
-async function tauriBackend(): Promise<Backend> {
+async function tauriBackend(): Promise<Transport> {
   const { invoke } = await import("@tauri-apps/api/core");
   const { listen } = await import("@tauri-apps/api/event");
   const dialog = await import("@tauri-apps/plugin-dialog");
@@ -185,17 +179,14 @@ async function tauriBackend(): Promise<Backend> {
   const revisions = new Map<string, string>();
   const readFile = async (path: string) => { const text = await invoke<string>("read_file", { path }); revisions.set(path, text); return text; };
   return {
-    readScript:(plan,reference)=>invoke("read_script",{plan,reference}),
-    writeScript:(plan,reference,text,expected)=>invoke("write_script",{plan,reference,text,expected}),
-    pickSaveScript:plan=>dialog.save({defaultPath:`${plan.replace(/[\\/][^\\/]*$/,"")}/scripts/script.js`,filters:[{name:"JavaScript",extensions:["js"]}]}),
     pickCsv: () => dialog.save({ defaultPath: `results-${Date.now()}.csv`, filters: [{ name: "CSV results", extensions: ["csv"] }] }),
     pickDataFile: async () => {
-      const picked = await dialog.open({ multiple: false, filters: [{ name: "Data and value files", extensions: ["csv", "tsv", "txt", "yaml", "yml", "json", "xml"] }] });
+      const picked = await dialog.open({ multiple: false, filters: [{ name: "Data and value files", extensions: ["csv", "tsv", "txt", "json", "xml"] }] });
       return typeof picked === "string" ? picked : null;
     },
     initialPath: () => invoke("initial_path"),
     pickPlan: async () => {
-      const picked = await dialog.open({ multiple: false, filters: [{ name: "Plans", extensions: ["ts", "js", "yaml", "yml", "jmx"] }] });
+      const picked = await dialog.open({ multiple: false, filters: [{ name: "Plans", extensions: ["ts", "js", "jmx"] }] });
       return typeof picked === "string" ? picked : null;
     },
     pickFolder: async () => {
@@ -211,9 +202,7 @@ async function tauriBackend(): Promise<Backend> {
       return typeof picked === "string" ? picked : null;
     },
     jmxImport: (path) => invoke("jmx_import", { path }),
-    agents: () => invoke("agent_list"),
-    translateScript: (plan, file, language, agent) => invoke("translate_script", { plan, file, language, agent }),
-    pickSavePlan: (suggested) => dialog.save({ defaultPath: suggested, filters: [{ name: "Plans", extensions: ["ts", "yaml", "yml"] }] }),
+    pickSavePlan: (suggested) => dialog.save({ defaultPath: suggested, filters: [{ name: "Plans", extensions: ["ts"] }] }),
     harAnalyze: (path) => invoke("har_analyze", { path }),
     harImport: (path, out, options) => invoke("har_import", { path, out, options }),
     curlImport: (text, out, name) => invoke("curl_import", { text, out, name }),
@@ -235,8 +224,6 @@ async function tauriBackend(): Promise<Backend> {
     rulesLoad: (project) => invoke("rules_load", { project }),
     rulesSave: (scope, project, data) => invoke("rules_save", { scope, project, data }),
     rulesTest: (rule, sample) => invoke("rules_test", { rule, sample }),
-    open: async (path) => { const opened = await invoke<Opened>("open_plan", { path }); revisions.set(opened.path, opened.text); return opened; },
-    check: (plan, buffers) => invoke("check_files", { plan, buffers }),
     readFile,
     listFiles: (dir) => invoke("list_files", { dir }),
     deleteFile: async (path) => { await invoke("delete_file", { path }); revisions.delete(path); },
@@ -252,11 +239,11 @@ async function tauriBackend(): Promise<Backend> {
 
 // ---- Stand-in for a plain browser -------------------------------------------------------
 
-const PREVIEW_PROJECT = "preview-project";
-/** `?ts` in the address opens this TypeScript project instead: a config and two flow files. */
-const TS_PREVIEW = "ts-preview";
-const tsPreviewFiles = (): Map<string, string> => new Map([
-  [`${TS_PREVIEW}/breaktest.config.ts`, `import { defineProject } from "breaktest";
+/** The browser preview's project: a config, two flow files and data files, kept in memory. */
+const PREVIEW = "ts-preview";
+const PREVIEW_CONFIG = `${PREVIEW}/breaktest.config.ts`;
+const previewFiles = (): Map<string, string> => new Map([
+  [PREVIEW_CONFIG, `import { defineProject } from "breaktest";
 import { browse } from "./flows/browse";
 import { checkout } from "./flows/checkout";
 
@@ -268,7 +255,7 @@ export default defineProject({
     },
 });
 `],
-  [`${TS_PREVIEW}/flows/browse.ts`, `import { flow } from "breaktest";
+  [`${PREVIEW}/flows/browse.ts`, `import { flow } from "breaktest";
 
 export const browse = flow({ name: "Browse" }, async (vu) => {
     await vu.transaction("Open homepage", async () => {
@@ -278,196 +265,46 @@ export const browse = flow({ name: "Browse" }, async (vu) => {
     await vu.get("/api/cart", { name: "Cart", headers: { "X-CSRF": "t-0a11" }, query: { user: "7" } });
 });
 `],
-  [`${TS_PREVIEW}/flows/checkout.ts`, `import { flow } from "breaktest";
+  [`${PREVIEW}/flows/checkout.ts`, `import { flow } from "breaktest";
 
 export const checkout = flow({ name: "Purchase" }, async (vu) => {
     await vu.post("/api/checkout", { id: "c7d2", headers: { "Content-Type": "application/json" }, json: { email: "anna@example.com" }, check: { status: 201 } });
 });
 `],
+  [`${PREVIEW}/data/users.csv`, "email,password\nanna@example.com,secret\nbob@example.com,hunter2\n"],
+  [`${PREVIEW}/data/products.csv`, "sku;name\nA1;\"Lamp; small\"\n"],
 ]);
-const tsPreviewEntries = (files: Map<string, string>): FileEntry[] => {
-  const entry = (path: string): FileEntry => ({ name: path.split("/").pop()!, path: path.slice(TS_PREVIEW.length + 1), dir: false, size: files.get(path)!.length, children: [] });
-  const flows = [...files.keys()].filter((f) => f.startsWith(`${TS_PREVIEW}/flows/`)).sort().map(entry);
-  return [{ name: "flows", path: "flows", dir: true, size: 0, children: flows }, entry(`${TS_PREVIEW}/breaktest.config.ts`)];
-};
-
-const EXAMPLE = `# Example plan (browser preview: nothing is sent anywhere)
-version: 3
-name: Shop
-description: Browsing and checkout
-
-tests:
-  load:
-    duration: 10m
-    profile: acceptance
-    flows:
-      - flow: browse
-        name: Browsers
-        stages:
-          - {users: 10, ramp: 30s, hold: 2m}
-          - {users: 20, ramp: 1m}
-        pacing: 15s
-      - flow: checkout
-        model: open
-        stages:
-          - {rate: 6/min, ramp: 10m}
-        arrivals: random
-        maxUsers: 20
-  smoke:
-    duration: 1m
-    flows:
-      - {flow: browse, loops: 1}
-      - {flow: checkout, loops: 1}
-
-profiles:
-  local:
-    default: true
-    http:
-      baseUrl: http://localhost:8080
-    headers:
-      User-Agent: BreakTest
-    variables:
-      tenant: demo
-    files:
-      - data/users.csv
-  acceptance:
-    http:
-      baseUrl: https://shop.acceptance.example
-      responseTimeout: 30s
-    headers:
-      User-Agent: BreakTest
-
-shared:
-  headers:
-    api: {Accept: application/json}
-    json: {Content-Type: application/json}
-  transactions:
-    home:
-      steps:
-        - transaction:
-            name: Open homepage
-            steps:
-              - request: {path: /api/home, useHeaders: [api]}
-              - request: {path: /api/categories, useHeaders: [api]}
-
-flows:
-  browse:
-    name: Browse
-    steps:
-      - transaction:
-          name: Open homepage
-          steps:
-            - request:
-                name: Homepage content
-                path: /api/home
-                id: p3c6
-                assert:
-                  - status: 200
-            - request:
-                name: Categories
-                path: /api/categories
-                id: zz99
-                headers: {X-CSRF: t-0a11}
-      - think: 2s
-      - request:
-          path: /api/products
-          useHeaders: [api]
-  checkout:
-    name: Purchase
-    onError: continue
-    overrides:
-      http: {responseTimeout: 120s}
-    steps:
-      - request:
-          name: Pay
-          method: POST
-          path: /api/checkout
-          id: c7d2
-          useHeaders: [api, json]
-          body:
-            json:
-              email: anna@example.com
-`;
-
-// `?large=<requests>` in the address opens a generated plan of that many requests instead, for
-// measuring the studio on large plans.
-const LARGE = Number(new URLSearchParams(globalThis.location?.search ?? "").get("large")) || 0;
-const SAMPLE = LARGE > 0 ? largePlan(LARGE) : EXAMPLE;
-// `?stream=<requests>` (and `?large`) makes the preview's validation take its time: that many
-// requests, in transactions, arriving one after the other.
-const STREAM = Number(new URLSearchParams(globalThis.location?.search ?? "").get("stream")) || LARGE;
-
-export function previewOutline(doc: Document, text?: string): OutlineNode[] {
-  const lines = new LineIndex(text ?? doc.toString());
-  const at = (node: any) => lines.lineOf(node?.range?.[0] ?? 0);
-  const steps = (node: unknown, base: string[]): OutlineNode[] => {
-    if (!isSeq(node)) return [];
-    return node.items.flatMap((item, index) => {
-      if (!isMap(item)) return [];
-      const pair = item.items.find(pair => String(pair.key) !== "enabled");
-      if (!pair) return [];
-      const kind = String(pair.key), value = pair.value;
-      const path = [...base, String(index), kind];
-      const get = (key: string) => isMap(value) ? value.get(key) : undefined;
-      const children = kind === 'once' ? steps(value, path) : isMap(value) ?
-        ['steps', 'then', 'else'].flatMap(key => steps(value.get(key, true), [...path,key])) : [];
-      const options = isMap(value) ? value.get('options', true) : undefined;
-      if (isSeq(options)) options.items.forEach((option,i) => {if(isMap(option))children.push(...steps(option.get('steps',true),[...path,'options',String(i),'steps']));});
-      const label = String(get('name') ?? get('path') ?? get('variable') ?? (typeof (value as any)?.value === 'string' ? (value as any).value : kind));
-      return [{disabled:item.get('enabled') === false,kind,label,detail:kind === 'request' ? `${get('method') ?? 'GET'} ${get('path') ?? get('url') ?? ''}` : '',path,line:at(item),children}];
+/** The files under `folder` as the explorer lists them: folders first, then files, by name. */
+function previewEntries(files: Map<string, string>, folder: string): FileEntry[] {
+  const root: FileEntry[] = [];
+  for (const [path, text] of [...files].filter(([path]) => path.startsWith(`${folder}/`)).sort(([a], [b]) => a.localeCompare(b))) {
+    const parts = path.slice(folder.length + 1).split("/");
+    let level = root;
+    parts.forEach((name, i) => {
+      const at = parts.slice(0, i + 1).join("/");
+      let entry = level.find((e) => e.path === at);
+      if (!entry) { entry = { name, path: at, dir: i < parts.length - 1, size: i < parts.length - 1 ? 0 : text.length, children: [] }; level.push(entry); }
+      level = entry.children;
     });
-  };
-  // The engine's order and node kinds: flows, shared transactions, tests, shared header sets,
-  // profiles, each with the explorer section it belongs to.
-  const out: OutlineNode[] = [];
-  const flows = doc.get('flows', true);
-  if (isMap(flows)) for (const pair of flows.items) {
-    const id = String(pair.key), flow = pair.value;
-    if (!isMap(flow)) continue;
-    const path = ['flows', id];
-    out.push({kind:'flow',section:'flows',label:String(flow.get('name') ?? id),detail:id,path,line:at(pair.key),children:['setup','steps','teardown'].flatMap(key=>steps(flow.get(key,true),[...path,key]))});
   }
-  const transactions = doc.getIn(['shared','transactions'], true);
-  if (isMap(transactions)) for (const pair of transactions.items) {
-    const id = String(pair.key), path = ['shared','transactions',id];
-    out.push({kind:'fragment',section:'shared',label:id,detail:'',path,line:at(pair.key),children:isMap(pair.value)?steps(pair.value.get('steps',true),[...path,'steps']):[]});
-  }
-  const tests=doc.get('tests',true);
-  if(isMap(tests))for(const pair of tests.items){
-    const id=String(pair.key), test=pair.value;
-    const entries=isMap(test)?test.get('flows',true):undefined;
-    const children:OutlineNode[]=isSeq(entries)?entries.items.flatMap((entry,i)=>{
-      if(!isMap(entry))return [];
-      const stages=(entry.toJSON() as any)?.stages;
-      const open=entry.get('model')==='open';
-      const detail=open?'open':`${Array.isArray(stages)&&stages.length?Math.max(...stages.map((s:any)=>Number(s?.users??0))):1} users`;
-      return [{kind:'workload',label:String(entry.get('name')??entry.get('flow')??'Flow'),detail,path:['tests',id,'flows',String(i)],line:at(entry),children:[]}];
-    }):[];
-    out.push({kind:'test',section:'tests',label:id,detail:isMap(test)?String(test.get('duration')??''):'',path:['tests',id],line:at(pair.key),children});
-  }
-  const headers=doc.getIn(['shared','headers'],true);
-  if(isMap(headers))for(const pair of headers.items){const id=String(pair.key);out.push({kind:'headerProfile',section:'shared',label:id,detail:`${isMap(pair.value)?pair.value.items.length:0} headers`,path:['shared','headers',id],line:at(pair.key),children:[]});}
-  const profiles=doc.get('profiles',true);
-  if(isMap(profiles))for(const pair of profiles.items){const id=String(pair.key);out.push({kind:'profile',section:'profiles',label:id,detail:isMap(pair.value)&&pair.value.get('default')===true?'default':'',path:['profiles',id],line:at(pair.key),children:[]});}
-  return out;
+  const order = (list: FileEntry[]): FileEntry[] => [...list.filter((e) => e.dir), ...list.filter((e) => !e.dir)].map((e) => ({ ...e, children: order(e.children) }));
+  return order(root);
 }
 
-class LineIndex {
-  private starts: number[] = [0];
-  constructor(text: string) {
-    for (let i = 0; i < text.length; i++) if (text[i] === "\n") this.starts.push(i + 1);
-  }
-  lineOf(offset: number): number {
-    let low = 0;
-    let high = this.starts.length - 1;
-    while (low < high) {
-      const mid = (low + high + 1) >> 1;
-      if (this.starts[mid] <= offset) low = mid;
-      else high = mid - 1;
-    }
-    return low + 1;
-  }
+/** Where the engine says a request ran: `@ts`, the module, its UTF-8 span and the file's SHA-256. */
+async function previewSourcePaths(file: string, text: string): Promise<string[][]> {
+  const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text))), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const bytes = (at: number) => new TextEncoder().encode(text.slice(0, at)).length;
+  const { typescriptOutline } = await import("./typescript-plan.ts");
+  const requests: { source: { start: number; end: number } }[] = [];
+  const visit = (nodes: OutlineNode[]) => { for (const node of nodes) { if (node.kind === "request") requests.push(node as unknown as { source: { start: number; end: number } }); visit(node.children); } };
+  visit(typescriptOutline(text, file).outline);
+  return requests.map((r) => ["@ts", file, String(bytes(r.source.start)), String(bytes(r.source.end)), digest]);
 }
+
+// `?stream=<requests>` makes the preview's validation take its time: that many requests, in
+// transactions, arriving one after the other.
+const STREAM = Number(new URLSearchParams(globalThis.location?.search ?? "").get("stream")) || 0;
 
 let previewRules: unknown = null;
 
@@ -481,78 +318,15 @@ function previewThinkNotes(options: HarOptions): string[] {
   return [`the pause between transactions is set by the profile variables ${list}; change them there or per profile (durations, e.g. 5s or 1500ms)`];
 }
 
-function previewBackend(): Backend {
-  const scripts=new Map<string,string>();
-  // The preview's files beside the plan, kept in memory: imported and created files show up.
-  const files=new Map<string,string>([["data/users.csv","email,password\nanna@example.com,secret\nbob@example.com,hunter2\n"],["data/products.csv","sku;name\nA1;\"Lamp; small\"\n"]]);
-  const listed=():FileEntry[]=>{
-    const root:FileEntry[]=[];
-    for(const [path,text] of [...files].sort(([a],[b])=>a.localeCompare(b))){
-      const parts=path.split("/");let level=root;
-      parts.forEach((name,i)=>{
-        const at=parts.slice(0,i+1).join("/");
-        let entry=level.find(e=>e.path===at);
-        if(!entry){entry={name,path:at,dir:i<parts.length-1,size:i<parts.length-1?0:text.length,children:[]};level.push(entry);}
-        level=entry.children;
-      });
-    }
-    return [...root.filter(e=>e.dir),...root.filter(e=>!e.dir),{ name: "preview.yaml", path: "preview.yaml", dir: false, size: SAMPLE.length, children: [] }];
-  };
+function previewBackend(): Transport {
+  const files = previewFiles();
   let onEvent: (event: EngineEvent) => void = () => {};
   let onExit: (code: number | null) => void = () => {};
   let timer: ReturnType<typeof setInterval> | undefined;
   let stopStream: (() => void) | undefined;
-  const check = (text: string): Checked => {
-    const doc = parsed(text);
-    const lines = new LineIndex(text);
-    const diagnostics: Diagnostic[] = doc.errors.map((e) => ({ severity: "error", code: "yaml-syntax", message: e.message.split("\n")[0], file: "preview.yaml", line: lines.lineOf(e.pos[0]), column: 1, path: "" }));
-    const tests = doc.get("tests", true);
-    return {
-      name: String(doc.get("name") ?? "") || null,
-      diagnostics,
-      outline: doc.errors.length ? [] : previewOutline(doc, text),
-      tests: isMap(tests) ? tests.items.map((p) => [String((p.key as any).value), true]) : [],
-    };
-  };
-  // `?project` in the address opens a project folder instead: breaktest.yaml with the tests
-  // and profiles, and the flows as files of their own.
-  const project = new Map<string, string>([
-    [`${PREVIEW_PROJECT}/breaktest.yaml`, EXAMPLE.replace(/\nflows:\n[\s\S]*$/, "\n").replace("\ndescription: Browsing and checkout\n", "\ndescription: Browsing and checkout\ninclude: [flows/, shared/headers/, shared/transactions/]\n")],
-    [`${PREVIEW_PROJECT}/flows/browse.yaml`, "name: Browse\nsteps:\n  - request: {name: Homepage, path: /api/home, id: p3c6}\n  - think: 2s\n"],
-    [`${PREVIEW_PROJECT}/flows/checkout.yaml`, "name: Purchase\nsteps:\n  - request: {name: Pay, method: POST, path: /api/checkout, useHeaders: [client], id: c7d2}\n"],
-    [`${PREVIEW_PROJECT}/shared/headers/client.yaml`, "Accept: application/json\nX-Api-Version: \"2\"\nContent-Type: application/json\n"],
-  ]);
-  const manifest = `${PREVIEW_PROJECT}/breaktest.yaml`;
-  const checkProject = (buffers: Record<string, string>): Checked => {
-    const text = (file: string) => buffers[file] ?? project.get(file) ?? "";
-    const checked = check(text(manifest));
-    const relocate = (node: OutlineNode, file: string): OutlineNode => ({ ...node, file, path: node.path.slice(2), children: node.children.map((child) => relocate(child, file)) });
-    // Only what the manifest includes is read; a file it leaves out is a warning.
-    const entries = includeEntries(text(manifest));
-    const included = (file: string) => includeCovers(entries, file.slice(PREVIEW_PROJECT.length + 1));
-    for (const file of [...project.keys()].filter((f) => /\/(flows|shared\/headers|shared\/transactions)\/[^/]+\.ya?ml$/.test(f) && !included(f))) {
-      checked.diagnostics.push({ severity: "warning", code: "not-included", message: `\`${file.slice(PREVIEW_PROJECT.length + 1)}\` is not included by breaktest.yaml, so it is not read`, file: manifest, line: 1, column: 1, path: "include" });
-    }
-    for (const file of [...project.keys()].filter((f) => f.startsWith(`${PREVIEW_PROJECT}/flows/`) && included(f))) {
-      const id = file.replace(/^.*\/|\.yaml$/g, "");
-      const doc = parseDocument(text(file));
-      if (doc.errors.length) continue;
-      const [flow] = previewOutline(new Document({ flows: { [id]: doc.toJS() } }));
-      if (flow) checked.outline.unshift({ ...relocate(flow, file.slice(PREVIEW_PROJECT.length + 1)), section: "flows" });
-    }
-    // A shared header set file is the whole set: its keys are the header names.
-    for (const file of [...project.keys()].filter((f) => f.startsWith(`${PREVIEW_PROJECT}/shared/headers/`) && included(f))) {
-      const doc = parseDocument(text(file));
-      if (doc.errors.length) continue;
-      const count = isMap(doc.contents) ? doc.contents.items.length : 0;
-      checked.outline.push({ kind: "headerProfile", section: "shared", label: file.replace(/^.*\/|\.yaml$/g, ""), detail: `${count} headers`, path: [], file: file.slice(PREVIEW_PROJECT.length + 1), line: 1, children: [] });
-    }
-    return { ...checked, root: PREVIEW_PROJECT };
-  };
-  const tsPreview = tsPreviewFiles();
-  const names = ["Homepage content", "Categories", "Products"];
+  const names = ["Homepage", "Cart", "Pay"];
   let recorded = 0;
-  // The preview's store of recordings: one a request of the sample plan uses, one nothing uses.
+  // The preview's store of recordings: two the requests of the project use, one nothing uses.
   const store = new Map<string, Recorded>([
     ["p3c6", { version: 1, id: "p3c6", source: "shop.har", startedAt: "2026-11-10T10:00:00.000Z",
       request: { method: "GET", url: "http://localhost:8080/api/home?lang=en", httpVersion: "HTTP/1.1", headers: ["Host: localhost:8080", "User-Agent: Mozilla/5.0 Chrome/131", "Accept: application/json", "Accept-Language: en-GB"], body: null },
@@ -565,35 +339,26 @@ function previewBackend(): Backend {
     ["r5e9", { version: 1, id: "r5e9", source: "shop.har", request: { method: "GET", url: "http://localhost:8080/api/old", headers: [], body: null }, response: { status: 200, headers: [], body: { mimeType: "image/png", size: 20480, binary: true } } }],
   ]);
   const previewStatus = (buffers: Record<string, string>): RecordedStatus => {
-    const used = recIds(Object.values(buffers)[0] ?? SAMPLE);
+    const used = [...files].filter(([path]) => /\.ts$/.test(path)).flatMap(([path, text]) => requestIds(buffers[path] ?? text));
     return { dir: "preview.recorded", stored: [...store.keys()].map((id) => [id, id === "p3c6" ? 913 : id === "c7d2" ? 1204 : 20811]), orphaned: [...store.keys()].filter((id) => !used.includes(id)), missing: [...new Set(used)].filter((id) => !store.has(id)), shared: [...new Set(used.filter((id, i) => used.indexOf(id) !== i))], planErrors: false };
   };
+  /** An import writes a project at `out`: here a new, empty one, unless something is there. */
+  const standIn = (out: string, name = "Recording") => { if (!files.has(out)) files.set(out, newTypeScriptProject(name)); return out; };
   return {
-    readScript:async (_plan,reference)=>{if(!scripts.has(reference))throw new Error("Script file not found in browser preview");return scripts.get(reference)!;},
-    writeScript:async (_plan,reference,text,expected)=>{if(expected===null&&scripts.has(reference))throw new Error("File exists");if(expected!==null&&scripts.get(reference)!==expected)throw new Error("File changed");scripts.set(reference,text);return reference;},
-    pickSaveScript:async(_plan)=>`scripts/preview-${scripts.size+1}.js`,
     pickCsv: async () => "preview-results.csv",
     pickDataFile: async () => "/elsewhere/customers.csv",
-    initialPath: async () => new URLSearchParams(location.search).has("ts") ? `${TS_PREVIEW}/breaktest.config.ts` : new URLSearchParams(location.search).has("project") ? manifest : "preview.yaml",
-    pickPlan: async () => "preview.yaml",
-    pickFolder: async () => "preview.yaml",
+    initialPath: async () => PREVIEW_CONFIG,
+    pickPlan: async () => PREVIEW_CONFIG,
+    pickFolder: async () => PREVIEW,
     pickHar: async () => "recording.har",
     pickJmx: async () => "shop.jmx",
-    jmxImport: async () => ({ path: "shop-plan/plan.yaml", summary: "3 requests in 2 flows; 1 to review, 1 script to translate", report: { requests: 3, flows: 2, review: [
+    jmxImport: async () => { const path = "shop-plan/breaktest.config.ts"; if (!files.has(path)) files.set(path, newTypeScriptProject("Shop")); return { path, summary: "3 requests in 2 flows; 1 to review, 1 script", report: { requests: 3, flows: 2, review: [
       { path: "Test Plan / Browse / Products", element: "ResponseAssertion", reason: "checks on `response_message` are not converted" },
       { path: "Test Plan / Purchase / Pay / Sign", element: "JSR223PreProcessor", reason: "the script is not translated yet; its placeholder fails" },
-    ], unsupported: [{ path: "Test Plan / Browse / Socket", element: "OpenWebSocketSampler", reason: "outside what the engine does (HTTP only)" }], scripts: [{ file: "scripts/sign-1a2b3c4d.groovy", language: "groovy", lines: 12, uses: 1, status: "untranslated" }] } }),
-    agents: async () => ["claude", "codex"],
-    translateScript: async (_plan, file) => {
-      await new Promise((resolve) => setTimeout(resolve, 600));
-      const js = file.replace(/\.[^.]+$/, ".js");
-      const text = `// Translated from ${file.slice(8)} by Claude Code. Review it, then validate the plan.\nlog.info("signed");\n`;
-      scripts.set(js, text);
-      return { file: js, text };
-    },
+    ], unsupported: [{ path: "Test Plan / Browse / Socket", element: "OpenWebSocketSampler", reason: "outside what the engine does (HTTP only)" }], scripts: [{ file: "scripts/sign-1a2b3c4d.groovy", language: "groovy", lines: 12, uses: 1, status: "untranslated" }] } }; },
     pickSavePlan: async (suggested) => suggested,
     harAnalyze: async () => ({ requests: 42, hosts: [["shop.example.com", 31], ["api.example.com", 8], ["cdn.example.net", 3]], uploads: ["photo.png"], explicitTransactions: false }),
-    harImport: async (_path, out, options) => ({ path: out, requests: 39, transactions: 4, notes: ["3 request(s) were answered from the browser cache or never sent, and are left out", ...previewThinkNotes(options)] }),
+    harImport: async (_path, out, options) => ({ path: standIn(out), requests: 39, transactions: 4, notes: ["3 request(s) were answered from the browser cache or never sent, and are left out", ...previewThinkNotes(options)] }),
     harCorrelations: async (_path, options) => [
       { id: "aspnet-viewstate@3:1", rule: "aspnet-viewstate", group: "ASP.NET", name: "ASP.NET ViewState", variable: "aspnet_viewstate", value: "/wEPDwUKMTY3NzE5MjIzOWRk", source: 3, sourceLabel: "GET /login.aspx", targets: [4], targetLabels: ["POST /login.aspx"], generic: false, enabled: true, extract: { regex: "(?i)<input…" } },
       { id: "oauth-access-token@7:1", rule: "oauth-access-token", group: "OAuth", name: "OAuth access token", variable: "oauth_access_token", value: "eyJhbGciOiJIUzI1NiJ9.e30.sig", source: 7, sourceLabel: "POST /oauth/token", targets: [8, 9, 12], targetLabels: ["GET /api/cart", "GET /api/orders", "POST /api/orders"], generic: false, enabled: true, extract: { jsonpath: "$.access_token" } },
@@ -604,7 +369,7 @@ function previewBackend(): Backend {
     recordedRead: async (_plan, id) => { const found = store.get(id); if (!found) throw new Error(`cannot read preview.recorded/${id}.json: no such file`); return found; },
     recordedStatus: async (_plan, buffers) => previewStatus(buffers),
     recordedClean: async (_plan, buffers) => { const orphaned = previewStatus(buffers).orphaned; orphaned.forEach((id) => store.delete(id)); return orphaned; },
-    harImportProject: async (_path, manifest, flow, options) => ({ path: `${manifest.replace(/[^/]*$/, "")}${projectFlowFile(manifest, flow)}`, flow, requests: 39, transactions: 4, notes: [...previewThinkNotes(options), `added as flow \`${flow}\``] }),
+    harImportProject: async (_path, manifest, flow, options) => ({ path: `${manifest.replace(/[^/]*$/, "")}${projectFlowFile(flow)}`, flow, requests: 39, transactions: 4, notes: [...previewThinkNotes(options), `added as flow \`${flow}\``] }),
     ruleFiles: async () => [],
     rulesLoad: async (project) => ({ builtin: { groups: [{ name: "OAuth", rules: [{ id: "oauth-access-token", name: "OAuth access token", variableName: "oauth_access_token", extractorType: "JSON_PATH", responseField: "BODY", expression: "$.access_token" }] }, { name: "ASP.NET", rules: [{ id: "aspnet-viewstate", name: "ASP.NET ViewState", variableName: "aspnet_viewstate", extractorType: "REGEX", responseField: "BODY", expression: "name=\"__VIEWSTATE\" value=\"([^\"]+)\"", template: "$1$" }] }] }, user: { path: "~/.bt/correlation-rules.json", data: previewRules }, project: project ? { path: `${project}/correlation-rules.json`, data: null } : null }),
     rulesSave: async (scope, project, data) => { if (scope === "user") previewRules = data; return scope === "user" ? "~/.bt/correlation-rules.json" : `${project}/correlation-rules.json`; },
@@ -614,22 +379,17 @@ function previewBackend(): Backend {
     recordStatus: async () => (recorded += 3),
     recordStop: async () => "recording.har",
     recordCancel: async () => {},
-    curlImport: async (text, out) => ({ path: out, requests: Math.max(1, (text.match(/(^|[\s;&])curl\s/g) ?? []).length), transactions: 1, notes: [] }),
-    open: async (path) => path === manifest ? { path, text: project.get(manifest)!, checked: checkProject({}) } : { path, text: SAMPLE, checked: check(SAMPLE) },
-    check: async (plan, buffers) => plan === manifest ? checkProject(buffers) : check(buffers[plan] ?? SAMPLE),
+    curlImport: async (text, out, name) => ({ path: standIn(out, name), requests: Math.max(1, (text.match(/(^|[\s;&])curl\s/g) ?? []).length), transactions: 1, notes: [] }),
     readFile: async (path) => {
-      if (tsPreview.has(path)) return tsPreview.get(path)!;
-      if (project.has(path)) return project.get(path)!;
       if (path === "/elsewhere/customers.csv") return "email,firstName\ncarla@example.com,Carla\n";
-      if (path === "preview.yaml") return SAMPLE;
-      const text = files.get(path.replace(/^\.?\//, ""));
+      const text = files.get(path);
       if (text === undefined) throw new Error(`${path} does not exist in the browser preview`);
       return text;
     },
-    listFiles: async (folder) => folder === TS_PREVIEW ? tsPreviewEntries(tsPreview) : folder === PREVIEW_PROJECT ? [{ name: "flows", path: "flows", dir: true, size: 0, children: [...project.keys()].filter((f) => f.includes("/flows/")).map((f) => ({ name: f.split("/").pop()!, path: f.slice(PREVIEW_PROJECT.length + 1), dir: false, size: project.get(f)!.length, children: [] })) }, { name: "shared", path: "shared", dir: true, size: 0, children: [{ name: "headers", path: "shared/headers", dir: true, size: 0, children: [...project.keys()].filter((f) => f.includes("/shared/headers/")).map((f) => ({ name: f.split("/").pop()!, path: f.slice(PREVIEW_PROJECT.length + 1), dir: false, size: project.get(f)!.length, children: [] })) }] }, { name: "breaktest.yaml", path: "breaktest.yaml", dir: false, size: project.get(manifest)!.length, children: [] }] : listed(),
-    deleteFile: async (path) => { files.delete(path.replace(/^\.?\//, "")); },
+    listFiles: async (folder) => previewEntries(files, folder),
+    deleteFile: async (path) => { files.delete(path); },
     confirm: async (message) => window.confirm(message),
-    save: async (path, text) => { if (tsPreview.has(path)) { tsPreview.set(path, text); return; } if (path.startsWith(`${PREVIEW_PROJECT}/`)) { project.set(path, text); return; } if (path !== "preview.yaml") files.set(path.replace(/^\.?\//, ""), text); },
+    save: async (path, text) => { files.set(path, text); },
     start: async (_path, _test, validate, _csv, _onError, _thinkTime = false) => {
       clearInterval(timer);
       stopStream?.();
@@ -638,15 +398,19 @@ function previewBackend(): Backend {
         return;
       }
       if (validate) {
+        const browse = await previewSourcePaths("flows/browse.ts", files.get(`${PREVIEW}/flows/browse.ts`)!);
+        const checkout = await previewSourcePaths("flows/checkout.ts", files.get(`${PREVIEW}/flows/checkout.ts`)!);
+        const places = [browse[0] ?? null, browse[1] ?? null, checkout[0] ?? null];
         onEvent({ type: "flow", name: "Browse" });
-        names.forEach((name, i) =>
-          onEvent({ type: "sample", kind: "request", startMs: [0, 1, 12][i], transactionId: i < 2 ? 'preview-home' : null,
-            responseStats: { dnsMs: i === 0 ? 0.3 : null, connectionMs: i === 0 ? 0.5 : null, sslMs: null, source: '127.0.0.1:53000', destination: '127.0.0.1:8080', tlsVersion: null, reused: i > 0, ttfbMs: 2 + i * 3, waitMs: i === 0 ? 1.1 : 2 + i * 3, gapMs: i === 0 ? 0.1 : 0, receiveMs: 1 + i * 1.2, totalMs: 3 + i * 4.2, overheadMs: 0.2, encodedBytes: 11, decodedBytes: 11, compression: null }, name, ok: i !== 2, status: i === 2 ? 500 : 200, ms: 3 + i * 4.2, sent: 120, received: 300 + i * 80, transaction: i < 2 ? "Open homepage" : null, error: i === 2 ? "status 500" : null, url: `http://localhost:8080/api/${name.toLowerCase().split(" ")[0]}`, requestHeaders: "GET /api/home HTTP/1.1\r\nhost: localhost:8080\r\naccept: application/json\r\n\r\n", requestBody: i === 2 ? '{"email":"anna@example.com"}' : null, protocol: "HTTP/1.1", responseHeaders: (i === 2 ? "HTTP/1.1 500 Internal Server Error" : "HTTP/1.1 200 OK") + "\r\ncontent-type: application/json\r\ncontent-length: 11\r\n\r\n", responseBody: i === 0 ? '{"user":{"name":"anna","id":7},"categories":["shoes","bags","hats"],"csrf":"t-91f2","banner":{"title":"Autumn sale","until":"2026-11-30"}}' : '{"ok":true}',
-            rec: i === 0 ? "p3c6" : null,
-            sourcePath: new URLSearchParams(location.search).has("project") ? (i === 0 ? ["flows", "browse", "steps", "0", "request"] : null) : i < 2 ? ["flows", "browse", "steps", "0", "transaction", "steps", String(i), "request"] : ["flows", "browse", "steps", "2", "request"],
+        names.forEach((name, i) => {
+          if (i === 2) onEvent({ type: "flow", name: "Purchase" });
+          onEvent({ type: "sample", kind: "request", startMs: [0, 1, 12][i], transactionId: i === 0 ? 'preview-home' : null,
+            responseStats: { dnsMs: i === 0 ? 0.3 : null, connectionMs: i === 0 ? 0.5 : null, sslMs: null, source: '127.0.0.1:53000', destination: '127.0.0.1:8080', tlsVersion: null, reused: i > 0, ttfbMs: 2 + i * 3, waitMs: i === 0 ? 1.1 : 2 + i * 3, gapMs: i === 0 ? 0.1 : 0, receiveMs: 1 + i * 1.2, totalMs: 3 + i * 4.2, overheadMs: 0.2, encodedBytes: 11, decodedBytes: 11, compression: null }, name, ok: i !== 2, status: i === 2 ? 500 : 200, ms: 3 + i * 4.2, sent: 120, received: 300 + i * 80, transaction: i === 0 ? "Open homepage" : null, error: i === 2 ? "status 500" : null, url: `http://localhost:8080/api/${["home?lang=en", "cart?user=7", "checkout"][i]}`, requestHeaders: "GET /api/home HTTP/1.1\r\nhost: localhost:8080\r\naccept: application/json\r\n\r\n", requestBody: i === 2 ? '{"email":"anna@example.com"}' : null, protocol: "HTTP/1.1", responseHeaders: (i === 2 ? "HTTP/1.1 500 Internal Server Error" : "HTTP/1.1 200 OK") + "\r\ncontent-type: application/json\r\ncontent-length: 11\r\n\r\n", responseBody: i === 0 ? '{"user":{"name":"anna","id":7},"categories":["shoes","bags","hats"],"csrf":"t-91f2","banner":{"title":"Autumn sale","until":"2026-11-30"}}' : '{"ok":true}',
+            rec: i === 0 ? "p3c6" : i === 2 ? "c7d2" : null,
+            sourcePath: places[i],
             method: i === 2 ? "POST" : "GET",
-            variables: [{ name: "baseUrl", value: "http://localhost:8080", changed: false }, { name: "category", value: i === 0 ? "" : "shoes", changed: i === 1 }, { name: "csrf", value: "t-91f2", changed: i === 0 }, ...(i === 2 ? [{ name: "productIds", value: "[101, 102, 103, 104]\nsecond line", changed: true }] : []), { name: "userId", value: "7", changed: i === 0 }] }),
-        );
+            variables: [{ name: "baseUrl", value: "http://localhost:8080", changed: false }, { name: "category", value: i === 0 ? "" : "shoes", changed: i === 1 }, { name: "csrf", value: "t-91f2", changed: i === 0 }, ...(i === 2 ? [{ name: "productIds", value: "[101, 102, 103, 104]\nsecond line", changed: true }] : []), { name: "userId", value: "7", changed: i === 0 }] });
+        });
         onEvent({ type: "summary", seconds: 0.1, requests: 3, errors: 1, startupMs: 2.1, rows: [] });
         onExit(1);
         return;
@@ -681,7 +445,7 @@ function previewBackend(): Backend {
   };
 }
 
-export const backend: Promise<Backend> = (inTauri ? tauriBackend() : httpBackend().then(api => { if (api) isPreview = false; return api ?? previewBackend(); })).then(withTypeScript);
+export const backend: Promise<Backend> = (inTauri ? tauriBackend() : httpBackend().then((api): Transport => { if (api) isPreview = false; return api ?? previewBackend(); })).then(withTypeScript);
 export let isPreview = !inTauri;
 
 export const isDesktop = inTauri;

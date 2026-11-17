@@ -16,16 +16,16 @@ pub const INLINE_LIMIT: usize = 64 * 1024;
 pub const BODY_LIMIT: usize = 8 * 1024 * 1024;
 
 /// Where the recordings of a plan are: `recorded/` in a project folder (one with a
-/// `breaktest.yaml` or `breaktest.config.ts`), `<name>.recorded/` beside a single plan file
-/// (`shop.yaml` or `shop.ts` has `shop.recorded/`). A TypeScript project that already has the
-/// store `breaktest.config.recorded/` of earlier versions keeps using it.
+/// `breaktest.config.ts`), `<name>.recorded/` beside a single plan file (`shop.ts` has
+/// `shop.recorded/`). A project that already has the store `breaktest.config.recorded/` of
+/// earlier versions keeps using it.
 pub fn dir_for(plan: &Path) -> PathBuf {
     let plan = bt_plan::load::resolve(plan);
     let folder = plan.parent().map(Path::to_path_buf).unwrap_or_default();
     let typescript = plan.file_name().is_some_and(|name| name == bt_plan::typescript::MANIFEST);
-    if bt_plan::load::is_manifest(&plan) || typescript {
+    if typescript {
         let earlier = folder.join("breaktest.config.recorded");
-        return if typescript && earlier.is_dir() && !folder.join("recorded").exists() { earlier } else { folder.join("recorded") };
+        return if earlier.is_dir() && !folder.join("recorded").exists() { earlier } else { folder.join("recorded") };
     }
     let stem = plan.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "plan".into());
     folder.join(format!("{stem}.recorded"))

@@ -48,11 +48,13 @@ fn at(base: &[String], more: &[&str]) -> Vec<String> {
 
 pub fn validate(loaded: &mut Loaded) {
     let Some(plan) = loaded.plan.clone() else { return };
-    let fragments: Vec<(usize, Fragment)> = loaded.fragments.values().cloned().collect();
     let mut c = Checker { loaded, plan: &plan, defined: BTreeSet::new(), used: Vec::new(), has_script: false, dynamic_prefixes: Vec::new(), no_base_url: None, profiles_read: false, runtime_defined: BTreeSet::new(), pauses: Vec::new(), ids: Default::default() };
 
     if plan.version != 3 {
         c.error(0, &at(&[], &["version"]), "unsupported-version", format!("this is plan format version 3; found version {} (see docs/PLAN-FORMAT-V3.md for what changed)", plan.version));
+    }
+    if !plan.include.is_empty() {
+        c.error(0, &at(&[], &["include"]), "include", "`include` lists the files of a project in the old text format, which is no longer supported; a TypeScript project imports its modules");
     }
     if plan.flows.is_empty() {
         c.error(0, &at(&[], &["flows"]), "no-flows", "a plan needs at least one flow");
@@ -74,7 +76,7 @@ pub fn validate(loaded: &mut Loaded) {
     for (id, flow) in &plan.flows {
         c.no_base_url = if overridden(flow) { None } else { from_profiles.clone() };
         let base = at(&[], &["flows", id, "steps"]);
-        if flow.steps.is_empty() && !c.loaded.unreadable.contains(id) {
+        if flow.steps.is_empty() {
             c.warning(0, &base, "empty-steps", format!("flow `{id}` has no steps"));
         }
         c.steps(0, &base, &flow.steps);
@@ -83,9 +85,6 @@ pub fn validate(loaded: &mut Loaded) {
     }
     // Shared steps run inside any flow: only a plan where no flow could give a base URL is wrong.
     c.no_base_url = if plan.flows.values().any(overridden) || plan.profiles.values().any(|p| p.http.base_url.is_some()) { None } else { from_profiles.clone() };
-    for (file, fragment) in &fragments {
-        c.steps(*file, &at(&[], &["steps"]), &fragment.steps);
-    }
     for (id, fragment) in &plan.shared.transactions { c.steps(0, &at(&[], &["shared", "transactions", id, "steps"]), &fragment.steps); }
     c.flow_graph();
     c.end_if_failed_graph();
@@ -186,8 +185,8 @@ impl Checker<'_> {
             return self.csv_at(0, here, &file_at, &csv);
         }
         let relative = entry.path();
-        if crate::values::kind(relative).is_none() {
-            return self.error(0, here, "profile-file", format!("profile file `{relative}` is not a `.yaml`, `.yml`, `.json`, `.xml` or `.csv` file; for a CSV file with another extension write `{{file: {relative}}}`"));
+        if let Some(message) = crate::values::unsupported(relative) {
+            return self.error(0, here, "profile-file", message);
         }
         if let Some(path) = self.file_exists(0, here, relative, "profile file") {
             match crate::values::read(&path) {

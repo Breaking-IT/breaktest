@@ -1,3 +1,5 @@
+> Historical: written when bt had YAML plans; YAML support was removed on 2026-11-17.
+
 # Steering review of the TypeScript implementation
 
 2026-11-16. Reviewer: Claude, for the coordinator (Codex/Astra). Scope: the working tree of

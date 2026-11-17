@@ -1,10 +1,54 @@
 use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-fn fixture() -> (std::path::PathBuf, std::path::PathBuf) { fixture_with_delay(Duration::ZERO) }
+/// The flow of the fixture project: one request in a transaction.
+const VISIT: &str = "  await vu.transaction('Visit', async () => {\n    await vu.get('/', { name: 'Home' });\n  });";
 
-fn fixture_with_delay(delay: Duration) -> (std::path::PathBuf, std::path::PathBuf) {
+/// A TypeScript project in `dir`: `flows/main.ts` runs `body` as `main(vu)`, and
+/// `breaktest.config.ts` has profile `local` on `address` and test `load` with `workload`.
+/// Returns the configuration's path.
+fn project(dir: &Path, address: impl std::fmt::Display, body: &str, workload: &str) -> PathBuf {
+    std::fs::create_dir_all(dir.join("flows")).unwrap();
+    let plan = dir.join("breaktest.config.ts");
+    std::fs::write(
+        &plan,
+        format!(
+            r#"import {{ defineProject }} from 'breaktest';
+import main from './flows/main';
+export default defineProject({{
+  name: 'Process test',
+  profiles: {{ local: {{ http: {{ baseUrl: 'http://{address}' }} }} }},
+  tests: {{ load: {{ duration: '30s', profile: 'local', flows: [{workload}] }} }},
+}});
+"#
+        ),
+    )
+    .unwrap();
+    write_flow(&plan, body);
+    plan
+}
+
+/// Replaces the flow module of the project at `plan` with one whose `main(vu)` runs `body`.
+fn write_flow(plan: &Path, body: &str) {
+    write_module(plan, &format!("import {{ flow }} from 'breaktest';\nexport default flow({{ name: 'main' }}, async (vu) => {{\n{body}\n}});\n"));
+}
+
+fn write_module(plan: &Path, source: &str) {
+    std::fs::write(plan.with_file_name("flows").join("main.ts"), source).unwrap();
+}
+
+/// Replaces `from`, which must be there, in the configuration at `plan`.
+fn edit_config(plan: &Path, from: &str, to: &str) {
+    let text = std::fs::read_to_string(plan).unwrap();
+    assert!(text.contains(from), "{from} is not in {text}");
+    std::fs::write(plan, text.replace(from, to)).unwrap();
+}
+
+fn fixture() -> (PathBuf, PathBuf) { fixture_with_delay(Duration::ZERO) }
+
+fn fixture_with_delay(delay: Duration) -> (PathBuf, PathBuf) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     std::thread::spawn(move || {
@@ -21,31 +65,13 @@ fn fixture_with_delay(delay: Duration) -> (std::path::PathBuf, std::path::PathBu
         std::process::id(),
         address.port()
     ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let plan = dir.join("plan.yaml");
-    std::fs::write(
-        &plan,
-        format!(
-            r#"version: 3
-name: Process test
-profiles: {{local: {{http: {{baseUrl: 'http://{address}'}}}}}}
-flows:
-  main:
-    steps:
-      - transaction:
-          name: Visit
-          steps:
-            - request: {{name: Home, path: /}}
-tests:
-  load:
-    duration: 30s
-    flows:
-      - {{flow: main, pacing: 10ms}}
-"#
-        ),
-    )
-    .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let plan = project(&dir, address, VISIT, "{ flow: main, pacing: '10ms' }");
     (plan, dir.join("results.csv"))
+}
+
+fn events(stdout: Vec<u8>) -> Vec<serde_json::Value> {
+    String::from_utf8(stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect()
 }
 
 #[test]
@@ -67,11 +93,7 @@ fn standalone_validate_streams_events_and_csv_and_refuses_overwrite() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let events: Vec<serde_json::Value> = String::from_utf8(output.stdout)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let events = events(output.stdout);
     assert_eq!(events.last().unwrap()["csv"]["rows"], 2);
     let request = events.iter().find(|e| e["type"] == "sample" && e["kind"] == "request").unwrap();
     let transaction = events.iter().find(|e| e["type"] == "sample" && e["kind"] == "transaction").unwrap();
@@ -92,9 +114,7 @@ fn standalone_validate_streams_events_and_csv_and_refuses_overwrite() {
 fn standalone_stop_flushes_csv_before_exit() {
     let (plan, csv) = fixture();
     // Stop must interrupt both pacing and pending ramp-up users.
-    let yaml = std::fs::read_to_string(&plan).unwrap().replace("{flow: main, pacing: 10ms}", "{flow: main, stages: [{users: 2, ramp: 20s}], pacing: 10s}");
-    assert!(yaml.contains("ramp: 20s"));
-    std::fs::write(&plan, yaml).unwrap();
+    edit_config(&plan, "{ flow: main, pacing: '10ms' }", "{ flow: main, stages: [{ users: 2, ramp: '20s' }], pacing: '10s' }");
     let mut child = Command::new(env!("CARGO_BIN_EXE_bt"))
         .arg("run")
         .arg(&plan)
@@ -151,8 +171,7 @@ fn standalone_stop_flushes_csv_before_exit() {
 #[test]
 fn validation_skips_think_time_and_streams_before_slow_response() {
     let (plan, csv) = fixture_with_delay(Duration::from_secs(3));
-    let yaml = std::fs::read_to_string(&plan).unwrap().replace("      - transaction:", "      - think: 30s\n      - transaction:");
-    std::fs::write(&plan, yaml).unwrap();
+    write_flow(&plan, &format!("  await vu.sleep('30s');\n{VISIT}"));
     let mut child = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).arg("--events").stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     let stdout = child.stdout.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -184,64 +203,58 @@ fn validation_skips_think_time_and_streams_before_slow_response() {
 
 #[test]
 fn validation_error_override_and_source_paths_work_with_duplicate_names() {
-    let (plan,_) = fixture();
-    let original=std::fs::read_to_string(&plan).unwrap();
-    let yaml=original.replace("- request: {name: Home, path: /}","- request: {name: Same, path: /, assert: [{status: 201}]}\n            - request: {name: Same, path: /}");
-    std::fs::write(&plan,yaml).unwrap();
-    // A flow stops its iteration at a failed step unless told to go on.
+    let (plan, _) = fixture();
+    write_flow(&plan, "  await vu.transaction('Visit', async () => {\n    await vu.get('/', { name: 'Same', check: { status: 201 } });\n    await vu.get('/', { name: 'Same' });\n  });");
+    let source = std::fs::read(plan.with_file_name("flows").join("main.ts")).unwrap();
+    // A source path names the module and the byte range of the call in it.
+    let call = |event: &serde_json::Value| -> String {
+        let path = &event["sourcePath"];
+        assert_eq!((&path[0], &path[1]), (&serde_json::json!("@ts"), &serde_json::json!("flows/main.ts")), "{event}");
+        let [start, end] = [&path[2], &path[3]].map(|n| n.as_str().unwrap().parse::<usize>().unwrap());
+        String::from_utf8_lossy(&source[start..end]).into_owned()
+    };
+    // A flow stops its iteration at a failed request unless told to go on.
     let by_default=Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).arg("--events").output().unwrap();
     assert_eq!(String::from_utf8(by_default.stdout).unwrap().lines().filter(|line|line.contains("\"type\":\"sample\"")&&line.contains("\"kind\":\"request\"")).count(),1);
     for (policy,expected) in [("continue",2),("stop",1),("stopTest",1)] {
         let output=Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).args(["--events","--on-error",policy]).output().unwrap();
         assert!(!output.status.success());
-        let events:Vec<serde_json::Value>=String::from_utf8(output.stdout).unwrap().lines().map(|s|serde_json::from_str(s).unwrap()).collect();
+        let events=events(output.stdout);
         let requests:Vec<_>=events.iter().filter(|e|e["type"]=="sample"&&e["kind"]=="request").collect();
-        assert_eq!(requests.len(),expected);
-        assert_eq!(requests[0]["sourcePath"],serde_json::json!(["flows","main","steps","0","transaction","steps","0","request"]));
-        if expected==2 {assert_eq!(requests[1]["sourcePath"][6],"1");}
-        let tx=events.iter().find(|e|e["type"]=="sample"&&e["kind"]=="transaction").unwrap();
-        assert_eq!(tx["sourcePath"],serde_json::json!(["flows","main","steps","0","transaction"]));
+        assert_eq!(requests.len(),expected,"{policy}");
+        assert_eq!(call(requests[0]),"vu.get('/', { name: 'Same', check: { status: 201 } })");
+        if expected==2 {assert_eq!(call(requests[1]),"vu.get('/', { name: 'Same' })");}
+        assert!(events.iter().any(|e|e["type"]=="sample"&&e["kind"]=="transaction"&&e["name"]=="Visit"));
     }
     std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
 
 #[test]
-fn disabled_steps_are_skipped_by_check_validate_and_run() {
+fn parameters_from_the_file_and_the_cli_reach_configuration_inputs() {
     let (plan, _) = fixture();
-    let yaml = std::fs::read_to_string(&plan).unwrap()
-        .replace("{flow: main, pacing: 10ms}", "{flow: main, loops: 1}")
-        .replace("      - transaction:", "      - enabled: false\n        include: missing.yaml\n      - script: {file: missing.js}\n        enabled: false\n      - enabled: false\n        transaction:\n          name: Disabled controller\n          steps:\n            - request: {name: Never, url: 'http://127.0.0.1:1/'}\n      - think: 1h\n        enabled: false\n      - transaction:");
-    std::fs::write(&plan, yaml).unwrap();
-    for command in ["check", "validate", "run"] {
-        let mut process = Command::new(env!("CARGO_BIN_EXE_bt"));
-        process.arg(command).arg(&plan);
-        if command != "check" { process.arg("--events"); }
-        if command == "run" { process.args(["--test", "load", "--workers", "1"]); }
-        let output = process.output().unwrap();
-        assert!(output.status.success(), "{command}: {}", String::from_utf8_lossy(&output.stderr));
-        if command != "check" {
-            let events: Vec<serde_json::Value> = String::from_utf8(output.stdout).unwrap().lines().map(|line|serde_json::from_str(line).unwrap()).collect();
-            let summary = events.iter().find(|e|e["type"]=="summary").unwrap();
-            assert_eq!(summary["requests"], 1, "only Home should execute: {summary}");
-            if command == "validate" {
-                let samples: Vec<_> = events.iter().filter(|e|e["type"]=="sample").collect();
-                assert_eq!(samples.len(), 2, "only Home and Visit should execute: {samples:?}");
-                assert!(samples.iter().any(|s|s["name"]=="Home"));
-            }
-        }
+    edit_config(&plan, "import { defineProject }", "import { defineProject, env }");
+    edit_config(&plan, "' } } },", "' }, variables: { label: env('label', 'missing'), other: env('other', 'fallback') } } },");
+    write_flow(&plan, "  await vu.get('/', { name: `${vu.vars.label}-${vu.vars.other}` });");
+    let file = plan.with_file_name("parameters.json");
+    std::fs::write(&file, r#"{"label": "from-file", "other": 42}"#).unwrap();
+    let checked = Command::new(env!("CARGO_BIN_EXE_bt")).arg("check").arg(&plan).args(["--format", "json"]).output().unwrap();
+    assert!(checked.status.success(), "{}", String::from_utf8_lossy(&checked.stdout));
+    let validate = |extra: &[&std::ffi::OsStr]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).args(extra).arg("--events").output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        events(output.stdout).into_iter().find(|e| e["type"] == "sample").unwrap()["name"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(validate(&[]), "missing-fallback");
+    assert_eq!(validate(&["--params".as_ref(), file.as_os_str()]), "from-file-42");
+    assert_eq!(validate(&["--params".as_ref(), file.as_os_str(), "--param".as_ref(), "label=override=a".as_ref()]), "override=a-42");
+    // A parameter or secret file in YAML is refused with what to write instead.
+    let old = plan.with_file_name("parameters.yaml");
+    std::fs::write(&old, "label: from-file\n").unwrap();
+    for flag in ["--params", "--secrets"] {
+        let refused = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).arg(flag).arg(&old).output().unwrap();
+        assert!(!refused.status.success());
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("YAML is no longer supported: write the name/value mapping as JSON"), "{flag}: {}", String::from_utf8_lossy(&refused.stderr));
     }
-    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
-}
-
-#[test]
-fn native_parameters_are_listed_and_cli_overrides_the_file() {
-    let (plan, _) = fixture();
-    let yaml=std::fs::read_to_string(&plan).unwrap().replace("name: Home", "name: '${param(label,missing)}-${param(other,fallback)}'");
-    std::fs::write(&plan,yaml).unwrap();let file=plan.parent().unwrap().join("parameters.yaml");std::fs::write(&file,"label: from-file\nother: 42\n").unwrap();
-    let checked=Command::new(env!("CARGO_BIN_EXE_bt")).arg("check").arg(&plan).args(["--format","json"]).output().unwrap();assert!(checked.status.success());
-    let check:serde_json::Value=serde_json::from_slice(&checked.stdout).unwrap();assert_eq!(check["parameters"],serde_json::json!(["label","other"]));
-    let output=Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).arg("--params").arg(&file).args(["--param","label=override=a","--events"]).output().unwrap();assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
-    let events:Vec<serde_json::Value>=String::from_utf8(output.stdout).unwrap().lines().map(|s|serde_json::from_str(s).unwrap()).collect();assert!(events.iter().any(|e|e["type"]=="sample"&&e["name"]=="override=a-42"));
     for arg in ["missing-equals","=no-name"] { let failed=Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).args(["--param",arg]).output().unwrap();assert!(!failed.status.success()); }
     std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
@@ -268,14 +281,13 @@ fn validation_reports_compressed_body_timings_and_reused_socket() {
         }
     });
     let dir = std::env::temp_dir().join(format!("bt-stats-{}-{}", std::process::id(), address.port()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let plan = dir.join("plan.yaml");
-    std::fs::write(&plan, format!("version: 3\nname: Stats\nprofiles: {{local: {{http: {{baseUrl: 'http://{address}'}}}}}}\nflows:\n  main:\n    steps:\n      - request: {{name: First, path: /, before: [{{script: {{inline: '{{ const until = Date.now() + 80; while (Date.now() < until) {{}} }}'}}}}]}}\n      - request: {{name: Second, path: /}}\ntests:\n  one: {{duration: 1m, flows: [{{flow: main, loops: 1}}]}}\n")).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let plan = project(&dir, address, "  await vu.get('/', { name: 'First' });\n  await vu.get('/', { name: 'Second' });", "{ flow: main, loops: 1 }");
     let csv = dir.join("samples.csv");
     let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).arg("--events").arg("--csv").arg(&csv).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     server.join().unwrap();
-    let all: Vec<serde_json::Value> = String::from_utf8(output.stdout).unwrap().lines().map(|s| serde_json::from_str(s).unwrap()).collect();
+    let all = events(output.stdout);
     let summary = all.iter().find(|e| e["type"] == "summary").unwrap();
     let events: Vec<_> = all.iter().filter(|e| e["type"] == "sample").collect();
     let csv_text = std::fs::read_to_string(&csv).unwrap();
@@ -283,7 +295,6 @@ fn validation_reports_compressed_body_timings_and_reused_socket() {
     assert_eq!(events.len(), 2);
     let first = &events[0]["responseStats"];
     let second = &events[1]["responseStats"];
-    assert!(first["overheadMs"].as_f64().unwrap() >= 70.0, "before script should be overhead");
     assert_eq!(first["reused"], false);
     assert!(first["dnsMs"].is_null());
     assert!(first["connectionMs"].is_number());
@@ -324,23 +335,24 @@ fn validation_reports_compressed_body_timings_and_reused_socket() {
 #[test]
 fn wp1_response_retention_is_visible_in_validation_and_report_filters_csv() {
     let (plan,csv)=fixture();
-    let original=std::fs::read_to_string(&plan).unwrap();
-    let yaml=original.replace("- request: {name: Home, path: /}",r#"- request: {name: Keep, path: /, response: keep}
-            - request: {name: Discard, path: /, response: discard}
-            - request: {name: Good, path: /, response: keepOnError}
-            - request: {name: Bad, path: /, response: keepOnError, assert: [{contains: missing}]}
-            - request: {name: Hidden, path: /, report: never}
-            - request: {name: HiddenSuccess, path: /, report: onError}"#);
-    std::fs::write(&plan,yaml).unwrap();
-    let output=Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).args(["--events","--csv"]).arg(&csv).output().unwrap();
-    let events=String::from_utf8(output.stdout).unwrap().lines().map(|l|serde_json::from_str::<serde_json::Value>(l).unwrap()).collect::<Vec<_>>();
+    write_flow(&plan, r#"  await vu.transaction('Visit', async () => {
+    await vu.get('/', { name: 'Keep', response: 'keep' });
+    await vu.get('/', { name: 'Discard', response: 'discard' });
+    await vu.get('/', { name: 'Default' });
+    await vu.get('/', { name: 'Bad', check: { contains: 'missing' } });
+    await vu.get('/', { name: 'Hidden', report: 'never' });
+    await vu.get('/', { name: 'HiddenSuccess', report: 'onError' });
+  });"#);
+    let output=Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).args(["--events","--on-error","continue","--csv"]).arg(&csv).output().unwrap();
+    let events=events(output.stdout);
     let samples=events.iter().filter(|e|e["type"]=="sample").collect::<Vec<_>>();
-    let sample=|name:&str|samples.iter().find(|e|e["name"]==name).unwrap();
+    let sample=|name:&str|samples.iter().find(|e|e["name"]==name).unwrap_or_else(||panic!("no {name}: {samples:?}"));
     assert_eq!(sample("Keep")["responseBody"],"ok");
     assert!(sample("Discard")["responseBody"].is_null());
-    assert!(sample("Good")["responseBody"].is_null());
+    // Validation keeps the body of a request that does not say, and of a failed one.
+    assert_eq!(sample("Default")["responseBody"],"ok");
     assert_eq!(sample("Bad")["responseBody"],"ok");
-    let rows=std::fs::read_to_string(csv).unwrap();assert!(!rows.contains("Hidden"));assert_eq!(rows.lines().count(),6);
+    let rows=std::fs::read_to_string(csv).unwrap();assert!(!rows.contains("Hidden"),"{rows}");assert_eq!(rows.lines().count(),6,"{rows}");
     std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
 
@@ -379,25 +391,22 @@ fn validation_stop_interrupts_parallel_requests_and_skips_teardown() {
         let _ = socket.read(&mut byte);
     });
     let dir = std::env::temp_dir().join(format!("bt-cancel-{}-{}", std::process::id(), address.port()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let plan = dir.join("plan.yaml");
+    let _ = std::fs::remove_dir_all(&dir);
+    let plan = project(&dir, address, "", "{ flow: main, loops: 1 }");
+    edit_config(&plan, "' } } },", "', responseTimeout: '30s' } } },");
+    write_module(&plan, r#"import { flow } from 'breaktest';
+export default flow({
+  name: 'main',
+  teardown: async (vu) => { await vu.get('/', { name: 'must-not-cleanup' }); },
+}, async (vu) => {
+  await vu.parallel([
+    () => vu.get('/', { name: 'hanging' }),
+    () => vu.get('/', { name: 'also-hanging' }),
+  ]);
+  await vu.get('/', { name: 'must-not-run' });
+});
+"#);
     let csv = dir.join("results.csv");
-    std::fs::write(&plan, format!(r#"version: 3
-name: Cancel validation
-profiles: {{local: {{http: {{baseUrl: 'http://{address}', responseTimeout: 30s}}}}}}
-flows:
-  main:
-    steps:
-      - parallel:
-          steps:
-            - request: {{name: hanging, path: /}}
-            - request: {{name: also-hanging, path: /}}
-      - request: {{name: must-not-run, path: /}}
-    teardown:
-      - request: {{name: must-not-cleanup, path: /}}
-tests:
-  one: {{duration: 1m, flows: [{{flow: main, loops: 1}}]}}
-"#)).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan)
         .args(["--control", "--events"]).arg("--csv").arg(&csv)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
@@ -412,12 +421,14 @@ tests:
         std::thread::sleep(Duration::from_millis(10));
     }
     let output = child.wait_with_output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(!stdout.contains("must-not-run"));
     assert!(!stdout.contains("must-not-cleanup"));
     assert!(stdout.contains("\"type\":\"summary\""));
-    assert_eq!(std::fs::read_to_string(csv).unwrap().lines().count(), 1);
+    // A flow's request that was sent is reported once, also when Stop interrupts it: as failed,
+    // canceled (a TypeScript flow's contract; a YAML plan left such requests out).
+    assert_eq!(stdout.matches(r#""error":"request canceled when flow scope closed""#).count(), 2, "{stdout}");
+    assert_eq!(std::fs::read_to_string(csv).unwrap().lines().count(), 3);
     server.join().unwrap();
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -425,17 +436,18 @@ tests:
 #[test]
 fn validate_without_tests_runs_each_flow_once() {
     let (plan, _) = fixture();
-    let original = std::fs::read_to_string(&plan).unwrap();
-    let yaml = format!("{}  second:\n    steps:\n      - request: {{name: Second, path: /second}}\n", original.split("tests:").next().unwrap());
-    std::fs::write(&plan, &yaml).unwrap();
+    let config = std::fs::read_to_string(&plan).unwrap();
+    let config = format!("{}  flows: {{ main, second }},\n  tests: {{}},\n}});\n", config.split("  tests:").next().unwrap())
+        .replace("import main from './flows/main';", "import main from './flows/main';\nimport second from './flows/second';");
+    std::fs::write(&plan, &config).unwrap();
+    std::fs::write(plan.with_file_name("flows").join("second.ts"), "import { flow } from 'breaktest';\nexport default flow({ name: 'second' }, async (vu) => {\n  await vu.get('/second', { name: 'Second' });\n});\n").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_bt"))
         .arg("validate").arg(&plan).arg("--events").output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let events: Vec<serde_json::Value> = String::from_utf8(output.stdout).unwrap()
-        .lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let events = events(output.stdout);
     let requests: Vec<_> = events.iter().filter(|e| e["type"] == "sample" && e["kind"] == "request").collect();
     assert_eq!(requests.len(), 2, "{events:?}");
-    assert_eq!(std::fs::read_to_string(&plan).unwrap(), yaml);
+    assert_eq!(std::fs::read_to_string(&plan).unwrap(), config);
     for args in [vec!["run"], vec!["validate", "--test", "missing"]] {
         let output = Command::new(env!("CARGO_BIN_EXE_bt")).args(args).arg(&plan).output().unwrap();
         assert!(!output.status.success());
@@ -469,8 +481,12 @@ fn import_curl_sends_what_the_command_sends() {
     });
     let dir = std::env::temp_dir().join(format!("bt-curl-cli-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let plan = dir.join("plan.yaml");
+    let plan = dir.join("plan.ts");
     let command = format!("curl 'http://{address}/api/items?x=1' -X PATCH -H 'X-Token: abc' -b 'sid=42' --data-raw '{{\"n\":1}}' -H 'Content-Type: application/json'");
+    // bt writes TypeScript projects only.
+    let output = Command::new(env!("CARGO_BIN_EXE_bt")).args(["import-curl", &command, "--out"]).arg(dir.join("plan.yaml")).output().unwrap();
+    assert!(!output.status.success() && String::from_utf8_lossy(&output.stderr).contains("bt writes TypeScript projects"), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(!dir.join("plan.yaml").exists());
     let output = Command::new(env!("CARGO_BIN_EXE_bt")).args(["import-curl", &command, "--out"]).arg(&plan).output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).output().unwrap();
@@ -539,10 +555,10 @@ fn har_import_correlates_a_csrf_token_so_the_replay_passes() {
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(dir.join(out)).output().unwrap()
     };
-    let correlated = import("correlated.yaml", &[]);
-    assert!(correlated.status.success(), "{}\n{}", String::from_utf8_lossy(&correlated.stdout), std::fs::read_to_string(dir.join("correlated.yaml")).unwrap());
-    assert!(std::fs::read_to_string(dir.join("correlated.yaml")).unwrap().contains("${spring_csrf_token}"));
-    let recorded = import("recorded.yaml", &["--no-correlate"]);
+    let correlated = import("correlated.ts", &[]);
+    assert!(correlated.status.success(), "{}\n{}", String::from_utf8_lossy(&correlated.stdout), std::fs::read_to_string(dir.join("correlated.ts")).unwrap());
+    assert!(std::fs::read_to_string(dir.join("correlated.ts")).unwrap().contains("vu.vars.spring_csrf_token"));
+    let recorded = import("recorded.ts", &["--no-correlate"]);
     assert!(!recorded.status.success(), "the recorded token is refused: {}", String::from_utf8_lossy(&recorded.stdout));
     let listed = Command::new(env!("CARGO_BIN_EXE_bt")).arg("import-har").arg(&file).arg("--correlations").output().unwrap();
     let proposals: serde_json::Value = serde_json::from_slice(&listed.stdout).unwrap();
@@ -558,7 +574,7 @@ fn record_proxies_marks_transactions_from_stdin_and_writes_the_plan() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_bt"))
-        .args(["record", "--port", "0", "--name", "Shop", "--out"]).arg(dir.join("plan.yaml"))
+        .args(["record", "--port", "0", "--name", "Shop", "--out"]).arg(dir.join("plan.ts"))
         .arg("--ca-dir").arg(dir.join("ca"))
         .stdin(Stdio::piped()).stderr(Stdio::piped()).stdout(Stdio::null())
         .spawn().unwrap();
@@ -591,18 +607,18 @@ fn record_proxies_marks_transactions_from_stdin_and_writes_the_plan() {
     writeln!(stdin, "stop").unwrap();
     let status = child.wait().unwrap();
     assert!(status.success());
-    let plan = std::fs::read_to_string(dir.join("plan.yaml")).unwrap();
-    assert!(plan.contains("name: Open form") && plan.contains("name: Save") && plan.contains("${spring_csrf_token}"), "{plan}");
+    let plan = std::fs::read_to_string(dir.join("plan.ts")).unwrap();
+    assert!(plan.contains("vu.transaction(\"Open form\"") && plan.contains("vu.transaction(\"Save\"") && plan.contains("vu.vars.spring_csrf_token"), "{plan}");
     assert!(dir.join("plan.har").is_file() && dir.join("ca/ca.pem").is_file());
     // The recorded plan replays: the token is taken from the form each time.
-    let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(dir.join("plan.yaml")).output().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(dir.join("plan.ts")).output().unwrap();
     assert!(output.status.success(), "{}\n{plan}", String::from_utf8_lossy(&output.stdout));
     // What was recorded is kept beside the plan, and a validation run for the Studio names
     // the recording of each request.
     let store = dir.join("plan.recorded");
     let stored: Vec<String> = std::fs::read_dir(&store).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".json")).collect();
     assert_eq!(stored.len(), 2, "{stored:?}");
-    let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(dir.join("plan.yaml")).arg("--events").output().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(dir.join("plan.ts")).arg("--events").output().unwrap();
     let events: Vec<serde_json::Value> = String::from_utf8(output.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
     let requests: Vec<_> = events.iter().filter(|e| e["type"] == "sample" && e["kind"] == "request").collect();
     assert_eq!(requests.len(), 2);
@@ -615,35 +631,36 @@ fn record_proxies_marks_transactions_from_stdin_and_writes_the_plan() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+
 #[test]
 fn validation_events_carry_the_variables_after_each_request_and_what_it_changed() {
     let (plan, _) = fixture();
-    let yaml = std::fs::read_to_string(&plan).unwrap().replace(
-        "            - request: {name: Home, path: /}",
-        "            - set: {tenant: acme}\n            - request: {name: Home, path: /, rec: ka1, extract: {word: {regex: '(o.)'}}}\n            - request: {name: Next, path: '/${word}'}\n            - script: {inline: 'vars.set(\"fromScript\", \"é\".repeat(3000))'}\n            - request: {name: Last, path: /}",
-    );
-    std::fs::write(&plan, yaml).unwrap();
+    edit_config(&plan, "' } } },", "' }, variables: { tenant: 'acme', long: 'é'.repeat(3000) } } },");
+    write_flow(&plan, r#"  await vu.transaction('Visit', async () => {
+    await vu.get('/', { name: 'Home', id: 'ka1', extract: { word: { regex: '(o.)' } } });
+    await vu.get(`/${vu.vars.word}`, { name: 'Next' });
+    await vu.get('/', { name: 'Last' });
+  });"#);
     let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).arg("--events").output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
-    let events: Vec<serde_json::Value> = String::from_utf8(output.stdout).unwrap().lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    let events = events(output.stdout);
     let requests: Vec<_> = events.iter().filter(|e| e["type"] == "sample" && e["kind"] == "request").collect();
     assert_eq!(requests.len(), 3);
     // By name: the value, and whether this request set or changed it.
     let variables = |event: &serde_json::Value| -> Vec<(String, String, bool)> {
         event["variables"].as_array().expect("variables").iter().map(|v| (v["name"].as_str().unwrap().to_owned(), v["value"].as_str().unwrap().to_owned(), v["changed"].as_bool().unwrap())).collect()
     };
+    let long = || ("long".to_owned(), "é".repeat(2048), false);
     assert_eq!(requests[0]["rec"], "ka1");
-    assert_eq!(variables(requests[0]), [("tenant".into(), "acme".into(), false), ("word".into(), "ok".into(), true)]);
-    // The same value extracted again is not a change; a request without `rec` names none.
+    // The profile's variables are there and unchanged by the request; a long value is cut.
+    assert_eq!(variables(requests[0]), [long(), ("tenant".into(), "acme".into(), false), ("word".into(), "ok".into(), true)]);
+    assert_eq!(requests[0]["variables"][0]["truncated"], true);
+    assert!(requests[0]["variables"][1].get("truncated").is_none());
+    // The same value extracted again is not a change; a request without an id names none.
     assert!(requests[1].get("rec").is_none());
     assert_eq!(requests[1]["url"].as_str().unwrap().rsplit('/').next(), Some("ok"));
-    assert_eq!(variables(requests[1]), [("tenant".into(), "acme".into(), false), ("word".into(), "ok".into(), false)]);
-    // What a script set between two requests is there, unchanged by the request; a long value is cut.
-    let last = variables(requests[2]);
-    assert_eq!(last.iter().map(|(name, _, changed)| (name.as_str(), *changed)).collect::<Vec<_>>(), [("fromScript", false), ("tenant", false), ("word", false)]);
-    assert_eq!(last[0].1, "é".repeat(2048));
-    assert_eq!(requests[2]["variables"][0]["truncated"], true);
-    assert!(requests[0]["variables"][0].get("truncated").is_none());
+    assert_eq!(variables(requests[1]), [long(), ("tenant".into(), "acme".into(), false), ("word".into(), "ok".into(), false)]);
+    assert_eq!(variables(requests[2]), variables(requests[1]));
     // Transactions carry no variables, and neither does a run that is not for the Studio.
     let transaction = events.iter().find(|e| e["type"] == "sample" && e["kind"] == "transaction").unwrap();
     assert!(transaction.get("variables").is_none() && transaction.get("rec").is_none());
@@ -653,8 +670,7 @@ fn validation_events_carry_the_variables_after_each_request_and_what_it_changed(
 #[test]
 fn validate_waits_for_think_time_only_with_think_time() {
     let (plan, _) = fixture();
-    let yaml = std::fs::read_to_string(&plan).unwrap().replace("      - transaction:", "      - think: 3s\n      - transaction:");
-    std::fs::write(&plan, yaml).unwrap();
+    write_flow(&plan, &format!("  await vu.sleep('3s');\n{VISIT}"));
     let run = |extra: &[&str]| {
         let started = Instant::now();
         let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).args(extra).output().unwrap();
@@ -687,7 +703,7 @@ fn two_transaction_har(plan: &std::path::Path) -> std::path::PathBuf {
 fn imported_think_time_variables_drive_the_pause_under_think_time() {
     let (plan, _) = fixture();
     let har = two_transaction_har(&plan);
-    let out = plan.with_file_name("imported.yaml");
+    let out = plan.with_file_name("imported.ts");
     let import = |extra: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("import-har").arg(&har).arg("--out").arg(&out).args(extra).output().unwrap();
         (output.status.success(), String::from_utf8_lossy(&output.stderr).into_owned())
@@ -701,30 +717,30 @@ fn imported_think_time_variables_drive_the_pause_under_think_time() {
     // Equal minimum and maximum make the random pause exact: the variables decide it.
     let (ok, stderr) = import(&["--delay", "random", "--min-ms", "1000", "--max-ms", "1000", "--think-variables"]);
     assert!(ok && stderr.contains("`thinkMin` (1s) and `thinkMax` (1s)"), "{stderr}");
-    let yaml = std::fs::read_to_string(&out).unwrap();
-    assert!(yaml.contains("variables:\n      thinkMin: 1s\n      thinkMax: 1s") && yaml.contains("${thinkMin}"), "{yaml}");
+    let ts = std::fs::read_to_string(&out).unwrap();
+    assert!(ts.contains(r#"variables: { thinkMin: "1s", thinkMax: "1s" }"#) && ts.contains("vu.vars.thinkMin"), "{ts}");
     let skipped = validate(&[]);
     assert!(skipped < Duration::from_millis(900), "default validation waited {skipped:?}");
     let one = validate(&["--think-time"]);
     assert!(one >= Duration::from_millis(950) && one < Duration::from_millis(2800), "pause of 1s took {one:?}");
     // Changing the profile's variables changes the pause, the flow stays as it is.
-    std::fs::write(&out, yaml.replace("thinkMin: 1s", "thinkMin: 3s").replace("thinkMax: 1s", "thinkMax: 3s")).unwrap();
+    std::fs::write(&out, ts.replace(r#"thinkMin: "1s""#, r#"thinkMin: "3s""#).replace(r#"thinkMax: "1s""#, r#"thinkMax: "3s""#)).unwrap();
     let three = validate(&["--think-time"]);
     assert!(three >= Duration::from_millis(2950) && three < Duration::from_secs(8), "pause of 3s took {three:?}");
     // Gaussian with renamed variables, and a fixed pause with its own name.
     let (ok, stderr) = import(&["--delay", "gaussian", "--min-ms", "2000", "--max-ms", "2000", "--think-min-var", "shortest", "--think-max-var", "longest"]);
     assert!(ok, "{stderr}");
-    let yaml = std::fs::read_to_string(&out).unwrap();
-    assert!(yaml.contains("shortest: 2s") && yaml.contains("${longest}") && !yaml.contains("thinkMin"), "{yaml}");
+    let ts = std::fs::read_to_string(&out).unwrap();
+    assert!(ts.contains(r#"shortest: "2s""#) && ts.contains("vu.vars.longest") && !ts.contains("thinkMin"), "{ts}");
     let two = validate(&["--think-time"]);
     assert!(two >= Duration::from_millis(1950) && two < Duration::from_secs(6), "{two:?}");
     let (ok, stderr) = import(&["--delay", "fixed", "--fixed-ms", "1500", "--think-var", "wait"]);
     assert!(ok, "{stderr}");
-    let yaml = std::fs::read_to_string(&out).unwrap();
-    assert!(yaml.contains("wait: 1500ms") && yaml.contains("delay: \"${wait}\""), "{yaml}");
+    let ts = std::fs::read_to_string(&out).unwrap();
+    assert!(ts.contains(r#"wait: "1500ms""#) && ts.contains("vu.vars.wait"), "{ts}");
     let fixed = validate(&["--think-time"]);
     assert!(fixed >= Duration::from_millis(1450) && fixed < Duration::from_secs(5), "{fixed:?}");
-    std::fs::write(&out, yaml.replace("wait: 1500ms", "wait: 2s")).unwrap();
+    std::fs::write(&out, ts.replace(r#"wait: "1500ms""#, r#"wait: "2s""#)).unwrap();
     assert!(validate(&["--think-time"]) >= Duration::from_millis(1950));
     // Refusals: a bad name, a range the wrong way round, a mode without a range.
     let (ok, stderr) = import(&["--delay", "random", "--think-min-var", "2fast"]);
@@ -738,41 +754,14 @@ fn imported_think_time_variables_drive_the_pause_under_think_time() {
     assert!(!ok && stderr.contains("`--think-var` does not apply to the random delay"), "{stderr}");
     let (ok, stderr) = import(&["--delay", "fixed", "--think-min-var", "a", "--think-max-var", "a"]);
     assert!(!ok && stderr.contains("`--think-min-var` and `--think-max-var` do not apply to the fixed delay, which uses `--think-var`"), "{stderr}");
-    // A bad think variable in the profile is found by `bt check`, before anything runs.
-    std::fs::write(&out, yaml.replace("wait: 1500ms", "wait: '5'")).unwrap();
-    let check = Command::new(env!("CARGO_BIN_EXE_bt")).arg("check").arg(&out).output().unwrap();
-    let checked = String::from_utf8_lossy(&check.stdout).into_owned() + &String::from_utf8_lossy(&check.stderr);
-    assert!(!check.status.success() && checked.contains("`${wait}` is `5`") && checked.contains("needs a unit"), "{checked}");
     std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
 }
 
-#[test]
-fn validate_waits_for_throttle_steps_only_with_think_time() {
-    let (plan, _) = fixture();
-    // Three passes of a 1/s throttle step: the second and third wait a second each.
-    let yaml = std::fs::read_to_string(&plan).unwrap().replace("      - transaction:", "      - repeat: {count: 3, steps: [{throttle: 1/s}]}\n      - transaction:");
-    std::fs::write(&plan, yaml).unwrap();
-    let run = |extra: &[&str]| {
-        let started = Instant::now();
-        let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).args(extra).output().unwrap();
-        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-        started.elapsed()
-    };
-    let skipped = run(&[]);
-    assert!(skipped < Duration::from_millis(1500), "default validation waited {skipped:?}");
-    let honoured = run(&["--think-time"]);
-    assert!(honoured >= Duration::from_millis(1900), "--think-time did not wait for the throttle step: {honoured:?}");
-    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
-}
 
 #[test]
 fn validation_events_carry_the_request_as_sent() {
     let (plan, _) = fixture();
-    let yaml = std::fs::read_to_string(&plan).unwrap().replace(
-        "- request: {name: Home, path: /}",
-        "- request: {name: Home, method: POST, path: /submit, headers: {X-Sent: hello}, body: 'a=1&b=2'}\n            - request: {name: Bin, method: POST, path: /bin, body: {file: bin.dat}}",
-    );
-    std::fs::write(&plan, yaml).unwrap();
+    write_flow(&plan, "  await vu.transaction('Visit', async () => {\n    await vu.post('/submit', { name: 'Home', headers: { 'X-Sent': 'hello' }, body: 'a=1&b=2' });\n    await vu.post('/bin', { name: 'Bin', body: { file: 'bin.dat' } });\n  });");
     std::fs::write(plan.parent().unwrap().join("bin.dat"), [0xff, 0x00, 0x80]).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).arg("--events").output().unwrap();
     let text = String::from_utf8(output.stdout).unwrap();
@@ -798,14 +787,45 @@ fn validation_events_carry_the_request_as_sent() {
 fn a_project_checks_the_same_from_inside_its_folder() {
     let dir = std::env::temp_dir().join(format!("bt-process-relative-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("flows")).unwrap();
-    std::fs::write(dir.join("breaktest.yaml"), "version: 3\nname: P\ninclude: ['*/*.yaml', '**/*.yaml']\nprofiles: {local: {http: {baseUrl: 'http://localhost'}}}\n").unwrap();
-    std::fs::write(dir.join("flows/main.yaml"), "steps:\n  - request: {name: Home, path: /}\n").unwrap();
-    for (folder, target) in [(&dir, "breaktest.yaml"), (&dir, "./breaktest.yaml"), (&dir, "."), (&dir.join("flows"), "../breaktest.yaml")] {
+    project(&dir, "localhost", "  await vu.get('/', { name: 'Home' });", "{ flow: main, loops: 1 }");
+    for (folder, target) in [(&dir, "breaktest.config.ts"), (&dir, "./breaktest.config.ts"), (&dir, "."), (&dir.join("flows"), "../breaktest.config.ts"), (&dir.join("flows"), "..")] {
         let output = Command::new(env!("CARGO_BIN_EXE_bt")).current_dir(folder).arg("check").arg(target).args(["--format", "json"]).output().unwrap();
         let text = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success(), "{target}: {text}{}", String::from_utf8_lossy(&output.stderr));
-        assert!(!text.contains("include-empty") && !text.contains("include-kind") && !text.contains("not-included"), "{target}: {text}");
+        let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(report["errors"], 0, "{target}: {text}");
     }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A plan in the old text format, or a project folder of one, is refused by every command
+/// with what to use instead, and nothing is written.
+#[test]
+fn every_command_refuses_a_yaml_plan() {
+    let dir = std::env::temp_dir().join(format!("bt-process-yaml-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("flows")).unwrap();
+    std::fs::write(dir.join("breaktest.yaml"), "version: 3\nname: P\ninclude: [flows/]\n").unwrap();
+    std::fs::write(dir.join("flows/main.yaml"), "steps:\n  - request: {name: Home, url: 'http://127.0.0.1:9/'}\n").unwrap();
+    std::fs::write(dir.join("shop.yaml"), "version: 3\nname: Shop\n").unwrap();
+    std::fs::write(dir.join("shop.har"), r#"{"log": {"entries": []}}"#).unwrap();
+    let before: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+    let refused = |args: &[&std::ffi::OsStr]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_bt")).args(args).output().unwrap();
+        let text = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert!(!output.status.success(), "{args:?}: {text}");
+        assert!(text.contains("YAML plans are no longer supported; this version runs TypeScript projects (breaktest.config.ts)"), "{args:?}: {text}");
+    };
+    for target in [dir.as_os_str(), dir.join("breaktest.yaml").as_os_str(), dir.join("shop.yaml").as_os_str()] {
+        refused(&["check".as_ref(), target]);
+        refused(&["validate".as_ref(), target]);
+        refused(&["run".as_ref(), target, "--test".as_ref(), "load".as_ref(), "--quiet".as_ref()]);
+        refused(&["pack".as_ref(), target]);
+    }
+    refused(&["import-har".as_ref(), dir.join("shop.har").as_os_str(), "--into".as_ref(), dir.as_os_str()]);
+    // Studio's browser transport refuses before it listens.
+    refused(&["studio".as_ref(), dir.as_os_str(), "--no-open".as_ref()]);
+    let after: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(before.len(), after.len(), "nothing was written: {after:?}");
     std::fs::remove_dir_all(dir).unwrap();
 }

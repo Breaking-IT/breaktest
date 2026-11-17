@@ -22,7 +22,7 @@
   let box = $state<HTMLDivElement>();
   let nameInput = $state<HTMLInputElement>();
 
-  const assertion = $derived(selection ? assertionFor(selection, text, actions.typescript) : null);
+  const assertion = $derived(selection ? assertionFor(selection, text) : null);
   const noContains = $derived(assertion || !selection ? null : noContainsReason(selection, text));
   const regex = $derived(!selection || selection.part === "headerName" ? null : regexExtractor(selection));
   const jsonpath = $derived(!selection || selection.part === "headerName" ? null : jsonPathExtractor(selection));

@@ -2,7 +2,6 @@ import { defineProject } from "breaktest";
 import browse from "./typescript/browse";
 import checkout from "./typescript/checkout";
 
-// See README.md for the seeded random-delay difference from the YAML baseline.
 export default defineProject({
   name: "Shop",
   profiles: {

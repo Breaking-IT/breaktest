@@ -445,6 +445,34 @@ function withoutRecordings(root: ts.SourceFile, text: string, item: ts.Node): st
   for (const cut of cuts.sort((a, b) => b.start - a.start)) code = code.slice(0, cut.start - base) + code.slice(cut.end - base);
   return code;
 }
+/** Each `id` (or old `rec`) property written as a literal on a request call (`vu.get(…, { id })`),
+ *  in file order. */
+function requestIdProperties(root: ts.SourceFile): { id: string; object: ts.ObjectLiteralExpression; index: number }[] {
+  const out: { id: string; object: ts.ObjectLiteralExpression; index: number }[] = [];
+  const visit = (n: ts.Node) => {
+    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.expression.getText(root) === "vu" && (n.expression.name.text === "request" || HTTP_METHODS.includes(n.expression.name.text))) {
+      for (const argument of n.arguments) if (ts.isObjectLiteralExpression(argument)) {
+        argument.properties.forEach((p, index) => { if (p.name && ["id", "rec"].includes(name(p.name)) && ts.isPropertyAssignment(p) && name(p.initializer)) out.push({ id: name(p.initializer), object: argument, index }); });
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(root);
+  return out;
+}
+/** The request ids (`id`, or the old `rec`) written in a TypeScript file, in order. */
+export function requestIds(text: string): string[] {
+  return requestIdProperties(parse(text, "flow.ts")).map((found) => found.id);
+}
+/** Takes the request id `id` off the requests of a TypeScript file that carry it; with `keepFirst`
+ *  the first of them keeps it. The text is returned as it was when nothing changes. */
+export function dropRequestId(text: string, id: string, keepFirst: boolean): string {
+  const found = requestIdProperties(parse(text, "flow.ts")).filter((f) => f.id === id).slice(keepFirst ? 1 : 0);
+  let next = text;
+  for (const cut of found.map((f) => propertyRange(text, f.object, f.index)).sort((a, b) => b.start - a.start)) next = next.slice(0, cut.start) + next.slice(cut.end);
+  if (next !== text && typescriptOutline(next).diagnostics.some((d) => d.severity === "error")) throw new Error("Taking the id off would produce invalid TypeScript; edit it in the code.");
+  return next;
+}
 const NOT_STEPS = ["flow", "fragment", "profile", "test", "file", "headerProfile"];
 function assertStep(node: OutlineNode, what: string) {
   if (node.path[0] !== "@ts" || node.path.length < 3 || NOT_STEPS.includes(node.kind)) throw new Error(`Only steps of a flow can be ${what}.`);

@@ -7,9 +7,8 @@
 //! the chosen form. Correlation rules (`correlate`) turn values a response hands out into
 //! extractors and variables.
 
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::fmt::Write as _;
 
 #[derive(Debug, Clone)]
 pub struct Param {
@@ -401,7 +400,8 @@ impl Default for Options {
 }
 
 pub struct Converted {
-    pub yaml: String,
+    /// The plan, as data: what the TypeScript printer writes as a project.
+    pub plan: Value,
     /// Files to write next to the plan: relative path and contents.
     pub files: Vec<(String, Vec<u8>)>,
     /// What was left out or needs attention.
@@ -454,7 +454,7 @@ fn record_id(entry: &Entry, taken: &mut std::collections::BTreeSet<String>) -> S
     let mut base = parts.join("-");
     base.truncate(26);
     let mut base = base.trim_matches('-').to_owned();
-    // A bare number would read as a number in YAML.
+    // A bare number would read as a number, not as an id.
     if base.parse::<f64>().is_ok() || base.is_empty() {
         base = format!("r-{base}");
     }
@@ -570,22 +570,24 @@ fn is_multipart(value: &str) -> bool {
     value.to_ascii_lowercase().starts_with("multipart/")
 }
 
-/// A YAML scalar: plain when that is unambiguous, otherwise double-quoted. `${` in recorded
-/// text is escaped so it is not read as a variable.
-fn scalar(value: &str) -> String {
-    template_scalar(&value.replace("${", "$${"))
+/// Recorded text as plan text: `${` is escaped as `$${`, so it is not read as a variable.
+fn escape(value: &str) -> String {
+    value.replace("${", "$${")
 }
 
-/// A YAML scalar of text that is already a template (`$${` for a literal `${`).
-fn template_scalar(escaped: &str) -> String {
-    let escaped = escaped.to_owned();
-    let plain = !escaped.is_empty()
-        && escaped.chars().all(|c| c.is_ascii_alphanumeric() || "_./-+=@%~:,;()* ".contains(c))
-        && !escaped.starts_with([' ', '-', '@', '%', '*', ':', ',']) && !escaped.ends_with([' ', ':'])
-        && !escaped.contains(": ") && !escaped.contains(" #")
-        && escaped.parse::<f64>().is_err()
-        && !matches!(escaped.to_ascii_lowercase().as_str(), "true" | "false" | "null" | "yes" | "no" | "on" | "off" | "~");
-    if plain { escaped } else { serde_json::to_string(&escaped).unwrap_or_default() }
+/// Recorded text as a plan value; see [`escape`].
+fn literal(value: &str) -> Value {
+    Value::String(escape(value))
+}
+
+/// Recorded names and values as a plan table, both escaped; a name given twice keeps its
+/// first place and its last value.
+fn literals(pairs: &[(String, String)]) -> Value {
+    let mut map = Map::new();
+    for (name, value) in pairs {
+        map.insert(escape(name), literal(value));
+    }
+    Value::Object(map)
 }
 
 fn percent_decode(value: &str) -> String {
@@ -613,11 +615,21 @@ fn split_url(url: &str) -> (&str, &str) {
     (&url[..end], if end == url.len() { "/" } else { &url[end..] })
 }
 
+/// Refuses an output path that is not a TypeScript file, before anything is written.
+pub fn typescript_file(out: &std::path::Path) -> Result<(), String> {
+    if out.extension().is_some_and(|ext| ext == "ts") {
+        Ok(())
+    } else {
+        Err(format!("bt writes TypeScript projects: give a .ts file (for example plan.ts), not {}", out.display()))
+    }
+}
+
 /// Reads a HAR file, converts it and writes the plan and any upload files next to it, and
 /// what was recorded for each request into the plan's store of recordings. The new ids
 /// avoid every id the store already has a file for, and no recording in it is replaced; when
 /// the import fails, the recordings it added are removed again.
 pub fn import(har_path: &std::path::Path, out: &std::path::Path, options: &Options) -> Result<Converted, String> {
+    typescript_file(out)?;
     check_think_variables(options)?;
     let json = std::fs::read_to_string(har_path).map_err(|e| format!("cannot read {}: {e}", har_path.display()))?;
     let root = root(&json)?;
@@ -636,9 +648,11 @@ pub fn import(har_path: &std::path::Path, out: &std::path::Path, options: &Optio
     Ok(converted)
 }
 
-/// Writes a converted plan to `out` and its files next to it.
+/// Writes a converted plan to `out` as a TypeScript project file, and its files next to it.
+/// `out` is a `.ts` file: bt writes TypeScript projects.
 pub fn write(out: &std::path::Path, converted: &Converted) -> Result<(), String> {
-    let text = if out.extension().is_some_and(|ext| ext == "ts") { crate::typescript::from_yaml(&converted.yaml)? } else { converted.yaml.clone() };
+    typescript_file(out)?;
+    let text = crate::typescript::emit(&converted.plan)?;
     let dir = out.parent().map(std::path::Path::to_path_buf).unwrap_or_default();
     // A project folder made for this plan may not exist yet.
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
@@ -973,17 +987,22 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
     }
     let base = origins.iter().max_by_key(|(origin, count)| (**count, std::cmp::Reverse(**origin))).map(|(origin, _)| (*origin).to_owned()).unwrap_or_default();
 
-    let mut out = String::new();
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
-    // The written order: the test and the profile first, the flow last.
-    let _ = writeln!(out, "# Imported from a HAR recording.\nversion: 3\nname: {}\n", scalar(&options.name));
-    let _ = writeln!(out, "tests:\n  recorded:\n    duration: 1h\n    flows:\n      - flow: recorded\n        loops: 1\n");
-    let _ = writeln!(out, "profiles:\n  recorded:\n    default: true\n    http:\n      baseUrl: {}", scalar(&base));
+    // The plan's order: the test and the profile first, the flow last.
+    let mut plan = Map::new();
+    plan.insert("version".into(), json!(3));
+    plan.insert("name".into(), literal(&options.name));
+    plan.insert("tests".into(), json!({ "recorded": { "duration": "1h", "flows": [{ "flow": "recorded", "loops": 1 }] } }));
+    let mut http = Map::new();
+    http.insert("baseUrl".into(), literal(&base));
     // Redirects are not followed unless asked: the recording holds each hop as a request.
     if connection.follow_redirects {
-        let _ = writeln!(out, "      followRedirects: true");
+        http.insert("followRedirects".into(), Value::Bool(true));
     }
-    write_connection(&mut out, connection);
+    connection_settings(&mut http, connection);
+    let mut profile = Map::new();
+    profile.insert("default".into(), Value::Bool(true));
+    profile.insert("http".into(), Value::Object(http));
     // With variables, the think time lives here: one place to change it for the whole script.
     let variables: Vec<(String, String)> = match (&options.think_variables, &options.delay) {
         (Some(names), Delay::Fixed { ms }) if transactions.len() > 1 => vec![(names.fixed.clone(), duration_text(*ms))],
@@ -997,111 +1016,119 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
         notes.push(format!("the pause between transactions is set by the profile variables {}; change them there or per profile (durations, e.g. 5s or 1500ms)", list.join(" and ")));
     }
     if !variables.is_empty() {
-        let _ = writeln!(out, "    variables:");
-        for (name, value) in &variables { let _ = writeln!(out, "      {}: {}", scalar(name), scalar(value)); }
+        profile.insert("variables".into(), literals(&variables));
     }
+    plan.insert("profiles".into(), json!({ "recorded": profile }));
     if !groups.is_empty() {
-        let _ = writeln!(out, "\nshared:\n  headers:");
-        for (name, headers) in &groups {
-            let _ = writeln!(out, "    {name}:");
-            for (key, value) in headers { let _ = writeln!(out, "      {}: {}", scalar(key), scalar(value)); }
-        }
+        let sets: Map<String, Value> = groups.iter().map(|(name, headers)| (name.clone(), literals(headers))).collect();
+        plan.insert("shared".into(), json!({ "headers": sets }));
     }
-    let _ = writeln!(out, "\nflows:\n  recorded:\n    name: {}\n    steps:", scalar(&options.name));
     let mut recorded: Vec<(String, usize)> = Vec::new();
     let mut taken = options.used_ids.clone();
 
+    let mut steps = Vec::new();
     let mut counter = 0;
     for (number, transaction) in transactions.iter().enumerate() {
         let mut transaction_delay = None;
         if number > 0 {
             let gap = transaction.gap_ms.round() as u64;
+            let range = |kind: &str, min: String, max: String| json!({ kind: { "min": min, "max": max } });
             let pause = match &options.delay {
                 Delay::None => None,
-                Delay::Fixed { .. } if options.think_variables.is_some() => options.think_variables.as_ref().map(|v| format!("\"${{{}}}\"", v.fixed)),
-                Delay::Random { .. } if options.think_variables.is_some() => options.think_variables.as_ref().map(|v| format!("{{random: {{min: \"${{{}}}\", max: \"${{{}}}\"}}}}", v.min, v.max)),
-                Delay::Gaussian { .. } if options.think_variables.is_some() => options.think_variables.as_ref().map(|v| format!("{{gaussian: {{min: \"${{{}}}\", max: \"${{{}}}\"}}}}", v.min, v.max)),
-                Delay::Fixed { ms } => Some(format!("{ms}ms")),
-                Delay::Random { min_ms, max_ms } => Some(format!("{{random: {{min: {min_ms}ms, max: {max_ms}ms}}}}")),
-                Delay::Gaussian { min_ms, max_ms } => Some(format!("{{gaussian: {{min: {min_ms}ms, max: {max_ms}ms}}}}")),
+                Delay::Fixed { .. } if options.think_variables.is_some() => options.think_variables.as_ref().map(|v| json!(format!("${{{}}}", v.fixed))),
+                Delay::Random { .. } if options.think_variables.is_some() => options.think_variables.as_ref().map(|v| range("random", format!("${{{}}}", v.min), format!("${{{}}}", v.max))),
+                Delay::Gaussian { .. } if options.think_variables.is_some() => options.think_variables.as_ref().map(|v| range("gaussian", format!("${{{}}}", v.min), format!("${{{}}}", v.max))),
+                Delay::Fixed { ms } => Some(json!(format!("{ms}ms"))),
+                Delay::Random { min_ms, max_ms } => Some(range("random", format!("{min_ms}ms"), format!("{max_ms}ms"))),
+                Delay::Gaussian { min_ms, max_ms } => Some(range("gaussian", format!("{min_ms}ms"), format!("{max_ms}ms"))),
                 Delay::AsRecorded { .. } if gap == 0 => None,
-                Delay::AsRecorded { percent: 0 } => Some(format!("{gap}ms")),
+                Delay::AsRecorded { percent: 0 } => Some(json!(format!("{gap}ms"))),
                 Delay::AsRecorded { percent } => {
                     let spread = *percent as f64 / 100.0;
-                    Some(format!("{{random: {{min: {}ms, max: {}ms}}}}", (gap as f64 * (1.0 - spread)).max(0.0) as u64, (gap as f64 * (1.0 + spread)) as u64))
+                    Some(range("random", format!("{}ms", (gap as f64 * (1.0 - spread)).max(0.0) as u64), format!("{}ms", (gap as f64 * (1.0 + spread)) as u64)))
                 }
             };
             transaction_delay = pause;
         }
-        let _ = writeln!(out, "      - transaction:\n          name: {}", scalar(&transaction.name));
-        if let Some(delay) = transaction_delay { let _ = writeln!(out, "          delay: {delay}"); }
-        let _ = writeln!(out, "          steps:");
+        let mut inner = Vec::new();
         for wave in waves(&transaction.entries, &correlated) {
-            let (indent, parallel) = if wave.len() > 1 { ("                  ", true) } else { ("            ", false) };
-            if parallel {
-                let _ = writeln!(out, "            - parallel:\n                steps:");
-            }
-            for entry in wave {
+            let mut requests = Vec::new();
+            for entry in &wave {
                 counter += 1;
                 let rec = options.record_ids.then(|| record_id(entry, &mut taken));
                 let sets: Vec<&(String, Vec<(String, String)>)> = chains.get(&entry.index).into_iter().flatten().map(|&set| &groups[set]).collect();
-                request(&mut out, indent, entry, counter, options, connection, &correlated, &base, &sets, rec.as_deref(), &mut files, &mut notes);
+                requests.push(json!({ "request": request(entry, counter, options, connection, &correlated, &base, &sets, rec.as_deref(), &mut files, &mut notes) }));
                 recorded.extend(rec.map(|id| (id, entry.index)));
             }
+            if wave.len() > 1 {
+                inner.push(json!({ "parallel": { "steps": requests } }));
+            } else {
+                inner.extend(requests);
+            }
         }
+        let mut step = Map::new();
+        step.insert("name".into(), literal(&transaction.name));
+        if let Some(delay) = transaction_delay {
+            step.insert("delay".into(), delay);
+        }
+        step.insert("steps".into(), Value::Array(inner));
+        steps.push(json!({ "transaction": step }));
     }
-    Converted { yaml: out, files, notes, requests: counter, transactions: transactions.len(), correlations: correlated.applied.correlations, recorded, variables }
+    plan.insert("flows".into(), json!({ "recorded": { "name": literal(&options.name), "steps": steps } }));
+    let plan = Value::Object(plan);
+    Converted { plan, files, notes, requests: counter, transactions: transactions.len(), correlations: correlated.applied.correlations, recorded, variables }
 }
 
-/// The profile's `http` lines beyond the base URL and redirects.
-fn write_connection(out: &mut String, c: &Connection) {
+/// The profile's `http` settings beyond the base URL and redirects.
+fn connection_settings(http: &mut Map<String, Value>, c: &Connection) {
     if let Some(ms) = c.connect_timeout_ms {
-        let _ = writeln!(out, "      connectTimeout: {ms}ms");
+        http.insert("connectTimeout".into(), json!(format!("{ms}ms")));
     }
     if let Some(ms) = c.response_timeout_ms {
-        let _ = writeln!(out, "      responseTimeout: {ms}ms");
+        http.insert("responseTimeout".into(), json!(format!("{ms}ms")));
     }
     // `auto` is the default and is left out.
     if let Some(version) = c.version.as_ref().filter(|v| v.as_str() != "auto") {
-        let _ = writeln!(out, "      version: \"{version}\"");
+        http.insert("version".into(), json!(version));
     }
     if let Some(proxy) = &c.proxy {
-        let _ = writeln!(out, "      proxy:\n        url: {}", scalar(&proxy.url));
+        let mut setting = Map::new();
+        setting.insert("url".into(), literal(&proxy.url));
         if let Some(user) = &proxy.username {
-            let _ = writeln!(out, "        username: {}", scalar(user));
+            setting.insert("username".into(), literal(user));
         }
         if let Some(password) = &proxy.password {
-            let _ = writeln!(out, "        password: {}", scalar(password));
+            setting.insert("password".into(), literal(password));
         }
         if !proxy.exclude.is_empty() {
-            let _ = writeln!(out, "        exclude:");
-            for host in &proxy.exclude {
-                let _ = writeln!(out, "          - {}", scalar(host));
-            }
+            setting.insert("exclude".into(), proxy.exclude.iter().map(|host| literal(host)).collect());
         }
+        http.insert("proxy".into(), Value::Object(setting));
     }
     if !c.hosts.is_empty() {
-        let _ = writeln!(out, "      hosts:");
-        for (host, address) in &c.hosts {
-            let _ = writeln!(out, "        {}: {}", scalar(host), scalar(address));
-        }
+        http.insert("hosts".into(), literals(&c.hosts));
     }
     if !c.auth.is_empty() {
-        let _ = writeln!(out, "      auth:");
-        for auth in &c.auth {
-            let _ = writeln!(out, "        - url: {}\n          username: {}\n          password: {}", scalar(&auth.url), scalar(&auth.username), scalar(&auth.password));
+        let auth = c.auth.iter().map(|auth| {
+            let mut setting = Map::new();
+            setting.insert("url".into(), literal(&auth.url));
+            setting.insert("username".into(), literal(&auth.username));
+            setting.insert("password".into(), literal(&auth.password));
             if auth.digest {
-                let _ = writeln!(out, "          mechanism: digest");
+                setting.insert("mechanism".into(), json!("digest"));
             }
-        }
+            Value::Object(setting)
+        });
+        http.insert("auth".into(), auth.collect());
     }
     if let Some((cert, key)) = &c.client_certificate {
-        let _ = writeln!(out, "      clientCertificate:\n        cert: {}\n        key: {}", scalar(cert), scalar(key));
+        http.insert("clientCertificate".into(), json!({ "cert": literal(cert), "key": literal(key) }));
     }
 }
 
+/// A recorded request as a plan request.
 #[allow(clippy::too_many_arguments)]
-fn request(out: &mut String, indent: &str, entry: &Entry, counter: usize, options: &Options, connection: &Connection, correlated: &Correlated, base: &str, used: &[&(String, Vec<(String, String)>)], rec: Option<&str>, files: &mut Vec<(String, Vec<u8>)>, notes: &mut Vec<String>) {
+fn request(entry: &Entry, counter: usize, options: &Options, connection: &Connection, correlated: &Correlated, base: &str, used: &[&(String, Vec<(String, String)>)], rec: Option<&str>, files: &mut Vec<(String, Vec<u8>)>, notes: &mut Vec<String>) -> Value {
     use crate::correlate::Context::{Decoded, Raw};
     let (origin, rest) = split_url(&entry.url);
     let rest = rest.split('#').next().unwrap_or(rest);
@@ -1111,14 +1138,13 @@ fn request(out: &mut String, indent: &str, entry: &Entry, counter: usize, option
     if entry.method == "OPTIONS" {
         name.push_str("_preflight");
     }
-    let inner = format!("{indent}    ");
-    let _ = writeln!(out, "{indent}- request:");
+    let mut out = Map::new();
     // A request is named after its path; a name is written only when it says more.
     if name != path {
-        let _ = writeln!(out, "{inner}name: {}", scalar(&name));
+        out.insert("name".into(), literal(&name));
     }
     if entry.method != "GET" {
-        let _ = writeln!(out, "{inner}method: {}", entry.method);
+        out.insert("method".into(), json!(entry.method));
     }
     // Query parameters become a table, unless the request has a body (then they stay in the
     // path, as recorded) or a name repeats (a table cannot hold that).
@@ -1127,15 +1153,13 @@ fn request(out: &mut String, indent: &str, entry: &Entry, counter: usize, option
     let as_table = !has_body && unique && !pairs.is_empty();
     let target = if as_table || query.is_empty() { path.to_owned() } else { format!("{path}?{query}") };
     if origin == base {
-        let _ = writeln!(out, "{inner}path: {}", template_scalar(&correlated.text(entry, &target, Raw)));
+        out.insert("path".into(), json!(correlated.text(entry, &target, Raw)));
     } else {
-        let _ = writeln!(out, "{inner}url: {}", template_scalar(&correlated.text(entry, &format!("{origin}{target}"), Raw)));
+        out.insert("url".into(), json!(correlated.text(entry, &format!("{origin}{target}"), Raw)));
     }
     if as_table {
-        let _ = writeln!(out, "{inner}query:");
-        for (key, value) in &pairs {
-            let _ = writeln!(out, "{inner}  {}: {}", scalar(key), template_scalar(&correlated.text(entry, value, Decoded)));
-        }
+        let table: Map<String, Value> = pairs.iter().map(|(key, value)| (escape(key), json!(correlated.text(entry, value, Decoded)))).collect();
+        out.insert("query".into(), Value::Object(table));
     }
 
     let post = entry.post.as_ref();
@@ -1149,11 +1173,11 @@ fn request(out: &mut String, indent: &str, entry: &Entry, counter: usize, option
     let form_table = form_fields.as_ref().filter(|f| !f.is_empty() && f.iter().map(|(k, _)| k).collect::<std::collections::HashSet<_>>().len() == f.len());
 
     if !used.is_empty() {
-        let _ = writeln!(out, "{inner}useHeaders: [{}]", used.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", "));
+        out.insert("useHeaders".into(), used.iter().map(|(name, _)| json!(name)).collect());
     }
     // After the target and the header sets, as docs/PLAN-FORMAT-V3.md writes a request.
     if let Some(rec) = rec {
-        let _ = writeln!(out, "{inner}id: {}", scalar(rec));
+        out.insert("id".into(), literal(rec));
     }
     // What the sets send, the later set winning; the request writes what differs from that.
     let mut from_sets: HashMap<&str, &str> = HashMap::new();
@@ -1170,25 +1194,27 @@ fn request(out: &mut String, indent: &str, entry: &Entry, counter: usize, option
         .filter(|(n, _)| !(n == "content-type" && (structured_multipart || form_table.is_some())))
         .collect();
     if !headers.is_empty() {
-        let _ = writeln!(out, "{inner}headers:");
+        let mut map = Map::new();
         for (name, value) in headers {
-            let _ = writeln!(out, "{inner}  {}: {}", scalar(&name), template_scalar(&correlated.text(entry, value, Raw)));
+            map.insert(escape(&name), json!(correlated.text(entry, value, Raw)));
         }
+        out.insert("headers".into(), Value::Object(map));
     }
 
     if let Some(post) = post {
         if structured_multipart {
-            let _ = writeln!(out, "{inner}body:\n{inner}  multipart:");
+            let mut body = Map::new();
             let fields: Vec<&Param> = post.params.iter().filter(|p| p.file_name.is_none()).collect();
             if !fields.is_empty() {
-                let _ = writeln!(out, "{inner}    fields:");
+                let mut map = Map::new();
                 for field in fields {
-                    let _ = writeln!(out, "{inner}      {}: {}", scalar(&field.name), template_scalar(&correlated.text(entry, &field.value, Decoded)));
+                    map.insert(escape(&field.name), json!(correlated.text(entry, &field.value, Decoded)));
                 }
+                body.insert("fields".into(), Value::Object(map));
             }
             let uploads: Vec<&Param> = post.params.iter().filter(|p| p.file_name.is_some()).collect();
             if !uploads.is_empty() {
-                let _ = writeln!(out, "{inner}    files:");
+                let mut list = Vec::new();
                 for upload in uploads {
                     let file_name = upload.file_name.clone().unwrap_or_default();
                     let safe: String = file_name.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect();
@@ -1202,40 +1228,45 @@ fn request(out: &mut String, indent: &str, entry: &Entry, counter: usize, option
                     } else {
                         notes.push(format!("`{relative}` is referenced but not saved; supply the file before running"));
                     }
-                    let _ = writeln!(out, "{inner}      - name: {}\n{inner}        file: {}\n{inner}        filename: {}", scalar(&upload.name), scalar(&relative), scalar(&file_name));
+                    let mut file = Map::new();
+                    file.insert("name".into(), literal(&upload.name));
+                    file.insert("file".into(), literal(&relative));
+                    file.insert("filename".into(), literal(&file_name));
                     if let Some(content_type) = upload.content_type.as_deref().filter(|c| !c.is_empty()) {
-                        let _ = writeln!(out, "{inner}        contentType: {}", scalar(content_type));
+                        file.insert("contentType".into(), literal(content_type));
                     }
+                    list.push(Value::Object(file));
                 }
+                body.insert("files".into(), Value::Array(list));
             }
+            out.insert("body".into(), json!({ "multipart": body }));
         } else if let Some(fields) = form_table {
-            let _ = writeln!(out, "{inner}body:\n{inner}  form:");
+            let mut map = Map::new();
             for (key, value) in fields {
-                let _ = writeln!(out, "{inner}    {}: {}", scalar(key), template_scalar(&correlated.text(entry, value, Decoded)));
+                map.insert(escape(key), json!(correlated.text(entry, value, Decoded)));
             }
+            out.insert("body".into(), json!({ "form": map }));
         } else if let Some(body) = post.text.as_deref().filter(|t| !t.is_empty()) {
             let content_type = entry.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case("content-type")).map(|(_, v)| v.as_str());
             let templated = correlated.text(entry, body, Raw);
             if let Some(json) = content_type.filter(|c| says_json(c)).and_then(|_| exact_json(body, &templated)) {
                 // The content type is written with the headers as recorded, so the request sends it unchanged.
-                let _ = writeln!(out, "{inner}body:\n{inner}  json:");
-                for line in bt_plan::write::yaml(&json).lines() {
-                    let _ = writeln!(out, "{inner}    {line}");
-                }
+                out.insert("body".into(), json!({ "json": json }));
             } else {
-                // Always quoted: the body is sent exactly as it was recorded.
-                let _ = writeln!(out, "{inner}body: {}", serde_json::to_string(&templated).unwrap_or_default());
+                // The body is sent exactly as it was recorded.
+                out.insert("body".into(), json!(templated));
             }
         }
     }
     if let Some(extracts) = correlated.applied.extracts.get(&correlated.position(entry)) {
-        let map: serde_json::Map<String, Value> = extracts.iter().cloned().collect();
-        let _ = writeln!(out, "{inner}extract:");
-        for line in bt_plan::write::yaml(&Value::Object(map)).lines() {
-            let _ = writeln!(out, "{inner}  {line}");
+        let mut map = Map::new();
+        for (name, extract) in extracts.iter().cloned() {
+            map.insert(name, extract);
         }
+        out.insert("extract".into(), Value::Object(map));
     }
     if options.ignore_errors && entry.status >= 400 {
-        let _ = writeln!(out, "{inner}assert:\n{inner}  - status: {}", entry.status);
+        out.insert("assert".into(), json!([{ "status": entry.status }]));
     }
+    Value::Object(out)
 }

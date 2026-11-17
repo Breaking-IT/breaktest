@@ -1,5 +1,9 @@
 # Substantial-recording Studio gate
 
+> 2026-11-17: YAML plans were removed. The YAML mentions below (the YAML plan of the same
+> recording, the YAML measurements, "as in a plan") record the state at the time of each pass;
+> Studio now edits TypeScript projects only.
+
 ## Fourth pass: remaining explorer actions (2026-11-17)
 
 **Result: Studio's TypeScript editing has no known gaps that can be closed without an API

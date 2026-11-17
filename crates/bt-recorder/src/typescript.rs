@@ -5,7 +5,8 @@
 //! functions, and every variable (extracted, or from the profile) read from `vu.vars`, where
 //! the engine keeps the user's variables. Header sets that build on each other are written as
 //! such, and header names are always quoted. Scripts and conditions of a plan keep the `vars`
-//! object they were written for, through a shim over `vu.vars`.
+//! object they were written for, through a shim over `vu.vars` (the engine has no other
+//! variables).
 //! Unsupported semantics are errors, never silently dropped requests.
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,20 +15,11 @@ use std::collections::{BTreeMap, BTreeSet};
 const WIDTH: usize = 120;
 const INDENT: &str = "    ";
 
-pub fn from_yaml(yaml: &str) -> Result<String, String> {
-    emit(&plan_of(yaml)?)
-}
-
-fn plan_of(yaml: &str) -> Result<bt_plan::model::Plan, String> {
-    let loaded = bt_plan::load_text(std::path::Path::new("recorded.yaml"), Some(yaml));
-    loaded.plan.ok_or_else(|| loaded.diagnostics.iter().map(|d| d.message.as_str()).collect::<Vec<_>>().join("; "))
-}
-
 /// The flow of a one-flow plan as a module of a project: its header sets and shared
 /// transactions, and the flow exported as `export`; no `defineProject`, which the project's
 /// configuration has. Names in the module cannot clash with the project's: they are its own.
-pub fn flow_module(yaml: &str, export: &str) -> Result<String, String> {
-    emit_with(&plan_of(yaml)?, Some(export))
+pub fn flow_module(plan: &Value, export: &str) -> Result<String, String> {
+    emit_with(plan, Some(export))
 }
 
 /// `name` as an identifier that is not reserved and not in `taken`: `recorded-shop` is
@@ -184,9 +176,8 @@ struct Emitter<'a> {
     shared: &'a Value,
 }
 
-// The `vars` of a plan's scripts over `vu.vars`; the native variables still see what scripts
-// put, for native checks.
-const VARS: &str = "const nativeVars = (globalThis as any).vars; const put = (key: string, value: any) => { if (value == null) delete vu.vars[key]; else vu.vars[key] = String(value); nativeVars.put(key, value); }; const vars = { get: (key: string): any => Object.hasOwn(vu.vars, key) ? vu.vars[key] : nativeVars.get(key), set: put, put, remove: (key: string) => { delete vu.vars[key]; nativeVars.remove(key); }, contains: (key: string) => Object.hasOwn(vu.vars, key) || nativeVars.has(key), has: (key: string) => Object.hasOwn(vu.vars, key) || nativeVars.has(key) }; const log = vu.log;";
+// The `vars` of a plan's scripts over `vu.vars`, which holds every variable of the user.
+const VARS: &str = "const put = (key: string, value: any) => { if (value == null) delete vu.vars[key]; else vu.vars[key] = String(value); }; const has = (key: string) => Object.hasOwn(vu.vars, key); const vars = { get: (key: string): any => vu.vars[key], set: put, put, remove: (key: string) => { delete vu.vars[key]; }, contains: has, has }; const log = vu.log;";
 const RESPONSE_SHIM: &str = "const response: any = new Proxy({}, {get(_, key) { const target = received; if (key === 'body') return target.text(); if (key === 'time') return target.duration; if (key === 'ok') return !failed && target.ok; if (key === 'message') return failed ? message : ''; if (key === 'headers') return new Proxy({}, {get(_, name) { return target.header(String(name)); }}); const value = Reflect.get(target, key); return typeof value === 'function' ? value.bind(target) : value; }, set(_, key, value) { if (key === 'ok') { if (value !== false) throw new Error('Success overrides require manual conversion'); failed = true; return true; } if (key === 'message') { message = String(value); return true; } throw new Error('Unsupported response mutation'); }});";
 
 fn inline_script(script: &Value) -> Result<&str, String> {
@@ -491,13 +482,15 @@ impl Request {
     }
 }
 
-pub fn emit(plan: &bt_plan::model::Plan) -> Result<String, String> {
+/// A plan, given as data, as a TypeScript project file (`breaktest.config.ts`).
+pub fn emit(plan: &Value) -> Result<String, String> {
     emit_with(plan, None)
 }
 
 /// The project file, or with `module` the flow module whose one flow is exported by that name.
-fn emit_with(plan: &bt_plan::model::Plan, module: Option<&str>) -> Result<String, String> {
-    let root = serde_json::to_value(plan).map_err(|e| e.to_string())?;
+fn emit_with(plan: &Value, module: Option<&str>) -> Result<String, String> {
+    // The plan as the model has it: defaults filled in, and every value of the type it has.
+    let root = serde_json::to_value(bt_plan::json::decode(plan)?).map_err(|e| e.to_string())?;
     let flows = root["flows"].as_object().ok_or("Plan has no flows")?;
     let headers = root["shared"]["headers"].as_object();
     let transactions = root["shared"]["transactions"].as_object();
@@ -738,10 +731,16 @@ fn cycles(shared: &Value) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     #[test]
     fn emits_recording_ids_parallel_and_native_checks() {
-        let source = "version: 3\nname: Recorded\nflows:\n  browse:\n    name: Browse\n    steps:\n      - parallel:\n          maxConcurrency: 2\n          steps:\n            - request: {path: /one, id: a123, assert: [{status: 200}]}\n            - request: {path: /two}\n";
-        let output = from_yaml(source).unwrap();
+        let source = json!({"version": 3, "name": "Recorded", "flows": {"browse": {"name": "Browse", "steps": [
+            {"parallel": {"maxConcurrency": 2, "steps": [
+                {"request": {"path": "/one", "id": "a123", "assert": [{"status": 200}]}},
+                {"request": {"path": "/two"}},
+            ]}},
+        ]}}});
+        let output = emit(&source).unwrap();
         assert!(output.contains("\n        vu.get(\"/one\", { id: \"a123\", check: [{ status: 200 }] }),\n"), "{output}");
         assert!(output.contains("\n        vu.get(\"/two\"),\n"));
         assert!(!output.contains("() =>"), "{output}");
@@ -752,25 +751,21 @@ mod tests {
     /// a script before it, is a callback.
     #[test]
     fn parallel_branches_are_requests_or_callbacks() {
-        let source = r#"version: 3
-name: Branches
-flows:
-  browse:
-    steps:
-      - transaction:
-          name: Open
-          steps:
-            - parallel:
-                steps:
-                  - request: {path: /api/config, id: api-config, headers: {accept: "*/*"}}
-                  - request:
-                      path: /assets/photos/a-rather-long-name-of-a-photo.jpg
-                      id: photos-a-rather-long-name
-                      headers: {accept: "image/avif,image/webp,*/*", referer: "https://shop.example/category/electronics"}
-                  - transaction: {name: Inner, steps: [{request: {path: /inner}}]}
-                  - request: {path: /scripted, before: [{script: {inline: "vars.put('a', '1');"}}]}
-"#;
-        let output = from_yaml(source).unwrap();
+        let source = json!({"version": 3, "name": "Branches", "flows": {"browse": {"steps": [
+            {"transaction": {"name": "Open", "steps": [
+                {"parallel": {"steps": [
+                    {"request": {"path": "/api/config", "id": "api-config", "headers": {"accept": "*/*"}}},
+                    {"request": {
+                        "path": "/assets/photos/a-rather-long-name-of-a-photo.jpg",
+                        "id": "photos-a-rather-long-name",
+                        "headers": {"accept": "image/avif,image/webp,*/*", "referer": "https://shop.example/category/electronics"},
+                    }},
+                    {"transaction": {"name": "Inner", "steps": [{"request": {"path": "/inner"}}]}},
+                    {"request": {"path": "/scripted", "before": [{"script": {"inline": "vars.put('a', '1');"}}]}},
+                ]}},
+            ]}},
+        ]}}});
+        let output = emit(&source).unwrap();
         let expected = r#"        await vu.parallel([
             vu.get("/api/config", { id: "api-config", headers: { "accept": "*/*" } }),
             vu.get("/assets/photos/a-rather-long-name-of-a-photo.jpg", {
@@ -790,40 +785,31 @@ flows:
     }
     #[test]
     fn rejects_after_scripts_instead_of_silently_changing_verdict() {
-        let source = "version: 3\nname: X\nflows:\n  x:\n    steps:\n      - request:\n          path: /\n          after: [{code: 'response.ok = true;'}]\n";
-        assert!(from_yaml(source).is_err());
+        let source = json!({"version": 3, "name": "X", "flows": {"x": {"steps": [{"request": {"path": "/", "after": [{"code": "response.ok = true;"}]}}]}}});
+        assert!(emit(&source).is_err());
     }
     #[test]
     fn a_recording_reads_as_written_by_hand() {
-        let source = r#"version: 3
-name: Shop
-shared:
-  headers:
-    recorded-common: {user-agent: Mozilla/5.0, accept-language: nl}
-  transactions:
-    login:
-      steps:
-        - request: {path: /login, useHeaders: [recorded-common]}
-flows:
-  buy:
-    steps:
-      - call: login
-      - transaction:
-          name: Open
-          delay: 2s
-          steps:
-            - request:
-                url: https://shop.example/authorize
-                id: a1
-                useHeaders: [recorded-common]
-                headers: {accept: text/html}
-                extract: {oauth_state: {from: headers, regex: 'state=([^&]+)'}}
-            - request:
-                method: POST
-                path: /login?state=${oauth_state}
-                body: {json: {state: '${oauth_state}', remember: true}}
-"#;
-        let output = from_yaml(source).unwrap();
+        let source = json!({"version": 3, "name": "Shop",
+            "shared": {
+                "headers": {"recorded-common": {"user-agent": "Mozilla/5.0", "accept-language": "nl"}},
+                "transactions": {"login": {"steps": [{"request": {"path": "/login", "useHeaders": ["recorded-common"]}}]}},
+            },
+            "flows": {"buy": {"steps": [
+                {"call": "login"},
+                {"transaction": {"name": "Open", "delay": "2s", "steps": [
+                    {"request": {
+                        "url": "https://shop.example/authorize",
+                        "id": "a1",
+                        "useHeaders": ["recorded-common"],
+                        "headers": {"accept": "text/html"},
+                        "extract": {"oauth_state": {"from": "headers", "regex": "state=([^&]+)"}},
+                    }},
+                    {"request": {"method": "POST", "path": "/login?state=${oauth_state}", "body": {"json": {"state": "${oauth_state}", "remember": true}}}},
+                ]}},
+            ]}},
+        });
+        let output = emit(&source).unwrap();
         let expected = r#"import { defineProject, flow, type VU } from "breaktest";
 
 // Headers the recorded requests share.
@@ -853,24 +839,22 @@ export const buy = flow({ name: "buy" }, async (vu) => {
     /// A set that is not always preceded by the same set stands on its own.
     #[test]
     fn header_sets_that_build_on_each_other_are_written_so() {
-        let source = r#"version: 3
-name: Layers
-shared:
-  headers:
-    browser-headers: {User-Agent: bt}
-    api-headers: {Accept: "*/*"}
-    api-post-headers: {Origin: "https://shop.test"}
-    from-home: {Referer: "https://shop.test/"}
-flows:
-  shop:
-    steps:
-      - request: {path: /a, useHeaders: [from-home, browser-headers, api-headers]}
-      - request: {path: /b, useHeaders: [browser-headers, api-headers, api-post-headers], headers: {X-Token: "${token}"}}
-      - request: {path: /c, useHeaders: [browser-headers]}
-      - request: {path: /d, useHeaders: [from-home]}
-      - set: {count: "3"}
-"#;
-        let output = from_yaml(source).unwrap();
+        let source = json!({"version": 3, "name": "Layers",
+            "shared": {"headers": {
+                "browser-headers": {"User-Agent": "bt"},
+                "api-headers": {"Accept": "*/*"},
+                "api-post-headers": {"Origin": "https://shop.test"},
+                "from-home": {"Referer": "https://shop.test/"},
+            }},
+            "flows": {"shop": {"steps": [
+                {"request": {"path": "/a", "useHeaders": ["from-home", "browser-headers", "api-headers"]}},
+                {"request": {"path": "/b", "useHeaders": ["browser-headers", "api-headers", "api-post-headers"], "headers": {"X-Token": "${token}"}}},
+                {"request": {"path": "/c", "useHeaders": ["browser-headers"]}},
+                {"request": {"path": "/d", "useHeaders": ["from-home"]}},
+                {"set": {"count": "3"}},
+            ]}},
+        });
+        let output = emit(&source).unwrap();
         assert!(output.contains(r#"const browserHeaders = { "user-agent": "bt" };
 const apiHeaders = { ...browserHeaders, "accept": "*/*" };
 const apiPostHeaders = { ...apiHeaders, "origin": "https://shop.test" };
@@ -882,7 +866,9 @@ const fromHome = { "referer": "https://shop.test/" };
         assert!(output.contains(r#"vu.vars.count = "3";"#), "{output}");
         assert!(!output.contains("vu.state") && !output.contains("?? \"\""), "{output}");
         // Not always after the same set: on its own.
-        let mixed = from_yaml(&source.replace("[from-home]}", "[from-home, api-headers]}")).unwrap();
+        let mut source = source;
+        source["flows"]["shop"]["steps"][3]["request"]["useHeaders"] = json!(["from-home", "api-headers"]);
+        let mixed = emit(&source).unwrap();
         assert!(mixed.contains(r#"const apiHeaders = { "accept": "*/*" };"#), "{mixed}");
         assert!(mixed.contains(r#"await vu.get("/a", { headers: { ...fromHome, ...browserHeaders, ...apiHeaders } });"#), "{mixed}");
     }

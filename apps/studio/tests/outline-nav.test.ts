@@ -48,7 +48,7 @@ test('a test is a leaf: its flow entries are not rows and it cannot open', () =>
 
 test('a flow entry is shown by its test', () => {
   assert.equal(explorerKey(workloads[1]), 'tests/load');
-  assert.equal(explorerKey({ ...workloads[1], file: 'a.yaml' }), 'a.yaml:tests/load');
+  assert.equal(explorerKey({ ...workloads[1], file: 'a.ts' }), 'a.ts:tests/load');
   assert.equal(explorerKey(profiles[0]), 'profiles/local');
 });
 

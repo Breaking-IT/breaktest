@@ -3,9 +3,8 @@ import assert from 'node:assert/strict';
 import { parse } from 'yaml';
 import { addProfileFile, removeProfileFile, setCsvOption, setFilePath, freeName, previewRows, isValueFile } from '../src/lib/profile-edit.ts';
 
-const plan = `version: 3
-name: Shop
-profiles:
+// A profile's form model, as the profile form edits it (typescript-forms.ts).
+const plan = `profiles:
   local:
     default: true # the laptop
     files:

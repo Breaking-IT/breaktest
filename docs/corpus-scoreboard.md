@@ -1,3 +1,5 @@
+> Historical: written when bt had YAML plans; YAML support was removed on 2026-11-17.
+
 # Import scoreboard
 
 `tools/corpus.py` on 2026-11-12: 440 JMX files, 137999 requests written.

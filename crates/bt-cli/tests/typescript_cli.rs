@@ -207,11 +207,19 @@ fn static_check_does_not_evaluate_configuration() {
 #[test]
 fn emitted_legacy_after_fails_same_native_request() {
     let f = Fixture::new();
-    let yaml = format!(
-        "version: 3\nname: Imported\nprofiles:\n  local: {{http: {{baseUrl: {:?}}}}}\nflows:\n  main:\n    onError: continue\n    steps:\n      - request:\n          name: Imported cart\n          path: /cart\n          rec: recording-cart\n          after:\n            - script: {{inline: 'response.ok = false; response.message = \"cart invalid\";'}}\ntests:\n  smoke: {{duration: 3s, profile: local, flows: [{{flow: main, loops: 1}}]}}\n",
-        f.base
-    );
-    let source = bt_recorder::typescript::from_yaml(&yaml).unwrap();
+    let plan = serde_json::json!({
+        "version": 3,
+        "name": "Imported",
+        "profiles": {"local": {"http": {"baseUrl": f.base}}},
+        "flows": {"main": {"onError": "continue", "steps": [{"request": {
+            "name": "Imported cart",
+            "path": "/cart",
+            "rec": "recording-cart",
+            "after": [{"script": {"inline": "response.ok = false; response.message = \"cart invalid\";"}}],
+        }}]}},
+        "tests": {"smoke": {"duration": "3s", "profile": "local", "flows": [{"flow": "main", "loops": 1}]}},
+    });
+    let source = bt_recorder::typescript::emit(&plan).unwrap();
     f.write("breaktest.config.ts", &source);
     let output = f.bt(&["--format", "json", "validate", ".", "--test", "smoke"]);
     assert!(!output.status.success());
@@ -367,34 +375,24 @@ fn browser_bridge_confines_files_and_rejects_stale_saves() {
 #[test]
 fn emitted_variables_and_inline_scripts_preserve_native_values() {
     let f = Fixture::new();
-    let yaml = format!(
-        r#"version: 3
-name: Variables
-profiles:
-  local:
-    http: {{baseUrl: {:?}}}
-    variables: {{prefix: /cart}}
-flows:
-  main:
-    onError: continue
-    steps:
-      - request:
-          name: Variables
-          path: '${{prefix}}/${{suffix}}'
-          before:
-            - script: {{inline: 'vars.put("suffix", "ready");'}}
-          after:
-            - script: {{inline: 'if (vars.get("prefix") !== "/cart" || vars.get("suffix") !== "ready") throw new Error("lost vars"); vars.put("result", "done");'}}
-      - request:
-          path: '/${{result}}'
-tests:
-  smoke: {{duration: 3s, profile: local, flows: [{{flow: main, loops: 1}}]}}
-"#,
-        f.base
-    );
+    let plan = serde_json::json!({
+        "version": 3,
+        "name": "Variables",
+        "profiles": {"local": {"http": {"baseUrl": f.base}, "variables": {"prefix": "/cart"}}},
+        "flows": {"main": {"onError": "continue", "steps": [
+            {"request": {
+                "name": "Variables",
+                "path": "${prefix}/${suffix}",
+                "before": [{"script": {"inline": r#"vars.put("suffix", "ready");"#}}],
+                "after": [{"script": {"inline": r#"if (vars.get("prefix") !== "/cart" || vars.get("suffix") !== "ready") throw new Error("lost vars"); vars.put("result", "done");"#}}],
+            }},
+            {"request": {"path": "/${result}"}},
+        ]}},
+        "tests": {"smoke": {"duration": "3s", "profile": "local", "flows": [{"flow": "main", "loops": 1}]}},
+    });
     f.write(
         "breaktest.config.ts",
-        &bt_recorder::typescript::from_yaml(&yaml).unwrap(),
+        &bt_recorder::typescript::emit(&plan).unwrap(),
     );
     let output = f.bt(&["--format", "json", "validate", ".", "--test", "smoke"]);
     assert!(
@@ -463,7 +461,7 @@ export default defineProject({{secrets:['TOKEN'],profiles:{{local:{{http:{{baseU
         assert!(
             !String::from_utf8_lossy(
                 archive
-                    .get(if file == "plan.yaml" {
+                    .get(if file == "plan.json" {
                         &archive.manifest.entry
                     } else {
                         file.strip_prefix("files/").unwrap()
@@ -524,6 +522,29 @@ fn uncaught_script_error_fails_cli_without_fabricating_http_request() {
             .iter()
             .any(|event| event["type"] == "sample" && event["kind"] == "request")
     );
+}
+
+/// A pause that is not a duration (`5` has no unit) fails `bt validate` and names the value
+/// and the flow, also when the flow catches the error (here inside a `vu.retry`): it does not
+/// silently end the iteration. The rest of the flow does not run.
+#[test]
+fn an_invalid_pause_fails_validation_and_says_where() {
+    let f = Fixture::new();
+    let base = &f.base;
+    for (name, pause) in [("plain", "await vu.sleep({ fixed: \"5\" });"), ("caught", "await vu.retry({ times: 1 }, async () => { try { await vu.sleep({ fixed: \"5\" }); } catch (e) {} });")] {
+        f.write(
+            &format!("{name}/breaktest.config.ts"),
+            &format!("import {{flow}} from 'breaktest';\nexport default flow({{ name: 'Checkout' }}, async (vu) => {{\n    await vu.transaction('one', async () => {{ await vu.get('{base}/one'); }});\n    {pause}\n    await vu.get('{base}/two', {{ name: 'two' }});\n}});\n"),
+        );
+        let output = f.bt(&["--format", "json", "validate", name]);
+        assert!(!output.status.success(), "{name}: {}", String::from_utf8_lossy(&output.stdout));
+        let s = summary(&output);
+        assert_eq!(s["scriptErrors"], 1, "{name}: {s}");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let messages: Vec<String> = stdout.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).filter(|e| e["type"] == "diagnostic").map(|e| e["message"].as_str().unwrap_or("").to_owned()).collect();
+        assert!(messages.iter().any(|m| m.contains("flow `Checkout`") && m.contains(r#"vu.sleep({"fixed":"5"})"#) && m.contains("`5` has no unit")), "{name}: {messages:?}");
+        assert!(!stdout.contains(r#""name":"two""#), "{name}: the flow went on after the pause: {stdout}");
+    }
 }
 
 /// A request option `id` names the request in validation samples; the old `rec` still does,

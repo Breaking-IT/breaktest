@@ -508,7 +508,7 @@ impl Worker {
 
     /// Validation cancellation drops the active flow future, including all parallel requests.
     /// Load runs retain their graceful iteration-draining behavior.
-    async fn iteration<'p>(&self, user: &User<'p>, steps: &'p [crate::program::Node]) -> Result<(), Abort> {
+    async fn iteration<'p>(&self, user: &User<'p>, steps: &'p crate::program::JsFlow) -> Result<(), Abort> {
         if !self.validate { return user.iteration(steps).await; }
         tokio::select! {
             biased;
@@ -605,7 +605,7 @@ impl Worker {
         // The profile's CSV files give their first row before the flow's setup, and the next
         // one at the start of every later iteration.
         let setup = match user.profile_rows() {
-            Ok(()) if !flow.setup.is_empty() => self.iteration(&user, &flow.setup).await,
+            Ok(()) => self.iteration(&user, &flow.setup).await,
             other => other,
         };
         if matches!(setup, Err(Abort::StopTest)) { self.stop.store(true, Ordering::Relaxed); }
@@ -629,7 +629,7 @@ impl Worker {
             };
             done += 1;
             match result {
-                Err(Abort::StopUser | Abort::BreakLoop | Abort::ContinueLoop) => break,
+                Err(Abort::StopUser) => break,
                 Err(Abort::StopTest) => {
                     self.stop.store(true, Ordering::Relaxed);
                     break;
@@ -647,7 +647,7 @@ impl Worker {
             }
         }
         user.end_background(self.validate && self.stop.load(Ordering::Relaxed)).await;
-        if !flow.teardown.is_empty() && matches!(self.iteration(&user, &flow.teardown).await, Err(Abort::StopTest)) { self.stop.store(true, Ordering::Relaxed); }
+        if matches!(self.iteration(&user, &flow.teardown).await, Err(Abort::StopTest)) { self.stop.store(true, Ordering::Relaxed); }
         progress.users.fetch_sub(1, Ordering::Relaxed);
         progress.users_finished.fetch_add(1, Ordering::Relaxed);
     }
@@ -687,7 +687,7 @@ impl Worker {
                 progress.users_started.fetch_add(1, Ordering::Relaxed);
                 let flow = &worker.program.flows[&workload.flow];
                 let setup = match user.profile_rows() {
-                    Ok(()) if !flow.setup.is_empty() => user.iteration(&flow.setup).await,
+                    Ok(()) => user.iteration(&flow.setup).await,
                     other => other,
                 };
                 let result = match (setup, deadline) {
@@ -697,7 +697,7 @@ impl Worker {
                     (failed, _) => failed,
                 };
                 user.end_background(false).await;
-                let cleanup = if flow.teardown.is_empty() { Ok(()) } else { user.iteration(&flow.teardown).await };
+                let cleanup = user.iteration(&flow.teardown).await;
                 if matches!(result, Err(Abort::StopTest)) || matches!(cleanup, Err(Abort::StopTest)) { worker.stop.store(true, Ordering::Relaxed); }
                 progress.users.fetch_sub(1, Ordering::Relaxed);
                 progress.users_finished.fetch_add(1, Ordering::Relaxed);

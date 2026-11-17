@@ -1,3 +1,5 @@
+> Historical: written when bt had YAML plans; YAML support was removed on 2026-11-17.
+
 # Independent integration review
 
 Review date: 2026-11-16. Scope: TS-08, working tree implementation, before the

@@ -7,9 +7,9 @@ and adds up what was converted.
     python3 tools/corpus.py ~/jmeter --out docs/corpus-scoreboard.md
     python3 tools/corpus.py ~/jmeter --failures 20         # also list files that fail, to work on
 
-The output holds counts only: no file names, no plan content, so it can be committed. The
+The output holds counts only: no file names, no project content, so it can be committed. The
 corpus itself usually holds recorded data and credentials and stays where it is; converted
-plans go to a temporary folder that is removed at the end. `--failures` prints file names to
+projects go to a temporary folder that is removed at the end. `--failures` prints file names to
 the terminal and is not written to `--out`.
 """
 import argparse, collections, concurrent.futures, datetime, json, os, pathlib, shutil, subprocess, sys, tempfile
@@ -33,7 +33,7 @@ def one(bt, source, work, index):
     if run.returncode != 0:
         return {"source": str(source), "error": (run.stderr.strip().splitlines() or ["failed"])[-1][:200]}
     report = json.loads(run.stdout)
-    check = subprocess.run([bt, "check", str(out / "plan.yaml"), "--format", "json"], capture_output=True, text=True)
+    check = subprocess.run([bt, "check", str(out), "--format", "json"], capture_output=True, text=True)
     try:
         diagnostics = json.loads(check.stdout)["diagnostics"]
     except (ValueError, KeyError):
@@ -124,7 +124,7 @@ def main():
         "",
         "## Elements",
         "",
-        "Converted: written to the plan. Review: written, with a note. Pending: waits for the work package named. Unsupported: outside the engine. Ignored: has no meaning in a plan.",
+        "Converted: written to the project. Review: written, with a note. Pending: waits for the work package named. Unsupported: outside the engine. Ignored: has no meaning in a project.",
         "",
         "| Element | Files | Converted | Review | Pending | Unsupported | Ignored | Disabled | Package |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---|",
@@ -132,9 +132,9 @@ def main():
     for name in sorted(elements, key=lambda n: -element_files[n]):
         tally = elements[name]
         lines.append(f"| {name} | {element_files[name]} | " + " | ".join(str(tally[c]) for c in COLUMNS) + f" | {packages.get(name, '')} |")
-    lines += ["", "## JMeter functions left in plan text", "", "| Function | Files | Uses |", "|---|---:|---:|"]
+    lines += ["", "## JMeter functions left in project text", "", "| Function | Files | Uses |", "|---|---:|---:|"]
     lines += [f"| `{name}` | {function_files[name]} | {count} |" for name, count in functions.most_common()]
-    lines += ["", "## `bt check` errors in converted plans", "", "| Code | Files | Errors |", "|---|---:|---:|"]
+    lines += ["", "## `bt check` errors in converted projects", "", "| Code | Files | Errors |", "|---|---:|---:|"]
     lines += [f"| `{code}` | {error_files[code]} | {count} |" for code, count in error_codes.most_common()]
     reasons = collections.Counter(result["error"].split(":")[0][:80] for result in failed)
     if reasons:

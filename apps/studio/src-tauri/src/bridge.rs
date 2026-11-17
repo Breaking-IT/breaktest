@@ -1,4 +1,5 @@
-//! Authenticated local bridge. MCP edits are acknowledged by the live editor.
+//! Authenticated local bridge: the chat agent's MCP server reads Studio's state (the open
+//! project, its unsaved text) and hands it the validations it runs, for the Results panel.
 #[path = "agent_chat.rs"]
 pub mod chat;
 
@@ -19,7 +20,6 @@ const MAX: u64 = 8 * 1024 * 1024;
 struct Inner {
     snapshot: Value,
     chats: BTreeMap<String, chat::Chat>,
-    proposals: BTreeMap<String, Value>,
     discovery: Option<PathBuf>,
     token: String,
     port: u16,
@@ -69,55 +69,17 @@ fn request(inner: &mut Inner, value: &Value) -> Result<Value, String> {
         return Err("Unauthorized".into());
     }
     if inner.snapshot.is_null() {
-        return Err("No saved plan is open in Studio".into());
+        return Err("No saved project is open in Studio".into());
     }
     let params = &value["params"];
     match value["method"].as_str().unwrap_or("") {
         "snapshot" => Ok(inner.snapshot.clone()),
-        "propose_edit" => {
-            let expected = params["expected"]
-                .as_str()
-                .ok_or("expected text is required")?;
-            let text = params["text"]
-                .as_str()
-                .ok_or("replacement text is required")?;
-            if Some(expected) != inner.snapshot["text"].as_str() {
-                return Err("Document changed; read snapshot again".into());
-            }
-            // In a project the editor shows one of its files; an edit names the file it is for.
-            let open = inner.snapshot.get("file").filter(|f| f.is_string()).unwrap_or(&inner.snapshot["path"]).clone();
-            if !params["file"].is_null() && params["file"] != open {
-                return Err("That file is not the one open in Studio's editor; read the snapshot again".into());
-            }
-            if inner
-                .proposals
-                .values()
-                .filter(|p| p["status"] == "pending")
-                .count()
-                >= 1
-            {
-                return Err("An editor update is already in progress".into());
-            }
-            let id = uuid::Uuid::new_v4().to_string();
-            inner.proposals.insert(id.clone(), json!({"id":id,"status":"pending","path":inner.snapshot["path"],"file":open,"expected":expected,"text":text}));
-            Ok(json!({"id":id,"status":"pending"}))
-        }
         "validation" => {
             if params["path"] != inner.snapshot["path"] {
-                return Err("Validation belongs to another plan".into());
+                return Err("Validation belongs to another project".into());
             }
             inner.snapshot["agentValidation"] = params["result"].clone();
             Ok(json!({"status":"validation","path":params["path"],"result":params["result"]}))
-        }
-        // The agent wrote project files Studio does not have in its editor.
-        "files_changed" => {
-            let files = params["files"].as_array().ok_or("files is required")?;
-            Ok(json!({"status":"files_changed","path":inner.snapshot["path"],"files":files}))
-        }
-        "proposal_status" => {
-            let id = params["id"].as_str().ok_or("id is required")?;
-            let proposal = inner.proposals.get(id).ok_or("Unknown proposal")?;
-            Ok(json!({"id":id,"status":proposal["status"],"saved":false}))
         }
         _ => Err("Unknown bridge method".into()),
     }
@@ -134,44 +96,11 @@ fn connection(mut stream: TcpStream, state: &Bridge, app: &AppHandle) {
             .map_err(|e| e.to_string())
             .and_then(|v| request(&mut state.0.lock().unwrap(), &v))
     };
-    let result = if let Ok(pending) = &result {
-        if pending["status"] == "pending" {
-            let id = pending["id"].as_str().unwrap().to_owned();
-            let edit = state.0.lock().unwrap().proposals[&id].clone();
-            if app.emit("bt-agent-edit", &edit).is_err() {
-                return;
-            }
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            loop {
-                let mut inner = state.0.lock().unwrap();
-                let edit = inner.proposals.get_mut(&id).unwrap();
-                if edit["status"] == "accepted" {
-                    break Ok(
-                        json!({"status":"applied","id":id,"text":edit["text"],"saved":false}),
-                    );
-                }
-                if edit["status"] != "pending" {
-                    break Err("Document changed; reopen the plan and retry the edit".into());
-                }
-                if std::time::Instant::now() >= deadline {
-                    edit["status"] = json!("expired");
-                    break Err("Editor did not acknowledge the update".into());
-                }
-                drop(inner);
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        } else {
-            if pending["status"] == "validation" {
-                let _ = app.emit("bt-agent-validation", pending);
-            }
-            if pending["status"] == "files_changed" {
-                let _ = app.emit("bt-agent-files", pending);
-            }
-            result
-        }
-    } else {
-        result
-    };
+    if let Ok(validation) = &result
+        && validation["status"] == "validation"
+    {
+        let _ = app.emit("bt-agent-validation", validation);
+    }
     let response = match result {
         Ok(result) => json!({"result":result}),
         Err(error) => json!({"error":error}),
@@ -242,97 +171,31 @@ pub fn bridge_publish(state: State<Bridge>, snapshot: Value) -> Result<(), Strin
             for chat in inner.chats.values_mut() {
                 chat.stop();
             }
-            for p in inner.proposals.values_mut() {
-                if p["status"] == "pending" {
-                    p["status"] = json!("conflict");
-                }
-            }
         }
         inner.snapshot = snapshot;
         Ok(())
     }
 }
-#[tauri::command]
-pub fn bridge_proposals(state: State<Bridge>) -> Vec<Value> {
-    state
-        .0
-        .lock()
-        .unwrap()
-        .proposals
-        .values()
-        .filter(|p| p["status"] == "pending")
-        .cloned()
-        .collect()
-}
-#[tauri::command]
-pub fn bridge_resolve(
-    state: State<Bridge>,
-    id: String,
-    status: String,
-    current: String,
-    revision: u64,
-) -> Result<Value, String> {
-    let mut inner = state.0.lock().unwrap();
-    let result = resolve(&mut inner, &id, &status, &current)?;
-    if status == "accepted" && revision >= inner.snapshot["revision"].as_u64().unwrap_or(0) {
-        inner.snapshot["text"] = result["text"].clone();
-        inner.snapshot["revision"] = json!(revision);
-    }
-    Ok(result)
-}
-fn resolve(inner: &mut Inner, id: &str, status: &str, current: &str) -> Result<Value, String> {
-    if !["accepted", "rejected"].contains(&status) {
-        return Err("Invalid proposal decision".into());
-    }
-    let active = inner.snapshot["path"].clone();
-    let proposal = inner.proposals.get_mut(id).ok_or("Unknown proposal")?;
-    if proposal["status"] != "pending" {
-        return Err("Proposal already resolved".into());
-    }
-    if status == "accepted" && (proposal["expected"] != current || proposal["path"] != active) {
-        proposal["status"] = json!("conflict");
-        return Err("Document changed; ask the agent to refresh and propose again".into());
-    }
-    proposal["status"] = json!(status);
-    Ok(proposal.clone())
-}
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn authentication_and_conflicts() {
+    fn requests_need_the_token_and_a_validation_belongs_to_the_open_project() {
         let mut inner = Inner {
             token: "secret".into(),
-            snapshot: json!({"path":"p.yaml","text":"old"}),
+            snapshot: json!({"path":"/p/breaktest.config.ts","text":"old"}),
             ..Default::default()
         };
         assert!(request(&mut inner, &json!({"method":"snapshot"})).is_err());
-        assert!(request(&mut inner,&json!({"token":"secret","method":"propose_edit","params":{"expected":"stale","text":"new"}})).is_err());
-        let proposal = request(&mut inner,&json!({"token":"secret","method":"propose_edit","params":{"expected":"old","text":"new"}})).unwrap();
-        assert_eq!(proposal["status"], "pending");
-        assert_eq!(inner.snapshot["text"], "old");
-        assert_eq!(inner.proposals.len(), 1);
-    }
-    #[test]
-    fn live_ack_requires_current_buffer_and_never_saves_directly() {
-        let mut inner = Inner {
-            token: "secret".into(),
-            snapshot: json!({"path":"p.yaml","text":"old"}),
-            ..Default::default()
-        };
-        let pending = request(&mut inner, &json!({"token":"secret","method":"propose_edit","params":{"expected":"old","text":"new"}})).unwrap();
-        let id = pending["id"].as_str().unwrap();
-        assert!(resolve(&mut inner, id, "accepted", "user edit").is_err());
-        assert_eq!(inner.proposals[id]["status"], "conflict");
-        let pending = request(&mut inner, &json!({"token":"secret","method":"propose_edit","params":{"expected":"old","text":"new"}})).unwrap();
-        let id = pending["id"].as_str().unwrap();
-        let accepted = resolve(&mut inner, id, "accepted", "old").unwrap();
-        assert_eq!(accepted["text"], "new");
-        assert_eq!(
-            inner.snapshot["text"], "old",
-            "UI owns applying the change and its undo history"
-        );
-        assert!(resolve(&mut inner, id, "accepted", "old").is_err());
+        assert_eq!(request(&mut inner, &json!({"token":"secret","method":"snapshot"})).unwrap()["text"], "old");
+        assert!(request(&mut inner, &json!({"token":"secret","method":"validation","params":{"path":"/q/breaktest.config.ts","result":{}}})).is_err());
+        let relayed = request(&mut inner, &json!({"token":"secret","method":"validation","params":{"path":"/p/breaktest.config.ts","result":{"state":"finished"}}})).unwrap();
+        assert_eq!(relayed["status"], "validation");
+        assert_eq!(inner.snapshot["agentValidation"]["state"], "finished");
+        // The edit methods of the old plan format are gone.
+        for method in ["propose_edit", "proposal_status", "files_changed"] {
+            assert!(request(&mut inner, &json!({"token":"secret","method":method,"params":{}})).is_err(), "{method}");
+        }
     }
     #[cfg(unix)]
     #[test]

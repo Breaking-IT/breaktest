@@ -1,7 +1,7 @@
 //! BreakTest Studio: the desktop shell.
 //!
-//! Plans are parsed and checked here, in process, so the editor gets feedback without a
-//! round trip. Running load is left to the `bt` engine, started as a separate process whose
+//! The interface opens and checks a TypeScript project itself, reading its files through the
+//! commands here. Running load is left to the `bt` engine, started as a separate process whose
 //! events are passed on to the window. Engine execution is independent of the UI event loop;
 //! both processes still share the machine’s CPU and memory.
 
@@ -9,7 +9,6 @@
 
 mod engine;
 mod record;
-mod translate;
 mod bridge;
 mod har_project;
 mod recorded;
@@ -23,55 +22,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
-
-#[derive(Serialize)]
-struct Checked {
-    name: Option<String>,
-    diagnostics: Vec<bt_plan::Diagnostic>,
-    outline: Vec<bt_plan::outline::Node>,
-    /// Test ids. The flag is always true: format version 3 has no enabled or default test.
-    tests: Vec<(String, bool)>,
-    /// The project folder when the plan is a project's manifest; outline `file`s are relative
-    /// to it.
-    root: Option<String>,
-}
-
-fn checked(loaded: bt_plan::Loaded) -> Checked {
-    Checked {
-        root: loaded.root.as_ref().map(|r| r.to_string_lossy().into_owned()),
-        name: loaded.plan.as_ref().map(|p| p.name.clone()),
-        outline: bt_plan::outline::outline(&loaded),
-        tests: loaded.plan.as_ref().map(|p| p.tests.iter().map(|(id, _)| (id.clone(), true)).collect()).unwrap_or_default(),
-        diagnostics: loaded.diagnostics,
-    }
-}
-
-#[derive(Serialize)]
-struct Opened {
-    path: String,
-    text: String,
-    checked: Checked,
-}
-
-/// Opens a plan file, or a project: its folder, its `breaktest.config.ts` or its `breaktest.yaml`.
-#[tauri::command]
-fn open_plan(path: String) -> Result<Opened, String> {
-    let resolved = bt_plan::load::resolve(Path::new(&path));
-    if !resolved.is_file() {
-        return Err(format!("{path} is not a plan file or a project folder (a folder with {} or {})", bt_plan::typescript::MANIFEST, bt_plan::load::MANIFEST));
-    }
-    let path = resolved.to_string_lossy().into_owned();
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {path}: {e}"))?;
-    let checked = checked(bt_plan::check_text(Path::new(&path), &text));
-    Ok(Opened { path, text, checked })
-}
-
-/// Checks the plan with the editor's text for any of its files, saved or not. Async, so it runs
-/// on a worker thread rather than the main thread, which also handles the window's events.
-#[tauri::command]
-async fn check_files(plan: String, buffers: std::collections::HashMap<String, String>) -> Checked {
-    checked(bt_plan::check_buffers(Path::new(&plan), buffers.into_iter().map(|(p, t)| (PathBuf::from(p), t)).collect()))
-}
 
 /// Reads one of a project's files to edit it.
 #[tauri::command]
@@ -146,33 +96,6 @@ fn save_plan(path: String, text: String, expected: Option<String>) -> Result<(),
     std::fs::write(&path, text).map_err(|e| format!("cannot save {path}: {e}"))
 }
 
-fn script_path(plan: &str, reference: &str) -> PathBuf {
-    let reference = Path::new(reference);
-    if reference.is_absolute() { reference.to_owned() } else { Path::new(plan).parent().unwrap_or(Path::new(".")).join(reference) }
-}
-#[tauri::command]
-fn read_script(plan: String, reference: String) -> Result<String, String> {
-    let path=script_path(&plan,&reference);
-    std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))
-}
-#[tauri::command]
-fn write_script(plan: String, reference: String, text: String, expected: Option<String>) -> Result<String, String> {
-    let path=script_path(&plan,&reference);
-    match expected {
-        Some(previous) => {
-            let current=std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-            if current!=previous { return Err("The script changed on disk. Reload it before saving.".into()); }
-            std::fs::write(&path,text).map_err(|e| e.to_string())?;
-        },
-        None => {
-            if let Some(dir)=path.parent() { std::fs::create_dir_all(dir).map_err(|e| e.to_string())?; }
-            let mut file=std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| format!("Choose a new script file: {e}"))?;
-            file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-        }
-    }
-    Ok(path.strip_prefix(Path::new(&plan).parent().unwrap_or(Path::new("."))).unwrap_or(&path).to_string_lossy().into_owned())
-}
-
 /// What a HAR recording contains: requests per host, uploads, recorder markers.
 #[tauri::command]
 fn har_analyze(path: String) -> Result<bt_recorder::har::Analysis, String> {
@@ -188,8 +111,8 @@ struct Imported {
     notes: Vec<String>,
 }
 
-/// Converts a HAR recording into a plan file (and its upload files) at `out`: TypeScript, unless
-/// `out` ends in `.yaml` or `.yml`.
+/// Converts a HAR recording into a TypeScript project file (and its upload files) at `out`,
+/// a `.ts` file.
 #[tauri::command]
 fn har_import(path: String, out: String, options: bt_recorder::har::Options) -> Result<Imported, String> {
     let converted = bt_recorder::har::import(Path::new(&path), Path::new(&out), &options)?;
@@ -203,7 +126,8 @@ fn har_correlations(path: String, options: bt_recorder::har::Options) -> Result<
     bt_recorder::har::proposals(&bt_recorder::har::parse(&json)?, &options)
 }
 
-/// Converts pasted curl commands into a plan file (and any files it uploads) at `out`.
+/// Converts pasted curl commands into a TypeScript project file (and any files it uploads) at
+/// `out`, a `.ts` file.
 /// Files the command names with `@file` are read relative to the plan's folder.
 #[tauri::command]
 fn curl_import(text: String, out: String, name: String) -> Result<Imported, String> {
@@ -223,7 +147,7 @@ struct JmxImported {
     report: bt_import::Report,
 }
 
-/// Opens a JMeter or BreakTest test plan by converting it to a TypeScript project: the config, its
+/// Opens a JMeter test plan by converting it to a TypeScript project: the config, its
 /// data files and the import report go to a new folder beside the JMX (`<name>-plan`); the JMX
 /// is never written to.
 #[tauri::command]
@@ -232,7 +156,7 @@ fn jmx_import(path: String) -> Result<JmxImported, String> {
     Ok(JmxImported { path: config.to_string_lossy().into_owned(), summary: imported.report.summary(), report: imported.report })
 }
 
-/// The plan given on the command line, if any.
+/// The project (or file) given on the command line, if any.
 #[tauri::command]
 fn initial_path() -> Option<String> {
     std::env::args().skip(1).find(|a| !a.starts_with('-')).and_then(|a| std::fs::canonicalize(a).ok()).map(|p| p.to_string_lossy().into_owned())
@@ -340,7 +264,7 @@ fn main() {
         .manage(validation_window::Closing::default())
         .setup(|app| { app.state::<bridge::Bridge>().start(app.handle().clone()).map_err(std::io::Error::other)?; menu::install(app.handle())?; validation_window::install(app.handle()); Ok(()) })
         .on_page_load(|webview, payload| eprintln!("[page] {:?} {}", payload.event(), webview.url().map(|u| u.to_string()).unwrap_or_default()))
-        .invoke_handler(tauri::generate_handler![bridge::bridge_publish, bridge::bridge_proposals, bridge::bridge_resolve, bridge::chat::agent_list, bridge::chat::agent_send, bridge::chat::agent_chat_state, bridge::chat::agent_new_chat, bridge::chat::agent_stop, open_plan, check_files, read_file, list_files, delete_file, save_plan, read_script, write_script, initial_path, start, stop, note, har_analyze, har_import, curl_import, har_correlations, record::record_start, record::record_mark, record::record_status, record::record_stop, record::record_cancel, jmx_import, translate::translate_script, har_project::har_import_project, recorded::recorded_read, recorded::recorded_status, recorded::recorded_clean, rules::rules_load, rules::rules_save, rules::rules_test, rules::rules_files, menu::menu_recent, menu::menu_state, validation_window::validation_window, validation_window::validation_window_title, validation_window::validation_window_close, validation_window::focus_main])
+        .invoke_handler(tauri::generate_handler![bridge::bridge_publish, bridge::chat::agent_list, bridge::chat::agent_send, bridge::chat::agent_chat_state, bridge::chat::agent_new_chat, bridge::chat::agent_stop, read_file, list_files, delete_file, save_plan, initial_path, start, stop, note, har_analyze, har_import, curl_import, har_correlations, record::record_start, record::record_mark, record::record_status, record::record_stop, record::record_cancel, jmx_import, har_project::har_import_project, recorded::recorded_read, recorded::recorded_status, recorded::recorded_clean, rules::rules_load, rules::rules_save, rules::rules_test, rules::rules_files, menu::menu_recent, menu::menu_state, validation_window::validation_window, validation_window::validation_window_title, validation_window::validation_window_close, validation_window::focus_main])
         .build(tauri::generate_context!())
         .expect("the Studio could not start")
         .run(|app, event| {
@@ -352,21 +276,6 @@ fn main() {
 #[cfg(test)]
 mod script_file_tests {
     use super::*;
-    #[test]
-    fn referenced_scripts_roundtrip_and_reject_external_changes() {
-        let dir=std::env::temp_dir().join(format!("bt-script-editor-{}",std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let plan=dir.join("plan.yaml").to_string_lossy().into_owned();
-        let file="test.js".to_owned();
-        let _=std::fs::remove_file(dir.join(&file));
-        assert_eq!(write_script(plan.clone(),file.clone(),"log.info('a');".into(),None).unwrap(),file);
-        assert_eq!(read_script(plan.clone(),file.clone()).unwrap(),"log.info('a');");
-        assert!(write_script(plan.clone(),file.clone(),"overwrite".into(),None).is_err());
-        write_script(plan.clone(),file.clone(),"log.info('b');".into(),Some("log.info('a');".into())).unwrap();
-        assert!(write_script(plan.clone(),file.clone(),"stale".into(),Some("log.info('a');".into())).is_err());
-        assert_eq!(read_script(plan,file).unwrap(),"log.info('b');");
-        std::fs::remove_dir_all(dir).unwrap();
-    }
     #[test]
     fn a_save_over_a_file_changed_on_disk_is_refused() {
         let dir=std::env::temp_dir().join(format!("bt-save-plan-{}",std::process::id()));
@@ -407,9 +316,9 @@ mod jmx_tests {
         assert_eq!(Path::new(&imported.path), dir.join("shop-plan/breaktest.config.ts"));
         assert!(imported.summary.contains("requests"), "{}", imported.summary);
         assert!(!imported.report.review.is_empty());
-        // A TypeScript project: the folder opens, and the code is accepted without running it.
-        let opened = open_plan(imported.path.clone()).unwrap();
-        assert!(opened.text.contains("defineProject"), "{}", opened.text);
+        // A TypeScript project: the code is accepted without running it.
+        let text = read_file(imported.path.clone()).unwrap();
+        assert!(text.contains("defineProject"), "{text}");
         assert!(bt_plan::typescript::prepare(Path::new(&imported.path)).is_ok());
         assert!(dir.join("shop-plan/import-report.json").is_file());
         // A second open makes a second folder; the first, maybe edited, is left alone.
@@ -435,30 +344,16 @@ mod project_tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("data")).unwrap();
         std::fs::create_dir_all(dir.join(".git")).unwrap();
-        std::fs::write(dir.join("breaktest.yaml"), "version: 3\n").unwrap();
+        std::fs::write(dir.join("breaktest.config.ts"), "export default {};\n").unwrap();
         std::fs::write(dir.join("data/users.csv"), "name\nanna\n").unwrap();
         let listed = list_files(dir.to_string_lossy().into_owned());
-        assert_eq!(listed.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["data", "breaktest.yaml"]);
+        assert_eq!(listed.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["data", "breaktest.config.ts"]);
         assert_eq!(listed[0].children[0].path, "data/users.csv");
         assert_eq!(listed[0].children[0].size, 10);
         delete_file(dir.join("data/users.csv").to_string_lossy().into_owned()).unwrap();
         assert!(delete_file(dir.join("data").to_string_lossy().into_owned()).is_err());
         assert!(list_files(dir.to_string_lossy().into_owned())[0].children.is_empty());
         std::fs::remove_dir_all(dir).unwrap();
-    }
-    #[test]
-    fn a_legacy_project_opens_and_checks_unsaved_files() {
-        let shop = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/shop");
-        let opened = open_plan(shop.join("breaktest.yaml").to_string_lossy().into_owned()).unwrap();
-        assert!(opened.path.ends_with("breaktest.yaml"), "{}", opened.path);
-        assert!(opened.checked.diagnostics.is_empty(), "{:?}", opened.checked.diagnostics);
-        assert!(opened.checked.root.is_some());
-        let browse = opened.checked.outline.iter().find(|n| n.kind == "flow" && n.detail == "browse").unwrap();
-        assert_eq!(browse.file, "flows/browse.yaml");
-        let file = shop.join("flows/browse.yaml").to_string_lossy().into_owned();
-        let buffers = [(file, "name: Browse\nsteps: []\n".to_owned())].into_iter().collect();
-        let checked = tauri::async_runtime::block_on(check_files(opened.path, buffers));
-        assert!(checked.diagnostics.iter().any(|d| d.code == "empty-steps" && d.file.ends_with("flows/browse.yaml")), "{:?}", checked.diagnostics);
     }
 }
 
@@ -517,11 +412,15 @@ mod typescript_import_tests {
         har_import(source.clone(), config.to_string_lossy().into(), Default::default()).unwrap();
         assert_eq!(bt_recorder::recorded::dir_for(&config), dir.join("project/recorded"));
         accepted(&config, 2);
-        assert_eq!(open_plan(dir.join("project").to_string_lossy().into()).unwrap().path, config.to_string_lossy());
-        // A YAML output file asked for by name is still YAML.
+        assert_eq!(bt_plan::load::resolve(&dir.join("project")), config);
+        // Another output file is refused before anything is written, recordings included.
+        let stored = || std::fs::read_dir(dir.join("shop.recorded")).unwrap().count();
+        let before = stored();
         let yaml = dir.join("shop.yaml");
-        har_import(source, yaml.to_string_lossy().into(), Default::default()).unwrap();
-        assert!(std::fs::read_to_string(&yaml).unwrap().contains("version: 3"));
+        let error = har_import(source, yaml.to_string_lossy().into(), Default::default()).err().unwrap();
+        assert!(error.contains("bt writes TypeScript projects"), "{error}");
+        assert!(!yaml.exists());
+        assert_eq!(stored(), before);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -535,8 +434,9 @@ mod typescript_import_tests {
         assert!(text.contains("defineProject") && text.contains("\"/items\"") && text.contains("x: \"1\""), "{text}");
         assert!(bt_plan::typescript::prepare(&out).is_ok());
         let yaml = dir.join("api.yaml");
-        curl_import("curl https://api.example.com/".into(), yaml.to_string_lossy().into(), "api".into()).unwrap();
-        assert!(std::fs::read_to_string(&yaml).unwrap().contains("version: 3"));
+        let error = curl_import("curl https://api.example.com/".into(), yaml.to_string_lossy().into(), "api".into()).err().unwrap();
+        assert!(error.contains("bt writes TypeScript projects"), "{error}");
+        assert!(!yaml.exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -1,0 +1,424 @@
+# Writing tests in TypeScript
+
+A BreakTest test is a TypeScript project: a folder with a `breaktest.config.ts` that declares the
+profiles and tests, and modules with the flows each virtual user runs. This guide is the
+short tour. The exact rules are in the [execution contract](typescript/EXECUTION-CONTRACT.md),
+the exact types in [`packages/breaktest/index.d.ts`](../packages/breaktest/index.d.ts) (the API) and
+[`native.d.ts`](../packages/breaktest/native.d.ts) (the settings; generated from the engine's schema).
+`bt guide` prints the same material the [chat agent](AGENT-CHAT.md) gets. Every example below
+passes `bt check`.
+
+There is no YAML format; plans from before 2026-11-17 are not read. Import a recording, curl
+commands or a JMeter plan (`bt import-har`, `import-curl`, `import-jmx`, `import-k6`) or write
+the flows by hand.
+
+## Project layout
+
+```
+my-test/
+  breaktest.config.ts     defineProject: profiles and tests; imports the flows
+  flows/checkout.ts       one flow per module (a module may export several)
+  shared/headers.ts       any module: header sets, helpers, shared transactions
+  data/customers.csv      data files, relative to the project folder
+  recorded/api-login.json what was recorded for the request with id "api-login"
+  tsconfig.json, *.d.ts   written by `bt init-types`, for the editor
+```
+
+Only the `breaktest` module and relative imports (`"./shared/headers"`, no extension) work: no
+npm packages, no Node APIs, no cyclic or dynamic imports, no top-level `await`. The engine strips
+the types itself. `bt check` reads the project without running it; `bt check --typecheck` also
+runs the project's `tsc`. `bt validate <project>` runs every flow once and shows each request;
+`bt run <project> --test load` runs a test.
+
+```ts
+// breaktest.config.ts
+import { defineProject, env } from "breaktest";
+import checkout from "./flows/checkout";
+
+export default defineProject({
+  name: "Shop",
+  profiles: {
+    acc: {
+      default: true,
+      http: { baseUrl: env("BASE_URL", "https://shop.acc.example"), followRedirects: false, responseTimeout: "30s" },
+      headers: { "User-Agent": "BreakTest" },
+      cookies: true,
+      variables: { user: "demo", password: "demo", thinkMin: "2s", thinkMax: "5s" },
+    },
+  },
+  tests: {
+    smoke: { duration: "1m", flows: [{ flow: checkout, loops: 1 }] },
+    peak: {
+      duration: "10m",
+      profile: "acc",
+      flows: [{ flow: checkout, stages: [{ users: 10, ramp: "1m", hold: "5m" }], pacing: "5s" }],
+    },
+  },
+});
+```
+
+```ts
+// flows/checkout.ts
+import { flow } from "breaktest";
+
+export default flow({ name: "Checkout", onError: "stop" }, async (vu) => {
+  await vu.get("/");
+});
+```
+
+## Profiles, variables, tests
+
+A **profile** holds how requests are sent (`http`: `baseUrl`, `version` `"auto" | "1.1" | "2" | "3"`,
+timeouts, `maxConnectionsPerHost`, `proxy`, `hosts`, `auth`, `clientCertificate`, ...), default
+`headers`, `cookies`, `variables` (text, numbers or booleans, read as `vu.vars.name`) and `files`.
+One profile is `default: true`; a test names another with `profile`, and a flow's options can too.
+`env(name, fallback)` reads a value given on the command line with `--param NAME=VALUE`
+(`--params file.json`); it never sees the process environment and is for the configuration only.
+Secrets are declared with `secrets: ["API_KEY"]` in `defineProject`, supplied at run time with
+`--secret API_KEY=value` or `--secrets file.json`, and read in a flow with `vu.secret("API_KEY")`;
+packed projects hold the names, not the values.
+
+A **test** has a `duration` and a list of workloads, each a flow with a load model:
+
+- closed (users): `stages: [{ users: 50, ramp: "1m", hold: "10m" }, ...]`, optionally `pacing: "5s"`
+  (the shortest time of an iteration, so each user starts one every 5 s), or `loops: 1`;
+- open (arrivals): `model: "open", stages: [{ rate: "6/min", ramp: "10m" }], arrivals: "random",
+  maxUsers: 20`;
+- also `name`, `startAfter`, `maxRate`; a test can run its flows `order: "sequence"` and has
+  `setup` and `teardown` flows.
+
+`bt run --test peak --users 100 --ramp-up 30s --duration 5m` replaces the closed flows'
+stages and the duration for one run.
+
+```ts
+// breaktest.config.ts
+import { defineProject, env } from "breaktest";
+import browse from "./flows/browse";
+import checkout from "./flows/checkout";
+
+export default defineProject({
+  name: "Mixed workload",
+  profiles: {
+    acc: {
+      default: true,
+      http: { baseUrl: env("BASE_URL", "http://localhost:3000"), version: "2" },
+      variables: { user: "demo", password: "demo" },
+      files: ["data/customers.csv"],
+    },
+  },
+  tests: {
+    load: {
+      duration: "15m",
+      flows: [
+        { flow: browse, name: "Browsers", stages: [{ users: 20, ramp: "1m", hold: "10m" }], pacing: "15s" },
+        { flow: checkout, name: "Buyers", model: "open", stages: [{ rate: "6/min", ramp: "10m" }], maxUsers: 20 },
+      ],
+    },
+  },
+});
+```
+
+```ts
+// flows/browse.ts
+import { flow } from "breaktest";
+export default flow({ name: "Browse" }, async (vu) => {
+  await vu.get("/api/products");
+});
+```
+
+```ts
+// flows/checkout.ts
+import { flow } from "breaktest";
+export default flow({ name: "Checkout" }, async (vu) => {
+  await vu.get(`/api/customers/${vu.vars.email}`);
+});
+```
+
+### Data files
+
+A CSV listed in a profile's `files` gives each user a row: its columns become `vu.vars` when the
+user starts (`vu.vars.email` above); use `{ file, order, sharing, onEnd, ... }` instead of a plain
+path to choose the order, who shares a row and what happens at the end of the file. For explicit
+control, `csv<Row>(path)` reads a file in a flow and `rows.next(vu)` returns the next row:
+
+```ts
+// flows/signup.ts
+import { csv, flow } from "breaktest";
+
+const people = csv<{ email: string; firstName: string }>("data/customers.csv");
+
+export default flow({ name: "Signup" }, async (vu) => {
+  const person = people.next(vu);
+  await vu.post("/api/signup", { json: { email: person.email, name: person.firstName } });
+});
+```
+
+A file the code builds a path to at run time is declared with `assets: ["data/file.json"]`
+in `defineProject` so `bt pack` includes it.
+
+## Requests
+
+`vu.get|post|put|patch|delete(url, options)` and `vu.request(method, url, options)` send a request
+and resolve to a response. A path starts from the profile's `http.baseUrl`; a full URL is sent
+as it is. Options:
+
+| Option | |
+|---|---|
+| `name` | the name in the results |
+| `id` | a stable identity, unique in the project (letters, digits, `-`, `_`, at most 32): links the request to `recorded/<id>.json` and lets tools find it. It never changes what is sent. `rec` is its old name |
+| `headers`, `query` | objects; a value that is `undefined` fails the request with an error naming it |
+| `json`, `body` | `json: {...}`; or `body` a string, `{ form }`, `{ json }`, `{ file }`, `{ multipart: { fields, files } }` |
+| `extract` | values taken from the response, see below |
+| `check` | one check or a list, see below |
+| `after` | a synchronous function `(response, sample) => {...}` |
+| `report`, `response`, `timeout`, `followRedirects`, `encoding`, `keepAlive`, `version`, ... | as in the declarations |
+
+The response has `status`, `ok`, `latency`, `size`, `duration`, `extracted`, `header(name)`,
+`text()` and `json()`. Native requests, checks and extraction do not copy the response into
+JavaScript; `text()` and `json()` need `response: "keep"` on the request and read the body on demand.
+
+```ts
+// flows/login.ts
+import { flow } from "breaktest";
+
+// A header set is a plain constant, spread into the requests that send it.
+const browserHeaders = { "user-agent": "Mozilla/5.0", "accept-language": "en" };
+const apiHeaders = { ...browserHeaders, accept: "application/json" };
+
+export default flow({ name: "Login", onError: "stop" }, async (vu) => {
+  await vu.get("/login", {
+    id: "login-page",
+    headers: browserHeaders,
+    extract: { csrf: { regex: 'name="csrf" value="([^"]+)"' } },
+  });
+  await vu.post("/api/login", {
+    id: "api-login",
+    headers: { ...apiHeaders, "x-csrf-token": vu.vars.csrf },
+    json: { user: vu.vars.user, password: vu.vars.password },
+    extract: { token: { jsonpath: "$.token" } },
+    check: [{ status: [200, 201] }, { jsonpath: "$.ok", equals: true }, { maxDuration: "2s" }],
+  });
+  await vu.post("/api/orders", {
+    query: { lang: "en" },
+    headers: { ...apiHeaders, authorization: `Bearer ${vu.vars.token}` },
+    body: { form: { product: "p1", qty: "1" } },
+  });
+});
+```
+
+### Extract
+
+`extract` maps a name to an extractor: `regex` (group 1), `jsonpath`, `header` (a whole response
+header), `css` with `group` (an attribute), `xpath`, or `boundary: { left, right }`. `from`
+chooses the input (`"body"` by default, `"headers"`, `"status"`, `"url"`), `required: false` and
+`default` handle a miss, and `which` (or `match`) picks a match: a number, `"random"` or `"all"`.
+
+The value is stored in `vu.vars.<name>` before the request resolves (even if its checks fail) and
+is on `response.extracted.<name>`: text, or undefined when nothing matched and there is no default.
+An extractor with `which: "all"` gives a list instead: `string[]` of every match in order, `[]` when
+nothing matched (`[default]` with a default). Use it as a list; never split it.
+
+```ts
+// flows/orders.ts
+import { flow } from "breaktest";
+
+export default flow({ name: "Orders" }, async (vu) => {
+  const list = await vu.get("/api/orders", {
+    extract: {
+      ids: { jsonpath: "$.orders[*].id", which: "all" },
+      first: { jsonpath: "$.orders[0].id", required: false, default: "none" },
+    },
+  });
+  const ids: string[] = list.extracted.ids;
+  vu.log.info(`${ids.length} orders, first ${list.extracted.first}`);
+  for (const id of ids) {
+    await vu.get(`/api/orders/${id}`);
+  }
+  await vu.get(`/api/orders/${vu.vars.ids[0]}/items`);
+});
+```
+
+`vu.vars.ids` is typed as a list when the project declares it. `bt init-types` writes the
+declarations of the project's `which: "all"` extractors to `vars.d.ts` (`bt check --typecheck`
+refreshes it); to declare one yourself, in a `.d.ts` file of your own:
+
+```ts
+// lists.d.ts
+declare module "breaktest" {
+  interface ListVars { ids: string[] }
+}
+```
+
+### Check
+
+`check` is a check or a list of them; a failed check fails the request (with `onError: "stop"`,
+the iteration ends). Without a `status` check, a 4xx or 5xx response is a failure; a `status`
+check (a number or a list) replaces that rule. Checks: `status`, `contains`, `notContains`,
+`regex`, `jsonpath` with `equals`, `header: { name, contains | equals | regex }`, `maxDuration`,
+`maxSize`, `size`, and `not: { ... }`.
+
+```ts
+// flows/health.ts
+import { flow } from "breaktest";
+
+export default flow({ name: "Health" }, async (vu) => {
+  await vu.get("/health", {
+    check: [
+      { status: 200 },
+      { contains: "ok" },
+      { notContains: "error" },
+      { header: { name: "content-type", contains: "json" } },
+      { maxDuration: "500ms" },
+      { not: { regex: "maintenance" } },
+    ],
+  });
+});
+```
+
+### After
+
+`after(response, sample)` runs once per response, synchronously, after the native extraction and
+checks. It reads the response and `vu.vars` and can call `sample.fail("reason")`, which fails
+this request. It must not send requests, sleep or return a promise; keep code that needs those in
+the flow.
+
+```ts
+// flows/after.ts
+import { flow } from "breaktest";
+
+export default flow({ name: "After" }, async (vu) => {
+  await vu.post("/api/orders", {
+    json: { product: "p1" },
+    extract: { orderId: { jsonpath: "$.id" } },
+    response: "keep",
+    after(response, sample) {
+      if (!response.extracted.orderId) sample.fail("no order id");
+      else if (response.json<{ total: number }>().total <= 0) sample.fail("empty order");
+    },
+  });
+});
+```
+
+## Variables: `vu.vars`
+
+`vu.vars` holds the user's variables as text: the profile's `variables`, its files and the current
+CSV row when the user starts, the flow's `overrides.variables`, and each value a request
+extracts. Read it anywhere (headers, query, path, `json`, sleep bounds); assign `vu.vars.x = "..."`
+to set one. A header, query value or path that is `undefined` fails the request with an error
+that names it, which usually means the extractor that should have set it found nothing.
+`vu.state` is a mutable object of the user's own (give `state: () => ({...})` in the flow's options
+for a typed one). `vu.id` and `vu.iteration` identify the user and the loop.
+
+## Control flow
+
+```ts
+// flows/control.ts
+import { flow, type VU } from "breaktest";
+
+async function login(vu: VU) {
+  await vu.transaction("Login", async () => {
+    await vu.post("/api/login", { json: { user: vu.vars.user, password: vu.vars.password } });
+  });
+}
+
+export default flow({ name: "Control" }, async (vu) => {
+  await login(vu);
+
+  // A transaction groups requests; its time and verdict are reported as one sample.
+  const total = await vu.transaction("Browse", async () => {
+    const page = await vu.get("/api/products", { extract: { n: { jsonpath: "$.total" } } });
+    return Number(page.extracted.n ?? 0);
+  });
+
+  // vu.sleep pauses; during `bt validate` it is skipped (unless --think-time).
+  await vu.sleep("2s");
+  await vu.sleep({ random: { min: vu.vars.thinkMin, max: vu.vars.thinkMax } });
+  await vu.sleep({ gaussian: { min: "1s", max: "5s" } });
+
+  // Requests written directly in the array run in parallel; the block starts them.
+  const [home, cart] = await vu.parallel([
+    vu.get("/api/home"),
+    vu.get("/api/cart"),
+  ], { concurrency: 6 });
+  vu.log.info(`home ${home.status}, cart ${cart.status}, products ${total}`);
+
+  // A branch with several steps is a callback.
+  await vu.parallel([
+    async () => {
+      await vu.get("/api/a");
+      await vu.get("/api/b");
+    },
+    () => vu.get("/api/c"),
+  ]);
+
+  // retry: extra attempts after a failed request or check.
+  const result = await vu.retry({ times: 2, wait: "1s", backoff: 2 }, async () => {
+    return vu.get("/api/flaky", { check: { status: 200 } });
+  });
+  if (!result.ok) vu.log.warn(result.error.message);
+
+  if (total === 0) vu.stop("iteration");
+});
+```
+
+- `vu.parallel(branches, { concurrency })` resolves to the results in input order. A branch is a
+  callback, or a request written directly in the array literal (the loader turns that into the
+  callback, so it is started by the block and counts against `concurrency`). A request made
+  *before* and passed in has already started: it is awaited with the block, outside the limit.
+- `vu.retry({ times, wait, backoff, report })` resolves to `{ ok: true, value }` or
+  `{ ok: false, error }`; `times` is the number of extra attempts.
+- `vu.stop("iteration" | "user" | "test")` ends the iteration, the user or the test.
+- The flow's `onError` is `"stop"` (default: a failed check or a transport error ends the iteration),
+  `"continue"`, `"stopUser"` or `"stopTest"`; `bt run --on-error` overrides it for one run.
+- Plain `if`, `for`, `while`, `try` and helper functions work. `Promise.all()` is ordinary
+  JavaScript composition: use `vu.parallel` for concurrency the engine owns. `vu.log.info|warn|error`
+  writes messages.
+
+### Background work
+
+`vu.background(options, body)` starts work that runs next to the flow and does not wait for it.
+`key` identifies it within the flow (starting it again while it runs applies `ifRunning`:
+`"skip" | "restart" | "wait"`), `onIterationEnd` says what happens when the iteration ends
+(`"stop" | "cancel" | "wait" | "keep"`). The handle has `stop()` and `join()`.
+
+```ts
+// flows/background.ts
+import { flow } from "breaktest";
+
+export default flow({ name: "Background" }, async (vu) => {
+  const heartbeat = await vu.background({ key: "heartbeat", onIterationEnd: "stop", ifRunning: "skip" }, async (bg) => {
+    for (let i = 0; i < 3; i++) {
+      await bg.get("/api/ping", { name: "Ping" });
+      await bg.sleep("5s");
+    }
+  });
+  await vu.get("/api/work");
+  await heartbeat.join();
+});
+```
+
+### Setup, teardown and shared flows
+
+A flow's options accept `setup` and `teardown` functions run once per user, and `state`. A test's
+`setup` and `teardown` list flows that run before and after its workloads. Code shared by flows is
+any module; a helper that takes the `VU` (typed with `type VU` from `breaktest`) is a shared
+transaction, like `login` above.
+
+## Recordings
+
+`bt import-har`, `bt record` and Studio's import give each request an `id` and keep the request as the browser sent it and the
+response it got in `recorded/<id>.json`. Studio and the agent tools use these to compare a
+validation run with the recording (`recorded_compare`): the engine itself never reads
+them. A single-file project `shop.ts` keeps its recordings in `shop.recorded/`. The format and
+the rules for keeping the store in step are in [RECORDED-STORE.md](RECORDED-STORE.md). Recordings
+hold what was really sent, cookies and tokens included: look before committing them. `bt pack`
+leaves them out unless `--include 'recorded/*'`.
+
+## Where to look next
+
+- [Execution contract](typescript/EXECUTION-CONTRACT.md): the exact semantics of errors,
+  `after`, parallel scopes, retries, background work and response lifetime.
+- [`packages/breaktest/index.d.ts`](../packages/breaktest/index.d.ts) and
+  [`native.d.ts`](../packages/breaktest/native.d.ts): every option and its type.
+- [`examples/`](../examples): a purchase flow, a shop with CSV and shared transactions, multipart
+  uploads, and the 97-request BenchMark Rust reference flow.

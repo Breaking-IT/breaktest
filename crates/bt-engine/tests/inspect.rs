@@ -1,6 +1,8 @@
 //! The variables a validation run shows per request are collected in validation runs only.
 //! One test, so nothing else in this process takes a snapshot.
 use bt_engine::Options;
+
+mod common;
 use std::io::{Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -16,12 +18,9 @@ fn only_a_validation_run_that_prints_events_takes_variable_snapshots() {
             let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"token\":\"abc\"}");
         }
     });
-    let dir = std::env::temp_dir().join(format!("bt-inspect-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("plan.yaml");
-    std::fs::write(&path, format!("version: 3\nname: Inspect\nprofiles: {{local: {{http: {{baseUrl: 'http://{address}'}}}}}}\nflows:\n  main:\n    steps:\n      - request: {{path: /login, rec: ka1, extract: {{token: {{jsonpath: $.token}}}}}}\n      - request: {{path: /fail, assert: [{{status: 201}}]}}\ntests:\n  test: {{duration: 30s, flows: [{{flow: main, loops: 3}}]}}\n")).unwrap();
-    let loaded = bt_plan::check(&path);
-    assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
+    let dir = common::temp_dir("inspect");
+    let main = common::flow("await vu.get('/login', {id: 'ka1', extract: {token: {jsonpath: '$.token'}}});\nawait vu.get('/fail', {check: {status: 201}});");
+    let loaded = common::load(&dir, &common::plan(&format!("http://{address}"), &[("main", main)], serde_json::json!({"duration": "30s", "flows": [{"flow": "main", "loops": 3}]})));
     let options = |validate: bool, events: bool| Options { test: Some("test".into()), workers: Some(1), insecure: false, validate, quiet: true, writer: None, events, csv: None, stop: None };
     let snapshots = || bt_engine::exec::SNAPSHOTS.load(Ordering::Relaxed);
 

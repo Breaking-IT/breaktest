@@ -1,20 +1,19 @@
-//! `retry` and `endIfFailed`.
+//! `vu.retry` attempts.
 //!
-//! An attempt is known to the steps it runs through the `ATTEMPT` task-local, as a background
-//! branch is through `BRANCH`: a failure inside it ends the attempt instead of applying the
-//! workload's `onError`, and the results it records carry its number. Nothing is kept per user;
-//! the attempt lives on the stack of the running `retry` step. A background branch started
-//! inside an attempt is polled outside it, so its results and failures are its own.
+//! An attempt is known to the requests it runs through the `ATTEMPT` task-local, as a
+//! background branch is through `BRANCH`: a failure inside it ends the attempt instead of
+//! applying the flow's `onError`, and the results it records carry its number. A background
+//! branch started inside an attempt is polled outside it, so its results and failures are its
+//! own.
 
 use super::*;
 use crate::metrics::Kept;
-use bt_plan::model::{EndIfFailed, RetryReport};
 
 tokio::task_local! {
     static ATTEMPT: Rc<Attempt>;
 }
 
-/// One attempt of a running `retry`.
+/// One attempt of a running `vu.retry`.
 pub struct Attempt {
     /// 1-based.
     pub number: u32,
@@ -22,7 +21,7 @@ pub struct Attempt {
     /// attempt.
     hold: bool,
     held: RefCell<Vec<Kept>>,
-    /// The attempt of an enclosing `retry`, if any.
+    /// The attempt of an enclosing `vu.retry`, if any.
     parent: Option<Rc<Attempt>>,
 }
 
@@ -77,65 +76,5 @@ impl<'p> User<'p> {
             return None;
         }
         ATTEMPT.try_with(|_| Abort::FailedAttempt).ok()
-    }
-
-    pub(super) async fn retry(&self, retry: &'p crate::program::Retry, tx: Option<&Tx>) -> Result<(), Abort> {
-        let parent = Attempt::current();
-        // A transaction around the retry takes the outcome of the last attempt.
-        let before = tx.map(|t| (t.failed.get(), t.sent.get(), t.received.get()));
-        let attempts = u64::from(retry.times) + 1;
-        let mut factor = 1.0;
-        for number in 1..=attempts {
-            let last = number == attempts;
-            let attempt = Rc::new(Attempt {
-                number: number.min(u64::from(u32::MAX)) as u32,
-                hold: retry.report == RetryReport::Last && !last,
-                held: RefCell::new(Vec::new()),
-                parent: parent.clone(),
-            });
-            let result = ATTEMPT.scope(attempt.clone(), self.run(&retry.steps, tx)).await;
-            if result != Err(Abort::FailedAttempt) || last {
-                attempt.release(&self.recorder);
-                return match result {
-                    // All attempts failed: now the workload's `onError` (or an enclosing
-                    // attempt, or the background's `onError`) applies.
-                    Err(Abort::FailedAttempt) => self.error_abort(),
-                    other => other,
-                };
-            }
-            // Another attempt: this one's results are dropped with `report: last`.
-            drop(attempt);
-            if let (Some(tx), Some((failed, sent, received))) = (tx, before) {
-                tx.failed.set(failed);
-                if retry.report == RetryReport::Last {
-                    tx.sent.set(sent);
-                    tx.received.set(received);
-                }
-            }
-            if let Some(wait) = &retry.wait {
-                let pause = wait.pick(&mut self.rng.borrow_mut());
-                let pause = Duration::try_from_secs_f64(pause.as_secs_f64() * factor).unwrap_or(Duration::MAX);
-                factor *= retry.backoff;
-                if !self.skips_pauses() && !pause.is_zero() {
-                    self.sleep(pause).await;
-                }
-            }
-            if let Some(abort) = self.interrupted() {
-                return Err(abort);
-            }
-        }
-        Ok(())
-    }
-
-    /// `endIfFailed`: ends the iteration, user or test when something failed in it.
-    pub(super) fn end_if_failed(&self, level: EndIfFailed) -> Result<(), Abort> {
-        if !self.failed.get() {
-            return Ok(());
-        }
-        Err(match level {
-            EndIfFailed::Iteration => Abort::NextIteration,
-            EndIfFailed::User => Abort::StopUser,
-            EndIfFailed::Test => Abort::StopTest,
-        })
     }
 }

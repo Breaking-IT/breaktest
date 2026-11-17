@@ -1,14 +1,13 @@
 // Flags: temporary marks on the plan explorer's elements that match a pattern. They change
-// nothing in the plan and are never written to YAML. Several flags, each in its own colour,
-// can be up at once.
+// nothing in the plan and are never written to its files. Several flags, each in its own
+// colour, can be up at once.
 import type { OutlineNode } from "./backend";
-import { pattern, searchFiles, type PlanFile } from "./search-plan.ts";
 
 /** As `nodeKey` in backend.ts, which this module does not load so it runs under the tests. */
 const nodeKey = (node: { file?: string; path: string[] }) => (node.file ? `${node.file}:` : "") + node.path.join("/");
 
-/** What a flag matches: element names, any field of an element, or the element's type. */
-export type FlagMode = "names" | "fields" | "types";
+/** What a flag matches: element names, or the element's type. */
+export type FlagMode = "names" | "types";
 export type FlagSet = { id: number; query: string; mode: FlagMode; caseSensitive: boolean; regex: boolean; wholeWord: boolean; color: string };
 export const FLAG_COLORS = ["amber", "green", "violet", "rose", "cyan"];
 export const flagColor = (name: string) => `var(--flag-${name})`;
@@ -25,9 +24,26 @@ function flatten(nodes: OutlineNode[], out: OutlineNode[] = []): OutlineNode[] {
   return out;
 }
 
+/** The expression a flag's text is: as written (`regex`) or literally, ignoring case unless
+ * `caseSensitive`, and with `wholeWord` only where no letter, digit or `_` stands next to it. */
+export function pattern(options: Pick<FlagSet, "query" | "regex" | "caseSensitive" | "wholeWord">): RegExp {
+  const source = options.regex ? options.query : options.query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const flags = options.caseSensitive ? "g" : "gi";
+  if (!options.wholeWord) return new RegExp(source, flags);
+  // Letters of every script need the `u` flag, which rejects escapes a plain expression allows
+  // (`\-`, `\:`): such an expression gets word edges by the letters of the Latin, Greek and
+  // Cyrillic scripts.
+  try { return new RegExp(`(?<![\\p{L}\\p{N}_])(?:${source})(?![\\p{L}\\p{N}_])`, flags + "u"); }
+  catch {
+    new RegExp(source, flags); // invalid either way: the expression's own error
+    const word = "[A-Za-z0-9_\\u00C0-\\u024F\\u0370-\\u03FF\\u0400-\\u04FF]";
+    return new RegExp(`(?<!${word})(?:${source})(?!${word})`, flags);
+  }
+}
+
 /** The keys of the elements a flag matches, in explorer order. Throws on an invalid regular
- * expression. `files` (the plan's files and their text) is needed for "fields". */
-export function flagKeys(set: FlagSet, nodes: OutlineNode[], files: PlanFile[] = []): string[] {
+ * expression. */
+export function flagKeys(set: FlagSet, nodes: OutlineNode[]): string[] {
   if (!set.query.trim()) return [];
   const all = flatten(nodes).filter((n) => n.kind !== "sharedGroup");
   if (set.mode === "types") {
@@ -37,10 +53,6 @@ export function flagKeys(set: FlagSet, nodes: OutlineNode[], files: PlanFile[] =
   const re = pattern(set);
   const test = (s: string) => { re.lastIndex = 0; return re.test(s); };
   const keys = new Set(all.filter((n) => test(n.label)).map(nodeKey));
-  if (set.mode === "fields") {
-    const { hits } = searchFiles(files, nodes, { query: set.query, regex: set.regex, caseSensitive: set.caseSensitive, wholeWord: set.wholeWord, scope: [], areas: [], rowField: "both", types: [], byType: false });
-    for (const hit of hits) keys.add(nodeKey({ file: hit.file || undefined, path: hit.owner.path }));
-  }
   // Explorer order, and only elements the explorer shows.
   return all.map(nodeKey).filter((key) => keys.has(key));
 }
