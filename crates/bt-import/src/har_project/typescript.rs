@@ -192,7 +192,7 @@ fn key(name: &str) -> String {
 /// Request ids written in the project's TypeScript and JavaScript files, `id` and `rec`, as
 /// the loader finds them and as text (a file the loader cannot read can still name one).
 fn project_ids(config: &Path, root: &Path) -> BTreeSet<String> {
-    let mut ids: BTreeSet<String> = bt_plan::typescript::prepare(config).map(|p| p.recording_uses().0.into_iter().collect()).unwrap_or_default();
+    let mut ids: BTreeSet<String> = bt_plan::typescript::prepare(config).map(|p| p.recording_uses().ids.into_iter().collect()).unwrap_or_default();
     let pattern = regex::Regex::new(r#"\b(?:id|rec)["']?\s*:\s*["'`]([^"'`$\\]+)["'`]"#).unwrap();
     fn visit(dir: &Path, found: &mut Vec<PathBuf>) {
         for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {

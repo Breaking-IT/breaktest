@@ -399,7 +399,7 @@ mod typescript_import_tests {
         let project = bt_plan::typescript::prepare(config).unwrap_or_else(|e| panic!("{e:?}"));
         // (`dynamic` is true when requests share a header set through a spread; cleaning the
         // store is then refused, but every recording is still found.)
-        let used = project.recording_uses().0;
+        let used = project.recording_uses().ids;
         assert_eq!(used.len(), requests, "{used:?}");
         let status = bt_recorder::recorded::status(&bt_recorder::recorded::dir_for(config), &used);
         assert_eq!(status.stored.len(), requests);

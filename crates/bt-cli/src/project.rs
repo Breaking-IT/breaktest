@@ -41,8 +41,11 @@ pub fn pack(
         });
     }
     let result = (|| -> Result<_, String> {
-        if !options.include.is_empty() || options.params.is_some() || options.include_secrets {
-            return Err("TypeScript packing does not yet support --include, --params or --include-secrets; declare project assets and runtime bindings explicitly".into());
+        // `--params`: the configuration is evaluated with these values, so `env(...)` gives
+        // them in the archive. Secrets are never parameters.
+        let inputs = crate::parameters::load(options.params.as_deref(), &[])?;
+        if inputs.keys().any(|key| key.starts_with("__bt_secret_")) {
+            return Err("reserved parameter prefix; secrets are supplied when the archive runs (--secret or --secrets), never packed".into());
         }
         let project = bt_plan::typescript::prepare(path).map_err(|errors| {
             errors
@@ -51,12 +54,12 @@ pub fn pack(
                 .collect::<Vec<_>>()
                 .join("\n")
         })?;
-        let json = bt_engine::script::evaluate_project(&project.evaluation_script())?;
+        let json = bt_engine::script::evaluate_project(&project.evaluation_script_with_inputs(&inputs.into_iter().collect()))?;
         let output = options
             .output
             .clone()
             .unwrap_or_else(|| bt_plan::load::resolve(path).with_extension("btz"));
-        project.pack(&json, &output)
+        project.pack_with(&json, &output, options)
     })();
     result.map_err(|error| bt_plan::pack::Refused {
         errors: vec![error],

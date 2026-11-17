@@ -293,10 +293,10 @@ impl Server {
             out["flows"] = json!(plan.flows.iter().map(|(id, f)| json!({"id":id,"name":f.name,"profile":f.profile})).collect::<Vec<_>>());
         }
         if let Some(project) = self.plan.as_ref().and_then(|p| bt_plan::typescript::prepare_buffers(p, self.buffers().unwrap_or_default()).ok()) {
-            let (ids, dynamic) = project.recording_uses();
-            out["requestIds"] = json!(ids);
-            if dynamic {
-                out["requestIdsNote"] = json!("Some request options are computed; their ids are not listed.");
+            let uses = project.recording_uses();
+            out["requestIds"] = json!(uses.ids);
+            if !uses.certain() {
+                out["requestIdsNote"] = json!(format!("Some ids are not listed: {}", uses.reason()));
             }
         }
         Ok(out)

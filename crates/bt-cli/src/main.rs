@@ -268,15 +268,18 @@ enum Command {
         /// Where to write. Default: next to the project's breaktest.config.ts, with `.btz`.
         #[arg(short, long)]
         output: Option<PathBuf>,
-        /// Also pack files matching this glob, relative to the plan folder (for paths a plan
-        /// builds at run time); repeat for more.
+        /// Also pack the project files matching this glob, relative to the project folder:
+        /// `recorded/*` for the recordings, or files a flow builds the path of at run time.
+        /// Repeat for more.
         #[arg(long = "include", value_name = "GLOB")]
         include: Vec<String>,
-        /// Pack this parameter file; running the archive starts from its values. Values from
-        /// --param and the environment are never packed.
+        /// Evaluate the configuration with this parameter file (JSON name/value mapping), so
+        /// `env(...)` gives its values; the archive runs with them. `--param` on a run of the
+        /// archive does not change them.
         #[arg(long, value_name = "FILE")]
         params: Option<PathBuf>,
-        /// Pack files that look like private keys or certificates.
+        /// Pack files that look like private keys or certificates (a client certificate);
+        /// a warning names each one. Secret values (`--secret`) are never packed.
         #[arg(long)]
         include_secrets: bool,
     },
@@ -750,8 +753,11 @@ fn main() -> ExitCode {
 }
 
 fn check(plan: &std::path::Path, format: Format, strict: bool) -> ExitCode {
-    let loaded = bt_plan::check(plan);
+    let mut loaded = bt_plan::check(plan);
     let typescript = bt_plan::typescript::is_typescript(plan);
+    if typescript && !loaded.has_errors() {
+        loaded.diagnostics.extend(orphaned_recordings(plan));
+    }
     let parameters = parameters::used(&loaded);
     let errors = loaded.diagnostics.iter().filter(|d| d.severity == Severity::Error).count();
     let warnings = loaded.diagnostics.len() - errors;
@@ -788,6 +794,32 @@ fn check(plan: &std::path::Path, format: Format, strict: bool) -> ExitCode {
         }
     }
     if errors > 0 || (strict && warnings > 0) { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+}
+
+/// A warning for every recording in the project's store that no request names, when which
+/// recordings the requests name is known without running the project. An id without a
+/// recording is no problem: ids are also plain identities.
+fn orphaned_recordings(plan: &std::path::Path) -> Vec<bt_plan::Diagnostic> {
+    let Ok(project) = bt_plan::typescript::prepare(plan) else { return vec![] };
+    let uses = project.recording_uses();
+    if !uses.certain() {
+        return vec![];
+    }
+    let dir = bt_recorder::recorded::dir_for(plan);
+    let status = bt_recorder::recorded::status(&dir, &uses.ids);
+    status
+        .orphaned
+        .iter()
+        .map(|id| bt_plan::Diagnostic {
+            severity: Severity::Warning,
+            code: "orphaned-recording",
+            message: format!("no request has the id `{id}`, so this recording is not used; delete it (Studio: Remove orphaned recordings) or give a request this id"),
+            file: dir.join(format!("{id}.json")),
+            line: 0,
+            column: 0,
+            path: String::new(),
+        })
+        .collect()
 }
 
 /// Works out where to write, creating the run when an admin token was given.

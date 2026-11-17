@@ -163,7 +163,9 @@ all JMX corpus or routing/auth parity.
 `bt run`/`validate` accept TS projects; `bt check` is static and explicitly does not resolve
 configuration. `bt check --typecheck` invokes the project's TypeScript compiler. `bt init-types`
 writes local declarations and a tsconfig without overwriting existing files. `bt pack` writes
-a resolved archive; unsupported TS packing flags fail explicitly.
+a resolved archive: `--params` evaluates the configuration with a parameter file's values,
+`--include` adds project files by glob (inside the project folder, no links out of it), and
+`--include-secrets` lets key and certificate files in, each named in a warning.
 
 `bt studio <project>` serves embedded Studio assets on loopback with a confined project file
 API, same-origin checks, revision checks, recording/import commands and validation events.
