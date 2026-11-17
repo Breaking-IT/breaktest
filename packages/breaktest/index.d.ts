@@ -81,6 +81,8 @@ declare module "breaktest" {
         readonly id: number;
         readonly iteration: number;
         readonly state: S;
+        /** Values extracted by this user's requests, by name; undefined until extracted. */
+        readonly vars: Record<string, string | undefined>;
         readonly log: Pick<Console, "debug" | "info" | "warn" | "error">;
         get<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;
         put<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;

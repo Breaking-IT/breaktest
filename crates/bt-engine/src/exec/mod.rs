@@ -25,7 +25,7 @@ mod background;
 mod retry;
 mod inspect;
 mod jsflow;
-pub(crate) use jsflow::reset_flow_caches;
+pub(crate) use jsflow::{reset_flow_caches, site_known};
 
 pub use background::{Backgrounds, Held};
 pub use retry::Attempt;

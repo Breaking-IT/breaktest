@@ -209,6 +209,22 @@ ResponseExpiredError; already copied strings/objects remain ordinary JS values. 
 handle in vu.state does not keep native memory alive. Keeping user-copied JSON in state is
 user-managed memory. Access without retention throws BodyUnavailableError.
 
+## Extracted values (`vu.vars`)
+
+`vu.vars` holds the values a user's requests extracted, by name. When a response of a request
+with `extract` has been received and extraction ran, every extracted name that has a value is
+stored as `vu.vars[name]` (a string). A name without a value (no match, no default) keeps its
+previous entry. Values are stored before the request's promise settles and before its `after`
+runs; this holds for requests in transactions, parallel branches, retry attempts (failed
+attempts included) and background flows, for responses that fail their checks, and for
+requests whose result is discarded. A request without a response stores nothing.
+
+The object belongs to the user, like `vu.state`: it is created empty with the user, kept
+across iterations, shared with the user's background flows, and never seen by other users.
+Reading a name that was never stored gives undefined. Concurrent requests that store the same
+name are last-writer-wins, in the order their responses complete. Code may also assign entries.
+`response.extracted` is unchanged: it reads only that response's values.
+
 ## Background compatibility
 
 The initial runtime slice need not implement background, but its ownership must allow it.

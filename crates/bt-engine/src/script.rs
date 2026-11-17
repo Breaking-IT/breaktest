@@ -18,7 +18,7 @@ mod host;
 mod runtime;
 mod web;
 
-pub use flow::{FlowOps, FlowState, Op, Settle, NativeResponse};
+pub use flow::{FlatHeaders, FlowOps, FlowState, Op, Resolver, Settle, NativeResponse};
 
 pub use runtime::Runtime;
 
@@ -203,9 +203,8 @@ impl Engine {
         if sources.iter().any(|s| s.kind == Kind::Flow) {
             isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
             isolate.set_promise_reject_callback(host::promise_rejected);
-            isolate.set_promise_hook(host::promise_initialized);
         }
-        let host = Rc::new(host::Host { call: Cell::new(std::ptr::null()), flow: Cell::new(std::ptr::null()), failure: RefCell::new(None), stop: Cell::new(None), runtime: runtime.clone(), appended: Cell::new(false), after_scheduled: Cell::new(false) });
+        let host = Rc::new(host::Host { call: Cell::new(std::ptr::null()), flow: Cell::new(std::ptr::null()), failure: RefCell::new(None), stop: Cell::new(None), runtime: runtime.clone(), appended: Cell::new(false), after_scheduled: Cell::new(false), rejections: Cell::new(false), functions: Default::default() });
         isolate.set_slot(host.clone());
         let watch = runtime.watch(isolate.thread_safe_handle());
         let cached = runtime.code.get();
@@ -258,9 +257,11 @@ impl Engine {
             native!("__flowRead", flow::read_callback);
             native!("__flowStop", flow::stop_callback);
             native!("__send", flow::send_callback);
+            native!("__flowAfterPromise", host::after_promise_callback);
             native!("__sleep", flow::sleep_callback);
             native!("__txBegin", flow::tx_begin_callback);
             native!("__txEnd", flow::tx_end_callback);
+            native!("__txWait", flow::tx_wait_callback);
             let context = v8::Context::new(scope, v8::ContextOptions { global_template: Some(global), ..Default::default() });
             let mut context_scope = v8::ContextScope::new(scope, context);
             v8::scope!(let scope, &mut context_scope);

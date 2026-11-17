@@ -664,7 +664,10 @@ fn compiled_unused_requests_skip_handles_but_used_results_and_after_remain_live(
 }
 
 #[test]
-fn rejection_settled_by_another_user_keeps_its_original_owner() {
+// A promise shared between users through module state is outside the contract. Its unhandled
+// rejection is still reported exactly once: for the user whose code rejected it. Promises are
+// not tagged with the user that made them; that needed a hook on every promise of every user.
+fn rejection_of_a_shared_promise_is_reported_once_for_the_rejecting_user() {
     let code=r#""use flow";
         let creator=null, reject;
         async function main(vu){
@@ -682,7 +685,7 @@ fn rejection_settled_by_another_user_keeps_its_original_owner() {
     let f=fixture(&format!("flows:\n  main:\n    steps:\n      - script:\n          inline: |\n            {code}\ntests: {{test: {{duration: 1m, flows: [{{flow: main, stages: [{{users: 2}}], loops: 1}}]}}}}\n"));
     let summary=run(&f);
     assert_eq!(summary.script_errors,1);assert_eq!(summary.errors(),0);
-    assert_eq!(paths(&f),vec!["/rejector-done"]);
+    assert!(paths(&f).is_empty(),"{:?}",paths(&f));
 }
 
 #[test]
@@ -697,4 +700,216 @@ fn cached_request_templates_preserve_changing_bodies_and_header_values() {
     let summary=run(&f);assert_clean(&summary);assert_eq!(summary.requests(),3);
     let seen=f.seen.lock().unwrap();
     assert_eq!(seen.iter().map(|(_,cookie)|cookie.as_str()).collect::<Vec<_>>(),vec!["n=0","n=1","n=2"]);
+}
+
+/// A compiled call site is prepared once. What can differ between its calls (the name, the
+/// address, header and query values, a JSON body) must be what each call sends, and options
+/// that stop fitting the prepared request are prepared again in full.
+#[test]
+fn call_sites_send_each_calls_own_values() {
+    let mut f=js("");
+    let yaml=std::fs::read_to_string(f.dir.join("plan.yaml")).unwrap();
+    let base=yaml.split("baseUrl: '").nth(1).unwrap().split('\'').next().unwrap();
+    let source=format!(r#"import {{flow,defineProject}} from 'breaktest';
+        const common={{Accept:'text/plain'}};
+        export const main=flow({{onError:'continue'}},async vu=>{{
+            for(let n=0;n<4;n++){{
+                const r=await vu.post('/echo',{{name:`echo-${{n}}`,json:{{n}},headers:{{...common,Cookie:'n='+n}},query:{{q:String(n)}},response:'keep',check:{{status:200}}}});
+                if(r.json().n!==n)throw new Error('stale body '+n);
+            }}
+            for(let n=0;n<3;n++)await vu.get('/done?fixed='+n,{{headers:{{Cookie:'fixed'}}}});
+            for(let n=0;n<3;n++)await vu.get('/done',{{name:'optional',headers:{{Cookie:n===1?undefined:'opt='+n}}}});
+            for(let n=0;n<2;n++)await vu.get('/done?bare='+n);
+        }});
+        export default defineProject({{profiles:{{local:{{http:{{baseUrl:{base}}}}}}},tests:{{test:{{duration:'10s',profile:'local',flows:[{{flow:main,stages:[{{users:2}}],loops:2}}]}}}}}});
+    "#,base=serde_json::to_string(base).unwrap());
+    let path=f.dir.join("breaktest.config.ts");std::fs::write(&path,source).unwrap();
+    let project=bt_plan::typescript::prepare(&path).unwrap();
+    let code:String=project.files[0].code.split_whitespace().collect();
+    assert!(code.contains(r#"2,["name","json","headers","query"])"#),"{code}");
+    assert!(code.contains(r#"2,["headers"])"#),"{code}");
+    assert_eq!(code.matches("1,null)").count(),2,"{code}");
+    let json=bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    f.loaded=project.resolve(&json).unwrap();
+    let s=run(&f);assert_clean(&s);assert_eq!(s.requests(),48);
+    let mut seen=f.seen.lock().unwrap().clone();seen.sort();
+    let mut expected=Vec::new();
+    for _ in 0..4 {
+        for n in 0..4 {expected.push((format!("/echo?q={n}"),format!("n={n}")));}
+        for n in 0..3 {expected.push((format!("/done?fixed={n}"),"fixed".to_owned()));}
+        for n in 0..3 {expected.push(("/done".to_owned(),if n==1 {String::new()} else {format!("opt={n}")}));}
+        for n in 0..2 {expected.push((format!("/done?bare={n}"),String::new()));}
+    }
+    expected.sort();
+    assert_eq!(seen,expected);
+    let mut names:Vec<String>=s.entries.keys().map(|(_,name)|name.clone()).filter(|name|name.starts_with("echo-")).collect();names.sort();names.dedup();
+    assert_eq!(names,["echo-0","echo-1","echo-2","echo-3"]);
+}
+
+/// What a transaction outside a retry attempt has pending is counted by the engine, not kept
+/// in a list: a nested transaction still drains its own unawaited work before it ends, and the
+/// transaction around it sees nothing left over.
+#[test]
+fn nested_transactions_drain_their_own_unawaited_work() {
+    let f = js(r#"
+        let innerFailed=false, settled=false;
+        await vu.transaction('outer',async()=>{
+            try{await vu.transaction('inner',async()=>{vu.sleep('20ms').then(()=>{settled=true;});vu.get('/json');});}
+            catch(e){innerFailed=String(e).includes('unawaited');}
+            if(!settled)throw new Error('inner ended before its unawaited sleep settled');
+            await vu.get('/done');
+        });
+        if(!innerFailed)throw new Error('inner did not report unawaited operations');
+        await vu.get('/after');
+    "#);
+    let s = run(&f);
+    assert_eq!(s.script_errors, 0, "{:?}", reasons(&s));
+    assert!(s.entries.iter().any(|((_, name), stats)| name == "inner" && stats.errors > 0));
+    assert_eq!(paths(&f), vec!["/json", "/done", "/after"]);
+}
+
+/// Inside a retry attempt a transaction's operations are still tracked through the attempt's
+/// lists; both kinds of tracking drain before the transaction ends.
+#[test]
+fn transactions_inside_retry_attempts_drain_unawaited_work() {
+    let f = js(r#"
+        const result=await vu.retry({times:0},async()=>{
+            try{await vu.transaction('in-retry',async()=>{vu.get('/json');});}
+            catch(e){if(!String(e).includes('unawaited'))throw e;return 'drained';}
+            return 'not drained';
+        });
+        if(!result.ok||result.value!=='drained')throw new Error('retry result '+JSON.stringify(result));
+        await vu.transaction('around',async()=>{
+            await vu.retry({times:0},async()=>{await vu.get('/done');});
+        });
+        await vu.get('/after');
+    "#);
+    let s = run(&f);
+    assert_eq!(s.script_errors, 0, "{:?}", reasons(&s));
+    assert!(s.entries.iter().any(|((_, name), stats)| name == "in-retry" && stats.errors > 0));
+    assert!(s.entries.iter().any(|((_, name), stats)| name == "around" && stats.errors == 0));
+    assert_eq!(paths(&f), vec!["/json", "/done", "/after"]);
+}
+
+/// Handles without a body are kept until their scope ends; past a bound per scope they are
+/// tracked weakly again. Both stay readable while reachable, header names compare without case
+/// and give the first value, and a handle read in a later iteration has expired.
+#[test]
+fn bodiless_handles_stay_live_in_their_scope_and_expire_after_it() {
+    let f = js_module(
+        r#"
+        async function main(vu) {
+            if(vu.state.previous) {
+                let expired=false;try{vu.state.previous.status;}catch(e){expired=e instanceof __btErrors.ResponseExpiredError;}
+                if(!expired) throw new Error('bodiless response survived its iteration');
+            }
+            const kept=[];
+            for(let i=0;i<1500;i++) kept.push(await vu.get('/json'));
+            for(const r of kept) {
+                if(r.status!==200||!r.ok||r.header('X-Trace')!=='abc'||r.header('x-multi')!=='a'||r.header('absent')!==undefined) throw new Error('handle lost');
+            }
+            let invalid=false;try{Reflect.get(Object.getPrototypeOf(kept[0]),'status',{});}catch(e){invalid=e instanceof TypeError;}
+            if(!invalid) throw new Error('a foreign receiver was accepted');
+            if(!Object.isFrozen(kept[0])) throw new Error('handle is not frozen');
+            vu.state.previous=kept[0];
+        }
+        main.__options={onError:'continue',state:()=>({})};
+    "#,
+    );
+    let s = run(&f);
+    assert_clean(&s);
+    assert_eq!(s.requests(), 3000);
+}
+
+/// A call site whose values are new on almost every call binds requests of a pool in place.
+/// The address and the name a call gave one must not leak into the next call that uses it.
+#[test]
+fn pooled_call_site_requests_carry_only_their_own_values() {
+    let mut f=js("");
+    let yaml=std::fs::read_to_string(f.dir.join("plan.yaml")).unwrap();
+    let base=yaml.split("baseUrl: '").nth(1).unwrap().split('\'').next().unwrap();
+    let source=format!(r#"import {{flow,defineProject}} from 'breaktest';
+        export const main=flow({{onError:'continue'}},async vu=>{{
+            for(let n=0;n<150;n++){{
+                const path=n%5===1?'/done?x='+n:'/done';
+                await vu.get(path,{{headers:{{Cookie:'c='+n+'-'+vu.iteration}}}});
+            }}
+            for(let n=0;n<150;n++){{
+                const path=n%5===1?'/json?y='+n:'/json';
+                await vu.get(path,{{name:'pool-'+(n%3),headers:{{Cookie:'d='+n+'-'+vu.iteration}}}});
+            }}
+        }});
+        export default defineProject({{profiles:{{local:{{http:{{baseUrl:{base}}}}}}},tests:{{test:{{duration:'10s',profile:'local',flows:[{{flow:main,loops:2}}]}}}}}});
+    "#,base=serde_json::to_string(base).unwrap());
+    let path=f.dir.join("breaktest.config.ts");std::fs::write(&path,source).unwrap();
+    let project=bt_plan::typescript::prepare(&path).unwrap();
+    let json=bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    f.loaded=project.resolve(&json).unwrap();
+    let s=run(&f);assert_clean(&s);assert_eq!(s.requests(),600);
+    let mut seen=f.seen.lock().unwrap().clone();seen.sort();
+    let mut expected=Vec::new();
+    for i in 0..2 {
+        for n in 0..150 {expected.push((if n%5==1 {format!("/done?x={n}")} else {"/done".to_owned()},format!("c={n}-{i}")));}
+        for n in 0..150 {expected.push((if n%5==1 {format!("/json?y={n}")} else {"/json".to_owned()},format!("d={n}-{i}")));}
+    }
+    expected.sort();
+    assert_eq!(seen,expected);
+    // Without a name a request is named after its address; with one, by the name.
+    let mut names:Vec<String>=s.entries.keys().map(|(_,name)|name.clone()).filter(|name|!name.starts_with("pool-")).collect();names.sort();names.dedup();
+    let mut unnamed:Vec<String>=std::iter::once("/done".to_owned()).chain((0..150).filter(|n|n%5==1).map(|n|format!("/done?x={n}"))).collect();unnamed.sort();
+    assert_eq!(names,unnamed);
+    let pooled:Vec<(String,u64)>={let mut v:Vec<_>=s.entries.iter().filter(|((_,name),_)|name.starts_with("pool-")).map(|((_,name),stats)|(name.clone(),stats.count)).collect();v.sort();v};
+    assert_eq!(pooled,vec![("pool-0".to_owned(),100),("pool-1".to_owned(),100),("pool-2".to_owned(),100)]);
+}
+
+/// Extracted values land in `vu.vars` of their own user: from discarded requests, parallel
+/// branches, transactions, retry attempts and background flows, before `after` runs, and a
+/// name without a match keeps its value. Each user sends its own values.
+#[test]
+fn extracted_values_are_kept_in_vu_vars_per_user() {
+    let mut f=js("");
+    let yaml=std::fs::read_to_string(f.dir.join("plan.yaml")).unwrap();
+    let base=yaml.split("baseUrl: '").nth(1).unwrap().split('\'').next().unwrap();
+    let source=format!(r#"import {{flow,defineProject}} from 'breaktest';
+        export const main=flow({{onError:'continue'}},async vu=>{{
+            const me=String(vu.id);
+            if(vu.iteration===0&&vu.vars.who!==undefined)throw new Error('vars not empty at start');
+            if(vu.iteration>0&&vu.vars.who!==me)throw new Error('vars lost between iterations');
+            await vu.post('/echo',{{json:{{u:me}},extract:{{who:{{jsonpath:'$.u'}}}}}});
+            if(vu.vars.who!==me)throw new Error('discarded request stored '+vu.vars.who);
+            await vu.get(`/done?who=${{vu.vars.who}}`);
+            await vu.transaction('t',async()=>{{
+                await vu.parallel([
+                    ()=>vu.post('/echo',{{json:{{p:'p'+me}},extract:{{par:{{jsonpath:'$.p'}}}}}}),
+                    ()=>vu.get('/login'),
+                ]);
+            }});
+            if(vu.vars.par!=='p'+me)throw new Error('parallel branch stored '+vu.vars.par);
+            await vu.post('/echo',{{json:{{x:'1'}},extract:{{who:{{regex:'nothing-(\\d+)',required:false}}}},check:{{status:200}}}});
+            if(vu.vars.who!==me)throw new Error('no match replaced '+vu.vars.who);
+            const tried=await vu.retry({{times:0}},async()=>{{await vu.post('/echo',{{json:{{r:'r'+me}},extract:{{r:{{jsonpath:'$.r'}}}}}});}});
+            if(!tried.ok||vu.vars.r!=='r'+me)throw new Error('retry stored '+vu.vars.r);
+            const bg=await vu.background({{key:'bg',onIterationEnd:'wait'}},async b=>{{await b.post('/echo',{{json:{{b:'b'+me}},extract:{{bg:{{jsonpath:'$.b'}}}}}});}});
+            await bg.join();
+            if(vu.vars.bg!=='b'+me)throw new Error('background stored '+vu.vars.bg);
+            await vu.post('/echo',{{json:{{a:'a'+me}},extract:{{a:{{jsonpath:'$.a'}}}},after(r,s){{if(vu.vars.a!=='a'+me)s.fail('after saw '+vu.vars.a);}}}});
+            if(vu.vars.unknown!==undefined)throw new Error('unknown name has a value');
+            await vu.get(`/done?sent=${{vu.vars.who}}-${{vu.vars.par}}`);
+        }});
+        export default defineProject({{profiles:{{local:{{http:{{baseUrl:{base}}}}}}},tests:{{test:{{duration:'10s',profile:'local',flows:[{{flow:main,stages:[{{users:2}}],loops:2}}]}}}}}});
+    "#,base=serde_json::to_string(base).unwrap());
+    let path=f.dir.join("breaktest.config.ts");std::fs::write(&path,source).unwrap();
+    let project=bt_plan::typescript::prepare(&path).unwrap();
+    // The first extracting request is a statement: compiled as discarded, without a handle.
+    assert!(project.files[0].code.contains("__btSite(") && project.files[0].code.contains(", true, "),"{}",project.files[0].code);
+    let json=bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    f.loaded=project.resolve(&json).unwrap();
+    let s=run(&f);assert_clean(&s);
+    let mut sent:Vec<String>=paths(&f).into_iter().filter(|p|p.starts_with("/done")).collect();sent.sort();
+    let mut users:Vec<String>=sent.iter().filter_map(|p|p.strip_prefix("/done?who=")).map(str::to_owned).collect();users.dedup();
+    assert_eq!(users.len(),2,"{sent:?}");
+    for user in &users {
+        assert_eq!(sent.iter().filter(|p|**p==format!("/done?who={user}")).count(),2,"{sent:?}");
+        assert_eq!(sent.iter().filter(|p|**p==format!("/done?sent={user}-p{user}")).count(),2,"{sent:?}");
+    }
 }

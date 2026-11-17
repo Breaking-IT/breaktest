@@ -5,26 +5,34 @@ use std::time::Duration;
 
 pub enum Op {
     Send {
-        resolver: v8::Global<v8::PromiseResolver>,
+        resolver: Resolver,
         method: String,
         path: String,
-        options: serde_json::Value,
+        /// None for a call site the worker has already prepared.
+        options: Option<serde_json::Value>,
         after: Option<v8::Global<v8::Function>>,
         tx: i32,
         retry: i32,
+        /// The compiler's call site, or 0. Mode 1: its options never change; mode 2: only
+        /// the options named in `keys` do, and `changing` has their values for this call.
+        site: u32,
+        mode: u8,
+        changing: Vec<Option<serde_json::Value>>,
+        /// With the full options of a mode 2 site: the names of its changing options.
+        keys: Vec<String>,
     },
     Background {
-        resolver: v8::Global<v8::PromiseResolver>,
+        resolver: Resolver,
         options: serde_json::Value,
         callback: v8::Global<v8::Function>,
     },
     BackgroundControl {
-        resolver: v8::Global<v8::PromiseResolver>,
+        resolver: Resolver,
         key: String,
         action: String,
     },
     Sleep {
-        resolver: v8::Global<v8::PromiseResolver>,
+        resolver: Resolver,
         delay: crate::program::Delay,
     },
     TxBegin {
@@ -59,10 +67,23 @@ pub struct FlowOps {
     pub drain_deadline: Cell<Option<Instant>>,
     retained_bytes: Rc<Cell<usize>>,
     responses_created: Cell<usize>,
+    /// Handles of this scope kept without a weak handle: small, bodiless, released when the
+    /// scope closes. Past a bound, further handles are tracked weakly again.
+    untracked: Cell<usize>,
     drain_depth: Cell<u32>,
     next_tx: Cell<i32>,
+    /// Per transaction of this scope: its parent, and how many operations started in it or
+    /// in a transaction inside it are not settled. Operations in a retry attempt are tracked
+    /// by the attempt's lists instead.
+    tx_parent: RefCell<Vec<i32>>,
+    tx_pending: RefCell<Vec<u32>>,
+    /// Promises of `__txWait`, resolved when their transaction has nothing pending.
+    tx_waiters: RefCell<Vec<(i32, v8::Global<v8::PromiseResolver>)>>,
     next_retry: Cell<i32>,
     vu: RefCell<Option<v8::Global<v8::Object>>>,
+    /// Extracted values of finished requests, stored on the user's `vu.vars` at the next
+    /// entry into V8: before the request's promise settles and before its `after` runs.
+    pub vars: RefCell<Vec<(String, String)>>,
 }
 struct TrackedOperation {
     promise: v8::Global<v8::Promise>,
@@ -76,7 +97,7 @@ pub struct NativeResponse {
     pub ok: bool,
     pub latency: f64,
     pub size: u64,
-    pub headers: http::HeaderMap,
+    pub headers: FlatHeaders,
     pub body: Option<Bytes>,
     pub extracted: HashMap<String, Option<String>>,
 }
@@ -84,11 +105,7 @@ impl NativeResponse {
     fn retained_size(&self) -> usize {
         std::mem::size_of::<Self>()
             + self.body.as_ref().map_or(0, |b| b.len())
-            + self
-                .headers
-                .iter()
-                .map(|(k, v)| k.as_str().len() + v.as_bytes().len() + 64)
-                .sum::<usize>()
+            + self.headers.retained_size()
             + self
                 .extracted
                 .iter()
@@ -96,9 +113,58 @@ impl NativeResponse {
                 .sum::<usize>()
     }
 }
+/// Response headers copied for a handle into one buffer: one allocation, not one per value.
+pub struct FlatHeaders {
+    bytes: Vec<u8>,
+    /// Per header, in the map's order: where its name ends and where its value ends.
+    ends: Vec<(u32, u32)>,
+}
+impl FlatHeaders {
+    pub fn new(map: &http::HeaderMap) -> Self {
+        let mut bytes = Vec::with_capacity(256);
+        let mut ends = Vec::with_capacity(map.len());
+        for (name, value) in map {
+            bytes.extend_from_slice(name.as_str().as_bytes());
+            let name_end = bytes.len() as u32;
+            bytes.extend_from_slice(value.as_bytes());
+            ends.push((name_end, bytes.len() as u32));
+        }
+        Self { bytes, ends }
+    }
+    /// The first value of a header, as `HeaderMap::get(name)` and `HeaderValue::to_str` give it:
+    /// names compare without case, and a value that is not visible ASCII is none.
+    pub fn get(&self, name: &str) -> Option<&str> {
+        let mut start = 0;
+        for &(name_end, value_end) in &self.ends {
+            let (name_end, value_end) = (name_end as usize, value_end as usize);
+            if self.bytes[start..name_end].eq_ignore_ascii_case(name.as_bytes()) {
+                let value = &self.bytes[name_end..value_end];
+                if !value.iter().all(|&b| b == b'\t' || (32..127).contains(&b)) {
+                    return None;
+                }
+                return std::str::from_utf8(value).ok();
+            }
+            start = value_end;
+        }
+        None
+    }
+    fn retained_size(&self) -> usize {
+        self.bytes.len() + 64 * self.ends.len()
+    }
+}
+/// The JavaScript object of a response: not made yet, held until the scope closes, or weak.
+enum Handle {
+    Pending,
+    Scoped,
+    Weak(v8::Weak<v8::Object>),
+}
+/// Handles a scope keeps without a weak handle before it tracks them weakly again.
+const UNTRACKED_HANDLES: usize = 1024;
 struct ResponseEntry {
     payload: Rc<RefCell<Option<NativeResponse>>>,
-    handle: Option<v8::Weak<v8::Object>>,
+    handle: Handle,
+    /// Whether its size was reported to V8 as external memory.
+    external: bool,
 }
 pub enum FlowState {
     Pending,
@@ -107,6 +173,8 @@ pub enum FlowState {
 }
 pub enum Settle {
     Response(v8::Global<v8::Object>),
+    /// A registered response whose JavaScript object is made when the promise is settled.
+    Native(u64),
     Undefined,
     Text(String),
     Reject(String),
@@ -116,16 +184,61 @@ fn ops(scope: &mut v8::PinScope) -> Option<&'static FlowOps> {
     // Set only while entering V8 synchronously; the executor owns the queue for this entry.
     (!pointer.is_null()).then(|| unsafe { &*pointer })
 }
+/// The promise of a native operation, and the transaction that counts it as pending.
+pub struct Resolver {
+    resolver: v8::Global<v8::PromiseResolver>,
+    tx: i32,
+}
+impl FlowOps {
+    /// Counts an operation started in transaction `tx` outside a retry attempt as pending in
+    /// it and in the transactions around it. Returns the transaction counted in, or -1.
+    fn count(&self, tx: i32, retry: i32) -> i32 {
+        if tx < 0 || retry >= 0 {
+            return -1;
+        }
+        let parents = self.tx_parent.borrow();
+        let mut pending = self.tx_pending.borrow_mut();
+        if tx as usize >= pending.len() {
+            return -1;
+        }
+        let mut t = tx;
+        while t >= 0 {
+            pending[t as usize] += 1;
+            t = parents[t as usize];
+        }
+        tx
+    }
+}
 fn promise(
     scope: &mut v8::PinScope,
     rv: &mut v8::ReturnValue,
-) -> Option<v8::Global<v8::PromiseResolver>> {
+    ops: &FlowOps,
+    tx: i32,
+    retry: i32,
+) -> Option<Resolver> {
     let resolver = v8::PromiseResolver::new(scope)?;
     // Native operations are observed by the executor even when user code forgets await.
     // A user await/then still produces its own rejection as usual.
     resolver.get_promise(scope).mark_as_handled();
     rv.set(resolver.get_promise(scope).into());
-    Some(v8::Global::new(scope, resolver))
+    Some(Resolver { resolver: v8::Global::new(scope, resolver), tx: ops.count(tx, retry) })
+}
+/// A transaction or attempt index argument; -1 when absent.
+fn index_arg(args: &v8::FunctionCallbackArguments, index: i32) -> i32 {
+    v8::Local::<v8::Int32>::try_from(args.get(index)).map_or(-1, |v| v.value())
+}
+/// `__txWait(t)`: undefined when nothing started in transaction `t` (outside a retry attempt)
+/// is pending; otherwise a promise resolved once nothing is.
+pub(super) fn tx_wait_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+    let Some(ops) = ops(scope) else { return };
+    let tx = args.get(0).int32_value(scope).unwrap_or(-1);
+    if tx < 0 || ops.tx_pending.borrow().get(tx as usize).is_none_or(|n| *n == 0) {
+        return;
+    }
+    let Some(resolver) = v8::PromiseResolver::new(scope) else { return };
+    resolver.get_promise(scope).mark_as_handled();
+    rv.set(resolver.get_promise(scope).into());
+    ops.tx_waiters.borrow_mut().push((tx, v8::Global::new(scope, resolver)));
 }
 /// Scoped drains need the outstanding promises, but completion is already known natively.
 /// Remove them before settling, without allocating a JS .then and two cleanup closures.
@@ -147,8 +260,10 @@ pub(super) fn track_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbac
 }
 
 fn settle_tracking(scope: &mut v8::PinScope, ops: &FlowOps, promise: v8::Local<v8::Promise>, value: &Settle) {
-    let key = promise.get_identity_hash().get();
     let mut tracked = ops.tracked.borrow_mut();
+    // Only operations of retry attempts are tracked here.
+    if tracked.is_empty() { return; }
+    let key = promise.get_identity_hash().get();
     let Some(bucket) = tracked.get_mut(&key) else { return };
     // Identity hashes can collide. Compare the actual promise before removing an owner.
     let Some(index) = bucket.iter().position(|entry| v8::Local::new(scope, &entry.promise).strict_equals(promise.into())) else { return };
@@ -196,25 +311,83 @@ pub(super) fn send_callback(
     let method = host::arg(scope, &args, 0);
     let path = host::arg(scope, &args, 1);
     v8::tc_scope!(let scope, scope);
-    let input = v8::Local::new(scope, args.get(2));
-    let options = match request_json(scope, input, "", &mut Vec::new()) {
-        Ok(Some(value)) => value,
-        Ok(None) => { host::throw(scope, "invalid request options"); scope.rethrow(); return; },
-        Err(error) => {
-            if !scope.has_caught() {
-                if error.starts_with("BigInt") || error.starts_with("circular") { host::throw_type(scope, &error); }
-                else { host::throw(scope, &error); }
+    // A call site whose options never change is read once per worker; after that only the
+    // method, the address and `after` cross from JavaScript.
+    let site = args.get(6).int32_value(scope).unwrap_or(0).max(0) as u32;
+    let mode = if site == 0 { 0 } else { args.get(7).int32_value(scope).unwrap_or(0).clamp(0, 2) as u8 };
+    let known = if mode == 0 { None } else { crate::exec::site_known(site) };
+    let mut changing = Vec::new();
+    let mut keys = Vec::new();
+    let options = if let Some(names) = known {
+        // Only the options that can differ at this site are read again.
+        if !names.is_empty() {
+            let Ok(object) = v8::Local::<v8::Object>::try_from(args.get(2)) else {
+                host::throw(scope, "request options must be an object"); scope.rethrow(); return;
+            };
+            for name in names.iter() {
+                let key = v8::String::new(scope, name).unwrap();
+                let read = object.get(scope, key.into()).ok_or_else(|| "cannot read request options".to_owned())
+                    .and_then(|value| request_json(scope, value, name, &mut Vec::new()));
+                match read {
+                    Ok(value) => changing.push(value),
+                    Err(error) => {
+                        if !scope.has_caught() {
+                            if error.starts_with("BigInt") || error.starts_with("circular") { host::throw_type(scope, &error); }
+                            else { host::throw(scope, &error); }
+                        }
+                        scope.rethrow();
+                        return;
+                    }
+                }
             }
-            scope.rethrow();
-            return;
         }
+        None
+    } else {
+        let input = v8::Local::new(scope, args.get(2));
+        let converted = if input.is_null_or_undefined() {
+            Ok(Some(serde_json::Value::Object(Default::default())))
+        } else {
+            request_json(scope, input, "", &mut Vec::new())
+        };
+        let mut value = match converted {
+            Ok(Some(serde_json::Value::Object(fields))) => fields,
+            Ok(_) => { host::throw(scope, "request options must be an object"); scope.rethrow(); return; },
+            Err(error) => {
+                if !scope.has_caught() {
+                    if error.starts_with("BigInt") || error.starts_with("circular") { host::throw_type(scope, &error); }
+                    else { host::throw(scope, &error); }
+                }
+                scope.rethrow();
+                return;
+            }
+        };
+        value.remove("after");
+        if site != 0 {
+            if let Ok(object) = v8::Local::<v8::Object>::try_from(args.get(8)) {
+                let key = v8::String::new(scope, "source").unwrap();
+                if let Some(source) = object.get(scope, key.into()).and_then(|v| v8::Local::<v8::Array>::try_from(v).ok()) {
+                    let parts = (0..source.length()).filter_map(|i| source.get_index(scope, i)).map(|part| serde_json::Value::String(part.to_rust_string_lossy(scope))).collect();
+                    value.insert("__source".into(), serde_json::Value::Array(parts));
+                }
+                let key = v8::String::new(scope, "discard").unwrap();
+                let discard = object.get(scope, key.into()).is_some_and(|v| v.is_true());
+                value.insert("__discard".into(), serde_json::Value::Bool(discard));
+                if mode == 2 {
+                    let key = v8::String::new(scope, "changing").unwrap();
+                    if let Some(names) = object.get(scope, key.into()).and_then(|v| v8::Local::<v8::Array>::try_from(v).ok()) {
+                        keys = (0..names.length()).filter_map(|i| names.get_index(scope, i)).map(|name| name.to_rust_string_lossy(scope)).collect();
+                    }
+                }
+            }
+        }
+        Some(serde_json::Value::Object(value))
     };
     let after = v8::Local::<v8::Function>::try_from(args.get(3))
         .ok()
         .map(|f| v8::Global::new(scope, f));
     let tx = args.get(4).int32_value(scope).unwrap_or(-1);
     let retry = args.get(5).int32_value(scope).unwrap_or(-1);
-    let Some(resolver) = promise(scope, &mut rv) else {
+    let Some(resolver) = promise(scope, &mut rv, ops, tx, retry) else {
         return;
     };
     ops.ops.borrow_mut().push(Op::Send {
@@ -225,6 +398,10 @@ pub(super) fn send_callback(
         after,
         tx,
         retry,
+        site,
+        mode,
+        changing,
+        keys,
     });
 }
 /// Transfer JSON-compatible options directly, preserving getters, toJSON, omissions and
@@ -352,8 +529,22 @@ pub(super) fn sleep_callback(
     let Some(ops) = ops(scope) else {
         return host::throw(scope, "sleep requires an active flow");
     };
-    let delay=match decode_sleep(&host::arg(scope,&args,0)){Ok(delay)=>delay,Err(error)=>return host::throw(scope,&error)};
-    let Some(resolver) = promise(scope, &mut rv) else {
+    // A flow pauses with the same few delays over and over: each is decoded once per worker.
+    thread_local! { static DELAYS: RefCell<HashMap<String, crate::program::Delay>> = RefCell::default(); }
+    let source = host::arg(scope, &args, 0);
+    let delay = match DELAYS.with(|kept| kept.borrow().get(&source).cloned()) {
+        Some(delay) => delay,
+        None => match decode_sleep(&source) {
+            Ok(delay) => {
+                DELAYS.with(|kept| { let mut kept = kept.borrow_mut(); if kept.len() < 1024 { kept.insert(source, delay.clone()); } });
+                delay
+            }
+            Err(error) => return host::throw(scope, &error),
+        },
+    };
+    let tx = index_arg(&args, 1);
+    let retry = index_arg(&args, 2);
+    let Some(resolver) = promise(scope, &mut rv, ops, tx, retry) else {
         return;
     };
     ops.ops.borrow_mut().push(Op::Sleep { resolver, delay });
@@ -370,6 +561,13 @@ pub(super) fn tx_begin_callback(
     let parent = args.get(1).int32_value(scope).unwrap_or(-1);
     let index = ops.next_tx.get();
     ops.next_tx.set(index + 1);
+    {
+        // A parent is always an earlier transaction, so the chain of parents ends.
+        let mut parents = ops.tx_parent.borrow_mut();
+        parents.resize(index as usize, -1);
+        parents.push(if parent < index { parent } else { -1 });
+        ops.tx_pending.borrow_mut().resize(index as usize + 1, 0);
+    }
     ops.ops.borrow_mut().push(Op::TxBegin {
         index,
         name,
@@ -404,7 +602,9 @@ pub(super) fn background_callback(
         Ok(f) => v8::Global::new(scope, f),
         Err(_) => return host::throw(scope, "background requires a callback"),
     };
-    let Some(resolver) = promise(scope, &mut rv) else {
+    let tx = index_arg(&args, 2);
+    let retry = index_arg(&args, 3);
+    let Some(resolver) = promise(scope, &mut rv, ops, tx, retry) else {
         return;
     };
     ops.ops.borrow_mut().push(Op::Background {
@@ -421,7 +621,9 @@ pub(super) fn background_control_callback(
     let Some(ops) = ops(scope) else { return };
     let key = host::arg(scope, &args, 0);
     let action = host::arg(scope, &args, 1);
-    let Some(resolver) = promise(scope, &mut rv) else {
+    let tx = index_arg(&args, 2);
+    let retry = index_arg(&args, 3);
+    let Some(resolver) = promise(scope, &mut rv, ops, tx, retry) else {
         return;
     };
     ops.ops.borrow_mut().push(Op::BackgroundControl {
@@ -506,8 +708,9 @@ pub(super) fn read_callback(
         return response_error(scope, "ResponseExpiredError: response scope ended");
     };
     let id = args.get(0).number_value(scope).unwrap_or(-1.0) as u64;
-    let field = host::arg(scope, &args, 1);
-    let key = host::arg(scope, &args, 2);
+    // The field is a number the prelude passes; only header and extract have a key.
+    let field = index_arg(&args, 1);
+    let key = if matches!(field, 7 | 8) { host::arg(scope, &args, 2) } else { String::new() };
     let (payload, _root) = {
         let responses = ops.responses.borrow();
         let Some(entry) = responses.get(&id) else {
@@ -515,48 +718,50 @@ pub(super) fn read_callback(
         };
         // Root the receiver during allocations in this callback. A weak finalizer must
         // never race a borrow of the native payload it owns.
-        let root = entry
-            .handle
-            .as_ref()
-            .and_then(|handle| handle.to_global(scope));
-        if root.is_none() {
-            return response_error(scope, "ResponseExpiredError: response was collected");
-        }
+        let root = match &entry.handle {
+            Handle::Weak(handle) => match handle.to_global(scope) {
+                Some(root) => Some(root),
+                None => return response_error(scope, "ResponseExpiredError: response was collected"),
+            },
+            Handle::Scoped => None,
+            Handle::Pending => return response_error(scope, "ResponseExpiredError: response was collected"),
+        };
         (entry.payload.clone(), root)
     };
     let mut payload = payload.borrow_mut();
     let Some(response) = payload.as_mut() else {
         return response_error(scope, "ResponseExpiredError: response was collected");
     };
-    match field.as_str() {
-        "alive" => rv.set(v8::Boolean::new(scope, true).into()),
-        "ok" => rv.set(v8::Boolean::new(scope, response.ok).into()),
-        "latency" => rv.set(v8::Number::new(scope, response.latency).into()),
-        "size" => rv.set(v8::Number::new(scope, response.size as f64).into()),
-        "status" => rv.set(v8::Integer::new(scope, response.status.into()).into()),
-        "duration" => rv.set(v8::Number::new(scope, response.duration).into()),
-        "release" => {
+    match field {
+        0 => rv.set(v8::Boolean::new(scope, true).into()),
+        1 => rv.set(v8::Boolean::new(scope, response.ok).into()),
+        2 => rv.set(v8::Number::new(scope, response.latency).into()),
+        3 => rv.set(v8::Number::new(scope, response.size as f64).into()),
+        4 => rv.set(v8::Integer::new(scope, response.status.into()).into()),
+        5 => rv.set(v8::Number::new(scope, response.duration).into()),
+        6 => {
             if let Some(body) = response.body.take() {
                 ops.retained_bytes
                     .set(ops.retained_bytes.get().saturating_sub(body.len()));
+                // A response with a body is always weak and reported.
                 scope.adjust_amount_of_external_allocated_memory(-(body.len() as i64));
             }
         }
-        "extract" => {
+        7 => {
             if let Some(Some(value)) = response.extracted.get(&key) {
                 if let Some(s) = v8::String::new(scope, value) {
                     rv.set(s.into())
                 }
             }
         }
-        "header" => {
-            if let Some(value) = response.headers.get(&key).and_then(|v| v.to_str().ok()) {
+        8 => {
+            if let Some(value) = response.headers.get(&key) {
                 if let Some(s) = v8::String::new(scope, value) {
                     rv.set(s.into())
                 }
             }
         }
-        "text" => match &response.body {
+        9 => match &response.body {
             Some(body) => {
                 if let Some(s) = v8::String::new(scope, &String::from_utf8_lossy(body)) {
                     rv.set(s.into())
@@ -570,13 +775,85 @@ pub(super) fn read_callback(
         _ => host::throw(scope, "unknown response field"),
     }
 }
+/// A function the prelude defines for the engine. They are set once, so each is looked up
+/// by name once per engine.
 pub(super) fn global_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    name: &str,
+    name: &'static str,
 ) -> v8::Local<'s, v8::Function> {
+    let host = host::host(scope);
+    if let Some(function) = host.functions.borrow().get(name) {
+        return v8::Local::new(scope, function);
+    }
     let global = scope.get_current_context().global(scope);
     let key = v8::String::new(scope, name).unwrap();
-    v8::Local::<v8::Function>::try_from(global.get(scope, key.into()).unwrap()).unwrap()
+    let function = v8::Local::<v8::Function>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
+    host.functions.borrow_mut().insert(name, v8::Global::new(scope, function));
+    function
+}
+/// The user of the flow that is in V8 now, or undefined.
+pub(super) fn current_user<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::Value> {
+    let user = ops(scope).and_then(|ops| ops.vu.borrow().as_ref().map(|vu| v8::Local::new(scope, vu)));
+    match user {
+        Some(user) => user.into(),
+        None => v8::undefined(scope).into(),
+    }
+}
+/// The JavaScript object of a registered response. A response with a body, or past the
+/// scope's bound of untracked handles, is held weakly: an unreachable one releases its native
+/// data before the scope closes. Others are released when the scope closes.
+fn response_object<'s>(scope: &mut v8::PinScope<'s, '_>, ops: &FlowOps, id: u64) -> Option<v8::Local<'s, v8::Object>> {
+    let factory = global_function(scope, "__flowResponse");
+    let n = v8::Number::new(scope, id as f64);
+    let undef = v8::undefined(scope).into();
+    let user = current_user(scope);
+    let response = factory
+        .call(scope, undef, &[n.into(), user])
+        .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())?;
+    let payload = ops.responses.borrow().get(&id)?.payload.clone();
+    let (weak, bytes) = match payload.borrow().as_ref() {
+        Some(native) => (native.body.is_some() || ops.untracked.get() >= UNTRACKED_HANDLES, native.retained_size()),
+        None => return Some(response),
+    };
+    let handle = if weak {
+        scope.adjust_amount_of_external_allocated_memory(bytes as i64);
+        let retained = ops.retained_bytes.clone();
+        Handle::Weak(v8::Weak::with_finalizer(
+            scope,
+            response,
+            Box::new(move |isolate| {
+                let native = payload.borrow_mut().take();
+                if let Some(native) = native {
+                    let bytes = native.retained_size();
+                    retained.set(retained.get().saturating_sub(bytes));
+                    isolate.adjust_amount_of_external_allocated_memory(-(bytes as i64));
+                }
+            }),
+        ))
+    } else {
+        ops.untracked.set(ops.untracked.get() + 1);
+        Handle::Scoped
+    };
+    if let Some(entry) = ops.responses.borrow_mut().get_mut(&id) {
+        entry.external = weak;
+        entry.handle = handle;
+    }
+    Some(response)
+}
+/// Stores the waiting extracted values on `vu.vars` of the scope's user.
+fn store_vars(scope: &mut v8::PinScope, ops: &FlowOps) {
+    if ops.vars.borrow().is_empty() {
+        return;
+    }
+    let values = std::mem::take(&mut *ops.vars.borrow_mut());
+    let Some(user) = ops.vu.borrow().as_ref().map(|vu| v8::Local::new(scope, vu)) else { return };
+    let key = v8::String::new(scope, "vars").unwrap();
+    let Some(vars) = user.get(scope, key.into()).and_then(|v| v8::Local::<v8::Object>::try_from(v).ok()) else { return };
+    for (name, value) in values {
+        let name = v8::String::new(scope, &name).unwrap();
+        let value = v8::String::new(scope, &value).unwrap();
+        vars.set(scope, name.into(), value.into());
+    }
 }
 impl Engine {
     fn flow_enter<T>(
@@ -677,7 +954,7 @@ impl Engine {
         call: &Call<'_>,
         ops: &FlowOps,
         failures: &mut Vec<String>,
-    ) -> Result<v8::Global<v8::Object>, String> {
+    ) -> Result<Settle, String> {
         static IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let bytes = native.retained_size();
         let created = ops.responses_created.get() + 1;
@@ -710,63 +987,49 @@ impl Engine {
             id,
             ResponseEntry {
                 payload: payload.clone(),
-                handle: None,
+                handle: Handle::Pending,
+                external: false,
             },
         );
-        self.isolate
-            .adjust_amount_of_external_allocated_memory(bytes as i64);
+        // Without `after`, nothing in JavaScript sees the response before its promise is
+        // settled: its object is made then, in the same entry into V8.
+        let Some(callback) = after else {
+            return Ok(Settle::Native(id));
+        };
         let ((result, scheduled), timeout) = self.flow_enter(call, ops, |scope, this| {
+            store_vars(scope, ops);
             v8::tc_scope!(let tc,scope);
-            let factory = global_function(tc, "__flowResponse");
-            let n = v8::Number::new(tc, id as f64);
             let undef = v8::undefined(tc).into();
-            let user = ops.vu.borrow().as_ref().map(|v| v8::Local::new(tc, v));
-            let user: v8::Local<v8::Value> = user.map(Into::into).unwrap_or(undef);
-            let Some(response) = factory
-                .call(tc, undef, &[n.into(), user])
-                .and_then(|v| v8::Local::<v8::Object>::try_from(v).ok())
-            else {
+            let user = current_user(tc);
+            let Some(response) = response_object(tc, ops, id) else {
                 return (Err(exception_text(tc, 1, Some(this.prelude))), false);
             };
-            let retained = ops.retained_bytes.clone();
-            let weak_payload = payload.clone();
-            let weak = v8::Weak::with_finalizer(
+            let callback = v8::Local::new(tc, callback);
+            let after = global_function(tc, "__flowAfter");
+            let errors = v8::Array::new(tc, 0);
+            this.host.after_scheduled.set(false);
+            // Promises are watched only while `after` runs.
+            let watch = global_function(tc, "__flowAfterPromise");
+            tc.set_promise_hooks(Some(watch), None, None, None);
+            let called = after.call(
                 tc,
-                response,
-                Box::new(move |isolate| {
-                    let native = weak_payload.borrow_mut().take();
-                    if let Some(native) = native {
-                        let bytes = native.retained_size();
-                        retained.set(retained.get().saturating_sub(bytes));
-                        isolate.adjust_amount_of_external_allocated_memory(-(bytes as i64));
-                    }
-                }),
+                undef,
+                &[callback.into(), response.into(), errors.into(), user],
             );
-            ops.responses.borrow_mut().get_mut(&id).unwrap().handle = Some(weak);
-            let mut scheduled = false;
-            if let Some(callback) = after {
-                let callback = v8::Local::new(tc, callback);
-                let after = global_function(tc, "__flowAfter");
-                let errors = v8::Array::new(tc, 0);
-                this.host.after_scheduled.set(false);
-                scheduled = match after.call(
-                    tc,
-                    undef,
-                    &[callback.into(), response.into(), errors.into(), user],
-                ) {
-                    Some(_) => this.host.after_scheduled.get(),
-                    None => {
-                        failures.push(exception_text(tc, 1, Some(this.prelude)));
-                        true
-                    }
-                };
-                for i in 0..errors.length() {
-                    if let Some(v) = errors.get_index(tc, i) {
-                        failures.push(v.to_rust_string_lossy(tc));
-                    }
+            tc.set_promise_hooks(None, None, None, None);
+            let scheduled = match called {
+                Some(_) => this.host.after_scheduled.get(),
+                None => {
+                    failures.push(exception_text(tc, 1, Some(this.prelude)));
+                    true
+                }
+            };
+            for i in 0..errors.length() {
+                if let Some(v) = errors.get_index(tc, i) {
+                    failures.push(v.to_rust_string_lossy(tc));
                 }
             }
-            (Ok(v8::Global::new(tc, response)), scheduled)
+            (Ok(Settle::Response(v8::Global::new(tc, response))), scheduled)
         });
         if scheduled || timeout {
             self.flow_poisoned = true;
@@ -780,7 +1043,7 @@ impl Engine {
     }
     pub fn flow_resume(
         &mut self,
-        resolver: v8::Global<v8::PromiseResolver>,
+        resolver: Resolver,
         value: Settle,
         call: &Call<'_>,
         ops: &FlowOps,
@@ -789,10 +1052,24 @@ impl Engine {
             return;
         }
         self.flow_enter(call, ops, |scope, _| {
+            store_vars(scope, ops);
+            let Resolver { resolver, tx } = resolver;
             let resolver = v8::Local::new(scope, &resolver);
             settle_tracking(scope, ops, resolver.get_promise(scope), &value);
+            let value = match value {
+                Settle::Response(v) => Ok(v8::Local::new(scope, &v).into()),
+                Settle::Native(id) => response_object(scope, ops, id)
+                    .map(Into::into)
+                    .ok_or_else(|| "cannot create the response handle".to_owned()),
+                Settle::Text(s) => Ok(v8::String::new(scope, &s).unwrap().into()),
+                Settle::Undefined => Ok(v8::undefined(scope).into()),
+                Settle::Reject(message) => Err(message),
+            };
             match value {
-                Settle::Reject(message) => {
+                Ok(value) => {
+                    resolver.resolve(scope, value);
+                }
+                Err(message) => {
                     let msg = v8::String::new(scope, &message).unwrap();
                     let factory = global_function(scope, "__flowError");
                     let undef = v8::undefined(scope).into();
@@ -801,19 +1078,41 @@ impl Engine {
                         .unwrap_or_else(|| v8::Exception::error(scope, msg));
                     resolver.reject(scope, err);
                 }
-                other => {
-                    let value = match other {
-                        Settle::Response(v) => v8::Local::new(scope, &v).into(),
-                        Settle::Text(s) => v8::String::new(scope, &s).unwrap().into(),
-                        _ => v8::undefined(scope).into(),
+            }
+            if tx >= 0 {
+                // Settled: no longer pending in its transaction and those around it.
+                let mut done = Vec::new();
+                let waiting = !ops.tx_waiters.borrow().is_empty();
+                {
+                    let parents = ops.tx_parent.borrow();
+                    let mut pending = ops.tx_pending.borrow_mut();
+                    let mut t = tx;
+                    while t >= 0 {
+                        let n = &mut pending[t as usize];
+                        *n = n.saturating_sub(1);
+                        if *n == 0 && waiting {
+                            done.push(t);
+                        }
+                        t = parents[t as usize];
+                    }
+                }
+                if !done.is_empty() {
+                    let woken: Vec<_> = {
+                        let mut waiters = ops.tx_waiters.borrow_mut();
+                        let (woken, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut *waiters).into_iter().partition(|(t, _)| done.contains(t));
+                        *waiters = kept;
+                        woken
                     };
-                    resolver.resolve(scope, value);
+                    let undef = v8::undefined(scope).into();
+                    for (_, waiter) in woken {
+                        v8::Local::new(scope, &waiter).resolve(scope, undef);
+                    }
                 }
             }
             scope.perform_microtask_checkpoint();
         });
     }
-    pub fn flow_state(&mut self, promise: &v8::Global<v8::Promise>) -> FlowState {
+    pub fn flow_state(&mut self, promise: &v8::Global<v8::Promise>, ops: &FlowOps) -> FlowState {
         if self.flow_poisoned {
             return FlowState::Failed("flow worker cannot safely resume after invalid asynchronous hook or execution timeout".into());
         }
@@ -822,12 +1121,18 @@ impl Engine {
         let mut cs = v8::ContextScope::new(scope, context);
         v8::scope!(let scope,&mut cs);
         let promise = v8::Local::new(scope, promise);
-        let unhandled = global_function(scope, "__flowUnhandled");
-        let receiver = v8::undefined(scope).into();
-        let owner = host::promise_owner(scope, promise);
-        if let Some(error) = unhandled.call(scope, receiver, &[promise.into(), owner]) {
-            if !error.is_undefined() {
-                return FlowState::Failed(error.to_rust_string_lossy(scope));
+        // Nothing to look for until a promise has been rejected in this engine.
+        if self.host.rejections.get() {
+            let unhandled = global_function(scope, "__flowUnhandled");
+            let receiver = v8::undefined(scope).into();
+            let user: v8::Local<v8::Value> = match ops.vu.borrow().as_ref() {
+                Some(vu) => v8::Local::new(scope, vu).into(),
+                None => v8::undefined(scope).into(),
+            };
+            if let Some(error) = unhandled.call(scope, receiver, &[promise.into(), user]) {
+                if !error.is_undefined() {
+                    return FlowState::Failed(error.to_rust_string_lossy(scope));
+                }
             }
         }
         match promise.state() {
@@ -842,6 +1147,8 @@ impl Engine {
     pub fn flow_close(&mut self, vu: &v8::Global<v8::Object>, call: &Call<'_>, ops: &FlowOps) {
         if !self.flow_poisoned {
             self.flow_enter(call, ops, |scope, _| {
+                // Values of requests whose promise was never settled still belong to the user.
+                store_vars(scope, ops);
                 let close = global_function(scope, "__flowClose");
                 let vu = v8::Local::new(scope, vu);
                 let undef = v8::undefined(scope).into();
@@ -855,8 +1162,10 @@ impl Engine {
                 let bytes = native.retained_size();
                 ops.retained_bytes
                     .set(ops.retained_bytes.get().saturating_sub(bytes));
-                self.isolate
-                    .adjust_amount_of_external_allocated_memory(-(bytes as i64));
+                if entry.external {
+                    self.isolate
+                        .adjust_amount_of_external_allocated_memory(-(bytes as i64));
+                }
             }
             // Dropping the weak handle cancels its finalizer. The payload was already
             // taken above, so a callback during cleanup also cannot release it twice.
@@ -1024,5 +1333,26 @@ mod sleep_tests {
         for source in [r#"{"random":{"min":"2s","max":"1s"}}"#,r#"{"gaussian":{"min":"2s","max":"1s"}}"#,r#"{"random":{"min":"1s","max":"2s","extra":1}}"#,r#""10000000000000000000s""#,"123"] {
             assert!(decode_sleep(source).is_err(),"accepted {source}");
         }
+    }
+}
+
+#[cfg(test)]
+mod header_tests {
+    use super::FlatHeaders;
+    /// A handle's copied headers answer as `HeaderMap::get` and `HeaderValue::to_str` did.
+    #[test]
+    fn flat_headers_read_like_the_header_map() {
+        let mut map = http::HeaderMap::new();
+        map.append("x-multi", "a".parse().unwrap());
+        map.insert("content-type", "application/json".parse().unwrap());
+        map.append("x-multi", "b".parse().unwrap());
+        map.insert("x-binary", http::HeaderValue::from_bytes(b"caf\xe9").unwrap());
+        map.insert("x-tab", "a\tb".parse().unwrap());
+        map.insert("x-empty", "".parse().unwrap());
+        let flat = FlatHeaders::new(&map);
+        for name in ["x-multi", "X-Multi", "content-type", "Content-Type", "x-binary", "x-tab", "x-empty", "absent", "", "x multi", "x-multi "] {
+            assert_eq!(flat.get(name), map.get(name).and_then(|v| v.to_str().ok()), "{name}");
+        }
+        assert_eq!(flat.get("X-MULTI"), Some("a"));
     }
 }
