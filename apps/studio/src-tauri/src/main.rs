@@ -53,12 +53,12 @@ struct Opened {
     checked: Checked,
 }
 
-/// Opens a plan file, or a project: its folder or its `breaktest.yaml`.
+/// Opens a plan file, or a project: its folder, its `breaktest.config.ts` or its `breaktest.yaml`.
 #[tauri::command]
 fn open_plan(path: String) -> Result<Opened, String> {
     let resolved = bt_plan::load::resolve(Path::new(&path));
     if !resolved.is_file() {
-        return Err(format!("{path} is not a plan file or a project folder (a folder with {})", bt_plan::load::MANIFEST));
+        return Err(format!("{path} is not a plan file or a project folder (a folder with {} or {})", bt_plan::typescript::MANIFEST, bt_plan::load::MANIFEST));
     }
     let path = resolved.to_string_lossy().into_owned();
     let text = std::fs::read_to_string(&path).map_err(|e| format!("cannot read {path}: {e}"))?;
@@ -176,7 +176,8 @@ struct Imported {
     notes: Vec<String>,
 }
 
-/// Converts a HAR recording into a plan file (and its upload files) at `out`.
+/// Converts a HAR recording into a plan file (and its upload files) at `out`: TypeScript, unless
+/// `out` ends in `.yaml` or `.yml`.
 #[tauri::command]
 fn har_import(path: String, out: String, options: bt_recorder::har::Options) -> Result<Imported, String> {
     let converted = bt_recorder::har::import(Path::new(&path), Path::new(&out), &options)?;
@@ -203,21 +204,20 @@ fn curl_import(text: String, out: String, name: String) -> Result<Imported, Stri
 
 #[derive(Serialize)]
 struct JmxImported {
-    /// The converted plan, `plan.yaml` in a new folder beside the JMX.
+    /// The converted project, `breaktest.config.ts` in a new folder beside the JMX.
     path: String,
     /// One line: requests, flows, and what needs review.
     summary: String,
     report: bt_import::Report,
 }
 
-/// Opens a JMeter or BreakTest test plan by converting it: the plan, its data files and script
-/// placeholders go to a new folder beside the JMX (`<name>-plan`), which is never written to.
+/// Opens a JMeter or BreakTest test plan by converting it to a TypeScript project: the config, its
+/// data files and the import report go to a new folder beside the JMX (`<name>-plan`); the JMX
+/// is never written to.
 #[tauri::command]
 fn jmx_import(path: String) -> Result<JmxImported, String> {
-    let source = Path::new(&path);
-    let out = bt_import::folder_beside(source);
-    let imported = bt_import::import(source, &out)?;
-    Ok(JmxImported { path: out.join("plan.yaml").to_string_lossy().into_owned(), summary: imported.report.summary(), report: imported.report })
+    let (config, imported) = bt_import::import_typescript_beside(Path::new(&path))?;
+    Ok(JmxImported { path: config.to_string_lossy().into_owned(), summary: imported.report.summary(), report: imported.report })
 }
 
 /// The plan given on the command line, if any.
@@ -367,16 +367,26 @@ mod jmx_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../crates/bt-import/tests/fixtures");
         let source = dir.join("shop.jmx");
-        std::fs::copy(fixtures.join("classic.jmx"), &source).unwrap();
-        std::fs::copy(fixtures.join("customers.csv"), dir.join("customers.csv")).unwrap();
+        std::fs::copy(fixtures.join("assertions.jmx"), &source).unwrap();
         let imported = jmx_import(source.to_string_lossy().into_owned()).unwrap();
-        assert_eq!(Path::new(&imported.path), dir.join("shop-plan/plan.yaml"));
+        assert_eq!(Path::new(&imported.path), dir.join("shop-plan/breaktest.config.ts"));
         assert!(imported.summary.contains("requests"), "{}", imported.summary);
         assert!(!imported.report.review.is_empty());
+        // A TypeScript project: the folder opens, and the code is accepted without running it.
         let opened = open_plan(imported.path.clone()).unwrap();
-        assert!(!opened.checked.outline.is_empty());
+        assert!(opened.text.contains("defineProject"), "{}", opened.text);
+        assert!(bt_plan::typescript::prepare(Path::new(&imported.path)).is_ok());
+        assert!(dir.join("shop-plan/import-report.json").is_file());
         // A second open makes a second folder; the first, maybe edited, is left alone.
-        assert!(jmx_import(source.to_string_lossy().into_owned()).unwrap().path.ends_with("shop-plan-2/plan.yaml"));
+        assert!(jmx_import(source.to_string_lossy().into_owned()).unwrap().path.ends_with("shop-plan-2/breaktest.config.ts"));
+        // What cannot be written as TypeScript yet (a CSV data set, a for-each controller) is
+        // refused before a folder is made, the same as in the browser transport.
+        let classic = dir.join("classic.jmx");
+        std::fs::copy(fixtures.join("classic.jmx"), &classic).unwrap();
+        std::fs::copy(fixtures.join("customers.csv"), dir.join("customers.csv")).unwrap();
+        let error = jmx_import(classic.to_string_lossy().into_owned()).err().unwrap();
+        assert!(error.contains("manual TypeScript conversion"), "{error}");
+        assert!(!dir.join("classic-plan").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
@@ -414,5 +424,84 @@ mod project_tests {
         let buffers = [(file, "name: Browse\nsteps: []\n".to_owned())].into_iter().collect();
         let checked = tauri::async_runtime::block_on(check_files(opened.path, buffers));
         assert!(checked.diagnostics.iter().any(|d| d.code == "empty-steps" && d.file.ends_with("flows/browse.yaml")), "{:?}", checked.diagnostics);
+    }
+}
+
+#[cfg(test)]
+mod typescript_import_tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("bt-studio-ts-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn har(dir: &Path) -> String {
+        let entry = |second: u32, url: &str| serde_json::json!({
+            "startedDateTime": format!("2026-11-10T10:00:{second:02}.000Z"), "time": 50.0, "serverIPAddress": "10.0.0.1",
+            "request": {"method": "GET", "url": url, "headers": [{"name": "Accept", "value": "application/json"}]},
+            "response": {"status": 200, "headers": [{"name": "Content-Type", "value": "application/json"}], "content": {"mimeType": "application/json", "text": "{}"}},
+        });
+        let path = dir.join("shop.har");
+        let log = serde_json::json!({"log": {"entries": [entry(0, "https://shop.example.com/api/home"), entry(1, "https://shop.example.com/api/products")]}});
+        std::fs::write(&path, log.to_string()).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
+    /// The project at `config` is accepted as TypeScript and its recordings are found.
+    fn accepted(config: &Path, requests: usize) {
+        let project = bt_plan::typescript::prepare(config).unwrap_or_else(|e| panic!("{e:?}"));
+        // (`dynamic` is true when requests share a header set through a spread; cleaning the
+        // store is then refused, but every recording is still found.)
+        let used = project.recording_uses().0;
+        assert_eq!(used.len(), requests, "{used:?}");
+        let status = bt_recorder::recorded::status(&bt_recorder::recorded::dir_for(config), &used);
+        assert_eq!(status.stored.len(), requests);
+        assert!(status.missing.is_empty() && status.orphaned.is_empty(), "{status:?}");
+        // A project is found by its folder too.
+        if config.ends_with("breaktest.config.ts") {
+            assert_eq!(bt_recorder::recorded::dir_for(config.parent().unwrap()), bt_recorder::recorded::dir_for(config));
+        }
+    }
+
+    #[test]
+    fn a_har_import_to_a_ts_path_makes_a_typescript_project_with_its_recordings() {
+        let dir = scratch("har");
+        let source = har(&dir);
+        // A single file: its recordings are in `<name>.recorded`.
+        let single = dir.join("shop.ts");
+        let imported = har_import(source.clone(), single.to_string_lossy().into(), Default::default()).unwrap();
+        assert_eq!(imported.requests, 2);
+        assert!(std::fs::read_to_string(&single).unwrap().contains("defineProject"));
+        assert_eq!(bt_recorder::recorded::dir_for(&single), dir.join("shop.recorded"));
+        accepted(&single, 2);
+        // A new project folder, which the import creates: its recordings are in `recorded/`.
+        let config = dir.join("project/breaktest.config.ts");
+        har_import(source.clone(), config.to_string_lossy().into(), Default::default()).unwrap();
+        assert_eq!(bt_recorder::recorded::dir_for(&config), dir.join("project/recorded"));
+        accepted(&config, 2);
+        assert_eq!(open_plan(dir.join("project").to_string_lossy().into()).unwrap().path, config.to_string_lossy());
+        // A YAML output file asked for by name is still YAML.
+        let yaml = dir.join("shop.yaml");
+        har_import(source, yaml.to_string_lossy().into(), Default::default()).unwrap();
+        assert!(std::fs::read_to_string(&yaml).unwrap().contains("version: 3"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_curl_import_to_a_ts_path_makes_a_typescript_file() {
+        let dir = scratch("curl");
+        let out = dir.join("api.ts");
+        let imported = curl_import("curl 'https://api.example.com/items?x=1' -H 'accept: application/json'".into(), out.to_string_lossy().into(), "api".into()).unwrap();
+        assert_eq!(imported.requests, 1);
+        let text = std::fs::read_to_string(&out).unwrap();
+        assert!(text.contains("defineProject") && text.contains("\"/items\"") && text.contains("x: \"1\""), "{text}");
+        assert!(bt_plan::typescript::prepare(&out).is_ok());
+        let yaml = dir.join("api.yaml");
+        curl_import("curl https://api.example.com/".into(), yaml.to_string_lossy().into(), "api".into()).unwrap();
+        assert!(std::fs::read_to_string(&yaml).unwrap().contains("version: 3"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

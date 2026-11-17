@@ -148,3 +148,13 @@ flows:
     assert!(!output.contains("vu.vars"), "{output}");
     assert!(output.contains(r#"vu.state["csrf"] = response.extracted["csrf"];"#), "{output}");
 }
+/// Studio's new-project starter (`apps/studio/src/lib/new-project.ts`) is written the way the
+/// emitter writes the same plan.
+#[test]
+fn the_studio_starter_project_is_what_the_emitter_writes_for_the_same_plan() {
+    let yaml = "version: 3\nname: shop\nprofiles:\n  local: {default: true, http: {baseUrl: 'http://localhost'}}\nflows:\n  main:\n    name: Main\n    steps:\n      - request: {path: /}\ntests:\n  load: {duration: 1m, flows: [{flow: main, loops: 1}]}\n";
+    assert_eq!(
+        bt_recorder::typescript::from_yaml(yaml).unwrap(),
+        "import { defineProject, flow } from \"breaktest\";\n\nexport const main = flow({ name: \"Main\" }, async (vu) => {\n    await vu.get(\"/\");\n});\n\nexport default defineProject({\n    name: \"shop\",\n    profiles: { local: { default: true, http: { baseUrl: \"http://localhost\" } } },\n    tests: { load: { duration: \"1m\", flows: [{ flow: main, loops: 1 }] } },\n});\n"
+    );
+}

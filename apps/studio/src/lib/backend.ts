@@ -14,7 +14,7 @@ export type Diagnostic = { severity: "error" | "warning"; code: string; message:
 /** `path` is the place inside `file`: relative to the project folder, empty for the plan file.
  * Top-level nodes carry the explorer `section` they belong to. */
 export type OutlineNode = { /** The explorer's row identity, kept across checks (outline-edit.ts). */ uid?: number; disabled?: boolean; kind: string; label: string; detail: string; path: string[]; file?: string; section?: string; line: number; children: OutlineNode[] };
-/** `root` is the project folder when the plan is a project's `breaktest.yaml`. */
+/** `root` is the project folder when the plan is a project's manifest (`breaktest.config.ts` or `breaktest.yaml`). */
 export type Checked = { name: string | null; diagnostics: Diagnostic[]; outline: OutlineNode[]; tests: [string, boolean][]; root?: string | null };
 
 /** Identifies a node across the files of a project: its file and its place in that file. */
@@ -100,7 +100,7 @@ export type ImportReport = { requests: number; flows: number; review: ImportNote
 export type ImportScript = { file: string; language: string; lines: number; uses: number; status: string };
 /** A script translated by a coding agent: its JavaScript file and text. */
 export type TranslatedScript = { file: string; text: string };
-/** A JMX opened by converting it: `path` is the new plan.yaml beside the JMX. */
+/** A JMX opened by converting it: `path` is the new breaktest.config.ts beside the JMX. */
 export type JmxImported = { path: string; summary: string; report: ImportReport };
 
 export interface Backend {
@@ -153,7 +153,7 @@ export interface Backend {
   curlImport(text: string, out: string, name: string): Promise<HarImported>;
   initialPath(): Promise<string | null>;
   pickPlan(): Promise<string | null>;
-  /** A project folder (one with a breaktest.yaml). */
+  /** A project folder (one with a breaktest.config.ts or breaktest.yaml). */
   pickFolder(): Promise<string | null>;
   open(path: string): Promise<Opened>;
   /** Checks `plan` (a plan file or a project's manifest), reading `buffers` (unsaved text by

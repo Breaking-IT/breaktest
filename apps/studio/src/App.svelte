@@ -4,7 +4,7 @@
   import { reconcile, outlineMemory, moveInOutline, removeFromOutline, duplicateInOutline, insertInOutline, toggleInOutline } from "./lib/outline-edit";
   import { backend, isPreview, isDesktop, nodeKey, fileNodes, type FileEntry, type Backend, type Checked, type EngineEvent, type ImportNote, type JmxImported, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
   import { groupNotes, noteTarget } from "./lib/jmx-report";
-  import { newProjectFiles } from "./lib/new-project";
+  import { newTypeScriptProject } from "./lib/new-project";
   import { createIncluded, uninclude, type ManifestState } from "./lib/manifest-edit";
   import { elements, moveNode, insertNode, insertFileOf, planLevel, toggleEnabled, canDisable, tsContainer, TS_DISABLE, removeNode, duplicateNode, setDefaultProfile, newItemFile, type Placement } from "./lib/plan-edit";
   import Recordings from "./lib/Recordings.svelte";
@@ -880,31 +880,35 @@
     catch (error) { message = String(error); }
   }
 
-  /** A new project: a folder with breaktest.yaml and a first flow. A folder that already is a
-   * project is opened instead. */
+  /** A new project: a folder with a breaktest.config.ts and a first flow. A folder that already
+   * is a project (a breaktest.config.ts, or an existing YAML project's breaktest.yaml) is opened
+   * instead, as it is. */
   async function newPlan() {
     if (!api) return;
     if (dirty && !(await save())) return;
     try {
       const folder = await api.pickFolder();
       if (!folder) return;
-      const manifest = `${folder}/breaktest.yaml`;
-      try { await api.readFile(manifest); await openPath(manifest); return; } catch { /* not a project yet */ }
-      const files = newProjectFiles(folder.split(/[\\/]/).pop() || "New test");
-      await api.save(`${folder}/flows/main.yaml`, files.flow);
-      await api.save(manifest, files.manifest);
+      let manifest = "";
+      for (const file of ["breaktest.config.ts", "breaktest.yaml"]) {
+        try { await api.readFile(`${folder}/${file}`); manifest = `${folder}/${file}`; break; } catch { /* not there */ }
+      }
+      if (!manifest) {
+        manifest = `${folder}/breaktest.config.ts`;
+        await api.save(manifest, newTypeScriptProject(folder.split(/[\\/]/).pop() || "New test"));
+      }
       await openPath(manifest);
     } catch (error) { message = String(error); }
   }
 
-  /** A plan in one YAML file, as before projects. */
+  /** A plan in one TypeScript file, without a project folder. */
   async function newSingleFilePlan() {
     if (!api) return;
     if (dirty && !(await save())) return;
     try {
-      const target = await api.pickSavePlan("untitled.yaml");
+      const target = await api.pickSavePlan("untitled.ts");
       if (!target) return;
-      await api.save(target, "version: 3\nname: New test\ntests:\n  load:\n    duration: 1m\n    flows:\n      - {flow: main, loops: 1}\nflows:\n  main:\n    steps: []\n");
+      await api.save(target, newTypeScriptProject("New test"));
       await openPath(target);
     } catch (error) { message = String(error); }
   }
@@ -1413,9 +1417,9 @@
     { id: "stop", title: "Stop", keys: `${mod}.`, run: stop },
     { id: "save", title: "Save", hint: "the file in the editor", keys: `${mod}S`, run: saveCurrent },
     { id: "open", title: "Open plan…", keys: `${mod}O`, run: open },
-    { id: "open-folder", title: "Open project folder…", hint: "a folder with breaktest.yaml", run: openFolder },
-    { id: "new-project", title: "New project…", hint: "a folder with breaktest.yaml and flows/", run: newPlan },
-    { id: "new-single-file", title: "New single-file plan…", run: newSingleFilePlan },
+    { id: "open-folder", title: "Open project folder…", hint: "a folder with breaktest.config.ts or breaktest.yaml", run: openFolder },
+    { id: "new-project", title: "New project…", hint: "a folder with breaktest.config.ts", run: newPlan },
+    { id: "new-single-file", title: "New single-file plan (.ts)…", run: newSingleFilePlan },
     { id: "import-har", title: "Import HAR…", hint: "create a plan from a recording", keys: `${mod}I`, run: () => (importing = true) },
     { id: "import-jmx", title: "Open JMeter plan (JMX)…", hint: "convert it to a plan beside the JMX", keys: `${mod}⇧I`, run: importJmx },
     { id: "correlation-rules", title: "Correlation rules…", hint: "built-in, your own and the project's", run: () => (rulesOpen = true) },
@@ -1849,7 +1853,7 @@
   .recent-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
   .recent-heading h2 { margin: 0; font-size: 14px; font-weight: 600; }
   .recent-heading > span { font-size: 12px; }
-  .recent ul { list-style: none; padding: 4px; margin: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); max-height: min(440px, 46vh); overflow-y: auto; }
+  .recent ul { list-style: none; padding: 4px; margin: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); max-height: min(440px, max(170px, 100vh - 520px)); overflow-y: auto; }
   .recent li { display: flex; align-items: center; border-radius: 8px; }
   .recent li:hover, .recent li:focus-within { background: var(--raised); }
   .recent-open { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; text-align: left; border: 0; background: transparent; padding: 10px 12px; }
