@@ -23,9 +23,11 @@ The original numbers included a five-second ramp inside the thirty-second test.
   counter, timestamp and encoded string back to per-user state.
 - Each response is decoded, checked for HTTP 200 and an end-of-body marker, and
   regex-extracted using `token=(benchmark-token-[0-9]+)`. The extracted value is
-  checked and saved for the next iteration. BreakTest and k6 execute JavaScript;
-  Gatling executes native Java callbacks with session variables. These compare
-  typical custom-code execution in each tool, not identical language runtimes.
+  checked and saved for the next iteration. BreakTest runs the TypeScript project
+  in [`project/`](project/breaktest.config.ts) and k6 executes JavaScript; Gatling
+  executes native Java callbacks with session variables. These compare typical
+  custom-code execution in each tool, not identical language runtimes. Results
+  recorded before November 2026 ran the former YAML plan with an inline script.
 - No CPU limits; Gatling retains its original launcher settings including a 1 GiB
   maximum Java heap. No external target or metrics database.
 
@@ -62,6 +64,12 @@ cp benches/users-https/src/logback.xml benches/users-https/classes/
 python3 benches/users-https/run.py --out /tmp/scripted-https-results \
   --gatling-classes benches/users-https/classes --gatling-classpath CLASSPATH
 ```
+
+`run.py` passes `--users`, `--ramp-up` and `--duration` to `bt run`, so the project itself
+stays unchanged; a copy of it is stored with the results. `compare_binaries.py` and
+`worker_probe.py` repeat `run.py` for two binaries or several worker counts; `ablate.py`
+runs variants of the project without the per-user script work or without the regex
+extraction, and with stored (uncompressed) gzip; `profile.py` attaches a profiler to a run.
 
 The output directory must be new. k6 and Java must be on PATH. The recorded run
 uses Gatling 3.14.3 with locally available netty-tcnative 2.0.61.Final (including

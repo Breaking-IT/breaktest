@@ -1,11 +1,20 @@
 # TypeScript migration: current plan
 
+> **2026-11-17: YAML plans have been retired.** The owner decided that TypeScript projects
+> (`breaktest.config.ts`) are the only format. YAML support was removed from the engine, the CLI,
+> the agent and Studio; there is no converter (`bt` refuses a YAML plan with the error
+> `unsupported-format`). The Gate-2 text below, including "YAML remains the production baseline
+> and must not be retired", records the plan as it stood on 2026-11-16 and is kept as history.
+> Past benchmark results that compare YAML with TypeScript stay in the repository as evidence;
+> the harnesses now run TypeScript projects and compare `bt` with k6, Gatling and the JMeter
+> fork. The user guide is [TYPESCRIPT.md](TYPESCRIPT.md).
+
 Updated 2026-11-16. **Gate 2: REVISE. Stop feature expansion.** The implementation exists,
 but memory/throughput acceptance and the substantial-recording Studio gate remain open.
 CPU acceptance was explicitly amended by the user: **at least 20% lower CPU per successful
 request than Gatling** on equivalent workloads. The fresh comparison is complete: mixed
 medians meet 20% with substantial variation; cheap steady CPU does not meet it.
-YAML remains the production baseline and must not be retired.
+(Until 2026-11-17: YAML remained the production baseline and was not to be retired. It was.)
 
 The [steering review](typescript/STEERING-REVIEW.md) determines the order below. Work already
 implemented beyond earlier gates is retained for review; its existence does not waive those
@@ -100,6 +109,8 @@ scheduler/arrival metrics and other unmeasured acceptance cases remain required.
 - [Baseline provenance](typescript/BASELINE.md), [integration review](typescript/INTEGRATION-REVIEW.md)
   and [steering review](typescript/STEERING-REVIEW.md): evidence and required follow-up.
 
-YAML retirement (TS-15) stays on hold until runtime, project, producer and Studio parity,
-all required performance gates and the exact retirement revision are accepted. Temporary
-dual-format support enables comparison; it is not a commitment to permanent dual authoring.
+YAML retirement (TS-15) was on hold until runtime, project, producer and Studio parity, all
+required performance gates and the exact retirement revision were accepted. It was carried out on
+2026-11-17 by the owner's decision, before those gates were closed; the gates that were open
+(five-pair CPU acceptance, RSS, Linux, Studio validation against a target) remain open and are
+tracked in the documents above. Dual-format support existed for comparison only.

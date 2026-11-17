@@ -1,4 +1,4 @@
-//! Data is loaded once. Only user-scoped sources allocate a per-user cursor.
+//! A profile's CSV files are loaded once. Only user-scoped sources allocate a per-user cursor.
 use super::*;
 use std::sync::Mutex;
 pub enum Cursor {
@@ -12,25 +12,6 @@ pub struct CsvSource {
     pub cursor: Cursor,
     pub end: m::CsvEnd,
 }
-pub struct CounterSource {
-    pub slot: usize,
-    pub cursor: Cursor,
-    pub start: i64,
-    pub step: i64,
-    pub max: Option<i64>,
-    pub width: usize,
-    /// Per-user slot holding the iteration the counter last began again in.
-    pub reset: Option<usize>,
-}
-pub struct RandomSource {
-    pub slot: usize,
-    pub cursor: Cursor,
-    pub min: i64,
-    pub max: i64,
-    pub seed: u64,
-    pub width: usize,
-    pub per_user: bool,
-}
 impl Compiler<'_> {
     fn data_slot(&mut self) -> usize {
         self.csv_sources += 1;
@@ -41,28 +22,6 @@ impl Compiler<'_> {
             Cursor::User(self.data_slot())
         } else {
             Cursor::All(AtomicUsize::new(0))
-        }
-    }
-    pub(super) fn counter(&mut self, c: &m::Counter) -> CounterSource {
-        CounterSource {
-            slot: self.slot(&c.variable),
-            cursor: self.cursor(c.per_user != Some(false)),
-            start: c.start.unwrap_or(1),
-            step: c.step.unwrap_or(1),
-            max: c.max,
-            width: c.format.as_ref().map_or(0, String::len),
-            reset: (c.reset_each_iteration == Some(true) && c.per_user != Some(false)).then(|| self.data_slot()),
-        }
-    }
-    pub(super) fn random(&mut self, r: &m::RandomVariable) -> RandomSource {
-        RandomSource {
-            slot: self.slot(&r.variable),
-            cursor: self.cursor(r.per_user != Some(false)),
-            min: r.min,
-            max: r.max,
-            seed: r.seed.unwrap_or_else(|| fastrand::u64(..)),
-            width: r.format.as_ref().map_or(0, String::len),
-            per_user: r.per_user != Some(false),
         }
     }
     pub(super) fn csv(&mut self, file: usize, c: &m::Csv) -> Option<CsvSource> {

@@ -1,3 +1,4 @@
+// Historical: written when bt had YAML plans; YAML support was removed on 2026-11-17.
 // SKETCH: examples/shop/flows/checkout.yaml as an imperative TypeScript flow.
 // Nothing here runs yet; it shows the API shape and where each piece executes.
 //

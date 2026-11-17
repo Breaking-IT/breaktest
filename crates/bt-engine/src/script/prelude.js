@@ -1,18 +1,10 @@
 "use strict";
-// The objects scripts see. Everything that touches a user, a response or the outside world
-// goes through a native `__name(op, ...)` function; what can be done in JavaScript is done
-// here. Every object is frozen: one user's script cannot leave state behind for the next.
+// The objects flows see. Everything that touches a user or the outside world goes through a
+// native `__name(op, ...)` function; what can be done in JavaScript is done here. Every
+// object is frozen: one user's flow cannot leave state behind for the next.
 const text = (v) => (typeof v === "string" ? v : String(v));
 const optional = (v) => (v === null || v === undefined ? undefined : text(v));
 const freeze = Object.freeze;
-
-globalThis.vars = freeze({
-    get: (name) => __get(text(name)),
-    put: (name, value) => __put(text(name), optional(value)),
-    set: (name, value) => __put(text(name), optional(value)),
-    has: (name) => __get(text(name)) !== undefined,
-    remove: (name) => __put(text(name), undefined),
-});
 
 const show = (v) => {
     if (typeof v === "string") return v;
@@ -38,60 +30,6 @@ globalThis.vu = freeze({
     get iteration() { return __vu(1); },
     get workload() { return __vu(2); },
     get startedAt() { return new Date(__vu(3)); },
-});
-
-globalThis.response = freeze({
-    get status() { return __res(0); },
-    get body() { return __res(1); },
-    header: (name) => __res(2, text(name)),
-    get headers() {
-        const out = {};
-        for (const [name, value] of __res(4)) out[name] = name in out ? out[name] + ", " + value : value;
-        return freeze(out);
-    },
-    json: () => JSON.parse(__res(1)),
-    select: (selector, html) => JSON.parse(__res(3, text(selector), html === undefined ? undefined : text(html))),
-    get time() { return __res(5); },
-    get latency() { return __res(6); },
-    get size() { return __res(7); },
-    get ok() { return __res(8); },
-    set ok(v) { __res(9, Boolean(v)); },
-    get message() { return __res(10); },
-    set message(v) { __res(11, text(v)); },
-});
-
-globalThis.request = freeze({
-    get method() { return __req(0); },
-    set method(v) { __req(1, text(v)); },
-    get url() { return __req(2); },
-    set url(v) { __req(3, text(v)); },
-    get body() { return __req(4); },
-    set body(v) { __req(5, text(v)); },
-    header: (name) => __req(6, text(name)),
-    setHeader: (name, value) => __req(7, text(name), text(value)),
-    removeHeader: (name) => __req(8, text(name)),
-});
-
-globalThis.result = freeze({
-    get name() { return __result(0); },
-    set name(v) { __result(1, text(v)); },
-    get ok() { return __result(2); },
-    set ok(v) { __result(3, Boolean(v)); },
-    get status() { return __result(4); },
-    set status(v) { __result(5, Number(v)); },
-    get message() { return __result(6); },
-    set message(v) { __result(7, text(v)); },
-    get body() { return __result(8); },
-    set body(v) { __result(9, typeof v === "string" ? v : show(v)); },
-    start: () => __result(10),
-    end: () => __result(11),
-    ignore: () => __result(12),
-});
-
-globalThis.stop = freeze({
-    iteration: () => __stop(0),
-    user: () => __stop(1),
-    test: () => __stop(2),
 });
 
 globalThis.shared = freeze({
@@ -359,6 +297,25 @@ globalThis.__flowError = message => {
 // Async execution context follows promises, not a mutable property on a shared VU.
 const flowContextGet = globalThis.__flowContextGet;
 const flowContextSet = globalThis.__flowContextSet;
+// `vars`, as TypeScript projects written by earlier importers read it (`(globalThis as
+// any).vars`): the running flow's `vu.vars`, which holds every variable of the user.
+const scopeVars = () => {
+    const c = flowContextGet();
+    if (!c || !c.vu) throw __flowError("ScopeClosedError: vars is available only while a flow runs");
+    return c.vu.vars;
+};
+const putVar = (name, value) => {
+    const vars = scopeVars();
+    if (value === null || value === undefined) delete vars[text(name)];
+    else vars[text(name)] = text(value);
+};
+globalThis.vars = freeze({
+    get: (name) => scopeVars()[text(name)],
+    put: putVar,
+    set: putVar,
+    has: (name) => Object.hasOwn(scopeVars(), text(name)),
+    remove: (name) => putVar(name, undefined),
+});
 globalThis.__flowRejection = (promise, reason, unhandled, context, vu) => {
     const root = context ? context.root : vu?.__scope;
     if (!root || root.closed) return;

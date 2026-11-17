@@ -1,3 +1,5 @@
+> Historical: written when bt had YAML plans; YAML support was removed on 2026-11-17.
+
 # TypeScript migration: Gate 0 review
 
 Date: 2026-11-16. Scope: TS-00 execution contracts and TS-01 reproducible baseline.

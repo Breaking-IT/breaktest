@@ -37,17 +37,6 @@ fn recording() -> serde_json::Value {
 }
 
 #[test]
-fn the_store_folder_is_beside_the_plan() {
-    let dir = scratch("where");
-    assert_eq!(recorded::dir_for(&dir.join("shop.yaml")), dir.join("shop.recorded"));
-    // A project folder, named by its folder or by its manifest, has `recorded/`.
-    std::fs::write(dir.join("breaktest.yaml"), "version: 3\nname: P\n").unwrap();
-    assert_eq!(recorded::dir_for(&dir.join("breaktest.yaml")), dir.join("recorded"));
-    assert_eq!(recorded::dir_for(&dir), dir.join("recorded"));
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
 fn a_typescript_project_has_recorded_beside_its_config_and_keeps_an_earlier_store() {
     let dir = scratch("ts-where");
     assert_eq!(recorded::dir_for(&dir.join("shop.ts")), dir.join("shop.recorded"));
@@ -189,10 +178,10 @@ fn the_store_is_compared_with_the_plan_and_orphans_are_removed() {
     std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }
 
+/// The request ids a TypeScript project's requests carry, in order.
 fn rec_ids(plan: &Path) -> Vec<String> {
-    let loaded = bt_plan::load::load(plan);
-    assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
-    loaded.rec_uses()
+    let project = bt_plan::typescript::prepare(plan).unwrap_or_else(|e| panic!("{e:?}"));
+    project.recording_uses().0
 }
 
 #[test]
@@ -200,7 +189,7 @@ fn a_har_import_writes_a_recording_for_every_request_of_the_plan() {
     let dir = scratch("import");
     let har_file = dir.join("shop.har");
     std::fs::write(&har_file, recording().to_string()).unwrap();
-    let out = dir.join("shop.yaml");
+    let out = dir.join("shop.ts");
     let converted = har::import(&har_file, &out, &Options::default()).unwrap();
     assert_eq!(converted.requests, 4);
     let ids = rec_ids(&out);
@@ -220,14 +209,14 @@ fn a_har_import_writes_a_recording_for_every_request_of_the_plan() {
     assert_eq!(login.response.body.unwrap().text.as_deref(), Some("{\"token\":\"abc\"}\n"));
 
     // Without request ids there is nothing to keep, and no folder.
-    let bare = dir.join("bare.yaml");
+    let bare = dir.join("bare.ts");
     har::import(&har_file, &bare, &Options { record_ids: false, ..Default::default() }).unwrap();
     assert!(!dir.join("bare.recorded").exists());
 
-    // Into a project folder's manifest the store is `recorded/`.
+    // Into a project folder's configuration the store is `recorded/`.
     let project = dir.join("project");
     std::fs::create_dir_all(&project).unwrap();
-    har::import(&har_file, &project.join("breaktest.yaml"), &Options::default()).unwrap();
+    har::import(&har_file, &project.join("breaktest.config.ts"), &Options::default()).unwrap();
     assert_eq!(recorded::stored(&project.join("recorded")).len(), 4);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -243,13 +232,13 @@ fn an_import_never_replaces_a_recording_already_in_the_store() {
     let dir = scratch("again");
     let har_file = dir.join("shop.har");
     std::fs::write(&har_file, recording().to_string()).unwrap();
-    let out = dir.join("shop.yaml");
+    let out = dir.join("shop.ts");
     let first = har::import(&har_file, &out, &Options::default()).unwrap();
     let store = recorded::dir_for(&out);
     let before = listing(&store);
     // The plan no longer names them (replaced, or a flow that does not load): the same
     // recording imported again still gets ids of its own.
-    std::fs::write(&out, "version: 3\nname: Empty\n").unwrap();
+    std::fs::write(&out, "// replaced\n").unwrap();
     let second = har::import(&har_file, &out, &Options::default()).unwrap();
     let firsts: Vec<&String> = first.recorded.iter().map(|(id, _)| id).collect();
     assert!(second.recorded.iter().all(|(id, _)| !firsts.contains(&id)), "{:?} / {:?}", first.recorded, second.recorded);
@@ -276,12 +265,12 @@ fn a_failed_import_leaves_no_recordings_behind() {
     let har_file = dir.join("shop.har");
     std::fs::write(&har_file, recording().to_string()).unwrap();
     // The plan cannot be written: a folder is in the way.
-    let out = dir.join("shop.yaml");
+    let out = dir.join("shop.ts");
     std::fs::create_dir_all(&out).unwrap();
     assert!(har::import(&har_file, &out, &Options::default()).is_err());
     assert!(!dir.join("shop.recorded").exists(), "the store it made is gone");
     // Into a store that was there: what it had stays, what the import added goes.
-    let other = dir.join("other.yaml");
+    let other = dir.join("other.ts");
     har::import(&har_file, &other, &Options::default()).unwrap();
     let store = recorded::dir_for(&other);
     let before = listing(&store);
@@ -331,26 +320,4 @@ fn only_recordings_count_as_recordings() {
     let left: Vec<String> = listing(&dir).into_iter().map(|(name, _)| name).collect();
     assert_eq!(left, ["broken.json", "copy.json", "copy.response.body", "future.json", "loose.response.body", "notes.json"]);
     std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
-}
-
-/// The engine never reads the store, so `bt pack` leaves it out; `--include` can add it.
-#[test]
-fn pack_leaves_the_recordings_out_unless_asked() {
-    let dir = scratch("pack");
-    let har_file = dir.join("shop.har");
-    std::fs::write(&har_file, recording().to_string()).unwrap();
-    let project = dir.join("project");
-    std::fs::create_dir_all(&project).unwrap();
-    for plan in [dir.join("shop.yaml"), project.join("breaktest.yaml")] {
-        har::import(&har_file, &plan, &Options::default()).unwrap();
-        let store = recorded::dir_for(&plan);
-        assert_eq!(recorded::stored(&store).len(), 4);
-        let folder = store.file_name().unwrap().to_string_lossy().into_owned();
-        let (_, packed) = bt_plan::pack::build(&plan, &Default::default()).unwrap_or_else(|refused| panic!("{:?}", refused.errors));
-        assert!(!packed.files.iter().any(|file| file.contains("recorded")), "{:?}", packed.files);
-        let asked = bt_plan::pack::Options { include: vec![format!("{folder}/*")], ..Default::default() };
-        let (_, packed) = bt_plan::pack::build(&plan, &asked).unwrap_or_else(|refused| panic!("{:?}", refused.errors));
-        assert_eq!(packed.files.iter().filter(|file| file.starts_with(&format!("{folder}/"))).count(), 6, "{:?}", packed.files);
-    }
-    std::fs::remove_dir_all(dir).unwrap();
 }

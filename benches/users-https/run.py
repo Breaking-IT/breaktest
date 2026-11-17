@@ -6,7 +6,9 @@ client process, sampled every 0.5 s; totals from wait4.
     python3 benches/users-https/run.py --out DIR --gatling-classes DIR --gatling-classpath FILE \
         [--users 2500] [--seconds 30] [--ramp 5] [--repeats 3] [--tools bt,k6,gatling]
 
-No tool gets a CPU limit: each uses the machine as it would by default.
+BreakTest runs the TypeScript project in `project/` (`--bt-project` picks another) with
+`bt run --users --ramp-up --duration`. No tool gets a CPU limit: each uses the machine as it
+would by default.
 """
 import gzip, hashlib, random, resource, shutil
 import argparse, json, os, pathlib, platform, re, ssl, statistics, subprocess, threading, time, urllib.request
@@ -40,10 +42,14 @@ def main():
     parser.add_argument("--tools", default="bt,k6,gatling")
     parser.add_argument("--bt-binary", type=pathlib.Path, default=ROOT / "target/release/bt")
     parser.add_argument("--bt-workers", type=int, help="diagnostic override; default uses engine defaults")
+    parser.add_argument("--bt-project", type=pathlib.Path, default=HERE / "project", help="TypeScript project directory for bt")
     parser.add_argument("--gatling-classes", type=pathlib.Path)
     parser.add_argument("--gatling-classpath", type=pathlib.Path)
     a = parser.parse_args()
     a.bt_binary = a.bt_binary.resolve()
+    a.bt_project = a.bt_project.resolve()
+    if not (a.bt_project / "breaktest.config.ts").is_file():
+        parser.error(f"{a.bt_project} has no breaktest.config.ts")
     if a.bt_workers is not None and a.bt_workers < 1:
         parser.error("bt-workers must be positive")
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
@@ -93,10 +99,11 @@ def main():
     if a.gatling_classpath:
         shutil.copy2(a.gatling_classpath, out / 'gatling-classpath.txt')
     (out / "metadata.json").write_text(json.dumps(metadata, indent=2))
-    artifacts = [a.bt_binary, ROOT / 'target/release/examples/mock_https', HERE / 'plan.yaml', HERE / 'k6.js', HERE / 'src/Users.java', HERE / 'run.py', out / 'payload.gz']
+    artifacts = [a.bt_binary, ROOT / 'target/release/examples/mock_https', a.bt_project / 'breaktest.config.ts', HERE / 'k6.js', HERE / 'src/Users.java', HERE / 'run.py', out / 'payload.gz']
     (out / 'sha256.json').write_text(json.dumps({str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in artifacts}, indent=2))
-    for source in ('k6.js', 'plan.yaml', 'run.py'):
+    for source in ('k6.js', 'run.py'):
         shutil.copy2(HERE / source, out / ('source-' + source))
+    shutil.copytree(a.bt_project, out / 'source-project')
     shutil.copy2(HERE / 'src/Users.java', out / 'Users.java')
     records = []
 
@@ -109,10 +116,8 @@ def main():
             classpath = f"{a.gatling_classes.resolve()}:{a.gatling_classpath.read_text().strip()}"
             return ["java", *JVM, f"-Dusers={a.users}", f"-Dseconds={a.seconds}", f"-Dramp={a.ramp}", f"-Dbase={base}",
                     "-cp", classpath, "io.gatling.app.Gatling", "-s", "Users", "-rf", str(out / f"{tag}-gatling"), "-nr"], env
-        plan = (HERE / "plan.yaml").read_text().replace("USERS", str(a.users)).replace("RAMP", f"{a.ramp}s").replace("SECONDS", f"{a.seconds}s")
-        path = out / f"{tag}.yaml"
-        path.write_text(plan)
-        cmd = [str(a.bt_binary), "run", str(path), "--test", "many", "--insecure", "--quiet", "--events"]
+        cmd = [str(a.bt_binary), "run", str(out / "source-project"), "--test", "many", "--users", str(a.users),
+               "--ramp-up", f"{a.ramp}s", "--duration", f"{a.seconds}s", "--insecure", "--quiet", "--events"]
         if a.bt_workers is not None:
             cmd += ["--workers", str(a.bt_workers)]
         return cmd, env

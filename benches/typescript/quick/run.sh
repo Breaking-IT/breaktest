@@ -1,5 +1,6 @@
 #!/bin/bash
-# usage: run.sh <bt binary> <plan> [label]  -> prints cpu µs/request
+# usage: run.sh <bt binary> <project dir or breaktest.config.ts> [label]  -> prints cpu µs/request
+# e.g. run.sh target/release/bt plans/cheap-fixed.ts cheap
 BT=$1; PLAN=$2
 OUT=$( { /usr/bin/time -l $BT --format json run $PLAN --test many --workers 2 --quiet > /tmp/claude-501/bt-cpu-out.jsonl; } 2>&1 )
 python3 - "$OUT" "$3" <<'PY'

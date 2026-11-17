@@ -1,3 +1,5 @@
+> Historical: written when bt had YAML plans; YAML support was removed on 2026-11-17.
+
 # WP9 / WP10 integration — 2026-11-11
 
 Base: `5be1110`. WP9 landed as `d505d87` and `b07a2db`; WP10 core as `e247226`,

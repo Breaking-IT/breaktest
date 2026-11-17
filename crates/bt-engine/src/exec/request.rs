@@ -44,12 +44,9 @@ pub(super) fn decode_text(bytes: &[u8], encoding: &'static encoding_rs::Encoding
     out
 }
 
-pub(super) fn render_json(user: &User<'_>, json: &Json) -> serde_json::Value {
+pub(super) fn render_json(json: &Json) -> &serde_json::Value {
     match json {
-        Json::Literal(value) => value.clone(),
-        Json::Text(tpl) => serde_json::Value::String(user.render(tpl)),
-        Json::Array(items) => serde_json::Value::Array(items.iter().map(|j| render_json(user, j)).collect()),
-        Json::Object(fields) => serde_json::Value::Object(fields.iter().map(|(k, j)| (k.clone(), render_json(user, j))).collect()),
+        Json::Literal(value) => value,
     }
 }
 
@@ -116,7 +113,7 @@ impl<'p> User<'p> {
         let body = match &request.body {
             Body::None => Bytes::new(),
             Body::Text(tpl) => Bytes::from(encode(self.render(&tpl))),
-            Body::Json(json) => Bytes::from(encode(render_json(self, json).to_string())),
+            Body::Json(json) => Bytes::from(encode(render_json(json).to_string())),
             Body::Form(fields) => {
                 let mut form = Vec::new();
                 for (key, value) in fields {
@@ -183,28 +180,8 @@ impl<'p> User<'p> {
         Ok(Prepared { header_names: request.header_names.clone(), route: request.route.clone(), response_timeout: request.timeout.unwrap_or(self.program.response_timeout), queued: Cell::new(Duration::ZERO), method: request.method.clone(), url, headers, body, keep_alive: request.keep_alive, connect_timeout: request.connect_timeout, version, credentials })
     }
 
-    /// Runs the `after` scripts. They see the verdict so far as `response.ok` and can change
-    /// it: `response.ok = false` fails the request, `response.ok = true` passes it whatever
-    /// the assertions found (JMeter's `prev.setSuccessful`).
-    fn after_scripts(&self, request: &Request, response: &Response, problems: Vec<String>) -> Vec<String> {
-        let verdict = RefCell::new(crate::script::Outcome::new(String::new(), problems.is_empty()));
-        let errors: Vec<String> = request.after.iter().filter_map(|id| self.script_with(*id, None, Some(response), Some(&verdict)).err()).collect();
-        let verdict = verdict.into_inner();
-        let mut out = match (verdict.ok_set, verdict.ok) {
-            (true, true) => Vec::new(),
-            (true, false) if problems.is_empty() => vec![verdict.message.unwrap_or_else(|| "an `after` script set response.ok = false".into())],
-            (true, false) => verdict.message.into_iter().chain(problems).collect(),
-            (false, _) => problems,
-        };
-        out.extend(errors);
-        out
-    }
-
-    pub(super) async fn request(&self, request: &Request, tx: Option<&Tx>) -> Result<(), Abort> {
-        self.request_with_hook(request, tx, None).await
-    }
-
-    /// The flow callback contributes to the verdict before recording; native-only YAML is unchanged.
+    /// Sends a flow's request; `hook` (the flow's part: its values, its `after`) contributes
+    /// to the verdict before the result is recorded.
     pub(super) async fn request_with_hook(
         &self,
         request: &Request,
@@ -231,40 +208,19 @@ impl<'p> User<'p> {
         // A validation run for the Studio keeps every response, to show it.
         let capture = self.verbose && self.recorder.borrow().json;
         let mut failed_elapsed = Duration::ZERO;
-        // `before` scripts that do not use `request` run first, as JMeter's PreProcessors run
-        // before their sampler is filled in: variables they set reach this request.
-        let (early, late) = request.before.split_at(request.fill_after);
-        let mut refused = early.iter().find_map(|id| self.script(*id, None, None).err());
-        if let Some(abort) = self.script_stop() {
-            return Err(abort);
-        }
         let outcome = match self.prepare(request) {
-            Ok(prepared) => {
-                // The rest can change the request that is about to be sent.
-                let prepared = RefCell::new(prepared);
-                if refused.is_none() {
-                    refused = late.iter().find_map(|id| self.script(*id, Some(&prepared), None).err());
-                }
-                // `stop.*()` in a `before` script: the request is not sent.
-                if let Some(abort) = self.script_stop() {
-                    return Err(abort);
-                }
-                let mut prepared = prepared.into_inner();
+            Ok(mut prepared) => {
                 // Extracting from or checking the request head needs it as sent.
                 let wire = request.needs_wire && !self.client.capture.get();
                 if wire {
                     self.client.capture.set(true);
                 }
-                let sent_request = refused.is_none();
                 let sending = Instant::now();
-                if flow_request && sent_request {
+                if flow_request {
                     cancellation.started = Some(sending);
                 }
-                let result = match refused {
-                    Some(error) => Err(error),
-                    None => self.client.send(&mut prepared, if request.needs_body || capture || request.response == Some(bt_plan::model::ResponsePolicy::Keep) { crate::http::BodyMode::Keep } else if request.response == Some(bt_plan::model::ResponsePolicy::KeepOnError) { crate::http::BodyMode::OnError } else { crate::http::BodyMode::Discard }, request.follow_redirects).await,
-                };
-                if sent_request { failed_elapsed = sending.elapsed().saturating_sub(prepared.queued.get()); }
+                let result = self.client.send(&mut prepared, if request.needs_body || capture || request.response == Some(bt_plan::model::ResponsePolicy::Keep) { crate::http::BodyMode::Keep } else if request.response == Some(bt_plan::model::ResponsePolicy::KeepOnError) { crate::http::BodyMode::OnError } else { crate::http::BodyMode::Discard }, request.follow_redirects).await;
+                failed_elapsed = sending.elapsed().saturating_sub(prepared.queued.get());
                 if wire {
                     self.client.capture.set(false);
                 }
@@ -279,9 +235,6 @@ impl<'p> User<'p> {
             Ok(mut response) => {
                 if let Some(stats) = response.stats.as_mut() { stats.finish_sample(wall_elapsed); }
                 let mut problems = self.evaluate(request, &response, elapsed, prepared.as_ref());
-                if !request.after.is_empty() {
-                    problems = self.after_scripts(request, &response, problems);
-                }
                 if let Some(hook) = hook.as_mut() {
                     let duration = hook(&response, &mut problems);
                     if let Some(duration) = duration {

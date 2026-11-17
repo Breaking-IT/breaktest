@@ -5,7 +5,7 @@ import type { Checked, OutlineNode } from "./backend.ts";
 export type SourceSpan = { start: number; end: number; revision: string };
 /** `unit` is what moves with the node when it is not the node itself: the branch around a
  *  single step of `vu.parallel`. */
-export type TypeScriptNode = OutlineNode & { source: SourceSpan; rec?: string; unit?: { start: number; end: number } };
+export type TypeScriptNode = OutlineNode & { source: SourceSpan; rec?: string; unit?: { start: number; end: number }; delay?: Delay };
 /** The request methods of `vu`; any other method is `vu.request("HEAD", …)`. */
 export const HTTP_METHODS = ["get", "post", "put", "patch", "delete"];
 export const isTypeScript = (file: string) => /\.[cm]?[jt]s$/.test(file);
@@ -57,6 +57,85 @@ function isRequestCall(node: ts.Node): node is ts.CallExpression {
   return ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression) && node.expression.expression.text === "vu"
     && (node.expression.name.text === "request" || HTTP_METHODS.includes(node.expression.name.text));
 }
+/** A pause as written in `vu.sleep(…)`: each bound is a duration text, a variable of the user
+ *  (`vu.vars.x`) or something that is only known when the test runs. */
+type Bound = { text: string } | { variable: string } | null;
+export type Delay = { shape: "fixed" | "random" | "gaussian"; bounds: Bound[] };
+const VARIABLE = /^vu\.vars(?:\.([A-Za-z_$][\w$]*)|\[\s*(?:"([^"\\]*)"|'([^'\\]*)')\s*\])$/;
+function boundOf(node: ts.Expression | undefined, root: ts.SourceFile): Bound {
+  if (!node) return null;
+  if (ts.isStringLiteralLike(node)) return { text: node.text };
+  const found = VARIABLE.exec(node.getText(root).trim());
+  const variable = found && (found[1] ?? found[2] ?? found[3]);
+  return variable ? { variable } : null;
+}
+function delayOf(argument: ts.Expression | undefined, root: ts.SourceFile): Delay {
+  if (argument && ts.isObjectLiteralExpression(argument) && argument.properties.length === 1) {
+    for (const shape of ["fixed", "random", "gaussian"] as const) {
+      const inner = value(argument, shape);
+      if (!inner) continue;
+      if (shape === "fixed") return { shape, bounds: [boundOf(inner, root)] };
+      return { shape, bounds: [boundOf(value(inner, "min"), root), boundOf(value(inner, "max"), root)] };
+    }
+  }
+  return { shape: "fixed", bounds: [boundOf(argument, root)] };
+}
+/** The seconds of a duration as the engine reads it: `500ms`, `5s`, `1.5m`, `1m30s`, `0`. */
+export function durationSeconds(text: string): number | null {
+  text = text.trim();
+  if (text === "0") return 0;
+  const parts = [...text.matchAll(/(\d+(?:\.\d+)?|\.\d+)\s*(ms|s|min|m|h)/g)];
+  if (!parts.length || parts.map(p => p[0].replace(/\s+/g, "")).join("") !== text.replace(/\s+/g, "")) return null;
+  const scale: Record<string, number> = { ms: 0.001, s: 1, m: 60, min: 60, h: 3600 };
+  return parts.reduce((sum, p) => sum + parseFloat(p[1]) * scale[p[2]], 0);
+}
+/** Two significant digits are enough to judge a pause: `8.9`, `18`, `750`. */
+const trim = (n: number) => String(n >= 10 ? Math.round(n) : Math.round(n * 10) / 10);
+/** A duration for the explorer: `750 ms`, `15 s`, `1.5 min`, `2 h`. */
+export function formatSeconds(seconds: number): string {
+  if (seconds < 1) return `${trim(seconds * 1000)} ms`;
+  if (seconds < 60) return `${trim(seconds)} s`;
+  if (seconds < 3600) return `${trim(seconds / 60)} min`;
+  return `${trim(seconds / 3600)} h`;
+}
+/** What the explorer shows beside a pause: the duration of a fixed one, `~` and the average of a random or gaussian one. A
+ *  bound that is not known without running the test gives `random` or `variable` instead of a guess. */
+export function delayDetail(delay: Delay, variables: Readonly<Record<string, string>>): string {
+  const seconds = delay.bounds.map(bound => {
+    const text = bound && ("text" in bound ? bound.text : variables[bound.variable]);
+    return text === undefined || text === null ? null : durationSeconds(text);
+  });
+  if (seconds.some(s => s === null)) return delay.shape === "fixed" ? "variable" : "random";
+  if (delay.shape === "fixed") return formatSeconds(seconds[0]!);
+  return `~${formatSeconds((seconds[0]! + seconds[1]!) / 2)}`;
+}
+/** The `variables` of the default profile of a `defineProject({ profiles })` in this file, as text. */
+export function projectVariables(text: string, file = "flow.ts"): Record<string, string> {
+  const root = parse(text, file), out: Record<string, string> = {};
+  for (const node of root.statements) {
+    const expr = ts.isExportAssignment(node) ? node.expression : ts.isVariableStatement(node) ? node.declarationList.declarations[0]?.initializer : undefined;
+    if (!expr || !ts.isCallExpression(expr) || name(expr.expression) !== "defineProject") continue;
+    const profiles = value(expr.arguments[0], "profiles");
+    if (!profiles || !ts.isObjectLiteralExpression(profiles)) continue;
+    const items = profiles.properties.filter(ts.isPropertyAssignment);
+    const chosen = items.find(defaultMark) ?? (items.length === 1 ? items[0] : undefined);
+    const variables = chosen && value(chosen.initializer, "variables");
+    if (variables && ts.isObjectLiteralExpression(variables)) for (const p of variables.properties) {
+      if (!ts.isPropertyAssignment(p) || !p.name || ts.isComputedPropertyName(p.name)) continue;
+      const v = p.initializer;
+      if (ts.isStringLiteralLike(v) || ts.isNumericLiteral(v)) out[name(p.name)] = v.text;
+    }
+  }
+  return out;
+}
+/** Sets the detail of every pause in the outline from the variables of the project. */
+export function resolveSleeps(nodes: OutlineNode[], variables: Readonly<Record<string, string>>): void {
+  for (const node of nodes) {
+    const delay = (node as TypeScriptNode).delay;
+    if (delay) node.detail = delayDetail(delay, variables);
+    resolveSleeps(node.children, variables);
+  }
+}
 export function typescriptOutline(text: string, file = "flow.ts"): Checked {
   const root = parse(text, file), revision = sourceRevision(text);
   const make = (node: ts.Node, kind: string, label: string, children: OutlineNode[] = [], detail = ""): TypeScriptNode => {
@@ -95,7 +174,9 @@ export function typescriptOutline(text: string, file = "flow.ts"): Checked {
             })
           : branches ? [make(branches, "code", "Computed branches")] : []);
       }
-      if (method === "sleep") return make(node, "think", `Sleep ${call.arguments[0]?.getText(root) ?? ""}`);
+      if (method === "sleep") {
+        const result = make(node, "think", "Sleep"); result.delay = delayOf(call.arguments[0], root); return result;
+      }
       if (method === "retry" || method === "background") return make(node, method, method, body(callback(call.arguments[1])));
     }
     if (call && ts.isIdentifier(call.expression)) return make(node, "call", call.expression.text, [], call.expression.text);
@@ -137,6 +218,7 @@ export function typescriptOutline(text: string, file = "flow.ts"): Checked {
     const pos = root.getLineAndCharacterOfPosition(d.start ?? 0);
     return { severity: "error" as const, code: `TS${d.code}`, message: ts.flattenDiagnosticMessageText(d.messageText, "\n"), file, line: pos.line + 1, column: pos.character + 1, path: "" };
   });
+  resolveSleeps(outline, projectVariables(text, file));
   return { name: file.split(/[\\/]/).at(-1) ?? null, diagnostics, outline, tests: outline.filter(n => n.kind === "test").map(n => [n.label, true]) };
 }
 /** Where a node of the outline is in the text the outline was made from. */
@@ -362,6 +444,34 @@ function withoutRecordings(root: ts.SourceFile, text: string, item: ts.Node): st
   let code = text.slice(base, item.end);
   for (const cut of cuts.sort((a, b) => b.start - a.start)) code = code.slice(0, cut.start - base) + code.slice(cut.end - base);
   return code;
+}
+/** Each `id` (or old `rec`) property written as a literal on a request call (`vu.get(…, { id })`),
+ *  in file order. */
+function requestIdProperties(root: ts.SourceFile): { id: string; object: ts.ObjectLiteralExpression; index: number }[] {
+  const out: { id: string; object: ts.ObjectLiteralExpression; index: number }[] = [];
+  const visit = (n: ts.Node) => {
+    if (ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.expression.getText(root) === "vu" && (n.expression.name.text === "request" || HTTP_METHODS.includes(n.expression.name.text))) {
+      for (const argument of n.arguments) if (ts.isObjectLiteralExpression(argument)) {
+        argument.properties.forEach((p, index) => { if (p.name && ["id", "rec"].includes(name(p.name)) && ts.isPropertyAssignment(p) && name(p.initializer)) out.push({ id: name(p.initializer), object: argument, index }); });
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(root);
+  return out;
+}
+/** The request ids (`id`, or the old `rec`) written in a TypeScript file, in order. */
+export function requestIds(text: string): string[] {
+  return requestIdProperties(parse(text, "flow.ts")).map((found) => found.id);
+}
+/** Takes the request id `id` off the requests of a TypeScript file that carry it; with `keepFirst`
+ *  the first of them keeps it. The text is returned as it was when nothing changes. */
+export function dropRequestId(text: string, id: string, keepFirst: boolean): string {
+  const found = requestIdProperties(parse(text, "flow.ts")).filter((f) => f.id === id).slice(keepFirst ? 1 : 0);
+  let next = text;
+  for (const cut of found.map((f) => propertyRange(text, f.object, f.index)).sort((a, b) => b.start - a.start)) next = next.slice(0, cut.start) + next.slice(cut.end);
+  if (next !== text && typescriptOutline(next).diagnostics.some((d) => d.severity === "error")) throw new Error("Taking the id off would produce invalid TypeScript; edit it in the code.");
+  return next;
 }
 const NOT_STEPS = ["flow", "fragment", "profile", "test", "file", "headerProfile"];
 function assertStep(node: OutlineNode, what: string) {

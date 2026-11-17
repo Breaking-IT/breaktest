@@ -24,7 +24,8 @@ mod script;
 mod workload;
 
 pub struct Imported {
-    pub yaml: String,
+    /// The converted plan, as data: what the TypeScript printer writes as a project.
+    pub plan: Value,
     /// Files to write next to the plan: data files, scripts.
     pub files: Vec<(String, Vec<u8>)>,
     pub report: Report,
@@ -558,11 +559,11 @@ pub fn convert(source: &Source, source_dir: Option<&Path>, name: &str) -> Import
     };
     let mut plan = converter.plan(&source.root, name);
     correlate::recorded(&mut plan, &source.recorded, &mut converter.report);
-    let yaml = format!("# Imported from a JMeter test plan. See import-report.json for what needs review.\n{}", bt_plan::write::yaml(&plan));
+    let text = serde_json::to_string(&plan).expect("json");
     let function = regex::Regex::new(r"\$\{__([A-Za-z0-9_]+)").expect("pattern");
     // `__jm__<loop>__idx` is a variable the plan sets, not a function left over.
-    for found in function.captures_iter(&yaml).filter(|found| !found[1].starts_with("jm__")) {
+    for found in function.captures_iter(&text).filter(|found| !found[1].starts_with("jm__")) {
         *converter.report.functions.entry(format!("__{}", &found[1])).or_default() += 1;
     }
-    Imported { yaml, files: converter.files, report: converter.report }
+    Imported { plan, files: converter.files, report: converter.report }
 }

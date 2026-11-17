@@ -1,3 +1,5 @@
+> Historical: written when bt had YAML plans; YAML support was removed on 2026-11-17.
+
 # WP10 agent interface — 2026-11-11
 
 > The original Ask AI launcher and proposal review described below have been replaced

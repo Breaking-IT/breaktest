@@ -1,6 +1,0 @@
-name: Browse
-steps:
-  - call: home
-  - request:
-      name: Products
-      path: /products

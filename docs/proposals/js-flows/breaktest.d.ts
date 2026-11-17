@@ -1,3 +1,4 @@
+// Historical: written when bt had YAML plans; YAML support was removed on 2026-11-17.
 // SKETCH: the typings the editor would see for `import ... from "breaktest"`.
 // Everything marked [Rust] runs in the engine; JS only holds a handle.
 

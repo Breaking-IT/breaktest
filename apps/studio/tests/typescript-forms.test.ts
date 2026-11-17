@@ -78,8 +78,8 @@ test("method, address, checks and extractors", () => {
 });
 
 test("pause, transaction and parallel", () => {
-  assert.deepEqual(step(source, "Sleep { random: { min: \"1s\", max: \"3s\" } }").data, { think: { random: { min: "1s", max: "3s" } } });
-  assert.ok(edit(source, "Sleep { random: { min: \"1s\", max: \"3s\" } }", (t) => { t.think = "2s"; }).includes('await vu.sleep("2s");'));
+  assert.deepEqual(step(source, "Sleep").data, { think: { random: { min: "1s", max: "3s" } } });
+  assert.ok(edit(source, "Sleep", (t) => { t.think = "2s"; }).includes('await vu.sleep("2s");'));
   assert.ok(edit(source, "Login", (t) => { t.name = "Sign in"; }).includes('vu.transaction("Sign in", async'));
   assert.throws(() => edit(source, "Login", (t) => { t.delay = "1s"; }), /no delay or pacing/);
   assert.ok(edit(source, "Parallel", (p) => { p.maxConcurrency = 2; }).includes("{ concurrency: 2 }"));
@@ -120,7 +120,7 @@ export default flow({ name: "Vars" }, async (vu) => {
     headers: { "x-session": '${vu.vars["session-id"]}', "x-csrf": "${vu.vars.csrf}" },
   });
   assert.equal(applyForm(plain, plain, get, read.yaml), plain);
-  const pause = nodes(plain).find((n) => n.label.startsWith("Sleep"));
+  const pause = nodes(plain).find((n) => n.label === "Sleep");
   const think = formModel(plain, pause)!;
   assert.deepEqual(parse(think.yaml).flows.flow.steps[0], { think: { random: { min: "${vu.vars.thinkMin}", max: "${vu.vars.thinkMax}" } } });
   assert.equal(applyForm(plain, plain, pause, think.yaml), plain);
@@ -205,4 +205,26 @@ export default flow({ name: "Layers" }, async (vu) => {
   assert.ok(applyForm(text, text, set, doc.toString()).includes(`const apiHeaders = { ...browserHeaders, "accept": "application/json" };\n`));
   // The request reads both sets, in order.
   assert.deepEqual(step(text, "GET /api/a").data.request, { path: "/api/a", useHeaders: ["fromHome", "apiHeaders"] });
+});
+
+test("a single check written as an object stays an object when the form edits it", async () => {
+  const { typescriptOutline } = await import("../src/lib/typescript-plan.ts");
+  const { formModel, applyForm } = await import("../src/lib/typescript-forms.ts");
+  const text = 'import { flow } from "breaktest";\nexport default flow({}, async (vu) => {\n    await vu.get("/x", { check: { status: 200 } });\n});\n';
+  const find = (nodes: any[]): any => nodes.map((n) => n.kind === "request" ? n : find(n.children)).find(Boolean);
+  const node = find(typescriptOutline(text).outline as any[]);
+  const yaml = formModel(text, node)!.yaml;
+  const one = applyForm(text, text, node, yaml.replace("status: 200", "status: 201"));
+  assert.ok(one.includes("check: { status: 201 }"), one);
+  const two = applyForm(text, text, node, yaml.replace("- status: 200", "- status: 200\n            - contains: ok"));
+  assert.ok(/check: \[/.test(two), two);
+});
+
+test("an extractor of all matches round-trips through the form", () => {
+  const rules = edit(source, "GET /a", (r) => { r.extract = { items: { jsonpath: "$.items[*].id", which: "all" } }; });
+  assert.ok(rules.includes('extract: { items: { jsonpath: "$.items[*].id", which: "all" } }'), rules);
+  assert.equal(typescriptOutline(rules).diagnostics.length, 0);
+  assert.deepEqual(step(rules, "GET /a").data.request.extract, { items: { jsonpath: "$.items[*].id", which: "all" } });
+  const again = edit(rules, "GET /a", (r) => { r.name = "A"; });
+  assert.deepEqual(step(again, "A").data.request.extract, { items: { jsonpath: "$.items[*].id", which: "all" } });
 });

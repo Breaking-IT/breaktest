@@ -1,3 +1,5 @@
+> Historical: written when bt had YAML plans; YAML support was removed on 2026-11-17.
+
 # Agent chat end-to-end verification — 2026-11-11
 
 Tested actual authenticated Codex CLI 0.166.0 and Claude Code 2.1.317 through

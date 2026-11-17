@@ -1,5 +1,12 @@
 # TypeScript implementation status
 
+> 2026-11-17: **YAML plans were removed.** TypeScript projects are the only format; `bt` refuses
+> a YAML plan (`unsupported-format`) and there is no converter. The rows and passages below that
+> speak of retaining YAML (TS-15, "their YAML references remain", "do not retire YAML") describe
+> the state before that decision; the YAML-relative performance numbers are recorded history. The
+> benchmark harnesses now run TypeScript projects only. Test and example counts below were taken
+> before the removal.
+
 This records implemented behaviour and remaining gates; it is not a blanket claim that the
 migration plan or all parity/performance requirements have passed. The
 [package status table](#work-package-status-snapshot) distinguishes
@@ -55,7 +62,7 @@ checks stay binding even where implementation advanced beyond an earlier phase g
 | TS-12 Producers | Recorder/HAR/curl/JMX structured output | Representative corpus round-trips, failures and unsupported-conversion coverage (2026-11-17: recorded output reads extracted values as `vu.vars` and uses header-set constants with no `after`; the 658-request recording converts; corpus coverage remains) |
 | TS-13 Studio completion | Structured editing and recording/result mapping available | Remaining workflows/forms and complete producer-to-validation acceptance (2026-11-17: explorer remove, duplicate and add step, and flow, test and profile forms added; "Disable" is refused; target validation remains) |
 | TS-14 Fixtures/docs | Maintained TS counterparts, type checks and updated user docs | Final fixture parity and API/documentation audit after runtime changes |
-| TS-15 YAML retirement | **On hold; YAML retained** | TS-09–14 acceptance plus runtime, Studio and performance gates |
+| TS-15 YAML retirement | **Done 2026-11-17 by the owner's decision**, with the acceptance gates (TS-09–14, runtime, Studio and performance) not all closed; they stay open | Open gates as listed in this page |
 | TS-F1 Browser Studio | Loopback server and browser transport implemented | Remaining desktop/agent workflows and browser parity |
 | TS-F2 k6 converter | Bounded converter implemented with explicit rejections | Broader supported-subset evidence; no general k6 compatibility claim |
 | TS-F3 Imported helpers | Optional bare `sleep()` helper deferred | Scope propagation evidence before adding convenience API |
@@ -178,7 +185,7 @@ of claiming general k6 parity. Converted JavaScript compatibility output uses `@
 the existing benchmark with post-request checks requires manual migration.
 
 Maintained shop/uploads/benchmark examples have TypeScript counterparts and strict type checks.
-Their YAML references remain for comparison. Native seeded sleep support has now been
+Their YAML references were deleted on 2026-11-17 (the examples are TypeScript only). Native seeded sleep support has now been
 implemented and verified against native seeded distributions; shop and benchmark examples
 use it for random think intervals. Ordinary JavaScript
 `Math.random()` remains outside the native plan seed and must not be described as reproducible
@@ -188,8 +195,7 @@ through it.
 
 A request option `id` is the stable identity of a request (`packages/breaktest/index.d.ts`); `rec` is its
 deprecated spelling, still read everywhere: the compiler pass lists both as changing options, the runtime
-(`exec/jsflow.rs`) takes `id` over `rec` when both are given, YAML reads `rec` through a serde alias
-(both on one request is an error). HAR/recorder output writes `id`, made from the request
+(`exec/jsflow.rs`) takes `id` over `rec` when both are given. HAR/recorder output writes `id`, made from the request
 (`api-csrf`, `post-api-orders`). `Project::duplicate_ids` warns, in `bt check`, about two request call
 sites with one literal id; Studio's outline check does the same. Validation samples keep their wire
 field `rec`.
@@ -197,7 +203,7 @@ field `rec`.
 ## Acceptance status
 
 The implementation is reviewable and runnable, but the full migration is **not yet accepted**.
-Do not retire YAML until the plan's gates pass. Remaining work includes arbitrary runtime
+YAML was retired on 2026-11-17 although the plan's gates had not all passed. Remaining work includes arbitrary runtime
 stack-trace mapping, broader producer/JMX parity, remaining Studio workflows,
 scheduler/allocation measurements and required Linux platform evidence. Benchmark
 results must be interpreted against the pre-agreed budgets, not used to waive them. The

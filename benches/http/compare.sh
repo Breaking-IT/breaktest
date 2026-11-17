@@ -5,8 +5,8 @@
 #   STUB_BIN=/path/to/dir/with/bench-stub-and-bench-loadgen benches/http/compare.sh
 #
 # Settings: USERS (1000), RATE requests/s in total (5000), DURATION seconds (30),
-# PROTOCOLS ("http https h2"), BENCH_PATH (/), BODY_BYTES (1024), PLAN (plan.yaml; plan-script.yaml
-# runs the IBAN script before every request).
+# PROTOCOLS ("http https h2"), BENCH_PATH (/), BODY_BYTES (1024), PROJECT (the TypeScript
+# project keepalive/; keepalive-script/ generates an IBAN header before every request).
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
@@ -18,7 +18,7 @@ DURATION=${DURATION:-30}
 PROTOCOLS=${PROTOCOLS:-"http https h2"}
 BENCH_PATH=${BENCH_PATH:-/}
 BODY_BYTES=${BODY_BYTES:-1024}
-PLAN=${PLAN:-$HERE/plan.yaml}
+PROJECT=${PROJECT:-$HERE/keepalive}
 PACING=$((USERS * 1000 / RATE))
 WORK=$(mktemp -d)
 
@@ -44,10 +44,9 @@ for protocol in $PROTOCOLS; do
         https) url="https://127.0.0.1:18443$BENCH_PATH"; version=1.1 ;;
         h2) url="https://127.0.0.1:18444$BENCH_PATH"; version=2 ;;
     esac
-    sed -e "s|URL|$url|" -e "s|VERSION|$version|" -e "s|USERS|$USERS|" -e "s|DURATION|$DURATION|" -e "s|PACING|$PACING|" "$PLAN" >"$WORK/plan.yaml"
-    cp "$HERE"/*.js "$WORK"/
-
-    timer "$BT" run "$WORK/plan.yaml" --test keepalive --insecure --quiet >"$WORK/bt.out" 2>"$WORK/bt.time"
+    timer "$BT" run "$PROJECT" --test keepalive --users "$USERS" --ramp-up 1s --duration "${DURATION}s" \
+        --param "URL=$url" --param "VERSION=$version" --param "PACING=${PACING}ms" \
+        --insecure --quiet >"$WORK/bt.out" 2>"$WORK/bt.time"
     requests=$(awk '/ requests in /{print $1}' "$WORK/bt.out")
     failed=$(awk '/ requests in /{print $7}' "$WORK/bt.out")
     set -- $(usage "$WORK/bt.time")

@@ -8,7 +8,7 @@ use tauri::menu::{IsMenuItem, Menu, MenuItem, MenuItemBuilder, PredefinedMenuIte
 use tauri::{AppHandle, Emitter, Manager, Wry};
 
 /// Items that need an open plan.
-const NEED_PLAN: [&str; 12] = ["close-project", "save", "save-all", "find-replace", "toggle-mode", "toggle-chat", "next-problem", "validate", "run", "csv-results", "inline-scripts", "palette"];
+const NEED_PLAN: [&str; 11] = ["close-project", "save", "save-all", "find-replace", "toggle-mode", "toggle-chat", "next-problem", "validate", "run", "csv-results", "palette"];
 
 #[derive(Default)]
 pub struct MenuState(Mutex<Option<Handles>>);
@@ -42,14 +42,14 @@ const SAVE: &[(&str, &str, Option<&str>)] = &[("save", "Save", Some("CmdOrCtrl+S
 const EDIT: &[(&str, &str, Option<&str>)] = &[("find-replace", "Search and Replace…", Some("CmdOrCtrl+Shift+F"))];
 const VIEW: &[(&str, &str, Option<&str>)] = &[
     ("palette", "Command Palette…", Some("CmdOrCtrl+K")),
-    ("toggle-mode", "Switch UI / YAML", Some("CmdOrCtrl+E")),
+    ("toggle-mode", "Switch UI / Code", Some("CmdOrCtrl+E")),
     ("toggle-chat", "Show or Hide Agent Chat", None),
     ("next-problem", "Go to Next Problem", None),
 ];
 const THEMES: &[(&str, &str, Option<&str>)] = &[("theme-system", "Follow the System", None), ("theme-light", "Light", None), ("theme-dark", "Dark", None)];
 const RUN: &[(&str, &str, Option<&str>)] = &[("validate", "Validate", Some("CmdOrCtrl+Enter")), ("run", "Run", Some("CmdOrCtrl+R")), ("stop", "Stop", Some("CmdOrCtrl+."))];
 const RUN_MORE: &[(&str, &str, Option<&str>)] = &[("csv-results", "Save Results as CSV…", None)];
-const TOOLS: &[(&str, &str, Option<&str>)] = &[("correlation-rules", "Correlation Rules…", None), ("inline-scripts", "Store All Scripts Inline", None), ("jmx-report", "Show JMX Import Report", None)];
+const TOOLS: &[(&str, &str, Option<&str>)] = &[("correlation-rules", "Correlation Rules…", None), ("jmx-report", "Show JMX Import Report", None)];
 const HELP: &[(&str, &str, Option<&str>)] = &[("shortcuts", "Keyboard Shortcuts", None)];
 
 fn items(app: &AppHandle, list: &[(&str, &str, Option<&str>)], all: &mut HashMap<String, MenuItem<Wry>>) -> tauri::Result<Vec<MenuItem<Wry>>> {

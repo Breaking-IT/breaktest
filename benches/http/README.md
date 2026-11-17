@@ -49,8 +49,10 @@ pinned cores for numbers to quote.
 
 ### With a script before every request
 
-`PLAN=benches/http/plan-script.yaml` runs the IBAN generator in a `before` hook of every
-request and sends the result as a header. 1000 users, 5000 requests/s:
+`PROJECT=benches/http/keepalive-script` runs the IBAN generator before every request and
+sends the result as a header (the default project, `keepalive/`, sends the bare GET). The
+measurements in this file were taken with the former YAML plans, the IBAN generator in a
+`before` hook; rerun before comparing new numbers with them. 1000 users, 5000 requests/s:
 
 | Protocol | CPU per request, no script | With script | Peak memory, no script | With script |
 |----------|---------------------------:|------------:|-----------------------:|------------:|
@@ -94,7 +96,7 @@ instead of 4 ms: creating the run in the store and registering with it take two 
 ### HTTP/3
 
 Against `cargo run --release -p bt-engine --example h3_server` (single-threaded, 1 KB
-responses), plan with `version: "3"`:
+responses), with HTTP version 3 (`--param VERSION=3`):
 
 | Users | Rate         | CPU per request | Peak memory |
 |------:|-------------:|----------------:|------------:|

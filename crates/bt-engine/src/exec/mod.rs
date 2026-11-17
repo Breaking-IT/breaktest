@@ -1,4 +1,4 @@
-//! Runs the steps of a flow for one virtual user.
+//! Runs a flow for one virtual user.
 
 use crate::http::{Client, Prepared, Response};
 use crate::metrics::{Kind, Recorder, Sample};
@@ -16,7 +16,6 @@ use std::time::{Duration, Instant};
 
 mod request;
 mod data;
-mod condition;
 mod flow;
 mod extract;
 mod assert;
@@ -35,12 +34,10 @@ pub use inspect::{Inspect, SNAPSHOTS};
 /// Why an iteration ends early.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Abort {
-    BreakLoop,
-    ContinueLoop,
     NextIteration,
     StopUser,
     StopTest,
-    /// A step inside a `retry` failed: the attempt ends. Never leaves its `retry`.
+    /// A request inside a `vu.retry` attempt failed: the attempt ends.
     FailedAttempt,
 }
 
@@ -65,10 +62,10 @@ pub struct User<'p> {
     /// The CSV files of the profile this user runs under; empty without any.
     pub profile_data: &'p [CsvSource],
     pub on_error: OnError,
-    /// Variables scripts created under names the plan does not use.
+    /// Variables template functions created under names the plan does not use.
     pub extra: RefCell<std::collections::HashMap<String, String>>,
-    /// The matches of the last `which: all` extraction per variable, so `forEach` gets them
-    /// whole even when one holds a newline. Empty (no allocation) unless the plan uses `all`.
+    /// The matches of the last `which: all` extraction per variable, so `vu.vars` gets them
+    /// whole even when one holds a newline. Empty (no allocation) unless a flow uses `all`.
     pub lists: RefCell<std::collections::HashMap<usize, Vec<String>>>,
     /// The worker thread's script engine, shared by its users.
     pub scripts: Option<Rc<RefCell<crate::script::Engine>>>,
@@ -83,11 +80,9 @@ pub struct User<'p> {
     pub script: Option<Box<crate::script::UserState>>,
     /// The user itself, for background branches to hold; set by [`Held`].
     pub me: std::rc::Weak<User<'p>>,
-    /// Background branches; `None` when the plan has no `background` step.
+    /// Background branches; `None` when the plan has no flow.
     pub background: Option<Box<Backgrounds<'p>>>,
-    /// Something failed in this iteration; noted only when the plan has `endIfFailed`.
-    pub failed: Cell<bool>,
-    /// PROTOTYPE: the user's object in an async JavaScript flow, kept across iterations.
+    /// The user's object in its flow (`vu`), kept across iterations.
     pub js_vu: RefCell<Option<v8::Global<v8::Object>>>,
     pub js_names: RefCell<std::collections::HashMap<usize,String>>,
     pub js_background_keys: RefCell<std::collections::HashMap<String,usize>>,
@@ -108,8 +103,6 @@ impl Seen<'_> {
         self.json.get_or_init(|| serde_json::from_str(&self.text).ok()).as_ref()
     }
 }
-
-type Step<'a> = Pin<Box<dyn Future<Output = Result<(), Abort>> + 'a>>;
 
 impl<'p> User<'p> {
     /// A validation run does not wait for think time, delays or pacing, unless asked to.
@@ -136,26 +129,14 @@ impl<'p> User<'p> {
             scripts,
             me: std::rc::Weak::new(),
             background: program.background.then(|| Box::new(Backgrounds::new())),
-            failed: Cell::new(false),
             js_vu: RefCell::new(None),
             js_names: RefCell::new(Default::default()),
             js_background_keys: RefCell::new(Default::default()),
         }
     }
 
-    /// Runs a script for this user.
-    fn script(&self, id: usize, request: Option<&RefCell<Prepared>>, response: Option<&Response>) -> Result<bool, String> {
-        self.script_with(id, request, response, None)
-    }
-
-    /// Runs a script for this user, with a sample or response verdict it may change.
-    fn script_with(&self, id: usize, request: Option<&RefCell<Prepared>>, response: Option<&Response>, result: Option<&RefCell<crate::script::Outcome>>) -> Result<bool, String> {
-        let engine = self.scripts.as_ref().ok_or("the plan has scripts but no script engine was started")?;
-        engine.borrow_mut().run(id, &self.script_call(request, response, result))
-    }
-
-    fn script_call<'a>(&'a self, request: Option<&'a RefCell<Prepared>>, response: Option<&'a Response>, result: Option<&'a RefCell<crate::script::Outcome>>) -> crate::script::Call<'a> {
-        crate::script::Call { params: Some(&self.program.params), vars: &self.vars, extra: &self.extra, slots: &self.program.slots, request, response, user: self.id, iteration: self.iteration.get(), verbose: self.verbose, client: Some(&self.client), result, state: self.script.as_deref() }
+    fn script_call(&self) -> crate::script::Call<'_> {
+        crate::script::Call { params: Some(&self.program.params), user: self.id, iteration: self.iteration.get(), verbose: self.verbose, client: Some(&self.client), state: self.script.as_deref() }
     }
 
     /// A `stop.*()` a script asked for, once.
@@ -165,13 +146,6 @@ impl<'p> User<'p> {
             crate::script::Stop::User => Abort::StopUser,
             crate::script::Stop::Test => Abort::StopTest,
         })
-    }
-
-    /// A script step or condition that failed is counted like a failed request, so it shows
-    /// in the results.
-    fn script_failed(&self, id: usize, error: &str, tx: Option<&Tx>) -> Result<(), Abort> {
-        let name = format!("script: {}", self.program.scripts[id].name);
-        self.execution_failed(&name, error, tx)
     }
 
     fn execution_failed(&self, name: &str, error: &str, tx: Option<&Tx>) -> Result<(), Abort> {
@@ -186,7 +160,7 @@ impl<'p> User<'p> {
         self.vars.borrow_mut()[slot] = Some(value);
     }
 
-    /// Fills in a template for this user: variables, function calls and expressions.
+    /// Fills in a template for this user: variables and function calls.
     pub(crate) fn render(&self, tpl: &Tpl) -> String {
         let mut out = String::new();
         self.render_into(tpl, &mut out);
@@ -207,23 +181,12 @@ impl<'p> User<'p> {
                         self.recorder.borrow_mut().record(&Sample { transaction_id: None, transaction_started: None, response_stats: None, source_path: None, kind: Kind::Request, name: "Template function", ok: false, elapsed: Duration::ZERO, latency: Duration::ZERO, connect: None, sent: 0, received: 0, status: 0, error: Some(&error), parent: None, detail: None });
                     }
                 }
-                Seg::Expr(id) => {
-                    let value = self.scripts.as_ref().ok_or_else(|| "the plan has expressions but no script engine was started".to_owned()).and_then(|engine| {
-                        engine.borrow_mut().value(*id, &self.script_call(None, None, None))
-                    });
-                    match value {
-                        Ok(text) => out.push_str(&text),
-                        // Counted as a failed step; the text gets nothing for it.
-                        Err(error) => drop(self.script_failed(*id, &error, None)),
-                    }
-                }
                 plain => Tpl::segment_into(plain, &self.vars.borrow(), &self.program.vars, out),
             }
         }
     }
 
-    /// Runs checks and extractors. Returns what failed, in the author's terms.
-    /// Runs the request's assertions and extractors; returns what is wrong, if anything.
+    /// Runs the request's extractors and checks; returns what is wrong, if anything.
     fn evaluate(&self, request: &Request, response: &Response, elapsed: Duration, prepared: Option<&Prepared>) -> Vec<String> {
         let seen = Seen { response, text: response_text(&response.body), json: std::cell::OnceCell::new(), elapsed, prepared };
         let mut problems = Vec::new();

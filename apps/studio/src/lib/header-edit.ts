@@ -3,7 +3,7 @@ import { writeYaml } from "./yaml-write.ts";
 export type HeaderEdit = {type:'add'} | {type:'remove'; name:string} | {type:'name'; name:string; value:string} | {type:'value'; name:string; value:string};
 export function editHeader(text: string, path: (string | number)[], action: HeaderEdit): string {
   const doc = parseDocument(text);
-  if (doc.errors.length) throw new Error('Fix the YAML syntax before editing headers.');
+  if (doc.errors.length) throw new Error('The form cannot be read. Select the step again.');
   if (!doc.hasIn(path)) doc.setIn(path, doc.createNode({}));
   const map = doc.getIn(path, true);
   if (!isMap(map)) throw new Error('Headers must be a name/value mapping.');

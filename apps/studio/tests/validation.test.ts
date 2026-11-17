@@ -194,7 +194,7 @@ test('a run reported whole (from the chat) replaces the results and keeps its nu
 
 test('the options survive a run and a clear; the plan and notice are patched in', () => {
   const state = emptyValidation({ onError: 'stop', thinkTime: true });
-  applyAction(state, { type: 'patch', fields: { planName: 'Shop', planPath: '/p/breaktest.yaml', notice: 'Fix 2 errors first' } });
+  applyAction(state, { type: 'patch', fields: { planName: 'Shop', planPath: '/p/breaktest.config.ts', notice: 'Fix 2 errors first' } });
   applyAction(state, { type: 'reset', phase: '', agent: false });
   assert.equal(state.notice, '', 'a run that starts clears why the last one did not');
   applyAction(state, { type: 'clear' });
@@ -266,7 +266,7 @@ const request = (index: number): Sample => sample({ name: `request ${index}`, st
 
 test('a detached window that takes a snapshot and then the actions has the same state as the main window', () => {
   const main = mainWindow();
-  main.dispatch({ type: 'patch', fields: { planName: 'Shop', planPath: '/p/plan.yaml' } });
+  main.dispatch({ type: 'patch', fields: { planName: 'Shop', planPath: '/p/plan.ts' } });
   main.dispatch({ type: 'reset', phase: 'Starting…', agent: false });
   main.dispatch({ type: 'events', events: engine().slice(0, 6) });
   // The window opens in the middle of the run.

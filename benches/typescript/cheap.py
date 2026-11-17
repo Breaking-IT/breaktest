@@ -1,14 +1,25 @@
 #!/usr/bin/env python3
-"""Cheap HTTP native/hooked pair, saturation/startup, optional 30-minute retention soak."""
+"""Cheap HTTP TypeScript cases (native checks, after() hook, body read, unpaced saturation),
+startup, and an optional 30-minute retention soak. Measures --binary alone, or compares it with
+--baseline (built from --baseline-revision) in alternating pairs."""
 import argparse, hashlib, json, os, pathlib, platform, resource, statistics, subprocess, time, urllib.request
-from run import cpu, sha, capture_source, add_yaml_baseline_arguments, comparison_setup, clock_discontinuity
+from run import cpu, sha, capture_source, add_baseline_arguments, comparison_setup, clock_discontinuity
 HERE=pathlib.Path(__file__).resolve().parent;ROOT=HERE.parents[1]
+def cheap_source(case,base,users,ramp,loops,pacing,hard_stop):
+    """The breaktest.config.ts of one cheap case: one GET of /data per iteration."""
+    hook=",after(r,s){if(r.status!==200)s.fail('status');}" if case=='hook' else ''
+    if case in ['body','soak']:hook=",response:'keep',after(r,s){if(r.text().length!==256)s.fail('body length');}"
+    # Continuously novel URLs challenge request-shape caches during the soak.
+    target="`/data/${vu.id}/${vu.iteration}`" if case=='soak' else "'/data'"
+    load=f',loops:{loops}'+(f",pacing:'{pacing}ms'" if pacing else '')
+    return f"import {{flow,defineProject}} from 'breaktest';export const main=flow({{name:'Main'}},async vu=>{{await vu.get({target},{{name:'GET',check:{{status:200}}{hook}}});}});export default defineProject({{profiles:{{local:{{http:{{baseUrl:'{base}',version:'1.1'}},cookies:false}}}},tests:{{many:{{duration:'{hard_stop}s',profile:'local',flows:[{{flow:main,stages:[{{users:{users},ramp:'{ramp}'}}]{load}}}]}}}}}});"
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--out',type=pathlib.Path,required=True);p.add_argument('--binary',type=pathlib.Path,default=ROOT/'target/release/bt');p.add_argument('--server',type=pathlib.Path,default=ROOT/'target/release/examples/bench_target')
     p.add_argument('--seconds',type=int,default=30);p.add_argument('--pairs',type=int,default=5);p.add_argument('--users',type=int,default=1000);p.add_argument('--workers',type=int,default=2);p.add_argument('--startup-runs',type=int,default=20);p.add_argument('--soak-seconds',type=int,default=0);p.add_argument('--cooldown',type=float,default=5)
-    p.add_argument('--soak-kind',choices=['both','yaml','typescript','baseline','current'],default='both');p.add_argument('--cases',nargs='*',choices=['native','hook','body','saturation'],default=['native','hook','body','saturation']);p.add_argument('--saturation-users',type=int,default=64);p.add_argument('--saturation-requests',type=int,default=500000)
-    add_yaml_baseline_arguments(p)
+    p.add_argument('--soak-kind',choices=['both','baseline','current'],default='both');p.add_argument('--cases',nargs='*',choices=['native','hook','body','saturation'],default=['native','hook','body','saturation']);p.add_argument('--saturation-users',type=int,default=64);p.add_argument('--saturation-requests',type=int,default=500000)
+    add_baseline_arguments(p)
     a=p.parse_args();variants,labels,comparison_metadata=comparison_setup(p,a)
     if a.soak_kind!='both' and a.soak_kind not in labels:p.error('--soak-kind must name a comparison label: '+', '.join(labels))
     out=a.out.resolve();out.mkdir(parents=True,exist_ok=False);binary=a.binary.resolve();server_bin=a.server.resolve();base='http://127.0.0.1:18080'
@@ -22,51 +33,17 @@ def main():
     metadata.update(comparison_metadata)
     metadata['gitStatus']=subprocess.check_output(['git','status','--short'],cwd=ROOT,text=True)
     metadata['harnessHashes']={name:sha(HERE/name) for name in ['cheap.py','run.py']}
-    metadata['planIdentity']='identical rendered YAML per case/pair' if a.yaml_baseline else 'matched frontend plans'
-    (out/'metadata.json').write_text(json.dumps(metadata,default=str,indent=2));capture_source(out);records=[];yaml_inputs={}
+    metadata['planIdentity']='identical rendered TypeScript per case/pair'
+    (out/'metadata.json').write_text(json.dumps(metadata,default=str,indent=2));capture_source(out);records=[];inputs={}
     log=open(out/'server.log','w');server=subprocess.Popen([str(server_bin),'--http','18080','--https','18444','--body','256','--threads','4'],stdout=log,stderr=subprocess.STDOUT)
     def measure(kind,case,index,seconds,users,pacing,warmup=False,loops=None):
         if loops is None: loops=max(1, __import__('math').ceil((a.saturation_requests//4 if warmup else a.saturation_requests)/users)) if case=='saturation' else seconds*10
         hard_stop=max(seconds+15,180) if case=='saturation' else (__import__('math').ceil(seconds*1.1)+15 if case=='soak' else seconds+15)
         ramp='2s' if pacing and users>1 else '0s'
-        tag=f'{case}-{index}-{kind}';run_dir=out/tag;run_dir.mkdir();before=stats();frontend=variants[kind]['frontend']
-        if frontend=='yaml':
-            hook="\n          after: [{script: {inline: 'if (response.status !== 200) response.ok = false;'}}]" if case=='hook' else ''
-            if case in ['body','soak']:hook="\n          after: [{script: {inline: 'if (response.body.length !== 256) response.ok = false;'}}]"
-            target='/data/${= vu.number}/${= vu.iteration}' if case=='soak' else '/data'
-            load=f'loops: {loops}'+(f', pacing: {pacing}ms' if pacing else '')
-            # loops:0 means unlimited in the native model; use stages without pacing for saturation.
-            if not pacing and loops is None:load=''
-            source=f'''version: 3
-name: Cheap HTTP
-profiles:
-  local:
-    http: {{baseUrl: '{base}', version: '1.1'}}
-    cookies: false
-tests:
-  many:
-    duration: {hard_stop}s
-    profile: local
-    flows:
-      - {{flow: main, stages: [{{users: {users}, ramp: {ramp}}}]{', '+load if load else ''}}}
-flows:
-  main:
-    steps:
-      - request:
-          name: GET
-          path: {target}
-          assert: [{{status: 200}}]{hook}
-'''
-            path=run_dir/'plan.yaml'
-        else:
-            hook=",after(r,s){if(r.status!==200)s.fail('status');}" if case=='hook' else ''
-            if case in ['body','soak']:hook=",response:'keep',after(r,s){if(r.text().length!==256)s.fail('body length');}"
-            # Continuously novel URLs challenge request-shape caches during the soak.
-            target="`/data/${vu.id}/${vu.iteration}`" if case=='soak' else "'/data'"
-            load=f',loops:{loops}'+(f",pacing:'{pacing}ms'" if pacing else '')
-            source=f"import {{flow,defineProject}} from 'breaktest';export const main=flow({{name:'Main'}},async vu=>{{await vu.get({target},{{name:'GET',check:{{status:200}}{hook}}});}});export default defineProject({{profiles:{{local:{{http:{{baseUrl:'{base}',version:'1.1'}},cookies:false}}}},tests:{{many:{{duration:'{hard_stop}s',profile:'local',flows:[{{flow:main,stages:[{{users:{users},ramp:'{ramp}'}}]{load}}}]}}}}}});"
-            path=run_dir/'breaktest.config.ts'
-        if a.yaml_baseline and yaml_inputs.setdefault((case,index,warmup),source)!=source:raise RuntimeError('YAML inputs differ within a revision pair')
+        tag=f'{case}-{index}-{kind}';run_dir=out/tag;run_dir.mkdir();before=stats()
+        source=cheap_source(case,base,users,ramp,loops,pacing,hard_stop)
+        path=run_dir/'breaktest.config.ts'
+        if inputs.setdefault((case,index,warmup),source)!=source:raise RuntimeError('TypeScript inputs differ within a pair')
         path.write_text(source);cmd=[str(variants[kind]['path']),'--format','json','run',str(path),'--test','many','--workers',str(a.workers),'--quiet'];(run_dir/'command.json').write_text(json.dumps(cmd))
         with open(run_dir/'stdout.jsonl','w') as stdout,open(run_dir/'stderr.txt','w') as stderr:
             child=subprocess.Popen(cmd,stdout=stdout,stderr=stderr);start=time.monotonic();wall_start=time.time();samples=[]
@@ -90,7 +67,7 @@ flows:
         summary=summaries[-1];after=stats();answered=after['requests']-before['requests']
         (run_dir/'audit.json').write_text(json.dumps({'before':before,'after':after,'expectedRequests':users*loops,'observedRequests':answered,'summaryRequests':summary['requests']},indent=2))
         assert summary['requests']==answered==users*loops and summary['errors']==0 and summary.get('scriptErrors',0)==0,(summary,answered,users*loops)
-        row={'case':case,'kind':kind,'frontend':frontend,'binarySha256':variants[kind]['sha256'],'revision':variants[kind]['revision'],'planSha256':sha(path),'index':index,'warmup':warmup,'requests':answered,'cpuUsPerRequest':(usage.ru_utime+usage.ru_stime)*1e6/answered,'cpuSeconds':usage.ru_utime+usage.ru_stime,'peakRssMiB':usage.ru_maxrss/(1024*1024 if platform.system()=='Darwin' else 1024),'averageRssMiB':statistics.mean([s['rssMiB'] for s in samples if s['seconds']>=min(5,seconds/2)] or [s['rssMiB'] for s in samples] or [usage.ru_maxrss/(1024*1024 if platform.system()=='Darwin' else 1024)]),'seconds':elapsed,'wallSeconds':time.time()-wall_start,'startupMs':summary.get('startupMs'),'summary':summary}
+        row={'case':case,'kind':kind,'binarySha256':variants[kind]['sha256'],'revision':variants[kind]['revision'],'planSha256':sha(path),'index':index,'warmup':warmup,'requests':answered,'cpuUsPerRequest':(usage.ru_utime+usage.ru_stime)*1e6/answered,'cpuSeconds':usage.ru_utime+usage.ru_stime,'peakRssMiB':usage.ru_maxrss/(1024*1024 if platform.system()=='Darwin' else 1024),'averageRssMiB':statistics.mean([s['rssMiB'] for s in samples if s['seconds']>=min(5,seconds/2)] or [s['rssMiB'] for s in samples] or [usage.ru_maxrss/(1024*1024 if platform.system()=='Darwin' else 1024)]),'seconds':elapsed,'wallSeconds':time.time()-wall_start,'startupMs':summary.get('startupMs'),'summary':summary}
         row['requestsPerSecond']=answered/summary['seconds']
         row['requestP99Ms']=max((v['p99Ms'] for v in summary['rows'] if v['kind']=='request'),default=0)
         if case=='soak':

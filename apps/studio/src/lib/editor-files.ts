@@ -1,4 +1,4 @@
-// The YAML editor keeps one editor state per file of a project, each with its own undo
+// The editor keeps one editor state per file of a project, each with its own undo
 // history: undo in a file never brings back text of the file that was in the editor before
 // it (the switch itself is no edit), and an edit made in another file is undone in that file.
 import type { ChangeSpec, EditorState } from "@codemirror/state";
@@ -20,4 +20,17 @@ export function switchFile(states: Map<string, EditorState>, from: string, curre
   if (!kept) return { state: create(text), change: null };
   const doc = kept.doc.toString();
   return { state: kept, change: doc === text ? null : textChange(doc, text) };
+}
+
+/** The indentation step a text uses (spaces), read from how its lines indent; 4 when it does not show. */
+export function indentWidth(text: string): number {
+  let previous = 0, best = 0, seen = 0;
+  for (const line of text.split("\n")) {
+    if (!line.trim() || /^\s*(\/\/|\*|\/\*)/.test(line)) continue;
+    const indent = line.match(/^ */)![0].length;
+    if (indent > previous && (!best || indent - previous < best)) best = indent - previous;
+    previous = indent;
+    if (++seen > 400) break;
+  }
+  return best >= 1 && best <= 8 ? best : 4;
 }

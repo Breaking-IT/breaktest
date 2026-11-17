@@ -126,12 +126,14 @@ fn the_proxy_records_http1_and_intercepted_http2_into_transactions() {
     assert_eq!(parsed.entries.len(), 3);
     assert_eq!(parsed.entries[2].url, format!("https://localhost:{tls_port}/api/token"));
     let converted = har::convert(&parsed, &har::Options::default());
-    assert_eq!(converted.transactions, 2, "{}", converted.yaml);
-    assert!(converted.yaml.contains("name: Open form") && converted.yaml.contains("name: Save"), "{}", converted.yaml);
+    let plan = &converted.plan;
+    assert_eq!(converted.transactions, 2, "{plan:#}");
+    let steps = plan["flows"]["recorded"]["steps"].as_array().unwrap();
+    assert_eq!(steps.iter().map(|t| t["transaction"]["name"].as_str().unwrap()).collect::<Vec<_>>(), ["Open form", "Save"]);
     // The recorded responses feed correlation, as for a HAR file.
-    assert!(converted.yaml.contains("_csrf: \"${spring_csrf_token}\""), "{}", converted.yaml);
+    assert!(plan.to_string().contains("\"_csrf\":\"${spring_csrf_token}\""), "{plan:#}");
     let dir = temp("plan");
-    let loaded = bt_plan::check_text(&dir.join("plan.yaml"), &converted.yaml);
+    let loaded = bt_plan::from_json(&dir.join("plan.json"), plan);
     assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
 
     // The authority is reused, not made again.

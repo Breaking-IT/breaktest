@@ -1,9 +1,19 @@
 use bt_recorder::curl;
+use serde_json::{Map, Value, json};
 use std::path::Path;
 
-fn errors(yaml: &str, dir: &Path) -> Vec<String> {
-    let loaded = bt_plan::check_text(&dir.join("plan.yaml"), yaml);
+fn errors(plan: &Value, dir: &Path) -> Vec<String> {
+    let loaded = bt_plan::from_json(&dir.join("plan.json"), plan);
     loaded.diagnostics.iter().filter(|d| d.severity == bt_plan::Severity::Error).map(|d| format!("{d}")).collect()
+}
+
+/// The requests of the converted plan, in order.
+fn requests(plan: &Value) -> Vec<&Map<String, Value>> {
+    plan["flows"]["recorded"]["steps"].as_array().unwrap().iter().flat_map(|t| t["transaction"]["steps"].as_array().unwrap()).map(|step| step["request"].as_object().unwrap()).collect()
+}
+
+fn http(plan: &Value) -> &Value {
+    &plan["profiles"]["recorded"]["http"]
 }
 
 fn temp(name: &str) -> std::path::PathBuf {
@@ -33,21 +43,25 @@ fn a_browser_copy_becomes_a_valid_plan() {
   --data-raw '{"item":7,"note":"${not_a_var}"}' \
   --compressed"#;
     let converted = curl::convert(command, &dir, "Order").unwrap();
-    let yaml = &converted.yaml;
-    assert_eq!(errors(yaml, &dir), Vec::<String>::new(), "{yaml}");
+    let plan = &converted.plan;
+    assert_eq!(errors(plan, &dir), Vec::<String>::new(), "{plan:#}");
     assert_eq!(converted.requests, 1);
-    assert!(yaml.starts_with("# Imported from a curl command."), "{yaml}");
-    assert!(yaml.contains("method: POST"), "{yaml}");
-    assert!(yaml.contains("baseUrl: https://shop.example.com"), "{yaml}");
-    assert!(yaml.contains("path: \"/api/orders?draft=1\""), "{yaml}");
-    assert!(yaml.contains("cookie: session=abc123; theme=dark"), "the cookie is sent as given: {yaml}");
-    assert!(yaml.contains("user-agent: Mozilla/5.0 Test") && yaml.contains("referer: https://shop.example.com/cart"), "{yaml}");
-    assert!(yaml.contains(r#"body: "{\"item\":7,\"note\":\"$${not_a_var}\"}""#), "{yaml}");
+    let request = requests(plan)[0];
+    assert_eq!(request["method"], "POST");
+    assert_eq!(request["path"], "/api/orders?draft=1");
+    let headers = &request["headers"];
+    assert_eq!(headers["cookie"], "session=abc123; theme=dark", "the cookie is sent as given: {plan:#}");
+    assert!(headers["user-agent"] == "Mozilla/5.0 Test" && headers["referer"] == "https://shop.example.com/cart", "{plan:#}");
+    assert_eq!(request["body"], r#"{"item":7,"note":"$${not_a_var}"}"#);
     // Redirects are not followed unless asked, so curl without -L writes nothing.
-    assert!(!yaml.contains("followRedirects"), "{yaml}");
+    assert!(!plan.to_string().contains("followRedirects"), "{plan:#}");
     // A curl command is not a recording: no request ids, and no name beside the path.
-    assert!(!yaml.contains("id:") && converted.recorded.is_empty(), "{yaml}");
-    assert!(!yaml.contains("name: /") && yaml.contains("version: 3\nname: Order\n\ntests:\n  recorded:\n    duration: 1h\n    flows:\n      - flow: recorded\n        loops: 1\n\nprofiles:\n  recorded:\n    default: true\n    http:\n      baseUrl: https://shop.example.com\n"), "{yaml}");
+    assert!(!request.contains_key("id") && converted.recorded.is_empty(), "{plan:#}");
+    assert!(!request.contains_key("name"), "{plan:#}");
+    assert_eq!(plan.as_object().unwrap().keys().collect::<Vec<_>>(), ["version", "name", "tests", "profiles", "flows"]);
+    assert!(plan["version"] == 3 && plan["name"] == "Order", "{plan:#}");
+    assert_eq!(plan["tests"], json!({"recorded": {"duration": "1h", "flows": [{"flow": "recorded", "loops": 1}]}}));
+    assert_eq!(plan["profiles"], json!({"recorded": {"default": true, "http": {"baseUrl": "https://shop.example.com"}}}));
     assert!(converted.notes.is_empty(), "{:?}", converted.notes);
 }
 
@@ -56,17 +70,19 @@ fn data_options_form_encode_and_join_as_curl_does() {
     let dir = temp("data");
     std::fs::write(dir.join("payload.txt"), "line1\nline2").unwrap();
     let converted = curl::convert("curl -d a=1 --data-urlencode 'b=x y&z' --data-urlencode =solo -d @payload.txt http://localhost:8080/form", &dir, "Form").unwrap();
-    let yaml = &converted.yaml;
-    assert_eq!(errors(yaml, &dir), Vec::<String>::new(), "{yaml}");
-    assert!(yaml.contains("form:"), "{yaml}");
-    assert!(yaml.contains("b: x y&z") || yaml.contains("b: \"x y&z\""), "{yaml}");
-    assert!(yaml.contains("line1line2"), "@file drops newlines for -d: {yaml}");
+    let plan = &converted.plan;
+    assert_eq!(errors(plan, &dir), Vec::<String>::new(), "{plan:#}");
+    let form = &requests(plan)[0]["body"]["form"];
+    assert_eq!(form["b"], "x y&z", "{plan:#}");
+    assert!(form.to_string().contains("line1line2"), "@file drops newlines for -d: {plan:#}");
 
     let get = curl::convert("curl -G -d q=shoes -d page=2 http://localhost/search", &dir, "Get").unwrap();
-    assert!(!get.yaml.contains("method:") && get.yaml.contains("q: shoes") && get.yaml.contains("page: \"2\""), "{}", get.yaml);
+    let request = requests(&get.plan)[0];
+    assert!(!request.contains_key("method") && request["query"] == json!({"q": "shoes", "page": "2"}), "{:#}", get.plan);
 
     let json = curl::convert(r#"curl --json '{"a":1}' http://localhost/api"#, &dir, "Json").unwrap();
-    assert!(json.yaml.contains("content-type: application/json") && json.yaml.contains("accept: application/json"), "{}", json.yaml);
+    let headers = &requests(&json.plan)[0]["headers"];
+    assert!(headers["content-type"] == "application/json" && headers["accept"] == "application/json", "{:#}", json.plan);
 }
 
 #[test]
@@ -74,15 +90,16 @@ fn multipart_forms_upload_files() {
     let dir = temp("multipart");
     std::fs::write(dir.join("photo.txt"), "PIXELS").unwrap();
     let converted = curl::convert("curl -F title=Holiday -F 'file=@photo.txt;type=text/plain' -F 'note=<photo.txt' https://upload.example.com/u", &dir, "Upload").unwrap();
-    let yaml = &converted.yaml;
+    let plan = &converted.plan;
     let plan_dir = temp("multipart-plan");
     for (path, bytes) in &converted.files {
         std::fs::create_dir_all(plan_dir.join(path).parent().unwrap()).unwrap();
         std::fs::write(plan_dir.join(path), bytes).unwrap();
     }
-    assert_eq!(errors(yaml, &plan_dir), Vec::<String>::new(), "{yaml}");
-    assert!(yaml.contains("multipart:") && yaml.contains("title: Holiday") && yaml.contains("note: PIXELS"), "{yaml}");
-    assert!(yaml.contains("file: files/photo.txt") && yaml.contains("contentType: text/plain"), "{yaml}");
+    assert_eq!(errors(plan, &plan_dir), Vec::<String>::new(), "{plan:#}");
+    let multipart = &requests(plan)[0]["body"]["multipart"];
+    assert!(multipart["fields"]["title"] == "Holiday" && multipart["fields"]["note"] == "PIXELS", "{plan:#}");
+    assert!(multipart["files"][0]["file"] == "files/photo.txt" && multipart["files"][0]["contentType"] == "text/plain", "{plan:#}");
     assert_eq!(converted.files, vec![("files/photo.txt".to_owned(), b"PIXELS".to_vec())]);
 }
 
@@ -93,20 +110,22 @@ fn connection_options_become_profile_settings() {
         --resolve api.example.com:443:127.0.0.1 --connect-timeout 2.5 --max-time 30 --http2 \
         --cert client.pem --key client.key -H 'X-Trace: 1' https://api.example.com/v1/items/9 -o /dev/null -w '%{http_code}'";
     let converted = curl::convert(command, &dir, "Api").unwrap();
-    let yaml = &converted.yaml;
-    assert!(yaml.contains("followRedirects: true"), "{yaml}");
-    assert!(yaml.contains("connectTimeout: 2500ms") && yaml.contains("responseTimeout: 30000ms"), "{yaml}");
-    assert!(yaml.contains("version: \"2\""), "{yaml}");
-    assert!(yaml.contains("proxy:\n        url: \"http://proxy.local:3128\"") || yaml.contains("proxy:\n        url: http://proxy.local:3128"), "{yaml}");
-    assert!(yaml.contains("username: bob") && yaml.contains("- internal") && yaml.contains("- .corp"), "{yaml}");
-    assert!(yaml.contains("api.example.com: 127.0.0.1"), "{yaml}");
-    assert!(yaml.contains("username: alice") && yaml.contains("password: s3cret") && yaml.contains("mechanism: digest"), "{yaml}");
-    assert!(yaml.contains("cert: client.pem") && yaml.contains("key: client.key"), "{yaml}");
-    assert!(yaml.contains("method: PUT") && yaml.contains("x-trace: \"1\""), "{yaml}");
+    let plan = &converted.plan;
+    let http = http(plan);
+    assert_eq!(http["followRedirects"], true, "{plan:#}");
+    assert!(http["connectTimeout"] == "2500ms" && http["responseTimeout"] == "30000ms", "{plan:#}");
+    assert_eq!(http["version"], "2");
+    assert_eq!(http["proxy"], json!({"url": "http://proxy.local:3128", "username": "bob", "password": "pw", "exclude": ["internal", ".corp"]}));
+    assert_eq!(http["hosts"], json!({"api.example.com": "127.0.0.1"}));
+    assert_eq!(http["auth"][0]["username"], "alice");
+    assert!(http["auth"][0]["password"] == "s3cret" && http["auth"][0]["mechanism"] == "digest", "{plan:#}");
+    assert_eq!(http["clientCertificate"], json!({"cert": "client.pem", "key": "client.key"}));
+    let request = requests(plan)[0];
+    assert!(request["method"] == "PUT" && request["headers"]["x-trace"] == "1", "{plan:#}");
     assert!(converted.notes.iter().any(|n| n.contains("--insecure")), "{:?}", converted.notes);
     // The certificate files do not exist here; everything else checks clean.
-    let other: Vec<_> = errors(yaml, &dir).into_iter().filter(|e| !e.contains("client.")).collect();
-    assert_eq!(other, Vec::<String>::new(), "{yaml}");
+    let other: Vec<_> = errors(plan, &dir).into_iter().filter(|e| !e.contains("client.")).collect();
+    assert_eq!(other, Vec::<String>::new(), "{plan:#}");
 }
 
 #[test]
@@ -116,10 +135,11 @@ fn several_commands_make_several_requests_and_others_are_reported() {
     let converted = curl::convert(text, &dir, "Many").unwrap();
     assert_eq!(converted.requests, 3);
     assert_eq!(converted.transactions, 1);
-    assert!(converted.yaml.contains("method: DELETE") && converted.yaml.contains("method: HEAD"));
+    let methods: Vec<&Value> = requests(&converted.plan).iter().filter_map(|r| r.get("method")).collect();
+    assert!(methods.contains(&&json!("DELETE")) && methods.contains(&&json!("HEAD")), "{:#}", converted.plan);
     assert!(converted.notes.iter().any(|n| n.contains("echo done")), "{:?}", converted.notes);
     assert!(converted.notes.iter().any(|n| n.contains("--frobnicate")), "{:?}", converted.notes);
-    assert_eq!(errors(&converted.yaml, &dir), Vec::<String>::new(), "{}", converted.yaml);
+    assert_eq!(errors(&converted.plan, &dir), Vec::<String>::new(), "{:#}", converted.plan);
     assert!(curl::convert("wget http://x", &dir, "x").is_err());
     assert!(curl::convert("curl -s", &dir, "x").is_err());
 }

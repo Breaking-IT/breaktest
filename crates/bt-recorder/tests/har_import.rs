@@ -1,5 +1,5 @@
 use bt_recorder::har::{self, Delay, Options, Uploads};
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
 fn entry(start: &str, time: f64, method: &str, url: &str, status: u16, extra: serde_json::Value) -> serde_json::Value {
     let mut entry = json!({
@@ -53,14 +53,38 @@ fn recording() -> String {
     .to_string()
 }
 
-fn check(yaml: &str, files: &[(String, Vec<u8>)]) -> Vec<String> {
-    let dir = std::env::temp_dir().join(format!("bt-har-{}-{}", std::process::id(), yaml.len()));
+/// The errors the checker finds in a converted plan, with its files beside it.
+fn check(plan: &Value, files: &[(String, Vec<u8>)]) -> Vec<String> {
+    let text = plan.to_string();
+    let dir = std::env::temp_dir().join(format!("bt-har-{}-{}", std::process::id(), text.len()));
     std::fs::create_dir_all(dir.join("files")).unwrap();
     for (path, bytes) in files {
         std::fs::write(dir.join(path), bytes).unwrap();
     }
-    let loaded = bt_plan::check_text(&dir.join("plan.yaml"), yaml);
+    let loaded = bt_plan::from_json(&dir.join("plan.json"), plan);
     loaded.diagnostics.iter().filter(|d| d.severity == bt_plan::Severity::Error).map(|d| format!("{d}")).collect()
+}
+
+/// Every request of the recorded flow, in order, through transactions and parallel steps.
+fn requests(plan: &Value) -> Vec<&Map<String, Value>> {
+    fn walk<'a>(steps: &'a Value, out: &mut Vec<&'a Map<String, Value>>) {
+        for step in steps.as_array().into_iter().flatten() {
+            if let Some(request) = step["request"].as_object() {
+                out.push(request);
+            }
+            for kind in ["transaction", "parallel"] {
+                walk(&step[kind]["steps"], out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(&plan["flows"]["recorded"]["steps"], &mut out);
+    out
+}
+
+/// The transactions of the recorded flow.
+fn transactions(plan: &Value) -> Vec<&Value> {
+    plan["flows"]["recorded"]["steps"].as_array().unwrap().iter().map(|step| &step["transaction"]).collect()
 }
 
 #[test]
@@ -77,57 +101,61 @@ fn the_recording_is_analysed_by_host() {
 fn a_recording_becomes_a_valid_plan() {
     let har = har::parse(&recording()).unwrap();
     let converted = har::convert(&har, &Options { name: "Shop recording".into(), ..Options::default() });
-    let yaml = &converted.yaml;
-    assert_eq!(check(yaml, &converted.files), Vec::<String>::new(), "{yaml}");
+    let plan = &converted.plan;
+    assert_eq!(check(plan, &converted.files), Vec::<String>::new(), "{plan:#}");
+    let text = plan.to_string();
 
     // Cached and WebSocket entries are left out and said so; the rest is kept.
-    assert_eq!((converted.requests, converted.transactions), (8, 2), "{yaml}");
+    assert_eq!((converted.requests, converted.transactions), (8, 2), "{plan:#}");
     assert_eq!(converted.notes.len(), 2, "{:?}", converted.notes);
     // Two transactions, split by the ten-second gap, with the recorded pause spread by 50%.
-    assert!(yaml.contains("name: 01_Transaction") && yaml.contains("name: 02_Transaction"));
-    assert!(yaml.contains("delay: {random: {min: 5000ms, max: 15000ms}}"), "{yaml}");
-    assert!(!yaml.contains("think:"), "delays belong to transactions: {yaml}");
-    for default in ["connectTimeout:", "responseTimeout:", "maxConcurrency:", "method: GET", "followRedirects:", "version: auto", "version: \"auto\"", "model:", "onError:", "enabled:", "defaults:", "workloads:"] {
-        assert!(!yaml.contains(default), "optional default {default} should be omitted: {yaml}");
+    let transactions = transactions(plan);
+    assert_eq!(transactions.iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(), ["01_Transaction", "02_Transaction"]);
+    assert_eq!(transactions[1]["delay"], json!({"random": {"min": "5000ms", "max": "15000ms"}}), "{plan:#}");
+    assert!(!text.contains("\"think\""), "delays belong to transactions: {plan:#}");
+    for default in ["connectTimeout", "responseTimeout", "maxConcurrency", "followRedirects", "version\":\"auto", "model", "onError", "enabled", "defaults", "workloads"] {
+        assert!(!text.contains(&format!("\"{default}")), "optional default {default} should be omitted: {plan:#}");
     }
-    // The written order: the test and the profile first, shared headers, the flow last.
-    let keys: Vec<String> = bt_plan::source::Source::parse(yaml).unwrap_or_else(|e| panic!("{}", e.message)).value.as_object().unwrap().keys().cloned().collect();
-    assert_eq!(keys, ["version", "name", "tests", "profiles", "shared", "flows"], "{yaml}");
-    assert!(yaml.contains("version: 3\n") && yaml.contains("tests:\n  recorded:\n    duration: 1h\n    flows:\n      - flow: recorded\n        loops: 1\n"), "{yaml}");
-    let loaded = bt_plan::check_text(std::path::Path::new("/tmp/har-timing.yaml"), yaml);
-    let plan = loaded.plan.clone().unwrap();
+    let all = requests(plan);
+    assert!(all.iter().all(|r| r.get("method") != Some(&json!("GET"))), "GET is the default: {plan:#}");
+    // The plan's order: the test and the profile first, shared headers, the flow last.
+    let keys: Vec<&String> = plan.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["version", "name", "tests", "profiles", "shared", "flows"], "{plan:#}");
+    assert_eq!(plan["version"], 3);
+    assert_eq!(plan["tests"], json!({"recorded": {"duration": "1h", "flows": [{"flow": "recorded", "loops": 1}]}}));
+    let loaded = bt_plan::from_json(std::path::Path::new("/tmp/har-timing.json"), plan);
+    let model = loaded.plan.clone().unwrap();
     // A request is named after its path, so no name is written; each carries the id of its
     // recorded exchange, and the ids lead back to the entries of the recording.
-    fn requests<'a>(steps: &'a [bt_plan::model::Step], out: &mut Vec<&'a bt_plan::model::Request>) {
+    fn model_requests<'a>(steps: &'a [bt_plan::model::Step], out: &mut Vec<&'a bt_plan::model::Request>) {
         use bt_plan::model::Step;
-        for step in steps { match step { Step::Request(r) => out.push(r), Step::Transaction(t) => requests(&t.steps, out), Step::Parallel(p) => requests(&p.steps, out), _ => {} } }
+        for step in steps { match step { Step::Request(r) => out.push(r), Step::Transaction(t) => model_requests(&t.steps, out), Step::Parallel(p) => model_requests(&p.steps, out), _ => {} } }
     }
-    let mut all = Vec::new();
-    requests(&plan.flows["recorded"].steps, &mut all);
-    assert_eq!(all.len(), 8);
-    assert!(all.iter().all(|r| r.name.is_none()), "{yaml}");
-    assert!(!yaml.contains("name: /"), "{yaml}");
-    let ids: Vec<&str> = all.iter().map(|r| r.id.as_deref().expect("id")).collect();
-    // An id is readable: lowercase letters, digits and `-`, no more than 32, never a bare number
-    // (which no YAML writer would leave unquoted: not the importer, and not `bt_plan::write::yaml`).
+    let mut decoded = Vec::new();
+    model_requests(&model.flows["recorded"].steps, &mut decoded);
+    assert_eq!(decoded.len(), 8);
+    assert!(decoded.iter().all(|r| r.name.is_none()), "{plan:#}");
+    assert!(all.iter().all(|r| !r.contains_key("name")), "{plan:#}");
+    let ids: Vec<&str> = all.iter().map(|r| r["id"].as_str().expect("id")).collect();
+    assert_eq!(decoded.iter().map(|r| r.id.as_deref().unwrap()).collect::<Vec<_>>(), ids);
+    // An id is readable: lowercase letters, digits and `-`, no more than 32, never a bare number.
     assert!(ids.iter().all(|id| !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && id.parse::<f64>().is_err()), "{ids:?}");
-    for id in &ids {
-        assert!(yaml.contains(&format!("    id: {id}\n")), "{id} is not written bare: {yaml}");
-        assert_eq!(bt_plan::write::yaml(&serde_json::json!({ "id": id })).trim_end(), format!("id: {id}"));
-    }
     // `id` comes after the target, the query and the header sets, before everything else.
-    let lines: Vec<&str> = yaml.lines().map(str::trim_start).collect();
-    for (at, _) in lines.iter().enumerate().filter(|(_, line)| line.starts_with("id: ")) {
-        assert_eq!(lines[at - 1], "useHeaders: [browser-headers]", "{yaml}");
-        let rest = lines[at + 1..].iter().take_while(|line| !line.starts_with("- "));
-        assert!(rest.clone().all(|line| !["query:", "path:", "url:", "method:", "name:"].iter().any(|key| line.starts_with(key))), "{yaml}");
+    for request in &all {
+        let keys: Vec<&str> = request.keys().map(String::as_str).collect();
+        let at = keys.iter().position(|key| *key == "id").unwrap();
+        assert_eq!(keys[at - 1], "useHeaders", "{keys:?}");
+        assert_eq!(request["useHeaders"], json!(["browser-headers"]));
+        assert!(keys[at + 1..].iter().all(|key| !["query", "path", "url", "method", "name"].contains(key)), "{keys:?}");
     }
-    assert!(yaml.contains("query:\n                        category: shoes\n                        page: \"1\"\n                      useHeaders: [browser-headers]\n                      id: "), "the query comes before `id`: {yaml}");
+    let products = all.iter().find(|r| r["path"] == "/api/products").unwrap();
+    assert_eq!(products.keys().map(String::as_str).collect::<Vec<_>>(), ["path", "query", "useHeaders", "id"], "the query comes before `id`");
+    assert_eq!(products["query"], json!({"category": "shoes", "page": "1"}));
     assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), 8, "{ids:?}");
     // Readable: made from the request, `/` is `home`, a taken id gets `-2`.
     assert_eq!(ids, ["home", "home-2", "api-products", "app", "post-login", "api-missing", "post-upload", "post-api-orders"]);
     assert_eq!(converted.recorded.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ids);
-    for ((_, index), request) in converted.recorded.iter().zip(&all) {
+    for ((_, index), request) in converted.recorded.iter().zip(&decoded) {
         let recorded = &har.entries.iter().find(|e| e.index == *index).expect("entry").url;
         let path = request.path.as_deref().or(request.url.as_deref()).unwrap();
         assert!(recorded.contains(path.split('?').next().unwrap()), "{recorded} is not {path}");
@@ -143,28 +171,31 @@ fn a_recording_becomes_a_valid_plan() {
     assert!(again.recorded.iter().all(|(id, _)| !in_use.contains(id)), "{:?}", again.recorded);
     assert_eq!(again.recorded.iter().map(|(id, _)| id).collect::<std::collections::HashSet<_>>().len(), 8);
     assert_eq!(again.recorded.iter().map(|(_, index)| index).collect::<Vec<_>>(), converted.recorded.iter().map(|(_, index)| index).collect::<Vec<_>>());
-    let transactions = &plan.flows["recorded"].steps;
-    assert!(matches!(&transactions[0], bt_plan::model::Step::Transaction(t) if t.delay.is_none()));
-    assert!(matches!(&transactions[1], bt_plan::model::Step::Transaction(t) if t.delay.is_some()));
+    let steps = &model.flows["recorded"].steps;
+    assert!(matches!(&steps[0], bt_plan::model::Step::Transaction(t) if t.delay.is_none()));
+    assert!(matches!(&steps[1], bt_plan::model::Step::Transaction(t) if t.delay.is_some()));
     // The redirect target starts on its own; the two overlapping requests are parallel.
-    assert_eq!(yaml.matches("- parallel:").count(), 1, "{yaml}");
+    assert_eq!(text.matches("\"parallel\"").count(), 1, "{plan:#}");
     // Shared headers become explicitly applied groups, names in lowercase; Host, Cookie and
     // pseudo-headers are dropped.
-    assert!(yaml.contains("shared:\n  headers:\n    browser-headers:\n      accept: \"*/*\"\n      user-agent: Recorder/1.0\n"), "{yaml}");
-    // Header set names are written on one line.
-    assert!(yaml.contains("useHeaders: [browser-headers]") && !yaml.contains("useHeaders:\n"), "{yaml}");
-    assert!(!yaml.contains("Cookie") && !yaml.contains("authority") && !yaml.contains("Host:"), "{yaml}");
+    assert_eq!(plan["shared"], json!({"headers": {"browser-headers": {"accept": "*/*", "user-agent": "Recorder/1.0"}}}));
+    assert_eq!(plan["shared"]["headers"]["browser-headers"].as_object().unwrap().keys().collect::<Vec<_>>(), ["accept", "user-agent"]);
+    let lower = text.to_ascii_lowercase();
+    assert!(!lower.contains("cookie") && !lower.contains("authority") && !lower.contains("\"host\""), "{plan:#}");
     // The main origin is the base URL; the other host keeps its full URL.
-    assert!(yaml.contains("profiles:\n  recorded:\n    default: true\n    http:\n      baseUrl: https://shop.example.com\n") && yaml.contains("url: https://cdn.example.net/app.js"), "{yaml}");
+    assert_eq!(plan["profiles"], json!({"recorded": {"default": true, "http": {"baseUrl": "https://shop.example.com"}}}));
+    assert!(all.iter().any(|r| r.get("url") == Some(&json!("https://cdn.example.net/app.js"))), "{plan:#}");
     // Query parameters of a GET become a table; a POST keeps them in the path.
-    assert!(yaml.contains("query:\n") && yaml.contains("category: shoes") && yaml.contains("path: \"/login?next=%2Fhome\""), "{yaml}");
+    assert!(all.iter().any(|r| r.get("path") == Some(&json!("/login?next=%2Fhome")) && !r.contains_key("query")), "{plan:#}");
     // Form, upload and raw bodies; recorded `${` is not a variable.
-    assert!(yaml.contains("form:\n") && yaml.contains("note: \"costs $5 $${not_a_var}\""), "{yaml}");
-    assert!(yaml.contains("multipart:") && yaml.contains("file: files/my_photo.png") && yaml.contains("contentType: image/png"), "{yaml}");
+    let bodies: Vec<&Value> = all.iter().filter_map(|r| r.get("body")).collect();
+    assert_eq!(bodies[0], &json!({"form": {"user": "anna", "note": "costs $5 $${not_a_var}"}}));
+    assert_eq!(bodies[1], &json!({"multipart": {"fields": {"title": "My photo"}, "files": [{"name": "photo", "file": "files/my_photo.png", "filename": "my photo.png", "contentType": "image/png"}]}}));
     assert_eq!(converted.files, vec![("files/my_photo.png".to_owned(), b"PNGDATA".to_vec())]);
-    assert!(yaml.contains(r#"body: "{\"item\": 7, \"note\": \"a: b\"}""#), "{yaml}");
+    assert_eq!(bodies[2], &json!("{\"item\": 7, \"note\": \"a: b\"}"));
     // The recorded 404 is accepted rather than failing every run.
-    assert!(yaml.contains("assert:\n") && yaml.contains("- status: 404"), "{yaml}");
+    let asserts: Vec<&Value> = all.iter().filter_map(|r| r.get("assert")).collect();
+    assert_eq!(asserts, [&json!([{"status": 404}])], "{plan:#}");
 }
 
 #[test]
@@ -172,20 +203,22 @@ fn options_change_hosts_names_pauses_and_uploads() {
     let har = har::parse(&recording()).unwrap();
     let options = Options { hosts: Some(vec!["shop.example.com".into()]), add_index: true, ignore_errors: false, idle_seconds: 60, delay: Delay::Gaussian { min_ms: 1000, max_ms: 3000 }, uploads: Uploads::ReferenceOnly, ..Options::default() };
     let converted = har::convert(&har, &options);
-    let yaml = &converted.yaml;
-    assert!(!yaml.contains("cdn.example.net") && !yaml.contains("- status: 404"), "{yaml}");
-    assert!(yaml.contains("name: /home-002") && yaml.contains("name: /-001"), "{yaml}");
+    let plan = &converted.plan;
+    let text = plan.to_string();
+    assert!(!text.contains("cdn.example.net") && !text.contains("\"assert\""), "{plan:#}");
+    let names: Vec<&str> = requests(plan).iter().filter_map(|r| r.get("name").and_then(Value::as_str)).collect();
+    assert!(names.contains(&"/home-002") && names.contains(&"/-001"), "{names:?}");
     // One transaction with a 60 s idle limit, so no pause is written at all.
     assert_eq!(converted.transactions, 1);
-    assert!(!yaml.contains("think:"));
+    assert!(!text.contains("\"think\"") && !text.contains("\"delay\""), "{plan:#}");
     assert!(converted.files.is_empty());
     assert!(converted.notes.iter().any(|n| n.contains("files/my_photo.png")), "{:?}", converted.notes);
 
     let fixed = har::convert(&har, &Options { delay: Delay::Fixed { ms: 2000 }, ..Options::default() });
-    assert!(fixed.yaml.contains("delay: 2000ms"));
+    assert_eq!(transactions(&fixed.plan)[1]["delay"], "2000ms");
     let gaussian = har::convert(&har, &Options { delay: Delay::Gaussian { min_ms: 1000, max_ms: 3000 }, ..Options::default() });
-    assert!(gaussian.yaml.contains("delay: {gaussian: {min: 1000ms, max: 3000ms}}"));
-    assert_eq!(check(&gaussian.yaml, &gaussian.files), Vec::<String>::new());
+    assert_eq!(transactions(&gaussian.plan)[1]["delay"], json!({"gaussian": {"min": "1000ms", "max": "3000ms"}}));
+    assert_eq!(check(&gaussian.plan, &gaussian.files), Vec::<String>::new());
 }
 
 fn think_plan(delay: Delay, names: Option<har::ThinkVariables>) -> har::Converted {
@@ -194,39 +227,43 @@ fn think_plan(delay: Delay, names: Option<har::ThinkVariables>) -> har::Converte
     har::convert(&har::parse(&recording()).unwrap(), &options)
 }
 
-fn profile_variables(yaml: &str) -> serde_json::Value {
-    bt_plan::source::Source::parse(yaml).ok().unwrap().value["profiles"]["recorded"]["variables"].clone()
+fn profile_variables(plan: &Value) -> Value {
+    plan["profiles"]["recorded"]["variables"].clone()
+}
+
+fn delay(converted: &har::Converted) -> Value {
+    transactions(&converted.plan)[1]["delay"].clone()
 }
 
 #[test]
 fn think_time_variables_replace_the_numbers_and_are_defined_in_the_profile() {
     let random = think_plan(Delay::Random { min_ms: 5000, max_ms: 25000 }, Some(Default::default()));
     assert_eq!(random.transactions, 2);
-    assert!(random.yaml.contains("delay: {random: {min: \"${thinkMin}\", max: \"${thinkMax}\"}}"), "{}", random.yaml);
-    assert!(!random.yaml.contains("5000ms"), "{}", random.yaml);
-    assert_eq!(profile_variables(&random.yaml), json!({"thinkMin": "5s", "thinkMax": "25s"}));
+    assert_eq!(delay(&random), json!({"random": {"min": "${thinkMin}", "max": "${thinkMax}"}}));
+    assert!(!random.plan.to_string().contains("5000ms"), "{:#}", random.plan);
+    assert_eq!(profile_variables(&random.plan), json!({"thinkMin": "5s", "thinkMax": "25s"}));
     assert_eq!(random.variables, vec![("thinkMin".to_owned(), "5s".to_owned()), ("thinkMax".to_owned(), "25s".to_owned())]);
-    assert_eq!(check(&random.yaml, &random.files), Vec::<String>::new());
-    // Parsed back: the template form of a random delay.
-    let plan = bt_plan::check_text(&std::env::temp_dir().join("think-random.yaml"), &random.yaml).plan.unwrap();
+    assert_eq!(check(&random.plan, &random.files), Vec::<String>::new());
+    // Decoded: the template form of a random delay.
+    let plan = bt_plan::from_json(&std::env::temp_dir().join("think-random.json"), &random.plan).plan.unwrap();
     assert!(matches!(&plan.flows["recorded"].steps[1], bt_plan::model::Step::Transaction(t) if matches!(&t.delay, Some(bt_plan::model::Think::Dynamic(bt_plan::model::DynamicDelay::Random(_))))));
 
     let gaussian = think_plan(Delay::Gaussian { min_ms: 1500, max_ms: 4000 }, Some(har::ThinkVariables { min: "pause.short".into(), max: "pause_long".into(), ..Default::default() }));
-    assert!(gaussian.yaml.contains("delay: {gaussian: {min: \"${pause.short}\", max: \"${pause_long}\"}}"), "{}", gaussian.yaml);
-    assert_eq!(profile_variables(&gaussian.yaml), json!({"pause.short": "1500ms", "pause_long": "4s"}));
-    assert_eq!(check(&gaussian.yaml, &gaussian.files), Vec::<String>::new());
+    assert_eq!(delay(&gaussian), json!({"gaussian": {"min": "${pause.short}", "max": "${pause_long}"}}));
+    assert_eq!(profile_variables(&gaussian.plan), json!({"pause.short": "1500ms", "pause_long": "4s"}));
+    assert_eq!(check(&gaussian.plan, &gaussian.files), Vec::<String>::new());
 
     let fixed = think_plan(Delay::Fixed { ms: 2000 }, Some(Default::default()));
-    assert!(fixed.yaml.contains("delay: \"${thinkTime}\""), "{}", fixed.yaml);
-    assert_eq!(profile_variables(&fixed.yaml), json!({"thinkTime": "2s"}));
-    assert_eq!(check(&fixed.yaml, &fixed.files), Vec::<String>::new());
+    assert_eq!(delay(&fixed), json!("${thinkTime}"));
+    assert_eq!(profile_variables(&fixed.plan), json!({"thinkTime": "2s"}));
+    assert_eq!(check(&fixed.plan, &fixed.files), Vec::<String>::new());
     let custom = think_plan(Delay::Fixed { ms: 750 }, Some(har::ThinkVariables { fixed: "wait".into(), ..Default::default() }));
-    assert!(custom.yaml.contains("delay: \"${wait}\"") && profile_variables(&custom.yaml) == json!({"wait": "750ms"}), "{}", custom.yaml);
+    assert!(delay(&custom) == json!("${wait}") && profile_variables(&custom.plan) == json!({"wait": "750ms"}), "{:#}", custom.plan);
     assert!(random.notes.iter().any(|n| n.contains("`thinkMin` (5s) and `thinkMax` (25s)")), "{:?}", random.notes);
 
     // Without the option nothing changes: numbers in the transactions, no variables.
     let plain = think_plan(Delay::Random { min_ms: 5000, max_ms: 25000 }, None);
-    assert!(plain.yaml.contains("min: 5000ms") && !plain.yaml.contains("variables:") && plain.variables.is_empty());
+    assert!(delay(&plain)["random"]["min"] == "5000ms" && profile_variables(&plain.plan).is_null() && plain.variables.is_empty());
 }
 
 #[test]
@@ -234,7 +271,7 @@ fn a_single_transaction_has_no_pause_and_so_no_variables() {
     let options = Options { delay: Delay::Random { min_ms: 1000, max_ms: 2000 }, think_variables: Some(Default::default()), idle_seconds: 60, ..Options::default() };
     let converted = har::convert(&har::parse(&recording()).unwrap(), &options);
     assert_eq!(converted.transactions, 1);
-    assert!(!converted.yaml.contains("variables:") && converted.variables.is_empty());
+    assert!(profile_variables(&converted.plan).is_null() && converted.variables.is_empty());
     assert!(converted.notes.iter().any(|n| n.contains("single transaction")), "{:?}", converted.notes);
 }
 
@@ -290,7 +327,7 @@ fn recorder_markers_decide_the_transactions() {
     .to_string();
     let converted = har::convert(&har::parse(&json).unwrap(), &Options::default());
     assert_eq!(converted.transactions, 2);
-    assert!(converted.yaml.contains("name: Open shop") && converted.yaml.contains("name: Search"), "{}", converted.yaml);
+    assert_eq!(transactions(&converted.plan).iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(), ["Open shop", "Search"]);
 }
 
 #[test]
@@ -305,7 +342,7 @@ fn header_groups_preserve_each_recorded_request_including_preflights() {
     }
     let recording=json!({"log":{"entries":entries}}).to_string();
     let converted=har::convert(&har::parse(&recording).unwrap(),&Options::default());
-    let loaded=bt_plan::check_text(std::path::Path::new("/tmp/header-groups.yaml"),&converted.yaml);
+    let loaded=bt_plan::from_json(std::path::Path::new("/tmp/header-groups.json"),&converted.plan);
     assert!(!loaded.has_errors(),"{:?}",loaded.diagnostics);
     let plan=loaded.plan.unwrap();
     assert!(plan.profiles["recorded"].headers.is_empty());
@@ -341,14 +378,19 @@ fn sec_fetch_headers_are_kept_unless_switched_off() {
     let parsed = har::parse(&recording).unwrap();
     assert!(Options::default().include_sec_fetch);
     let kept = har::convert(&parsed, &Options::default());
+    let headers = |converted: &har::Converted| -> Vec<String> {
+        let mut names: Vec<String> = converted.plan["shared"]["headers"].as_object().into_iter().flatten().flat_map(|(_, set)| set.as_object().unwrap().keys().cloned()).collect();
+        names.extend(requests(&converted.plan).iter().filter_map(|r| r.get("headers")).flat_map(|h| h.as_object().unwrap().keys().cloned()));
+        names
+    };
     for header in ["Sec-Fetch-Mode", "sec-fetch-site", "Sec-Fetch-Dest"] {
-        assert!(kept.yaml.to_ascii_lowercase().contains(&header.to_ascii_lowercase()), "{header}: {}", kept.yaml);
+        assert!(headers(&kept).contains(&header.to_ascii_lowercase()), "{header}: {:#}", kept.plan);
     }
     let dropped = har::convert(&parsed, &Options { include_sec_fetch: false, ..Options::default() });
-    assert!(!dropped.yaml.to_ascii_lowercase().contains("sec-fetch"), "{}", dropped.yaml);
+    assert!(!dropped.plan.to_string().to_ascii_lowercase().contains("sec-fetch"), "{:#}", dropped.plan);
     // Only sec-fetch-* goes; other client hints and the rest stay.
-    assert!(dropped.yaml.contains("sec-ch-ua-mobile") && dropped.yaml.contains("accept"), "{}", dropped.yaml);
-    assert_eq!(check(&dropped.yaml, &dropped.files), Vec::<String>::new());
+    assert!(headers(&dropped).contains(&"sec-ch-ua-mobile".to_owned()) && headers(&dropped).contains(&"accept".to_owned()), "{:#}", dropped.plan);
+    assert_eq!(check(&dropped.plan, &dropped.files), Vec::<String>::new());
     // The option arrives from the wizard as `includeSecFetch`, and is on when absent.
     let from_wizard: Options = serde_json::from_value(json!({"includeSecFetch": false})).unwrap();
     assert!(!from_wizard.include_sec_fetch);

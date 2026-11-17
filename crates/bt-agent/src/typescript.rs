@@ -1,4 +1,5 @@
-//! The agent server for a TypeScript project (`breaktest.config.ts` and its modules).
+//! The guide and tools of the agent server for a TypeScript project (`breaktest.config.ts` and
+//! its modules).
 //!
 //! TypeScript is code: the agent reads and edits the project's files itself, with its own file
 //! tools. This server gives it what a file tool cannot: the checked and evaluated project, a
@@ -135,6 +136,9 @@ current CSV row when the user starts, the flow's `overrides.variables`, and ever
 `vu.vars.name` anywhere (headers, query, path, json, sleep bounds); assign `vu.vars.x = "..."` to set
 one. A header, query value or path that is `undefined` fails the request with an error naming it
 (`header "x-csrf-token" is undefined`): the extractor that should have set it found nothing.
+An extractor with `which: "all"` (or `match: "all"`) stores a `string[]` of every match, in
+`vu.vars.items` and `response.extracted.items`: `vu.vars.items[1]`, `vu.vars.items.length`,
+`for (const id of vu.vars.items)`; `[]` when nothing matched (`[default]` with a default). Never split it.
 `vu.secret(name)` reads a runtime secret the project declares in `secrets: [...]` (given with
 `--secret NAME=VALUE`); `env(name, fallback)` and `secret(name)` from "breaktest" are for the
 configuration only.
@@ -191,11 +195,6 @@ fn shell_word(text: &str) -> String {
 }
 
 impl Server {
-    /// Whether the open plan (or, before one is opened, the plan the server was started for)
-    /// is TypeScript.
-    pub(crate) fn typescript_plan(&self) -> bool {
-        self.plan.as_deref().map_or(self.typescript, bt_plan::typescript::is_typescript)
-    }
     /// The configuration as the agent should name it on a command line: relative to the root.
     pub(crate) fn config_word(&self) -> String {
         match &self.plan {
@@ -224,12 +223,21 @@ impl Server {
             None => path.clone(),
         };
         let (text, doc) = self.read_doc(&target)?;
+        // The agent reads files itself; a large file is not repeated here, where it would flood
+        // the agent's context and the chat's event stream.
+        const SHOWN: usize = 32 * 1024;
+        let lines = text.lines().count();
+        let shown = if text.len() <= SHOWN { json!(text) } else { Value::Null };
         let mut opened = json!({
-            "kind":"typescript","path":target,"plan":path,"project":root,"file":self.relative(&target),"text":text,
+            "kind":"typescript","path":target,"plan":path,"project":root,"file":self.relative(&target),"text":shown,
+            "bytes":text.len(),"lines":lines,
             "studio":doc == Doc::Live,"unsavedInStudio":doc != Doc::Disk,
             "recordings":self.relative(&bt_recorder::recorded::dir_for(&path)),
             "note":"Read and edit the project's .ts files directly with your file tools; validate runs the files as saved on disk. Call guide for the API declarations.",
         });
+        if shown.is_null() {
+            opened["textOmitted"] = json!(format!("{} bytes, {lines} lines: read the parts you need with your file tools (search for an `id: \"…\"` or a transaction name)", text.len()));
+        }
         match self.modules() {
             Ok(modules) => opened["modules"] = json!(modules),
             Err(diagnostics) => opened["diagnostics"] = json!(diagnostics),
@@ -331,36 +339,12 @@ impl Server {
             let value = value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string());
             cmd.arg("--param").arg(format!("{name}={value}"));
         }
-        let mut started = self.spawn(cmd, timeout, None)?;
+        let mut started = self.spawn(cmd, timeout)?;
         self.status()?;
         if !unsaved.is_empty() {
             started["unsavedInStudio"] = json!(unsaved);
             started["note"] = json!("These files have unsaved text in Studio's editor; validation used the files on disk.");
         }
         Ok(started)
-    }
-}
-
-/// The tools of a TypeScript project: no YAML editing, import or script tools.
-pub(crate) const TOOLS: [&str; 15] = [
-    "plan_open", "plan_outline", "plan_check", "validate", "run_status", "run_events", "run_event", "run_stop",
-    "response_search", "recorded_compare", "recorded_get", "correlation_suggest", "guide", "script_api", "run_start",
-];
-
-/// What a TypeScript project's tools say about themselves where it differs from YAML.
-pub(crate) fn describe(tool: &mut Value) {
-    let text = match tool["name"].as_str().unwrap_or("") {
-        "plan_open" => "Open the TypeScript project (the folder, or its breaktest.config.ts): its modules, the text of the configuration or of `file`, where its recordings are. Edit the .ts files with your own file tools.",
-        "plan_outline" => "The evaluated project: modules, profiles (with baseUrl), tests and their flows, flows, request ids, diagnostics.",
-        "plan_check" => "Check the project as `bt check` does (syntax, imports, duplicate ids), then evaluate breaktest.config.ts and check the profiles, tests and flows it produces. Includes Studio's unsaved text.",
-        "validate" => "Run every flow once with one user (with `test`, that test's flows) from the files on disk, as `bt validate`; returns immediately. `profile` overrides the profile, `params` sets --param values. Poll run_status. Results can contain credentials.",
-        "script_api" => "The `breaktest` TypeScript API declarations (index.d.ts and native.d.ts).",
-        "guide" => "The full TypeScript guide: project layout, the API how-to, the repair recipe and the declarations. Call it first.",
-        "correlation_suggest" => "Suggest response values reused in later requests of the last validation: rule matches (OAuth, CSRF, SAML, ...) with the extractor to add to the request's `extract`, and JSON values. Edits nothing.",
-        _ => return,
-    };
-    tool["description"] = json!(text);
-    if tool["name"] == "validate" {
-        tool["inputSchema"]["properties"]["params"] = json!({"type":"object","additionalProperties":{"type":"string"}});
     }
 }

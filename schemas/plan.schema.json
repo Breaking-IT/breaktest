@@ -20,7 +20,7 @@
       ]
     },
     "include": {
-      "description": "The files of a project, in its `breaktest.yaml`: folders (`flows/`: every YAML file\ndirectly in it), patterns (`flows/checkout-*.yaml`) and single files, relative to this\nfile; hidden files (`.name.yaml`) only when named. A file in `flows/` is a flow, in `shared/headers/` a header set and in\n`shared/transactions/` a shared transaction; its id is its file name. A file that no\nentry includes is not read.",
+      "description": "Not supported: the list of files of a project in the old text format. A TypeScript\nproject imports its modules; a plan that sets this is refused.",
       "type": "array",
       "items": {
         "type": "string"
@@ -450,7 +450,7 @@
           }
         },
         "files": {
-          "description": "Files of this environment, relative to the plan file. A `.yaml`, `.yml`, `.json` or\n`.xml` file holds values that become variables when a user starts; a `.csv` file is a\ndata source that gives every iteration its next row.",
+          "description": "Files of this environment, relative to the plan file. A `.json` or `.xml` file holds\nvalues that become variables when a user starts; a `.csv` file is a\ndata source that gives every iteration its next row.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/ProfileFile"
@@ -722,7 +722,7 @@
       "description": "A file of a profile: its path, or a CSV file with the options of the `csv` step.",
       "anyOf": [
         {
-          "description": "The extension says what it is: `.yaml`, `.yml`, `.json` and `.xml` hold values (nested\nones are named by their path, as `db.host`); `.csv` holds rows, the first names the\ncolumns.",
+          "description": "The extension says what it is: `.json` and `.xml` hold values (nested ones are named by\ntheir path, as `db.host`); `.csv` holds rows, the first names the columns.",
           "type": "string"
         },
         {

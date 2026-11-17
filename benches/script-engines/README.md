@@ -1,3 +1,5 @@
+> Historical: written when bt had YAML plans; YAML support was removed on 2026-11-17.
+
 # Script-engine benchmark
 
 Which scripting language should plans use for the logic YAML cannot express? This benchmark

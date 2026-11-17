@@ -489,7 +489,7 @@ pub fn compare(index: usize, event: &Value, r: &bt_recorder::recorded::Recording
         "responseHeaders":header_diff(&rec_resp_headers, &run_resp_headers),
     });
     if event["detailDropped"] == true {
-        out["note"] = "The run's wire detail for this request was not kept (capture limit); validate_from this step to capture it.".into();
+        out["note"] = "The run's wire detail for this request was not kept (capture limit); validate only the flow it is in (a test with that flow) to capture it.".into();
     }
     match (body(&r.request.body), event["requestBody"].as_str()) {
         (None, None) => {}

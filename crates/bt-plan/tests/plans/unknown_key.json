@@ -1,0 +1,16 @@
+{
+  "version": 3,
+  "name": "Typo",
+  "flows": {
+    "main": {
+      "steps": [
+        {
+          "request": {
+            "url": "https://example.com/",
+            "methd": "GET"
+          }
+        }
+      ]
+    }
+  }
+}

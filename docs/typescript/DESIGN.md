@@ -1,3 +1,5 @@
+> Historical: written when bt had YAML plans; YAML support was removed on 2026-11-17.
+
 # TypeScript authoring design
 
 TypeScript is the intended authoring language for flows, tests and profiles. Rust remains

@@ -18,7 +18,7 @@ impl User<'_> {
             }
         }
     }
-    /// The next row of every CSV file of the user's profile, as a `csv` step would read it.
+    /// The next row of every CSV file of the user's profile.
     pub fn profile_rows(&self) -> Result<(), Abort> {
         for source in self.profile_data {
             self.csv(source)?;
@@ -38,46 +38,5 @@ impl User<'_> {
             self.set(*slot, value.clone());
         }
         Ok(())
-    }
-    pub(super) fn counter(&self, s: &CounterSource) -> Result<(), Abort> {
-        if let (Some(stamp), Cursor::User(slot)) = (s.reset, &s.cursor) {
-            let iteration = self.iteration.get() as usize + 1;
-            let mut cursors = self.csv_cursors.borrow_mut();
-            if cursors[stamp] != iteration {
-                cursors[stamp] = iteration;
-                cursors[*slot] = 0;
-            }
-        }
-        let mut n = self.next(&s.cursor) as i128;
-        if let Some(max) = s.max {
-            n %= ((max as i128 - s.start as i128) / s.step as i128) + 1;
-        }
-        let value = s.start as i128 + n * s.step as i128;
-        let value = match i64::try_from(value) {
-            Ok(value) => value,
-            Err(_) => {
-                let _ = self.execution_failed(
-                    "Counter",
-                    "counter overflow; give max to wrap the sequence",
-                    None,
-                );
-                return Err(Abort::StopTest);
-            }
-        };
-        self.set(s.slot, format!("{value:0width$}", width = s.width));
-        Ok(())
-    }
-    pub(super) fn random(&self, s: &RandomSource) {
-        let index = self.next(&s.cursor) as u64;
-        // SplitMix64 separates each stream and draw; no RNG state per virtual user.
-        let mut seed = s.seed.wrapping_add(index.wrapping_mul(0x9e3779b97f4a7c15));
-        if s.per_user {
-            seed ^= self.id.wrapping_mul(0xbf58476d1ce4e5b9);
-        }
-        seed = (seed ^ (seed >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-        seed = (seed ^ (seed >> 27)).wrapping_mul(0x94d049bb133111eb);
-        seed ^= seed >> 31;
-        let value = fastrand::Rng::with_seed(seed).i64(s.min..=s.max);
-        self.set(s.slot, format!("{value:0width$}", width = s.width));
     }
 }

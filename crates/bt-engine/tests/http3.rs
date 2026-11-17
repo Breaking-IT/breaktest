@@ -2,6 +2,9 @@
 
 use bt_engine::metrics::Kind;
 use bt_engine::{Options, Summary};
+use serde_json::json;
+
+mod common;
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper::service::service_fn;
@@ -75,15 +78,14 @@ fn servers() -> (u16, u16) {
     rx.recv().unwrap()
 }
 
-fn run(name: &str, yaml: String) -> Summary {
-    let dir = std::env::temp_dir().join(format!("bt-h3-{}-{name}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("plan.yaml");
-    std::fs::write(&path, yaml).unwrap();
-    let loaded = bt_plan::check(&path);
-    assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics.iter().map(|d| d.to_string()).collect::<Vec<_>>());
+/// Runs test `test` of a plan whose profile `local` has `http` settings and no `baseUrl`.
+fn run(name: &str, http: serde_json::Value, flow: &str, test: serde_json::Value) -> Summary {
+    let dir = common::temp_dir(&format!("h3-{name}"));
+    let mut plan = common::plan("http://unused.test", &[("main", common::flow(flow))], test);
+    plan["profiles"]["local"]["http"] = http;
+    let loaded = common::load(&dir, &plan);
     let program = bt_engine::compile(&loaded).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
-    bt_engine::run(Arc::new(program), &Options { test: Some("one".into()), workers: Some(2), insecure: true, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None }).unwrap()
+    bt_engine::run(Arc::new(program), &Options { test: Some("test".into()), workers: Some(2), insecure: true, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None }).unwrap()
 }
 
 fn count(summary: &Summary, name: &str) -> (u64, u64) {
@@ -93,21 +95,12 @@ fn count(summary: &Summary, name: &str) -> (u64, u64) {
 #[test]
 fn a_plan_can_ask_for_http3() {
     let (_, udp) = servers();
-    let yaml = format!(
-        r#"
-version: 3
-name: Forced HTTP/3
-profiles: {{local: {{http: {{version: "3"}}}}}}
-flows:
-  main:
-    steps:
-      - request: {{name: Get, url: 'https://localhost:{udp}/', assert: [{{jsonpath: $.proto, equals: h3}}]}}
-      - request: {{name: Post, method: POST, url: 'https://localhost:{udp}/', body: '0123456789', assert: [{{jsonpath: $.received, equals: 10}}]}}
-tests:
-  one: {{duration: 1m, flows: [{{flow: main, stages: [{{users: 4}}], loops: 10}}]}}
-"#
-    );
-    let summary = run("forced", yaml);
+    let flow = r#"
+        await vu.get('https://localhost:UDP/', {name: 'Get', check: {jsonpath: '$.proto', equals: 'h3'}});
+        await vu.post('https://localhost:UDP/', {name: 'Post', body: '0123456789', check: {jsonpath: '$.received', equals: 10}});
+    "#
+    .replace("UDP", &udp.to_string());
+    let summary = run("forced", json!({"version": "3"}), &flow, json!({"duration": "1m", "flows": [{"flow": "main", "stages": [{"users": 4}], "loops": 10}]}));
     assert_eq!(count(&summary, "Get"), (40, 0), "{summary}");
     assert_eq!(count(&summary, "Post"), (40, 0), "{summary}");
 }
@@ -117,20 +110,12 @@ fn an_advertised_http3_is_used_for_the_next_connection() {
     let (tcp, _) = servers();
     // Every iteration is a new user, so every iteration opens a new connection. The first ones
     // go over TCP and learn about HTTP/3 from Alt-Svc; later ones use it.
-    let yaml = format!(
-        r#"
-version: 3
-name: Upgrade
-flows:
-  main:
-    steps:
-      - request: {{name: Probe, url: 'https://localhost:{tcp}/', extract: {{proto: {{jsonpath: $.proto}}}}}}
-      - request: {{name: 'Over ${{proto}}', url: 'https://localhost:{tcp}/'}}
-tests:
-  one: {{duration: 1m, flows: [{{flow: main, loops: 6, newUserEachIteration: true}}]}}
-"#
-    );
-    let summary = run("upgrade", yaml);
+    let flow = r#"
+        await vu.get('https://localhost:TCP/', {name: 'Probe', extract: {proto: {jsonpath: '$.proto'}}});
+        await vu.get('https://localhost:TCP/', {name: `Over ${vu.vars.proto}`});
+    "#
+    .replace("TCP", &tcp.to_string());
+    let summary = run("upgrade", json!({}), &flow, json!({"duration": "1m", "flows": [{"flow": "main", "loops": 6, "newUserEachIteration": true}]}));
     assert_eq!(summary.errors(), 0, "{summary}");
     assert_eq!(count(&summary, "Over tcp").0, 1, "only the first user had to start on TCP\n{summary}");
     assert_eq!(count(&summary, "Over h3").0, 5, "{summary}");
@@ -177,27 +162,16 @@ fn tunnel_proxy() -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
 fn https_goes_through_a_proxy_tunnel_and_a_request_can_pick_its_version() {
     let (tcp, udp) = servers();
     let (proxy_port, tunnels) = tunnel_proxy();
-    let yaml = format!(
-        r#"
-version: 3
-name: Tunnel
-profiles:
-  local:
-    http:
-      version: "1.1"
-      proxy: {{url: 'http://127.0.0.1:{proxy_port}', exclude: [127.0.0.1]}}
-flows:
-  main:
-    steps:
-      - request: {{name: Tunnelled, url: 'https://localhost:{tcp}/', assert: [{{jsonpath: $.proto, equals: tcp}}]}}
-      - request: {{name: Tunnelled again, url: 'https://localhost:{tcp}/', assert: [{{jsonpath: $.proto, equals: tcp}}]}}
-      # HTTP/3 does not go through a proxy: this request to an excluded address picks it for itself.
-      - request: {{name: Own version, url: 'https://127.0.0.1:{udp}/', version: "3", assert: [{{jsonpath: $.proto, equals: h3}}]}}
-tests:
-  one: {{duration: 1m, flows: [{{flow: main, stages: [{{users: 2}}], loops: 2}}]}}
-"#
-    );
-    let summary = run("tunnel", yaml);
+    let flow = r#"
+        await vu.get('https://localhost:TCP/', {name: 'Tunnelled', check: {jsonpath: '$.proto', equals: 'tcp'}});
+        await vu.get('https://localhost:TCP/', {name: 'Tunnelled again', check: {jsonpath: '$.proto', equals: 'tcp'}});
+        // HTTP/3 does not go through a proxy: this request to an excluded address picks it for itself.
+        await vu.get('https://127.0.0.1:UDP/', {name: 'Own version', version: '3', check: {jsonpath: '$.proto', equals: 'h3'}});
+    "#
+    .replace("TCP", &tcp.to_string())
+    .replace("UDP", &udp.to_string());
+    let http = json!({"version": "1.1", "proxy": {"url": format!("http://127.0.0.1:{proxy_port}"), "exclude": ["127.0.0.1"]}});
+    let summary = run("tunnel", http, &flow, json!({"duration": "1m", "flows": [{"flow": "main", "stages": [{"users": 2}], "loops": 2}]}));
     assert_eq!(summary.errors(), 0, "{summary}");
     assert_eq!(count(&summary, "Own version"), (4, 0), "{summary}");
     // One tunnel per user: the second request reuses the kept-alive connection inside it.

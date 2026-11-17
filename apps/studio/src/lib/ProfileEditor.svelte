@@ -1,34 +1,28 @@
 <script lang="ts">
-  // The profile screen: an environment's HTTP settings, headers, variables and files. Profiles
-  // stand alone, so a copy holds every setting itself.
+  // The profile screen: an environment's HTTP settings, headers, variables and files. Setting the
+  // default profile and copying one are in the explorer's menu: they change other profiles too.
   import { parseDocument } from 'yaml';
   import { parsed } from './yaml-cache.ts';
   import { writeYaml } from "./yaml-write.ts";
   import SchemaForm from './SchemaForm.svelte';
   import HeaderTable from './HeaderTable.svelte';
   import Dropdown from './Dropdown.svelte';
-  import { setDefaultProfile, duplicateProfile } from './plan-edit';
   import { placeKey } from './key-order';
   import { addProfileFile, removeProfileFile, setCsvOption, setFilePath, fileOf, isValueFile, freeName, previewRows, type CsvKey } from './profile-edit';
   import type { Backend } from './backend';
 
-  let { text, path, onEdit, api, folder, files = [], onOpenFile, onSelect, onFilesChanged, actions = true }: {
+  let { text, path, onEdit, api, folder, files = [], onOpenFile, onFilesChanged }: {
     text: string; path: (string | number)[]; onEdit: (text: string) => void; api: Backend;
     /** The folder profile files are relative to: the project folder, or the plan file's. */
     folder: string;
     /** Files beside the plan, relative to `folder`. */
     files?: string[];
     onOpenFile: (file: string) => void;
-    onSelect: (path: string[]) => void;
     onFilesChanged?: () => void;
-    /** Whether the form offers "Set as default" and "Duplicate": they change other profiles
-     *  too, which a TypeScript profile's form cannot (the explorer's menu does). */
-    actions?: boolean;
   } = $props();
 
   const doc = $derived(parsed(text));
   const profile: any = $derived((doc.getIn(path, true) as any)?.toJSON?.() ?? {});
-  const id = $derived(String(path.at(-1)));
   const profileFiles: unknown[] = $derived(Array.isArray(profile.files) ? profile.files : []);
   let error = $state('');
   let creating = $state<string | null>(null);
@@ -38,10 +32,6 @@
   function act(change: () => string) {
     try { const next = change(); if (next !== text) onEdit(next); error = ''; }
     catch (e) { error = e instanceof Error ? e.message : String(e); }
-  }
-  function duplicate() {
-    try { const copy = duplicateProfile(text, id); onEdit(copy.text); onSelect(copy.path); error = ''; }
-    catch (e) { error = String(e); }
   }
   async function importFile() {
     try {
@@ -78,9 +68,7 @@
 
 <div class="profile-editor">
   <div class="actions">
-    {#if profile.default === true}<span class="chip" title="Validation and tests that name no profile use it">Default profile</span>
-    {:else if actions}<button onclick={() => act(() => setDefaultProfile(text, id))}>Set as default profile</button>{/if}
-    {#if actions}<button onclick={duplicate} title="A copy with every setting of this one; profiles do not inherit">Duplicate profile</button>{/if}
+    {#if profile.default === true}<span class="chip" title="Validation and tests that name no profile use it">Default profile</span>{/if}
   </div>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
 
@@ -106,7 +94,7 @@
 
   <section>
     <h4>Files</h4>
-    <p class="hint">A .yaml, .json or .xml file sets a variable per value when a user starts. A .csv file gives every iteration its next row, a variable per column. Paths are relative to {folder ? 'the project folder' : 'the plan file'}.</p>
+    <p class="hint">A .json or .xml file sets a variable per value when a user starts. A .csv file gives every iteration its next row, a variable per column. Paths are relative to {folder ? 'the project folder' : 'the plan file'}.</p>
     {#each profileFiles as entry, i (i)}
       {@const file = fileOf(entry)}
       {@const csv = !isValueFile(file)}
@@ -150,8 +138,8 @@
       <button onclick={importFile} title="Copy a file into the project's data folder and add it">Import file…</button>
       {#if creating === null}<button onclick={() => creating = freeName(files, 'data', 'users.csv')}>Create file…</button>
       {:else}<input class="mono" aria-label="New file name" bind:value={creating} onkeydown={e => { if (e.key === 'Enter') createFile(); if (e.key === 'Escape') creating = null; }} /><button class="primary" onclick={createFile}>Create</button><button class="ghost" onclick={() => creating = null}>Cancel</button>{/if}
-      {#if files.filter(f => !profileFiles.some(p => fileOf(p) === f) && /\.(csv|txt|tsv|ya?ml|json|xml)$/i.test(f) && !/^(flows|shared)\//.test(f) && f !== 'breaktest.yaml').length}
-        <Dropdown aria-label="Add a file of the project" value="" placeholder="Add an existing file…" onchange={f => { if (f) act(() => addProfileFile(text, path, f)); }} options={files.filter(f => !profileFiles.some(p => fileOf(p) === f) && /\.(csv|txt|tsv|ya?ml|json|xml)$/i.test(f) && !/^(flows|shared)\//.test(f) && f !== 'breaktest.yaml').map(f => ({ value: f, label: f }))} />
+      {#if files.filter(f => !profileFiles.some(p => fileOf(p) === f) && /\.(csv|txt|tsv|ya?ml|json|xml)$/i.test(f) && !/^(flows|shared)\//.test(f)).length}
+        <Dropdown aria-label="Add a file of the project" value="" placeholder="Add an existing file…" onchange={f => { if (f) act(() => addProfileFile(text, path, f)); }} options={files.filter(f => !profileFiles.some(p => fileOf(p) === f) && /\.(csv|txt|tsv|ya?ml|json|xml)$/i.test(f) && !/^(flows|shared)\//.test(f)).map(f => ({ value: f, label: f }))} />
       {/if}
     </div>
   </section>

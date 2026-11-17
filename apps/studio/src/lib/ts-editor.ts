@@ -9,7 +9,19 @@ import { syntaxTree } from "@codemirror/language";
 import type { TsClient } from "./ts-client.ts";
 import type { Completions, CompletionItem, Edit, Hover, Problem, Signature } from "./ts-service.ts";
 import { PROJECT, isSource, virtualName } from "./ts-service.ts";
-import type { EditorProject } from "./yaml-refs.ts";
+/** How the editor reaches the other files of a project. App.svelte provides it. */
+export type EditorProject = {
+  /** The open file, relative to the project folder; '' is the project's breaktest.config.ts (or the plan file). */
+  file: string;
+  /** Project files (relative paths); '' stands for the plan file. */
+  files: string[];
+  /** Name shown for file ''. */
+  mainLabel?: string;
+  read(file: string): Promise<string>;
+  /** What identifies a file's saved content (its path, size and time of change), when known:
+   * a file whose stamp did not change is not read again. Files with unsaved text have none. */
+  stamp?(file: string): string | undefined;
+};
 
 /** What the editor tells the glue about the world around the open document. */
 export type TsHost = {
@@ -317,7 +329,7 @@ export function projectSync(client: TsClient, host: TsHost) {
 }
 
 /** The extensions of a TypeScript or JavaScript file: completion, hover, signature help and the
- * diagnostics plumbing. Replaces the YAML completion; the caller reconfigures per file. */
+ * diagnostics plumbing; the caller reconfigures per file. */
 export function typescriptEditing(client: TsClient, host: TsHost): Extension {
   const sync = projectSync(client, host);
   const ready = () => sync(false);
