@@ -7,7 +7,7 @@ type N = OutlineNode;
 const equalPaths = (a: string[], b: string[]) => a.length === b.length && a.every((s, i) => s === b[i]);
 
 let nextUid = 1;
-const sameNode = (a: N, b: N) => a.kind === b.kind && a.label === b.label && a.detail === b.detail && a.line === b.line && !!a.disabled === !!b.disabled
+const sameNode = (a: N, b: N) => a.kind === b.kind && a.label === b.label && a.detail === b.detail && a.line === b.line
   && (a.file ?? "") === (b.file ?? "") && (a.section ?? "") === (b.section ?? "") && equalPaths(a.path, b.path)
   // A TypeScript item carries its place in the text it was read from: an item of an older text
   // cannot be edited, so it is never kept.

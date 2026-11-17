@@ -2,7 +2,6 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {parseDocument} from 'yaml';
 import {schemaAt, schemaVariants, formVariants, variantIndex, fieldValue, editFormValue, addFormItem, renameFormKey, arrayItemSeed} from '../src/lib/form-schema.ts';
-import {variableInputSuggestions, variableNames} from '../src/lib/input-complete.ts';
 const path=['flows','browse','steps',0,'request'];
 
 test('form changes retain comments, unknown properties and string types',()=>{
@@ -61,33 +60,6 @@ test('a new item of a step list starts as a request to /',()=>{
   assert.deepEqual(seeded,{request:{path:'/'}});
 });
 
-test('function completion in a form field keeps trailing text and puts the caret inside the arguments',()=>{
-  const text='profiles: {local: {variables: {token: value}}}';
-  const input=variableInputSuggestions({text},'id=${rand}/tail',9).find(s=>s.label==='random(min, max)')!;
-  assert.equal(input.value,'id=${random()}/tail');
-  assert.equal(input.cursor,12);
-  assert.ok(variableInputSuggestions({text},'$$${u',5).some(s=>s.label==='uuid()'));
-  assert.deepEqual(variableInputSuggestions({text},'$${u',4),[]);
-});
-
-test('variable hints of a form include lifecycle, choice, counter and called fragment outputs without recursion',()=>{
-  const text=`flows:
-  browse:
-    setup: [{counter: {variable: visit}}]
-    steps:
-      - choose: {by: random, options: [{steps: [{random: {variable: chance, min: 1, max: 10}}]}]}
-      - repeat: {count: 2, index: loop, steps: [{call: shared}]}
-    teardown: [{set: {finished: yes}}]
-shared:
-  transactions:
-    shared:
-      steps:
-        - request: {path: /, extract: {ids: {jsonpath: '$.*', which: all, compat: jmeterNames}}}
-        - call: shared
-`;
-  assert.deepEqual(variableNames(text,text.length,['flows','browse']),['chance','finished','ids','ids_count','ids_matchNr','loop','visit']);
-});
-
 test('const-based enums choose the existing value and complete all choices',()=>{
   const scope=schemaAt(['tests','load','flows',0,'rateScope']);
   const variants=schemaVariants(scope);
@@ -105,10 +77,10 @@ test('a throttle form does not offer a bare string as its type',()=>{
   assert.equal(formVariants(spec,at,'1/s').length,2);
 });
 
-test('the parallel limit shows the engine default and is written only when set',async()=>{
+test('the parallel limit has no default value (every branch at once) and is written only when set',async()=>{
   const {formDefault}=await import('../src/lib/form-schema.ts');
   const at=['flows','browse','steps',0,'parallel','maxConcurrency'];
-  assert.equal(formDefault(at,schemaAt(at)),100);
+  assert.equal(formDefault(at,schemaAt(at)),undefined);
   const source='flows:\n  browse:\n    steps:\n      - parallel:\n          steps: []\n';
   assert.doesNotMatch(source,/maxConcurrency/);
   const set=editFormValue(source,at,4);

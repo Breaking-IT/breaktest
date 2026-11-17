@@ -55,7 +55,6 @@ export function variantLabel(s: FormSchema): string {
 }
 /** Defaults the engine applies that the schema only describes in prose. */
 const documentedDefaults: Record<string, unknown> = {
-  'parallel.maxConcurrency': 100, 'while.maxIterations': 1000,
   // A profile's (or a flow override's) HTTP settings.
   'http.connectTimeout': '10s', 'http.responseTimeout': '60s', 'http.version': 'auto', 'http.followRedirects': false,
   'http.keepAlive': true, 'http.maxConnectionsPerHost': 6,

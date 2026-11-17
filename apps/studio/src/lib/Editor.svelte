@@ -54,8 +54,6 @@
 
   const theme = EditorView.theme({
     "&": { height: "100%", fontSize: "13px", backgroundColor: "var(--panel)", color: "var(--text)" },
-    ".cm-bt-variable, .cm-bt-variable *": { color: "var(--variable) !important" },
-    ".cm-bt-variable": { backgroundColor: "color-mix(in srgb, var(--variable) 12%, transparent)", borderRadius: "2px", fontWeight: "600" },
     ".cm-scroller": { fontFamily: "var(--mono)", lineHeight: "1.55" },
     ".cm-gutters": { backgroundColor: "var(--panel)", color: "var(--dim)", border: "none" },
     ".cm-activeLine, .cm-activeLineGutter": { backgroundColor: "color-mix(in srgb, var(--select) 45%, transparent)" },
