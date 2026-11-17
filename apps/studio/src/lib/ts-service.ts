@@ -89,7 +89,7 @@ export type Hover = { start: number; length: number; display: string; documentat
 export type Problem = { from: number; to: number; severity: "error" | "warning" | "info"; message: string; code: number; syntax: boolean };
 export type Signature = {
   start: number; active: number; activeParameter: number;
-  items: { prefix: string; parameters: { label: string; documentation: string }[]; separator: string; suffix: string; documentation: string }[];
+  items: { prefix: string; parameters: { label: string; documentation: string }[]; separator: string; suffix: string; documentation: string; examples?: string[] }[];
 };
 
 const flatten = (parts: ts.SymbolDisplayPart[] | undefined) => ts.displayPartsToString(parts ?? []);
@@ -344,7 +344,7 @@ export function createTsService(decl: Declarations) {
         start: help.applicableSpan.start, active: help.selectedItemIndex, activeParameter: help.argumentIndex,
         items: help.items.map((i) => ({
           prefix: flatten(i.prefixDisplayParts), separator: flatten(i.separatorDisplayParts), suffix: flatten(i.suffixDisplayParts),
-          documentation: flatten(i.documentation),
+          documentation: flatten(i.documentation), examples: tagsOf(i.tags).filter(t => t.name === "example").map(t => t.text),
           parameters: i.parameters.map((p) => ({ label: flatten(p.displayParts), documentation: flatten(p.documentation) })),
         })),
       };

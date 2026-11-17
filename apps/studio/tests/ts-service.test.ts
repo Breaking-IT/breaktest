@@ -193,6 +193,7 @@ test("signature help names the active parameter", () => {
   const help = service.signature(FLOW, at)!;
   assert.match(help.items[help.active].prefix, /^get\(/);
   assert.equal(help.activeParameter, 1);
+  assert.ok(help.items[help.active].examples?.some(example => example.includes('vu.get("/products/42"')));
   assert.equal(help.items[help.active].parameters[0].label, "url: string");
 });
 

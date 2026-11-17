@@ -29,6 +29,8 @@
   import { menuMove, runBlockedMessage } from "./lib/run-menu";
   import Editor from "./lib/Editor.svelte";
   import Outline from "./lib/Outline.svelte";
+  import { applyForm, formModel } from "./lib/typescript-forms";
+  import { addProfileFile, freeName } from "./lib/profile-edit";
   import TypeScriptInspector from "./lib/TypeScriptInspector.svelte";
   import { YAML_UNSUPPORTED } from "./lib/typescript-backend";
   import { isTypeScript, toggleTypeScriptStep, moveTypeScriptStep, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, setDefaultTypeScriptProfile, duplicateTypeScriptProfile, extractTypeScriptTransaction, nodeFrom, nodeNear, locateTypeScriptCall, addTypeScriptResponseRule } from "./lib/typescript-plan";
@@ -1156,6 +1158,22 @@
   }
 
   /** Adds a step from the explorer: only steps of a TypeScript flow take one. */
+  function addProfileCsv(node: OutlineNode) {
+    return queued(async () => {
+      try {
+        const chosen = await api?.chooseDataFile();
+        if (!chosen) return;
+        if (!/\.csv$/i.test(chosen.name)) throw new Error("Choose a CSV file.");
+        await editIn(node.file ?? "", node);
+        const model = formModel(text, node);
+        if (model?.kind !== "profile") throw new Error("This profile must be edited in Code view.");
+        await refreshFiles();
+        const file = freeName(projectFileList, "data", chosen.name.split(/[\\/]/).at(-1)!);
+        const after = applyForm(text, text, node, addProfileFile(model.data, model.path, file));
+        await editEntities([{ file, before: null, after: chosen.text }, { file: activeFile, before: text, after }], nodeKey(node));
+      } catch (error) { message = String(error); }
+    });
+  }
   function add(target: OutlineNode | null, kind: string, placement: Placement) {
     if (target?.path[0] === "@ts") return addTypeScript(target, kind, placement);
     message = "Select a flow or a step to add to.";
@@ -1658,7 +1676,7 @@
             <button type="submit">Create</button><button type="button" onclick={()=>entitySection=null}>Cancel</button>
           </form>
         {/if}
-        {#key plan}<Outline onEntity={(section)=>{entitySection=section;entityName="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onNew={newPlan} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
+        {#key plan}<Outline onEntity={(section)=>{entitySection=section;entityName="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
       {/snippet}
       {#snippet editor()}

@@ -228,6 +228,39 @@ impl<'p> User<'p> {
                             }
                         }
                     }
+                    Op::Dummy { resolver, sample, tx, retry } => {
+                        let parent = txs.get(tx as usize).and_then(Clone::clone);
+                        let attempt = attempts.get(&retry).map(|a| a.0.clone());
+                        let ops = &ops;
+                        let stopped = stop.is_some();
+                        waiting.push(Box::pin(async move {
+                            if stopped { return (resolver, Settle::Reject("ScopeClosedError".into()), None); }
+                            if let Some(limit) = &self.max_rate { self.throttle(limit).await; }
+                            let started = Instant::now();
+                            let delay = sample.latency.map_or(Duration::ZERO, |d| d.0);
+                            if !delay.is_zero() { self.sleep(delay).await; }
+                            if let Some(abort) = self.interrupted() { return (resolver, Settle::Reject("ScopeClosedError".into()), Some(abort)); }
+                            let status = sample.status.unwrap_or(200);
+                            let ok = status < 400;
+                            let error = format!("HTTP {status}");
+                            let parent = parent.as_deref().or(outer);
+                            if let Some(tx) = parent && !ok { tx.failed.set(true); }
+                            let detail = bt_writer_db::ErrorDetail { url: "", assertions: "", message: "", request_headers: "", response_headers: "", response_body: sample.body.as_deref(), request_body: None, protocol: "dummy" };
+                            let elapsed = started.elapsed();
+                            let record = || self.recorder.borrow_mut().record(&Sample {
+                                transaction_id: parent.map(|t| t.id.as_str()), transaction_started: parent.map(|t| t.started),
+                                kind: Kind::Request, name: &sample.name, status, ok, elapsed, latency: elapsed,
+                                sent: 0, received: 0, connect: None, parent: parent.map(|t| t.name.as_str()),
+                                detail: Some(&detail), response_stats: None, source_path: None, error: (!ok).then_some(error.as_str()),
+                            });
+                            if let Some(a) = &attempt { a.clone().sync_scope(record); } else { record(); }
+                            if !ok && attempt.is_some() { return (resolver, Settle::Reject(error), None); }
+                            let abort = if ok { None } else if flow.phase == "setup" { Some(Abort::StopUser) } else {
+                                match ops.policy.get() { Some(0) => None, Some(1) => Some(Abort::NextIteration), Some(2) => Some(Abort::StopUser), Some(3) => Some(Abort::StopTest), _ => self.error_abort().err() }
+                            };
+                            (resolver, if abort.is_some() { Settle::Reject(error) } else { Settle::Undefined }, abort)
+                        }));
+                    }
                     Op::Sleep { resolver, delay } => {
                         if stop.is_some() {
                             engine.borrow_mut().flow_resume(

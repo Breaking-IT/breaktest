@@ -7,6 +7,7 @@
   import { clampSplit, restoredPick } from "./validation-state";
   import TimingBar from "./TimingBar.svelte";
   import LiveChart from "./LiveChart.svelte";
+  import { runSeries } from "./live-chart";
   import MessageBody from "./MessageBody.svelte";
   import { phases } from "./result-timing";
   import RecordedView from "./RecordedView.svelte";
@@ -106,11 +107,11 @@
 
   // Per second: requests and their average time, from the ticks.
   const series = $derived(
-    ticks.map((tick) => {
+    ticks.map((tick, index) => {
       const requests = tick.rows.filter((r) => r.kind === "request");
       const count = requests.reduce((a, r) => a + r.count, 0);
       const time = requests.reduce((a, r) => a + r.avgMs * r.count, 0);
-      return { second: tick.seconds, rate: count, avg: count ? time / count : 0, errors: requests.reduce((a, r) => a + r.errors, 0), users: tick.users };
+      return { second: tick.seconds, rate: count / Math.max(0.001, tick.seconds - (ticks[index - 1]?.seconds ?? 0)), avg: count ? time / count : 0, errors: requests.reduce((a, r) => a + r.errors, 0), users: tick.users };
     }),
   );
 
@@ -135,9 +136,7 @@
   const last = $derived(ticks.at(-1));
   const dropped = $derived(summary?.droppedArrivals ?? last?.droppedArrivals);
 
-  // The charts move smoothly between reports; the tiles show the reports' exact numbers.
-  const rates = $derived(series.map((s) => ({ t: s.second, v: s.rate })));
-  const averages = $derived(series.map((s) => ({ t: s.second, v: s.avg })));
+  const graphs = $derived(runSeries(ticks));
 
   // The validation window moves between the Studio window and a window of its own: the
   // selection goes with it, as the request's place in `samples`.
@@ -248,21 +247,16 @@
       <div class="tiles">
         <div class="tile"><span class="dim">Users</span><b>{last?.users ?? 0}</b></div>
         <div class="tile"><span class="dim">Requests</span><b>{(summary?.requests ?? last?.requests ?? 0).toLocaleString()}</b></div>
-        <div class="tile"><span class="dim">Per second</span><b>{series.at(-1)?.rate ?? 0}</b></div>
+        <div class="tile"><span class="dim">Per second</span><b>{(series.at(-1)?.rate ?? 0).toLocaleString(undefined, {maximumFractionDigits: 1})}</b></div>
         <div class="tile"><span class="dim">Average</span><b>{ms(series.at(-1)?.avg ?? 0)}</b></div>
         <div class="tile" class:bad={(summary?.errors ?? last?.errors ?? 0) > 0}><span class="dim">Failed</span><b>{(summary?.errors ?? last?.errors ?? 0).toLocaleString()}</b></div>
         <div class="tile" class:bad={Boolean(dropped)} title="Scheduled arrivals skipped because maxUsers was reached"><span class="dim">Dropped arrivals</span><b>{dropped?.toLocaleString() ?? "—"}</b></div>
         <div class="tile"><span class="dim">{running ? "Running" : "Finished"}</span><b>{(summary?.seconds ?? last?.seconds ?? 0).toFixed(0)} s</b></div>
       </div>
       <div class="charts">
-        <figure>
-          <figcaption class="dim">Requests per second</figcaption>
-          <LiveChart points={rates} {running} kind="rate" />
-        </figure>
-        <figure>
-          <figcaption class="dim">Average response time</figcaption>
-          <LiveChart points={averages} {running} kind="time" />
-        </figure>
+        {#each graphs.charts as chart (chart.title)}
+          <LiveChart title={chart.title} times={graphs.times} series={chart.series} />
+        {/each}
       </div>
       <table>
         <thead>
@@ -451,17 +445,9 @@
 
   .charts {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
     gap: 8px;
     margin: 8px 0;
-  }
-
-  figure {
-    margin: 0;
-    background: var(--bg);
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    padding: 6px 10px;
   }
 
   table {

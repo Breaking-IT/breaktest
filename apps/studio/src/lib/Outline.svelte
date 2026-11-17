@@ -12,7 +12,7 @@
   import { accepts, movable, canInsert, canRemove, canDuplicate, type Placement } from "./outline-rules";
 
 
-  let { onEntity, nodes, selected, onSelect, onMove, onAdd, onNew, flags = {}, onToggleFlag, onRemove, onDefaultProfile, onDuplicate, onExtract, scriptActions, onUndo, current = true, remembered = [] }: { onEntity:(section:Entity)=>void; remembered?: OutlineNode[]; /** Actions on a step an imported script's marker is about: translate it with an agent. */ scriptActions?: (node: OutlineNode) => { label: string; run: () => void }[]; onDuplicate?: (node: OutlineNode) => void; onExtract?: (node: OutlineNode) => void; onUndo?: (redo: boolean) => void | Promise<void>; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void | Promise<void>; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onNew: () => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
+  let { onEntity, nodes, selected, onSelect, onMove, onAdd, onCsv, flags = {}, onToggleFlag, onRemove, onDefaultProfile, onDuplicate, onExtract, scriptActions, onUndo, current = true, remembered = [] }: { onEntity:(section:Entity)=>void; remembered?: OutlineNode[]; /** Actions on a step an imported script's marker is about: translate it with an agent. */ scriptActions?: (node: OutlineNode) => { label: string; run: () => void }[]; onDuplicate?: (node: OutlineNode) => void; onExtract?: (node: OutlineNode) => void; onUndo?: (redo: boolean) => void | Promise<void>; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void | Promise<void>; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onCsv: (node: OutlineNode) => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
   const fallback: Record<string, string> = { test: "tests", flow: "flows", fragment: "shared", headerProfile: "shared", profile: "profiles" };
   const sectionOf = (node: OutlineNode) => node.section ?? fallback[node.kind] ?? "files";
   /** Shared is organised in two groups: the reusable header sets and the shared transactions. */
@@ -22,6 +22,11 @@
     const items = section.id === "shared" ? [group("headers", "Headers", "headerProfile"), group("transactions", "Transactions", "fragment")] : nodes.filter(node => sectionOf(node) === section.id);
     return { ...section, nodes: items, count: section.id === "shared" ? items.reduce((n, g) => n + g.children.length, 0) : items.length };
   }).filter(section => section.count || (nodes.length && section.id !== "files")));
+  const stepGroups = [
+    { title: "Samplers", items: [["request", "HTTP request"], ["dummy", "Dummy sampler"]] },
+    { title: "Controllers", items: [["transaction", "Transaction"], ["repeat", "Loop"], ["while", "While loop"], ["forEach", "For each"], ["if", "If condition"], ["chance", "Random condition"], ["parallel", "Parallel"], ["retry", "Retry"], ["background", "Background task"], ["scope", "Scope"], ["try", "Try / catch"]] },
+    { title: "Actions", items: [["think", "Sleep"], ["set", "Set variable"], ["log", "Log message"], ["stop", "Stop iteration"]] },
+  ];
   let menu = $state<{x: number; y: number; node: OutlineNode | null} | null>(null);
   let menuElement = $state<HTMLDivElement>();
   let insertion = $state<Placement>("inside");
@@ -32,7 +37,11 @@
     menuSection=section ?? (node?.kind==="sharedGroup"?node.detail as Entity:null);
     insertion = "inside";
     menu = {x: Math.max(0, Math.min(event.clientX, window.innerWidth - 250)), y: Math.max(0, Math.min(event.clientY, window.innerHeight - 510)), node};
-    void tick().then(() => menuElement?.querySelector<HTMLButtonElement>("button")?.focus());
+    void tick().then(() => {
+      if (!menu || !menuElement) return;
+      menu.y = Math.max(4, Math.min(event.clientY, window.innerHeight - menuElement.offsetHeight - 4));
+      menuElement.querySelector<HTMLButtonElement>("button")?.focus();
+    });
   }
   const removable = (node: OutlineNode | null) => !!node && (["test","profile","flow","headerProfile"].includes(node.kind) || canRemove(node) || (!!node.file && (node.kind === "file" || !node.path.length)));
   function add(kind: string) { if (menu) onAdd(menu.node, kind, insertion); menu = null; }
@@ -263,7 +272,7 @@
     file: "▫",
     folder: "▸",
     profile: "●",
-    request: "→",
+    request: "→", dummy: "◇",
     transaction: "▣",
     parallel: "⇉",
     background: "⇢",
@@ -326,7 +335,7 @@
   <div class="add-menu" bind:this={menuElement} role="dialog" aria-label="Add plan element" style:left="{menu.x}px" style:top="{menu.y}px">
     <strong>{menu.node?.label ?? "Plan"}</strong>
     {#if menuSection}<button onclick={()=>{if(menuSection)onEntity(menuSection);menu=null;}}>Add to {menuSection}…</button>{/if}
-    <button onclick={() => { menu = null; onNew(); }}>New project…</button>
+    {#if menu.node?.kind === "profile"}<button disabled={!current} onclick={()=>{if(menu?.node)onCsv(menu.node);menu=null;}}>Add CSV file…</button>{/if}
     {#if menu.node?.kind === "profile" && menu.node.detail !== "default"}<button disabled={!current} onclick={()=>{if(menu?.node)onDefaultProfile(menu.node);menu=null;}}>Set as default profile</button>{/if}
     {#if menu.node?.kind === "profile" && onDuplicate}<button disabled={!current} onclick={()=>{if(menu?.node)onDuplicate(menu.node);menu=null;}}>Duplicate profile</button>{/if}
     {#if menu.node && scriptActions}{#each scriptActions(menu.node) as action (action.label)}<button disabled={!current} onclick={()=>{action.run();menu=null;}}>{action.label}</button>{/each}{/if}
@@ -337,14 +346,18 @@
     {#if canInsert(menu.node)}
       <label>Insert <Dropdown aria-label="Where to insert" value={insertion} onchange={(v) => (insertion = v as Placement)} options={[{ value: "inside", label: "Inside controller / after step" }, ...(!["flow", "fragment"].includes(menu.node?.kind ?? "") ? [{ value: "before", label: "Before selected" }, { value: "after", label: "After selected" }] : [])]} /></label>
       <div class="element-groups">
-        {#each [["request", "Request"], ["think", "Pause"], ["transaction", "Transaction"], ["parallel", "Parallel"]] as [kind, label]}<button disabled={!current} onclick={() => add(kind)}>Add {label.toLowerCase()}</button>{/each}
+        {#each stepGroups as group}
+          <div class="group-title">{group.title}</div>
+          {#each group.items as [kind, label]}<button disabled={!current} onclick={() => add(kind)}>{label}</button>{/each}
+        {/each}
       </div>
     {:else if !menu.node}<span class="dim">Right-click a flow or step to add elements to it.</span>{/if}
   </div>
 {/if}
 
 <style>
-  .element-groups { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 4px; }
+  .group-title { grid-column: 1 / -1; padding: 5px 8px 1px; color: var(--dim); font-size: 11px; }
+  .element-groups { display: grid; grid-template-columns: 1fr 1fr; border-top: 1px solid var(--line); margin-top: 6px; padding-top: 4px; }
   .flag { display: inline-flex; gap: 1px; flex: none; }
   .flag-inside { display: inline-flex; gap: 2px; flex: none; }
   .flag-inside span { width: 5px; height: 5px; border-radius: 50%; opacity: .75; }
