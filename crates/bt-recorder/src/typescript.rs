@@ -827,21 +827,8 @@ impl Emitter<'_> {
                 let name = self.flat(&value["name"])?;
                 let status = value.get("status").and_then(Value::as_u64).unwrap_or(200);
                 let latency = millis(value.get("latency").unwrap_or(&Value::Null)).unwrap_or(0);
-                self.mark(out, depth, Status::Approximated, "dummy", &format!(
-                    "the Dummy Sampler {} (status {status}, {latency}ms) is a transaction that waits its response time{}; TypeScript has no synthetic samples, and its response body is not kept",
-                    value["name"].as_str().map(|n| format!("\"{n}\"")).unwrap_or_default(),
-                    if status >= 400 { " and fails" } else { "" }
-                ));
-                line(out, depth, &format!("await vu.transaction({name}, async () => {{"));
-                if latency > 0 {
-                    line(out, depth + 1, &format!("await vu.sleep(\"{latency}ms\");"));
-                }
-                if status >= 400 {
-                    line(out, depth + 1, &format!("throw new Error(\"status {status}\");"));
-                    line(out, depth, "}).catch((error: unknown) => vu.log.warn(String(error)));");
-                } else {
-                    line(out, depth, "});");
-                }
+                let body = self.flat(value.get("body").unwrap_or(&Value::String(String::new())))?;
+                line(out, depth, &format!("await vu.dummy({name}, {{ status: {status}, latency: \"{latency}ms\", body: {body} }});"));
             }
             "repeat" => {
                 line(out, depth, &format!("for (let repeatIndex = 0; repeatIndex < Number({}); repeatIndex++) {{", self.flat(&value["count"])?));

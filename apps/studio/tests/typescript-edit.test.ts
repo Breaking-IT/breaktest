@@ -333,3 +333,13 @@ test("controller fields preserve code outside the header, validation rules use t
    if(options.includes("check:"))assert.match(result,/check: \[\{ status: 200 \},/);
  }
 });
+
+test("explorer sampler and controller actions insert selectable steps in flows and parallel branches", () => {
+  for (const container of ["Shop", "Parallel"]) {
+    for (const kind of ["dummy", "repeat", "while", "forEach", "if", "retry", "background", "log", "set", "chance", "try", "scope", "stop"]) {
+      const edit = addTypeScriptStep(source, source, pick(source, container), kind, "inside");
+      clean(edit.text);
+      assert.ok(nodeFrom(typescriptOutline(edit.text).outline, "", edit.at, edit.kind), container + ": " + kind);
+    }
+  }
+});

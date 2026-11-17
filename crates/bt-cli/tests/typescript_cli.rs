@@ -861,3 +861,29 @@ fn har_header_and_rule_flags_and_recorder_delay_flags(){
     assert!(!out.status.success());
     assert!(stderr_of(&out).contains("think time variables only apply"),"{}",stderr_of(&out));
 }
+
+#[test]
+fn dummy_samples_report_latency_status_and_body_without_a_server() {
+    let f = Fixture::new();
+    f.write("flow.ts", r#"import { flow } from "breaktest";
+export default flow({ name: "Offline" }, async vu => {
+    await vu.transaction("Checkout", async () => {
+        const r = await vu.dummy("Read cart", { latency: "20ms", body: "Ready" });
+        if (r.status !== 200 || !r.ok || r.body !== "Ready") throw Error("wrong response");
+        await vu.dummy("Declined", { status: 409 });
+    });
+});"#);
+    let output = f.bt(&["validate", "flow.ts", "--events"]);
+    let s = summary(&output);
+    assert_eq!(s["requests"], 2);
+    assert_eq!(s["errors"], 1);
+    let rows: Vec<serde_json::Value> = String::from_utf8_lossy(&output.stdout)
+        .lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let cart = rows.iter().find(|r| r["name"] == "Read cart" && r["type"] == "sample").unwrap();
+    assert_eq!(cart["protocol"], "dummy");
+    assert_eq!(cart["responseBody"], "Ready");
+    assert_eq!(cart["sent"], 0);
+    assert_eq!(cart["received"], 0);
+    assert!(cart["ms"].as_f64().unwrap() >= 20.0);
+    assert_eq!(cart["transaction"], "Checkout");
+}

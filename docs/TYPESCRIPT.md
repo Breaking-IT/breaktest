@@ -313,6 +313,22 @@ export default flow({ name: "After" }, async (vu) => {
 });
 ```
 
+### Dummy sampler
+
+Use a dummy sampler to exercise a workload, validation, and the live charts locally.
+It records a request sample, waits for the configured latency and returns a simulated
+response without opening a network connection. Status codes of 400 and above count
+as failures. No bytes are sent or received.
+
+```ts
+import { flow } from "breaktest";
+
+export default flow({ name: "Offline checkout" }, async vu => {
+  const cart = await vu.dummy("Read cart", { status: 200, latency: "80ms", body: "Cart ready" });
+  logs.info(cart.body);
+});
+```
+
 ## Variables: `vu.vars`
 
 `vu.vars` holds the user's variables as text: the profile's `variables` and files, the current

@@ -230,6 +230,7 @@ function signatureDom(help: Signature): HTMLElement {
   const active = item.parameters[help.activeParameter];
   if (active?.documentation) root.append(element("div", "cm-ts-text", active.documentation));
   else if (item.documentation) root.append(element("div", "cm-ts-text", item.documentation));
+  for (const example of item.examples ?? []) root.append(element("pre", "cm-ts-example", example));
   return root;
 }
 

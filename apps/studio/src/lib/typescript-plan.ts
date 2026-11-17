@@ -213,6 +213,7 @@ export function typescriptOutline(text: string, file = "flow.ts"): Checked {
         if (after) result.children.push(make(after, "code", "After response", [], "after"));
         return result;
       }
+      if (method === "dummy") return make(node, "dummy", name(call.arguments[0]) || "Dummy sampler");
       if (method === "transaction") return make(node, "transaction", name(call.arguments[0]) || "Transaction", body(callback(call.arguments[1])));
       if (method === "parallel") {
         const branches = call.arguments[0];
@@ -573,10 +574,23 @@ export function duplicateTypeScriptStep(current: string, expected: string, node:
   return { text, at: at + lead.length };
 }
 /** The steps that can be added, as they are written in a list of statements. */
-export const NEW_STEPS = ["request", "think", "transaction", "parallel"] as const;
+export const NEW_STEPS = ["request", "dummy", "think", "transaction", "parallel", "repeat", "while", "forEach", "if", "retry", "background", "scope", "try", "chance", "stop", "log", "set"] as const;
 export type NewStep = (typeof NEW_STEPS)[number];
 const NEW_STEP_CODE: Record<NewStep, string> = {
   request: `vu.get("/", { name: "New request" })`,
+  dummy: `vu.dummy("Dummy request", { status: 200, latency: "100ms", body: "OK" })`,
+  scope: `{}`,
+  try: `try {} catch (error) { logs.warn(String(error)); }`,
+  chance: `if (Math.random() < 0.5) {}`,
+  stop: `vu.stop("iteration");`,
+  repeat: `for (let i = 0; i < 3; i++) {}`,
+  while: `while (vu.vars.continueLoop === "true") { vu.vars.continueLoop = "false"; }`,
+  forEach: `for (const item of ["first", "second"]) { logs.info(item); }`,
+  if: `if (vu.vars.enabled === "true") {}`,
+  retry: `vu.retry({ times: 2, wait: "100ms" }, async () => {})`,
+  background: `vu.background({ key: "poll", onIterationEnd: "wait" }, async (vu) => {})`,
+  log: `logs.info("Iteration started");`,
+  set: `vu.vars.example = "value";`,
   think: `vu.sleep("1s")`,
   transaction: `vu.transaction("New transaction", async () => {})`,
   parallel: `vu.parallel([vu.get("/", { name: "New branch" })])`,
@@ -585,7 +599,7 @@ const NEW_STEP_CODE: Record<NewStep, string> = {
  *  of a container. In a parallel the step is a branch: a request as it is, `vu.get(…)`, and
  *  another step as a callback, `() => vu.sleep(…)`. `at` is where it
  *  starts in the new text; the node of `kind` there is the new step. */
-export function addTypeScriptStep(current: string, expected: string, target: OutlineNode, kind: string, placement: "before" | "after" | "inside"): { text: string; at: number; kind: NewStep } {
+export function addTypeScriptStep(current: string, expected: string, target: OutlineNode, kind: string, placement: "before" | "after" | "inside"): { text: string; at: number; kind: string } {
   if (current !== expected) throw new Error(STALE);
   if(target.disabled)throw new Error("Enable the step first.");
   if (!(NEW_STEPS as readonly string[]).includes(kind)) throw new Error(`A ${kind} cannot be added to TypeScript. Write it in the code.`);
@@ -595,7 +609,10 @@ export function addTypeScriptStep(current: string, expected: string, target: Out
   try { to = placement === "inside" ? bodyOf(root, target) : slotOf(root, target); }
   catch (error) { if (error instanceof Error && error.message === UNBRACED) throw error; throw new Error(placement === "inside" ? "Steps cannot be added inside this item. Add before or after a step instead." : "A step cannot be added here: this item is part of other code. Edit the code instead."); }
   const insertAt = placement === "inside" ? to.list.length : to.index + (placement === "after" ? 1 : 0);
-  const code = NEW_STEP_CODE[kind as NewStep], snippet = !to.array ? `await ${code};` : kind === "request" ? code : `() => ${code}`;
+  const code = NEW_STEP_CODE[kind as NewStep];
+  const statement = ["repeat", "while", "forEach", "if", "scope", "try", "chance", "stop", "log", "set"].includes(kind);
+  const snippet = statement ? (to.array ? `async () => { ${code} }` : code)
+    : !to.array ? `await ${code};` : kind === "request" ? code : `() => ${code}`;
   const container = lineIndent(current, to.parent.getStart(root)), neighbour = to.list[Math.min(insertAt, to.list.length - 1)];
   const sameLine = neighbour && current.slice(to.parent.getStart(root), neighbour.getStart(root)).indexOf("\n") < 0;
   const indent = neighbour && !sameLine ? lineIndent(current, neighbour.getStart(root)) : container + "    ";
@@ -609,7 +626,7 @@ export function addTypeScriptStep(current: string, expected: string, target: Out
   }
   const text = current.slice(0, at) + inserted + current.slice(at);
   if (invalid(text)) throw new Error("The new step would produce invalid TypeScript.");
-  return { text, at: at + inserted.indexOf(snippet), kind: kind as NewStep };
+  return { text, at: at + inserted.indexOf(snippet), kind: ({ while: "repeat", forEach: "repeat", set: "code", log: "code", scope: "group", try: "group", chance: "if", stop: "code" } as Record<string,string>)[kind] ?? kind };
 }
 /** The profile property of `defineProject({ profiles: { name: { … } } })` that a node is. */
 function profileAt(current: string, node: OutlineNode): { root: ts.SourceFile; item: ts.PropertyAssignment; profiles: ts.ObjectLiteralExpression } {
@@ -833,7 +850,7 @@ export function addTypeScriptResponseRule(text:string, expected:string, node:Out
 
 type ControlField={name:string; value:string; from:number; to:number; type:"code"|"number"|"string"; choices?:string[]; add?:string};
 export function controlFields(text:string,node:OutlineNode):ControlField[]{
-  if(node.disabled || !["transaction","retry","background","if","repeat"].includes(node.kind))return [];
+  if(node.disabled || !["transaction","dummy","retry","background","if","repeat"].includes(node.kind))return [];
   const {root,syntax}=selected(text,node);
   if(ts.isIfStatement(syntax)||ts.isWhileStatement(syntax)||ts.isForStatement(syntax)||ts.isForOfStatement(syntax)||ts.isForInStatement(syntax)){
     const tokens=syntax.getChildren(root),from=tokens.find(n=>n.kind===ts.SyntaxKind.OpenParenToken)!.end,to=tokens.find(n=>n.kind===ts.SyntaxKind.CloseParenToken)!.getStart(root);
@@ -843,12 +860,14 @@ export function controlFields(text:string,node:OutlineNode):ControlField[]{
   const call=callOf(syntax), arg=call?.arguments[0];
   if(!arg)return [];
   if(node.kind==="transaction")return ts.isStringLiteralLike(arg)?[{name:"Name",value:arg.text,from:arg.getStart(root),to:arg.end,type:"string"}]:[];
-  if(!ts.isObjectLiteralExpression(arg)||arg.properties.some(p=>!ts.isPropertyAssignment(p)||ts.isComputedPropertyName(p.name)))return [];
   const fields:ControlField[]=[];
-  for(const key of node.kind==="retry"?["times","wait","backoff"]:["key","ifRunning","onIterationEnd"]){
-    const val=value(arg,key),type=["times","backoff"].includes(key)?"number":"string";
+  if(node.kind==="dummy" && ts.isStringLiteralLike(arg)) fields.push({name:"Name",value:arg.text,from:arg.getStart(root),to:arg.end,type:"string"});
+  const options=node.kind==="dummy"?call?.arguments[1]:arg;
+  if(!options||!ts.isObjectLiteralExpression(options)||options.properties.some(p=>!ts.isPropertyAssignment(p)||ts.isComputedPropertyName(p.name)))return fields;
+  for(const key of node.kind==="dummy"?["status","latency","body"]:node.kind==="retry"?["times","wait","backoff"]:["key","ifRunning","onIterationEnd"]){
+    const val=value(options,key),type=["times","backoff","status"].includes(key)?"number":"string";
     if(val && !(type==="number"?ts.isNumericLiteral(val):ts.isStringLiteralLike(val)))continue;
-    const last=arg.properties.at(-1),at=last?.end??arg.getStart(root)+1;
+    const last=options.properties.at(-1),at=last?.end??options.getStart(root)+1;
     const choices=key==="ifRunning"?["skip","restart","wait"]:key==="onIterationEnd"?["stop","cancel","wait","keep"]:undefined;
     fields.push({name:key,choices,type,value:val?(val as ts.StringLiteral|ts.NumericLiteral).text:"",from:val?.getStart(root)??at,to:val?.end??at,add:val?undefined:(last?", ":" ")+key+": "});
   }
@@ -859,6 +878,7 @@ export function editControlField(text:string,node:OutlineNode,name:string,input:
   if(!f||/[\r\n]/.test(input))throw new Error("Select a one-line control field.");
   if(f.choices&&!f.choices.includes(input))throw new Error("Choose "+f.choices.join(", ")+".");
   if(f.type==="number" && (!input.trim()||!Number.isFinite(Number(input))||Number(input)<=0||(name==="times"&&!Number.isInteger(Number(input)))))throw new Error("Enter a positive "+(name==="times"?"integer":"number")+".");
+  if(name==="status" && (!Number.isInteger(Number(input)) || Number(input)<100 || Number(input)>599))throw new Error("Enter an HTTP status between 100 and 599.");
   const quote=text[f.from]==="'"?"'":'"';
   const code=f.type==="string"?quote==="'"?"'"+JSON.stringify(input).slice(1,-1).replace(/'/g,"\\'")+"'":JSON.stringify(input):input;
   const next=text.slice(0,f.from)+(f.add??"")+code+text.slice(f.to);

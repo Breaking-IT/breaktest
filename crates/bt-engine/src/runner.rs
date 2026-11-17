@@ -273,6 +273,9 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
                     }
                     if let Some(live) = live {
                         live.abort();
+                        if let (Some(sender), Some(window)) = (live_to, recorder.borrow_mut().window.take()) {
+                            let _ = sender.send(window);
+                        }
                     }
                     if let Some(sender) = sender {
                         let chunk = recorder.borrow_mut().rows.as_mut().map(|rows| rows.take());
@@ -293,6 +296,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
 
     let print = !(options.quiet || options.validate || options.events || csv_stdout);
     let events = options.events;
+    let final_tick = events && !options.validate;
     let users_to = writer.as_ref().map(|(writer, _)| writer.sender());
     let reporter = if !print && users_to.is_none() && !events {
         None
@@ -313,6 +317,44 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
                     let _ = sender.send(message);
                 }
             };
+            let report_tick = || {
+                // Join what every worker saw in the last second.
+                let mut joined: std::collections::HashMap<(crate::metrics::Kind, String), crate::metrics::Window> = Default::default();
+                while let Ok(window) = live_receiver.try_recv() {
+                    for (key, value) in window {
+                        let entry = joined.entry(key).or_default();
+                        entry.count += value.count;
+                        entry.errors += value.errors;
+                        entry.total_us += value.total_us;
+                        entry.max_us = entry.max_us.max(value.max_us);
+                    }
+                }
+                let rows: Vec<serde_json::Value> = joined
+                    .iter()
+                    .map(|((kind, name), w)| {
+                        serde_json::json!({
+                            "kind": if *kind == crate::metrics::Kind::Transaction { "transaction" } else { "request" },
+                            "name": name,
+                            "count": w.count,
+                            "errors": w.errors,
+                            "avgMs": w.total_us as f64 / w.count.max(1) as f64 / 1000.0,
+                            "maxMs": w.max_us as f64 / 1000.0,
+                        })
+                    })
+                    .collect();
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "type": "tick",
+                        "seconds": run_started.elapsed().as_secs_f64(),
+                        "users": progress.users.load(Ordering::Relaxed),
+                        "droppedArrivals": progress.dropped_arrivals.load(Ordering::Relaxed),
+                        "requests": progress.requests.load(Ordering::Relaxed),
+                        "errors": progress.errors.load(Ordering::Relaxed),
+                        "rows": rows,
+                    })
+                );
+            };
             while !done.load(Ordering::Relaxed) {
                 // Woken early when the run ends, so a short run does not wait for this tick.
                 std::thread::park_timeout(Duration::from_millis(200));
@@ -323,42 +365,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
                 if ticks.is_multiple_of(5) {
                     report_users(&progress);
                     if events {
-                        // Join what every worker saw in the last second.
-                        let mut joined: std::collections::HashMap<(crate::metrics::Kind, String), crate::metrics::Window> = Default::default();
-                        while let Ok(window) = live_receiver.try_recv() {
-                            for (key, value) in window {
-                                let entry = joined.entry(key).or_default();
-                                entry.count += value.count;
-                                entry.errors += value.errors;
-                                entry.total_us += value.total_us;
-                                entry.max_us = entry.max_us.max(value.max_us);
-                            }
-                        }
-                        let rows: Vec<serde_json::Value> = joined
-                            .iter()
-                            .map(|((kind, name), w)| {
-                                serde_json::json!({
-                                    "kind": if *kind == crate::metrics::Kind::Transaction { "transaction" } else { "request" },
-                                    "name": name,
-                                    "count": w.count,
-                                    "errors": w.errors,
-                                    "avgMs": w.total_us as f64 / w.count.max(1) as f64 / 1000.0,
-                                    "maxMs": w.max_us as f64 / 1000.0,
-                                })
-                            })
-                            .collect();
-                        println!(
-                            "{}",
-                            serde_json::json!({
-                                "type": "tick",
-                                "seconds": run_started.elapsed().as_secs_f64(),
-                                "users": progress.users.load(Ordering::Relaxed),
-                                "droppedArrivals": progress.dropped_arrivals.load(Ordering::Relaxed),
-                                "requests": progress.requests.load(Ordering::Relaxed),
-                                "errors": progress.errors.load(Ordering::Relaxed),
-                                "rows": rows,
-                            })
-                        );
+                        report_tick();
                     }
                 }
                 if print && ticks.is_multiple_of(25) {
@@ -376,6 +383,8 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
                     last = requests;
                 }
             }
+            // Flush the workers' partial interval, including runs shorter than one second.
+            if final_tick { report_tick(); }
             // One last count, so the store sees the users end.
             report_users(&progress);
         });
