@@ -100,19 +100,18 @@ test('the menu runs an action once when the menu and the shortcut both deliver i
   assert.equal(dispatch('run'), true, 'a later press runs again');
   assert.equal(dispatch('unknown'), false);
   assert.deepEqual(ran, ['save', 'save', 'run', 'run', 'run']);
-  const recent = [{ path: '/a/breaktest.yaml', name: 'A' }, { path: '/b.yaml', name: 'B' }];
-  assert.equal(recentTarget('recent:1', recent), '/b.yaml');
+  const recent = [{ path: '/a/breaktest.config.ts', name: 'A' }, { path: '/b.ts', name: 'B' }];
+  assert.equal(recentTarget('recent:1', recent), '/b.ts');
   assert.equal(recentTarget('recent:7', recent), null);
   assert.equal(recentTarget('save', recent), null);
   assert.equal(flowIdFor('Shop Checkout.har'), 'shop-checkout');
   assert.equal(flowIdFor('shop.har', ['shop']), 'shop-2');
   assert.equal(flowIdFor('.har'), 'recorded');
-  // The open project's flows: YAML ids, TypeScript flows by module file and export.
-  const taken = takenFlowIds(['checkout', 'breaktest.config.ts#main', 'flows/shop.ts#shop', 'flows/a-b.ts#aB']);
-  assert.deepEqual(taken, ['checkout', 'breaktest.config', 'main', 'shop', 'shop', 'a-b', 'aB']);
+  // The open project's flows: by module file and export.
+  const taken = takenFlowIds(['flows/checkout.ts#checkout', 'breaktest.config.ts#main', 'flows/shop.ts#shop', 'flows/a-b.ts#aB']);
+  assert.deepEqual(taken, ['checkout', 'checkout', 'breaktest.config', 'main', 'shop', 'shop', 'a-b', 'aB']);
   assert.equal(flowIdFor('shop.har', taken), 'shop-2');
   assert.equal(flowIdFor('A b.har', taken), 'a-b-2');
-  assert.equal(projectFlowFile('/p/breaktest.config.ts', 'shop'), 'flows/shop.ts');
-  assert.equal(projectFlowFile('/p/breaktest.yaml', 'shop'), 'flows/shop.yaml');
-  assert.equal(projectFlowFile('/p/breaktest.yaml', ''), 'flows/….yaml');
+  assert.equal(projectFlowFile('shop'), 'flows/shop.ts');
+  assert.equal(projectFlowFile(''), 'flows/….ts');
 });

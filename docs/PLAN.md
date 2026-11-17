@@ -1,3 +1,5 @@
+> Historical: written when bt had YAML plans; YAML support was removed on 2026-11-17.
+
 # Rust performance testing tool (working name: `breaktest-rs`)
 
 ## Context

@@ -675,7 +675,7 @@ fn entry(command: &Command, url: &str, index: usize, _connection: &Connection, n
     }
 }
 
-/// Converts curl commands to a plan: the YAML, files to write beside it, and notes.
+/// Converts curl commands to a plan: the plan as data, files to write beside it, and notes.
 /// [`convert`] without reading any file the command names.
 pub fn convert_without_files(text: &str, name: &str) -> Result<crate::har::Converted, String> {
     Ok(convert_parsed(parse_words(split_commands(text)?, None)?, name))
@@ -692,7 +692,6 @@ pub fn convert_parsed(mut parsed: Parsed, name: &str) -> crate::har::Converted {
     }
     let options = Options { name: name.to_owned(), delay: crate::har::Delay::None, ignore_errors: false, record_ids: false, ..Default::default() };
     let mut converted = crate::har::convert(&parsed.har, &options);
-    converted.yaml = converted.yaml.replacen("# Imported from a HAR recording.", "# Imported from a curl command.", 1);
     let mut notes = parsed.notes;
     notes.append(&mut converted.notes);
     converted.notes = notes;

@@ -28,8 +28,17 @@ pub fn pack(
     path: &Path,
     options: &bt_plan::pack::Options,
 ) -> Result<bt_plan::pack::Packed, bt_plan::pack::Refused> {
+    if bt_plan::archive::is_archive(path) {
+        return Err(bt_plan::pack::Refused { errors: vec![format!("{} is already an archive", path.display())], warnings: vec![] });
+    }
+    if let Err(message) = bt_plan::load::refuse_legacy(path) {
+        return Err(bt_plan::pack::Refused { errors: vec![message], warnings: vec![] });
+    }
     if !bt_plan::typescript::is_typescript(path) {
-        return bt_plan::pack::pack(path, options);
+        return Err(bt_plan::pack::Refused {
+            errors: vec![format!("{} is not a TypeScript project ({})", path.display(), bt_plan::typescript::MANIFEST)],
+            warnings: vec![],
+        });
     }
     let result = (|| -> Result<_, String> {
         if !options.include.is_empty() || options.params.is_some() || options.include_secrets {
@@ -60,6 +69,7 @@ pub fn init_types(directory: &Path) -> Result<(), String> {
     let files = [
         ("breaktest.d.ts", include_str!("../../../packages/breaktest/index.d.ts").to_owned()),
         ("native.d.ts", include_str!("../../../packages/breaktest/native.d.ts").to_owned()),
+        ("vars.d.ts", bt_plan::typescript::vars_declaration_of(directory)),
         ("tsconfig.json", serde_json::to_string_pretty(&serde_json::json!({
             "compilerOptions":{"target":"ES2022","module":"ESNext","moduleResolution":"Bundler","strict":true,"noEmit":true,"paths":{"breaktest":["./breaktest.d.ts"]}},
             "include":["**/*.ts"],"exclude":["node_modules"]
@@ -87,7 +97,15 @@ pub fn typecheck(path: &Path) -> Result<(), String> {
         .map(|p| p.join("tsconfig.json"))
         .find(|p| p.is_file())
         .ok_or("No tsconfig.json found; use bt init-types in the project folder")?;
-    let root = config.parent().unwrap();
+    let root = config.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    // The generated declaration of all-match variables follows the project's extractors.
+    let vars = root.join("vars.d.ts");
+    if std::fs::read_to_string(&vars).is_ok_and(|text| text.starts_with(bt_plan::typescript::VARS_MARKER)) {
+        let text = bt_plan::typescript::vars_declaration_of(root);
+        if std::fs::read_to_string(&vars).ok().as_deref() != Some(text.as_str()) {
+            std::fs::write(&vars, text).map_err(|e| format!("{}: {e}", vars.display()))?;
+        }
+    }
     let local = root.join("node_modules/typescript/bin/tsc");
     let mut command = if local.is_file() {
         let mut command = std::process::Command::new("node");

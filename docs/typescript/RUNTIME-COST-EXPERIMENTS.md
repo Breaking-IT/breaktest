@@ -1,3 +1,5 @@
+> Historical: written when bt had YAML plans; YAML support was removed on 2026-11-17.
+
 # Runtime cost experiments — Gate 2 revision
 
 This document preserves the original source review and experiment constraints. The four

@@ -1,8 +1,9 @@
 //! What the requests of an imported recording send on the wire is the same for the importer's
-//! output of before (`bt-recorder/tests/fixtures/header-sets/old.ts` and `old.yaml`, with flat
+//! output of before (`bt-recorder/tests/fixtures/header-sets/old.ts`, with flat
 //! `recordedHeadersN` sets, the `vu.state` shim and `vu.vars.x ?? ""`) and of now (layered sets,
-//! `vu.vars.x`), in TypeScript and in YAML. All four run on the engine against a local server
-//! that records every request's headers; an old project keeps running unchanged.
+//! `vu.vars.x`), and for the TypeScript written today from the old output's plan data
+//! (`old.json`). All three run on the engine against a local server that records every
+//! request's headers; an old project keeps running unchanged.
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -57,17 +58,13 @@ fn fixture(name: &str) -> String {
     std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../bt-recorder/tests/fixtures/header-sets").join(name)).unwrap()
 }
 
-/// Runs a plan or project, written to `dir/file` with its base URL on the server, once.
+/// Runs a project, written to `dir/file` with its base URL on the server, once.
 fn run(dir: &Path, file: &str, text: &str, address: &str) {
     let path = dir.join(file);
     std::fs::write(&path, text.replace("http://shop.test", address)).unwrap();
-    let loaded = if file.ends_with(".ts") {
-        let project = bt_plan::typescript::prepare(&path).unwrap_or_else(|e| panic!("{e:?}"));
-        let json = bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
-        project.resolve(&json).unwrap_or_else(|e| panic!("{e:?}"))
-    } else {
-        bt_plan::check(&path)
-    };
+    let project = bt_plan::typescript::prepare(&path).unwrap_or_else(|e| panic!("{e:?}"));
+    let json = bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    let loaded = project.resolve(&json).unwrap_or_else(|e| panic!("{e:?}"));
     assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
     let options = bt_engine::Options { test: Some("recorded".into()), workers: Some(1), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None };
     let summary = bt_engine::run(Arc::new(bt_engine::compile(&loaded).unwrap()), &options).unwrap();
@@ -86,34 +83,38 @@ fn old_and_new_import_output_send_the_same_headers() {
         name: "recording".into(),
         ..Default::default()
     };
-    let new_yaml = bt_recorder::har::convert(&bt_recorder::har::parse(&fixture("recording.har")).unwrap(), &options).yaml;
-    let new_ts = bt_recorder::typescript::from_yaml(&new_yaml).unwrap();
+    let new_plan = bt_recorder::har::convert(&bt_recorder::har::parse(&fixture("recording.har")).unwrap(), &options).plan;
+    let new_ts = bt_recorder::typescript::emit(&new_plan).unwrap();
     assert!(new_ts.contains("...apiHeaders") && !new_ts.contains("vu.state") && !old_shim(&new_ts), "{new_ts}");
     assert!(old_shim(&fixture("old.ts")), "the old project has the state shim");
-    let mut sent = Vec::new();
-    for (file, text) in [("old.ts", fixture("old.ts")), ("new.ts", new_ts), ("old.yaml", fixture("old.yaml")), ("new.yaml", new_yaml)] {
+    // The old output's plan data, written as TypeScript today.
+    let old_json: serde_json::Value = serde_json::from_str(&fixture("old.json")).unwrap();
+    let old_emitted = bt_recorder::typescript::emit(&old_json).unwrap();
+    // The old project runs last: what the others send is compared first.
+    let mut reference = None;
+    for (file, text) in [("new.ts", new_ts), ("old-json.ts", old_emitted), ("old.ts", fixture("old.ts"))] {
         seen.lock().unwrap().clear();
         run(&dir, file, &text, &address);
         // Requests that ran in parallel can arrive in any order.
         let mut requests = std::mem::take(&mut *seen.lock().unwrap());
         requests.sort();
-        sent.push((file, requests));
-    }
-    let _ = std::fs::remove_dir_all(&dir);
-    let (_, reference) = &sent[0];
-    assert_eq!(reference.len(), 20);
-    // The extracted token was sent, and the recorded headers came through.
-    assert_eq!(reference.iter().filter(|(_, h)| h.get("x-csrf-token").map(String::as_str) == Some(TOKEN)).count(), 2);
-    assert!(reference.iter().all(|(target, h)| h.get("referer").is_some() || target == "GET /"), "{reference:#?}");
-    let home = &reference.iter().find(|(target, _)| target == "GET /").unwrap().1;
-    assert_eq!((home["sec-fetch-site"].as_str(), home["sec-fetch-dest"].as_str()), ("cross-site", "document"), "{home:?}");
-    assert!(home["user-agent"].contains("Chrome/153"), "{home:?}");
-    for (file, requests) in &sent[1..] {
-        for (old, new) in reference.iter().zip(requests) {
-            assert_eq!(old, new, "{file} differs from old.ts");
+        let Some(reference) = &reference else {
+            assert_eq!(requests.len(), 20);
+            // The extracted token was sent, and the recorded headers came through.
+            assert_eq!(requests.iter().filter(|(_, h)| h.get("x-csrf-token").map(String::as_str) == Some(TOKEN)).count(), 2);
+            assert!(requests.iter().all(|(target, h)| h.get("referer").is_some() || target == "GET /"), "{requests:#?}");
+            let home = &requests.iter().find(|(target, _)| target == "GET /").unwrap().1;
+            assert_eq!((home["sec-fetch-site"].as_str(), home["sec-fetch-dest"].as_str()), ("cross-site", "document"), "{home:?}");
+            assert!(home["user-agent"].contains("Chrome/153"), "{home:?}");
+            reference = Some(requests);
+            continue;
+        };
+        for (new, other) in reference.iter().zip(&requests) {
+            assert_eq!(new, other, "{file} differs from new.ts");
         }
         assert_eq!(requests.len(), reference.len(), "{file}");
     }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn old_shim(text: &str) -> bool {

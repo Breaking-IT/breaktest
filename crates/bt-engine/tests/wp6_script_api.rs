@@ -1,6 +1,6 @@
-//! WP6: the script API, end to end against an in-process HTTP server.
+//! WP6: the script API of flows, end to end against an in-process HTTP server.
 //!
-//! Most checks run inside the scripts: `check(condition, what)` fails the step with `what`,
+//! Most checks run inside the flows: `check(condition, what)` fails the flow with `what`,
 //! which shows up in the summary's error reasons.
 use bt_engine::metrics::Kind;
 use bt_engine::{Options, Summary};
@@ -8,18 +8,18 @@ use bytes::Bytes;
 use http_body_util::Full;
 use hyper::{Response, service::service_fn};
 use hyper_util::rt::TokioIo;
+use serde_json::{Value, json};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-static NEXT: AtomicUsize = AtomicUsize::new(0);
+mod common;
 
-/// `check` for inline scripts.
-const CHECK: &str = "const check = (ok, what) => { if (!ok) fail(what); };";
+/// `check` for flows.
+const CHECK: &str = "const check = (ok, what) => { if (!ok) throw new Error(what); };";
 
 struct Fixture {
     dir: PathBuf,
-    loaded: bt_plan::load::Loaded,
+    loaded: bt_plan::Loaded,
     /// Path and Cookie header of every request the server saw.
     seen: Arc<Mutex<Vec<(String, String)>>>,
 }
@@ -51,12 +51,9 @@ fn respond(path: &str) -> hyper::Response<Full<Bytes>> {
     response.body(Full::new(Bytes::from_static(body))).unwrap()
 }
 
-fn fixture(body: &str) -> Fixture {
-    fixture_with("", body)
-}
-
-/// `defaults` holds more of the profile than the base URL, for example `scripts: {timeout: 1s}, `.
-fn fixture_with(defaults: &str, body: &str) -> Fixture {
+/// A plan of `flows` and test `test` over a new server; `profile` holds more of the profile
+/// than the base URL, for example `{"scripts": {"timeout": "1s"}}`.
+fn fixture(flows: &[(&str, Value)], test: Value, profile: Value) -> Fixture {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let log = seen.clone();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -83,140 +80,85 @@ fn fixture_with(defaults: &str, body: &str) -> Fixture {
             }
         })
     });
-    let dir = std::env::temp_dir().join(format!("bt-wp6-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-    std::fs::create_dir_all(&dir).unwrap();
-    // These plans go on after a failed step, as the checks in their scripts expect.
-    let body = body.replace("  main:\n", "  main:\n    onError: continue\n");
-    let yaml = format!("version: 3\nname: Script API\nprofiles: {{local: {{{defaults}http: {{baseUrl: 'http://{}'}}}}}}\n{body}", rx.recv().unwrap());
-    let path = dir.join("plan.yaml");
-    std::fs::write(&path, &yaml).unwrap();
-    let loaded = bt_plan::check(&path);
-    assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
+    let mut plan = common::plan(&format!("http://{}", rx.recv().unwrap()), flows, test);
+    for (key, value) in profile.as_object().unwrap() {
+        plan["profiles"]["local"][key] = value.clone();
+    }
+    let dir = common::temp_dir("wp6");
+    let loaded = common::load(&dir, &plan);
     Fixture { dir, loaded, seen }
 }
 
+/// One flow `main` that runs `body` (after `CHECK`), once, in test `test`. A failed check ends
+/// the flow, and the next iteration goes on.
+fn script(body: &str) -> Fixture {
+    fixture(&[("main", common::flow(&format!("{CHECK}\n{body}")))], json!({"duration": "1m", "flows": [{"flow": "main", "loops": 1}]}), json!({}))
+}
+
 fn run(f: &Fixture) -> Summary {
-    let options = Options { test: Some("test".into()), workers: Some(1), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None };
-    bt_engine::run(Arc::new(bt_engine::compile(&f.loaded).unwrap()), &options).unwrap()
+    common::run(&f.loaded, "test")
 }
 
-/// Every error reason of the run, for assertion messages.
-fn reasons(s: &Summary) -> Vec<String> {
-    s.entries.iter().flat_map(|((_, name), stats)| stats.reasons.keys().map(move |r| format!("{name}: {r}"))).collect()
-}
-
+/// No failed request, and no flow that threw (a failed `check` throws).
 fn assert_clean(s: &Summary) {
-    assert_eq!(s.errors(), 0, "{:#?}", reasons(s));
+    assert_eq!(s.errors(), 0, "{:#?}", common::reasons(s));
+    assert_eq!(s.script_errors, 0, "a flow failed; its message went to stderr");
 }
 
 fn paths(f: &Fixture) -> Vec<String> {
     f.seen.lock().unwrap().iter().map(|(path, _)| path.clone()).collect()
 }
 
-/// A plan with one inline script step that runs `code` (after `CHECK`), then a request to `/done`.
-fn script_step(code: &str) -> String {
-    script_then(code, "/done")
-}
-
-fn script_then(code: &str, path: &str) -> String {
-    let code = format!("{CHECK}\n{code}").replace('\n', "\n            ");
-    format!(
-        "flows:\n  main:\n    steps:\n      - script:\n          inline: |\n            {code}\n      - request: {{path: '{path}'}}\ntests: {{test: {{duration: 1m, flows: [{{flow: main, loops: 1}}]}}}}\n"
-    )
-}
-
 #[test]
-fn sample_steps_set_their_result() {
-    let f = fixture(&format!(
+fn after_hooks_read_the_response_and_fail_its_sample() {
+    let f = script(
         r##"
-flows:
-  main:
-    steps:
-      - sample:
-          name: lookup
-          script:
-            inline: |
-              {CHECK}
-              check(result.name === "lookup" && result.ok === true && result.status === 200, "defaults");
-              result.name = "renamed";
-              result.status = 201;
-              result.body = "twelve bytes";
-              result.message = "fine";
-      - sample:
-          name: refused
-          script: {{inline: 'result.ok = false; result.status = 503; result.message = "backend said no";'}}
-      - sample:
-          name: timed
-          script: {{inline: 'const t = Date.now(); while (Date.now() - t < 30) {{}} result.start(); result.end();'}}
-      - sample:
-          name: hidden
-          script: {{inline: 'result.ignore(); fail("not recorded");'}}
-      - sample:
-          name: wrong-place
-          script: {{inline: 'response.status'}}
-tests: {{test: {{duration: 1m, flows: [{{flow: main, loops: 2}}]}}}}
-"##
-    ));
+await vu.get('/json', {name: 'order', response: 'keep', extract: {order: {jsonpath: '$.order.id'}}, after(response, sample) {
+    check(response.status === 200, "status");
+    check(response.header("x-trace") === "abc" && response.header("X-Trace") === "abc", "headers");
+    check(response.header("x-multi") === "a", "first of the repeated headers " + response.header("x-multi"));
+    check(response.json().order.id === 42 && response.text().includes("lines"), "body");
+    check(response.duration >= 0 && response.latency >= 0 && response.latency <= response.duration + 1, "times");
+    check(response.size > response.text().length, "size counts the head too: " + response.size);
+    check(response.ok === true, "verdict so far");
+    check(response.extracted.order === "42", "extracted " + response.extracted.order);
+}});
+await vu.get('/json', {name: 'rejected-by-hook', response: 'keep', after(response, sample) {
+    if (response.json().order.id === 42) sample.fail("order 42 is on hold");
+}});
+await vu.get('/missing', {name: 'expected-404', check: {status: 404}});
+await vu.get('/order/' + vu.vars.order);
+"##,
+    );
+    // A hook's failure fails the sample; with the default onError the iteration ends there.
     let s = run(&f);
-    let renamed = &s.entries[&(Kind::Request, "renamed".into())];
-    assert_eq!((renamed.count, renamed.errors, renamed.received), (2, 0, 24), "{:#?}", reasons(&s));
-    let refused = &s.entries[&(Kind::Request, "refused".into())];
-    assert_eq!(refused.errors, 2);
-    assert!(refused.reasons.keys().any(|r| r.contains("backend said no")), "{:?}", refused.reasons);
-    // `start()` and `end()` measured nothing of the busy wait before them.
-    assert!(s.entries[&(Kind::Request, "timed".into())].times.max() < 20_000);
-    assert!(!s.entries.contains_key(&(Kind::Request, "hidden".into())));
-    let wrong = &s.entries[&(Kind::Request, "wrong-place".into())];
-    assert!(wrong.reasons.keys().any(|r| r.contains("only available in an `after` script (line 1)")), "{:?}", wrong.reasons);
-}
-
-#[test]
-fn after_scripts_read_the_response_and_change_its_verdict() {
-    let f = fixture(&format!(
-        r##"
-flows:
-  main:
-    steps:
-      - request:
-          name: order
-          path: /json
-          after:
-            - script:
-                inline: |
-                  {CHECK}
-                  check(response.status === 200, "status");
-                  check(response.headers["x-trace"] === "abc" && response.header("X-Trace") === "abc", "headers");
-                  check(response.headers["x-multi"] === "a, b", "repeated header " + response.headers["x-multi"]);
-                  check(response.json().order.id === 42 && response.body.includes("lines"), "body");
-                  check(response.time >= 0 && response.latency >= 0 && response.latency <= response.time + 1, "times");
-                  check(response.size > response.body.length, "size counts the head too: " + response.size);
-                  check(response.ok === true && response.message === "", "verdict so far");
-                  vars.set("order", response.json().order.id);
-      - request:
-          name: rejected-by-script
-          path: /json
-          after: [{{script: {{inline: 'if (response.json().order.id === 42) {{ response.ok = false; response.message = "order 42 is on hold"; }}'}}}}]
-      - request:
-          name: accepted-by-script
-          path: /missing
-          assert: [{{status: 200}}]
-          after: [{{script: {{inline: 'if (!response.ok && response.status === 404) response.ok = true;'}}}}]
-      - request: {{path: '/order/${{order}}'}}
-tests: {{test: {{duration: 1m, flows: [{{flow: main, loops: 1}}]}}}}
-"##
-    ));
-    let s = run(&f);
-    assert_eq!(s.entries[&(Kind::Request, "order".into())].errors, 0, "{:#?}", reasons(&s));
-    let rejected = &s.entries[&(Kind::Request, "rejected-by-script".into())];
+    assert_eq!(s.entries[&(Kind::Request, "order".into())].errors, 0, "{:#?}", common::reasons(&s));
+    let rejected = &s.entries[&(Kind::Request, "rejected-by-hook".into())];
     assert_eq!(rejected.errors, 1);
     assert!(rejected.reasons.keys().any(|r| r.contains("order 42 is on hold")), "{:?}", rejected.reasons);
-    assert_eq!(s.entries[&(Kind::Request, "accepted-by-script".into())].errors, 0, "{:#?}", reasons(&s));
-    assert_eq!(paths(&f).last().unwrap(), "/order/42");
+    assert_eq!(paths(&f), vec!["/json", "/json"]);
+}
+
+#[test]
+fn after_hooks_on_a_continuing_flow_let_the_flow_go_on() {
+    let main = common::flow_on_error(
+        "continue",
+        r##"
+await vu.get('/json', {name: 'rejected-by-hook', after(response, sample) { sample.fail("order on hold"); }});
+await vu.get('/missing', {name: 'expected-404', check: {status: 404}, after(response, sample) { if (response.status !== 404) sample.fail("status"); }});
+await vu.get('/order/' + 42);
+"##,
+    );
+    let f = fixture(&[("main", main)], json!({"duration": "1m", "flows": [{"flow": "main", "loops": 1}]}), json!({}));
+    let s = run(&f);
+    assert_eq!(s.errors(), 1, "{:#?}", common::reasons(&s));
+    assert_eq!(s.entries[&(Kind::Request, "expected-404".into())].errors, 0);
+    assert_eq!(paths(&f), vec!["/json", "/missing", "/order/42"]);
 }
 
 #[test]
 fn crypto_base64_and_hmac() {
-    let f = fixture(&script_then(
+    let f = script(
         r##"const id = crypto.randomUUID();
 check(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id), "uuid " + id);
 check(id !== crypto.randomUUID(), "uuids differ");
@@ -232,20 +174,18 @@ check(hash("SHA-256", "abc") === "ba7816bf8f01cfea414140de5dae2223b00361a396177a
 check(hash("MD5", "abc", "base64") === "kAFQmDzST7DWlj99KOF/cg==", "md5 base64");
 check(hmac("HmacSHA256", "key", "The quick brown fox jumps over the lazy dog") === "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8", "hmac");
 check(hmac("SHA-1", new TextEncoder().encode("key"), "The quick brown fox jumps over the lazy dog", "base64") === "3nybhbi3iqa8ino29wqQcBydtNk=", "hmac base64 from bytes");
-crypto.subtle.digest("SHA-1", new TextEncoder().encode("abc")).then((buffer) => {
-    vars.set("digest", Array.from(new Uint8Array(buffer)).map((b) => b.toString(16).padStart(2, "0")).join(""));
-});"##,
-        "/done/${digest}",
-    ));
+const buffer = await crypto.subtle.digest("SHA-1", new TextEncoder().encode("abc"));
+const digest = Array.from(new Uint8Array(buffer)).map((b) => b.toString(16).padStart(2, "0")).join("");
+await vu.get("/done/" + digest);"##,
+    );
     let s = run(&f);
     assert_clean(&s);
-    // The digest's promise settled before the next step.
     assert_eq!(paths(&f), vec!["/done/a9993e364706816aba3e25717850c26c9cd0d89d"]);
 }
 
 #[test]
 fn browser_globals() {
-    let f = fixture(&script_step(
+    let f = script(
         r##"const url = new URL("../b/c?x=1&y=two+words#top", "https://user@example.com:8443/a/z");
 check(url.href === "https://user@example.com:8443/b/c?x=1&y=two+words#top", "href " + url.href);
 check(url.host === "example.com:8443" && url.hostname === "example.com" && url.port === "8443", "host");
@@ -275,14 +215,16 @@ check(copy.list[1].deep && copy.map.get("k").has(1) && copy.list !== original.li
 threw = false; try { structuredClone({ f() {} }); } catch (e) { threw = e.name === "DataCloneError"; }
 check(threw, "functions cannot be cloned");
 console.log("console works", { a: 1 });
-console.warn("console.warn goes to the log");"##,
-    ));
+console.warn("console.warn goes to the log");
+log.info("log works", { a: 1 });
+vu.log.error("vu.log works too");"##,
+    );
     assert_clean(&run(&f));
 }
 
 #[test]
 fn dates_in_java_patterns() {
-    let f = fixture(&script_step(
+    let f = script(
         r##"const date = parseDate("2024-02-29 13:45:06.789", "yyyy-MM-dd HH:mm:ss.SSS");
 check(date instanceof Date && date.getFullYear() === 2024 && date.getMonth() === 1 && date.getDate() === 29, "parsed " + date);
 check(date.getHours() === 13 && date.getMinutes() === 45 && date.getMilliseconds() === 789, "time of day");
@@ -295,39 +237,30 @@ let threw = ""; try { parseDate("31-12", "yyyy-MM-dd"); } catch (e) { threw = St
 check(threw.includes("does not match"), "mismatch: " + threw);
 threw = ""; try { format(date, "yyyy-GG"); } catch (e) { threw = String(e); }
 check(threw.includes("unsupported"), "bad pattern: " + threw);"##,
-    ));
+    );
     assert_clean(&run(&f));
 }
 
 #[test]
 fn files_read_lines_and_append_relative_to_the_plan() {
-    let f = fixture(&format!(
-        r##"
-flows:
-  main:
-    steps:
-      - script:
-          inline: |
-            {CHECK}
-            check(files.read("data/users.txt") === "alice\nbob\n", "read");
-            const lines = files.lines("data/users.txt");
-            check(lines.length === 2 && lines[1] === "bob", "lines " + JSON.stringify(lines));
-            files.append("out/log.txt", `user ${{vu.number}} iteration ${{vu.iteration}}\n`);
-            let threw = ""; try {{ files.read("data/none.txt"); }} catch (e) {{ threw = String(e); }}
-            check(threw.includes("cannot read"), "missing file: " + threw);
-  last:
-    steps:
-      - script:
-          inline: |
-            {CHECK}
-            check(files.lines("out/log.txt").length === 6, "appends are read back in order: " + files.read("out/log.txt"));
-tests:
-  test:
-    teardown: [last]
-    duration: 1m
-    flows: [{{flow: main, stages: [{{users: 3}}], loops: 2}}]
-"##
+    let main = common::flow(&format!(
+        r##"{CHECK}
+check(files.read("data/users.txt") === "alice\nbob\n", "read");
+const lines = files.lines("data/users.txt");
+check(lines.length === 2 && lines[1] === "bob", "lines " + JSON.stringify(lines));
+files.append("out/log.txt", `user ${{vu.id}} iteration ${{vu.iteration}}\n`);
+let threw = ""; try {{ files.read("data/none.txt"); }} catch (e) {{ threw = String(e); }}
+check(threw.includes("cannot read"), "missing file: " + threw);"##
     ));
+    let last = common::flow(&format!(
+        r##"{CHECK}
+check(files.lines("out/log.txt").length === 6, "appends are read back in order: " + files.read("out/log.txt"));"##
+    ));
+    let f = fixture(
+        &[("main", main), ("last", last)],
+        json!({"teardown": ["last"], "duration": "1m", "flows": [{"flow": "main", "stages": [{"users": 3}], "loops": 2}]}),
+        json!({}),
+    );
     std::fs::create_dir_all(f.dir.join("data")).unwrap();
     std::fs::create_dir_all(f.dir.join("out")).unwrap();
     std::fs::write(f.dir.join("data/users.txt"), "alice\nbob\n").unwrap();
@@ -343,49 +276,33 @@ tests:
 }
 
 #[test]
-fn vu_tells_the_user_its_number_iteration_workload_and_start() {
-    let f = fixture(&format!(
-        r##"
-flows:
-  main:
-    steps:
-      - script:
-          inline: |
-            {CHECK}
-            check(vu.startedAt instanceof Date && Date.now() - vu.startedAt.getTime() < 60000, "startedAt");
-            check(vu.id === vu.number, "id is number");
-      - request: {{path: '/${{= vu.workload}}/${{= vu.number}}/${{= vu.iteration}}'}}
-tests: {{test: {{duration: 1m, flows: [{{name: shoppers, flow: main, stages: [{{users: 2}}], loops: 2}}]}}}}
-"##
+fn vu_tells_the_user_its_id_and_iteration() {
+    let main = common::flow(&format!(
+        r##"{CHECK}
+check(typeof vu.id === "number" && vu.id >= 1, "id");
+await vu.get(`/${{vu.id}}/${{vu.iteration}}`);"##
     ));
+    let f = fixture(&[("main", main)], json!({"duration": "1m", "flows": [{"name": "shoppers", "flow": "main", "stages": [{"users": 2}], "loops": 2}]}), json!({}));
     assert_clean(&run(&f));
     let mut seen = paths(&f);
     seen.sort();
-    assert_eq!(seen, vec!["/shoppers/1/0", "/shoppers/1/1", "/shoppers/2/0", "/shoppers/2/1"]);
+    assert_eq!(seen, vec!["/1/0", "/1/1", "/2/0", "/2/1"]);
 }
 
 #[test]
-fn cookies_from_scripts_and_servers_share_one_jar() {
-    let f = fixture(&format!(
-        r##"
-flows:
-  main:
-    steps:
-      - request: {{path: /login}}
-      - script:
-          inline: |
-            {CHECK}
-            check(cookies.get("session") === "s3cr3t", "server cookie");
-            check(cookies.get("session", "http://127.0.0.1/any") === "s3cr3t", "cookie for a URL");
-            check(cookies.get("session", "http://elsewhere.example/") === undefined, "not for another host");
-            cookies.set({{ name: "token", value: "t1", domain: "127.0.0.1" }});
-            cookies.set({{ name: "admin", value: "x", domain: "127.0.0.1", path: "/admin" }});
-      - request: {{path: /with}}
-      - script: {{inline: 'cookies.clear();'}}
-      - request: {{path: /without}}
-tests: {{test: {{duration: 1m, flows: [{{flow: main, loops: 1}}]}}}}
-"##
-    ));
+fn cookies_from_flows_and_servers_share_one_jar() {
+    let f = script(
+        r##"await vu.get('/login');
+check(vu.cookies.get("session") === "s3cr3t", "server cookie");
+check(vu.cookies.get("session", "http://127.0.0.1/any") === "s3cr3t", "cookie for a URL");
+check(vu.cookies.get("session", "http://elsewhere.example/") === undefined, "not for another host");
+vu.cookies.set({ name: "token", value: "t1", domain: "127.0.0.1" });
+vu.cookies.set({ name: "admin", value: "x", domain: "127.0.0.1", path: "/admin" });
+await vu.get('/with');
+vu.cookies.clear();
+await vu.get('/without');
+check(cookies.get("session") === undefined, "the global cookies are the same jar");"##,
+    );
     assert_clean(&run(&f));
     let seen = f.seen.lock().unwrap().clone();
     assert_eq!(seen[1].0, "/with");
@@ -395,32 +312,20 @@ tests: {{test: {{duration: 1m, flows: [{{flow: main, loops: 1}}]}}}}
 
 #[test]
 fn xml_parse_and_find() {
-    let f = fixture(&format!(
-        r##"
-flows:
-  main:
-    steps:
-      - request:
-          path: /xml
-          after:
-            - script:
-                inline: |
-                  {CHECK}
-                  const doc = xml.parse(response.body);
-                  const items = doc.find("//item");
-                  check(items.length === 2, "items");
-                  check(items[0].attr("id") === "1" && items[0].attr("kind") === "book" && items[1].attr("kind") === undefined, "attributes");
-                  check(items[0].first("//name").text === "Dune", "relative find");
-                  check(doc.find("//item[price > 5]/name").map((n) => n.text).join() === "Dune", "predicates");
-                  check(doc.first("count(//item)").text === "2", "functions");
-                  check(items[1].xml.startsWith("<item") && doc.text.includes("Emma"), "xml and text");
-                  let threw = ""; try {{ xml.parse("<a><b></a>"); }} catch (e) {{ threw = String(e); }}
-                  check(threw.includes("not well-formed"), "malformed: " + threw);
-                  vars.set("second", doc.find("/shop/item")[1].attr("id"));
-      - request: {{path: '/item/${{second}}'}}
-tests: {{test: {{duration: 1m, flows: [{{flow: main, loops: 1}}]}}}}
-"##
-    ));
+    let f = script(
+        r##"const response = await vu.get('/xml', {response: 'keep'});
+const doc = xml.parse(response.text());
+const items = doc.find("//item");
+check(items.length === 2, "items");
+check(items[0].attr("id") === "1" && items[0].attr("kind") === "book" && items[1].attr("kind") === undefined, "attributes");
+check(items[0].first("//name").text === "Dune", "relative find");
+check(doc.find("//item[price > 5]/name").map((n) => n.text).join() === "Dune", "predicates");
+check(doc.first("count(//item)").text === "2", "functions");
+check(items[1].xml.startsWith("<item") && doc.text.includes("Emma"), "xml and text");
+let threw = ""; try { xml.parse("<a><b></a>"); } catch (e) { threw = String(e); }
+check(threw.includes("not well-formed"), "malformed: " + threw);
+await vu.get('/item/' + doc.find("/shop/item")[1].attr("id"));"##,
+    );
     assert_clean(&run(&f));
     assert_eq!(paths(&f).last().unwrap(), "/item/2");
 }
@@ -428,22 +333,14 @@ tests: {{test: {{duration: 1m, flows: [{{flow: main, loops: 1}}]}}}}
 #[test]
 fn shared_values_cross_users_and_threads() {
     let f = fixture(
-        r##"
-flows:
-  prepare:
-    steps:
-      - script: {inline: 'shared.set("token", "abc"); shared.set("gone", "x"); shared.remove("gone");'}
-  main:
-    steps:
-      - request: {path: '/use/${= shared.get("token")}/${= shared.get("gone") === undefined}'}
-tests:
-  test:
-    setup: [prepare]
-    duration: 1m
-    flows: [{flow: main, stages: [{users: 4}], loops: 1}]
-"##,
+        &[
+            ("prepare", common::flow(r#"shared.set("token", "abc"); shared.set("gone", "x"); shared.remove("gone");"#)),
+            ("main", common::flow(r#"await vu.get('/use/' + shared.get("token") + '/' + (shared.get("gone") === undefined));"#)),
+        ],
+        json!({"setup": ["prepare"], "duration": "1m", "flows": [{"flow": "main", "stages": [{"users": 4}], "loops": 1}]}),
+        json!({}),
     );
-    let options = Options { test: Some("test".into()), workers: Some(2), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None };
+    let options = Options { workers: Some(2), ..common::options("test") };
     let s = bt_engine::run(Arc::new(bt_engine::compile(&f.loaded).unwrap()), &options).unwrap();
     assert_clean(&s);
     assert_eq!(paths(&f), vec!["/use/abc/true"; 4]);
@@ -451,19 +348,18 @@ tests:
 
 #[test]
 fn stop_ends_the_iteration_the_user_or_the_test() {
+    // `vu.stop`: the request after it is not sent, and the flow's teardown runs. (The `stop`
+    // global of the YAML scripts is not a flow API: see the report.)
     for (action, expected) in [("iteration", 3), ("user", 1), ("test", 1)] {
-        let f = fixture(&format!(
-            r##"
-flows:
-  main:
-    teardown: [{{request: {{path: /teardown}}}}]
-    steps:
-      - request: {{path: /body}}
-      - script: {{inline: 'try {{ stop.{action}(); }} catch (e) {{}} vars.set("after", "ran");'}}
-      - request: {{path: /never}}
-tests: {{test: {{duration: 1m, flows: [{{flow: main, loops: 3}}]}}}}
-"##
+        let main = common::module(&format!(
+            r#"async function main(vu) {{
+    await vu.get('/body');
+    try {{ vu.stop('{action}'); }} catch (e) {{}}
+    await vu.get('/never');
+}}
+main.__options = {{ teardown: async (vu) => {{ await vu.get('/teardown'); }} }};"#
         ));
+        let f = fixture(&[("main", main)], json!({"duration": "1m", "flows": [{"flow": "main", "loops": 3}]}), json!({}));
         let s = run(&f);
         assert_clean(&s);
         let seen = paths(&f);
@@ -471,73 +367,42 @@ tests: {{test: {{duration: 1m, flows: [{{flow: main, loops: 3}}]}}}}
         assert!(!seen.contains(&"/never".to_owned()), "{action}: {seen:?}");
         assert_eq!(seen.last().unwrap(), "/teardown");
     }
-    // In a `before` script the request is not sent.
+    // Stopping before a request: the request is not sent.
     let f = fixture(
-        r##"
-flows:
-  main:
-    steps:
-      - request: {path: /skipped, before: [{script: {inline: 'if (vu.iteration === 1) stop.iteration();'}}]}
-tests: {test: {duration: 1m, flows: [{flow: main, loops: 3}]}}
-"##,
+        &[("main", common::flow("if (vu.iteration === 1) vu.stop('iteration');\nawait vu.get('/skipped');"))],
+        json!({"duration": "1m", "flows": [{"flow": "main", "loops": 3}]}),
+        json!({}),
     );
     assert_clean(&run(&f));
     assert_eq!(paths(&f).len(), 2);
 }
 
-/// JMeter's PreProcessors run before their sampler is filled in: a variable a `before` hook
-/// sets reaches the same request. Hooks from the first that uses `request` on see the
-/// request filled in, and can change it.
+/// A flow that runs over `profiles.<p>.scripts.timeout` is stopped at the limit, a script error.
+/// Its worker cannot resume (the engine poisons it), so no request follows, for that user or the
+/// others on the worker; the run itself ends promptly instead of hanging.
 #[test]
-fn before_hooks_set_variables_for_their_own_request() {
-    let f = fixture(
-        r##"
-flows:
-  main:
-    steps:
-      - request:
-          path: '/card/${card}'
-          before:
-            - script: {inline: 'vars.put("card", "4111-" + vu.iteration);'}
-            - script: {inline: 'vars.put("late", "x"); request.url = request.url + "?seen=" + (request.url.includes("4111") ? "yes" : "no");'}
-            - script: {inline: 'vars.put("card", "changed-too-late");'}
-      - request: {path: '/next/${late}/${card}'}
-tests: {test: {duration: 1m, flows: [{flow: main, loops: 2}]}}
-"##,
+fn a_script_over_its_time_limit_is_stopped_and_the_run_ends() {
+    let main = common::flow(
+        r#"
+if (vu.id === 1) { try { while (true) {} } catch (e) {} }
+await vu.get('/after/' + vu.id);
+"#,
     );
-    assert_clean(&run(&f));
-    assert_eq!(paths(&f), ["/card/4111-0?seen=yes", "/next/x/changed-too-late", "/card/4111-1?seen=yes", "/next/x/changed-too-late"]);
-}
-
-#[test]
-fn a_script_over_its_time_limit_fails_the_step_not_the_user() {
-    let f = fixture_with(
-        "scripts: {timeout: 100ms}, ",
-        r##"
-flows:
-  main:
-    steps:
-      - script: {inline: 'try { while (true) {} } catch (e) {} '}
-      - script: {inline: 'vars.set("next", "fine");'}
-      - request: {path: '/after/${next}'}
-tests: {test: {duration: 1m, flows: [{flow: main, loops: 2}]}}
-"##,
-    );
+    let f = fixture(&[("main", main)], json!({"duration": "1m", "flows": [{"flow": "main", "stages": [{"users": 2}], "loops": 2}]}), json!({"scripts": {"timeout": "100ms"}}));
     let started = std::time::Instant::now();
     let s = run(&f);
     assert!(started.elapsed() < std::time::Duration::from_secs(3), "{:?}", started.elapsed());
-    assert_eq!(s.errors(), 2, "{:#?}", reasons(&s));
-    assert!(reasons(&s).iter().all(|r| r.contains("time limit of 100ms")), "{:#?}", reasons(&s));
-    assert_eq!(paths(&f), vec!["/after/fine"; 2]);
+    assert_eq!(s.errors(), 0, "{:#?}", common::reasons(&s));
+    assert!(s.script_errors >= 1, "the timeout is a script error");
+    assert!(!paths(&f).contains(&"/after/1".to_owned()), "{:?}", paths(&f));
 }
 
 #[test]
 fn bt_check_refuses_a_zero_time_limit() {
-    let dir = std::env::temp_dir().join(format!("bt-wp6-check-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("plan.yaml");
-    std::fs::write(&path, "version: 3\nname: x\nprofiles: {local: {scripts: {timeout: 0s}}}\nflows: {main: {steps: [{script: {inline: '1'}}]}}\ntests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}\n").unwrap();
-    let loaded = bt_plan::check(&path);
+    let dir = common::temp_dir("wp6-check");
+    let mut plan = common::plan("http://127.0.0.1:1", &[("main", common::flow("1;"))], json!({"duration": "1m", "flows": [{"flow": "main", "loops": 1}]}));
+    plan["profiles"]["local"]["scripts"] = json!({"timeout": "0s"});
+    let loaded = bt_plan::from_json(&dir.join("plan.json"), &plan);
     assert!(loaded.diagnostics.iter().any(|d| format!("{d:?}").contains("script-timeout")), "{:?}", loaded.diagnostics);
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -2,88 +2,45 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parse } from 'yaml';
-import { applyAddition, assertionFor, bodySelection, buildRegex, engineHeaders, formatJsonPath, jsonPathExtractor, jsRegex, locateRequest, noContainsReason, PLAN_CHANGED, regexExtractor, responseActionsFor, type RequestEdit, type ResponseSelection } from '../src/lib/response-actions.ts';
+import { assertionFor, bodySelection, buildRegex, engineHeaders, formatJsonPath, jsonPathExtractor, jsRegex, noContainsReason, regexExtractor, responseActionsFor, type RequestEdit, type ResponseSelection } from '../src/lib/response-actions.ts';
+import { addTypeScriptResponseRule, locateTypeScriptCall, typescriptOutline, type TypeScriptNode } from '../src/lib/typescript-plan.ts';
 import { prettyForm, prettyJson } from '../src/lib/format-body.ts';
-import { diffHeaders } from '../src/lib/header-diff.ts';
-import { compareBodies } from '../src/lib/recorded.ts';
+import { compareDocuments } from '../src/lib/compare-document.ts';
+import type { Recorded } from '../src/lib/recorded.ts';
 
 // ---- 1. The request an edit from a validation run is for ------------------------------------
 
-const PLAN = `flows:
-  browse:
-    steps:
-      - request: {name: Home, path: /api/home}
-      - request: {name: Login, method: POST, path: /login}
-      - request: {name: Login, method: POST, path: /login2}
-      - request: {path: '/api/items/\${id}'}
-      - request: {name: 'Item \${id}', path: '/api/items/\${id}'}
-      - request: {name: Cart, path: /cart, rec: c7d2}
+const FLOW = `import { flow } from "breaktest";
+export const browse = flow({ name: "Browse" }, async (vu) => {
+    await vu.get("/api/home", { name: "Home" });
+    await vu.get("/cart", { name: "Cart", id: "c7d2" });
+});
 `;
-const at = (i: number) => ['flows', 'browse', 'steps', String(i), 'request'];
-const base = 'http://shop.test';
-const HOME = { name: 'Home', method: 'GET', url: `${base}/api/home` };
-const LOGIN = { name: 'Login', method: 'POST', url: `${base}/login` };
-const UNNAMED = { name: '/api/items/${id}', method: 'GET', url: `${base}/api/items/42` };
-const ITEM = { name: 'Item 42', method: 'GET', url: `${base}/api/items/42?x=1` };
-const CART = { name: 'Cart', method: 'GET', url: `${base}/cart`, rec: 'c7d2' };
-const lines = PLAN.split('\n');
-const without = (i: number) => [...lines.slice(0, 3 + i), ...lines.slice(4 + i)].join('\n');
-const inserted = (i: number, line: string) => [...lines.slice(0, 3 + i), line, ...lines.slice(3 + i)].join('\n');
+/** Where the engine says a request ran: `@ts`, the module, its UTF-8 span and the file's SHA-256. */
+async function ranAt(text: string, node: TypeScriptNode): Promise<string[]> {
+  const bytes = (at: number) => new TextEncoder().encode(text.slice(0, at)).length;
+  const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))), (b) => b.toString(16).padStart(2, '0')).join('');
+  return ['@ts', 'flows/browse.ts', String(bytes(node.source.start)), String(bytes(node.source.end)), digest];
+}
 
-test('a request of a validation run is found while the plan is as it ran', () => {
-  assert.deepEqual(locateRequest(PLAN, at(0), HOME), { ok: true, path: at(0) });
-  assert.deepEqual(locateRequest(PLAN, at(1), LOGIN), { ok: true, path: at(1) });
-  // Unnamed: the name in the results is the path as written.
-  assert.deepEqual(locateRequest(PLAN, at(3), UNNAMED), { ok: true, path: at(3) });
-  // A name with a reference matches the name it gave.
-  assert.deepEqual(locateRequest(PLAN, at(4), ITEM), { ok: true, path: at(4) });
-  assert.deepEqual(locateRequest(PLAN, at(5), CART), { ok: true, path: at(5) });
-});
-
-test('a step deleted or inserted above the request: no edit lands on the request now at its place', () => {
-  // Deleted: Login (the first) is now at 0.
-  assert.deepEqual(locateRequest(without(0), at(0), HOME), { ok: false, message: PLAN_CHANGED });
-  // Inserted: another request is at 0, Home at 1.
-  assert.deepEqual(locateRequest(inserted(0, '      - request: {name: Search, path: /search}'), at(0), HOME), { ok: false, message: PLAN_CHANGED });
-  // A request of the same name and method but another path: the duplicate is not taken.
-  assert.deepEqual(locateRequest(without(0), at(1), LOGIN), { ok: false, message: PLAN_CHANGED });
-  // Unnamed requests: another path at the place is another request.
-  assert.deepEqual(locateRequest(inserted(3, "      - request: {path: '/api/other'}"), at(3), UNNAMED), { ok: false, message: PLAN_CHANGED });
-  // Renamed, or another method: no longer certainly the same.
-  assert.equal(locateRequest(PLAN.replace('name: Home', 'name: Start'), at(0), HOME).ok, false);
-  assert.equal(locateRequest(PLAN.replace('{name: Home,', '{name: Home, method: DELETE,'), at(0), HOME).ok, false);
-  // The request is gone.
-  assert.equal(locateRequest(without(5), at(5), CART).ok, false);
-});
-
-test('a request with a rec id is found by it wherever it moved in its file', () => {
-  const moved = [...lines.slice(0, 3), lines[8], ...lines.slice(3, 8), ...lines.slice(9)].join('\n');
-  assert.equal(parse(moved).flows.browse.steps[0].request.rec, 'c7d2');
-  assert.deepEqual(locateRequest(moved, at(5), CART), { ok: true, path: at(0) });
-  // Renamed, it is still that request.
-  assert.deepEqual(locateRequest(PLAN.replace('name: Cart', 'name: Basket'), at(5), CART), { ok: true, path: at(5) });
-  // The id copied with a duplicate: the one at the place is taken when it is still the same…
-  const copied = inserted(6, lines[8]);
-  assert.deepEqual(locateRequest(copied, at(5), CART), { ok: true, path: at(5) });
-  // …and nothing when neither copy is at the place.
-  const twoElsewhere = [...lines.slice(0, 3), lines[8], lines[8], ...lines.slice(3, 8), ...lines.slice(9)].join('\n');
-  assert.deepEqual(locateRequest(twoElsewhere, at(5), CART), { ok: false, message: PLAN_CHANGED });
-  // A request without a rec id is not taken for one that had it, nor the reverse.
-  assert.equal(locateRequest(PLAN.replace(', rec: c7d2', ''), at(5), CART).ok, false);
-  assert.equal(locateRequest(PLAN.replace('{name: Home, path: /api/home}', '{name: Home, path: /api/home, rec: aa11}'), at(0), HOME).ok, false);
-});
-
-test('the edit the response view sends names the request by what it was', () => {
+test('the edit the response view sends names the request by where it ran, and lands on it', async () => {
+  const cart = typescriptOutline(FLOW).outline[0].children[1] as TypeScriptNode;
+  const sourcePath = await ranAt(FLOW, cart);
   const sent: RequestEdit[] = [];
-  const actions = responseActionsFor({ kind: 'request', name: 'Cart', sourcePath: at(5), method: 'GET', url: `${base}/cart`, rec: 'c7d2' }, async (edit) => { sent.push(edit); return { ok: true, message: '' }; })!;
+  const actions = responseActionsFor({ kind: 'request', name: 'Cart', sourcePath, method: 'GET', url: 'http://shop.test/cart', rec: 'c7d2' }, async (edit) => { sent.push(edit); return { ok: true, message: '' }; })!;
   void actions.add({ kind: 'assert', value: { status: 200 }, label: '' });
-  assert.deepEqual(sent[0].target, { sourcePath: at(5), name: 'Cart', method: 'GET', url: `${base}/cart`, rec: 'c7d2' });
-  // Located and applied: the assertion goes to the request that was validated, not to the one at its old place.
-  const now = without(0);
-  const found = locateRequest(now, at(5), CART);
-  assert.ok(found.ok);
-  const done = applyAddition(now, found.path, { kind: 'assert', value: { status: 200 }, label: '' });
-  assert.deepEqual(parse(done.text).flows.browse.steps[4].request.assert, [{ status: 200 }]);
+  assert.deepEqual(sent[0].target, { sourcePath, name: 'Cart', method: 'GET', url: 'http://shop.test/cart', rec: 'c7d2' });
+  // Located and applied: the assertion goes to the request that was validated.
+  const found = await locateTypeScriptCall(FLOW, sourcePath);
+  assert.equal(found?.label, 'Cart');
+  const done = addTypeScriptResponseRule(FLOW, FLOW, found!, { kind: 'assert', value: { status: 200 }, label: '' });
+  assert.match(done.text, /vu\.get\("\/cart", \{ name: "Cart", id: "c7d2"\s*,\s*check: \[\{"status":200\}\]/);
+  assert.equal(typescriptOutline(done.text).diagnostics.length, 0);
+  assert.match(done.text, /vu\.get\("\/api\/home", \{ name: "Home" \}\);/, 'the other request is left alone');
+  // A file changed since the run: no edit lands on whatever is at that place now.
+  assert.equal(await locateTypeScriptCall(FLOW.replace('"Home"', '"Start"'), sourcePath), null);
+  // A sample without its place in the source has no edits.
+  assert.equal(responseActionsFor({ kind: 'request', name: 'Cart', sourcePath: null }, async () => ({ ok: true, message: '' })), undefined);
 });
 
 // ---- 2. JSONPath for keys that are not plain names -----------------------------------------
@@ -103,21 +60,18 @@ test('JSONPath: dot shorthand only for plain ASCII names, brackets with escapes 
   assert.equal(jsonPathExtractor(sel)!.path, "$['$ref']");
 });
 
-// ---- 3. Response text in templated fields --------------------------------------------------
+// ---- 3. Response text with `$` in it -------------------------------------------------------
 
-/** The engine's template language, for text without references: `$$` is `$`. */
-const literal = (template: string) => { assert.ok(!/\$\{/.test(template.replace(/\$\$/g, '')), `no reference in ${template}`); return template.replace(/\$\$/g, '$'); };
-
-test('a contains check of selected text is written for the template language', () => {
+test('a contains check of selected text is written as the text, `$` and `${` included', () => {
   const body = 'total: price ${amount} or $$5 or $';
   const sel = (part: string): ResponseSelection => ({ part: 'body', body, start: body.indexOf(part), end: body.indexOf(part) + part.length, contentType: 'text/plain' });
   for (const part of ['price ${amount}', '$$5', 'or $', body]) {
     const value = assertionFor(sel(part), part)!.value as { contains: string };
-    assert.equal(literal(value.contains), part);
+    assert.equal(value.contains, part);
   }
-  assert.deepEqual(assertionFor(sel('price ${amount}'), 'price ${amount}')!.value, { contains: 'price $${amount}' });
+  assert.deepEqual(assertionFor(sel('price ${amount}'), 'price ${amount}')!.value, { contains: 'price ${amount}' });
   const header = assertionFor({ part: 'header', name: 'X-Price', value: '${a}', start: 0, end: 4, lines: ['X-Price: ${a}'] }, '${a}')!.value as { header: { contains: string } };
-  assert.equal(header.header.contains, '$${a}');
+  assert.equal(header.header.contains, '${a}');
 });
 
 test('a regex extractor never holds `${` or `$$`, which would make it a template', () => {
@@ -221,22 +175,16 @@ test('a header regex is anchored to its line, on text shaped as the engine has i
 
 // ---- 7. Comparison noise ---------------------------------------------------------------------
 
-test('list headers compare by their members; headers with commas in their data do not', () => {
-  const row = (recorded: string[], run: string[]) => diffHeaders(recorded, run).rows[0].state;
-  assert.equal(row(['Accept: text/html, application/json'], ['accept: text/html', 'accept: application/json']), 'same');
-  assert.equal(row(['Cache-Control: no-cache,no-store'], ['cache-control: no-cache, no-store']), 'same');
-  assert.equal(row(['Accept: a, b'], ['accept: a']), 'changed');
-  assert.equal(row(['Set-Cookie: a=1; Expires=Wed, 21 Oct 2026 07:28:00 GMT'], ['set-cookie: a=1; Expires=Wed', 'set-cookie: 21 Oct 2026 07:28:00 GMT']), 'changed');
-  assert.equal(row(['If-Match: "a,b"'], ['if-match: "a"', 'if-match: "b"']), 'changed');
-  assert.equal(row(['Sec-CH-UA: "A, B";v="1", "C";v="2"'], ['sec-ch-ua: "C";v="2"', 'sec-ch-ua: "A, B";v="1"']), 'same');
-});
-
 test('a multipart boundary is normalised from the MIME type or the Content-Type header', () => {
   const body = (b: string) => `--${b}\r\nContent-Disposition: form-data; name="a"\r\n\r\n1\r\n--${b}--\r\n`;
+  const same = (recordedType: string, recordedBoundaryType: string, text: string, runType: string, runText: string) => {
+    const recorded: Recorded = { version: 1, id: 'm', request: { method: 'POST', url: '/up', headers: recordedBoundaryType ? [`Content-Type: ${recordedBoundaryType}`] : [], body: { mimeType: recordedType, size: 10, text } }, response: { status: 200, headers: [], body: null } };
+    const { left, right } = compareDocuments(recorded, { url: '/up', method: 'POST', requestHeaders: `content-type: ${runType}`, requestBody: runText, status: 200, responseHeaders: null, responseBody: null }, 'request');
+    return left.slice(left.indexOf('')).join('\n') === right.slice(right.indexOf('')).join('\n');
+  };
   // The recorded MIME type has no boundary; the recorded header does.
-  const recorded = { mimeType: 'multipart/form-data', size: 10, text: body('rec123') };
-  assert.equal(compareBodies(recorded, 'multipart/form-data; boundary=rec123', { text: body('run456'), size: null, type: 'multipart/form-data; boundary=run456' }).same, true);
+  assert.equal(same('multipart/form-data', 'multipart/form-data; boundary=rec123', body('rec123'), 'multipart/form-data; boundary=run456', body('run456')), true);
   // Neither names it: the body's first line does.
-  assert.equal(compareBodies({ mimeType: 'multipart/form-data', size: 10, text: body('rec123') }, '', { text: body('run456'), size: null, type: 'multipart/form-data' }).same, true);
-  assert.equal(compareBodies({ mimeType: 'multipart/form-data', size: 10, text: body('rec123').replace('1\r\n', '2\r\n') }, '', { text: body('run456'), size: null, type: 'multipart/form-data; boundary="run456"' }).same, false);
+  assert.equal(same('multipart/form-data', '', body('rec123'), 'multipart/form-data', body('run456')), true);
+  assert.equal(same('multipart/form-data', '', body('rec123').replace('1\r\n', '2\r\n'), 'multipart/form-data; boundary="run456"', body('run456')), false);
 });

@@ -1,5 +1,5 @@
-import type { Backend, Checked, OutlineNode } from "./backend.ts";
-import { isTypeScript, typescriptOutline, type TypeScriptNode } from "./typescript-plan.ts";
+import type { Backend, Checked, OutlineNode, Transport } from "./backend.ts";
+import { isTypeScript, projectVariables, resolveSleeps, typescriptOutline, type TypeScriptNode } from "./typescript-plan.ts";
 import ts from "typescript";
 
 function resolve(from: string, relative: string): string {
@@ -27,18 +27,36 @@ export function duplicateIds(outline: OutlineNode[], entry: string, root: string
   visit(outline);
   return out;
 }
-/** The outline is static; it never executes a config merely to render Studio. */
-export function withTypeScript(api: Backend): Backend {
+/** What Studio says about a plan in the YAML format, which it no longer opens. */
+export const YAML_UNSUPPORTED = "YAML plans are no longer supported; open a TypeScript project (breaktest.config.ts)";
+const isYaml = (path: string) => /\.ya?ml$/i.test(path);
+/** The file a path opens: a `.ts` (or `.js`) file as it is, a folder by its `breaktest.config.ts`.
+ *  A YAML plan, or a folder that only has a `breaktest.yaml`, is refused with `YAML_UNSUPPORTED`. */
+export async function projectFile(api: Pick<Transport, "readFile" | "listFiles">, path: string): Promise<string> {
+  if (isYaml(path)) throw new Error(YAML_UNSUPPORTED);
+  if (isTypeScript(path)) return path;
+  const folder = path.replace(/[\\/]+$/, "");
+  const config = `${folder}/breaktest.config.ts`;
+  try { await api.readFile(config); return config; } catch { /* not there: say why below */ }
+  let names: string[] = [];
+  try { names = (await api.listFiles(folder)).filter((entry) => !entry.dir).map((entry) => entry.name); } catch { /* no folder */ }
+  if (names.some(isYaml) && names.some((name) => /^breaktest\.ya?ml$/i.test(name))) throw new Error(YAML_UNSUPPORTED);
+  throw new Error(`${path} is not a TypeScript project: open a folder with a breaktest.config.ts, or a .ts file`);
+}
+/** Opens and checks TypeScript projects on top of a transport. The outline is static; it never
+ *  executes a config merely to render Studio. */
+export function withTypeScript(api: Transport): Backend {
   async function check(path: string, buffers: Record<string,string>): Promise<Checked> {
-    if (!isTypeScript(path)) return api.check(path,buffers);
+    if (!isTypeScript(path)) throw new Error(isYaml(path) ? YAML_UNSUPPORTED : `${path} is not a TypeScript file`);
     const seen=new Set<string>(), outline:OutlineNode[]=[], diagnostics:Checked['diagnostics']=[], tests:Checked['tests']=[];
     const rootDir=path.slice(0,path.lastIndexOf('/'));
+    const variables:Record<string,string>={};
     const imports=new Map<string,Map<string,{file:string;exportName:string}>>();
     async function read(file:string, required=true):Promise<void> {
       if(seen.has(file))return; seen.add(file);
       let text:string;
       try { text=buffers[file] ?? await api.readFile(file); } catch(error) { if(required)diagnostics.push({severity:'error',code:'ts-import',message:String(error),file,line:1,column:1,path:''}); return; }
-      const checked=typescriptOutline(text,file);
+      const checked=typescriptOutline(text,file); Object.assign(variables,projectVariables(text,file));
       const relative=file===path?'':file.startsWith(rootDir+'/')?file.slice(rootDir.length+1):file;
       const stamp=(nodes:OutlineNode[]):OutlineNode[]=>nodes.map(n=>({...n,file:relative,detail:n.kind==='flow'?`${relative||file.split('/').at(-1)}#${n.detail}`:n.detail,children:stamp(n.children)}));
       outline.push(...stamp(checked.outline)); diagnostics.push(...checked.diagnostics); tests.push(...checked.tests);
@@ -58,6 +76,7 @@ export function withTypeScript(api: Backend): Backend {
       }
     }
     await read(path);
+    resolveSleeps(outline,variables);
     diagnostics.push(...duplicateIds(outline, path, rootDir));
     const fragments=outline.filter(n=>n.kind==='fragment');
     const expand=(nodes:OutlineNode[],ancestors:Set<string>):OutlineNode[]=>nodes.map(node=>{
@@ -74,5 +93,10 @@ export function withTypeScript(api: Backend): Backend {
     });
     return {name:path.split('/').at(-1)??null,diagnostics,outline:expand(outline,new Set()),tests,root:rootDir};
   }
-  return {...api,check,open:async path=>isTypeScript(path)?{path,text:await api.readFile(path),checked:await check(path,{})}:api.open(path)};
+  async function open(target: string) {
+    const path = await projectFile(api, target);
+    const text = await api.readFile(path);
+    return { path, text, checked: await check(path, { [path]: text }) };
+  }
+  return { ...api, check, open };
 }

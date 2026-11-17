@@ -1,8 +1,8 @@
-//! Converts a JMeter or BreakTest JMX into a BreakTest Engine plan.
+//! Converts a JMeter or BreakTest JMX into a BreakTest TypeScript project.
 //!
 //! `jmx` reads the file into a tree; `registry` says what each element is; `convert` builds
-//! the plan as data and `bt_plan::write` turns it into YAML. Nothing is dropped silently:
-//! an element that is not converted is listed in the [`Report`].
+//! the plan as data and `bt_recorder::typescript` prints it as a TypeScript project. Nothing
+//! is dropped silently: an element that is not converted is listed in the [`Report`].
 
 pub mod convert;
 pub mod har_project;
@@ -28,30 +28,6 @@ pub fn folder_beside(source: &Path) -> PathBuf {
         .expect("a free folder name")
 }
 
-/// Reads `source`, converts it and writes the plan folder `out` (which must not exist):
-/// `plan.yaml`, the files it refers to, and `import-report.json`.
-pub fn import(source: &Path, out: &Path) -> Result<Imported, String> {
-    if out.exists() {
-        return Err(format!("{} exists; give a new folder", out.display()));
-    }
-    let read = jmx::read(source)?;
-    let name = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Imported".into());
-    let imported = convert(&read, source.parent(), &name);
-    let write = |relative: &str, bytes: &[u8]| -> Result<(), String> {
-        let path = out.join(relative);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
-        }
-        std::fs::write(&path, bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))
-    };
-    write("plan.yaml", imported.yaml.as_bytes())?;
-    for (relative, bytes) in &imported.files {
-        write(relative, bytes)?;
-    }
-    write("import-report.json", serde_json::to_string_pretty(&imported.report).map_err(|e| e.to_string())?.as_bytes())?;
-    Ok(imported)
-}
-
 /// Converts `source` into a new folder beside it (`folder_beside`) as a TypeScript project;
 /// returns the project's `breaktest.config.ts` with what was imported.
 pub fn import_typescript_beside(source: &Path) -> Result<(PathBuf, Imported), String> {
@@ -67,7 +43,7 @@ pub fn import_typescript(source: &Path, out: &Path) -> Result<Imported, String> 
     let read = jmx::read(source)?;
     let name = source.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Imported".into());
     let imported = convert(&read, source.parent(), &name);
-    let typescript = bt_recorder::typescript::from_yaml(&imported.yaml)?;
+    let typescript = bt_recorder::typescript::emit(&imported.plan)?;
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
     std::fs::write(out.join("breaktest.config.ts"), typescript).map_err(|e| e.to_string())?;
     for (relative, bytes) in &imported.files {

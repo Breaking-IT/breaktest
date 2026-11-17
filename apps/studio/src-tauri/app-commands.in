@@ -2,13 +2,13 @@
 // an `allow-<command>` permission of each, which a capability grants to a window; a test
 // keeps this list and main.rs the same.
 &[
-    "bridge_publish", "bridge_proposals", "bridge_resolve",
+    "bridge_publish",
     "agent_list", "agent_send", "agent_chat_state", "agent_new_chat", "agent_stop",
-    "open_plan", "check_files", "read_file", "list_files", "delete_file", "save_plan", "read_script", "write_script", "initial_path",
+    "read_file", "list_files", "delete_file", "save_plan", "initial_path",
     "start", "stop", "note",
     "har_analyze", "har_import", "curl_import", "har_correlations",
     "record_start", "record_mark", "record_status", "record_stop", "record_cancel",
-    "jmx_import", "translate_script", "har_import_project",
+    "jmx_import", "har_import_project",
     "recorded_read", "recorded_status", "recorded_clean",
     "rules_load", "rules_save", "rules_test", "rules_files",
     "menu_recent", "menu_state",

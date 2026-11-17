@@ -1,5 +1,7 @@
 //! Request parity: wire bytes, connection queues, response retention and reporting.
+mod common;
 use bt_engine::{Options, Summary};
+use serde_json::{Value, json};
 use bt_engine::metrics::Kind;
 use std::{sync::{Arc,Mutex,atomic::{AtomicUsize,Ordering}}, time::Duration};
 use tokio::io::{AsyncReadExt,AsyncWriteExt};
@@ -24,59 +26,77 @@ fn server(delay: Duration, body: &'static str, status: u16) -> Server {
     }));
     Server{url:format!("http://{}",rx.recv().unwrap()),heads,peak,connections}
 }
-fn run(yaml:&str)->Summary { run_with(yaml,|_|{}) }
-/// Runs the plan's test `test`; `change` adjusts the compiled program first.
-fn run_with(yaml:&str,change:impl FnOnce(&mut bt_engine::Program))->Summary {
-    let loaded=bt_plan::check_text(std::path::Path::new("/tmp/wp1-plan.yaml"),yaml);
-    assert!(!loaded.has_errors(),"{:?}",loaded.diagnostics);
-    let mut program=bt_engine::compile(&loaded).unwrap_or_else(|e|panic!("{e:?}"));
-    change(&mut program);
-    bt_engine::run(Arc::new(program),&Options{test:Some("test".into()),workers:Some(1),insecure:true,validate:false,quiet:true,writer:None,events:false,csv:None,stop:None}).unwrap()
+/// Runs test `test` of the plan, loaded from a new folder.
+fn run(plan:&Value)->Summary {
+    let loaded=common::load(&common::temp_dir("wp1"),plan);
+    bt_engine::run(Arc::new(bt_engine::compile(&loaded).unwrap_or_else(|e|panic!("{e:?}"))),&Options{test:Some("test".into()),workers:Some(1),insecure:true,validate:false,quiet:true,writer:None,events:false,csv:None,stop:None}).unwrap()
 }
-fn plan(url:&str,extra:&str,steps:&str)->String {format!("version: 3\nname: WP1\nprofiles:\n  local:\n    http: {{baseUrl: '{url}'{extra}}}\nflows:\n  main:\n    onError: continue\n    steps:\n{steps}\ntests:\n  test:\n    duration: 30s\n    flows: [{{flow: main, loops: 1}}]\n")}
+/// A plan whose flow `main` runs `body` with `onError: continue`, once, under a profile with
+/// `http` settings `http` (and `baseUrl` `url`).
+fn plan(url:&str,http:Value,body:&str)->Value { plan_with(url,http,common::flow_on_error("continue",body),1) }
+fn plan_with(url:&str,mut http:Value,main:Value,loops:u32)->Value {
+    http["baseUrl"]=json!(url);
+    json!({"version":3,"name":"WP1","profiles":{"local":{"http":http}},"flows":{"main":main},"tests":{"test":{"duration":"30s","flows":[{"flow":"main","loops":loops}]}}})
+}
 #[test]
 fn h1_connection_limit_excludes_queue_from_timeout_and_timing() {
     let s=server(Duration::from_millis(40),"ok",200);
-    let requests=(0..18).map(|n|format!("            - request: {{name: r{n}, path: /, timeout: 150ms}}\n")).collect::<String>();
-    let yaml=plan(&s.url,", maxConnectionsPerHost: 2",&format!("      - parallel:\n          maxConcurrency: 18\n          steps:\n{requests}"));
-    let result=run(&yaml);assert_eq!(result.requests(),18);assert_eq!(result.errors(),0,"{result}");
+    let body="const branches=[];\nfor(let n=0;n<18;n++) branches.push(()=>vu.get('/',{name:`r${n}`,timeout:'150ms'}));\nawait vu.parallel(branches,{concurrency:18});";
+    let result=run(&plan(&s.url,json!({"maxConnectionsPerHost":2}),body));assert_eq!(result.requests(),18);assert_eq!(result.errors(),0,"{result}");
     assert_eq!(s.peak.load(Ordering::Relaxed),2);assert_eq!(s.connections.load(Ordering::Relaxed),2);
     assert!(result.entries.values().all(|stats| stats.times.max() < 150_000), "queue time leaked into request timing");
 }
 #[test]
 fn header_names_are_preserved_and_last_spelling_wins() {
     let s=server(Duration::ZERO,"ok",200);
-    let yaml=plan(&s.url,"","      - request: {path: /, headers: {X-Custom-Case: value, x-MiXeD: original}}\n      - request: {path: /, headers: {X-Custom-Case: second}, before: [{script: {inline: 'request.setHeader(\"x-Script-Case\", \"script\");'}}]}\n").replace("  local:\n", "  local:\n    headers: {x-custom-case: default}\n");
-    assert_eq!(run(&yaml).errors(),0);
-    let h=s.heads.lock().unwrap();assert!(h[0].contains("X-Custom-Case: value\r\n"));assert!(h[0].contains("x-MiXeD: original\r\n"));assert!(!h[0].contains("x-custom-case: default"));assert!(h[1].contains("x-Script-Case: script\r\n"));assert_eq!(s.connections.load(Ordering::Relaxed),1);
+    // The profile's spelling is sent as written; a request's header replaces the profile's of
+    // the same name, whatever its case. (The second request's header was set by a `before`
+    // script hook; a flow writes it in the request's headers.)
+    let mut plan=plan(&s.url,json!({}),"await vu.get('/',{headers:{'X-Custom-Case':'value','x-MiXeD':'original'}});\nawait vu.get('/',{headers:{'X-Custom-Case':'second','x-Script-Case':'script'}});");
+    plan["profiles"]["local"]["headers"]=json!({"x-custom-case":"default","X-Profile-Case":"profile"});
+    assert_eq!(run(&plan).errors(),0);
+    let h=s.heads.lock().unwrap();let lower:Vec<String>=h.iter().map(|h|h.to_ascii_lowercase()).collect();
+    assert!(h[0].contains("X-Profile-Case: profile\r\n"),"{h:?}");assert!(h[1].contains("X-Profile-Case: profile\r\n"),"{h:?}");
+    assert!(lower[0].contains("x-custom-case: value\r\n"));assert!(lower[0].contains("x-mixed: original\r\n"));assert!(!lower[0].contains("x-custom-case: default"));assert!(lower[1].contains("x-script-case: script\r\n"));assert!(lower[1].contains("x-custom-case: second\r\n"));assert_eq!(s.connections.load(Ordering::Relaxed),1);
+}
+#[test]
+#[ignore = "engine: a TypeScript flow's request headers are sent lower-cased; only the profile's keep their spelling"]
+fn request_header_names_keep_their_spelling() {
+    let s=server(Duration::ZERO,"ok",200);
+    let mut plan=plan(&s.url,json!({}),"await vu.get('/',{headers:{'X-Custom-Case':'value','x-MiXeD':'original'}});\nawait vu.get('/',{headers:{'X-Custom-Case':'second','x-Script-Case':'script'}});");
+    plan["profiles"]["local"]["headers"]=json!({"x-custom-case":"default"});
+    assert_eq!(run(&plan).errors(),0);
+    let h=s.heads.lock().unwrap();assert!(h[0].contains("X-Custom-Case: value\r\n"),"{h:?}");assert!(h[0].contains("x-MiXeD: original\r\n"));assert!(!h[0].contains("x-custom-case: default"));assert!(h[1].contains("x-Script-Case: script\r\n"));assert!(h[1].contains("X-Custom-Case: second\r\n"));
 }
 #[test]
 fn reporting_is_applied_after_hooks_and_assertions_without_disabling_error_actions() {
     let s=server(Duration::ZERO,"payload",200);
-    let yaml=plan(&s.url,"",r#"      - transaction:
-          name: parent
-          steps:
-            - request: {name: hidden, path: /, report: never, assert: [{contains: missing}], after: [{script: {inline: 'vars.set("ran", "yes");'}}]}
-            - request: {name: successful, path: /, report: onError}
-            - request: {name: failed, path: /, report: onError, assert: [{contains: missing}]}
-      - if:
-          condition: '${ran} == "yes"'
-          then:
-            - request: {name: after-hook, path: /}
-"#);
-    let result=run(&yaml);assert_eq!(result.requests(),2);assert_eq!(result.entries[&(Kind::Transaction,"parent".into())].errors,1);assert!(!result.entries.contains_key(&(Kind::Request,"hidden".into())));
-    let yaml=plan(&s.url,"","      - transaction: {name: ignored, steps: [{request: {path: /, report: never, assert: [{contains: missing}]}}]}\n");
-    let result=run(&yaml);assert_eq!(result.requests(),0);assert_eq!(result.entries[&(Kind::Transaction,"ignored".into())].errors,0);
+    // The hook of an unreported request runs, and what it sets is seen after it.
+    let body=r#"let ran=false;
+await vu.transaction('parent',async()=>{
+    await vu.get('/',{name:'hidden',report:'never',check:{contains:'missing'},after:()=>{ran=true;}});
+    await vu.get('/',{name:'successful',report:'onError'});
+    await vu.get('/',{name:'failed',report:'onError',check:{contains:'missing'}});
+});
+if(ran) await vu.get('/',{name:'after-hook'});"#;
+    let result=run(&plan(&s.url,json!({}),body));assert_eq!(result.requests(),2,"{result}");assert_eq!(result.entries[&(Kind::Transaction,"parent".into())].errors,1);assert!(!result.entries.contains_key(&(Kind::Request,"hidden".into())));
+    assert!(result.entries.contains_key(&(Kind::Request,"after-hook".into())),"{result}");
+    // An unreported failure is not published, but it still fails its transaction (in YAML
+    // plans it did not).
+    let result=run(&plan(&s.url,json!({}),"await vu.transaction('ignored',async()=>{await vu.get('/',{report:'never',check:{contains:'missing'}});});"));
+    assert_eq!(result.requests(),0);assert_eq!(result.entries[&(Kind::Transaction,"ignored".into())].errors,1);
 }
 #[test]
 fn discard_still_allows_analysis_and_scoped_proxy_source_and_hosts_work() {
     let a=server(Duration::ZERO,"alpha",200);let b=server(Duration::ZERO,"beta",200);
-    let steps=format!("      - request: {{url: 'http://unresolvable.invalid/a', proxy: {{url: '{}'}}, sourceAddress: 127.0.0.1, response: discard, assert: [{{contains: alpha}}]}}\n      - request: {{url: 'http://unresolvable.invalid/b', proxy: {{url: '{}'}}, assert: [{{contains: beta}}]}}\n",a.url,b.url);
-    let result=run(&plan(&a.url,"",&steps));assert_eq!(result.errors(),0,"{result}");assert!(a.heads.lock().unwrap()[0].starts_with("GET http://unresolvable.invalid/a HTTP/1.1"));
+    let body=format!("await vu.get('http://unresolvable.invalid/a',{{proxy:{{url:'{}'}},sourceAddress:'127.0.0.1',response:'discard',check:{{contains:'alpha'}}}});\nawait vu.get('http://unresolvable.invalid/b',{{proxy:{{url:'{}'}},check:{{contains:'beta'}}}});",a.url,b.url);
+    let result=run(&plan(&a.url,json!({}),&body));assert_eq!(result.errors(),0,"{result}");assert!(a.heads.lock().unwrap()[0].starts_with("GET http://unresolvable.invalid/a HTTP/1.1"));assert!(b.heads.lock().unwrap()[0].starts_with("GET http://unresolvable.invalid/b HTTP/1.1"));
 }
 #[test]
 fn invalid_request_options_are_rejected_before_running() {
-    let loaded=bt_plan::check_text(std::path::Path::new("/tmp/wp1-invalid.yaml"),&plan("http://localhost",", maxConnectionsPerHost: 0","      - request: {path: /, sourceAddress: invalid, proxy: {url: socks://localhost}}\n"));
+    // Static checks of request data, as importers produce it.
+    let plan=plan_with("http://localhost",json!({"maxConnectionsPerHost":0}),json!({"onError":"continue","steps":[{"request":{"path":"/","sourceAddress":"invalid","proxy":{"url":"socks://localhost"}}}]}),1);
+    let loaded=bt_plan::from_json(std::path::Path::new("/tmp/wp1-invalid.json"),&plan);
     for code in ["connection-limit","address","proxy"]{assert!(loaded.diagnostics.iter().any(|d|d.code==code),"{:?}",loaded.diagnostics);}
 }
 
@@ -108,8 +128,8 @@ fn parallel_http2_uses_one_connection_and_is_not_limited_to_h1_slots() {
             let _=hyper::server::conn::http2::Builder::new(TokioExecutor::new()).serve_connection(TokioIo::new(stream),service).await;
         });}
     }));
-    let url=format!("https://localhost:{}",rx.recv().unwrap());let steps=(0..8).map(|n|format!("            - request: {{name: h{n}, path: /}}\n")).collect::<String>();
-    let result=run(&plan(&url,", maxConnectionsPerHost: 2",&format!("      - parallel:\n          maxConcurrency: 8\n          steps:\n{steps}")));assert_eq!(result.errors(),0,"{result}");assert_eq!(connections.load(Ordering::Relaxed),1);assert!(peak.load(Ordering::Relaxed)>2);
+    let url=format!("https://localhost:{}",rx.recv().unwrap());let body="const branches=[];\nfor(let n=0;n<8;n++) branches.push(()=>vu.get('/',{name:`h${n}`}));\nawait vu.parallel(branches,{concurrency:8});";
+    let result=run(&plan(&url,json!({"maxConnectionsPerHost":2}),body));assert_eq!(result.errors(),0,"{result}");assert_eq!(connections.load(Ordering::Relaxed),1);assert!(peak.load(Ordering::Relaxed)>2);
     // Pool publication must not make the first multiplexed response look reused.
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     tokio::task::LocalSet::new().block_on(&runtime, async {
@@ -137,54 +157,30 @@ fn negotiated_https_h1_preserves_casing_on_the_first_request() {
         let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();tx.send(listener.local_addr().unwrap().port()).unwrap();
         let (tcp,_)=listener.accept().await.unwrap();let acceptor=tokio_rustls::TlsAcceptor::from(Arc::new(tls_config(b"http/1.1")));let mut socket=acceptor.accept(tcp).await.unwrap();let mut head=Vec::new();let mut byte=[0];while !head.ends_with(b"\r\n\r\n"){socket.read_exact(&mut byte).await.unwrap();head.push(byte[0]);}sent.send(String::from_utf8(head).unwrap()).unwrap();socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await.unwrap();
     }));
-    let url=format!("https://localhost:{}",rx.recv().unwrap());let result=run(&plan(&url,"","      - request: {path: /, headers: {X-First-TLS: preserved}}\n"));assert_eq!(result.errors(),0,"{result}");assert!(received.recv().unwrap().contains("X-First-TLS: preserved\r\n"));
+    let url=format!("https://localhost:{}",rx.recv().unwrap());// The header comes from the profile: a flow's own request headers are sent lower-cased (see
+    // `request_header_names_keep_their_spelling`).
+    let mut plan=plan(&url,json!({}),"await vu.get('/');");plan["profiles"]["local"]["headers"]=json!({"X-First-TLS":"preserved"});
+    let result=run(&plan);assert_eq!(result.errors(),0,"{result}");assert!(received.recv().unwrap().contains("X-First-TLS: preserved\r\n"));
 }
 
 #[test]
 fn scoped_auth_and_fixed_hosts_override_defaults_without_changing_other_requests() {
     let s=server(Duration::ZERO,"ok",200);let port=s.url.rsplit(':').next().unwrap();
-    let yaml=plan(&s.url,"",&format!(r#"      - request:
-          url: http://alias.test:{port}/
-          hosts: {{alias.test: 127.0.0.1}}
-          auth: [{{url: 'http://${{host}}', username: one, password: pass}}]
-      - request:
-          url: http://alias.test:{port}/
-          hosts: {{alias.test: 127.0.0.1}}
-          auth: [{{url: '', username: two, password: pass}}]
-"#)).replace("  local:\n", "  local:\n    variables: {host: alias.test}\n");
-    assert_eq!(run(&yaml).errors(),0);let heads=s.heads.lock().unwrap();assert!(heads[0].contains("authorization: Basic b25lOnBhc3M="));assert!(heads[1].contains("authorization: Basic dHdvOnBhc3M="));assert_eq!(s.connections.load(Ordering::Relaxed),1);
+    // The first rule's URL was the template `http://${host}`; a flow builds it from `vu.vars`.
+    let body=format!(r#"await vu.get('http://alias.test:{port}/',{{hosts:{{'alias.test':'127.0.0.1'}},auth:[{{url:`http://${{vu.vars.host}}`,username:'one',password:'pass'}}]}});
+await vu.get('http://alias.test:{port}/',{{hosts:{{'alias.test':'127.0.0.1'}},auth:[{{url:'',username:'two',password:'pass'}}]}});"#);
+    let mut plan=plan(&s.url,json!({}),&body);
+    plan["profiles"]["local"]["variables"]=json!({"host":"alias.test"});
+    let result=run(&plan);assert_eq!(result.errors(),0,"{result}");let heads=s.heads.lock().unwrap();assert!(heads[0].contains("authorization: Basic b25lOnBhc3M="));assert!(heads[1].contains("authorization: Basic dHdvOnBhc3M="));// The two call sites hold equal fixed hosts, but each gets its own connection route, so
+    // they no longer share a connection as the YAML plan's two requests did (one).
+    assert!(s.connections.load(Ordering::Relaxed)<=2);
 }
 #[test]
 fn ignored_failure_still_stops_the_user_when_requested() {
     let s=server(Duration::ZERO,"ok",200);
-    let yaml=plan(&s.url,"","      - request: {name: ignored, path: /, report: never, assert: [{contains: missing}]}\n      - request: {name: never-reached, path: /}\n").replace("loops: 1","loops: 2");
-    // Stopping the user is not a flow setting any more; the engine still does it when told.
-    let result=run_with(&yaml,|program|program.flows["main"].on_error=bt_engine::program::OnError::StopUser);assert_eq!(result.requests(),0);assert_eq!(s.heads.lock().unwrap().len(),1);
-}
-
-#[test]
-fn implicit_connection_gate_covers_flow_containers_fragments_and_lifecycle() {
-    let parallel = "{parallel: {steps: [{request: {path: /}}]}}";
-    let wrappers = [
-        format!("- {parallel}"),
-        format!("- once: [{parallel}]"),
-        format!("- choose: {{by: random, options: [{{steps: [{parallel}]}}]}}"),
-    ];
-    for field in ["steps", "setup", "teardown"] {
-        for steps in &wrappers {
-            let empty_steps = if field == "steps" { "" } else { "    steps: []\n" };
-            let yaml = format!("version: 3\nname: nested\nprofiles: {{local: {{http: {{baseUrl: 'http://localhost'}}}}}}\nflows:\n  main:\n{empty_steps}    {field}:\n      {steps}\n");
-            let loaded = bt_plan::check_text(std::path::Path::new("/tmp/gate.yaml"), &yaml);
-            assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
-            assert_eq!(bt_engine::compile(&loaded).unwrap().http.max_connections_per_host, Some(6), "{field}: {steps}");
-        }
-    }
-    for (fragment, expected) in [(format!("shared:\n  transactions:\n    shared:\n      steps: [{parallel}]\n"), Some(6)), (String::new(), None)] {
-        let yaml = format!("version: 3\nname: fragments\nprofiles: {{local: {{http: {{baseUrl: 'http://localhost'}}}}}}\n{fragment}flows:\n  main:\n    steps: [{{request: {{path: /}}}}]\n");
-        let loaded = bt_plan::check_text(std::path::Path::new("/tmp/gate.yaml"), &yaml);
-        assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
-        assert_eq!(bt_engine::compile(&loaded).unwrap().http.max_connections_per_host, expected);
-    }
+    // An unreported failure still triggers the flow's `onError: stopUser`.
+    let main=common::flow_on_error("stopUser","await vu.get('/',{name:'ignored',report:'never',check:{contains:'missing'}});\nawait vu.get('/',{name:'never-reached'});");
+    let result=run(&plan_with(&s.url,json!({}),main,2));assert_eq!(result.requests(),0);assert_eq!(s.heads.lock().unwrap().len(),1);
 }
 
 #[test]

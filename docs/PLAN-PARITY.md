@@ -1,3 +1,5 @@
+> Historical: written when bt had YAML plans; YAML support was removed on 2026-11-17.
+
 # Parity plan: load a JMX, get a BreakTest Engine plan that runs
 
 Written 2026-11-11. Replaces phases B, C and G of [PLAN-NEXT.md](PLAN-NEXT.md). Platform
@@ -158,7 +160,7 @@ Done when: tests pass, the rig is within budget, and the scoreboard prints a bas
   `crates/bt-plan/src/functions.rs`, implementations in `crates/bt-engine/src/functions.rs`.
 - `crates/bt-import` and `bt import-jmx`; conversions are in `convert/`, one file per area,
   and `registry.rs` names the package each pending element waits for.
-- `tools/corpus.py` writes [corpus-scoreboard.md](corpus-scoreboard.md); [FEATURES.md](FEATURES.md)
+- `tools/corpus.py` writes [corpus-scoreboard.md](corpus-scoreboard.md); FEATURES.md (removed with the YAML format; see git history)
   has the reference and the "how to add" recipes.
 
 Baseline on `~/jmeter` (440 files): all 440 are read and converted, 262 (60%) give a plan that
@@ -307,10 +309,10 @@ assert:
 - "Ignore status" (assert makes a 4xx/5xx request pass) stays as today's `status` behaviour.
 
 **Status: done, 2026-11-11** (branch `claude/wizardly-archimedes-34d123`). Every feature is in
-[FEATURES.md](FEATURES.md) under "Extract and assert".
+FEATURES.md (removed with the YAML format; see git history) under "Extract and assert".
 
 - Regular expressions go through `bt_plan::pattern::Pattern`: as written with `regex`; else
-  with Perl/Java literals escaped (`{`, `[\w-_]`, `[` in brackets, `\Q…\E`); else `fancy-regex`
+  with Perl/Java literals escaped (`{`, `[\w-_]`, `` in brackets, `\Q…\E`); else `fancy-regex`
   for look-around and back-references. All 794 extractor patterns of the corpus now compile on
   the fast engine; `regex` check errors went from 93 files to 0, and plans passing `bt check`
   from 262 to 282 of 440.
@@ -356,7 +358,7 @@ Owns: `crates/bt-plan/src/template.rs`, `crates/bt-engine/src/functions.rs`, `mo
 **Status: implemented, 2026-11-11** (branch `parity/wp5-templates-data`).
 
 - 29 native functions, native conditions, CLI parameters, counters, random variables and
-  CSV controls are implemented and documented in [FEATURES.md](FEATURES.md).
+  CSV controls are implemented and documented in FEATURES.md (removed with the YAML format; see git history).
 - Supported JMeter functions and generators map to native YAML; unsupported variants
   retain explicit review notes. Corpus checks improved from 262 to 318 of 440 plans;
   files with function errors fell from 139 to 2. Script translation remains WP7.
@@ -482,7 +484,7 @@ Owns: `crates/bt-recorder/`. After WP4 (extract sources) and WP7 (shared emitter
   pipeline, so grouping, parallel waves, header profiles and correlation are shared.
 
 **Status: done, 2026-11-12** (branch `claude/wp8-recorder-6fe9fd`). Entries in
-[FEATURES.md](FEATURES.md#recording-curl-import-and-correlation-wp8). No plan-format change.
+FEATURES.md (removed with the YAML format; see git history). No plan-format change.
 
 - curl import: `bt import-curl` (argument, `--file`, stdin) and the Studio paste box; every flag
   listed above, plus `--json`, `-G`, `-I`, `-T`, `--digest`, `--oauth2-bearer`, `--http*`,

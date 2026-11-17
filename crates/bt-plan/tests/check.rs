@@ -1,93 +1,102 @@
-use bt_plan::{Severity, check};
+//! Static checks of plan data, given as JSON (what a TypeScript project's configuration
+//! resolves to and what the importers build).
+
+use bt_plan::Severity;
+use bt_plan::json::{from_json, from_json_text};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
 fn plan(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/plans").join(name)
 }
 
-fn codes(name: &str) -> Vec<(&'static str, usize, String)> {
-    check(&plan(name)).diagnostics.iter().map(|d| (d.code, d.line, d.path.clone())).collect()
+/// Checks a plan given as JSON, standing at `path`: relative files are found from its folder.
+fn check_at(path: &Path, text: &str) -> bt_plan::Loaded {
+    from_json_text(path, text)
 }
 
-#[test]
-fn legacy_example_plan_is_clean() {
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/shop/breaktest.yaml");
-    let loaded = check(&example);
-    let text: Vec<String> = loaded.diagnostics.iter().map(|d| d.to_string()).collect();
-    assert!(text.is_empty(), "{}", text.join("\n"));
-    assert_eq!(loaded.plan.as_ref().unwrap().shared.transactions.len(), 1);
-    assert_eq!(loaded.plan.as_ref().unwrap().shared.headers.keys().collect::<Vec<_>>(), ["api", "json"]);
-    assert_eq!(loaded.plan.unwrap().flows.len(), 2);
+fn check(name: &str) -> bt_plan::Loaded {
+    let path = plan(name);
+    check_at(&path, &std::fs::read_to_string(&path).unwrap())
+}
+
+fn codes(name: &str) -> Vec<(&'static str, String)> {
+    check(name).diagnostics.iter().map(|d| (d.code, d.path.clone())).collect()
 }
 
 #[test]
 fn broken_plan_reports_every_problem_with_its_place() {
-    let found = codes("broken.yaml");
-    for (code, line) in [
-        ("several-default-profiles", 10),
-        ("unknown-profile", 13),
-        ("flow-override", 15),
-        ("no-base-url", 18),
-        ("method", 19),
-        ("unknown-header-profile", 20),
-        ("id", 21),
-        ("extract-source", 23),
-        ("regex", 23),
-        ("variable-name", 24),
-        ("empty-assert", 26),
-        ("request-target", 28),
-        ("missing-file", 31),
-        ("template", 33),
-        ("out-of-range", 39),
-        ("unknown-profile", 40),
-        ("unknown-flow", 42),
-        ("duplicate-workload-name", 44),
-        ("workload", 44),
-        ("rate", 45),
-        ("workload", 45),
-        ("duplicate-workload-name", 46),
+    let found = codes("broken.json");
+    for (code, path) in [
+        ("several-default-profiles", "profiles.b.default"),
+        ("unknown-profile", "flows.main.profile"),
+        ("flow-override", "flows.main.overrides.http.maxConnectionsPerHost"),
+        ("no-base-url", "flows.main.steps[0].request.path"),
+        ("method", "flows.main.steps[0].request.method"),
+        ("unknown-header-profile", "flows.main.steps[0].request.useHeaders[0]"),
+        ("id", "flows.main.steps[0].request.id"),
+        ("extract-source", "flows.main.steps[0].request.extract.token"),
+        ("regex", "flows.main.steps[0].request.extract.token.regex"),
+        ("variable-name", "flows.main.steps[0].request.extract.2bad"),
+        ("empty-assert", "flows.main.steps[0].request.assert[0]"),
+        ("out-of-range", "flows.main.steps[0].request.assert[1].status"),
+        ("request-target", "flows.main.steps[1].request"),
+        ("out-of-range", "flows.main.steps[2].think.random"),
+        ("include", "flows.main.steps[3].include"),
+        ("missing-file", "flows.main.steps[4].csv.file"),
+        ("template", "flows.main.steps[5].set.greeting"),
+        ("out-of-range", "tests.one.duration"),
+        ("unknown-profile", "tests.one.profile"),
+        ("unknown-flow", "tests.one.flows[0].flow"),
+        ("duplicate-workload-name", "tests.one.flows[2]"),
+        ("workload", "tests.one.flows[2].arrivals"),
+        ("rate", "tests.one.flows[3].stages[0].rate"),
+        ("workload", "tests.one.flows[3].loops"),
+        ("duplicate-workload-name", "tests.one.flows[4]"),
     ] {
-        assert!(found.iter().any(|(c, l, _)| *c == code && *l == line), "missing {code} at line {line}: {found:?}");
+        assert!(found.iter().any(|(c, p)| *c == code && p == path), "missing {code} at {path}: {found:?}");
     }
-    assert!(check(&plan("broken.yaml")).has_errors());
+    assert!(check("broken.json").has_errors());
+}
+
+#[test]
+fn an_include_step_is_refused() {
+    let loaded = check("broken.json");
+    let include = loaded.diagnostics.iter().find(|d| d.code == "include").unwrap();
+    assert_eq!(include.severity, Severity::Error);
+    assert!(include.message.contains("no longer supported"), "{}", include.message);
 }
 
 #[test]
 fn unknown_key_points_at_the_key() {
-    let found = codes("unknown_key.yaml");
+    let found = codes("unknown_key.json");
     assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!((found[0].0, found[0].1), ("schema", 8));
-    assert!(found[0].2.ends_with("request.methd"), "{found:?}");
-    let message = &check(&plan("unknown_key.yaml")).diagnostics[0].message;
+    assert_eq!(found[0].0, "schema");
+    assert!(found[0].1.ends_with("request.methd"), "{found:?}");
+    let message = &check("unknown_key.json").diagnostics[0].message;
     assert!(message.contains("unknown key `methd`") && message.contains("method"), "{message}");
 }
 
 #[test]
 fn unknown_step_lists_the_step_kinds() {
-    let loaded = check(&plan("unknown_step.yaml"));
+    let loaded = check("unknown_step.json");
     assert_eq!(loaded.diagnostics.len(), 1);
     let d = &loaded.diagnostics[0];
-    assert_eq!((d.code, d.line), ("schema", 6));
+    assert_eq!((d.code, d.path.as_str()), ("schema", "flows.main.steps[0]"));
     assert!(d.message.contains("`reqest`") && d.message.contains("`request`"), "{}", d.message);
 }
 
 #[test]
-fn yaml_syntax_error_has_a_line() {
-    let loaded = check(&plan("bad_yaml.yaml"));
+fn json_syntax_error_has_a_line() {
+    let loaded = check_at(&plan("bad.json"), "{\n  \"version\": 3,\n  \"name\": [\n");
     assert_eq!(loaded.diagnostics.len(), 1);
-    assert_eq!(loaded.diagnostics[0].code, "yaml-syntax");
-    assert!(loaded.diagnostics[0].line >= 2);
-}
-
-#[test]
-fn include_cycle_is_reported_once() {
-    let found = codes("cycle.yaml");
-    assert_eq!(found.iter().filter(|(code, _, _)| *code == "include-cycle").count(), 1, "{found:?}");
+    assert_eq!(loaded.diagnostics[0].code, "json-syntax");
+    assert!(loaded.diagnostics[0].line >= 3);
 }
 
 #[test]
 fn unknown_variable_is_a_warning() {
-    let loaded = check(&plan("unknown_variable.yaml"));
+    let loaded = check("unknown_variable.json");
     let warnings: Vec<_> = loaded.diagnostics.iter().filter(|d| d.code == "unknown-variable").collect();
     assert_eq!(warnings.len(), 1);
     assert_eq!(warnings[0].severity, Severity::Warning);
@@ -104,32 +113,30 @@ fn schema_describes_the_plan() {
     }
 }
 
-/// The schema files editors use must match the model. Regenerate with `bt schema`.
+/// The schema file Studio's forms use must match the model. Regenerate with `bt schema`.
 #[test]
-fn committed_schemas_are_current() {
+fn committed_schema_is_current() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
-    for (file, schema) in [("plan.schema.json", bt_plan::schema()), ("fragment.schema.json", bt_plan::fragment_schema()), ("flow.schema.json", bt_plan::flow_schema()), ("headers.schema.json", bt_plan::headers_schema())] {
-        let committed: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root.join(file)).unwrap()).unwrap();
-        assert_eq!(committed, schema, "schemas/{file} is out of date");
-    }
+    let committed: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root.join("plan.schema.json")).unwrap()).unwrap();
+    assert_eq!(committed, bt_plan::schema(), "schemas/plan.schema.json is out of date");
 }
 
 #[test]
-fn disabled_steps_round_trip_and_keep_editor_paths() {
+fn disabled_steps_round_trip() {
     use bt_plan::model::Step;
-    let text = "version: 3\nname: Disabled\nflows:\n  main:\n    steps:\n      - enabled: false\n        transaction:\n          name: Paused\n          steps:\n            - include: missing.yaml\n      - think: 1s\n        enabled: true\ntests:\n  run:\n    duration: 1m\n    flows: [{flow: main, loops: 1}]\n";
-    let loaded = bt_plan::check_text(std::path::Path::new("/tmp/disabled-plan.yaml"), text);
+    let plan = json!({
+        "version": 3, "name": "Disabled",
+        "flows": {"main": {"steps": [
+            {"enabled": false, "transaction": {"name": "Paused", "steps": [{"think": "1s"}]}},
+            {"think": "1s", "enabled": true},
+        ]}},
+        "tests": {"run": {"duration": "1m", "flows": [{"flow": "main", "loops": 1}]}},
+    });
+    let loaded = from_json(Path::new("/tmp/disabled-plan.json"), &plan);
     assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
-    let outline = bt_plan::outline::outline(&loaded);
-    let flow = outline.iter().find(|n| n.kind == "flow").unwrap();
-    let node = &flow.children[0];
-    assert!(node.disabled);
-    assert_eq!(node.kind, "transaction");
-    assert_eq!(node.path, ["flows", "main", "steps", "0", "transaction"]);
-    assert_eq!(node.children[0].kind, "include");
-    assert!(!flow.children[1].disabled);
     let plan = loaded.plan.unwrap();
     assert!(matches!(plan.flows["main"].steps[0], Step::Disabled(_)));
+    assert!(!matches!(plan.flows["main"].steps[1], Step::Disabled(_)));
     let value = serde_json::to_value(&plan).unwrap();
     assert_eq!(value["flows"]["main"]["steps"][0]["enabled"], false);
     assert!(value["flows"]["main"]["steps"][1].get("enabled").is_none());
@@ -144,59 +151,78 @@ fn step_metadata_rejects_multiple_elements_unknown_fields_and_invalid_flags() {
     }
 }
 
-/// A folder with a plan and the files next to it.
+/// A folder with the files a plan names; the plan stands in it as `plan.json`.
 fn folder(name: &str, files: &[(&str, &str)]) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("bt-check-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
     for (file, contents) in files {
         let path = dir.join(file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, contents).unwrap();
     }
-    dir.join("plan.yaml")
+    dir.join("plan.json")
 }
 
-const PROFILE_FLOW: &str = "flows:\n  main:\n    steps:\n      - request: {path: '/${db.host}/${region}/${name}/${order}', headers: {X-Key: '${key}'}}\ntests:\n  run:\n    duration: 1m\n    flows: [{flow: main, loops: 1}]\n";
+/// A plan with these profiles whose one flow uses the variables profile files set.
+fn profile_plan(profiles: Value) -> Value {
+    json!({
+        "version": 3, "name": "Files", "profiles": profiles,
+        "flows": {"main": {"steps": [{"request": {"path": "/${db.host}/${region}/${name}/${order}", "headers": {"X-Key": "${key}"}}}]}},
+        "tests": {"run": {"duration": "1m", "flows": [{"flow": "main", "loops": 1}]}},
+    })
+}
 
 #[test]
 fn profile_files_define_their_variables() {
     let plan = folder("profile-files", &[
-        ("plan.yaml", &format!("version: 3\nname: Files\nprofiles:\n  acceptance:\n    default: true\n    http: {{baseUrl: '${{baseUrl}}'}}\n    variables: {{key: 'k-${{region}}'}}\n    files:\n      - env/acceptance.yaml\n      - env/more.json\n      - env/region.xml\n      - data/users.csv\n      - {{file: data/orders.txt, sharing: user, onEnd: stopUser}}\n{PROFILE_FLOW}")),
-        ("env/acceptance.yaml", "baseUrl: https://acc.example.com\ndb:\n  host: db1\n"),
+        ("env/acceptance.json", r#"{"baseUrl": "https://acc.example.com", "db": {"host": "db1"}}"#),
         ("env/more.json", r#"{"timeout": 30}"#),
         ("env/region.xml", "<env><region>eu</region></env>"),
         ("data/users.csv", "name,password\nann,secret\n"),
         ("data/orders.txt", "order\no1\n"),
     ]);
-    let loaded = check(&plan);
+    let profiles = json!({"acceptance": {
+        "default": true, "http": {"baseUrl": "${baseUrl}"}, "variables": {"key": "k-${region}"},
+        "files": ["env/acceptance.json", "env/more.json", "env/region.xml", "data/users.csv", {"file": "data/orders.txt", "sharing": "user", "onEnd": "stopUser"}],
+    }});
+    let loaded = from_json(&plan, &profile_plan(profiles));
     let text: Vec<String> = loaded.diagnostics.iter().map(|d| d.to_string()).collect();
     assert!(text.is_empty(), "{}", text.join("\n"));
     // `bt pack` packs what the checker found.
     let mut named: Vec<&str> = loaded.references.iter().map(|r| r.relative.as_str()).collect();
     named.sort_unstable();
-    assert_eq!(named, ["data/orders.txt", "data/users.csv", "env/acceptance.yaml", "env/more.json", "env/region.xml"]);
+    assert_eq!(named, ["data/orders.txt", "data/users.csv", "env/acceptance.json", "env/more.json", "env/region.xml"]);
 }
 
 #[test]
 fn profile_file_problems_point_at_the_entry() {
     let plan = folder("profile-file-problems", &[
-        ("plan.yaml", &format!("version: 3\nname: Files\nprofiles:\n  acceptance:\n    default: true\n    http: {{baseUrl: 'http://localhost'}}\n    files:\n      - env/missing.yaml\n      - env/broken.yaml\n      - env/list.json\n      - env/broken.xml\n      - env/notes.txt\n      - {{file: data/missing.csv, sharing: user}}\n      - env/good.yaml\n      - data/users.csv\n  production:\n    http: {{baseUrl: 'http://localhost'}}\n    variables: {{region: us}}\n{PROFILE_FLOW}")),
-        ("env/broken.yaml", "a: [\n"),
+        ("env/broken.json", "{\"a\": ["),
         ("env/list.json", r#"{"hosts": ["a", "b"]}"#),
         ("env/broken.xml", "<env><a></env>"),
         ("env/notes.txt", "x"),
-        ("env/good.yaml", "db: {host: db1}\nkey: k\n"),
+        ("env/old.yaml", "region: eu\n"),
+        ("env/good.json", r#"{"db": {"host": "db1"}, "key": "k"}"#),
         ("data/users.csv", "name,order\nann,o1\n"),
     ]);
-    let loaded = check(&plan);
+    let profiles = json!({
+        "acceptance": {
+            "default": true, "http": {"baseUrl": "http://localhost"},
+            "files": ["env/missing.json", "env/broken.json", "env/list.json", "env/broken.xml", "env/notes.txt", {"file": "data/missing.csv", "sharing": "user"}, "env/old.yaml", "env/good.json", "data/users.csv"],
+        },
+        "production": {"http": {"baseUrl": "http://localhost"}, "variables": {"region": "us"}},
+    });
+    let loaded = from_json(&plan, &profile_plan(profiles));
     let found: Vec<(&str, Severity, String, String)> = loaded.diagnostics.iter().map(|d| (d.code, d.severity, d.path.clone(), d.message.clone())).collect();
     for (code, path, words) in [
-        ("missing-file", "profiles.acceptance.files[0]", "profile file `env/missing.yaml` does not exist"),
-        ("profile-file", "profiles.acceptance.files[1]", "is not valid YAML"),
+        ("missing-file", "profiles.acceptance.files[0]", "profile file `env/missing.json` does not exist"),
+        ("profile-file", "profiles.acceptance.files[1]", "is not valid JSON"),
         ("profile-file", "profiles.acceptance.files[2]", "holds a list at `hosts`"),
         ("profile-file", "profiles.acceptance.files[3]", "is not valid XML"),
-        ("profile-file", "profiles.acceptance.files[4]", "is not a `.yaml`"),
+        ("profile-file", "profiles.acceptance.files[4]", "is not a `.json`, `.xml` or `.csv` file"),
         ("missing-file", "profiles.acceptance.files[5].file", "CSV file `data/missing.csv` does not exist"),
+        ("profile-file", "profiles.acceptance.files[6]", "YAML is no longer supported"),
     ] {
         assert!(found.iter().any(|(c, s, p, m)| *c == code && *s == Severity::Error && p == path && m.contains(words)), "missing {code} at {path} ({words}): {found:#?}");
     }
@@ -206,64 +232,73 @@ fn profile_file_problems_point_at_the_entry() {
     assert!(missing.iter().any(|m| m.contains("profile `acceptance` does not set `region`")), "{missing:?}");
     assert!(missing.iter().any(|m| m.contains("profile `production` does not set `db.host`, `key`, `name`, `order`")), "{missing:?}");
     // Every variable the flow uses is set by some profile, file or column.
-    assert_eq!(found.len(), 8, "{found:#?}");
+    assert_eq!(found.len(), 9, "{found:#?}");
 }
 
 /// A pause that is one `${name}` is checked against every profile that sets the variable.
 #[test]
 fn think_variables_are_checked_against_the_profiles() {
-    let plan = |profiles: &str, steps: &str| format!("version: 3\nname: Think\nprofiles:\n{profiles}flows:\n  main:\n    steps:\n{steps}      - request: {{url: 'http://localhost/'}}\ntests:\n  run:\n    duration: 1m\n    flows: [{{flow: main, loops: 1}}]\n");
-    let problems = |text: &str| -> Vec<String> {
-        bt_plan::check_text(Path::new("/nowhere/plan.yaml"), text).diagnostics.iter().map(|d| format!("{:?} {}: {}", d.severity, d.code, d.message)).collect()
+    let plan = |profiles: Value, mut steps: Vec<Value>| {
+        steps.push(json!({"request": {"url": "http://localhost/"}}));
+        json!({"version": 3, "name": "Think", "profiles": profiles, "flows": {"main": {"steps": steps}}, "tests": {"run": {"duration": "1m", "flows": [{"flow": "main", "loops": 1}]}}})
     };
-    let range = "      - think: {random: {min: '${thinkMin}', max: '${thinkMax}'}}\n";
+    let problems = |plan: Value| -> Vec<String> {
+        from_json(Path::new("/nowhere/plan.json"), &plan).diagnostics.iter().map(|d| format!("{:?} {}: {}", d.severity, d.code, d.message)).collect()
+    };
+    let range = || json!({"think": {"random": {"min": "${thinkMin}", "max": "${thinkMax}"}}});
     // No unit.
-    let found = problems(&plan("  local:\n    default: true\n    variables: {thinkMin: 5, thinkMax: 10s}\n", range));
+    let found = problems(plan(json!({"local": {"default": true, "variables": {"thinkMin": 5, "thinkMax": "10s"}}}), vec![range()]));
     assert!(found.iter().any(|p| p.contains("think-duration") && p.contains("`${thinkMin}` is `5` in profile `local`") && p.contains("needs a unit, e.g. 5s")), "{found:?}");
     // min above max, in one of two profiles.
-    let found = problems(&plan("  ok:\n    default: true\n    variables: {thinkMin: 1s, thinkMax: 2s}\n  bad:\n    variables: {thinkMin: 50s, thinkMax: 25s}\n", range));
+    let found = problems(plan(json!({"ok": {"default": true, "variables": {"thinkMin": "1s", "thinkMax": "2s"}}, "bad": {"variables": {"thinkMin": "50s", "thinkMax": "25s"}}}), vec![range()]));
     assert_eq!(found.iter().filter(|p| p.contains("out-of-range")).count(), 1, "{found:?}");
     assert!(found.iter().any(|p| p.contains("profile `bad`") && p.contains("`${thinkMin}` (`50s`)")), "{found:?}");
     // A single variable as a whole pause, and a transaction's delay.
-    let found = problems(&plan("  local:\n    variables: {wait: soon}\n", "      - think: '${wait}'\n      - transaction: {name: T, delay: '${wait}', steps: [{think: 1s}]}\n"));
+    let found = problems(plan(json!({"local": {"variables": {"wait": "soon"}}}), vec![json!({"think": "${wait}"}), json!({"transaction": {"name": "T", "delay": "${wait}", "steps": [{"think": "1s"}]}})]));
     assert_eq!(found.iter().filter(|p| p.contains("think-duration") && p.contains("`${wait}` is `soon`")).count(), 2, "{found:?}");
     // Good values, and variables set while the test runs, are not reported.
-    let found = problems(&plan("  local:\n    variables: {thinkMin: 1s, thinkMax: 2s}\n", range));
+    let found = problems(plan(json!({"local": {"variables": {"thinkMin": "1s", "thinkMax": "2s"}}}), vec![range()]));
     assert!(found.iter().all(|p| !p.contains("think-duration") && !p.contains("out-of-range")), "{found:?}");
-    let runtime = format!("      - set: {{thinkMin: '5'}}\n{range}");
-    let found = problems(&plan("  local:\n    variables: {thinkMin: 1s, thinkMax: 2s}\n", &runtime));
+    let found = problems(plan(json!({"local": {"variables": {"thinkMin": "1s", "thinkMax": "2s"}}}), vec![json!({"set": {"thinkMin": "5"}}), range()]));
     assert!(found.iter().all(|p| !p.contains("think-duration") && !p.contains("out-of-range")), "{found:?}");
     // A template that is more than one variable is left to the run.
-    let found = problems(&plan("  local:\n    variables: {wait: '5'}\n", "      - think: '${wait}ms'\n"));
+    let found = problems(plan(json!({"local": {"variables": {"wait": "5"}}}), vec![json!({"think": "${wait}ms"})]));
     assert!(found.iter().all(|p| !p.contains("think-duration")), "{found:?}");
 }
 
-const ID_PLAN: &str = "version: 3\nname: Ids\nflows:\n  main:\n    steps:\n      - request: {url: 'http://localhost/a', id: first}\n      - request: {url: 'http://localhost/b', rec: second}\n      - request: {url: 'http://localhost/c'}\n";
+fn id_plan(second: Value) -> Value {
+    json!({"version": 3, "name": "Ids", "flows": {"main": {"steps": [
+        {"request": {"url": "http://localhost/a", "id": "first"}},
+        {"request": second},
+        {"request": {"url": "http://localhost/c"}},
+    ]}}})
+}
 
 /// A request's `id` and its old spelling `rec` mean the same: both link to the recording.
 #[test]
 fn rec_is_still_read_as_the_id_of_a_request() {
-    let loaded = bt_plan::check_text(Path::new("/tmp/ids-plan.yaml"), ID_PLAN);
+    let at = Path::new("/tmp/ids-plan.json");
+    let loaded = from_json(at, &id_plan(json!({"url": "http://localhost/b", "rec": "second"})));
     assert!(loaded.diagnostics.iter().all(|d| d.code == "no-tests"), "{:?}", loaded.diagnostics);
     assert_eq!(loaded.rec_uses(), ["first", "second"]);
     // Written back, a request has `id`.
-    assert!(bt_plan::write::yaml(&serde_json::to_value(&loaded.plan.unwrap()).unwrap()).contains("id: second"));
+    let value = serde_json::to_value(loaded.plan.unwrap()).unwrap();
+    assert_eq!(value["flows"]["main"]["steps"][1]["request"]["id"], "second");
     // Both on one request is an error, not a silent pick.
-    let both = bt_plan::check_text(Path::new("/tmp/ids-plan.yaml"), &ID_PLAN.replace("id: first", "id: first, rec: x"));
+    let both = from_json(at, &id_plan(json!({"url": "http://localhost/b", "id": "second", "rec": "x"})));
     assert!(both.has_errors(), "{:?}", both.diagnostics);
     // The id is checked like the old rec was.
-    let bad = bt_plan::check_text(Path::new("/tmp/ids-plan.yaml"), &ID_PLAN.replace("id: first", "id: 'not an id'"));
+    let bad = from_json(at, &id_plan(json!({"url": "http://localhost/b", "id": "not an id"})));
     assert!(bad.diagnostics.iter().any(|d| d.code == "id" && d.severity == Severity::Error), "{:?}", bad.diagnostics);
 }
 
 #[test]
 fn two_requests_with_one_id_are_a_warning_naming_both() {
-    let text = ID_PLAN.replace("rec: second", "rec: first");
-    let loaded = bt_plan::check_text(Path::new("/tmp/ids-plan.yaml"), &text);
+    let loaded = from_json(Path::new("/tmp/ids-plan.json"), &id_plan(json!({"url": "http://localhost/b", "rec": "first"})));
     let duplicates: Vec<_> = loaded.diagnostics.iter().filter(|d| d.code == "duplicate-id").collect();
     assert_eq!(duplicates.len(), 1, "{:?}", loaded.diagnostics);
     assert_eq!(duplicates[0].severity, Severity::Warning);
-    assert_eq!(duplicates[0].line, 7);
+    assert_eq!(duplicates[0].path, "flows.main.steps[1].request.id");
     assert!(duplicates[0].message.contains("first") && duplicates[0].message.contains("steps.0.request"), "{}", duplicates[0].message);
     assert!(!loaded.has_errors());
 }

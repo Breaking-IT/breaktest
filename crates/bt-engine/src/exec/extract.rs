@@ -27,14 +27,10 @@ impl<'p> User<'p> {
         }
     }
 
-    /// Compiles a regular expression that holds `${...}` for this user.
+    /// The compiled regular expression.
     pub(super) fn pattern<'r>(&self, rx: &'r Rx) -> Result<Cow<'r, bt_plan::pattern::Pattern>, String> {
         match rx {
             Rx::Static(pattern) => Ok(Cow::Borrowed(pattern)),
-            Rx::Dynamic(tpl) => {
-                let text = self.render(tpl);
-                bt_plan::pattern::Pattern::new(&text).map(Cow::Owned).map_err(|e| format!("`{text}` is not a valid regular expression: {e}"))
-            }
         }
     }
 
@@ -42,9 +38,8 @@ impl<'p> User<'p> {
         for extractor in request.extract.iter() {
             let text = self.input_text(extractor.from, seen);
             let mut found: Vec<String> = Vec::new();
-            // All/random and JMeter's numbered variables need the complete match set.
+            // All and random need the complete match set.
             let limit = match extractor.which {
-                _ if extractor.jmeter_names => usize::MAX,
                 Which::First => 1,
                 Which::Nth(n) => n,
                 Which::All | Which::Random => usize::MAX,
@@ -111,9 +106,6 @@ impl<'p> User<'p> {
                 }
                 Source::Whole => found.push(text.into_owned()),
             }
-            if extractor.jmeter_names {
-                self.jmeter_names(extractor.slot, &found);
-            }
             let chosen = match extractor.which {
                 _ if found.is_empty() => None,
                 Which::First => found.into_iter().next(),
@@ -136,45 +128,6 @@ impl<'p> User<'p> {
                 None if extractor.required => problems.push(format!("extractor `{}` found nothing: {}", self.program.vars.get(extractor.slot).map(String::as_str).unwrap_or("flow extraction"), extractor.what)),
                 None => {}
             }
-        }
-    }
-
-    /// JMeter's names for all matches: `name_1` … `name_<n>`, `name_matchNr`; the numbered
-    /// variables of an earlier, longer result are removed. Names the plan never refers to
-    /// are kept only when a script could read them.
-    fn jmeter_names(&self, slot: usize, found: &[String]) {
-        let name = self.program.vars.get(slot).cloned().or_else(||self.js_names.borrow().get(&slot).cloned()).unwrap_or_else(||format!("flow:{slot}"));
-        let keep_extra = !self.program.scripts.is_empty();
-        let count_name = format!("{name}_matchNr");
-        let before = self.get_named(&count_name).and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);
-        for (i, value) in found.iter().enumerate() {
-            self.set_named(&format!("{name}_{}", i + 1), Some(value.clone()), keep_extra);
-        }
-        for i in found.len()..before {
-            self.set_named(&format!("{name}_{}", i + 1), None, keep_extra);
-        }
-        self.set_named(&count_name, Some(found.len().to_string()), keep_extra);
-    }
-
-    fn get_named(&self, name: &str) -> Option<String> {
-        match self.program.slots.get(name) {
-            Some(slot) => self.vars.borrow()[*slot].clone(),
-            None => self.extra.borrow().get(name).cloned(),
-        }
-    }
-
-    fn set_named(&self, name: &str, value: Option<String>, keep_extra: bool) {
-        match self.program.slots.get(name) {
-            Some(slot) => self.vars.borrow_mut()[*slot] = value,
-            None if keep_extra => match value {
-                Some(value) => {
-                    self.extra.borrow_mut().insert(name.to_owned(), value);
-                }
-                None => {
-                    self.extra.borrow_mut().remove(name);
-                }
-            },
-            None => {}
         }
     }
 }

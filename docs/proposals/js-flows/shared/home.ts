@@ -1,3 +1,4 @@
+// Historical: written when bt had YAML plans; YAML support was removed on 2026-11-17.
 // SKETCH: shared/transactions/home.yaml as a plain function any flow can await.
 // `parallel:` becomes Promise.all: both requests are in flight at once on the user's
 // connections, driven by the same tokio loop. No extra threads, no extra JS contexts.

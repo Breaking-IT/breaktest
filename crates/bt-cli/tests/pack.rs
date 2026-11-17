@@ -24,32 +24,44 @@ fn bt(args: &[&std::ffi::OsStr]) -> std::process::Output {
 }
 
 #[test]
-fn pack_then_check_validate_and_run_the_archive_with_packed_parameters() {
+fn pack_then_check_validate_and_run_the_archive_of_a_typescript_project() {
     let (address, seen) = server();
     let dir = std::env::temp_dir().join(format!("bt-cli-pack-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("data")).unwrap();
+    std::fs::create_dir_all(dir.join("flows")).unwrap();
     std::fs::write(dir.join("data/users.csv"), "name\nann\n").unwrap();
-    std::fs::write(dir.join("staging.yaml"), "env: staging\n").unwrap();
+    std::fs::write(dir.join("staging.json"), r#"{"env": "staging"}"#).unwrap();
     std::fs::write(
-        dir.join("shop.yaml"),
-        format!("version: 3\nname: Shop\nprofiles: {{local: {{http: {{baseUrl: 'http://{address}'}}}}}}\nflows:\n  main:\n    steps:\n      - csv: {{file: data/users.csv}}\n      - request: {{name: Home, path: '/${{param(env)}}/${{name}}'}}\ntests:\n  smoke: {{duration: 1m, flows: [{{flow: main, loops: 1}}]}}\n"),
+        dir.join("flows/main.ts"),
+        "import { flow } from 'breaktest';\nexport default flow({ name: 'main' }, async (vu) => {\n  const row = vu.csv('data/users.csv');\n  await vu.get(`/${vu.vars.env}/${row.name}`, { name: 'Home' });\n});\n",
     )
     .unwrap();
-    let plan = dir.join("shop.yaml");
-    let packed = bt(&[ "pack".as_ref(), plan.as_os_str(), "--params".as_ref(), dir.join("staging.yaml").as_os_str()]);
+    // The configuration is evaluated when it is packed: `env` gives its fallback then.
+    std::fs::write(
+        dir.join("breaktest.config.ts"),
+        format!("import {{ defineProject, env }} from 'breaktest';\nimport main from './flows/main';\nexport default defineProject({{\n  name: 'Shop',\n  profiles: {{ local: {{ http: {{ baseUrl: 'http://{address}' }}, variables: {{ env: env('env', 'staging') }} }} }},\n  tests: {{ smoke: {{ duration: '1m', profile: 'local', flows: [{{ flow: main, loops: 1 }}] }} }},\n}});\n"),
+    )
+    .unwrap();
+    // A TypeScript project packs no parameter file: nothing is written.
+    let refused = bt(&["pack".as_ref(), dir.as_os_str(), "--params".as_ref(), dir.join("staging.json").as_os_str()]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("--params"), "{}", String::from_utf8_lossy(&refused.stderr));
+    let archive = dir.join("breaktest.config.btz");
+    assert!(!archive.exists());
+    let packed = bt(&["pack".as_ref(), dir.as_os_str()]);
     assert!(packed.status.success(), "{}", String::from_utf8_lossy(&packed.stderr));
-    let archive = dir.join("shop.btz");
     assert_eq!(String::from_utf8_lossy(&packed.stdout).trim(), archive.display().to_string());
-    std::fs::remove_file(&plan).unwrap();
+    // The archive holds all it needs: the sources and the data file are gone.
+    std::fs::remove_file(dir.join("breaktest.config.ts")).unwrap();
+    std::fs::remove_dir_all(dir.join("flows")).unwrap();
     std::fs::remove_dir_all(dir.join("data")).unwrap();
-    std::fs::remove_file(dir.join("staging.yaml")).unwrap();
+    std::fs::remove_file(dir.join("staging.json")).unwrap();
 
     let checked = bt(&["--format".as_ref(), "json".as_ref(), "check".as_ref(), archive.as_os_str()]);
     assert!(checked.status.success(), "{}", String::from_utf8_lossy(&checked.stdout));
     let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
     assert_eq!(report["errors"], 0, "{report}");
-    assert_eq!(report["parameters"], serde_json::json!(["env"]));
 
     let validated = bt(&["validate".as_ref(), archive.as_os_str()]);
     assert!(validated.status.success(), "{}{}", String::from_utf8_lossy(&validated.stdout), String::from_utf8_lossy(&validated.stderr));
@@ -57,17 +69,24 @@ fn pack_then_check_validate_and_run_the_archive_with_packed_parameters() {
     let unnamed = bt(&["run".as_ref(), archive.as_os_str(), "--quiet".as_ref()]);
     assert!(!unnamed.status.success());
     assert!(String::from_utf8_lossy(&unnamed.stderr).contains("pass --test") && String::from_utf8_lossy(&unnamed.stderr).contains("`smoke`"), "{}", String::from_utf8_lossy(&unnamed.stderr));
-    let run = bt(&["run".as_ref(), archive.as_os_str(), "--test".as_ref(), "smoke".as_ref(), "--quiet".as_ref(), "--param".as_ref(), "env=prod".as_ref()]);
+    let run = bt(&["run".as_ref(), archive.as_os_str(), "--test".as_ref(), "smoke".as_ref(), "--quiet".as_ref()]);
     assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stderr));
-    assert_eq!(*seen.lock().unwrap(), ["GET /staging/ann HTTP/1.1", "GET /prod/ann HTTP/1.1"]);
+    assert_eq!(*seen.lock().unwrap(), ["GET /staging/ann HTTP/1.1", "GET /staging/ann HTTP/1.1"]);
 
-    // Packing an archive, or a plan with an outside file, writes nothing and fails.
+    // Packing an archive, or a YAML plan, writes nothing and fails.
+    let before = std::fs::read(&archive).unwrap();
     let again = bt(&["pack".as_ref(), archive.as_os_str()]);
     assert!(!again.status.success());
-    assert!(String::from_utf8_lossy(&again.stderr).contains("already an archive"));
+    assert_eq!(std::fs::read(&archive).unwrap(), before);
+    std::fs::write(dir.join("plan.yaml"), format!("version: 3\nname: Shop\nprofiles: {{local: {{http: {{baseUrl: 'http://{address}'}}}}}}\n")).unwrap();
+    let yaml = bt(&["pack".as_ref(), dir.join("plan.yaml").as_os_str()]);
+    assert!(!yaml.status.success() && String::from_utf8_lossy(&yaml.stderr).contains("YAML plans are no longer supported"), "{}", String::from_utf8_lossy(&yaml.stderr));
+    assert!(!dir.join("plan.btz").exists());
     // The JMX importer points at the right command.
     let imported = bt(&["import-jmx".as_ref(), archive.as_os_str(), "--dry-run".as_ref()]);
     assert!(!imported.status.success());
     assert!(String::from_utf8_lossy(&imported.stderr).contains("bt run"), "{}", String::from_utf8_lossy(&imported.stderr));
+    // Packing an archive says so.
+    assert!(String::from_utf8_lossy(&again.stderr).contains("already an archive"), "{}", String::from_utf8_lossy(&again.stderr));
     let _ = std::fs::remove_dir_all(dir);
 }

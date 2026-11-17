@@ -3,9 +3,11 @@
   // extractor of the request. An extractor asks for its variable's name first.
   import { assertionFor, jsonPathExtractor, noContainsReason, regexExtractor, type RequestAddition, type ResponseActions, type ResponseSelection } from "./response-actions";
 
-  let { x, y, selection, text, actions, onClose }: {
+  let { x, y, selection, text, actions, onClose, why }: {
     x: number; y: number;
-    selection: ResponseSelection | { part: "headerName"; name: string };
+    /** What the selection is; null when nothing but copying fits (`why` says so). */
+    selection: ResponseSelection | { part: "headerName"; name: string } | null;
+    why?: string;
     /** The selected text as shown. */
     text: string;
     actions: ResponseActions;
@@ -20,10 +22,13 @@
   let box = $state<HTMLDivElement>();
   let nameInput = $state<HTMLInputElement>();
 
-  const assertion = $derived(assertionFor(selection, text));
-  const noContains = $derived(assertion ? null : noContainsReason(selection, text));
-  const regex = $derived(selection.part === "headerName" ? null : regexExtractor(selection));
-  const jsonpath = $derived(selection.part === "headerName" ? null : jsonPathExtractor(selection));
+  const assertion = $derived(selection ? assertionFor(selection, text) : null);
+  const noContains = $derived(assertion || !selection ? null : noContainsReason(selection, text));
+  const regex = $derived(!selection || selection.part === "headerName" ? null : regexExtractor(selection));
+  const jsonpath = $derived(!selection || selection.part === "headerName" ? null : jsonPathExtractor(selection));
+  /** The builders take any selection that proposes something. */
+  const canBuild = $derived(!!selection && !!actions.pick && (!!assertion || !!regex || !!jsonpath || selection.part === "headerName" || selection.part === "status"));
+  function build(tab: "Assertions" | "Extractors") { if (selection && actions.pick) actions.pick({ selection, text }, tab); onClose(); }
   const validName = $derived(!!draft && /^[A-Za-z_][A-Za-z0-9_]*$/.test(draft.name));
 
   // Kept inside the window.
@@ -78,10 +83,12 @@
   {#if mode === "menu"}
     <div role="menu" tabindex="-1" aria-label="Selected text" onkeydown={menuKeys}>
       <button role="menuitem" onclick={copy}>Copy</button>
+      {#if canBuild}<button role="menuitem" onclick={() => build("Assertions")}>Build an assertion from this…</button><button role="menuitem" onclick={() => build("Extractors")}>Build an extractor from this…</button>{/if}
       {#if assertion}<button role="menuitem" onclick={() => run(assertion, "Assertions")} disabled={busy}>{assertion.label}</button>
       {:else if noContains}<button role="menuitem" disabled aria-describedby="no-contains" title={noContains}>Add assertion: contains…</button><p class="hint" id="no-contains">{noContains}</p>{/if}
       {#if regex}<button role="menuitem" onclick={startRegex}>Add regex extractor…</button>{/if}
       {#if jsonpath}<button role="menuitem" onclick={startJsonPath}>Add JSONPath extractor <span class="mono dim">{jsonpath.path}</span>…</button>{/if}
+      {#if why}<p class="hint">{why}</p>{/if}
     </div>
   {:else if mode === "draft" && draft}
     <form class="draft" onsubmit={(event) => { event.preventDefault(); addDraft(); }}>

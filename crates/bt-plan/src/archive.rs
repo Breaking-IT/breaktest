@@ -2,9 +2,15 @@
 //!
 //! ```text
 //! manifest.json   format, entry plan, engine version, sha256 and size per file, total size
-//! plan.yaml       the entry plan, as written
+//! plan.json       the entry plan: a TypeScript project's resolved plan (format 2)
 //! files/...       every other file, at its path in the plan folder
 //! ```
+//!
+//! Format 2 holds a packed TypeScript project: the entry `breaktest.resolved.json`, stored as
+//! `plan.json` and read as JSON. Format 1 stored the entry as `plan.yaml`: a TypeScript
+//! project packed then (its entry `breaktest.resolved.json`, JSON under that name) is still
+//! read. A format 1 archive of a YAML plan opens, but loading it is an error: YAML packs are
+//! not supported.
 //!
 //! Running from an archive extracts nothing. Opening one mounts it: a plan inside it has
 //! the path `<archive>/<entry plan name>`, so a reference such as `data/users.csv` resolves
@@ -19,8 +25,14 @@ use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-/// The archive format this engine writes and reads.
-pub const FORMAT: u64 = 1;
+/// The archive format this engine writes for a packed TypeScript project (a JSON entry).
+pub const FORMAT: u64 = 2;
+/// The format of archives of YAML plans, and of TypeScript projects packed before format 2.
+pub const LEGACY_FORMAT: u64 = 1;
+/// Where format 2 keeps the entry plan.
+const ENTRY_JSON: &str = "plan.json";
+/// Where format 1 keeps the entry plan.
+const ENTRY_LEGACY: &str = "plan.yaml";
 /// The file extension of a plan archive.
 pub const EXTENSION: &str = "btz";
 /// Largest total of unpacked file sizes an archive may hold.
@@ -31,9 +43,10 @@ const MAX_ENTRIES: usize = 100_000;
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Manifest {
-    /// Archive format version; this engine reads version [`FORMAT`].
+    /// Archive format version: [`FORMAT`], or [`LEGACY_FORMAT`] for older archives.
     pub format: u64,
-    /// File name of the entry plan in its folder; the archive keeps it as `plan.yaml`.
+    /// File name of the entry plan in its folder; the archive keeps it as `plan.json`
+    /// (format 2) or `plan.yaml` (format 1).
     pub entry: String,
     /// Version of the engine that packed it.
     pub engine: String,
@@ -103,11 +116,15 @@ impl Archive {
             });
         };
         let manifest: Manifest = serde_json::from_slice(&manifest).map_err(|e| format!("manifest.json: {e}"))?;
-        if manifest.format != FORMAT {
-            return Err(format!("the archive has format {}; this engine reads format {FORMAT} (packed by engine {})", manifest.format, manifest.engine));
+        if manifest.format != FORMAT && manifest.format != LEGACY_FORMAT {
+            return Err(format!("the archive has format {}; this engine reads formats {LEGACY_FORMAT} and {FORMAT} (packed by engine {})", manifest.format, manifest.engine));
         }
-        if !entries.contains_key("plan.yaml") {
-            return Err("the archive has no plan.yaml".into());
+        let stored = entry_name(manifest.format);
+        if !entries.contains_key(stored) {
+            return Err(format!("the archive has no {stored}"));
+        }
+        if manifest.format == FORMAT && !manifest.entry.ends_with(".json") {
+            return Err(format!("the archive's entry plan `{}` is not JSON; a format {FORMAT} archive holds a packed TypeScript project", manifest.entry));
         }
         for (name, expected) in &manifest.files {
             let Some(content) = entries.get(name) else { return Err(format!("the manifest lists `{name}`, which the archive does not hold")) };
@@ -133,7 +150,7 @@ impl Archive {
     /// A file by its path in the plan folder (`data/users.csv`); the entry plan by its name.
     pub fn get(&self, relative: &str) -> Option<&Arc<[u8]>> {
         if relative == self.manifest.entry {
-            return self.entries.get("plan.yaml");
+            return self.entries.get(entry_name(self.manifest.format));
         }
         self.entries.get(&format!("files/{relative}"))
     }
@@ -147,6 +164,11 @@ impl Archive {
     fn beside(&self, relative: &str) -> PathBuf {
         self.path.parent().unwrap_or(Path::new("")).join(relative)
     }
+}
+
+/// Where an archive of `format` keeps its entry plan.
+fn entry_name(format: u64) -> &'static str {
+    if format == LEGACY_FORMAT { ENTRY_LEGACY } else { ENTRY_JSON }
 }
 
 fn safe_name(name: &str) -> bool {
@@ -256,11 +278,14 @@ pub fn read_for_script(path: &Path) -> io::Result<Vec<u8>> {
 
 /// Writes an archive: entries in a fixed order with fixed times and permissions, so the
 /// same files give the same bytes. `files` maps a path in the plan folder to its contents.
+/// An entry plan named `*.json` (a packed TypeScript project) makes a format 2 archive; any
+/// other entry the format 1 archive older engines wrote (tests use it to make old archives).
 pub fn write(entry: &str, plan: &[u8], files: &BTreeMap<String, Vec<u8>>, params: Option<String>, engine: &str) -> Result<Vec<u8>, String> {
+    let format = if entry.ends_with(".json") { FORMAT } else { LEGACY_FORMAT };
     let mut contents: BTreeMap<String, &[u8]> = files.iter().map(|(path, bytes)| (format!("files/{path}"), bytes.as_slice())).collect();
-    contents.insert("plan.yaml".into(), plan);
+    contents.insert(entry_name(format).into(), plan);
     let manifest = Manifest {
-        format: FORMAT,
+        format,
         entry: entry.to_owned(),
         engine: engine.to_owned(),
         params,
@@ -303,6 +328,29 @@ mod tests {
         assert!(archive.get("plan.yaml").is_none());
         assert_eq!(archive.files().collect::<Vec<_>>(), ["data/users.csv"]);
         assert_eq!(archive.manifest.total_size, 20);
+    }
+
+    #[test]
+    fn a_json_entry_is_format_2_and_kept_as_plan_json() {
+        let files = BTreeMap::from([("flows/shop.ts".to_owned(), b"export {}".to_vec())]);
+        let bytes = write("breaktest.resolved.json", b"{}", &files, None, "0.0.0").unwrap();
+        let archive = Archive::from_bytes(&bytes).unwrap();
+        assert_eq!(archive.manifest.format, FORMAT);
+        assert!(archive.manifest.files.contains_key("plan.json") && !archive.manifest.files.contains_key("plan.yaml"));
+        assert_eq!(&*archive.get("breaktest.resolved.json").unwrap().as_ref(), b"{}");
+        assert_eq!(archive.files().collect::<Vec<_>>(), ["flows/shop.ts"]);
+    }
+
+    #[test]
+    fn a_format_2_archive_with_another_entry_is_refused() {
+        let mut out = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        let manifest = Manifest { format: FORMAT, entry: "plan.yaml".into(), engine: "0".into(), params: None, files: BTreeMap::from([("plan.json".to_owned(), FileEntry { size: 2, sha256: sha256(b"{}") })]), total_size: 2 };
+        for (name, body) in [("manifest.json", serde_json::to_vec(&manifest).unwrap()), ("plan.json", b"{}".to_vec())] {
+            out.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            out.write_all(&body).unwrap();
+        }
+        let error = Archive::from_bytes(&out.finish().unwrap().into_inner()).err().unwrap();
+        assert!(error.contains("not JSON"), "{error}");
     }
 
     #[test]

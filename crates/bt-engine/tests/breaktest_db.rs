@@ -5,6 +5,7 @@
 
 #[path = "../examples/shop_server.rs"]
 mod shop_server;
+mod common;
 
 use bt_engine::metrics::Kind;
 use bt_engine::Options;
@@ -64,41 +65,27 @@ fn a_run_arrives_complete_in_breaktest_db() {
     let shop = format!("http://{}", rx.recv().unwrap());
 
     // Two of every five requests fail: one with a wrong status, one on a check.
-    let yaml = format!(
+    let main = common::flow_on_error(
+        "continue",
         r#"
-version: 3
-name: Stored
-profiles: {{local: {{http: {{baseUrl: {shop}}}}}}}
-flows:
-  main:
-    onError: continue
-    steps:
-      - transaction:
-          name: Visit
-          steps:
-            - request: {{name: Home, path: /api/home}}
-            - request: {{name: Categories, path: /api/categories}}
-            - request: {{name: Products, path: /api/products}}
-      - request: {{name: Missing, path: /nope}}
-      - request: {{name: Wrong, path: /api/home, assert: [{{contains: Bank}}]}}
-tests:
-  load:
-    duration: 4s
-    flows:
-      - {{flow: main, stages: [{{users: 20, ramp: 1s}}], pacing: 50ms}}
-"#
+        await vu.transaction('Visit', async () => {
+            await vu.get('/api/home', {name: 'Home'});
+            await vu.get('/api/categories', {name: 'Categories'});
+            await vu.get('/api/products', {name: 'Products'});
+        });
+        await vu.get('/nope', {name: 'Missing'});
+        await vu.get('/api/home', {name: 'Wrong', check: {contains: 'Bank'}});
+        "#,
     );
-    let plan = dir.join("plan.yaml");
-    std::fs::write(&plan, yaml).unwrap();
-    let loaded = bt_plan::check(&plan);
-    assert!(!loaded.has_errors());
+    let test = serde_json::json!({"duration": "4s", "flows": [{"flow": "main", "stages": [{"users": 20, "ramp": "1s"}], "pacing": "50ms"}]});
+    let loaded = common::load(&dir, &common::plan(&shop, &[("main", main)], test));
     let program = Arc::new(bt_engine::compile(&loaded).unwrap());
 
     let run_id = "stored-run-1";
     let token = "producer-token-0123456789abcdef0123456789";
     bt_writer_db::create_run(&url, ADMIN, run_id, token).unwrap();
     let writer = bt_writer_db::Config { url: url.clone(), run_id: run_id.into(), token: token.into(), location: "Test".into(), node_name: "node-1".into(), response_bodies: true };
-    let summary = bt_engine::run(program, &Options { test: Some("load".into()), workers: Some(3), insecure: false, validate: false, quiet: true, writer: Some(writer), events: false, csv: None, stop: None }).unwrap();
+    let summary = bt_engine::run(program, &Options { test: Some("test".into()), workers: Some(3), insecure: false, validate: false, quiet: true, writer: Some(writer), events: false, csv: None, stop: None }).unwrap();
 
     let totals = summary.written.clone().expect("writer was on").expect("everything was written");
     assert_eq!(totals.request_rows, summary.requests(), "{summary}");

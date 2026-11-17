@@ -13,63 +13,72 @@ active CLI process group; **New chat** starts a separate conversation.
 - Install and sign in to `codex` or `claude`, and ensure it is on Studio's PATH.
 - Build the `bt` engine or set `BT_BIN` to its executable. The existing packaged /
   development engine selection also applies to chat.
-- Open a saved plan location. Changes in that document may remain unsaved.
-- MCP edits apply directly to the live buffer, which refreshes both YAML and forms.
-  Stale edits are rejected if you type or switch documents before acknowledgment.
-  **Undo edit** restores the last agent change while it is still the current text.
-  Saving the buffer to disk remains explicit.
-- Validation checks the live text and uses a temporary plan alongside the original
-  when necessary, so relative includes and assets retain their meaning. It does not
-  overwrite the saved plan. MCP `run_status` shares captured output with Studio's
-  Results panel. The agent is instructed to poll until validation finishes.
-- Script execution is opt-in under **Execution settings**. Load execution is disabled
-  in the chat's MCP configuration.
-- Conversations are scoped by plan and provider and resume the exact CLI session.
-  Closing the panel keeps the conversation; switching plans stops active work.
+- Open a TypeScript project (a folder with `breaktest.config.ts`, or a single `.ts` project
+  file). A YAML plan is refused; there are no YAML plans any more.
+- **The agent edits the project's files itself.** TypeScript is code, so the agent reads,
+  searches and edits `breaktest.config.ts`, `flows/*.ts`, shared modules and data files with
+  its own file tools; the BreakTest MCP server has no edit tools for it. Studio saves every
+  open file before each turn and reloads the files the agent changes, so the files on disk are
+  the current ones. Text typed in the editor while a turn runs is not on disk; validation then
+  uses the files as saved and the MCP reply says which files differ (`unsavedInStudio`).
+- **Check and validate.** The agent runs the engine's `check` and `validate` (`plan_check` and
+  `validate` over MCP, or `bt check <config> --format json` and `bt validate <config> --format
+  json [--test T]` in a shell), polls `run_status` until validation has finished and reads
+  the digest: counts, the first failure with the request's `id`, failures, the engine log. It then
+  inspects with `run_events`, `run_event` (request, response, the user's variables after the
+  request), `response_search` (where a value first appeared and where it was sent back), and
+  compares the run with the recording (`recorded_compare`, `recorded_get`; `recorded/<id>.json`
+  is linked to a request by its `id`, see [RECORDED-STORE.md](RECORDED-STORE.md)). `bt guide`
+  prints the same guide and the `breaktest` API declarations that the MCP `guide` tool gives.
+- The agent is told not to start load tests (`bt run`); load runs are disabled in the chat's
+  MCP configuration. MCP `run_status` shares captured output with Studio's Results panel.
+- Conversations are scoped by project and provider and resume the exact CLI session.
+  Closing the panel keeps the conversation; switching projects stops active work.
   The last 100 messages and exact CLI session ID are checkpointed under
-  `.bt/chats/<plan filename>/<provider>.json` with private file permissions and
-  atomic replacement. Reopen the same plan and select the same provider to continue
+  `.bt/chats/<project file>/<provider>.json` with private file permissions and
+  atomic replacement. Reopen the same project and select the same provider to continue
   after restarting Studio. Interrupted replies appear as stopped; they are not
   automatically rerun. The CLI's own session history must still be available.
-  **New chat** resets that provider's active transcript and session for this plan.
-  Chat persistence does not save unsaved YAML edits.
-- Browser preview shows the panel but cannot launch local CLIs. The authenticated
-  Studio bridge currently requires Unix file permissions.
+  **New chat** resets that provider's active transcript and session for this project.
+- Browser preview (`bt studio` in a browser) shows the panel but cannot launch local CLIs.
+  The authenticated Studio bridge currently requires Unix file permissions.
 - CLI authentication, quota and execution errors appear in the conversation.
-  There is no approval popup for individual YAML edits.
+  There is no approval popup for individual edits; the files are ordinary files, so use
+  version control to review and undo what the agent changed.
 
-Codex uses `exec --json` and an explicit session ID with `resume`. Claude Code uses
-print mode with `stream-json`, partial messages and an explicit `--resume` ID.
-Both receive an explicit MCP configuration. Codex explicitly approves tools from the
-configured BreakTest server for this noninteractive workflow and uses a read-only shell sandbox;
-Claude's built-in tool list is Read, with BreakTest MCP tools allowed.
+Codex uses `exec --json` and an explicit session ID with `resume`, with a writable sandbox for
+the project folder and network access (validation reaches the target host). Claude Code uses
+print mode with `stream-json`, partial messages and an explicit `--resume` ID; its tools are
+Read, Glob, Grep, Edit and Write confined to the project folder, plus `bt check` and
+`bt validate`, and `dontAsk` denies everything else. Both receive an explicit MCP configuration
+(`bt mcp --root <project> --plan <config>`); Codex approves tools of the BreakTest server for
+this noninteractive workflow.
 
-## Translating imported scripts
+Outside Studio, `bt init-agent <project>` writes the same guide as instruction files and a
+Claude-compatible MCP entry, and `bt mcp --root <project>` serves the tools over stdio.
 
-When a JMX import leaves Groovy, BeanShell or JMeter JavaScript scripts behind (placeholders
-that fail), the import report lists them under **Scripts**. With Claude Code or Codex on PATH,
-**Translate N scripts to JavaScript** sends one request per script, three at a time, to the
-chosen CLI: no tools, no MCP server, no saved session (`claude -p --tools "" --strict-mcp-config`,
-`codex exec --ephemeral --sandbox read-only`). The request holds the source, the script API
-(`bt.d.ts`) and the script's role in the plan (`before`/`after` hook, `sample` or `script`
-step). Studio writes the returned JavaScript over the placeholder itself, only while the file
-still is the placeholder, and an open script editor reloads it. Review the result, then
-validate. The original source stays beside it.
+## JMeter scripts
+
+Studio's one-click translation of scripts left over by a JMX import (it sent each Groovy,
+BeanShell or JMeter JavaScript source to the CLI) was removed with the YAML plans. The import
+report (`bt import-jmx --report`) still lists what needs review; ask the chat agent to port a
+script in the project's TypeScript, which it edits like any other file, and validate.
 
 ## Verification
 
-Automated coverage exercises streamed text without duplication, exact session resume,
-MCP configuration, tool/error rendering data, live-buffer conflict detection,
-unsaved validation with relative includes, temporary-file cleanup, and an authenticated
-socket fixture that acknowledges MCP edits and receives validation output.
-The Studio layout was inspected in browser preview. All 50 Rust tests across bt-agent,
-bt-cli and bt-studio and 46 frontend tests passed. Svelte check reported no errors
-or warnings; the frontend production build and release engine / Studio builds passed.
+Automated coverage exercises streamed text without duplication, exact session resume, MCP
+configuration, the command line of each turn (Codex's writable sandbox, Claude Code's tool list),
+tool/error rendering data, the agent server's check, validate and recording tools on TypeScript
+projects, and an authenticated socket fixture. The counts that earlier versions of this
+document listed belonged to the YAML implementation.
 
 Authenticated end-to-end tests passed on 2026-11-11 using Codex CLI 0.166.0 and
-Claude Code 2.1.317 in the packaged macOS application. Both edited the live YAML,
-updated the visible outline, validated unsaved changes, read the actual response
-body and counts, and repeated the workflow after resuming the same session.
+Claude Code 2.1.317 in the packaged macOS application, against the then YAML plans (the
+report is historical: the live-buffer editing it describes was replaced by direct file editing
+of TypeScript projects, and YAML was removed on 2026-11-17). Both edited the plan, updated the
+visible outline, validated, read the actual response body and counts, and repeated the
+workflow after resuming the same session.
 See [the end-to-end report](AGENT-CHAT-E2E.md). The test exposed and fixed a Codex
 MCP approval configuration omission; a regression test covers initial and resumed
-launches while retaining the read-only shell sandbox.
+launches. The current workflow (direct file editing of a TypeScript project) has not been
+rerun end to end with the real CLIs.

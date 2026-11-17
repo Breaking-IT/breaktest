@@ -457,7 +457,7 @@
       {#if step >= 3 && analysis}
         {#if project}
           <p class="dim small">The recording is added to the open project as a new flow.</p>
-          <label class="row out"><span>Flow id</span><input class="mono" bind:value={flowId} placeholder="recorded" /><span class="dim small">{projectFlowFile(project, flowId.trim())}</span></label>
+          <label class="row out"><span>Flow id</span><input class="mono" bind:value={flowId} placeholder="recorded" /><span class="dim small">{projectFlowFile(flowId.trim())}</span></label>
         {:else}
           <label class="row out">
             <span>New project</span>

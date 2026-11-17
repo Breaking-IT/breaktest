@@ -28,7 +28,7 @@ pub struct Workload {
     pub max_rate: Option<Throttle>,
 }
 
-/// What a failed request, sample or script step does to the user.
+/// What a failed request does to the user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OnError {
     Continue,

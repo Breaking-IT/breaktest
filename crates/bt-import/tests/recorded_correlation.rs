@@ -56,16 +56,17 @@ fn recorded_responses_of_an_archive_drive_the_correlation_rules() {
     assert_eq!(source.recorded.len(), 3);
     assert!(source.recorded["ex-1"].body.as_deref().unwrap().contains("__VIEWSTATE"));
     let imported = bt_import::convert(&source, None, "Shop");
-    let yaml = &imported.yaml;
-    assert!(yaml.contains("aspnet_viewstate:\n") && yaml.contains("regex:"), "{yaml}");
-    assert!(yaml.contains("${aspnet_viewstate}") && !yaml.contains("dDwtMTA4MzE0MjEwNTs7Pg"), "{yaml}");
-    assert!(!yaml.contains("__breaktestExchange"), "{yaml}");
+    let plan = &imported.plan;
+    let text = plan.to_string();
+    assert!(text.contains(r#""aspnet_viewstate":{"#) && text.contains(r#""regex":"#), "{plan:#}");
+    assert!(text.contains("${aspnet_viewstate}") && !text.contains("dDwtMTA4MzE0MjEwNTs7Pg"), "{plan:#}");
+    assert!(!text.contains("__breaktestExchange"), "{plan:#}");
     assert_eq!(imported.report.correlations.len(), 1, "{:?}", imported.report.correlations);
     assert!(imported.report.summary().ends_with("1 correlations applied"));
     let dir = std::env::temp_dir().join(format!("bt-import-corr-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let loaded = bt_plan::check_text(&dir.join("plan.yaml"), yaml);
-    assert!(!loaded.has_errors(), "{:?}\n{yaml}", loaded.diagnostics);
+    let loaded = bt_plan::from_json(&dir.join("plan.json"), plan);
+    assert!(!loaded.has_errors(), "{:?}\n{plan:#}", loaded.diagnostics);
 }
 
 #[test]
@@ -75,6 +76,7 @@ fn a_plain_jmx_has_no_exchange_ids_left() {
     let mut jmx = String::new();
     std::io::Read::read_to_string(&mut zip.by_name("testplan.jmx").unwrap(), &mut jmx).unwrap();
     let imported = bt_import::convert(&bt_import::jmx::read_bytes(jmx.as_bytes()).unwrap(), None, "Shop");
-    assert!(!imported.yaml.contains("__breaktestExchange") && !imported.yaml.contains("extract:"), "{}", imported.yaml);
+    let text = imported.plan.to_string();
+    assert!(!text.contains("__breaktestExchange") && !text.contains("\"extract\""), "{:#}", imported.plan);
     assert!(imported.report.correlations.is_empty());
 }

@@ -1,10 +1,7 @@
-// What was recorded for a request (the store of recordings, docs/RECORDED-STORE.md) against
-// what a validation run got: the comparison the results view shows, and the edits that keep
-// request ids (`id`, or the old `rec`) and recordings in step.
+// What was recorded for a request (the store of recordings, docs/RECORDED-STORE.md): its
+// shape, and the line diff the compare view draws. Request ids in TypeScript files: typescript-plan.ts.
 
-import { isMap, parseDocument, visit, type Node } from "yaml";
-import { writeYaml } from "./yaml-write.ts";
-import { diffHeaders, volatileName, type HeaderDiff } from "./header-diff.ts";
+import { volatileName } from "./header-diff.ts";
 
 /** A recorded body: its text, or what is known about it when it is binary or was not kept. */
 export type RecordedBody = { mimeType?: string; size: number; text?: string; truncated?: boolean; binary?: boolean; omitted?: string };
@@ -117,8 +114,6 @@ export function collapse(rows: DiffRow[], context = 3): DiffRow[] {
   }
   return out;
 }
-
-export const changes = (lines: DiffLine[]): number => lines.filter((line) => line.op !== "same").length;
 
 // ---- Bodies ------------------------------------------------------------------------------
 
@@ -266,144 +261,3 @@ export const headerValue = (lines: string[], name: string): string => {
   const found = lines.find((line) => line.slice(0, line.indexOf(":")).trim().toLowerCase() === name);
   return found ? found.slice(found.indexOf(":") + 1).trim() : "";
 };
-
-// ---- Recording against run ---------------------------------------------------------------
-
-/** What the run kept of a response body: the engine shows the first 64 KiB. */
-export const RUN_BODY_LIMIT = 64 * 1024;
-/** Bodies longer than this are compared as they are, without laying them out first. */
-const PRETTY_LIMIT = 1024 * 1024;
-/** More lines than this are not compared line by line. */
-const LINE_LIMIT = 40_000;
-
-export type Executed = { status: number; responseHeaders: string | null; responseBody: string | null; decodedBytes?: number | null };
-export type BodyDiff = { lines: DiffLine[] | null; format: BodyFormat; notes: string[]; same: boolean | null };
-export type RecordingDiff = {
-  status: { recorded: string; executed: string; same: boolean };
-  headers: DiffLine[];
-  /** The headers lined up by name: added, removed and changed ones, order only as a hint. */
-  headerTable: HeaderDiff;
-  body: BodyDiff;
-  /** Changes that count: the status, headers that are not expected to differ, the body. */
-  differences: number;
-};
-
-const kb = (bytes: number): string => bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KiB` : `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
-const looksBinary = (text: string): boolean => text.includes("\u0000") || (text.match(/�/g)?.length ?? 0) > Math.max(8, text.length / 100);
-const binaryType = (type: string): boolean => /^(image|audio|video|font)\/|octet-stream|zip|gzip|pdf|protobuf|wasm/.test(type.toLowerCase()) && !/svg/.test(type);
-
-/** A body as a run sent or received it: its text (the start of a long one), its full size when
- * known, and whether it is binary (then only its size is known). */
-export type RunBody = { text: string | null; size: number | null; type: string; binary?: boolean; truncated?: boolean };
-
-/** The boundary of a multipart body: from the first of `types` (a recorded MIME type, a
- * Content-Type header) that names it; for a multipart type that does not, from the body's first
- * delimiter line. Null when the body is not multipart. */
-export function multipartBoundary(text: string, ...types: (string | null | undefined)[]): string | null {
-  if (!types.some((type) => type && /multipart\//i.test(type))) return null;
-  for (const type of types) {
-    const named = type ? /;\s*boundary=(?:"([^"]+)"|([^";\s]+))/i.exec(type) : null;
-    if (named) return named[1] ?? named[2];
-  }
-  return /^--([^\r\n]{1,200}?)\r?\n/.exec(text)?.[1] ?? null;
-}
-
-/** Multipart bodies carry a boundary made up anew for every message: the same parts with
- * another boundary are the same body. */
-export function sameBoundary(text: string, ...types: (string | null | undefined)[]): string {
-  const boundary = multipartBoundary(text, ...types);
-  return boundary ? text.split(boundary).join("BOUNDARY") : text;
-}
-
-/** A recorded body against the body of a run: line by line when both are text, laid out alike
- * when both read as the same format; by size when either is binary. `what` names the body in
- * the notes ("response body", "request body"). */
-export function compareBodies(recorded: RecordedBody | null, recordedType: string, run: RunBody, what = "response body"): BodyDiff {
-  const notes: string[] = [];
-  const runText = run.text ?? "";
-  const runSize = run.size;
-  const runType = run.type;
-  const type = recorded?.mimeType || recordedType;
-  const runEmpty = !runText && !run.binary && !runSize;
-  if (!recorded && runEmpty) return { lines: [], format: "text", notes: [`Neither the recording nor this run has a ${what}.`], same: true };
-  if (recorded?.omitted) {
-    return { lines: null, format: "text", notes: [`The recorded body (${kb(recorded.size)}) is not in the store: ${recorded.omitted}.`], same: null };
-  }
-  if (recorded?.binary || run.binary || binaryType(type) || binaryType(runType) || looksBinary(runText)) {
-    const was = recorded ? `${kb(recorded.size)}${type ? ` of ${type}` : ""}` : "nothing";
-    const now = runSize != null ? `${kb(runSize)}${runType ? ` of ${runType}` : ""}` : runText ? `a body${runType ? ` of ${runType}` : ""}` : "nothing";
-    const same = recorded && runSize != null ? recorded.size === runSize && (!type || !runType || type.split(";")[0].trim() === runType.split(";")[0].trim()) : !recorded && runEmpty ? true : !recorded || runEmpty ? false : null;
-    notes.push(`Binary body, compared by size and type only: recorded ${was}, this run ${now}${same === false && recorded && runSize != null && recorded.size !== runSize ? " (sizes differ)" : ""}.`);
-    return { lines: null, format: "text", notes, same: same === true ? null : same };
-  }
-  let left = sameBoundary(recorded?.text ?? "", recorded?.mimeType, recordedType), right = sameBoundary(runText, runType);
-  let pretty = true;
-  if (recorded?.truncated) { notes.push(`The recorded body is ${kb(recorded.size)}; its first ${kb(left.length)} are compared.`); pretty = false; }
-  // The run keeps the start of a long body: compare that much of both, as they are.
-  if (run.truncated || (runSize != null && runSize > RUN_BODY_LIMIT) || new TextEncoder().encode(right).length >= RUN_BODY_LIMIT) {
-    notes.push(`A validation run keeps the first ${kb(RUN_BODY_LIMIT)} of a ${what}${runSize != null ? ` (this one is ${kb(runSize)})` : ""}; that much of both is compared, as it was sent or received.`);
-    pretty = false;
-    const cut = Math.min(left.length, right.length);
-    if (left.length > right.length) left = left.slice(0, cut);
-  }
-  if (left.length > PRETTY_LIMIT || right.length > PRETTY_LIMIT) pretty = false;
-  let format: BodyFormat = "text";
-  if (pretty) {
-    const a = prettyBody(left, type), b = prettyBody(right, runType || type);
-    // Only when both read as the same type: otherwise the layout itself would be the difference.
-    if (a.format === b.format) { left = a.text; right = b.text; format = a.format; }
-  }
-  if (left === right) return { lines: left ? left.split("\n").map((text) => ({ op: "same" as const, text })) : [], format, notes, same: true };
-  const a = left.split("\n"), b = right.split("\n");
-  if (a.length > LINE_LIMIT || b.length > LINE_LIMIT) {
-    notes.push(`The bodies differ and are too long to compare line by line (${a.length.toLocaleString()} and ${b.length.toLocaleString()} lines).`);
-    return { lines: null, format, notes, same: false };
-  }
-  return { lines: diffLines(a, b), format, notes, same: false };
-}
-
-/** The recorded response against the response of a run. */
-export function diffRecording(recorded: Recorded, run: Executed): RecordingDiff {
-  const head = splitHead(run.responseHeaders);
-  const status = { recorded: `${recorded.response.status}${recorded.response.statusText ? ` ${recorded.response.statusText}` : ""}`, executed: run.status ? String(run.status) : "no response", same: recorded.response.status === run.status };
-  const headers = diffLines(normalHeaders(recorded.response.headers), normalHeaders(head.headers));
-  const body = compareBodies(recorded.response.body, headerValue(recorded.response.headers, "content-type"), { text: run.responseBody, size: run.decodedBytes ?? null, type: headerValue(head.headers, "content-type") });
-  const headerTable = diffHeaders(recorded.response.headers, head.headers);
-  // A header counts once, also when its value changed (a removed and an added line).
-  const differences = (status.same ? 0 : 1) + headerTable.counted + (body.same === false ? Math.max(1, body.lines ? changes(body.lines) : 1) : 0);
-  return { status, headers, headerTable, body, differences };
-}
-
-// ---- Keeping request ids in step with the plan --------------------------------------------
-
-/** The keys that carry a request's id: `id`, and `rec`, its old name. */
-const ID_KEYS = ["id", "rec"];
-const idOf = (request: any): unknown => request.get("id") ?? request.get("rec");
-
-/** Takes `id` (and `rec`) off every request in a YAML node: a copy must not share its original's
- * recording. */
-export function dropRec(node: unknown): void {
-  if (!node) return;
-  visit(node as Node, { Pair(_, pair) { if (String((pair.key as any)?.value ?? pair.key) === "request" && isMap(pair.value)) for (const key of ID_KEYS) pair.value.delete(key); } });
-}
-
-/** The ids (`id`, or the old `rec`) of the requests in a plan text, in order; with `path`, only those in the
- * item there (a step's path ends with its kind, as in the outline). */
-export function recIds(text: string, path?: string[]): string[] {
-  const doc = parseDocument(text);
-  const root = path ? doc.getIn(path.length && /^\d+$/.test(path.at(-2) ?? "") ? path.slice(0, -1) : path, true) : doc.contents;
-  const out: string[] = [];
-  if (!root) return out;
-  visit(root as Node, { Pair(_, pair) { if (String((pair.key as any)?.value ?? pair.key) === "request" && isMap(pair.value)) { const rec = idOf(pair.value); if (rec != null) out.push(String(rec)); } } });
-  return out;
-}
-
-/** Takes the request id `id` off the requests in a plan text that carry it; with `keepFirst`
- * the first of them keeps it. */
-export function dropRecId(text: string, id: string, keepFirst: boolean): string {
-  const doc = parseDocument(text);
-  if (doc.errors.length) throw new Error("Fix the YAML syntax first.");
-  let seen = 0;
-  visit(doc, { Pair(_, pair) { if (String((pair.key as any)?.value ?? pair.key) === "request" && isMap(pair.value) && String(idOf(pair.value) ?? "") === id && (seen++ > 0 || !keepFirst)) for (const key of ID_KEYS) pair.value.delete(key); } });
-  return seen > (keepFirst ? 1 : 0) ? writeYaml(doc) : text;
-}

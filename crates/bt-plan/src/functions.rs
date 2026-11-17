@@ -2,7 +2,7 @@
 //!
 //! This list is what `bt check` and the editor know. The engine holds the implementations
 //! (`bt-engine/src/functions.rs`) and has a test that both lists agree. To add a function,
-//! add a line here, the implementation there, and an entry in `docs/FEATURES.md`.
+//! add a line here, the implementation there.
 
 pub struct Signature {
     pub name: &'static str,

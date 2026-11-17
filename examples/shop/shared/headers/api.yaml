@@ -1,4 +1,0 @@
-# yaml-language-server: $schema=../../../../schemas/headers.schema.json
-#
-# A shared header set: requests add it with `useHeaders: [api]`.
-Accept: application/json

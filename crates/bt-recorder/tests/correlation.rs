@@ -1,5 +1,5 @@
 use bt_recorder::{correlate, har};
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
 fn entry(second: u32, method: &str, url: &str, status: u16, request: serde_json::Value, response: serde_json::Value) -> serde_json::Value {
     let mut node = json!({
@@ -40,11 +40,16 @@ fn correlate_encode(text: &str) -> String {
     bt_recorder::curl::form_encode(text)
 }
 
-fn check(yaml: &str) -> Vec<String> {
-    let dir = std::env::temp_dir().join(format!("bt-corr-{}-{}", std::process::id(), yaml.len()));
+fn check(plan: &Value) -> Vec<String> {
+    let dir = std::env::temp_dir().join(format!("bt-corr-{}-{}", std::process::id(), plan.to_string().len()));
     std::fs::create_dir_all(&dir).unwrap();
-    let loaded = bt_plan::check_text(&dir.join("plan.yaml"), yaml);
+    let loaded = bt_plan::from_json(&dir.join("plan.json"), plan);
     loaded.diagnostics.iter().filter(|d| d.severity == bt_plan::Severity::Error).map(|d| format!("{d}")).collect()
+}
+
+/// The requests of the converted plan, in order.
+fn requests(plan: &Value) -> Vec<&Map<String, Value>> {
+    plan["flows"]["recorded"]["steps"].as_array().unwrap().iter().flat_map(|t| t["transaction"]["steps"].as_array().unwrap()).map(|step| step["request"].as_object().unwrap()).collect()
 }
 
 #[test]
@@ -69,32 +74,35 @@ fn rules_find_values_and_later_requests_use_the_variable() {
     assert!(proposals.iter().all(|p| p.enabled != p.generic));
 
     let converted = har::convert(&parsed, &options);
-    let yaml = &converted.yaml;
-    assert_eq!(check(yaml), Vec::<String>::new(), "{yaml}");
-    assert_eq!(converted.correlations.len(), 4, "{yaml}");
+    let plan = &converted.plan;
+    assert_eq!(check(plan), Vec::<String>::new(), "{plan:#}");
+    assert_eq!(converted.correlations.len(), 4, "{plan:#}");
+    let all = requests(plan);
     // The source gets the rule's extractor; the form field sends the variable.
-    assert!(yaml.contains("extract:\n                  aspnet_viewstate:\n                    regex:"), "{yaml}");
-    assert!(yaml.contains("__VIEWSTATE: ${aspnet_viewstate}") || yaml.contains("__VIEWSTATE: \"${aspnet_viewstate}\""), "{yaml}");
-    assert!(!yaml.contains("MTY3NzE5MjIzOWRk"), "the recorded ViewState is gone: {yaml}");
+    assert_eq!(all[0]["extract"].as_object().unwrap().keys().next().unwrap(), "aspnet_viewstate");
+    assert!(all[0]["extract"]["aspnet_viewstate"]["regex"].is_string(), "{plan:#}");
+    assert_eq!(all[1]["body"]["form"]["__VIEWSTATE"], "${aspnet_viewstate}", "{plan:#}");
+    assert!(!plan.to_string().contains("MTY3NzE5MjIzOWRk"), "the recorded ViewState is gone: {plan:#}");
     // A header extractor for the redirect, used decoded in the query table and in the form.
-    assert!(yaml.contains("oauth_code:\n                    from: headers"), "{yaml}");
-    assert!(yaml.contains("code: ${oauth_code}") || yaml.contains("code: \"${oauth_code}\""), "{yaml}");
-    assert!(yaml.contains("authorization: Bearer ${oauth_access_token}") || yaml.contains("authorization: \"Bearer ${oauth_access_token}\""), "{yaml}");
+    assert_eq!(all[1]["extract"]["oauth_code"]["from"], "headers", "{plan:#}");
+    assert!(all[2]["query"]["code"] == "${oauth_code}" && all[3]["body"]["form"]["code"] == "${oauth_code}", "{plan:#}");
+    assert_eq!(all[4]["headers"]["authorization"], "Bearer ${oauth_access_token}", "{plan:#}");
     // Generic candidates are off unless asked for.
-    assert!(yaml.contains("/api/orders/ORD-778899"), "{yaml}");
+    assert_eq!(all[4]["path"], "/api/orders/ORD-778899", "{plan:#}");
     assert!(converted.notes.iter().any(|n| n.contains("not applied")), "{:?}", converted.notes);
 
     let generic = har::Options { correlation: correlate::Choice { generic: true, ..Default::default() }, ..options.clone() };
     let converted = har::convert(&parsed, &generic);
-    assert!(converted.yaml.contains("/api/orders/${orderId}") && converted.yaml.contains("jsonpath: $.order.orderId"), "{}", converted.yaml);
-    assert_eq!(check(&converted.yaml), Vec::<String>::new());
+    let all = requests(&converted.plan);
+    assert!(all[4]["path"] == "/api/orders/${orderId}" && all[3]["extract"]["orderId"]["jsonpath"] == "$.order.orderId", "{:#}", converted.plan);
+    assert_eq!(check(&converted.plan), Vec::<String>::new());
 
     // Switching one off by id, and all rules off.
     let skip = har::Options { correlation: correlate::Choice { skip: vec!["oauth-access-token@3:1".into()], ..Default::default() }, ..options.clone() };
-    assert!(har::convert(&parsed, &skip).yaml.contains("Bearer eyJhbGciOi.payload.sig"));
+    assert_eq!(requests(&har::convert(&parsed, &skip).plan)[4]["headers"]["authorization"], "Bearer eyJhbGciOi.payload.sig");
     let none = har::Options { correlation: correlate::Choice { no_rules: true, ..Default::default() }, ..options.clone() };
     let plain = har::convert(&parsed, &none);
-    assert!(plain.correlations.is_empty() && !plain.yaml.contains("extract:"), "{}", plain.yaml);
+    assert!(plain.correlations.is_empty() && !plain.plan.to_string().contains("\"extract\""), "{:#}", plain.plan);
 }
 
 #[test]
@@ -108,8 +116,8 @@ fn a_reused_name_gets_a_suffix_only_while_the_first_value_is_still_needed() {
     ]}});
     let converted = har::convert(&har::parse(&har.to_string()).unwrap(), &har::Options::default());
     let names: Vec<&str> = converted.correlations.iter().map(|c| c.variable.as_str()).collect();
-    assert_eq!(names, vec!["spring_csrf_token", "spring_csrf_token"], "{}", converted.yaml);
-    assert_eq!(check(&converted.yaml), Vec::<String>::new());
+    assert_eq!(names, vec!["spring_csrf_token", "spring_csrf_token"], "{:#}", converted.plan);
+    assert_eq!(check(&converted.plan), Vec::<String>::new());
 }
 
 #[test]

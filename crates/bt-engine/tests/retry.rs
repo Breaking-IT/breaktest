@@ -1,4 +1,4 @@
-//! `retry` and `endIfFailed` against an in-process HTTP server.
+//! `vu.retry` against an in-process HTTP server.
 //! `/fail…` answers 500, `/flaky<N>-<key>` answers 500 the first N times that exact path is
 //! asked for and 200 after, `/slow…` answers after 50 ms; anything else answers 200 at once.
 use bt_engine::metrics::Kind;
@@ -7,21 +7,20 @@ use bytes::Bytes;
 use http_body_util::Full;
 use hyper::{Response, StatusCode, service::service_fn};
 use hyper_util::rt::TokioIo;
+use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
-static NEXT: AtomicUsize = AtomicUsize::new(0);
+mod common;
 
 type Seen = Arc<Mutex<Vec<(String, Instant)>>>;
 
-fn fixture(body: &str) -> (PathBuf, bt_plan::load::Loaded, Seen) {
+/// Starts the server; returns its base URL and the paths it was asked for.
+fn server() -> (String, Seen) {
     let seen: Seen = Arc::new(Mutex::new(Vec::new()));
     let log = seen.clone();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -65,37 +64,35 @@ fn fixture(body: &str) -> (PathBuf, bt_plan::load::Loaded, Seen) {
             }
         })
     });
-    let dir = std::env::temp_dir().join(format!("bt-retry-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-    std::fs::create_dir_all(&dir).unwrap();
-    // These plans go on after a failed step unless a test says otherwise (`run_with`).
-    let body = body.replace("  main:\n", "  main:\n    onError: continue\n").replace("{main: {steps:", "{main: {onError: continue, steps:");
-    let yaml = format!("version: 3\nname: Retry\nprofiles: {{local: {{http: {{baseUrl: 'http://{}'}}}}}}\n{body}", rx.recv().unwrap());
-    let path = dir.join("plan.yaml");
-    std::fs::write(&path, &yaml).unwrap();
-    let loaded = bt_plan::check(&path);
-    assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
+    (format!("http://{}", rx.recv().unwrap()), seen)
+}
+
+/// A plan with flow `main` (the given flow) run by test `test` with `loops` iterations of
+/// `users` users; its folder; and what the server saw.
+fn fixture_with(flow: Value, loops: u64, users: u64) -> (PathBuf, bt_plan::Loaded, Seen) {
+    let (base, seen) = server();
+    let dir = common::temp_dir("retry");
+    let plan = common::plan(&base, &[("main", flow)], json!({"duration": "1m", "flows": [{"flow": "main", "stages": [{"users": users}], "loops": loops}]}));
+    let loaded = common::load(&dir, &plan);
     (dir, loaded, seen)
 }
 
+/// As the YAML plans these tests came from: one user, going on after a failed request
+/// (`onError: continue`).
+fn fixture(body: &str, loops: u64) -> (PathBuf, bt_plan::Loaded, Seen) {
+    fixture_with(common::flow_on_error("continue", body), loops, 1)
+}
+
 fn options(csv: Option<PathBuf>) -> Options {
-    Options { test: Some("test".into()), workers: Some(1), insecure: false, validate: false, quiet: true, writer: None, events: false, csv, stop: None }
+    Options { csv, ..common::options("test") }
 }
 
-fn run(p: &bt_plan::load::Loaded) -> Summary {
-    bt_engine::run(Arc::new(bt_engine::compile(p).unwrap()), &options(None)).unwrap()
-}
-
-/// Runs with what a failed step does set for every flow.
-fn run_with(p: &bt_plan::load::Loaded, on_error: bt_engine::program::OnError) -> Summary {
-    let mut program = bt_engine::compile(p).unwrap();
-    for flow in program.flows.values_mut() {
-        flow.on_error = on_error;
-    }
-    bt_engine::run(Arc::new(program), &options(None)).unwrap()
+fn run(p: &bt_plan::Loaded) -> Summary {
+    common::run(p, "test")
 }
 
 /// Runs with a CSV file; returns its rows as (name, success, attempt).
-fn run_csv(dir: &std::path::Path, p: &bt_plan::load::Loaded) -> (Summary, String, Vec<(String, bool, String)>) {
+fn run_csv(dir: &std::path::Path, p: &bt_plan::Loaded) -> (Summary, String, Vec<(String, bool, String)>) {
     let csv = dir.join("results.csv");
     let s = bt_engine::run(Arc::new(bt_engine::compile(p).unwrap()), &options(Some(csv.clone()))).unwrap();
     let text = std::fs::read_to_string(&csv).unwrap();
@@ -126,28 +123,24 @@ fn stats<'s>(s: &'s Summary, kind: Kind, name: &str) -> Option<&'s bt_engine::me
 
 /// Samples and failures recorded for an unnamed GET request to `path`.
 fn recorded(s: &Summary, path: &str) -> (u64, u64) {
-    stats(s, Kind::Request, &path.to_owned()).map_or((0, 0), |stats| (stats.count, stats.errors))
+    stats(s, Kind::Request, path).map_or((0, 0), |stats| (stats.count, stats.errors))
 }
 
 #[test]
 fn success_on_a_retry_runs_the_steps_again_and_numbers_the_attempts() {
     let (dir, p, seen) = fixture(
         r#"
-flows:
-  main:
-    steps:
-      - retry:
-          times: 3
-          steps:
-            - request: {path: /a}
-            - request: {path: /flaky2-x}
-            - request: {path: /b}
-      - request: {path: /after}
-tests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}
-"#,
+        await vu.retry({times: 3}, async () => {
+            await vu.get('/a');
+            await vu.get('/flaky2-x');
+            await vu.get('/b');
+        });
+        await vu.get('/after');
+        "#,
+        1,
     );
     let (s, header, rows) = run_csv(&dir, &p);
-    // Two failed attempts, the third passes; the step after the retry runs once.
+    // Two failed attempts, the third passes; the request after the retry runs once.
     assert_eq!((count(&seen, "/a"), count(&seen, "/flaky2-x"), count(&seen, "/b"), count(&seen, "/after")), (3, 3, 1, 1));
     assert_eq!(recorded(&s, "/flaky2-x"), (3, 2));
     assert_eq!(recorded(&s, "/a"), (3, 0));
@@ -161,47 +154,43 @@ tests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}
 }
 
 #[test]
-fn plans_without_retry_have_no_attempt_column() {
-    let (dir, p, _) = fixture("flows: {main: {steps: [{request: {path: /a}}]}}\ntests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}\n");
+fn requests_outside_a_retry_have_an_empty_attempt() {
+    // Any flow may call `vu.retry`, so every CSV has the `attempt` column.
+    let (dir, p, _) = fixture("await vu.get('/a');", 1);
     let (_, header, rows) = run_csv(&dir, &p);
-    assert!(header.ends_with(",error"), "{header}");
-    assert_eq!(rows[0].2, "-");
+    assert!(header.ends_with(",error,attempt"), "{header}");
+    assert_eq!(rows[0].2, "");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
 fn all_attempts_failing_ends_each_attempt_at_its_first_failure_then_applies_on_error() {
-    let plan = || {
-        format!(
+    let flow = |on_error: &str| {
+        common::flow_on_error(
+            on_error,
             r#"
-flows:
-  main:
-    steps:
-      - retry:
-          times: 2
-          steps:
-            - request: {{path: /fail}}
-            - request: {{path: /never}}
-      - request: {{path: /after}}
-tests: {{test: {{duration: 1m, flows: [{{flow: main, loops: 2}}]}}}}
-"#
+            await vu.retry({times: 2}, async () => {
+                await vu.get('/fail');
+                await vu.get('/never');
+            });
+            await vu.get('/after');
+            "#,
         )
     };
-    use bt_engine::program::OnError;
-    // `continue`: the steps after the retry still run, but not the rest of a failed attempt.
-    let (dir, p, seen) = fixture(&plan());
-    let s = run_with(&p, OnError::Continue);
+    // `continue`: the requests after the retry still run, but not the rest of a failed attempt.
+    let (dir, p, seen) = fixture_with(flow("continue"), 2, 1);
+    let s = run(&p);
     assert_eq!((count(&seen, "/fail"), count(&seen, "/never"), count(&seen, "/after")), (6, 0, 2));
     assert_eq!(recorded(&s, "/fail"), (6, 6));
     std::fs::remove_dir_all(dir).unwrap();
     // The flow's `onError: stop` (the next iteration) applies once all attempts failed.
-    let (dir, p, seen) = fixture(&plan());
-    run_with(&p, OnError::NextIteration);
+    let (dir, p, seen) = fixture_with(flow("stop"), 2, 1);
+    run(&p);
     assert_eq!((count(&seen, "/fail"), count(&seen, "/after")), (6, 0));
     std::fs::remove_dir_all(dir).unwrap();
     // `stopUser`: the user stops after the first retry gave up.
-    let (dir, p, seen) = fixture(&plan());
-    run_with(&p, OnError::StopUser);
+    let (dir, p, seen) = fixture_with(flow("stopUser"), 2, 1);
+    run(&p);
     assert_eq!((count(&seen, "/fail"), count(&seen, "/after")), (3, 0));
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -210,22 +199,13 @@ tests: {{test: {{duration: 1m, flows: [{{flow: main, loops: 2}}]}}}}
 fn report_last_records_only_the_last_attempt() {
     let (dir, p, seen) = fixture(
         r#"
-flows:
-  main:
-    steps:
-      - retry:
-          times: 3
-          report: last
-          steps:
-            - request: {path: /a}
-            - request: {path: /flaky2-x}
-      - retry:
-          times: 1
-          report: last
-          steps:
-            - request: {path: /fail}
-tests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}
-"#,
+        await vu.retry({times: 3, report: 'last'}, async () => {
+            await vu.get('/a');
+            await vu.get('/flaky2-x');
+        });
+        await vu.retry({times: 1, report: 'last'}, () => vu.get('/fail'));
+        "#,
+        1,
     );
     let (s, _, rows) = run_csv(&dir, &p);
     assert_eq!((count(&seen, "/a"), count(&seen, "/flaky2-x"), count(&seen, "/fail")), (3, 3, 2));
@@ -243,18 +223,14 @@ tests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}
 fn nested_report_last_keeps_inner_attempts_of_the_outer_last_attempt_only() {
     let (dir, p, seen) = fixture(
         r#"
-flows:
-  main:
-    steps:
-      - retry:
-          times: 1
-          report: last
-          steps:
-            - retry:
-                times: 1
-                steps: [{request: {path: /fail}}]
-tests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}
-"#,
+        await vu.retry({times: 1, report: 'last'}, async () => {
+            // Under `onError: continue` a retry that gave up returns `{ok: false}`; throwing
+            // fails the outer attempt.
+            const inner = await vu.retry({times: 1}, () => vu.get('/fail'));
+            if (!inner.ok) throw inner.error;
+        });
+        "#,
+        1,
     );
     let (s, _, rows) = run_csv(&dir, &p);
     assert_eq!(count(&seen, "/fail"), 4);
@@ -266,22 +242,18 @@ tests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}
 
 #[test]
 fn waits_grow_with_backoff_and_random_waits_stay_in_range() {
+    // `vu.retry` waits a fixed `wait` (times `backoff`); a random wait between attempts is a
+    // `vu.sleep` at the start of every attempt but the first.
     let (dir, p, seen) = fixture(
         r#"
-flows:
-  main:
-    steps:
-      - retry:
-          times: 3
-          wait: 60ms
-          backoff: 2
-          steps: [{request: {path: /fail-backoff}}]
-      - retry:
-          times: 2
-          wait: {min: 40ms, max: 50ms}
-          steps: [{request: {path: /fail-random}}]
-tests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}
-"#,
+        await vu.retry({times: 3, wait: '60ms', backoff: 2}, () => vu.get('/fail-backoff'));
+        let attempt = 0;
+        await vu.retry({times: 2}, async () => {
+            if (attempt++ > 0) await vu.sleep({random: {min: '40ms', max: '50ms'}});
+            await vu.get('/fail-random');
+        });
+        "#,
+        1,
     );
     run(&p);
     let gaps = |at: Vec<Instant>| at.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>();
@@ -301,30 +273,11 @@ tests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}
 fn a_transaction_around_a_retry_takes_the_last_attempt_and_all_the_time() {
     let (dir, p, _) = fixture(
         r#"
-flows:
-  main:
-    steps:
-      - transaction:
-          name: Pay
-          steps:
-            - retry:
-                times: 2
-                wait: 80ms
-                steps: [{request: {path: /flaky1-pay}}]
-      - transaction:
-          name: Never
-          steps:
-            - retry:
-                times: 1
-                steps: [{request: {path: /fail}}]
-      - retry:
-          times: 1
-          steps:
-            - transaction:
-                name: Inside
-                steps: [{request: {path: /flaky1-inside}}]
-tests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}
-"#,
+        await vu.transaction('Pay', () => vu.retry({times: 2, wait: '80ms'}, () => vu.get('/flaky1-pay')));
+        await vu.transaction('Never', () => vu.retry({times: 1}, () => vu.get('/fail')));
+        await vu.retry({times: 1}, () => vu.transaction('Inside', () => vu.get('/flaky1-inside')));
+        "#,
+        1,
     );
     let s = run(&p);
     let pay = stats(&s, Kind::Transaction, "Pay").unwrap();
@@ -339,120 +292,20 @@ tests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}
 }
 
 #[test]
-fn end_if_failed_iteration_skips_the_rest_of_a_failed_iteration_only() {
-    let (dir, p, seen) = fixture(
-        r#"
-flows:
-  main:
-    steps:
-      - request: {path: /flaky1-first}
-      - endIfFailed: iteration
-      - request: {path: /after}
-tests: {test: {duration: 1m, flows: [{flow: main, loops: 3}]}}
-"#,
-    );
-    run(&p);
-    // The first iteration failed and ended; the next ones did not fail and went on.
-    assert_eq!((count(&seen, "/flaky1-first"), count(&seen, "/after")), (3, 2));
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
-fn end_if_failed_user_stops_the_user_after_its_teardown() {
-    let (dir, p, seen) = fixture(
-        r#"
-flows:
-  main:
-    teardown: [{request: {path: /teardown}}]
-    steps:
-      - request: {path: /fail}
-      - endIfFailed: user
-      - request: {path: /after}
-tests: {test: {duration: 1m, flows: [{flow: main, stages: [{users: 2}], loops: 3}]}}
-"#,
-    );
-    run(&p);
-    assert_eq!((count(&seen, "/fail"), count(&seen, "/after"), count(&seen, "/teardown")), (2, 0, 2));
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
-fn end_if_failed_acts_under_on_error_continue_and_is_never_reached_under_stop() {
-    // The same steps in two flows (named so the fixture leaves their `onError` alone).
-    // `goes-on` continues after the failed request, reaches `endIfFailed: user` and leaves
-    // for good after its first iteration. `halts` has the default `onError: stop`: the
-    // failure ends the iteration at the request, `endIfFailed` never acts, and the user runs
-    // all three iterations.
-    let (dir, p, seen) = fixture(
-        r#"
-flows:
-  goes-on:
-    onError: continue
-    steps:
-      - request: {path: /fail-continue}
-      - request: {path: /between-continue}
-      - endIfFailed: user
-      - request: {path: /after-continue}
-  halts:
-    steps:
-      - request: {path: /fail-stop}
-      - request: {path: /between-stop}
-      - endIfFailed: user
-      - request: {path: /after-stop}
-tests: {test: {duration: 1m, flows: [{flow: goes-on, loops: 3}, {flow: halts, loops: 3}]}}
-"#,
-    );
-    // `bt check` warns about the one that can never act, and only about that one.
-    let unreached: Vec<&str> = p.diagnostics.iter().filter(|d| d.code == "end-if-failed-unreached").map(|d| d.path.as_str()).collect();
-    assert_eq!(unreached, ["flows.halts.steps[2].endIfFailed"], "{:?}", p.diagnostics);
-    run(&p);
-    assert_eq!((count(&seen, "/fail-continue"), count(&seen, "/between-continue"), count(&seen, "/after-continue")), (1, 1, 0));
-    assert_eq!((count(&seen, "/fail-stop"), count(&seen, "/between-stop"), count(&seen, "/after-stop")), (3, 0, 0));
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
-fn end_if_failed_test_stops_the_test() {
-    let (dir, p, seen) = fixture(
-        r#"
-flows:
-  main:
-    teardown: [{request: {path: /teardown}}]
-    steps:
-      - request: {path: /slow}
-      - request: {path: /flaky1-t}
-      - endIfFailed: test
-      - request: {path: /after}
-tests: {test: {duration: 1m, flows: [{flow: main, stages: [{users: 2}], loops: 20}]}}
-"#,
-    );
-    run(&p);
-    // The first user to fail stops the test; the other finishes the iteration it is in.
-    assert!(count(&seen, "/flaky1-t") <= 3, "{}", count(&seen, "/flaky1-t"));
-    assert!(count(&seen, "/slow") <= 3, "{}", count(&seen, "/slow"));
-    assert_eq!(count(&seen, "/teardown"), 2);
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
 fn a_retry_that_passed_is_not_a_failure_of_the_iteration() {
-    let (dir, p, seen) = fixture(
-        r#"
-flows:
-  main:
-    steps:
-      - retry:
-          times: 1
-          steps: [{request: {path: /flaky1-x}}]
-      - endIfFailed: iteration
-      - request: {path: /after}
-      - retry:
-          times: 1
-          steps: [{request: {path: /fail}}]
-      - endIfFailed: iteration
-      - request: {path: /never}
-tests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}
-"#,
+    // The flow's `onError: stop` (the default): a retry that passed goes on, one that gave up
+    // ends the iteration.
+    let (dir, p, seen) = fixture_with(
+        common::flow(
+            r#"
+            await vu.retry({times: 1}, () => vu.get('/flaky1-x'));
+            await vu.get('/after');
+            await vu.retry({times: 1}, () => vu.get('/fail'));
+            await vu.get('/never');
+            "#,
+        ),
+        1,
+        1,
     );
     run(&p);
     assert_eq!((count(&seen, "/after"), count(&seen, "/fail"), count(&seen, "/never")), (1, 2, 0));
@@ -460,24 +313,21 @@ tests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}
 }
 
 #[test]
-fn background_failures_do_not_count_for_end_if_failed() {
-    let (dir, p, seen) = fixture(
-        r#"
-flows:
-  main:
-    steps:
-      - background:
-          name: Poll
-          onIterationEnd: wait
-          steps:
-            - retry:
-                times: 1
-                steps: [{request: {path: /fail-bg}}]
-      - request: {path: /slow}
-      - endIfFailed: iteration
-      - request: {path: /after}
-tests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}
-"#,
+fn background_failures_do_not_end_the_iteration() {
+    // A retry that gives up in a background (`onError: continue`, its default) leaves the
+    // flow's `onError: stop` alone.
+    let (dir, p, seen) = fixture_with(
+        common::flow(
+            r#"
+            await vu.background({key: 'Poll', onIterationEnd: 'wait'}, async bg => {
+                await bg.retry({times: 1}, () => bg.get('/fail-bg'));
+            });
+            await vu.get('/slow');
+            await vu.get('/after');
+            "#,
+        ),
+        1,
+        1,
     );
     let s = run(&p);
     assert_eq!((count(&seen, "/fail-bg"), count(&seen, "/after")), (2, 1));
@@ -486,33 +336,20 @@ tests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}
 }
 
 #[test]
-fn stop_inside_a_retry_is_not_a_failure_and_loop_control_passes_through() {
+fn stop_inside_a_retry_is_not_a_failure() {
     let (dir, p, seen) = fixture(
         r#"
-flows:
-  main:
-    steps:
-      - repeat:
-          count: 3
-          steps:
-            - retry:
-                times: 2
-                steps:
-                  - request: {path: /loop}
-                  - stop: loop
-      - retry:
-          times: 2
-          steps:
-            - request: {path: /flaky1-stop}
-            - request: {path: /stop}
-            - stop: iteration
-      - request: {path: /after}
-tests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}
-"#,
+        await vu.retry({times: 2}, async () => {
+            await vu.get('/flaky1-stop');
+            await vu.get('/stop');
+            vu.stop('iteration');
+        });
+        await vu.get('/after');
+        "#,
+        1,
     );
     run(&p);
-    assert_eq!(count(&seen, "/loop"), 1, "`stop: loop` broke the repeat around the retry");
-    // The first attempt failed, the second reached `stop: iteration`: no third attempt.
+    // The first attempt failed, the second reached `vu.stop('iteration')`: no third attempt.
     assert_eq!((count(&seen, "/flaky1-stop"), count(&seen, "/stop"), count(&seen, "/after")), (2, 1, 0));
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -521,23 +358,14 @@ tests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}
 fn retries_in_parallel_branches_and_a_failing_branch_ends_the_attempt() {
     let (dir, p, seen) = fixture(
         r#"
-flows:
-  main:
-    steps:
-      - parallel:
-          steps:
-            - retry: {times: 2, steps: [{request: {path: /flaky1-p1}}]}
-            - retry: {times: 2, steps: [{request: {path: /flaky2-p2}}]}
-            - request: {path: /ok}
-      - retry:
-          times: 1
-          steps:
-            - parallel:
-                steps:
-                  - request: {path: /flaky1-q}
-                  - request: {path: /slow-q}
-tests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}
-"#,
+        await vu.parallel([
+            () => vu.retry({times: 2}, () => vu.get('/flaky1-p1')),
+            () => vu.retry({times: 2}, () => vu.get('/flaky2-p2')),
+            () => vu.get('/ok'),
+        ]);
+        await vu.retry({times: 1}, () => vu.parallel([() => vu.get('/flaky1-q'), () => vu.get('/slow-q')]));
+        "#,
+        1,
     );
     let s = run(&p);
     assert_eq!((count(&seen, "/flaky1-p1"), count(&seen, "/flaky2-p2"), count(&seen, "/ok")), (2, 3, 1));
@@ -547,32 +375,23 @@ tests: {test: {duration: 1m, flows: [{flow: main, loops: 1}]}}
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+// Static checks of native plan data, as importers produce and check it.
 #[test]
 fn check_rejects_wrong_use() {
-    let dir = std::env::temp_dir().join(format!("bt-retry-check-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("plan.yaml");
-    std::fs::write(
-        &path,
-        r#"version: 3
-name: Wrong
-profiles: {local: {http: {baseUrl: 'http://localhost'}}}
-shared:
-  transactions:
-    give-up: {steps: [{endIfFailed: test}]}
-flows:
-  main:
-    steps:
-      - retry: {times: 0, steps: [{request: {path: /a}}]}
-      - retry: {times: 1, backoff: 0.5, wait: {min: 2s, max: 1s}, steps: [{request: {path: /a}}]}
-      - retry: {times: 1, backoff: 2, steps: []}
-      - background:
-          name: Poll
-          steps: [{endIfFailed: iteration}, {call: give-up}]
-"#,
-    )
-    .unwrap();
-    let loaded = bt_plan::check(&path);
+    let dir = common::temp_dir("retry-check");
+    let plan = json!({
+        "version": 3,
+        "name": "Wrong",
+        "profiles": {"local": {"http": {"baseUrl": "http://localhost"}}},
+        "shared": {"transactions": {"give-up": {"steps": [{"endIfFailed": "test"}]}}},
+        "flows": {"main": {"steps": [
+            {"retry": {"times": 0, "steps": [{"request": {"path": "/a"}}]}},
+            {"retry": {"times": 1, "backoff": 0.5, "wait": {"min": "2s", "max": "1s"}, "steps": [{"request": {"path": "/a"}}]}},
+            {"retry": {"times": 1, "backoff": 2, "steps": []}},
+            {"background": {"name": "Poll", "steps": [{"endIfFailed": "iteration"}, {"call": "give-up"}]}},
+        ]}},
+    });
+    let loaded = bt_plan::from_json(&dir.join("plan.json"), &plan);
     let codes: Vec<(&str, String)> = loaded.diagnostics.iter().map(|d| (d.code, d.path.clone())).collect();
     let has = |code: &str, at: &str| codes.iter().any(|(c, p)| *c == code && p.contains(at));
     assert!(has("retry-times", "steps[0]"), "{codes:?}");
@@ -582,5 +401,34 @@ flows:
     assert!(has("empty-steps", "steps[2]"), "{codes:?}");
     assert_eq!(codes.iter().filter(|(c, _)| *c == "end-if-failed-background").count(), 2, "{codes:?}");
     assert!(loaded.has_errors());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn check_warns_about_an_end_if_failed_that_never_acts() {
+    // Of the same steps in two flows, only the one under `onError: stop` (the default) can
+    // never reach its `endIfFailed`.
+    let dir = common::temp_dir("retry-check");
+    let steps = |name: &str| {
+        json!([
+            {"request": {"path": format!("/fail-{name}")}},
+            {"request": {"path": format!("/between-{name}")}},
+            {"endIfFailed": "user"},
+            {"request": {"path": format!("/after-{name}")}},
+        ])
+    };
+    let plan = json!({
+        "version": 3,
+        "name": "Unreached",
+        "profiles": {"local": {"http": {"baseUrl": "http://localhost"}}},
+        "flows": {
+            "goes-on": {"onError": "continue", "steps": steps("continue")},
+            "halts": {"steps": steps("stop")},
+        },
+        "tests": {"test": {"duration": "1m", "flows": [{"flow": "goes-on", "loops": 3}, {"flow": "halts", "loops": 3}]}},
+    });
+    let loaded = bt_plan::from_json(&dir.join("plan.json"), &plan);
+    let unreached: Vec<&str> = loaded.diagnostics.iter().filter(|d| d.code == "end-if-failed-unreached").map(|d| d.path.as_str()).collect();
+    assert_eq!(unreached, ["flows.halts.steps[2].endIfFailed"], "{:?}", loaded.diagnostics);
     std::fs::remove_dir_all(dir).unwrap();
 }

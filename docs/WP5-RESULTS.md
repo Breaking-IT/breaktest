@@ -1,3 +1,5 @@
+> Historical: written when bt had YAML plans; YAML support was removed on 2026-11-17.
+
 # WP5 results — 2026-11-11
 
 Base: WP0 `d8738c7`. Implementation branch: `parity/wp5-templates-data`.
@@ -12,7 +14,7 @@ Base: WP0 `d8738c7`. Implementation branch: `parity/wp5-templates-data`.
 - JMX mappings for supported functions and data generators, with review notes for behavior
   the engine cannot reproduce. No private corpus files or credentials are included.
 
-The syntax and compatibility boundaries are in [FEATURES.md](FEATURES.md).
+The syntax and compatibility boundaries are in FEATURES.md (removed with the YAML format; see git history).
 
 ## Corpus
 

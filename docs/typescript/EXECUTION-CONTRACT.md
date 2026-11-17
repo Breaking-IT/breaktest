@@ -209,7 +209,8 @@ The promise resolves a small read-only host handle. No body, header collection o
 map is eagerly serialized into JS. Scalar getters read status/duration; header(name) converts
 one value; extracted.key converts one declared value. Native writer input remains in Rust.
 Enumeration of extracted values, if implemented, explicitly materializes accessed values.
-Missing extraction values are undefined; keys are inferred in the declaration API.
+Missing extraction values are undefined; keys are inferred in the declaration API. An extractor
+with `which: "all"` reads as a fresh `string[]` per access (see "All matches" below).
 
 Default `response: discard` retains no JS-readable body even if native checks or validation
 capture require bytes. Explicit `response: keep` preserves bytes for the hook and later flow.
@@ -240,7 +241,8 @@ or a script's `vars.put` sets later (YAML-only mechanisms), and data a flow read
 
 When a response of a request with `extract` has been received and extraction ran, every
 extracted name that has a value is stored as `vu.vars[name]` (a string), replacing any profile
-value of that name. A name without a value (no match, no default) keeps its previous entry.
+value of that name. A name without a value (no match, no default) keeps its previous entry; an
+all-match extractor always stores its array (below).
 Values are stored before the request's promise settles and before its `after` runs; this holds
 for requests in transactions, parallel branches, retry attempts (failed attempts included) and
 background flows, for responses that fail their checks, and for requests whose result is
@@ -253,7 +255,7 @@ last-writer-wins, in the order their responses complete. Code may assign entries
 templates. `response.extracted` is unchanged: it reads only that response's values. `vu.state`
 remains for user-defined typed state.
 
-The type is `Record<string, string>`, so `vu.vars.thinkMin` can be sent as a header value, a
+The type is `Record<string, string>` (with the all-match names of `ListVars` as arrays, below), so `vu.vars.thinkMin` can be sent as a header value, a
 query value, a path or a pause bound as it is. A name that was never set reads as `undefined` at
 run time. A request whose path, header value or query value is `undefined` therefore fails
 before it is sent, with an error naming it (`header "x-csrf-token" is undefined`,
@@ -263,6 +265,58 @@ silently; to leave one out, leave it out of the object, for example with
 `...(token ? { "x-token": token } : {})`). The check is made where the engine reads those values, so it
 costs nothing per request. A template literal (`` `/orders/${vu.vars.id}` ``) has already turned
 `undefined` into the text "undefined" before the request sees it; that cannot be detected.
+
+### All matches (`which: "all"`)
+
+An extractor with `which: "all"` (or the older `match: "all"`) gives a JavaScript array of
+strings, in `vu.vars[name]` and in `response.extracted[name]`:
+
+- every match, in the order the extractor finds them; a match that holds a newline is one element;
+- nothing matched and a `default`: `[default]` (the default is one value, as it is for any other
+  extractor); nothing matched and no default: `[]`. A required extractor (the default when there is
+  no `default`) also fails its request then; `vu.vars[name]` is `[]` either way. Unlike a
+  one-value extractor, an all-match name is always replaced, so an earlier, longer list never
+  survives a request that found nothing.
+- no numbered JMeter names: `name_1 … name_N`, `name_matchNr` are not written in a TypeScript flow,
+  also not with `compat: "jmeterNames"` (which has no effect there). `.length` is the count and
+  `name[i]` is a match. No `name_rand` either: the JMeter fork's Regular Expression Extractor
+  writes it with Match No. -1 (one match, picked once at extraction time, removed first on every
+  run); a flow picks from the array itself, or uses a second extractor with `which: "random"`.
+
+`vu.vars.items[1]`, `vu.vars.items.length` and `for (const id of vu.vars.items)` work directly; the
+old `vu.vars.items.split("\n")` no longer applies. Code may replace the array or assign a string.
+
+Native reads of the variable inside the same request's options (an extractor or check with
+`from: { variable: "items" }`) still see the matches joined one per line, the value the engine
+keeps in its slot; that is the only native reader in a TypeScript flow, whose request options are
+literal values (no native `${items}` substitution).
+
+Cost: only an extractor with `which: "all"` pays for the array. The engine already collects its
+matches in a vector for the joined value; the response hook moves that vector into one shared
+`Rc<[String]>` (no copy of the strings) that both `vu.vars` and the response handle hold, and V8
+strings are made only when the flow next enters V8 (for `vu.vars`) or reads
+`response.extracted[name]`. Every other extractor runs exactly as before.
+
+Types. `response.extracted[name]` is `string[]` for an extractor written with `which: "all"` (or
+`match: "all"`), inferred from the request's options, and `string | undefined` otherwise.
+`vu.vars` is `Record<string, string> & ListVars`, where `ListVars` is an empty, augmentable
+interface of "breaktest". Studio's language service adds every name that an `extract: { name: {
+…, which: "all" } }` object of the project writes, as `string[]` (`string | string[]` when another
+extractor writes the same name as text), so `headers: { x: vu.vars.token }` stays a string, and
+`vu.vars.items[9]`, `.length` and `for … of` check as an array while `headers: { x: vu.vars.items }`
+or `vu.vars.items.split(…)` are type errors. Outside Studio, `bt init-types` writes the same
+declaration to `vars.d.ts` and `bt check --typecheck` rewrites it before running `tsc` (only a file
+that starts with the generated marker line). An extractor built at run time is not seen; declare
+it with `declare module "breaktest" { interface ListVars { items: string[] } }`. Rejected: a typed
+accessor `vu.list(name)` beside a `Record<string, string>` (the array would still be typed as
+text, so `vu.vars.items[9]` would type-check as a character and `.length` as the text length:
+misuse would be silent); one interface with an index signature `[name: string]: string` and
+`items: string[]` (not allowed by TypeScript); a looser index type `string | string[]` (every
+ordinary variable would need narrowing before it can be sent).
+
+YAML plans, removed on 2026-11-17, kept a different form: an all-match variable was the matches
+joined one per line, with numbered names under `compat: jmeterNames`. Their reference
+(`docs/FEATURES.md`) was removed with them and is in git history.
 
 ## Background compatibility
 

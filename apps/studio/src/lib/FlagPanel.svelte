@@ -17,7 +17,6 @@
 
   const modes = [
     { value: "names", label: "Names", hint: "element names" },
-    { value: "fields", label: "Any field", hint: "names, URLs, headers, bodies…" },
     { value: "types", label: "Element type" },
   ];
   function update(id: number, change: Partial<FlagSet>) { sets = sets.map((s) => (s.id === id ? { ...s, ...change } : s)); }
@@ -48,7 +47,7 @@
         {#if set.mode === "types"}
           <Dropdown class="grow" aria-label="Element type to flag" value={set.query} placeholder="Choose a type…" options={kinds.map((k) => ({ value: k, label: k }))} onchange={(v) => update(set.id, { query: v })} />
         {:else}
-          <input data-flag-input={set.id} aria-label="Pattern to flag" placeholder={set.mode === "names" ? "Flag names matching…" : "Flag elements containing…"} spellcheck="false" value={set.query} oninput={(e) => update(set.id, { query: e.currentTarget.value })} onkeydown={(e) => keys(e, set)} />
+          <input data-flag-input={set.id} aria-label="Pattern to flag" placeholder="Flag names matching…" spellcheck="false" value={set.query} oninput={(e) => update(set.id, { query: e.currentTarget.value })} onkeydown={(e) => keys(e, set)} />
         {/if}
         <button class="ghost icon" aria-label="Remove this flag" title="Remove this flag" onclick={() => (sets = sets.filter((s) => s.id !== set.id))}>✕</button>
       </div>

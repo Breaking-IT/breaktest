@@ -17,6 +17,17 @@ declare module "breaktest" {
     export type OnError = "continue" | "stop" | "stopUser" | "stopTest";
     export type Extractor = Native.Extract & { match?: number | "random" | "all" };
     export type Extraction = Readonly<Record<string, Extractor>>;
+    /** What an extractor gives: every match as `string[]` with `which: "all"` (or `match: "all"`),
+     *  otherwise one text, undefined when nothing matched and there is no default. */
+    export type ExtractedValue<X> = X extends { which: "all" } | { match: "all" } ? string[] : string | undefined;
+    /** The variables of `vu.vars` that hold every match of an extractor with `which: "all"`, by
+     *  name, as `string[]`. Studio declares them from the project's extractors, and `bt
+     *  init-types` writes them to `vars.d.ts` (refreshed by `bt check --typecheck`); a project
+     *  can declare more:
+     *  `declare module "breaktest" { interface ListVars { items: string[] } }`. */
+    export interface ListVars {}
+    /** `vu.vars`: text by name, except the names of `ListVars`, which are arrays. */
+    export type Vars = Record<string, string> & ListVars;
     export type Check = Native.Assert;
     export interface SampleContext {
         /** Add a failure; never clear an existing one. Valid only during after(). */
@@ -31,7 +42,10 @@ declare module "breaktest" {
         readonly size: number;
         /** Native HTTP duration in milliseconds, excluding after(). */
         readonly duration: number;
-        readonly extracted: { readonly [K in keyof E]: string | undefined };
+        /** The values this response's extractors gave, by name: text, or `string[]` for an
+         *  extractor with `which: "all"`: its matches in order, `[default]` or `[]` when nothing
+         *  matched. */
+        readonly extracted: { readonly [K in keyof E]: ExtractedValue<E[K]> };
         header(name: string): string | undefined;
         text(): string;
         /** Type parameter is not runtime schema validation. */
@@ -95,8 +109,10 @@ declare module "breaktest" {
          *  the current row of the profile's CSV files) when the user starts, then each value its
          *  requests extract. Typed as text so a value can be sent as it is; a name that was never
          *  set reads as undefined at run time, and a request fails when a header, query value or
-         *  path is undefined. Code may assign entries. */
-        readonly vars: Record<string, string>;
+         *  path is undefined. An extractor with `which: "all"` stores an array of its matches
+         *  (`vu.vars.items[0]`, `vu.vars.items.length`); those names are typed `string[]` through
+         *  `ListVars`. Code may assign entries. */
+        readonly vars: Vars;
         readonly log: Pick<Console, "debug" | "info" | "warn" | "error">;
         get<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;
         put<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;

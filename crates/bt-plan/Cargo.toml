@@ -6,7 +6,6 @@ publish.workspace = true
 
 [dependencies]
 csv = "1"
-saphyr = "0.3"
 schemars = { version = "1", features = ["indexmap2"] }
 indexmap = { version = "2", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }

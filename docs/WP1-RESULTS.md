@@ -1,3 +1,5 @@
+> Historical: written when bt had YAML plans; YAML support was removed on 2026-11-17.
+
 # WP1 results — 2026-11-11
 
 Base: `f7be086` (WP5 plus Studio backdrop). Branch: `parity/wp1-requests`.
@@ -13,7 +15,7 @@ Base: `f7be086` (WP5 plus Studio backdrop). Branch: `parity/wp1-requests`.
 - JMX mappings for transport properties, manager scopes, response processing and ignore
   policies; explicit review notes for unsupported manager options.
 
-Syntax and compatibility boundaries are in [FEATURES.md](FEATURES.md).
+Syntax and compatibility boundaries are in FEATURES.md (removed with the YAML format; see git history).
 
 ## Corpus
 
