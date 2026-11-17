@@ -229,7 +229,20 @@ pub fn import(path: &Path, config_path: &Path, flow: &str, options: bt_recorder:
     let config = Config::read(&text)?;
     let store = bt_recorder::recorded::dir_for(config_path);
     let mut recording: Recording = record(path, &store, project_ids(config_path, root), options)?;
-    let (base, redirects) = config.profile.as_ref().map(|(_, _, p)| profile_http(p)).unwrap_or((None, false));
+    let (mut base, mut redirects) = config.profile.as_ref().map(|(_, _, p)| profile_http(p)).unwrap_or((None, false));
+    // A profile without HTTP settings (a new, empty project) takes the recording's address,
+    // so the flow's requests keep their paths.
+    let mut edits: Vec<(usize, String)> = Vec::new();
+    let recorded_base = super::default_profile(&recording.plan).and_then(|p| p["http"]["baseUrl"].as_str()).unwrap_or_default().to_owned();
+    if let Ok((name, _, profile)) = &config.profile {
+        if profile.value("http").is_none() && !recorded_base.is_empty() {
+            redirects = super::follows_redirects(&recording.plan);
+            let follow = if redirects { ", followRedirects: true" } else { "" };
+            edits.push(profile.add(&format!("http: {{ baseUrl: {}{follow} }}", serde_json::to_string(&recorded_base).unwrap())));
+            recording.notes.push(format!("the profile `{name}` had no address; it now sends to {recorded_base}"));
+            base = Some(recorded_base);
+        }
+    }
     recording.adapt(base, redirects, &[]);
 
     let export = bt_recorder::typescript::identifier(flow, &config.names);
@@ -243,7 +256,6 @@ pub fn import(path: &Path, config_path: &Path, flow: &str, options: bt_recorder:
     writes.push((module_file.clone(), format!("// Imported from the HAR recording {}.\n{module}", recording.source).into_bytes()));
 
     // The edits of the configuration, applied from the end so earlier positions stay right.
-    let mut edits: Vec<(usize, String)> = Vec::new();
     let import = format!("import {{ {export} }} from \"./flows/{flow}\";");
     edits.push(match config.imports_end {
         Some(end) => (end, format!("\n{import}")),
