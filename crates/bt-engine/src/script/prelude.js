@@ -21,6 +21,7 @@ globalThis.log = freeze({
     warn: (...m) => __log(2, line(m)),
     error: (...m) => __log(3, line(m)),
 });
+globalThis.logs = globalThis.log;
 globalThis.console = freeze({ log: log.info, info: log.info, debug: log.debug, trace: log.debug, warn: log.warn, error: log.error });
 globalThis.fail = (message) => __fail(text(message));
 

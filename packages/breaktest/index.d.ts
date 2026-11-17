@@ -1,6 +1,7 @@
 /// <reference path="./native.d.ts" />
 /** Write a message to the engine log from a flow. */
-declare const log: Readonly<Pick<Console, "debug" | "info" | "warn" | "error">>;
+declare const logs: Readonly<Pick<Console, "debug" | "info" | "warn" | "error">>;
+declare const log: typeof logs;
 
 /** BreakTest authoring API. Runtime capabilities are checked by the installed bt binary. */
 declare module "breaktest" {

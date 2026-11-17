@@ -67,7 +67,7 @@ test("vu. offers the members of the virtual user", () => {
 });
 
 test("flows can use and complete the global logger without an import", () => {
-  const { service, at } = open(body('log.|info("ready"); log.warn("retry", 2); log.error(new Error("failed"));'));
+  const { service, at } = open(body('logs.|info("ready"); logs.warn("retry", 2); logs.error(new Error("failed")); log.info("legacy");'));
   assert.deepEqual(service.diagnostics(FLOW), []);
   assert.deepEqual(names(service, FLOW, at).sort(), ["debug", "error", "info", "warn"]);
 });
