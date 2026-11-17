@@ -687,6 +687,20 @@ fn request_urls(output: &Output) -> Vec<String> {
     String::from_utf8_lossy(&output.stdout).lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).filter(|v| v["type"] == "sample" && v["kind"] == "request").map(|v| v["url"].as_str().unwrap().rsplit_once("/u/").map_or_else(|| v["url"].as_str().unwrap().to_owned(), |(_, tail)| tail.to_owned())).collect()
 }
 fn stderr_of(output: &Output) -> String { String::from_utf8_lossy(&output.stderr).into_owned() }
+
+/// A profile's CSV file gives the user its next row at the start of every iteration, not
+/// once when the user starts.
+#[test]
+fn a_profile_file_gives_every_iteration_the_next_row() {
+    let f = Fixture::new();
+    f.write("data/users.csv", "id\n1\n2\n3\n");
+    f.write("breaktest.config.ts", &format!("import {{flow,defineProject}} from 'breaktest';\nexport const main = flow({{name:'Users'}}, async vu => {{\n    await vu.get(`/u/${{vu.vars.id}}`);\n}});\nexport default defineProject({{profiles:{{local:{{http:{{baseUrl:{:?}}},files:['data/users.csv']}}}},tests:{{smoke:{{duration:'30s',profile:'local',flows:[{{flow:main,loops:3}}]}}}}}});\n", f.base));
+    let output = f.bt(&["run", ".", "--test", "smoke", "--quiet", "--csv", "-"]);
+    assert!(output.status.success(), "{}", stderr_of(&output));
+    let csv = String::from_utf8_lossy(&output.stdout);
+    let rows: Vec<&str> = ["/u/1", "/u/2", "/u/3"].into_iter().filter(|path| csv.contains(path)).collect();
+    assert_eq!(rows, ["/u/1", "/u/2", "/u/3"], "{csv}");
+}
 const FOUR_ROWS: &str = "for (let i = 0; i < 4; i++) { const row: any = users.next(vu); await vu.get(`/u/${row.id}/${row.email}/${row.name}`); }";
 
 #[test]
