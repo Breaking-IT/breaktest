@@ -11,9 +11,11 @@
       "minimum": 0
     },
     "name": {
+      "description": "Project display name.",
       "type": "string"
     },
     "description": {
+      "description": "Optional project description.",
       "type": [
         "string",
         "null"
@@ -54,7 +56,7 @@
       "$ref": "#/$defs/Shared"
     },
     "flows": {
-      "description": "What a user does, keyed by id. In a project, also one included file per flow in `flows/`.",
+      "description": "Compiled virtual-user flows, keyed by id.",
       "type": "object",
       "additionalProperties": {
         "$ref": "#/$defs/Flow"
@@ -423,6 +425,7 @@
           "type": "boolean"
         },
         "http": {
+          "description": "HTTP settings used when sending requests.",
           "$ref": "#/$defs/HttpSettings"
         },
         "headers": {
@@ -440,6 +443,7 @@
           ]
         },
         "scripts": {
+          "description": "Execution limits for scripts in this environment.",
           "$ref": "#/$defs/ScriptDefaults"
         },
         "variables": {
@@ -490,6 +494,7 @@
           ]
         },
         "connectTimeout": {
+          "description": "Time allowed to establish a connection.",
           "anyOf": [
             {
               "$ref": "#/$defs/Duration"
@@ -500,6 +505,7 @@
           ]
         },
         "responseTimeout": {
+          "description": "Time allowed to receive a response.",
           "anyOf": [
             {
               "$ref": "#/$defs/Duration"
@@ -606,12 +612,14 @@
           "type": "string"
         },
         "username": {
+          "description": "Username for proxy authentication.",
           "type": [
             "string",
             "null"
           ]
         },
         "password": {
+          "description": "Password for proxy authentication.",
           "type": [
             "string",
             "null"
@@ -638,9 +646,11 @@
           "type": "string"
         },
         "username": {
+          "description": "Username sent for matching URLs.",
           "type": "string"
         },
         "password": {
+          "description": "Password sent for matching URLs.",
           "type": "string"
         },
         "mechanism": {
@@ -674,9 +684,11 @@
       "type": "object",
       "properties": {
         "cert": {
+          "description": "Project-relative PEM certificate chain file.",
           "type": "string"
         },
         "key": {
+          "description": "Project-relative PEM private key file.",
           "type": "string"
         }
       },
@@ -780,6 +792,7 @@
           }
         },
         "delimiter": {
+          "description": "Character separating CSV columns. Defaults to a comma.",
           "type": [
             "string",
             "null"
@@ -839,7 +852,7 @@
       ]
     },
     "Shared": {
-      "description": "What flows share. In a project, also one included file per item in `shared/headers/` and\n`shared/transactions/`.",
+      "description": "Header sets and transactions shared by compiled flows.",
       "type": "object",
       "properties": {
         "headers": {
@@ -863,10 +876,11 @@
       "additionalProperties": false
     },
     "Fragment": {
-      "description": "A shared transaction, or a file pulled in with `include`: a list of steps.",
+      "description": "A reusable list of native steps.",
       "type": "object",
       "properties": {
         "steps": {
+          "description": "Child steps executed by this block.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/Step"
@@ -883,6 +897,7 @@
       "type": "object",
       "properties": {
         "enabled": {
+          "description": "Run this step when true (the default).",
           "type": "boolean"
         }
       },
@@ -1276,6 +1291,7 @@
           ]
         },
         "method": {
+          "description": "HTTP method sent to the server.",
           "type": [
             "string",
             "null"
@@ -1296,12 +1312,14 @@
           ]
         },
         "query": {
+          "description": "Query parameters appended to the URL.",
           "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/Scalar"
           }
         },
         "headers": {
+          "description": "Headers sent with this request.",
           "type": "object",
           "additionalProperties": {
             "type": "string"
@@ -1315,6 +1333,7 @@
           }
         },
         "body": {
+          "description": "Payload sent with this request.",
           "anyOf": [
             {
               "$ref": "#/$defs/Body"
@@ -1353,6 +1372,7 @@
           }
         },
         "timeout": {
+          "description": "Response timeout for this request, overriding the profile.",
           "anyOf": [
             {
               "$ref": "#/$defs/Duration"
@@ -1503,12 +1523,14 @@
       "type": "object",
       "properties": {
         "fields": {
+          "description": "Text fields sent in the multipart form.",
           "type": "object",
           "additionalProperties": {
             "$ref": "#/$defs/Scalar"
           }
         },
         "files": {
+          "description": "File parts sent in the multipart form.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/Upload"
@@ -1561,6 +1583,7 @@
       "type": "object",
       "properties": {
         "script": {
+          "description": "JavaScript executed by this operation.",
           "$ref": "#/$defs/ScriptRef"
         }
       },
@@ -1574,12 +1597,14 @@
       "type": "object",
       "properties": {
         "file": {
+          "description": "Project-relative JavaScript source file.",
           "type": [
             "string",
             "null"
           ]
         },
         "inline": {
+          "description": "JavaScript source written directly in the plan.",
           "type": [
             "string",
             "null"
@@ -1622,6 +1647,7 @@
           ]
         },
         "jsonpath": {
+          "description": "JSONPath expression selecting a value from the input.",
           "type": [
             "string",
             "null"
@@ -1635,6 +1661,7 @@
           ]
         },
         "css": {
+          "description": "CSS selector. Use group to read an attribute.",
           "type": [
             "string",
             "null"
@@ -1659,6 +1686,7 @@
           "type": "boolean"
         },
         "boundary": {
+          "description": "Extract text between the left and right delimiters.",
           "anyOf": [
             {
               "$ref": "#/$defs/Boundary"
@@ -1687,7 +1715,7 @@
           ]
         },
         "which": {
-          "description": "Which match to take: `first` (default), `random`, `all` (one per line, for `forEach`),\nor a number starting at 1. `match` is the older spelling.",
+          "description": "Which match to take: `first` (default), `random`, `all` (an array in match order),\nor a number starting at 1. `match` is the older spelling.",
           "anyOf": [
             {
               "$ref": "#/$defs/Scalar"
@@ -1792,9 +1820,11 @@
       "type": "object",
       "properties": {
         "left": {
+          "description": "Text immediately before the match.",
           "type": "string"
         },
         "right": {
+          "description": "Text immediately after the match.",
           "type": "string"
         }
       },
@@ -1891,7 +1921,7 @@
           ]
         },
         "size": {
-          "description": "Bytes received for the response: `{min: 100, max: 2MB}`.",
+          "description": "Bytes received for the response: `{ min: 100, max: \"2MB\" }`.",
           "anyOf": [
             {
               "$ref": "#/$defs/SizeCheck"
@@ -1902,7 +1932,7 @@
           ]
         },
         "duration": {
-          "description": "Time the request took: `{max: 2s}`.",
+          "description": "Time the request took: `{ max: \"2s\" }`.",
           "anyOf": [
             {
               "$ref": "#/$defs/DurationCheck"
@@ -2011,6 +2041,7 @@
       "type": "object",
       "properties": {
         "min": {
+          "description": "Smallest accepted response size.",
           "anyOf": [
             {
               "$ref": "#/$defs/Size"
@@ -2021,6 +2052,7 @@
           ]
         },
         "max": {
+          "description": "Largest accepted response size.",
           "anyOf": [
             {
               "$ref": "#/$defs/Size"
@@ -2067,6 +2099,7 @@
       "type": "object",
       "properties": {
         "name": {
+          "description": "Transaction name shown in the results.",
           "type": "string"
         },
         "delay": {
@@ -2092,6 +2125,7 @@
           ]
         },
         "steps": {
+          "description": "Child steps executed by this block.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/Step"
@@ -2168,9 +2202,11 @@
       "type": "object",
       "properties": {
         "min": {
+          "description": "Shortest delay in the range.",
           "$ref": "#/$defs/Duration"
         },
         "max": {
+          "description": "Longest delay in the range.",
           "$ref": "#/$defs/Duration"
         }
       },
@@ -2212,9 +2248,11 @@
       "type": "object",
       "properties": {
         "min": {
+          "description": "Shortest delay in the range.",
           "type": "string"
         },
         "max": {
+          "description": "Longest delay in the range.",
           "type": "string"
         }
       },
@@ -2237,6 +2275,7 @@
           "minimum": 0
         },
         "steps": {
+          "description": "Child steps executed by this block.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/Step"
@@ -2253,6 +2292,7 @@
       "type": "object",
       "properties": {
         "name": {
+          "description": "Name identifying the background work.",
           "type": "string"
         },
         "onIterationEnd": {
@@ -2300,6 +2340,7 @@
           ]
         },
         "steps": {
+          "description": "Child steps executed by this block.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/Step"
@@ -2438,6 +2479,7 @@
           ]
         },
         "steps": {
+          "description": "Child steps executed by this block.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/Step"
@@ -2512,6 +2554,7 @@
           "$ref": "#/$defs/Scalar"
         },
         "steps": {
+          "description": "Child steps executed by this block.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/Step"
@@ -2541,6 +2584,7 @@
           "minimum": 0
         },
         "steps": {
+          "description": "Child steps executed by this block.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/Step"
@@ -2561,12 +2605,14 @@
           "type": "string"
         },
         "then": {
+          "description": "Steps taken when the condition is true.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/Step"
           }
         },
         "else": {
+          "description": "Steps taken when the condition is false.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/Step"
@@ -2591,6 +2637,7 @@
           "type": "string"
         },
         "steps": {
+          "description": "Child steps executed by this block.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/Step"
@@ -2730,6 +2777,7 @@
       "type": "object",
       "properties": {
         "name": {
+          "description": "Name of the simulated sample.",
           "type": "string"
         },
         "status": {
@@ -2743,6 +2791,7 @@
           "maximum": 65535
         },
         "body": {
+          "description": "Body returned by the simulated response.",
           "type": [
             "string",
             "null"
@@ -2770,9 +2819,11 @@
       "type": "object",
       "properties": {
         "name": {
+          "description": "Name of the sample reported by this script.",
           "type": "string"
         },
         "script": {
+          "description": "JavaScript executed by this operation.",
           "$ref": "#/$defs/ScriptRef"
         }
       },
@@ -2798,9 +2849,11 @@
       "type": "object",
       "properties": {
         "for": {
+          "description": "Time budget for repeating the child steps.",
           "$ref": "#/$defs/Duration"
         },
         "steps": {
+          "description": "Child steps executed by this block.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/Step"
@@ -2818,6 +2871,7 @@
       "type": "object",
       "properties": {
         "by": {
+          "description": "How to select a branch.",
           "$ref": "#/$defs/ChoiceMode"
         },
         "value": {
@@ -2828,6 +2882,7 @@
           ]
         },
         "options": {
+          "description": "Branches available for selection.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/ChoiceOption"
@@ -2870,15 +2925,18 @@
           "format": "double"
         },
         "when": {
+          "description": "Value selecting this branch in value mode.",
           "type": [
             "string",
             "null"
           ]
         },
         "default": {
+          "description": "Select this branch when no value matches.",
           "type": "boolean"
         },
         "steps": {
+          "description": "Child steps executed by this block.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/Step"
@@ -2900,6 +2958,7 @@
           "format": "double"
         },
         "steps": {
+          "description": "Child steps executed by this block.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/Step"
@@ -2917,9 +2976,11 @@
       "type": "object",
       "properties": {
         "name": {
+          "description": "Label for this group of steps.",
           "type": "string"
         },
         "steps": {
+          "description": "Child steps executed by this block.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/Step"
@@ -3021,6 +3082,7 @@
           }
         },
         "steps": {
+          "description": "Child steps executed by this block.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/Step"
@@ -3062,6 +3124,7 @@
       "type": "object",
       "properties": {
         "http": {
+          "description": "HTTP settings used when sending requests.",
           "$ref": "#/$defs/HttpSettings"
         },
         "headers": {

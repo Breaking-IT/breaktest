@@ -15,8 +15,10 @@ pub struct HttpSettings {
     /// Prefix for requests that give a `path`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
+    /// Time allowed to establish a connection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connect_timeout: Option<Dur>,
+    /// Time allowed to receive a response.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_timeout: Option<Dur>,
     /// Follow redirects (301, 302, 303, 307, 308) for every request. Off by default: a
@@ -78,8 +80,10 @@ impl HttpSettings {
 pub struct Proxy {
     /// For example `http://proxy.example.com:3128`.
     pub url: String,
+    /// Username for proxy authentication.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub username: Option<String>,
+    /// Password for proxy authentication.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub password: Option<String>,
     /// Hosts reached directly: a name, or a suffix starting with a dot such as `.internal`.
@@ -92,7 +96,9 @@ pub struct Proxy {
 pub struct Auth {
     /// Requests whose URL starts with this get the credentials.
     pub url: String,
+    /// Username sent for matching URLs.
     pub username: String,
+    /// Password sent for matching URLs.
     pub password: String,
     /// `basic` (default) sends the credentials with every request; `digest` answers the server's challenge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -110,7 +116,9 @@ pub enum AuthMechanism {
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClientCertificate {
+    /// Project-relative PEM certificate chain file.
     pub cert: String,
+    /// Project-relative PEM private key file.
     pub key: String,
 }
 

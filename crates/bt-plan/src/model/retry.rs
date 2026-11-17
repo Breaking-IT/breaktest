@@ -22,6 +22,7 @@ pub struct Retry {
     /// one, as if earlier attempts had `report: never`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<RetryReport>,
+    /// Child steps executed by this block.
     pub steps: Vec<Step>,
 }
 
