@@ -572,6 +572,7 @@ dependencies = [
 name = "bt-studio"
 version = "0.0.0"
 dependencies = [
+ "bt-agent",
  "bt-import",
  "bt-plan",
  "bt-recorder",

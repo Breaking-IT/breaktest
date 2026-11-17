@@ -35,6 +35,7 @@ impl Fixture {
                 match listener.accept() {
                     Ok((mut socket, _)) => {
                         std::thread::spawn(move || {
+                            socket.set_nonblocking(false).unwrap();
                             socket
                                 .set_read_timeout(Some(Duration::from_secs(3)))
                                 .unwrap();
@@ -190,18 +191,15 @@ fn hook_failure_is_original_request_failure_before_json_publication() {
     );
 }
 #[test]
-fn static_check_does_not_evaluate_configuration() {
+fn check_reports_configuration_exceptions() {
     let f = Fixture::new();
     f.write(
         "flow.ts",
         "throw new Error('must not run');export default {}; ",
     );
     let output = f.bt(&["check", "flow.ts", "--strict"]);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("must not run"));
 }
 
 #[test]
@@ -780,4 +778,86 @@ fn check_warns_about_orphaned_recordings_only_when_the_ids_are_known() {
     let checked = f.bt(&["--format", "json", "check", "."]);
     let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
     assert!(!report["diagnostics"].as_array().unwrap().iter().any(|d| d["code"] == "orphaned-recording"), "{report}");
+}
+
+#[test]
+fn check_evaluates_inputs_and_locates_model_and_source_diagnostics() {
+    let f=Fixture::new();
+    let flow="import {flow} from 'breaktest';\nexport default flow({},async vu=>{\n  vu.log.info(vu.vars.missing);\n  throw Error('flow body ran');\n});";
+    f.write("flows/used.ts",flow);
+    f.write("flows/other.ts",flow);
+    f.write("flows/loose.ts",flow);
+    let config="import {defineProject,env} from 'breaktest';\nimport used from './flows/used';\nimport './flows/other';\nexport default defineProject({\n profiles:{local:{default:true}},\n tests:{smoke:{duration:env('DURATION'),flows:[{flow:used,loops:1}]}},\n});";
+    f.write("breaktest.config.ts",config);
+    let run=|args:&[&str]|{let out=f.bt(args);serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()};
+    let missing=run(&["check",".","--format","json"]);
+    assert!(missing["diagnostics"].as_array().unwrap().iter().any(|d|d["line"]==6 && d["message"].as_str().unwrap().contains("DURATION")),"{missing}");
+    f.write("params.json",r#"{"DURATION":"bad"}"#);
+    let bad=run(&["check",".","--params","params.json","--format","json"]);
+    assert!(bad["diagnostics"].as_array().unwrap().iter().any(|d|d["line"]==6 && d["column"].as_u64().unwrap()>1),"{bad}");
+    let good=run(&["check",".","--params","params.json","--param","DURATION=1m","--format","json"]);
+    assert_eq!(good["errors"],0,"{good}");
+    for (code,file,line) in [("unused-flow","flows/other.ts",2),("unimported-flow","flows/loose.ts",2),("unset-variable","flows/used.ts",3)]{
+        assert!(good["diagnostics"].as_array().unwrap().iter().any(|d| d["code"]==code && d["file"].as_str().unwrap().ends_with(file) && d["line"]==line && d["column"].as_u64().unwrap()>0),"{good}");
+    }
+    f.write("breaktest.config.ts",&config.replace("duration:env('DURATION'),flows:[{flow:used,loops:1}]","profile:'missing',duration:'1m',flows:[]"));
+    let invalid=run(&["check",".","--format","json"]);
+    for code in ["unknown-profile","empty-test"]{
+        assert!(invalid["diagnostics"].as_array().unwrap().iter().any(|d|d["code"]==code && d["line"]==6),"{invalid}");
+    }
+}
+
+#[test]
+fn examples_and_guide_projects_pass_check(){
+    let f=Fixture::new();
+    let root=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    for folder in ["shop","benchmark-rust","uploads","typescript"]{
+        let out=f.bt(&["check",root.join(folder).to_str().unwrap()]);
+        assert!(out.status.success(),"{folder}: {}",stderr_of(&out));
+    }
+    let guide=include_str!("../../../docs/TYPESCRIPT.md");
+    let mut configs=vec![];
+    for block in guide.split("```ts\n").skip(1){
+        let code=block.split_once("\n```").unwrap().0;
+        let file=code.lines().next().unwrap().trim_start_matches("// ");
+        if file=="breaktest.config.ts"{configs.push(code);}else{f.write(file,code);}
+    }
+    f.write("data/customers.csv","email,firstName\na@example.test,Ann\n");
+    for config in configs {
+        f.write("breaktest.config.ts",config);
+        let out=f.bt(&["check","."]);
+        assert!(out.status.success(),"{}",stderr_of(&out));
+    }
+    for file in std::fs::read_dir(f.dir.join("flows")).unwrap().flatten(){
+        let out=f.bt(&["check",file.path().to_str().unwrap()]);
+        assert!(out.status.success(),"{}",stderr_of(&out));
+    }
+}
+
+#[test]
+fn check_finds_csv_and_pause_errors_in_their_sources(){
+    let f=Fixture::new();
+    f.write("flows/used.ts","import {csv,flow} from 'breaktest';\nconst rows=csv('absent.csv',{delimiter:'::'});\nexport default flow({},async vu=>{await vu.sleep({random:{min:vu.vars.low,max:vu.vars.high}});await vu.sleep(vu.vars.unit);});");
+    f.write("breaktest.config.ts","import {defineProject} from 'breaktest';import used from './flows/used';\nexport default defineProject({\nprofiles:{local:{default:true,variables:{low:'5s',high:'2s',unit:'25'}}},\ntests:{smoke:{duration:'1m',flows:[{flow:used,loops:1}]}}});");
+    let result=f.bt(&["check",".","--format","json"]);
+    assert!(!result.status.success());
+    let r:serde_json::Value=serde_json::from_slice(&result.stdout).unwrap();
+    for (code,file,line) in [("missing-file","flows/used.ts",2),("csv-options","flows/used.ts",2),("think-range","breaktest.config.ts",3),("think-duration","breaktest.config.ts",3)]{
+        assert!(r["diagnostics"].as_array().unwrap().iter().any(|d|d["code"]==code && d["line"]==line && d["column"].as_u64().unwrap()>1 && d["file"].as_str().unwrap().ends_with(file)),"{r}");
+    }
+}
+
+#[test]
+fn har_header_and_rule_flags_and_recorder_delay_flags(){
+    let f=Fixture::new();
+    f.write("sample.har",include_str!("../../bt-recorder/tests/fixtures/header-sets/recording.har"));
+    f.write("correlation-rules.json","invalid json");
+    let bad=f.bt(&["import-har","sample.har","--correlations"]);
+    assert!(!bad.status.success(),"project rules should be loaded");
+    let out=f.bt(&["import-har","sample.har","--out","ok.ts","--no-user-rules","--no-sec-fetch"]);
+    assert!(out.status.success(),"{}",stderr_of(&out));
+    assert!(!std::fs::read_to_string(f.dir.join("ok.ts")).unwrap().to_lowercase().contains("sec-fetch-"));
+    let out=f.bt(&["record","--delay","none","--think-min-var","minimum","--no-user-rules"]);
+    assert!(!out.status.success());
+    assert!(stderr_of(&out).contains("think time variables only apply"),"{}",stderr_of(&out));
 }

@@ -18,9 +18,10 @@ export async function httpBackend(): Promise<Transport | null> {
   });
   const target:Record<string,unknown>={
     initialPath:async()=>session.path,pickPlan:()=>pick('Plan path',session.path??''),pickFolder:()=>pick('Project folder',session.root),pickSavePlan:(suggested:string)=>pick('Save plan as',suggested),
+    configurationCheck:(plan:string,buffers:Record<string,string>)=>command("configuration_check",{plan,buffers}),
     readFile,
     save:async(path:string,text:string)=>{await command('save_plan',{path,text,expected:revisions.get(path)??null});revisions.set(path,text);},
-    listFiles:(dir:string)=>command('list_files',{dir}),deleteFile:(path:string)=>command('delete_file',{path}),confirm:async(message:string)=>window.confirm(message),
+    listFiles:(dir:string)=>command('list_files',{dir}),deleteFile:async(path:string)=>{await command('delete_file',{path});revisions.delete(path);},confirm:async(message:string)=>window.confirm(message),
     start:(path:string,test:string|null,validate:boolean,csv:string|null,onError:string|null,thinkTime=false)=>command('start',{path,test,validate,csv,onError,thinkTime,insecure:false}),stop:()=>command('stop'),
     onEvent:(handler:(event:EngineEvent)=>void)=>listen('bt-event',handler),onLog:(handler:(line:string)=>void)=>listen('bt-log',handler),onExit:(handler:(code:number|null)=>void)=>listen('bt-exit',handler),
     pickCsv:()=>pick('CSV file path'),chooseDataFile,pickHar:()=>pick('HAR file path'),pickJmx:()=>pick('JMX file path'),pickRules:()=>pick('Rules file path'),

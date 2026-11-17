@@ -78,8 +78,7 @@ fn a_classic_plan_becomes_a_plan_that_checks_clean() {
     assert_eq!(text.matches(r#"{"think":"250ms"}"#).count(), 10, "one pause before each of the 9 requests and the pause action\n{plan:#}");
     assert_eq!(flow["steps"][1]["transaction"]["name"], "Open shop");
     // A disabled sampler sends nothing; the TypeScript says where it stood.
-    assert_eq!(text.matches("Old page").count(), 1, "{plan:#}");
-    assert!(text.contains(r#"{"enabled":false,"group":{"name":"HTTPSamplerProxy \"Old page\", disabled","steps":[]}}"#), "{plan:#}");
+    assert!(text.contains(r#""enabled":false,"group":{"name":"HTTPSamplerProxy \"Old page\", disabled","steps":[{"request":{"name":"Old page","path":"/old""#), "{plan:#}");
 
     // Requests: tables where they send the same bytes, raw text where they would not.
     assert!(request("Search")["path"] == "/search" && request("Search")["query"] == json!({"q": "red shoes", "page": "1"}), "{plan:#}");

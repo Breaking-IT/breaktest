@@ -8,19 +8,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-/// The user's rule file. `BT_CORRELATION_RULES` points elsewhere (for tests and shared setups).
-pub fn user_file() -> PathBuf {
-    if let Some(path) = std::env::var_os("BT_CORRELATION_RULES") {
-        return PathBuf::from(path);
-    }
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    home.join(".bt").join("correlation-rules.json")
-}
-
-/// The rule file of the project in `root` (its folder).
-pub fn project_file(root: &Path) -> PathBuf {
-    root.join("correlation-rules.json")
-}
+use bt_recorder::correlate::{user_file,project_file};
 
 #[derive(Serialize)]
 pub struct RuleFile {

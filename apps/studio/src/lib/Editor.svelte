@@ -201,6 +201,10 @@
     if (focus) view.focus();
   }
 
+  export function selectRange(from:number,to:number){
+    if(view && to<=view.state.doc.length)view.dispatch({selection:{anchor:from,head:to},effects:EditorView.scrollIntoView(from,{y:"center"})});
+  }
+
   export function focus() {
     view?.focus();
   }

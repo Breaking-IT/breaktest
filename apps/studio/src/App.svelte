@@ -6,9 +6,14 @@
   import { groupNotes, noteTarget } from "./lib/jmx-report";
   import { importJmxFile, errorText, type JmxImportState } from "./lib/jmx-import";
   import { applyTranslation, findMarkers, scriptOfNote, translationJob, type Marker } from "./lib/script-translate";
-  import { newTypeScriptProject } from "./lib/new-project";
-  import { tsContainer, TS_DISABLE, type Placement } from "./lib/outline-rules";
+  import { newTypeScriptProject, newSingleFileProject, starterFlow } from "./lib/new-project";
+  import { tsContainer, type Placement } from "./lib/outline-rules";
   import Recordings from "./lib/Recordings.svelte";
+  import { createEntity, deleteEntity, type Entity, type Patch } from "./lib/project-entities";
+  import { typescriptOutline } from "./lib/typescript-plan";
+  import type { TypeScriptNode } from "./lib/typescript-plan";
+  import ProjectSearch from "./lib/ProjectSearch.svelte";
+  import type { Match } from "./lib/project-search";
   import FlagPanel from "./lib/FlagPanel.svelte";
   import { flagKeys, flagMarks, flagColor, newFlag, stepFlag, explorerOrder, elementKinds, type FlagSet } from "./lib/plan-flags";
   import Workspace from "./lib/Workspace.svelte";
@@ -26,7 +31,7 @@
   import Outline from "./lib/Outline.svelte";
   import TypeScriptInspector from "./lib/TypeScriptInspector.svelte";
   import { YAML_UNSUPPORTED } from "./lib/typescript-backend";
-  import { moveTypeScriptStep, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, setDefaultTypeScriptProfile, duplicateTypeScriptProfile, extractTypeScriptTransaction, nodeFrom, nodeNear, locateTypeScriptCall, addTypeScriptResponseRule } from "./lib/typescript-plan";
+  import { toggleTypeScriptStep, moveTypeScriptStep, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, setDefaultTypeScriptProfile, duplicateTypeScriptProfile, extractTypeScriptTransaction, nodeFrom, nodeNear, locateTypeScriptCall, addTypeScriptResponseRule } from "./lib/typescript-plan";
   import Results from "./lib/Results.svelte";
   import ValidationPanel from "./lib/ValidationPanel.svelte";
   import ValidationView from "./lib/ValidationView.svelte";
@@ -85,7 +90,7 @@
   let flagSets = $state<FlagSet[]>([]);
   let flagsOpen = $state(false);
   let flagResults = $state<Record<number, { keys: string[]; error?: string }>>({});
-  let selected = $state<OutlineNode | null>(null);
+  let selected = $state.raw<OutlineNode | null>(null);
   let message = $state("");
 
   // The run the engine is on, or was on last: a validation shows in the validation window,
@@ -590,48 +595,49 @@
     editQueue = next.catch(() => {});
     return next;
   }
-  /** The next frame, painted; in a hidden window (no frames) a moment. */
-  const painted = () => new Promise<void>((resolve) => {
-    let done = false;
-    const go = () => { if (!done) { done = true; setTimeout(resolve, 0); } };
-    requestAnimationFrame(go); setTimeout(go, 50);
-  });
-  /** Shows an explorer edit: the tree changed as the edit changed it right away, then (after
-   * that is painted) the new text in the editor and forms; the check of the text follows and
-   * corrects what the tree here could not know (lines, labels). */
+  /** Apply one editor transaction and reveal its selected outline row. */
   async function showEdit(next: string, outline: OutlineNode[] | null, select?: { file?: string; path: string[] } | null, restore = "") {
     // A check of the text before this edit, still on its way, must not put its tree back.
     checkRound++;
     // One undo step of its own, in the file it changed; undo from the explorer goes there.
     codeEditor?.isolateNextChange();
-    explorerEdit = { file: activeFile, key: restore };
-    explorerRedo = null;
+    if (next !== text) {
+      explorerEdits.push({ file: activeFile, key: restore, after: select ? nodeKey(select) : "", beforeText: text, afterText: next });
+      explorerRedos.length = 0;
+    }
     if (outline) {
-      checked = { ...checked, outline };
+      checked = { ...checked, outline: reconcile(checked.outline, outline, lastShown) };
       // The tree is now that of `next`, no longer that of the checked text (undo goes back to
       // that text before this edit's check returns: the tree is not its tree).
       checkedText = null;
       outlineText = next;
       if (select !== undefined) outlineSelected = select ? nodeKey(select) : "";
-      await painted();
+
     }
     const start = performance.now();
     // An edit that leaves the text as it was schedules no check; the tree still needs one.
     if (next === text) { clearTimeout(checkTimer); checkTimer = setTimeout(recheck, 0); }
     changed(next);
-    if (select) selected = findNode(tree, nodeKey(select)) ?? selected;
+    if (select) selected = findNode(checked.outline, nodeKey(select)) ?? selected;
     else if (select === null) selected = null;
     outlineSelected = null;
     await tick();
     measure("render-text", start);
+  }
+  async function showStep(edit:{text:string;at:number}, original:OutlineNode, kind?:string) {
+    const outline=api?.preview?.(plan!,path!,edit.text);
+    if(!outline) throw new Error("The project changed. Refresh the outline before editing.");
+    const file=original.file ?? "";
+    const target=kind ? nodeFrom(outline,file,edit.at,kind) : nodeNear(outline,file,edit.at);
+    await showEdit(edit.text,outline,target,nodeKey(original));
   }
   /** The explorer's selection while an edit is shown in the tree before the text follows. */
   let outlineSelected = $state<string | null>(null);
 
   /** The last explorer edit (its file, and the key of the element to select once it is undone)
    * and the last one undone: undo and redo from the explorer go to that file first. */
-  let explorerEdit: { file: string; key: string } | null = null;
-  let explorerRedo: { file: string; key: string } | null = null;
+  type ExplorerEdit = { file: string; key: string; after: string; beforeText: string; afterText: string; patches?:Patch[] };
+  const explorerEdits: ExplorerEdit[] = [], explorerRedos: ExplorerEdit[] = [];
   let outlineView = $state<Outline>();
   /** The status message that offers Undo (a removal from the explorer), while it does:
    * "Removed <label> — Undo", then the rest of the message. */
@@ -648,22 +654,83 @@
   /** Cmd+Z / Shift+Cmd+Z in the explorer, or Undo in the status bar: undoes (redoes) the last
    * edit as the editor does, in the file of the last explorer edit, then selects the element
    * that came back and leaves the keyboard in the explorer. */
+  let entitySection = $state<Entity | null>(null);
+  let entityName = $state("");
+  async function projectSources() {
+    const project = editorProject!;
+    const names = [...new Set(["", ...project.files.filter(f => /\.ts$/.test(f) && !/(^|\/)(node_modules|recorded)\//.test(f))])];
+    return Object.fromEntries(await Promise.all(names.map(async f => [f, await project.read(f)] as const)));
+  }
+  async function applyPatches(patches:Patch[], reverse=false) {
+    await refreshFiles();
+    const edits=reverse ? patches.slice().reverse().map(p=>({file:p.file,before:p.after,after:p.before})) : patches;
+    for(const p of edits){
+      const present=p.file==="" || savedFiles.has(p.file);
+      const value=present ? await editorProject!.read(p.file) : null;
+      if(value!==p.before)throw new Error((p.file||"Configuration")+" changed. Refresh and try again.");
+    }
+    const applied:Patch[]=[];
+    try {
+      for(const p of edits){
+        const target=absOf(p.file);
+        if(p.before===null) await api!.save(target,p.after!);
+        else if(p.after===null){
+          if(await api!.readFile(target)!==p.before)throw new Error(p.file+" changed on disk.");
+          if(activeFile===p.file)await switchFile("");
+          await api!.deleteFile(target);
+          delete others[target];
+        } else {
+          await switchFile(p.file);
+          if(activeFile!==p.file || text!==p.before)throw new Error("The active file changed.");
+          await tick(); codeEditor?.isolateNextChange(); changed(p.after); await tick();
+        }
+        applied.push(p);
+      }
+    } catch(error){
+      if(applied.length)await applyPatches(applied,true);
+      throw error;
+    }
+    await refreshFiles(); clearTimeout(checkTimer); await recheck();
+  }
+  async function editEntities(patches:Patch[], key="") {
+    const file=activeFile;
+    await applyPatches(patches);
+    explorerEdits.push({ file, key, after:"", beforeText:"", afterText:"", patches });
+    explorerRedos.length=0;
+  }
+  function submitEntity(){
+    const section=entitySection, name=entityName;
+    if(!section)return;
+    return queued(async()=>{
+      try { await editEntities(createEntity(await projectSources(),checked.outline,section,name)); entitySection=null; message="Added "+name; }
+      catch(error){message=String(error);}
+    });
+  }
   function undoFromExplorer(redo = false) {
     return queued(async () => {
       undoOffer = null;
       try {
-        const last = redo ? explorerRedo : explorerEdit;
+        const history = redo ? explorerRedos : explorerEdits;
+        const last = history.at(-1);
+        if(last?.patches){
+          await applyPatches(last.patches,!redo);
+          history.pop(); (redo?explorerEdits:explorerRedos).push(last);
+          if(!redo && last.key){const node=findNode(checked.outline,last.key);if(node)await select(node,"none");}
+          message=redo?"Redone":"Undone";return;
+        }
         if (last && last.file !== activeFile) {
           await switchFile(last.file);
           if (last.file !== activeFile) return;
         }
         await tick(); // the editor shows that file's own history
+        const matches = last && text === (redo ? last.beforeText : last.afterText);
         const done = redo ? codeEditor?.redo() : codeEditor?.undo();
         if (!done) { message = redo ? "Nothing to redo" : "Nothing to undo"; return; }
-        if (redo) { explorerRedo = null; explorerEdit = last; } else { explorerEdit = null; explorerRedo = last; }
+        if (matches) { history.pop(); (redo ? explorerEdits : explorerRedos).push(last); }
         message = redo ? "Redone" : "Undone";
         clearTimeout(checkTimer); await recheck();
-        const node = !redo && last?.key ? findNode(checked.outline, last.key) : null;
+        const key = matches ? (redo ? last.after : last.key) : "";
+        const node = key ? findNode(checked.outline, key) : null;
         if (node) await select(node, "none");
         await tick();
         outlineView?.focusSelection();
@@ -677,6 +744,8 @@
     opening = true;
     try {
       const opened = await api.open(target);
+      searchDisk.clear();
+      explorerEdits.length = explorerRedos.length = 0;
       plan = path = opened.path;
       activeFile = "";
       others = {};
@@ -1027,7 +1096,11 @@
       if (!exists) {
         const names = (await api.listFiles(folder).catch(() => [])).map((entry) => entry.name);
         if (names.some((name) => /^breaktest\.ya?ml$/i.test(name))) { message = YAML_UNSUPPORTED; return; }
-        await api.save(manifest, newTypeScriptProject(folder.split(/[\\/]/).pop() || "New test"));
+        const main = folder + "/flows/main.ts";
+        if ((await api.listFiles(folder)).some(e => e.path === "flows" && e.children.some(f => f.name === "main.ts"))) throw new Error("flows/main.ts already exists.");
+        await api.save(main,starterFlow);
+        try { await api.save(manifest, newTypeScriptProject(folder.split(/[\\/]/).pop() || "New test")); }
+        catch(error){ if(await api.readFile(main)===starterFlow)await api.deleteFile(main); throw error; }
       }
       await openPath(manifest);
     } catch (error) { message = String(error); }
@@ -1040,7 +1113,7 @@
     try {
       const target = await api.pickSavePlan("untitled.ts");
       if (!target) return;
-      await api.save(target, newTypeScriptProject("New test"));
+      await api.save(target, newSingleFileProject("New test"));
       await openPath(target);
     } catch (error) { message = String(error); }
   }
@@ -1056,11 +1129,8 @@
     return queued(async () => {
       try {
         await editIn(target.file ?? "", target);
-        const added = addTypeScriptStep(text, checkedText!, target, kind, placement === "inside" && !tsContainer(target) ? "after" : placement);
-        await showEdit(added.text, null, undefined, nodeKey(target));
-        clearTimeout(checkTimer); await recheck();
-        const created = nodeFrom(checked.outline, target.file ?? "", added.at, added.kind);
-        if (created) await select(created, "scroll");
+        const added = addTypeScriptStep(text, outlineText!, target, kind, placement === "inside" && !tsContainer(target) ? "after" : placement);
+        await showStep(added,target,added.kind);
         message = `Added ${kind === "think" ? "pause" : kind}`;
       } catch (error) { message = String(error instanceof Error ? error.message : error); }
     });
@@ -1111,22 +1181,26 @@
     // explorer handed over may be at other places in the text.
     if (!outlineCurrent() && checkedText === null && outlineText === null) {
       for (let tries = 0; tries < 5 && !outlineCurrent(); tries++) { clearTimeout(checkTimer); await recheck(); }
-      if (outlineCurrent() && nodes.some((node) => node && node.kind !== "file" && findNode(checked.outline, nodeKey(node)) !== node)) throw new Error("The outline changed. Select the item again.");
+      if (outlineCurrent() && nodes.some((node) => node && node.kind !== "file" && (findNode(checked.outline, nodeKey(node)) as TypeScriptNode|undefined)?.source?.revision !== (node as TypeScriptNode).source?.revision)) throw new Error("The outline changed. Select the item again.");
     }
     if (!outlineCurrent()) throw new Error("Wait for the outline to finish updating.");
   }
 
+  function toggleStep(node:OutlineNode){
+    return queued(async()=>{
+      try {
+        await editIn(node.file??"",node);
+        await showStep(toggleTypeScriptStep(text,outlineText!,node),node,node.kind);
+      } catch(error){message=String(error);}
+    });
+  }
   function move(source: OutlineNode, target: OutlineNode, placement: Placement) {
     return queued(async () => {
       try {
         if ((source.file ?? "") !== (target.file ?? "")) throw new Error("Items move within their own file.");
         await editIn(source.file ?? "", source, target);
-        const moved = moveTypeScriptStep(text, checkedText!, source, target, placement);
-        changed(moved.text);
-        await recheck();
-        // The step has another place in the tree now: the selection goes with it.
-        const landed = nodeFrom(checked.outline, source.file ?? "", moved.at, source.kind);
-        if (landed) await select(landed, "scroll");
+        const moved = moveTypeScriptStep(text, outlineText!, source, target, placement);
+        if (moved.text !== text) await showStep(moved,source,source.kind);
         message = `Moved ${source.label}`;
       } catch (error) { message = String(error); }
     });
@@ -1165,11 +1239,8 @@
     return queued(async () => {
       try {
         await editIn(node.file ?? "", node);
-        const copied = node.kind === "profile" ? duplicateTypeScriptProfile(text, checkedText!, node) : duplicateTypeScriptStep(text, checkedText!, node);
-        await showEdit(copied.text, null, undefined, nodeKey(node));
-        clearTimeout(checkTimer); await recheck();
-        const copy = nodeFrom(checked.outline, node.file ?? "", copied.at, node.kind);
-        if (copy) await select(copy, "scroll");
+        const copied = node.kind === "profile" ? duplicateTypeScriptProfile(text, outlineText!, node) : duplicateTypeScriptStep(text, outlineText!, node);
+        await showStep(copied,node,node.kind);
         message = `Duplicated ${node.label}`;
       } catch (error) { message = String(error); }
     });
@@ -1185,6 +1256,10 @@
   async function removeNow(node: OutlineNode) {
     if (!api) return;
     try {
+      if(["test","profile","flow","headerProfile"].includes(node.kind)){
+        await editEntities(deleteEntity(await projectSources(),node),nodeKey(node));
+        offerUndo("Removed "+node.label,"");return;
+      }
       if (node.kind === "file" || (node.file && !node.path.length)) {
         const target = absOf(node.file!);
         if (target === plan) throw new Error(`${plan.split(/[\\/]/).pop()} itself cannot be deleted here.`);
@@ -1198,12 +1273,8 @@
         return;
       }
       await editIn(node.file ?? "", node);
-      const removed = removeTypeScriptStep(text, checkedText!, node);
-      await showEdit(removed.text, null, null, nodeKey(node));
-      clearTimeout(checkTimer); await recheck();
-      // The step that took its place, or the container, is selected.
-      const near = nodeNear(checked.outline, node.file ?? "", removed.at);
-      if (near) await select(near, "scroll");
+      const removed = removeTypeScriptStep(text, outlineText!, node);
+      await showStep(removed,node);
       offerUndo(`Removed ${node.label}`, await orphanNote());
     } catch (error) { message = String(error); }
   }
@@ -1213,7 +1284,7 @@
     return queued(async () => {
       try {
         await editIn(node.file ?? "", node);
-        const extracted = extractTypeScriptTransaction(text, checkedText!, node);
+        const extracted = extractTypeScriptTransaction(text, outlineText!, node);
         await showEdit(extracted.text, null, undefined, nodeKey(node));
         clearTimeout(checkTimer); await recheck();
         const call = nodeFrom(checked.outline, node.file ?? "", extracted.at, "call");
@@ -1227,7 +1298,7 @@
     try {
       await editIn(node.file ?? "", node);
       await queued(async () => {
-        await showEdit(setDefaultTypeScriptProfile(text, checkedText!, node), null, undefined, nodeKey(node));
+        await showEdit(setDefaultTypeScriptProfile(text, outlineText!, node), null, undefined, nodeKey(node));
         clearTimeout(checkTimer); await recheck();
       });
       message = `${node.label} is the default profile`;
@@ -1290,7 +1361,7 @@
       if (file !== activeFile) await switchFile(file);
       const request = await locateTypeScriptCall(text, target.sourcePath);
       if (!request) return { ok: false, message: PLAN_CHANGED };
-      if (edit.add) { const result = addTypeScriptResponseRule(text, text, request, edit.add); changed(result.text); return { ok: true, message: result.message }; }
+      if (edit.add) { const result = addTypeScriptResponseRule(text, text, request, edit.add); await showEdit(result.text,null,request,nodeKey(request)); return { ok: true, message: result.message }; }
       await select({ ...request, file }); view = "ui";
       if (edit.show) showRequestTab(edit.show);
       return { ok: true, message: "Selected request" };
@@ -1332,12 +1403,36 @@
     if (node) void select(node, "scroll");
   }
 
-  /** Find / Replace in the file in the editor, in Code-mode. */
-  async function findInCode() {
-    if (!path) return;
-    view = "code";
-    await tick();
-    codeEditor?.find();
+  let searchOpen=$state(false);
+  function findInCode(){if(path)searchOpen=true;}
+  const searchDisk=new Map<string,{stamp:string,text:string}>();
+  async function searchSources(includeData:boolean){
+    const project=editorProject!;
+    const names=[...new Set(["",...project.files.filter(f=>(includeData?/\.(ts|csv|json)$/i:/\.ts$/i).test(f)&&!/(^|\/)(recorded|node_modules|\.git)\//.test(f))])];
+    const entries=await Promise.all(names.map(async file=>{
+      const abs=absOf(file), buffer=others[abs];
+      if(file===activeFile)return [file,text];
+      if(buffer && buffer.text!==buffer.saved)return [file,buffer.text];
+      const meta=savedFiles.get(file);
+      const stamp=meta?.modified==null ? "" : meta.size+":"+meta.modified;
+      const cached=searchDisk.get(abs);
+      if(stamp && stamp===cached?.stamp)return [file,cached.text];
+      const content=await api!.readFile(abs);
+      if(stamp)searchDisk.set(abs,{stamp,text:content});
+      return [file,content];
+    }));
+    return Object.fromEntries(entries);
+  }
+  async function jumpMatch(m:Match){
+    await switchFile(m.file);
+    if(activeFile!==m.file)return;
+    view="code";await tick();codeEditor?.selectRange(m.from,m.to);
+  }
+  async function replaceFile(file:string,before:string,after:string){
+    await switchFile(file);await tick();
+    if(file!==activeFile || text!==before)throw new Error("The file changed. Search again.");
+    if((!file||file.endsWith(".ts")) && typescriptOutline(after,file).diagnostics.length)throw new Error("Replacement produces invalid TypeScript.");
+    await showEdit(after,null);
   }
 
   async function nextProblem() {
@@ -1355,7 +1450,7 @@
 
   const commands = $derived<Command[]>([
     { id: "ask-ai", title: "Open agent chat", run: () => (assistantOpen = true) },
-    ...(path ? [{ id: "find-replace", title: "Find / Replace", hint: "in the file in the editor", keys: `${mod}⇧F`, run: findInCode }] : []),
+    ...(path ? [{ id: "find-replace", title: "Find / Replace", hint: "across the project", keys: `${mod}⇧F`, run: findInCode }] : []),
     { id: "flag-plan", title: "Flag elements", hint: "highlight what matches a pattern in the plan explorer", run: openFlags },
     { id: "validate", title: "Validate", hint: "run every flow once and show each request", keys: `${mod}↵`, run: () => start(true) },
     ...(path ? [{ id: "validation-window", title: "Show validation window", hint: "the requests of the last validation, without starting one", run: openValidation }] : []),
@@ -1394,7 +1489,7 @@
       if (event.shiftKey && event.key.toLowerCase() === "i") { event.preventDefault(); runMenu("import-jmx"); return; }
       if (event.altKey && event.code === "KeyS") { event.preventDefault(); runMenu("save-all"); return; }
       const actions: Record<string, string> = { s: "save", o: "open-plan", i: "import-har", k: "palette", p: "palette", e: "toggle-mode", r: "run", ".": "stop", Enter: "validate" };
-      if (event.key.toLowerCase() === "t" && !event.shiftKey && !event.altKey) { if (typing) return; event.preventDefault(); if (selected?.path[0] === "@ts") message = TS_DISABLE; return; }
+      if (event.key.toLowerCase() === "t" && !event.shiftKey && !event.altKey) { if (typing) return; event.preventDefault(); if (selected?.path[0] === "@ts") void toggleStep(selected); return; }
       const action = actions[event.key];
       if (action) {
         event.preventDefault();
@@ -1537,8 +1632,15 @@
   {:else}
     <Workspace bind:this={workspace} showChat={assistantOpen}>
       {#snippet outline()}
+        {#if searchOpen}<ProjectSearch {revision} main={plan?.split("/").at(-1) ?? "breaktest.config.ts"} read={searchSources} jump={jumpMatch} apply={replaceFile} close={()=>searchOpen=false}/>{/if}
         {#if flagsOpen}<FlagPanel bind:sets={flagSets} results={flagResults} selectedKey={selected ? nodeKey(selected) : null} kinds={flagKinds} manual={flags.length} onStep={stepToFlag} onClearManual={() => (flags = [])} onClose={() => (flagsOpen = false)} />{/if}
-        {#key plan}<Outline bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onNew={newPlan} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
+        {#if entitySection}
+          <form onsubmit={(e)=>{e.preventDefault();void submitEntity();}}>
+            <label>Name <input bind:value={entityName} required /></label>
+            <button type="submit">Create</button><button type="button" onclick={()=>entitySection=null}>Cancel</button>
+          </form>
+        {/if}
+        {#key plan}<Outline onEntity={(section)=>{entitySection=section;entityName="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onNew={newPlan} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
       {/snippet}
       {#snippet editor()}

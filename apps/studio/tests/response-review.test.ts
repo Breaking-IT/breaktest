@@ -33,7 +33,7 @@ test('the edit the response view sends names the request by where it ran, and la
   const found = await locateTypeScriptCall(FLOW, sourcePath);
   assert.equal(found?.label, 'Cart');
   const done = addTypeScriptResponseRule(FLOW, FLOW, found!, { kind: 'assert', value: { status: 200 }, label: '' });
-  assert.match(done.text, /vu\.get\("\/cart", \{ name: "Cart", id: "c7d2"\s*,\s*check: \[\{"status":200\}\]/);
+  assert.match(done.text, /vu\.get\("\/cart", \{ name: "Cart", id: "c7d2"\s*,\s*check: \{ status: 200 \}/);
   assert.equal(typescriptOutline(done.text).diagnostics.length, 0);
   assert.match(done.text, /vu\.get\("\/api\/home", \{ name: "Home" \}\);/, 'the other request is left alone');
   // A file changed since the run: no edit lands on whatever is at that place now.

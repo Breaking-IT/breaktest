@@ -256,7 +256,8 @@ function headerSetAt(text: string, node: OutlineNode): { name: string; object: t
   const root = source(text), { start, end } = spanOf(node);
   const statement = root.statements.find((s) => s.getStart(root) === start && s.end === end), name = statement && headerSet(statement);
   if (!name) return null;
-  const object = (statement as ts.VariableStatement).declarationList.declarations[0].initializer as ts.ObjectLiteralExpression;
+  const init = (statement as ts.VariableStatement).declarationList.declarations[0].initializer!;
+  const object=(ts.isAsExpression(init)?init.expression:init) as ts.ObjectLiteralExpression;
   const sets = object.properties.filter(ts.isSpreadAssignment).map((p) => p.expression.getText(root));
   const own = Object.fromEntries(object.properties.filter(ts.isPropertyAssignment).map((p) => [keyOf(p.name) ?? "", (p.initializer as ts.StringLiteralLike).text]));
   return { name, root, object, sets, own };

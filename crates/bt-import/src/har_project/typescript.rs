@@ -222,10 +222,22 @@ pub fn import(path: &Path, config_path: &Path, flow: &str, options: bt_recorder:
     let root = config_path.parent().ok_or("the project has no folder")?;
     let relative = format!("flows/{flow}.ts");
     let module_file = root.join(&relative);
-    if module_file.exists() {
+    let original = std::fs::read_to_string(config_path).map_err(|e| format!("cannot read {config_name}: {e}"))?;
+    let template: serde_json::Value = serde_json::from_str(include_str!("../../../../packages/breaktest/templates/starter.json")).expect("starter project");
+    let (prefix, suffix) = template["config"].as_str().unwrap().split_once("__NAME__").unwrap();
+    let starter_path = root.join("flows/main.ts");
+    let starter_code = template["flow"].as_str().unwrap();
+    let starter = original.strip_prefix(prefix).and_then(|s| s.strip_suffix(suffix))
+        .and_then(|name| serde_json::from_str::<String>(name).ok()).is_some()
+        && std::fs::read_to_string(&starter_path).ok().as_deref() == Some(starter_code);
+    if module_file.exists() && !(starter && module_file == starter_path) {
         return Err(format!("the project already has {relative}; choose another flow id"));
     }
-    let text = std::fs::read_to_string(config_path).map_err(|e| format!("cannot read {config_name}: {e}"))?;
+    let text = if starter {
+        original.replace("import main from \"./flows/main\";\n", "")
+            .replace(", http: { baseUrl: \"http://localhost\" }", "")
+            .replace("tests: { smoke: { duration: \"1m\", flows: [{ flow: main, loops: 1 }] } }", "tests: {}")
+    } else { original.clone() };
     let config = Config::read(&text)?;
     let store = bt_recorder::recorded::dir_for(config_path);
     let mut recording: Recording = record(path, &store, project_ids(config_path, root), options)?;
@@ -315,12 +327,24 @@ pub fn import(path: &Path, config_path: &Path, flow: &str, options: bt_recorder:
         edited.insert_str(*at, insert);
     }
 
-    let written = write_all(&writes)?;
+    if starter {
+        if std::fs::read_to_string(&starter_path).ok().as_deref() != Some(starter_code) || std::fs::read_to_string(config_path).ok().as_ref() != Some(&original) {
+            return Err("starter project changed during import".into());
+        }
+        std::fs::remove_file(&starter_path).map_err(|e| e.to_string())?;
+    }
+    let restore_starter = || {
+        if starter {
+            let _ = write_all(&[(starter_path.clone(), starter_code.as_bytes().to_vec())]);
+        }
+    };
+    let written = write_all(&writes).inspect_err(|_| restore_starter())?;
     // The configuration last; when it cannot be written, or the project no longer reads, the
     // project is put back as it was.
     let undo = |written: super::Written, why: String| {
-        let _ = std::fs::write(config_path, &text);
+        let _ = std::fs::write(config_path, &original);
         written.undo();
+        restore_starter();
         Err(why)
     };
     if let Err(e) = std::fs::write(config_path, &edited) {

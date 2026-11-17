@@ -511,7 +511,7 @@ fn dispatch(state: &Arc<State>, command: &str, args: &Value) -> Result<Value, St
                 .unwrap_or(Value::Null);
             Ok(value)
         }
-        "recorded_status" | "recorded_clean" => {
+        "recorded_status" | "recorded_clean" | "configuration_check" => {
             let plan = state.path(arg(args, "plan")?, false)?;
             let buffers = args["buffers"]
                 .as_object()
@@ -524,6 +524,7 @@ fn dispatch(state: &Arc<State>, command: &str, args: &Value) -> Result<Value, St
                     ))
                 })
                 .collect::<Result<bt_plan::Buffers, String>>()?;
+            if command=="configuration_check" {return Ok(json!(bt_agent::check::diagnostics(&plan,buffers)));}
             bt_plan::load::refuse_legacy(&plan)?;
             if !bt_plan::typescript::is_typescript(&plan) {
                 return Err(format!("{} is not a TypeScript project ({})", plan.display(), bt_plan::typescript::MANIFEST));
@@ -631,7 +632,7 @@ fn list_files(root: &Path, dir: &Path, depth: usize, budget: &mut usize) -> Vec<
             vec![]
         };
         let metadata = entry.metadata().ok();
-        out.push(json!({"name":name,"path":path.strip_prefix(root).unwrap().to_string_lossy().replace('\\',"/"),"dir":meta.is_dir(),"size":metadata.as_ref().map(|m|m.len()).unwrap_or(0),"children":children}));
+        out.push(json!({"name":name,"path":path.strip_prefix(root).unwrap().to_string_lossy().replace('\\',"/"),"dir":meta.is_dir(),"modified":metadata.as_ref().and_then(|m|m.modified().ok()).and_then(|t|t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d|d.as_millis() as u64),"size":metadata.as_ref().map(|m|m.len()).unwrap_or(0),"children":children}));
     }
     out.sort_by(|a, b| {
         b["dir"]

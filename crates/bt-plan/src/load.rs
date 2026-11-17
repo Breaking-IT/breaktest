@@ -68,7 +68,7 @@ pub struct FileRef {
 }
 
 impl Loaded {
-    pub(crate) fn empty_for(path: &Path) -> Self {
+    pub fn empty_for(path: &Path) -> Self {
         Self { required_secrets: vec![], plan: None, files: vec![FileInfo { path: path.into() }], diagnostics: vec![], root: None, references: vec![] }
     }
 

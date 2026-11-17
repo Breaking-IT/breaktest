@@ -1,0 +1,331 @@
+import ts from "typescript";
+import {
+  parseSource,
+  RESERVED,
+  typescriptOutline,
+  type TypeScriptNode,
+} from "./typescript-plan.ts";
+import type { OutlineNode } from "./backend.ts";
+
+export type Patch = {
+  file: string;
+  before: string | null;
+  after: string | null;
+};
+export type Entity =
+  | "flows"
+  | "tests"
+  | "profiles"
+  | "headers"
+  | "transactions";
+type Sources = Record<string, string>;
+
+function identifier(label: string) {
+  const words = label.match(/[a-z0-9_$]+/gi) ?? [];
+  const id = words
+    .map((word, i) =>
+      i
+        ? word[0].toUpperCase() + word.slice(1)
+        : word[0].toLowerCase() + word.slice(1),
+    )
+    .join("");
+  if (!/^[a-z_$][\w$]*$/i.test(id) || RESERVED.includes(id))
+    throw new Error("Choose a name that can be a TypeScript identifier.");
+  return id;
+}
+
+function quoted(s: string, root: ts.SourceFile) {
+  const sample = root.statements
+    .find(ts.isImportDeclaration)
+    ?.moduleSpecifier.getText(root);
+  return sample?.startsWith("'")
+    ? "'" + JSON.stringify(s).slice(1, -1).replace(/'/g, "\\'") + "'"
+    : JSON.stringify(s);
+}
+function collection(root: ts.SourceFile, section: string) {
+  const expr = root.statements.find(ts.isExportAssignment)?.expression;
+  const arg =
+    expr &&
+    ts.isCallExpression(expr) &&
+    expr.expression.getText(root) === "defineProject" &&
+    expr.arguments[0];
+  if (!arg || !ts.isObjectLiteralExpression(arg))
+    throw new Error("The project configuration is computed.");
+  const obj = arg.properties.find(
+    (p) =>
+      ts.isPropertyAssignment(p) &&
+      p.name.getText(root).replace(/^['"]|['"]$/g, "") === section,
+  );
+  if (
+    !obj ||
+    !ts.isPropertyAssignment(obj) ||
+    !ts.isObjectLiteralExpression(obj.initializer)
+  )
+    throw new Error(
+      "The " + section + " collection must be an object literal.",
+    );
+  return obj.initializer;
+}
+function valid(
+  file: string,
+  before: string | null,
+  after: string | null,
+): Patch {
+  if (after !== null && typescriptOutline(after, file).diagnostics.length)
+    throw new Error(
+      "This edit would produce invalid TypeScript in " +
+        (file || "the configuration"),
+    );
+  return { file, before, after };
+}
+
+export function createEntity(
+  sources: Sources,
+  outline: OutlineNode[],
+  section: Entity,
+  label: string,
+): Patch[] {
+  label = label.trim();
+  if (!label) throw new Error("Enter a name.");
+  const config = sources[""],
+    root = parseSource(config, "breaktest.config.ts");
+  const q = (s: string) => quoted(s, root);
+  const nl = config.includes("\r\n") ? "\r\n" : "\n";
+  let next = config;
+  const changes: Patch[] = [];
+  function link(spec: string, binding?: string) {
+    const imports = root.statements.filter(ts.isImportDeclaration);
+    if (
+      !binding &&
+      imports.some(
+        (n) =>
+          ts.isStringLiteral(n.moduleSpecifier) &&
+          n.moduleSpecifier.text === spec,
+      )
+    )
+      return;
+    const at = imports.at(-1)?.end ?? 0;
+    let statement =
+      "import " + (binding ? binding + " from " : "") + q(spec) + ";";
+    next =
+      next.slice(0, at) +
+      (at ? nl : "") +
+      statement +
+      (at ? "" : nl) +
+      next.slice(at);
+  }
+  if (section === "profiles" || section === "tests") {
+    const obj = collection(root, section);
+    if (
+      obj.properties.some((p) => !p.name || ts.isComputedPropertyName(p.name))
+    )
+      throw new Error("This collection contains computed entries.");
+    if (
+      obj.properties.some(
+        (p) => (p.name as ts.Identifier | ts.StringLiteral).text === label,
+      )
+    )
+      throw new Error("That name already exists.");
+    let content = "{}";
+    if (section === "tests") {
+      const flow = outline.find((n) => n.kind === "flow");
+      if (!flow) throw new Error("Add a flow first.");
+      let id = flow.detail.split("#").at(-1)!;
+      if (flow.file) {
+        const spec = "./" + flow.file.replace(/\.ts$/, "");
+        const imp = root.statements
+          .filter(ts.isImportDeclaration)
+          .find(
+            (n) =>
+              ts.isStringLiteral(n.moduleSpecifier) &&
+              [spec, spec + ".ts"].includes(n.moduleSpecifier.text),
+          );
+        const names = imp?.importClause?.namedBindings;
+        const existing =
+          id === "default"
+            ? imp?.importClause?.name?.text
+            : names && ts.isNamedImports(names)
+              ? names.elements.find(
+                  (e) => (e.propertyName ?? e.name).text === id,
+                )?.name.text
+              : undefined;
+        if (existing) id = existing;
+        else {
+          let alias = identifier(flow.label);
+          while (new RegExp("\\b" + alias + "\\b").test(config))
+            alias += "Flow";
+          link(
+            spec,
+            id === "default" ? alias : "{ " + id + " as " + alias + " }",
+          );
+          id = alias;
+        }
+      }
+      content =
+        "{ duration: " +
+        q("1m") +
+        ", flows: [{ flow: " +
+        id +
+        ", loops: 1 }] }";
+    }
+    const last = obj.properties.at(-1);
+    const at = last?.end ?? obj.getStart(root) + 1,
+      offset = next.length - config.length;
+    const key = /^[a-z_$][\w$]*$/i.test(label) ? label : q(label);
+    const indent =
+      last &&
+      root.getLineAndCharacterOfPosition(last.getStart(root)).line !==
+        root.getLineAndCharacterOfPosition(obj.getStart(root)).line
+        ? nl +
+          (config
+            .slice(0, last.getStart(root))
+            .split("\n")
+            .at(-1)
+            ?.match(/^\s*/)?.[0] ?? "")
+        : " ";
+    next =
+      next.slice(0, at + offset) +
+      (last ? "," : "") +
+      indent +
+      key +
+      ": " +
+      content +
+      next.slice(at + offset);
+  } else {
+    const id = identifier(label);
+    const slug = label
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "");
+    const file =
+      section === "flows"
+        ? "flows/" + slug + ".ts"
+        : "shared/" + section + ".ts";
+    const before = sources[file] ?? null;
+    if (section === "flows" && before !== null)
+      throw new Error(file + " already exists.");
+    if (before && new RegExp("\\b" + id + "\\b").test(before))
+      throw new Error(id + " already occurs in " + file);
+    const typed =
+      before &&
+      /import\s+(?:type\s+)?\{[^}]*\bVU\b[^}]*\}\s+from\s+["']breaktest["']/.test(
+        before,
+      );
+    const content =
+      section === "flows"
+        ? "import { flow } from " +
+          q("breaktest") +
+          ";" +
+          nl +
+          nl +
+          "export default flow({ name: " +
+          q(label) +
+          " }, async (vu) => {" +
+          nl +
+          "});"
+        : section === "headers"
+          ? "export const " + id + " = { Accept: " + q("*/*") + " };"
+          : (typed
+              ? ""
+              : "import type { VU } from " + q("breaktest") + ";" + nl + nl) +
+            "export async function " +
+            id +
+            "(vu: VU) {}";
+    changes.push(
+      valid(file, before, (before ? before + nl : "") + content + nl),
+    );
+    link("./" + file.replace(/\.ts$/, ""));
+  }
+  if (config !== next) changes.push(valid("", config, next));
+  return changes;
+}
+
+export function deleteEntity(sources: Sources, node: OutlineNode): Patch[] {
+  const file = node.file ?? "",
+    source = sources[file],
+    root = parseSource(source, file);
+  const row = typescriptOutline(source, file).outline.find(
+    (n) =>
+      n.kind === node.kind &&
+      n.label === node.label &&
+      n.path.join("/") === node.path.join("/"),
+  ) as TypeScriptNode | undefined;
+  if (!row) throw new Error("The source changed. Select the element again.");
+  let { start, end } = row.source;
+  const uses: string[] = [];
+  const exported = node.kind === "flow" ? row.detail : node.label;
+  for (const [path, text] of Object.entries(sources)) {
+    const tree = parseSource(text, path);
+    function visit(n: ts.Node) {
+      if (path === file && n.getStart(tree) >= start && n.end <= end) return;
+      if (
+        ts.isImportDeclaration(n) &&
+        ts.isStringLiteral(n.moduleSpecifier) &&
+        n.importClause
+      ) {
+        const components = path.split("/").slice(0, -1);
+        for (const part of n.moduleSpecifier.text.split("/")) {
+          if (part === "..") components.pop();
+          else if (part !== ".") components.push(part);
+        }
+        if (
+          components.join("/").replace(/\.ts$/, "") ===
+          file.replace(/\.ts$/, "")
+        ) {
+          const bindings = n.importClause.namedBindings;
+          if (
+            (exported === "default" && n.importClause.name) ||
+            (bindings &&
+              (ts.isNamespaceImport(bindings) ||
+                bindings.elements.some(
+                  (e) => (e.propertyName ?? e.name).text === exported,
+                )))
+          )
+            mark(n);
+        }
+      }
+      if (
+        (ts.isIdentifier(n) || ts.isStringLiteralLike(n)) &&
+        n.text === exported &&
+        !["default"].includes(exported)
+      ) {
+        if (
+          ts.isPropertyAssignment(n.parent) &&
+          n === n.parent.name &&
+          node.kind !== "headerProfile"
+        )
+          return;
+        mark(n);
+      }
+      ts.forEachChild(n, visit);
+    }
+    function mark(n: ts.Node) {
+      uses.push(
+        (path || "breaktest.config.ts") +
+          ":" +
+          (tree.getLineAndCharacterOfPosition(n.getStart(tree)).line + 1),
+      );
+    }
+    visit(tree);
+  }
+  if (uses.length)
+    throw new Error("Still used at " + [...new Set(uses)].join(", "));
+  if (node.kind === "test" || node.kind === "profile") {
+    const container = collection(
+      root,
+      node.kind === "test" ? "tests" : "profiles",
+    );
+    const comma = container
+      .getChildren(root)
+      .flatMap((n) => n.getChildren(root))
+      .filter((n) => n.kind === ts.SyntaxKind.CommaToken);
+    const pos = comma.find((n) => n.getStart(root) >= end);
+    const token = pos ?? comma.at(-1);
+    const rest = source.slice(0, start) + source.slice(end);
+    if (token) {
+      const i = token.getStart(root) - (pos ? end - start : 0);
+      return [valid(file, source, rest.slice(0, i) + rest.slice(i + 1))];
+    }
+  }
+  return [valid(file, source, source.slice(0, start) + source.slice(end))];
+}
