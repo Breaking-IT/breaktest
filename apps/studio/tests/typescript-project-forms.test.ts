@@ -58,7 +58,8 @@ test("a flow is read as name, error handling and profile; its code is left to th
   assert.deepEqual(item, { name: "Login", onError: "continue" });
   assert.match(model.notes.join(" "), /`state`, `setup` are code/);
   assert.deepEqual(data(source, "flow", "Browse").item, { name: "Browse", profile: "staging" });
-  assert.deepEqual(parse(model.plan!), { profiles: { dev: { default: true }, staging: {} } });
+  // The profiles with their settings written as data; computed ones as their code.
+  assert.deepEqual(parse(model.plan!), { profiles: { dev: { default: true, http: { baseUrl: "https://dev.example" }, headers: { "x-env": "dev" }, variables: { user: '${secret("USER")}' } }, staging: { http: { baseUrl: "https://staging.example" } } } });
 });
 
 test("a flow form edit changes only that member and leaves state, setup and layout", () => {
