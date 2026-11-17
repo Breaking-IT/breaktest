@@ -1,17 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parse } from 'yaml';
 import { addProfileFile, removeProfileFile, setCsvOption, setFilePath, freeName, previewRows, isValueFile, dataFiles, newDataFile } from '../src/lib/profile-edit.ts';
 
 // A profile's form model, as the profile form edits it (typescript-forms.ts).
-const plan = `profiles:
-  local:
-    default: true # the laptop
-    files:
-      - data/users.csv
-`;
+const plan: any = { profiles: { local: { default: true, files: ['data/users.csv'] } } };
 const local = ['profiles', 'local'];
-const files = (text: string) => parse(text).profiles.local.files;
+const files = (data: any) => data.profiles.local.files;
 
 test('files are added once and the list goes when its last file does', () => {
   const added = addProfileFile(plan, local, 'data/values.json');
@@ -21,18 +15,18 @@ test('files are added once and the list goes when its last file does', () => {
   assert.deepEqual(files(addProfileFile(plan, local, 'data/rows.tsv')), ['data/users.csv', { file: 'data/rows.tsv' }]);
   const tsv = setCsvOption(addProfileFile(plan, local, 'data/rows.tsv'), local, 1, 'delimiter', '\\t');
   assert.deepEqual(files(setCsvOption(tsv, local, 1, 'delimiter', '')), ['data/users.csv', { file: 'data/rows.tsv' }]);
-  assert.deepEqual(files(addProfileFile('profiles:\n  local: {}\n', local, 'a.csv')), ['a.csv']);
-  const removed = removeProfileFile(plan, local, 0);
-  assert.equal('files' in parse(removed).profiles.local, false);
-  assert.match(removed, /# the laptop/);
+  assert.deepEqual(files(addProfileFile({ profiles: { local: {} } }, local, 'a.csv')), ['a.csv']);
+  const removed: any = removeProfileFile(plan, local, 0);
+  assert.equal('files' in removed.profiles.local, false);
+  assert.deepEqual(removed.profiles.local, { default: true });
+  assert.deepEqual(files(plan), ['data/users.csv']);
 });
 
 test('a CSV option turns the path into an entry with options, and back when none is left', () => {
-  let text = setCsvOption(plan, local, 0, 'sharing', 'user');
+  let text: any = setCsvOption(plan, local, 0, 'sharing', 'user');
   assert.deepEqual(files(text), [{ file: 'data/users.csv', sharing: 'user' }]);
   text = setCsvOption(text, local, 0, 'variables', 'email, password,');
   assert.deepEqual(files(text)[0].variables, ['email', 'password']);
-  assert.match(text, /variables: \[email, password\]/);
   text = setCsvOption(text, local, 0, 'header', false);
   assert.equal(files(text)[0].header, false);
   text = setCsvOption(text, local, 0, 'seed', '42');

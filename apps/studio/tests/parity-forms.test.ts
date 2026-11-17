@@ -1,18 +1,18 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {parseDocument} from 'yaml';
 import {schemaAt, schemaVariants, formVariants, variantIndex, fieldValue, editFormValue, addFormItem, renameFormKey, arrayItemSeed} from '../src/lib/form-schema.ts';
 const path=['flows','browse','steps',0,'request'];
 
-test('form changes retain comments, unknown properties and string types',()=>{
-  const source=`# Plan\nflows:\n  browse:\n    steps:\n      - request:\n          path: /items # endpoint\n          report: always # reporting\n          extract:\n            token: {regex: 'token=(.*)', default: '', required: false}\n          futureSetting: {nested: [1, two]}\n`;
-  let next=editFormValue(source,[...path,'report'],'onError');
+test('form changes retain unknown properties, key order and string types',()=>{
+  const source:any={flows:{browse:{steps:[{request:{path:'/items',report:'always',extract:{token:{regex:'token=(.*)',default:'',required:false}},futureSetting:{nested:[1,'two']}}}]}}};
+  let next:any=editFormValue(source,[...path,'report'],'onError');
   next=editFormValue(next,[...path,'extract','token','default'],'001');
-  assert.match(next, /report: onError # reporting/);
-  assert.match(next, /# endpoint/);
-  const request=parseDocument(next).toJS().flows.browse.steps[0].request;
+  const request=next.flows.browse.steps[0].request;
+  assert.equal(request.report,'onError');
+  assert.deepEqual(Object.keys(request),['path','report','extract','futureSetting']);
   assert.equal(request.extract.token.default,'001');
   assert.deepEqual(request.futureSetting,{nested:[1,'two']});
+  assert.equal(source.flows.browse.steps[0].request.report,'always','the model edited is not changed');
   assert.equal(fieldValue('false',schemaAt([...path,'extract','token','default'])),'false');
   assert.equal(fieldValue('000',schemaAt(['flows','browse','steps',0,'counter','format'])),'000');
   assert.equal(fieldValue('12',schemaAt(['profiles','local','http','maxConnectionsPerHost'])),12);
@@ -37,22 +37,26 @@ test('forms find nested schemas for all parity controls and structured values',(
 });
 
 test('legacy extractor fields migrate individually without duplicate aliases',()=>{
-  const source='flows: {browse: {steps: [{request: {path: /, extract: {id: {regex: "(.*)", match: all, source: responseHeaders}}}}]}}';
+  const source={flows:{browse:{steps:[{request:{path:'/',extract:{id:{regex:'(.*)',match:'all',source:'responseHeaders'}}}}]}}};
   const which=editFormValue(source,[...path,'extract','id','which'],'random');
-  const from=editFormValue(which,[...path,'extract','id','from'],{variable:'page'});
-  const extract=parseDocument(from).toJS().flows.browse.steps[0].request.extract.id;
+  const from:any=editFormValue(which,[...path,'extract','id','from'],{variable:'page'});
+  const extract=from.flows.browse.steps[0].request.extract.id;
   assert.deepEqual(extract,{regex:'(.*)',which:'random',from:{variable:'page'}});
 });
 
-test('nested lists and map renames preserve sibling checks and comments',()=>{
-  const source=`flows:\n  browse:\n    steps:\n      - request:\n          path: /\n          extract:\n            token: # token comment\n              regex: abc\n          assert:\n            - status: [200, 3xx] # acceptable statuses\n            - not: {contains: error}\n`;
-  let next=renameFormKey(source,[...path,'extract'],'token','csrf');
+test('nested lists and map renames preserve sibling checks and key order',()=>{
+  const source={flows:{browse:{steps:[{request:{path:'/',extract:{first:{regex:'x'},token:{regex:'abc'},last:{regex:'y'}},assert:[{status:[200,'3xx']},{not:{contains:'error'}}]}}]}}};
+  let next:any=renameFormKey(source,[...path,'extract'],'token','csrf');
   next=addFormItem(next,[...path,'assert'],{size:{max:'2MB'}});
   next=editFormValue(next,[...path,'assert',1,'not','contains'],'fatal');
-  const checks=parseDocument(next).toJS().flows.browse.steps[0].request.assert;
-  assert.deepEqual(checks,[{status:[200,'3xx']},{not:{contains:'fatal'}},{size:{max:'2MB'}}]);
-  assert.match(next, /# acceptable statuses/); assert.match(next, /# token comment/);
-  assert.throws(()=>renameFormKey('values: {one: 1, two: 2}',['values'],'one','two'),/already exists/);
+  const request=next.flows.browse.steps[0].request;
+  assert.deepEqual(request.assert,[{status:[200,'3xx']},{not:{contains:'fatal'}},{size:{max:'2MB'}}]);
+  assert.deepEqual(request.extract,{first:{regex:'x'},csrf:{regex:'abc'},last:{regex:'y'}});
+  assert.deepEqual(Object.keys(request.extract),['first','csrf','last']);
+  assert.throws(()=>renameFormKey({values:{one:1,two:2}},['values'],'one','two'),/already exists/);
+  assert.throws(()=>renameFormKey({values:{one:1}},['values'],'one',' '),/nonempty/);
+  // A name every object has through its prototype is free.
+  assert.deepEqual(renameFormKey({values:{one:1}},['values'],'one','toString'),{values:{toString:1}});
 });
 
 test('a new item of a step list starts as a request to /',()=>{
@@ -81,11 +85,10 @@ test('the parallel limit has no default value (every branch at once) and is writ
   const {formDefault}=await import('../src/lib/form-schema.ts');
   const at=['flows','browse','steps',0,'parallel','maxConcurrency'];
   assert.equal(formDefault(at,schemaAt(at)),undefined);
-  const source='flows:\n  browse:\n    steps:\n      - parallel:\n          steps: []\n';
-  assert.doesNotMatch(source,/maxConcurrency/);
-  const set=editFormValue(source,at,4);
-  assert.equal(parseDocument(set).toJS().flows.browse.steps[0].parallel.maxConcurrency,4);
-  assert.doesNotMatch(editFormValue(set,at,undefined,true),/maxConcurrency/);
+  const source={flows:{browse:{steps:[{parallel:{steps:[]}}]}}};
+  const set:any=editFormValue(source,at,4);
+  assert.equal(set.flows.browse.steps[0].parallel.maxConcurrency,4);
+  assert.deepEqual(editFormValue(set,at,undefined,true),source);
 });
 
 test('a step at the top of a form model gets the same forms as one inside a flow',()=>{

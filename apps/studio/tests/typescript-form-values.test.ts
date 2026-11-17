@@ -2,18 +2,16 @@
 // a template literal, `${vu.vars.name}` is a variable and `$${` is a `${` of the text itself.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parse, parseDocument } from "yaml";
 import { typescriptOutline } from "../src/lib/typescript-plan.ts";
 import { applyForm, formModel, type FormProject } from "../src/lib/typescript-forms.ts";
 
 const all = (nodes: any[]): any[] => nodes.flatMap((n) => [n, ...all(n.children)]);
 const pick = (text: string, label: string) => all(typescriptOutline(text).outline).find((n) => n.label === label);
-const fields = (text: string, label: string, project: FormProject = {}) => { const model = formModel(text, pick(text, label), project)!; const item = parse(model.yaml).flows.flow.steps[0]; return model.kind === "think" ? item : item[model.kind]; };
+const fields = (text: string, label: string, project: FormProject = {}) => { const model = formModel(text, pick(text, label), project)!; const item = (model.data as any).flows.flow.steps[0]; return model.kind === "think" ? item : item[model.kind]; };
 function edit(text: string, label: string, change: (fields: any) => void, project: FormProject = {}): string {
-  const node = pick(text, label), model = formModel(text, node, project)!, plan = parse(model.yaml), item = plan.flows.flow.steps[0];
+  const node = pick(text, label), model = formModel(text, node, project)!, plan: any = structuredClone(model.data), item = plan.flows.flow.steps[0];
   change(model.kind === "think" ? item : item[model.kind]);
-  const doc = parseDocument(model.yaml); doc.setIn(["flows", "flow", "steps", 0], item);
-  return applyForm(text, text, node, doc.toString(), project);
+  return applyForm(text, text, node, plan, project);
 }
 const flowOf = (call: string) => `import { flow } from "breaktest";
 const common = { "user-agent": "bt" };

@@ -1,18 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parse } from 'yaml';
 import { setValue, addEntry, addStage, limitOf, loadSeries, modelSwitchLoses, pacingOf, parseDuration, parseRate, removeStage, setLimit, setModel, setPacing, setStageField, stack, stagesOf, valueAt } from '../src/lib/load-model.ts';
 
-const plan = `version: 3
-name: Shop
-tests:
-  load:
-    duration: 10m
-    flows:
-      - flow: browse # the main flow
-`;
+// A test's form model (typescript-forms.ts), as the test screen edits it.
+const plan: any = { version: 3, name: 'Shop', tests: { load: { duration: '10m', flows: [{ flow: 'browse' }] } } };
+const original = structuredClone(plan);
 const entry = ['tests', 'load', 'flows', 0];
-const at = (text: string) => parse(text).tests.load.flows[0];
+const at = (data: any) => data.tests.load.flows[0];
 
 test('durations and rates read as the engine reads them', () => {
   assert.equal(parseDuration('1m30s'), 90);
@@ -30,8 +24,8 @@ test('a closed entry without stages shows its one default user, and the first ed
   assert.deepEqual(stagesOf(at(plan)), { stages: [{}], written: false });
   const users = setStageField(plan, entry, 0, 'users', '25');
   assert.deepEqual(at(users).stages, [{ users: 25 }]);
-  assert.match(users, /# the main flow/);
-  assert.match(users, /- \{users: 25\}/);
+  // An edit is a new model: the one it was made from stays as it was.
+  assert.deepEqual(plan, original);
   const added = addStage(plan, entry);
   assert.deepEqual(at(added).stages, [{ users: 1 }, { users: 10, ramp: '1m' }]);
   const hold = setStageField(added, entry, 0, 'hold', '2m');
@@ -55,7 +49,6 @@ test('switching the model keeps only what that model reads; closed is not writte
   text = setModel(text, entry, 'open');
   assert.deepEqual(at(text), { flow: 'browse', model: 'open', stages: [{ rate: 1 }] });
   assert.deepEqual(Object.keys(at(text)), ['flow', 'model', 'stages']);
-  assert.match(text, /- \{rate: 1\}/);
   text = addStage(text, entry);
   assert.deepEqual(at(text).stages[1], { rampTo: 2, ramp: '1m' });
   assert.throws(() => removeStage(setModel(plan, entry, 'open'), entry, 0), /needs a stage/);
@@ -94,21 +87,22 @@ test('pacing is written in its shortest form', () => {
 test('a flow entry is added to a test, and the list is created when missing', () => {
   const added = addEntry(plan, ['tests', 'load'], 'checkout');
   assert.equal(added.index, 1);
-  assert.deepEqual(parse(added.text).tests.load.flows[1], { flow: 'checkout' });
-  const fresh = addEntry('tests:\n  t:\n    duration: 1m\n', ['tests', 't'], 'a');
-  assert.deepEqual(parse(fresh.text).tests.t.flows, [{ flow: 'a' }]);
+  assert.deepEqual((added.data as any).tests.load.flows[1], { flow: 'checkout' });
+  const fresh = addEntry({ tests: { t: { duration: '1m' } } }, ['tests', 't'], 'a');
+  assert.deepEqual((fresh.data as any).tests.t.flows, [{ flow: 'a' }]);
   // Results tell entries apart by name: a second entry of a flow gets its own.
-  const twice = addEntry(addEntry(plan, ['tests', 'load'], 'browse', 'Browse').text, ['tests', 'load'], 'browse', 'Browse');
-  assert.deepEqual(parse(twice.text).tests.load.flows.slice(1), [{ flow: 'browse', name: 'Browse 2' }, { flow: 'browse', name: 'Browse 3' }]);
-  assert.match(addEntry('tests:\n  t:\n    duration: 1m\n    flows: []\n', ['tests', 't'], 'a').text, /flows:\n {6}- \{flow: a\}/);
+  const twice = addEntry(addEntry(plan, ['tests', 'load'], 'browse', 'Browse').data, ['tests', 'load'], 'browse', 'Browse');
+  assert.deepEqual((twice.data as any).tests.load.flows.slice(1), [{ flow: 'browse', name: 'Browse 2' }, { flow: 'browse', name: 'Browse 3' }]);
+  const empty = addEntry({ tests: { t: { duration: '1m', flows: [] } } }, ['tests', 't'], 'a');
+  assert.deepEqual(empty, { data: { tests: { t: { duration: '1m', flows: [{ flow: 'a' }] } } }, index: 0 });
 });
 
 test('keys the test screen adds go to their place in the entry and the test', () => {
-  let text = 'tests:\n  load:\n    duration: 10m\n    flows:\n      - flow: browse\n        stages: [{users: 2}]\n        arrivals: random\n';
+  let text: any = { tests: { load: { duration: '10m', flows: [{ flow: 'browse', stages: [{ users: 2 }], arrivals: 'random' }] } } };
   text = setPacing(setLimit(text, entry, 'loops'), entry, 'fixed', '5s');
   assert.deepEqual(Object.keys(at(text)), ['flow', 'stages', 'loops', 'pacing', 'arrivals']);
   text = setValue(text, ['tests', 'load', 'profile'], 'acc');
-  assert.deepEqual(Object.keys(parse(text).tests.load), ['duration', 'profile', 'flows']);
+  assert.deepEqual(Object.keys(text.tests.load), ['duration', 'profile', 'flows']);
   assert.deepEqual(Object.keys(at(setValue(text, [...entry, 'name'], 'Shoppers'))).slice(0, 2), ['flow', 'name']);
 });
 
@@ -158,7 +152,7 @@ test('rates are read as the engine reads them', () => {
   // Units the engine does not know, a count of 0 or less with a unit, and no number at all.
   for (const text of ['6/minute', '6/2m', '6/second', '1/hour', '6/ms', '-1/s', '-2', 'fast', '6/', '/s', 'inf/s', -1]) assert.equal(parseRate(text), null, String(text));
   // What the engine rejects is not written.
-  const open = 'tests:\n  load:\n    duration: 10m\n    flows:\n      - flow: browse\n        model: open\n        stages:\n          - {rate: 1}\n';
+  const open = { tests: { load: { duration: '10m', flows: [{ flow: 'browse', model: 'open', stages: [{ rate: 1 }] }] } } };
   assert.throws(() => setStageField(open, entry, 0, 'rate', '6/minute'), /s, sec, m, min or h/);
   assert.equal(at(setStageField(open, entry, 0, 'rate', '6/min')).stages[0].rate, '6/min');
 });

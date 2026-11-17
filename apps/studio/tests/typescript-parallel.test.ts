@@ -1,6 +1,5 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parse, parseDocument } from "yaml";
 import { typescriptOutline, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, moveTypeScriptStep, extractTypeScriptTransaction, editTypeScriptProperty, nodeFrom } from "../src/lib/typescript-plan.ts";
 import { formModel, applyForm } from "../src/lib/typescript-forms.ts";
 import { createTsService, virtualName } from "../src/lib/ts-service.ts";
@@ -45,11 +44,10 @@ test("a request written in a parallel array is a step of the outline, beside cal
 test("forms read and edit a request written in the array as any request", () => {
   const model = formModel(source, pick(source, "GET /api/config"))!;
   assert.equal(model.kind, "request");
-  const node = pick(source, "GET /api/config"), plan = parse(model.yaml), item = plan.flows.flow.steps[0];
+  const node = pick(source, "GET /api/config"), plan = structuredClone(model.data) as any, item = plan.flows.flow.steps[0];
   assert.deepEqual(item.request, { path: "/api/config", id: "api-config", useHeaders: ["api"] });
   item.request.name = "Config";
-  const doc = parseDocument(model.yaml); doc.setIn(["flows", "flow", "steps", 0], item);
-  const renamed = applyForm(source, source, node, doc.toString());
+  const renamed = applyForm(source, source, node, plan);
   clean(renamed);
   assert.equal(renamed, source.replace('vu.get("/api/config", { id: "api-config",', 'vu.get("/api/config", { name: "Config", id: "api-config",'));
   const property = editTypeScriptProperty(source, source, pick(source, "Menu"), "name", '"Navigation"');

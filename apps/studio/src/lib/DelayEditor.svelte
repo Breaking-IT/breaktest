@@ -1,13 +1,10 @@
 <script lang="ts">
-  import {parseDocument} from 'yaml';
-  import { parsed } from './yaml-cache.ts';
-  import { writeYaml } from "./yaml-write.ts";
+  import { deleteIn, getIn, setIn, type Json } from './form-value';
   import Dropdown from './Dropdown.svelte';
-  let {text,path,label,onEdit,optional=false}:{text:string;path:(string|number)[];label:string;onEdit:(text:string)=>void;optional?:boolean}=$props();
-  const value=$derived(parsed(text).getIn(path));
-  const plain=$derived(value&&typeof value==='object'&&'toJSON' in value?(value as any).toJSON():value);
+  let {data,path,label,onEdit,optional=false}:{data:Json;path:(string|number)[];label:string;onEdit:(data:Json)=>void;optional?:boolean}=$props();
+  const plain:any=$derived(getIn(data,path));
   const mode=$derived(plain==null?'none':typeof plain==='string'?'fixed':plain.random?'random':plain.gaussian?'gaussian':'fixed');
-  function change(next:unknown){const doc=parseDocument(text);if(next==null)doc.deleteIn(path);else doc.setIn(path,doc.createNode(next));onEdit(writeYaml(doc));}
+  function change(next:unknown){onEdit(next==null?deleteIn(data,path):setIn(data,path,next));}
 </script>
 <section class="delay-editor"><h4>{label}</h4>
 <label>Mode<Dropdown aria-label={`${label} mode`} value={mode} unset={mode==='none'} onchange={v=>change(v==='none'?null:v==='fixed'?'1s':{[v]:{min:'1s',max:'3s'}})} options={[...(optional?[{value:'none',label:'Disabled'}]:[]),{value:'fixed',label:'Fixed'},{value:'random',label:'Random',hint:'uniform between min and max'},{value:'gaussian',label:'Gaussian',hint:'normal around the middle'}]}/></label>
