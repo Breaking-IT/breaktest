@@ -768,7 +768,7 @@ impl Emitter<'_> {
                     let single = child.as_object().and_then(|m| m.get("request")).filter(|_| child.get("enabled").is_none());
                     let (notes, pending) = (self.notes.borrow().len(), self.pending.borrow().len());
                     match single.map(|request| self.request(request)).transpose()? {
-                        Some(request) if request.prelude.is_empty() => line(out, depth + 1, &format!("{},", request.call(depth + 1, 0))),
+                        Some(request) if request.prelude.is_empty() => line(out, depth + 1, &format!("{},", request.parallel_call(depth + 1))),
                         _ => {
                             // Written again below, as a callback: noted once.
                             self.notes.borrow_mut().truncate(notes);
@@ -1209,6 +1209,14 @@ impl Request {
             None => format!("{})", self.head),
         }
     }
+    /// A direct parallel branch is easiest to scan as one request per line. Multiline
+    /// code (such as an after hook) still needs the ordinary structured layout.
+    fn parallel_call(&self, depth: usize) -> String {
+        if let Some(options) = self.options.as_ref().and_then(Code::flat) {
+            return format!("{}, {options})", self.head);
+        }
+        self.call(depth, 0)
+    }
     fn statement(&self, out: &mut String, depth: usize) {
         for pre in &self.prelude {
             match pre {
@@ -1548,10 +1556,7 @@ mod tests {
         let output = emit(&source).unwrap();
         let expected = r#"        await vu.parallel([
             vu.get("/api/config", { id: "api-config", headers: { "accept": "*/*" } }),
-            vu.get("/assets/photos/a-rather-long-name-of-a-photo.jpg", {
-                id: "photos-a-rather-long-name",
-                headers: { "accept": "image/avif,image/webp,*/*", "referer": "https://shop.example/category/electronics" },
-            }),
+            vu.get("/assets/photos/a-rather-long-name-of-a-photo.jpg", { id: "photos-a-rather-long-name", headers: { "accept": "image/avif,image/webp,*/*", "referer": "https://shop.example/category/electronics" } }),
             async () => {
                 await vu.transaction("Inner", async () => {
                     await vu.get("/inner");

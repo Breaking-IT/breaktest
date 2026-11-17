@@ -48,6 +48,10 @@ export function fieldLabel(key: string): string {
   const labels: Record<string,string> = {in:'Input', not:'Negated checks', equals:'Equals', status:'HTTP status', contains:'Contains text', notContains:'Does not contain', regex:'Regular expression', jsonpath:'JSONPath', css:'CSS selector', xpath:'XPath', header:'Header', boundary:'Left / right boundaries', namespaces:'XML namespaces', fragment:'Return XML fragment', required:'Fail if no match', default:'Fallback value', compat:'Additional variable names', from:'Source', which:'Which match', as:'Variable', of:'Percent', for:'Duration', by:'Choose by', maxConnectionsPerHost:'Connections per host', response:'Retain response', report:'Record results', perUser:'Independent per user'};
   return labels[key] ?? key.replace(/([a-z0-9])([A-Z])/g, (_, a, b) => `${a} ${b.toLowerCase()}`).replace(/\b(url|http|csv|tls|dns|json|xml)\b/g, w => w.toUpperCase()).replace(/^./, c => c.toUpperCase());
 }
+export function propertyLabel(key: string, child: FormSchema): string {
+  if (key === "version" && [child, ...(child.anyOf ?? [])].some(s => s.$ref === "#/$defs/HttpVersion")) return "HTTP version";
+  return fieldLabel(key);
+}
 export function variantLabel(s: FormSchema): string {
   if(s.const !== undefined)return String(s.const);
   return (s.required?.length ? s.required.map(fieldLabel).join(' + ') : s.enum?.join(' / ') ?? [s.type].flat().filter(t=>t !== 'null').join(' / ')) || 'Value';

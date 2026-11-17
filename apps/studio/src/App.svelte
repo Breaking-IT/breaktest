@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick, untrack } from "svelte";
+  import { onDestroy, onMount, tick, untrack } from "svelte";
   import { timed, measure } from "./lib/perf";
   import { reconcile, outlineMemory } from "./lib/outline-edit";
   import { backend, isPreview, isDesktop, nodeKey, fileNodes, type FileEntry, type Backend, type Checked, type EngineEvent, type ImportNote, type JmxImported, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
@@ -36,6 +36,7 @@
   import { isTypeScript, toggleTypeScriptStep, moveTypeScriptStep, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, setDefaultTypeScriptProfile, duplicateTypeScriptProfile, extractTypeScriptTransaction, nodeFrom, nodeNear, locateTypeScriptCall, addTypeScriptResponseRule } from "./lib/typescript-plan";
   import Results from "./lib/Results.svelte";
   import ValidationPanel from "./lib/ValidationPanel.svelte";
+  import { ValidationDiffs } from "./lib/validation-diffs";
   import ValidationView from "./lib/ValidationView.svelte";
   import { eventLogLines, timestampLog } from "./lib/run-log";
   import { MAX_LOG_LINES, applyAction, emptyValidation, errorsNotice, planChangedSince, Host, isCommand, lightState, NO_PICK, onErrorPolicy, pickAfter, pickIn, Publisher, readOptions, SnapshotGate, storeOptions, windowTitle, type Action, type PickRef, type ValidationCommand, type LogEvent, type ValidationState } from "./lib/validation-state";
@@ -141,7 +142,29 @@
     }
   }
 
+  const responseDiffs = new ValidationDiffs();
+  onDestroy(() => responseDiffs.reset());
   function dispatch(action: Action) {
+    let before = action.type === "events" ? validation.samples.length : 0;
+    if (action.type === "reset" || action.type === "clear") responseDiffs.reset();
+    if (action.type === "replace") {
+      // Chat sends growing snapshots of the same validation. Keep finished and in-flight
+      // comparisons when the recorded and actual response inputs still match at each index.
+      const old = validation.samples;
+      if (validation.agent && old.length <= action.samples.length && old.every((item, i) => {
+        const fresh = action.samples[i];
+        if ("flow" in item || "flow" in fresh) return "flow" in item && "flow" in fresh && item.flow === fresh.flow;
+        return item.kind === fresh.kind && item.rec === fresh.rec && item.status === fresh.status
+          && item.responseHeaders === fresh.responseHeaders && item.responseBody === fresh.responseBody
+          && item.responseStats?.decodedBytes === fresh.responseStats?.decodedBytes;
+      })) {
+        before = old.length;
+        for (let i = 0; i < before; i++) {
+          const prev = old[i], fresh = action.samples[i];
+          if ("kind" in prev && "kind" in fresh && prev.responseDiff !== undefined) fresh.responseDiff = prev.responseDiff;
+        }
+      } else responseDiffs.reset();
+    }
     const run = validation.run;
     applyAction(validation, action);
     validationPick = pickAfter(validationPick, action, run, validation.run);
@@ -149,6 +172,17 @@
     if (validation.run !== run || action.type === "reset") editsAtRun = planEdits;
     // The detached window gets the results as light rows: their bodies stay here.
     if (replicaLive && host.session !== null) void validationLink?.send(publisher.actions(host.session, [action]));
+    if (api && plan && (action.type === "events" || action.type === "replace")) {
+      const project = plan, runId = validation.run;
+      const items: { index: number; sample: Sample }[] = [];
+      for (let index = before; index < validation.samples.length; index++) {
+        const sample = validation.samples[index];
+        if ("kind" in sample && sample.kind === "request" && sample.rec) items.push({ index, sample });
+      }
+      responseDiffs.add(api, project, items, values => {
+        if (plan === project) dispatch({ type: "responseDiff", run: runId, values });
+      });
+    }
   }
   // One snapshot at a time, however often the detached window asks.
   const snapshots = new SnapshotGate(() => {

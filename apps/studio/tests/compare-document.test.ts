@@ -144,3 +144,14 @@ test('two documents of about 2,000 lines are compared in a few milliseconds', ()
   assert.ok(all.ms < 250, `${all.ms.toFixed(1)} ms for ${all.lines} lines that all differ`);
   console.log(`# diff of ${few.lines} lines: ${few.ms.toFixed(1)} ms (a few changes), ${all.ms.toFixed(1)} ms (every item differs)`);
 });
+
+test('response diff percentage counts normalized lines and distinguishes unavailable bodies', async () => {
+  const {responseDiffPercent} = await import('../src/lib/compare-document.ts');
+  const rec = recording({}, {headers: [], body: {text: 'first\nsecond', size: 12}});
+  const actual = run({responseHeaders: '', responseBody: 'first\nsecond', responseStats: null});
+  assert.equal(responseDiffPercent(rec, actual), 0);
+  assert.ok(Math.abs(responseDiffPercent(rec, {...actual, responseBody:'first\nnew'})! - 100 / 3) < 0.00001);
+  assert.equal(responseDiffPercent(rec, {...actual, status: 404, responseBody:'third\nfourth'}), 100);
+  assert.equal(responseDiffPercent(rec, {...actual, responseBody:null}), null);
+  assert.equal(responseDiffPercent(recording({}, {body:{size:100,binary:true}}), actual), null);
+});
