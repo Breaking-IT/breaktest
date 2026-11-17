@@ -59,6 +59,7 @@ controlled run is active. Validate each implementation change before its measure
 
 ## Current evidence
 
+- On 2026-11-17 a call-site cache and removal of the always-on promise hook brought TypeScript to 80.7 µs/request steady, against 69.4 for YAML, 138.1 for Gatling, 202.7 for k6 and 178.0 for the JMeter fork in the four-tool harness (two runs each). In the Gatling harness the cheap HTTP steady case changed from +5.9% to −24% against Gatling. Five-pair acceptance runs and Linux are still open. See [call-site results](../benches/typescript/CALL-SITE-RESULTS.md).
 - Runtime cost reductions are implemented and contract-tested in `7b9660f`. The requested
   short retest shows **25.3% lower peak RSS**, but no CPU gain versus prior TS (+2.3%).
   New TS steady CPU remains **3.9% above Gatling** in two short pairs. These diagnostics

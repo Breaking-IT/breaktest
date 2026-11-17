@@ -38,7 +38,9 @@ Raw evidence is in `benches/typescript/results/2026-11-16-head-yaml-ab-{cheap,mi
 The optional hook/body/saturation series was interrupted to prioritize the fresh Gatling
 comparison; its partial results are retained and are not acceptance evidence.
 
-## 3. Gatling CPU gate — measured, not cleared across workloads
+## 3. Gatling CPU gate — two-pair comparison done, five-pair gate open
+
+On 2026-11-17 the Gatling harness (`benches/typescript/gatling_cpu.py`) compared TypeScript and Gatling in two measured pairs after a warmup pair. Steady CPU per request: mixed HTTPS 114.9 µs for TypeScript against 145.0 µs for Gatling; cheap HTTP 28.0 µs against 36.7 µs. This is two pairs, not the five-pair gate. See [call-site results](../../benches/typescript/CALL-SITE-RESULTS.md).
 
 On 2026-11-16 the user explicitly accepted **at least 20% lower CPU per successful request
 than Gatling** as the CPU criterion. This replaces YAML-relative CPU blockers; original
@@ -69,7 +71,14 @@ See [short results and implementation limits](../../benches/typescript/RUNTIME-Q
 The short controlled window has ended. Individual cost attribution remains unprofiled;
 these diagnostics do not clear Gate 2 or replace the longer acceptance measurements.
 
-## 4. Substantial-recording Studio gate — assigned to Claude
+## 4. Substantial-recording Studio gate — static and interactive parts pass, target validation open
+
+Status: the static and interactive parts pass on the real recording. See
+[STUDIO-GATE.md](STUDIO-GATE.md), third pass. The gate script
+(`apps/studio/tests/gate/typescript-gate.ts`) on the regenerated recording: 658 requests,
+0 parse diagnostics, rename of all 658 succeeds, 66 of 66 sampled moves succeed, 132 of 132
+response rules succeed, stale edit refused, comments kept. Validation against a target is
+still open; no target was contacted.
 
 Claude owns this gate and the inspector/outline changes in `apps/studio/**`, working in
 a separate worktree based on `codex/typescript-gate2-revision`. Codex owns engine,

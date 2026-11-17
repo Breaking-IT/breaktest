@@ -1,0 +1,82 @@
+{
+  "requestP99Ms": {
+    "yaml": {
+      "T1-asset01": 2.5170000000000003,
+      "T1-asset02": 2.527,
+      "T1-asset03": 2.526,
+      "T1-asset04": 2.622,
+      "T1-asset05": 2.481,
+      "T1-asset06": 2.747,
+      "T1-asset07": 2.6879999999999997,
+      "T1-asset08": 2.836,
+      "T1-asset09": 2.784,
+      "T1-asset10": 2.734,
+      "T1-large": 2.439,
+      "T1-small1k": 1.7850000000000001,
+      "T1-small4k": 1.976,
+      "T2-asset01": 2.68,
+      "T2-asset02": 2.673,
+      "T2-asset03": 2.678,
+      "T2-asset04": 2.769,
+      "T2-asset05": 2.6470000000000002,
+      "T2-asset06": 2.846,
+      "T2-asset07": 2.79,
+      "T2-asset08": 2.942,
+      "T2-asset09": 2.8890000000000002,
+      "T2-asset10": 2.86,
+      "T2-large": 1.9700000000000002,
+      "T2-small1k": 1.9529999999999998,
+      "T2-small4k": 1.9335
+    },
+    "typescript": {
+      "T1-asset01": 2.511,
+      "T1-asset02": 2.534,
+      "T1-asset03": 2.561,
+      "T1-asset04": 2.719,
+      "T1-asset05": 2.5140000000000002,
+      "T1-asset06": 2.818,
+      "T1-asset07": 2.7329999999999997,
+      "T1-asset08": 2.885,
+      "T1-asset09": 2.847,
+      "T1-asset10": 2.809,
+      "T1-large": 2.463,
+      "T1-small1k": 1.855,
+      "T1-small4k": 2.041,
+      "T2-asset01": 2.622,
+      "T2-asset02": 2.66,
+      "T2-asset03": 2.668,
+      "T2-asset04": 2.786,
+      "T2-asset05": 2.613,
+      "T2-asset06": 2.875,
+      "T2-asset07": 2.802,
+      "T2-asset08": 2.9000000000000004,
+      "T2-asset09": 2.8810000000000002,
+      "T2-asset10": 2.833,
+      "T2-large": 2.013,
+      "T2-small1k": 1.9125,
+      "T2-small4k": 1.9609999999999999
+    }
+  },
+  "medians": {
+    "yaml": {
+      "cpuUsPerRequest": 102.46178532017163,
+      "averageRssMiB": 458.364235696906,
+      "peakRssMiB": 488.046875,
+      "requests": 453908.0
+    },
+    "typescript": {
+      "cpuUsPerRequest": 120.03087321362088,
+      "averageRssMiB": 545.2732937116564,
+      "peakRssMiB": 647.375,
+      "requests": 453921.0
+    }
+  },
+  "relativePercent": {
+    "cpuUsPerRequest": 17.146966391957275,
+    "averageRssMiB": 18.960697900570732,
+    "peakRssMiB": 32.646070113654545,
+    "requests": 0.0028640164967397297
+  },
+  "comparisonMode": "frontend-ab",
+  "relativePercentDefinition": "100 * (typescript / yaml - 1)"
+}
