@@ -90,6 +90,15 @@ pub fn prepare(path: &Path) -> Result<Project, Vec<Diagnostic>> {
     prepare_buffers(path, Buffers::new())
 }
 
+/// Whether `code` is valid TypeScript syntax: an expression, or else statements as the body of
+/// an async function. Code generators use it to keep what does not parse out of a module.
+pub fn parses(code: &str, expression: bool) -> bool {
+    let source = if expression { format!("(\n{code}\n);") } else { format!("async function __check() {{\n{code}\n}}") };
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, &source, SourceType::ts()).parse();
+    parsed.diagnostics.is_empty()
+}
+
 pub fn prepare_buffers(path: &Path, buffers: Buffers) -> Result<Project, Vec<Diagnostic>> {
     let entry = if path.is_dir() {
         path.join(MANIFEST)

@@ -77,7 +77,9 @@ fn a_classic_plan_becomes_a_plan_that_checks_clean() {
     // JMeter applies a timer to every sampler in its scope, the Flow Control Action included.
     assert_eq!(text.matches(r#"{"think":"250ms"}"#).count(), 10, "one pause before each of the 9 requests and the pause action\n{plan:#}");
     assert_eq!(flow["steps"][1]["transaction"]["name"], "Open shop");
-    assert!(!text.contains("Old page"), "{plan:#}");
+    // A disabled sampler sends nothing; the TypeScript says where it stood.
+    assert_eq!(text.matches("Old page").count(), 1, "{plan:#}");
+    assert!(text.contains(r#"{"enabled":false,"group":{"name":"HTTPSamplerProxy \"Old page\", disabled","steps":[]}}"#), "{plan:#}");
 
     // Requests: tables where they send the same bytes, raw text where they would not.
     assert!(request("Search")["path"] == "/search" && request("Search")["query"] == json!({"q": "red shoes", "page": "1"}), "{plan:#}");
@@ -116,7 +118,8 @@ fn a_classic_plan_becomes_a_plan_that_checks_clean() {
     // "Start next loop" is a flow's default `onError: stop`, which is not written.
     assert_eq!(plan["tests"], json!({"load": {"duration": "1h", "flows": [{"flow": "shop_users", "stages": [{"users": 5, "ramp": "10s"}], "loops": 3, "newUserEachIteration": true, "maxRate": "60/min"}]}}));
     lacks("onError");
-    lacks("enabled");
+    // The disabled sampler, and the UDP sampler and the unknown element, which are not converted.
+    assert_eq!(text.matches("\"enabled\"").count(), 3, "{plan:#}");
     // A name is written only where it says more than the path.
     assert!(home["name"] == "Home" && home["path"] == "/", "{plan:#}");
 
@@ -281,10 +284,9 @@ fn a_jmx_opened_in_the_studio_converts_into_a_new_folder_beside_it() {
     let original = std::fs::read(&source).unwrap();
     let first = bt_import::folder_beside(&source);
     assert_eq!(first, dir.join("Shop test-plan"));
-    // The classic plan has steps a TypeScript project cannot take yet: nothing is written.
-    assert!(bt_import::import_typescript(&source, &first).err().unwrap().contains("manual TypeScript conversion"));
-    assert!(!first.exists());
-    std::fs::create_dir_all(&first).unwrap();
+    // What TypeScript cannot say as the JMX did is marked in the project, not refused.
+    let imported = bt_import::import_typescript(&source, &first).unwrap();
+    assert!(first.join("breaktest.config.ts").is_file() && !imported.report.manual.is_empty());
     // Opening it again never overwrites the earlier conversion, which may have been edited.
     assert_eq!(bt_import::folder_beside(&source), dir.join("Shop test-plan-2"));
     assert_eq!(std::fs::read(&source).unwrap(), original, "the JMX is left as it was");

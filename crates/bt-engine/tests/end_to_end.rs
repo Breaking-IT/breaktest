@@ -145,9 +145,8 @@ fn duration_pacing_and_open_model_hold_their_rate() {
     let arrive = common::flow("await vu.get('/api/home', {name: 'Arrive'});");
     let test = json!({"duration": "2s", "flows": [{"flow": "ping", "pacing": "100ms", "stages": [{"users": 5}]}, {"flow": "arrive", "model": "open", "stages": [{"rate": "20/s"}]}]});
     let summary = run("rates", &common::plan(&server(), &[("ping", ping), ("arrive", arrive)], test), options());
-    // A request still in flight when the duration ends may be cancelled with its flow's scope.
-    assert!(common::reasons(&summary).iter().all(|r| r.contains("canceled when flow scope closed")), "{summary}");
-    assert!(summary.errors() <= 1, "{summary}");
+    // A request still in flight when the duration ends is interrupted, not failed.
+    assert_eq!(summary.errors(), 0, "{summary}");
     // 5 users, one request per 100 ms for 2 s: about 100. 20 arrivals a second for 2 s: about 40.
     let (pings, _) = count(&summary, Kind::Request, "Ping");
     let (arrivals, _) = count(&summary, Kind::Request, "Arrive");

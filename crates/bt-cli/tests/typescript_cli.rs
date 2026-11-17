@@ -642,3 +642,37 @@ export default flow({{ name: "f" }}, async (vu) => {{
         eprintln!("apps/studio/node_modules/typescript is missing: the compiler check is skipped");
     }
 }
+
+/// A JMX with a JSR223 sampler and pre- and post-processor scripts imports into a project that
+/// runs: the untranslated sampler fails as a transaction named after it, with an error that says
+/// what to translate, and the rest of the flow runs, the requests around the scripts included.
+#[test]
+fn an_imported_untranslated_script_sampler_fails_as_its_transaction_and_the_rest_runs() {
+    let f = Fixture::new();
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../bt-import/tests/fixtures");
+    let (host, port) = f.base.trim_start_matches("http://").split_once(':').unwrap();
+    let jmx = std::fs::read_to_string(fixtures.join("untranslated.jmx")).unwrap().replace(">untranslated.test<", &format!(">{host}<")).replace(">8080<", &format!(">{port}<"));
+    f.write("untranslated.jmx", &jmx);
+    std::fs::copy(fixtures.join("customers.csv"), f.dir.join("customers.csv")).unwrap();
+    let imported = f.bt(&["import-jmx", "untranslated.jmx", "--out", "project"]);
+    assert!(imported.status.success(), "{}", String::from_utf8_lossy(&imported.stderr));
+    let source = std::fs::read_to_string(f.dir.join("project/breaktest.config.ts")).unwrap();
+    assert!(source.contains("TODO(bt import): translate the JSR223 sampler \"Compute totals\""), "{source}");
+    let output = f.bt(&["--format", "json", "validate", "project"]);
+    let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    // The requests pass; the sampler's transaction fails, and the log says what to translate.
+    assert!(output.status.success(), "{stderr}\n{stdout}");
+    let s = summary(&output);
+    assert_eq!((s["requests"].as_u64(), s["errors"].as_u64()), (Some(4), Some(0)), "{s}");
+    assert!(stderr.contains("not translated: the JSR223 sampler \"Compute totals\" (groovy, 4 lines) from scripts/compute_totals-"), "{stderr}");
+    let samples: Vec<serde_json::Value> = stdout.lines().filter_map(|l| serde_json::from_str(l).ok()).filter(|e: &serde_json::Value| e["type"] == "sample").collect();
+    let sample = |name: &str| samples.iter().find(|e| e["name"] == name).unwrap_or_else(|| panic!("{name} in {samples:?}"));
+    assert_eq!((sample("Compute totals")["kind"].as_str(), sample("Compute totals")["ok"].as_bool()), (Some("transaction"), Some(false)));
+    for name in ["Login", "Item", "State", "Page"] {
+        assert_eq!(sample(name)["ok"], true, "{}", sample(name));
+    }
+    assert_eq!(sample("Sign in")["ok"], true, "the transaction around the request with scripts");
+    // The ForEach over every match, the CSV row and the counter, in the requests after the sampler.
+    assert!(sample("Item")["url"].as_str().unwrap().ends_with("/items/order1"), "{}", sample("Item"));
+    assert!(sample("Page")["url"].as_str().unwrap().ends_with("/list?page=001&m=anna@example.com"), "{}", sample("Page"));
+}

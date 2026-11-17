@@ -29,6 +29,9 @@ pub struct Imported {
     /// Files to write next to the plan: data files, scripts.
     pub files: Vec<(String, Vec<u8>)>,
     pub report: Report,
+    /// What was left out outside the flows (disabled thread groups, disabled configuration of
+    /// the whole plan): for the top of the project file and the report.
+    pub comments: Vec<bt_recorder::typescript::Manual>,
 }
 
 /// HTTP Request Defaults, as far as they are set.
@@ -100,6 +103,8 @@ pub(crate) struct Converter<'a> {
     pub foreach_inputs: std::collections::HashSet<String>,
     /// Defaults the extractor just converted puts back after the request.
     pub restore: Vec<(String, Value)>,
+    /// What was left out outside the flows; see [`Imported::comments`].
+    pub comments: Vec<bt_recorder::typescript::Manual>,
 }
 
 pub(crate) fn slug(text: &str) -> String {
@@ -113,6 +118,18 @@ pub(crate) fn slug(text: &str) -> String {
     }
     let out = out.trim_end_matches('_').to_owned();
     if out.is_empty() { "item".into() } else { out }
+}
+
+/// A disabled sampler, controller or scoped element where it stood: an empty disabled group
+/// named after it, which the TypeScript shows as a comment.
+pub(crate) fn disabled_step(element: &Element) -> Value {
+    left_out(element, "disabled")
+}
+
+/// An element that is not in the plan where it stood, with why: an empty disabled group, which
+/// the TypeScript shows as a comment.
+pub(crate) fn left_out(element: &Element, why: &str) -> Value {
+    json!({ "enabled": false, "group": { "name": format!("{} \"{}\", {why}", element.class, element.name), "steps": [] } })
 }
 
 /// The variable a plan uses for JMeter's `__jm__<name>__idx` of the loop `name`.
@@ -186,6 +203,37 @@ impl<'a> Converter<'a> {
         self.path.join(" / ")
     }
 
+    /// A disabled element outside the flows, for the top of the project file.
+    pub fn left_out(&mut self, element: &Element) {
+        self.report.disabled(&element.class);
+        let path = format!("{} / {}", self.here(), element.name);
+        self.comments.push(bt_recorder::typescript::Manual { path, element: element.class.clone(), status: bt_recorder::typescript::Status::LeftOut, reason: format!("{} \"{}\", disabled", element.class, element.name) });
+    }
+
+    /// The elements of a profile that `collect` does not take: data sets not converted yet,
+    /// disabled ones.
+    fn profile_rest(&mut self, children: &[Element]) {
+        for child in children {
+            let scoped = matches!(kind(&child.class), Kind::Config | Kind::Timer | Kind::PreProcessor | Kind::PostProcessor | Kind::Assertion);
+            if !child.enabled {
+                // `collect` counts the scoped ones.
+                if scoped {
+                    self.report.elements.entry(child.class.clone()).or_default().disabled -= 1;
+                }
+                self.left_out(child);
+            } else if !scoped {
+                self.other(child);
+            }
+        }
+    }
+
+    /// An element the conversion just noted it could not convert, where it stood (see
+    /// [`left_out`]), with the reason it noted.
+    pub(crate) fn not_converted(&self, element: &Element) -> Value {
+        let reason = self.report.review.iter().chain(&self.report.unsupported).rev().find(|note| note.element == element.class).map(|note| note.reason.clone());
+        left_out(element, &format!("not converted: {}", reason.unwrap_or_else(|| "see the report".into())))
+    }
+
     pub fn record(&mut self, element: &Element, outcome: Outcome) {
         let path = format!("{} / {}", self.here(), element.name);
         self.report.record(&element.class, &path, outcome);
@@ -213,16 +261,33 @@ impl<'a> Converter<'a> {
             }
             match kind {
                 Kind::Config => self.config(child, scope),
-                Kind::Timer if matches!(child.class.as_str(), "ConstantThroughputTimer" | "PreciseThroughputTimer") => scope.throttles.extend(self.throughput(child, children)),
-                Kind::Timer => scope.timers.extend(self.timer(child)),
-                Kind::PreProcessor => scope.before.extend(self.hook(child)),
-                Kind::PostProcessor if child.class.starts_with("JSR223") || child.class.starts_with("BeanShell") => scope.after.extend(self.hook(child)),
+                Kind::Timer if matches!(child.class.as_str(), "ConstantThroughputTimer" | "PreciseThroughputTimer") => match self.throughput(child, children) {
+                    Some(limit) => scope.throttles.push(limit),
+                    // A target of 0 does nothing in JMeter either.
+                    None if child.text("throughput").trim().parse::<f64>() == Ok(0.0) => {}
+                    None => scope.data_steps.push(self.not_converted(child)),
+                },
+                Kind::Timer => match self.timer(child) {
+                    Some(pause) => scope.timers.push(pause),
+                    None => scope.data_steps.push(self.not_converted(child)),
+                },
+                Kind::PreProcessor => match self.hook(child) {
+                    Some(hook) => scope.before.push(hook),
+                    None => scope.data_steps.push(self.not_converted(child)),
+                },
+                Kind::PostProcessor if child.class.starts_with("JSR223") || child.class.starts_with("BeanShell") => match self.hook(child) {
+                    Some(hook) => scope.after.push(hook),
+                    None => scope.data_steps.push(self.not_converted(child)),
+                },
                 Kind::PostProcessor => {
                     let extract = self.extractor(child);
                     scope.extract.extend(extract);
                     scope.restore.append(&mut self.restore);
                 }
-                Kind::Assertion if child.class.starts_with("JSR223") || child.class.starts_with("BeanShell") => scope.assert_hooks.extend(self.hook(child)),
+                Kind::Assertion if child.class.starts_with("JSR223") || child.class.starts_with("BeanShell") => match self.hook(child) {
+                    Some(hook) => scope.assert_hooks.push(hook),
+                    None => scope.data_steps.push(self.not_converted(child)),
+                },
                 Kind::Assertion => {
                     let (asserts, extract) = self.assertion(child);
                     scope.asserts.extend(asserts);
@@ -250,10 +315,15 @@ impl<'a> Converter<'a> {
         for child in children {
             let kind = kind(&child.class);
             if matches!(kind, Kind::Config | Kind::Timer | Kind::PreProcessor | Kind::PostProcessor | Kind::Assertion) {
+                // `collect` counted it; the TypeScript says where it stood.
+                if !child.enabled {
+                    steps.push(disabled_step(child));
+                }
                 continue;
             }
             if !child.enabled {
                 self.report.disabled(&child.class);
+                steps.push(disabled_step(child));
                 continue;
             }
             match kind {
@@ -264,7 +334,13 @@ impl<'a> Converter<'a> {
                     self.path.pop();
                     steps.extend(converted);
                 }
-                _ => self.other(child),
+                _ => {
+                    self.other(child);
+                    // Ignored elements (listeners and the like) say nothing about the flow.
+                    if kind != Kind::Ignored {
+                        steps.push(self.not_converted(child));
+                    }
+                }
             }
         }
         steps
@@ -272,7 +348,8 @@ impl<'a> Converter<'a> {
 
     fn sampler(&mut self, element: &Element, scope: &Scope) -> Vec<Value> {
         match element.class.as_str() {
-            "JSR223Sampler" => self.script_step(element),
+            // JMeter pauses before a script sampler as before any other.
+            "JSR223Sampler" => scope.timers.iter().map(|pause| json!({ "think": pause })).chain(self.script_step(element)).collect(),
             "DummySampler" => self.dummy(element),
             "TestAction" => self.action(element, scope),
             _ => self.request(element, scope),
@@ -302,8 +379,14 @@ impl<'a> Converter<'a> {
                 let previous = self.data.len(); self.csv(element);
                 scope.data_steps.extend(self.data.drain(previous..));
             },
-            "CounterConfig" | "RandomVariableConfig" => scope.data_steps.extend(self.generator(element)),
-            "UserParameters" => scope.data_steps.extend(self.user_parameters(element)),
+            "CounterConfig" | "RandomVariableConfig" => {
+                let step = self.generator(element).unwrap_or_else(|| self.not_converted(element));
+                scope.data_steps.push(step);
+            }
+            "UserParameters" => {
+                let step = self.user_parameters(element).unwrap_or_else(|| self.not_converted(element));
+                scope.data_steps.push(step);
+            }
             _ => self.other(element),
         }
     }
@@ -393,7 +476,7 @@ impl<'a> Converter<'a> {
         let mut flow_of: Vec<(&Element, String)> = Vec::new();
         for group in groups {
             if !group.enabled {
-                self.report.disabled(&group.class);
+                self.left_out(group);
                 continue;
             }
             self.path.push(group.name.clone());
@@ -510,10 +593,14 @@ impl<'a> Converter<'a> {
                 "ThreadGroupsSection" | "ProfilesSection" | "ScenariosSection" | "TestFragmentsSection" => self.gather(&child.children, global, groups, tests),
                 // An empty section says nothing.
                 _ if child.class.ends_with("Section") && child.children.is_empty() => {}
-                "SharedProfile" => self.collect(&child.children, global),
-                "Profile" if !child.enabled => self.report.disabled(&child.class),
+                "SharedProfile" => {
+                    self.collect(&child.children, global);
+                    self.profile_rest(&child.children);
+                }
+                "Profile" if !child.enabled => self.left_out(child),
                 "Profile" if child.flag("Profile.default", false) || child.children.is_empty() => {
                     self.collect(&child.children, global);
+                    self.profile_rest(&child.children);
                     self.record(child, Outcome::Converted);
                 }
                 "Profile" => self.record(child, Outcome::Review("only the default profile is converted; a plan profile holds variables, not settings (WP7)".into())),
@@ -521,8 +608,9 @@ impl<'a> Converter<'a> {
                 "ThreadGroup" | "SetupThreadGroup" | "PostThreadGroup" | "CustomThreadGroup" | "OpenModelThreadGroup" => groups.push(child),
                 "TestFragmentController" if child.enabled => {},
                 _ => match kind(&child.class) {
+                    Kind::Config | Kind::Timer | Kind::PreProcessor | Kind::PostProcessor | Kind::Assertion if !child.enabled => self.left_out(child),
                     Kind::Config | Kind::Timer | Kind::PreProcessor | Kind::PostProcessor | Kind::Assertion => self.collect(std::slice::from_ref(child), global),
-                    _ if !child.enabled => self.report.disabled(&child.class),
+                    _ if !child.enabled => self.left_out(child),
                     // Outside a thread group a controller only runs where a Module Controller
                     // calls it; that call converts it.
                     Kind::Controller => self.record(child, Outcome::Converted),
@@ -556,6 +644,7 @@ pub fn convert(source: &Source, source_dir: Option<&Path>, name: &str) -> Import
         indexed: Default::default(),
         foreach_inputs: Default::default(),
         restore: Vec::new(),
+        comments: Vec::new(),
     };
     let mut plan = converter.plan(&source.root, name);
     correlate::recorded(&mut plan, &source.recorded, &mut converter.report);
@@ -565,5 +654,5 @@ pub fn convert(source: &Source, source_dir: Option<&Path>, name: &str) -> Import
     for found in function.captures_iter(&text).filter(|found| !found[1].starts_with("jm__")) {
         *converter.report.functions.entry(format!("__{}", &found[1])).or_default() += 1;
     }
-    Imported { plan, files: converter.files, report: converter.report }
+    Imported { plan, files: converter.files, report: converter.report, comments: converter.comments }
 }

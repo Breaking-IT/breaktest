@@ -4,6 +4,7 @@
   import { reconcile, outlineMemory } from "./lib/outline-edit";
   import { backend, isPreview, isDesktop, nodeKey, fileNodes, type FileEntry, type Backend, type Checked, type EngineEvent, type ImportNote, type JmxImported, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
   import { groupNotes, noteTarget } from "./lib/jmx-report";
+  import { importJmxFile, errorText, type JmxImportState } from "./lib/jmx-import";
   import { newTypeScriptProject } from "./lib/new-project";
   import { tsContainer, TS_DISABLE, type Placement } from "./lib/outline-rules";
   import Recordings from "./lib/Recordings.svelte";
@@ -434,6 +435,8 @@
   // The report of the JMX opened last, and whether its sheet is showing.
   let jmx = $state<(JmxImported & { source: string }) | null>(null);
   let jmxOpen = $state(false);
+  /** A JMX being converted, or why it could not be opened: shown over everything until done. */
+  let jmxImport = $state<JmxImportState>(null);
   let ready = $state(false);
   let help = $state(false);
 
@@ -674,28 +677,37 @@
   }
 
   /** Opens a JMeter test plan by converting it into a new plan folder beside it; the JMX is
-   * not written. The report of what needs review shows once the plan is open. */
+   * not written. While it converts the Studio says so; then the project opens with the report
+   * of what needs review, or the error shows. */
   async function openJmx(source: string) {
-    if (!api || opening) return;
-    opening = true;
-    let converted: JmxImported;
-    try {
-      converted = await api.jmxImport(source);
-    } catch (error) {
-      message = String(error);
-      return;
-    } finally {
-      opening = false;
-    }
-    await openPath(converted.path);
-    if (plan === converted.path) {
+    if (!api || opening || jmxImport?.phase === "converting") return;
+    const converted = await importJmxFile(source, {
+      convert: async (file) => {
+        opening = true;
+        try { return await api!.jmxImport(file); } finally { opening = false; }
+      },
+      open: async (project) => {
+        message = "";
+        await openPath(project);
+        // openPath shows its own failures in the status line; here they are the import's.
+        if (plan !== project) throw new Error(message || "it could not be read");
+      },
+      show: (state) => (jmxImport = state),
+    });
+    if (converted) {
       jmx = { ...converted, source };
       jmxOpen = true;
     }
   }
 
   async function importJmx() {
-    const picked = await api?.pickJmx();
+    let picked: string | null | undefined;
+    try {
+      picked = await api?.pickJmx();
+    } catch (error) {
+      jmxImport = { phase: "failed", source: "", error: `The file dialog failed: ${errorText(error)}` };
+      return;
+    }
     if (picked) await openJmx(picked);
   }
 
@@ -1272,7 +1284,7 @@
       help = true;
     } else if (event.key === "Escape") {
       // The floating validation panel hides when nothing else takes the key.
-      const other = help || runMenuOpen || typing || palette || importing || rulesOpen || recordingsOpen || jmxOpen || notes.length > 0;
+      const other = help || runMenuOpen || typing || palette || importing || rulesOpen || recordingsOpen || jmxOpen || jmxImport !== null || notes.length > 0;
       help = false;
       if (runMenuOpen) closeRunMenu();
       if (!other && validationOpen && !validationDetached) closeValidation();
@@ -1331,7 +1343,7 @@
       </div>
       <div class="joined">
         <button onclick={() => start(true)} disabled={running} title="Runs every flow once and shows each request in the validation window">Validate <kbd>{mod}↵</kbd></button>
-        <button class="joined-end" class:on={validationOpen && !validationDetached} aria-pressed={validationOpen && !validationDetached} onclick={toggleValidation} title={validationDetached ? "Bring the validation window to the front" : "Show or hide the validation window, without starting a validation"}>Results{#if validation.running}<span class="dim" aria-label="running"> ◌</span>{:else if validation.failed}<span class="bad" aria-label={`${validation.failed} failed`}> ✕ {validation.failed}</span>{:else if validation.run && validation.exitCode === 0}<span class="ok" aria-label="passed"> ✓</span>{/if}</button>
+        <button class="joined-end" class:on={validationOpen && !validationDetached} aria-pressed={validationOpen && !validationDetached} onclick={toggleValidation} title={validationDetached ? "Bring the validation window to the front" : "Show or hide the validation window, without starting a validation"}>Results{#if validation.running}<span class="dim" aria-label="running"> ◌</span>{:else if validation.failed}<span class="bad" aria-label={`${validation.failed} failed`}> ✕ {validation.failed}</span>{:else if validation.run && validation.stopped}<span class="dim" aria-label="stopped"> ■</span>{:else if validation.run && validation.exitCode === 0}<span class="ok" aria-label="passed"> ✓</span>{/if}</button>
       </div>
       {#if running}
         <button onclick={stop} disabled={stopping}>{stopping ? "Finishing…" : "Stop"} <kbd>{mod}.</kbd></button>
@@ -1374,7 +1386,7 @@
         <button class="primary" onclick={open}>Open plan… <kbd>{mod}O</kbd></button>
         <button onclick={openFolder}>Open folder…</button>
         <button onclick={() => (importing = true)}>Import HAR… <kbd>{mod}I</kbd></button>
-        <button onclick={importJmx} disabled={opening}>{opening ? "Converting…" : "Open JMX…"} <kbd>{mod}⇧I</kbd></button>
+        <button onclick={importJmx} disabled={opening || jmxImport?.phase === "converting"}>{jmxImport?.phase === "converting" ? "Converting…" : "Open JMX…"} <kbd>{mod}⇧I</kbd></button>
       </div>
       <section class="recent" aria-labelledby="recent-heading">
         <div class="recent-heading">
@@ -1470,6 +1482,24 @@
 {#if recordingsOpen && api && plan}<Recordings {api} {plan} buffers={currentBuffers} {text} fileName={activeFile || plan.replace(/^.*[\\/]/, "")} onEdit={changed} onClose={() => (recordingsOpen = false)} />{/if}
 {#if rulesOpen && ready && api}<CorrelationRules {api} project={root} onClose={() => (rulesOpen = false)} />{/if}
 
+{#if jmxImport}
+  {@const name = jmxImport.source.split(/[\\/]/).pop() || "the JMX"}
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+  <div class="backdrop" onclick={() => { if (jmxImport?.phase === "failed") jmxImport = null; }}>
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+    <div class="sheet jmx-report" role={jmxImport.phase === "failed" ? "alertdialog" : "dialog"} tabindex="-1" aria-labelledby="jmx-import-title" aria-busy={jmxImport.phase === "converting"} onclick={(event) => event.stopPropagation()}>
+      {#if jmxImport.phase === "converting"}
+        <h3 id="jmx-import-title">Converting {name}…</h3>
+        <p class="dim">It becomes a TypeScript project in a new folder beside the JMX, which is not changed. The project opens when it is done.</p>
+      {:else}
+        <h3 id="jmx-import-title">Could not open {name}</h3>
+        <pre class="jmx-error">{jmxImport.error}</pre>
+        <div class="sheet-actions"><button class="primary" onclick={() => (jmxImport = null)}>OK</button></div>
+      {/if}
+    </div>
+  </div>
+{/if}
+
 {#if jmx && jmxOpen}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
   <div class="backdrop" onclick={() => (jmxOpen = false)}>
@@ -1503,9 +1533,26 @@
           {/each}
         {/if}
       {/each}
+      {#if jmx.report.manual?.length}
+        <h4>In the TypeScript ({jmx.report.manual.length})</h4>
+        <p class="dim">Each is marked where it stands with a <code>TODO(bt import)</code> or <code>REVIEW(bt import)</code> comment; search the project for <code>(bt import)</code>.</p>
+        {#each [["todo", "To translate"], ["approximated", "Approximated"], ["leftOut", "Left out"]] as [status, title] (status)}
+          {@const marked = jmx.report.manual.filter((note) => note.status === status)}
+          {#if marked.length}
+            <details open={marked.length <= 10}>
+              <summary><strong>{title}</strong> <span class="dim">({marked.length})</span></summary>
+              <ul class="jmx-notes">
+                {#each marked as note, i (i)}
+                  <li><strong>{note.element}</strong> · {note.reason} <span class="dim">— {note.path}</span></li>
+                {/each}
+              </ul>
+            </details>
+          {/if}
+        {/each}
+      {/if}
       {#if jmx.report.scripts.length}
         <h4>Scripts ({jmx.report.scripts.length})</h4>
-        <p class="dim">Scripts are saved beside the plan under <code>scripts/</code>; each has a placeholder that fails until it is translated.</p>
+        <p class="dim">The original scripts are saved beside the plan under <code>scripts/</code>; a <code>TODO(bt import)</code> comment marks where each one ran. A script sampler fails there, as a transaction named after it, until it is translated.</p>
         <ul class="jmx-notes jmx-scripts">
           {#each jmx.report.scripts as script (script.file)}
             <li>
@@ -1752,6 +1799,7 @@
   .jmx-report h4 { margin: 16px 0 6px; font-size: 13px; }
   .jmx-report p { margin: 0 0 8px; }
   .jmx-report code { overflow-wrap: anywhere; }
+  .jmx-error { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); color: var(--bad); font-size: 12px; user-select: text; }
   .jmx-report details { margin: 0 0 6px; }
   .jmx-report summary { cursor: pointer; font-size: 13px; }
   .jmx-notes { list-style: none; margin: 4px 0 8px; padding-left: 16px; font-size: 12px; }

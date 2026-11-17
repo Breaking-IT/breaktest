@@ -422,14 +422,73 @@ export default flow({
     }
     let output = child.wait_with_output().unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();
+    // Stopped by the user, nothing failed before: a clean exit.
+    assert!(output.status.success(), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
     assert!(!stdout.contains("must-not-run"));
     assert!(!stdout.contains("must-not-cleanup"));
-    assert!(stdout.contains("\"type\":\"summary\""));
-    // A flow's request that was sent is reported once, also when Stop interrupts it: as failed,
-    // canceled (a TypeScript flow's contract; a YAML plan left such requests out).
-    assert_eq!(stdout.matches(r#""error":"request canceled when flow scope closed""#).count(), 2, "{stdout}");
-    assert_eq!(std::fs::read_to_string(csv).unwrap().lines().count(), 3);
+    // The two requests Stop cut off are no samples and no failures: the summary counts them
+    // as interrupted, and the CSV has only its header.
+    let events = events(stdout.into_bytes());
+    assert!(!events.iter().any(|e| e["type"] == "sample"), "{events:?}");
+    let summary = events.iter().find(|e| e["type"] == "summary").expect("summary");
+    assert_eq!((summary["errors"].as_u64(), summary["requests"].as_u64(), summary["interrupted"].as_u64()), (Some(0), Some(0), Some(2)), "{summary}");
+    assert_eq!(std::fs::read_to_string(csv).unwrap().lines().count(), 1);
     server.join().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn validation_stopped_after_a_real_failure_still_fails() {
+    // `/fail` answers 500 at once; any other request is never answered.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (sent, accepted) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for mut socket in listener.incoming().flatten() {
+            let sent = sent.clone();
+            std::thread::spawn(move || {
+                socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") { let mut byte = [0]; if socket.read_exact(&mut byte).is_err() { return; } head.push(byte[0]); }
+                if head.starts_with(b"GET /fail") {
+                    let _ = socket.write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    return;
+                }
+                let _ = sent.send(());
+                let mut byte = [0];
+                let _ = socket.read(&mut byte);
+            });
+        }
+    });
+    let dir = std::env::temp_dir().join(format!("bt-stop-failed-{}-{}", std::process::id(), address.port()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let plan = project(&dir, address, "", "{ flow: main, loops: 1 }");
+    edit_config(&plan, "' } } },", "', responseTimeout: '30s' } } },");
+    write_module(&plan, r#"import { flow } from 'breaktest';
+export default flow({ name: 'main', onError: 'continue' }, async (vu) => {
+  await vu.get('/fail', { name: 'Broken' });
+  await vu.get('/hang', { name: 'hanging' });
+});
+"#);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan)
+        .args(["--control", "--events"])
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    if accepted.recv_timeout(Duration::from_secs(10)).is_err() {
+        let _ = child.kill();
+        panic!("validation never reached the hanging request: {}", String::from_utf8_lossy(&child.wait_with_output().unwrap().stderr));
+    }
+    child.stdin.as_mut().unwrap().write_all(b"stop\n").unwrap();
+    let start = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > Duration::from_secs(2) { let _ = child.kill(); panic!("validation ignored Stop"); }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let output = child.wait_with_output().unwrap();
+    let events = events(output.stdout);
+    // The failure before Stop counts; the request Stop cut off does not.
+    assert!(!output.status.success(), "{events:?}");
+    let summary = events.iter().find(|e| e["type"] == "summary").expect("summary");
+    assert_eq!((summary["errors"].as_u64(), summary["requests"].as_u64(), summary["interrupted"].as_u64()), (Some(1), Some(1), Some(1)), "{summary}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

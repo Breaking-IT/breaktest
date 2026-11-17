@@ -27,6 +27,8 @@ export type ValidationState = {
   run: number;
   running: boolean;
   stopping: boolean;
+  /** The last run ended because the user stopped it. */
+  stopped: boolean;
   /** The run was started by the agent chat. */
   agent: boolean;
   phase: string;
@@ -62,7 +64,7 @@ export type Action =
 export const MAX_LOG_LINES = 500;
 
 export function emptyValidation(options: ValidationOptions = { onError: "continue", thinkTime: false }): ValidationState {
-  return { run: 0, running: false, stopping: false, agent: false, phase: "", pending: [], samples: [], logs: [], summary: null, exitCode: null, seconds: 0, requests: 0, failed: 0, options, planName: "", planPath: null, busy: false, notice: "", stale: false };
+  return { run: 0, running: false, stopping: false, stopped: false, agent: false, phase: "", pending: [], samples: [], logs: [], summary: null, exitCode: null, seconds: 0, requests: 0, failed: 0, options, planName: "", planPath: null, busy: false, notice: "", stale: false };
 }
 
 function clearResults(state: ValidationState) {
@@ -109,17 +111,17 @@ export function applyAction(state: ValidationState, action: Action): void {
   switch (action.type) {
     case "reset":
       clearResults(state);
-      state.run++; state.running = true; state.stopping = false; state.agent = action.agent; state.phase = action.phase;
+      state.run++; state.running = true; state.stopping = false; state.stopped = false; state.agent = action.agent; state.phase = action.phase;
       break;
     case "clear":
       clearResults(state);
-      state.run = 0; state.running = false; state.stopping = false; state.agent = false; state.phase = "";
+      state.run = 0; state.running = false; state.stopping = false; state.stopped = false; state.agent = false; state.phase = "";
       break;
     case "events":
       for (const event of action.events) applyEvent(state, event);
       break;
     case "exit":
-      state.running = false; state.stopping = false; state.exitCode = action.code; state.pending = [];
+      state.running = false; state.stopped = state.stopping; state.stopping = false; state.exitCode = action.code; state.pending = [];
       break;
     case "replace":
       // The same run reported again keeps its number: the list keeps what was expanded.
@@ -143,7 +145,7 @@ export function statusText(run: ValidationState): string {
   if (run.run === 0) return "";
   const counts = `${run.requests} ${run.requests === 1 ? "request" : "requests"}${run.failed ? ` · ${run.failed} failed` : ""}`;
   if (run.running) return `${run.stopping ? "Stopping" : run.agent ? "Validating from chat" : "Running"} · ${counts}`;
-  return `${run.exitCode === 0 && !run.failed ? "Passed" : run.failed ? "Failed" : "Ended"} · ${counts}`;
+  return `${run.failed ? "Failed" : run.stopped ? "Stopped" : run.exitCode === 0 ? "Passed" : "Ended"} · ${counts}`;
 }
 
 /** Whether the results shown are of a plan that was edited since: `startedAt` and `now` count
