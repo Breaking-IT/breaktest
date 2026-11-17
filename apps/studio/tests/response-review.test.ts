@@ -1,7 +1,6 @@
 // Edits from a response and the request comparison: the cases a review found wrong.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parse } from 'yaml';
 import { assertionFor, bodySelection, buildRegex, engineHeaders, formatJsonPath, jsonPathExtractor, jsRegex, noContainsReason, regexExtractor, responseActionsFor, type RequestEdit, type ResponseSelection } from '../src/lib/response-actions.ts';
 import { addTypeScriptResponseRule, locateTypeScriptCall, typescriptOutline, type TypeScriptNode } from '../src/lib/typescript-plan.ts';
 import { prettyForm, prettyJson } from '../src/lib/format-body.ts';
