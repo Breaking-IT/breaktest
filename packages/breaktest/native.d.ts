@@ -88,6 +88,6 @@ declare module "breaktest/native" {
     export type Throttle = (string) | (ThrottleSpec);
     export type ThrottleSpec = { "rate": string; "scope"?: (RateScope) | (null) };
     export type Flow = { "name"?: string | null; "profile"?: string | null; "onError"?: (OnError) | (null); "overrides"?: (Overrides) | (null); "setup"?: ReadonlyArray<Step>; "teardown"?: ReadonlyArray<Step>; "steps": ReadonlyArray<Step> };
-    export type OnError = ("stop") | ("continue");
+    export type OnError = ("stop") | ("continue") | ("stopUser") | ("stopTest");
     export type Overrides = { "http"?: HttpSettings; "headers"?: { [key: string]: string }; "variables"?: { [key: string]: Scalar } };
 }

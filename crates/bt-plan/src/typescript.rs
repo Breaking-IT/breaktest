@@ -1068,11 +1068,7 @@ impl Project {
                 if !["continue", "stop", "stopUser", "stopTest"].contains(&policy) {
                     return Err(format!("unsupported onError {policy}"));
                 }
-                flow["onError"] = json!(if policy == "continue" {
-                    "continue"
-                } else {
-                    "stop"
-                });
+                flow["onError"] = json!(policy);
             }
             for key in ["profile", "overrides"] {
                 if let Some(value) = options.get(key) {
