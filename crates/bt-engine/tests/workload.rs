@@ -59,16 +59,12 @@ fn run(name: &str, flows: &[(&str, Value)], test: Value) -> Summary {
     bt_engine::run(Arc::new(compile(name, &plan(flows, json!({"load": test})))), &options()).unwrap()
 }
 
-/// What a flow's request in flight when the test's duration ends reports: a failed sample.
-const CUT_OFF: &str = "request canceled when flow scope closed";
-
 /// The requests called `name` that completed, none of them failed. A request still in flight
-/// at the test's hard stop is reported as failed with [`CUT_OFF`]; it is not counted.
+/// at the test's hard stop is interrupted: no sample, no failure.
 fn requests(summary: &Summary, name: &str) -> u64 {
     let Some(entry) = summary.entries.get(&(Kind::Request, name.to_owned())) else { return 0 };
-    let cut_off = entry.reasons.get(CUT_OFF).copied().unwrap_or(0);
-    assert_eq!(entry.errors, cut_off, "{summary}\n{:?}", common::reasons(summary));
-    entry.count - cut_off
+    assert_eq!(entry.errors, 0, "{summary}\n{:?}", common::reasons(summary));
+    entry.count
 }
 
 #[test]

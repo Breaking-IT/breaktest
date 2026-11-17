@@ -828,3 +828,13 @@ test('malformed edits and answers are not taken', () => {
   for (const bad of [{ type: 'edit', session: 1 }, { type: 'edit', id: 1, session: 1 }, { type: 'edit', id: 'a', edit: { target: {} }, session: 1 }, { type: 'edit', id: 1, edit: {}, session: 1 }]) assert.equal(isCommand(bad), false, JSON.stringify(bad));
   for (const bad of [{ kind: 'reply' }, { kind: 'reply', id: 1, result: { ok: 'yes', message: '' } }, { kind: 'reply', id: 1, result: { ok: true } }]) assert.equal(isReplyMessage(bad), false, JSON.stringify(bad));
 });
+
+test("a validation the user stopped reads as stopped, not passed", async () => {
+  const { emptyValidation, applyAction, statusText } = await import("../src/lib/validation-state.ts");
+  const s = emptyValidation();
+  applyAction(s, { type: "reset", agent: false, phase: "validate" } as any);
+  applyAction(s, { type: "patch", fields: { stopping: true } });
+  applyAction(s, { type: "exit", code: 0 } as any);
+  assert.equal(s.stopped, true);
+  assert.match(statusText(s), /^Stopped/);
+});

@@ -1,5 +1,6 @@
-//! Scripts. Translation is WP7; for now every script is written out with a placeholder that
-//! fails, so nothing runs with a script silently missing.
+//! Scripts are not translated: each is written out as it was, and the TypeScript marks where it
+//! ran with a TODO(bt import) comment (a script sampler fails there as a transaction). The `.js`
+//! placeholder that fails is what a plan read as data runs; a TypeScript import leaves it out.
 
 use super::*;
 use crate::report::Script;
@@ -40,14 +41,14 @@ impl Converter<'_> {
                 );
                 self.files.push((original.clone(), format!("{source}\n").into_bytes()));
                 self.files.push((format!("{stem}.js"), placeholder.into_bytes()));
-                self.report.scripts.push(Script { hash: hash.clone(), language, lines: source.lines().count(), file: original, status: "untranslated", uses: 0 });
+                self.report.scripts.push(Script { hash: hash.clone(), language, lines: source.lines().count(), file: original, status: "untranslated", uses: 0, element: element.class.clone(), name: element.name.clone() });
                 self.scripts.insert(hash.clone(), self.report.scripts.len() - 1);
                 self.report.scripts.len() - 1
             }
         };
         self.report.scripts[index].uses += 1;
         let file = self.report.scripts[index].file.rsplit_once('.').map(|(stem, _)| stem.trim_end_matches(".jmeter").to_owned()).unwrap_or_default();
-        self.record(element, Outcome::Review("the script is not translated yet (WP7); its placeholder fails".into()));
+        self.record(element, Outcome::Review(format!("the script is not translated: the original is in {}, and a TODO(bt import) comment marks where it ran", self.report.scripts[index].file)));
         Some(json!({ "file": format!("{file}.js") }))
     }
 
@@ -58,6 +59,9 @@ impl Converter<'_> {
 
     /// A JSR223 sampler reports its own timed sample, including placeholder failures.
     pub(super) fn script_step(&mut self, element: &Element) -> Vec<Value> {
-        self.script_file(element).map(|script| json!({ "sample": {"name": text(&element.name), "script": script} })).into_iter().collect()
+        match self.script_file(element) {
+            Some(script) => vec![json!({ "sample": {"name": text(&element.name), "script": script} })],
+            None => vec![self.not_converted(element)],
+        }
     }
 }

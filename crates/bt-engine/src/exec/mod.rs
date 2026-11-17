@@ -86,6 +86,10 @@ pub struct User<'p> {
     pub js_vu: RefCell<Option<v8::Global<v8::Object>>>,
     pub js_names: RefCell<std::collections::HashMap<usize,String>>,
     pub js_background_keys: RefCell<std::collections::HashMap<String,usize>>,
+    /// The test is ending for this user (its hard stop, or Stop in a validation): a request
+    /// cancelled now is interrupted, not failed. Set and cleared by the runner around the
+    /// cancellation only; read only when a sent request is dropped.
+    pub ending: Cell<bool>,
 }
 
 /// A response as assertions and extractors see it. The body is parsed as JSON at most once.
@@ -132,6 +136,7 @@ impl<'p> User<'p> {
             js_vu: RefCell::new(None),
             js_names: RefCell::new(Default::default()),
             js_background_keys: RefCell::new(Default::default()),
+            ending: Cell::new(false),
         }
     }
 

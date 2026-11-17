@@ -410,6 +410,7 @@ pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> 
         csv_written,
         entries: merged.entries,
         script_errors: merged.script_errors,
+        interrupted: merged.interrupted,
         elapsed,
         dropped_arrivals: progress.dropped_arrivals.load(Ordering::Relaxed),
         time_to_first_byte: crate::startup::time_to_first_byte(),
@@ -498,7 +499,8 @@ impl Worker {
                 ended => ended,
             };
             let result = if setup.is_ok() { self.iteration(&user, &flow.steps).await } else { setup };
-            user.end_background(self.validate && self.stop.load(Ordering::Relaxed)).await;
+            let stopped = self.validate && self.stop.load(Ordering::Relaxed);
+            end_background(&user, stopped, stopped).await;
             let cleanup = self.iteration(&user, &flow.teardown).await;
             if matches!(result, Err(Abort::StopTest)) || matches!(cleanup, Err(Abort::StopTest)) { self.stop.store(true, Ordering::Relaxed); }
             progress.users.fetch_sub(1, Ordering::Relaxed);
@@ -516,6 +518,8 @@ impl Worker {
                 while !self.stop.load(Ordering::Relaxed) {
                     tokio::time::sleep(Duration::from_millis(10)).await;
                 }
+                // Set before the flow is dropped: what it has in flight is interrupted.
+                user.ending.set(true);
             } => Err(Abort::StopTest),
             result = user.iteration(steps) => result,
         }
@@ -624,7 +628,7 @@ impl Worker {
             let result = match deadline {
                 _ if rows.is_err() => rows,
                 // At the end of the run, a user stops where it is.
-                Some(deadline) => tokio::time::timeout_at(deadline, self.iteration(&user, steps)).await.unwrap_or(Ok(())),
+                Some(deadline) => until_deadline(&user, deadline, self.iteration(&user, steps)).await,
                 None => self.iteration(&user, steps).await,
             };
             done += 1;
@@ -646,7 +650,9 @@ impl Worker {
                 if !user.drive(self.wait_until(next)).await { break; }
             }
         }
-        user.end_background(self.validate && self.stop.load(Ordering::Relaxed)).await;
+        let stopped = self.stop.load(Ordering::Relaxed);
+        let ending = stopped || deadline.is_some_and(|d| tokio::time::Instant::now() >= d);
+        end_background(&user, self.validate && stopped, ending).await;
         if matches!(self.iteration(&user, &flow.teardown).await, Err(Abort::StopTest)) { self.stop.store(true, Ordering::Relaxed); }
         progress.users.fetch_sub(1, Ordering::Relaxed);
         progress.users_finished.fetch_add(1, Ordering::Relaxed);
@@ -692,11 +698,12 @@ impl Worker {
                 };
                 let result = match (setup, deadline) {
                     // At the end of the test, a user stops where it is.
-                    (Ok(()), Some(deadline)) => tokio::time::timeout_at(deadline, user.iteration(steps)).await.unwrap_or(Ok(())),
+                    (Ok(()), Some(deadline)) => until_deadline(&user, deadline, user.iteration(steps)).await,
                     (Ok(()), None) => user.iteration(steps).await,
                     (failed, _) => failed,
                 };
-                user.end_background(false).await;
+                let ending = worker.stop.load(Ordering::Relaxed) || deadline.is_some_and(|d| tokio::time::Instant::now() >= d);
+                end_background(&user, false, ending).await;
                 let cleanup = user.iteration(&flow.teardown).await;
                 if matches!(result, Err(Abort::StopTest)) || matches!(cleanup, Err(Abort::StopTest)) { worker.stop.store(true, Ordering::Relaxed); }
                 progress.users.fetch_sub(1, Ordering::Relaxed);
@@ -710,4 +717,27 @@ impl Worker {
             task.await.expect("virtual-user task failed");
         }
     }
+}
+
+/// Runs `iteration` until the test's hard stop. At the deadline the user stops where it is:
+/// [`User::ending`] is set before the iteration is dropped, so a request it has in flight is
+/// counted as interrupted rather than failed. Once per iteration, not per request.
+async fn until_deadline<'p>(user: &User<'p>, deadline: tokio::time::Instant, iteration: impl std::future::Future<Output = Result<(), Abort>>) -> Result<(), Abort> {
+    tokio::select! {
+        biased;
+        result = iteration => result,
+        // `select!` drops the iteration before a branch's handler runs: the flag is set here.
+        _ = async { tokio::time::sleep_until(deadline).await; user.ending.set(true) } => Ok(()),
+    }
+}
+
+/// Ends the user's background branches (at once, or as their `onTestEnd` says). `ending`: the
+/// test is over (its hard stop or a stop), so a branch's request cut off now is interrupted,
+/// not failed. Cleared afterwards: the user's teardown is judged as usual.
+async fn end_background(user: &User<'_>, at_once: bool, ending: bool) {
+    if ending {
+        user.ending.set(true);
+    }
+    user.end_background(at_once).await;
+    user.ending.set(false);
 }
