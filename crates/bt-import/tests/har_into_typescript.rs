@@ -183,3 +183,22 @@ fn a_project_that_would_not_read_afterwards_is_put_back_as_it_was() {
     assert!(!dir.join("flows").exists() && !dir.join("recorded").exists());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn the_first_import_into_an_empty_project_gives_its_profile_the_recorded_address() {
+    // `newTypeScriptProject` in apps/studio/src/lib/new-project.ts.
+    let empty = "import { defineProject } from \"breaktest\";\n\nexport default defineProject({\n    name: \"Shop\",\n    profiles: { local: { default: true } },\n    tests: {},\n});\n";
+    let dir = project("empty", empty);
+    let config = dir.join("breaktest.config.ts");
+    let har = dir.join("shop.har");
+    std::fs::write(&har, recording("https://shop.recorded.example")).unwrap();
+    let imported = import(&har, &config, "shop", Default::default()).unwrap();
+    let module = std::fs::read_to_string(&imported.path).unwrap();
+    assert!(module.contains("vu.get(\"/api/home\""), "requests keep their paths: {module}");
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(text.contains("local: { default: true, http: { baseUrl: \"https://shop.recorded.example\" } }"), "{text}");
+    assert!(text.contains("tests: { shop: { duration: \"1m\", flows: [{ flow: shop, loops: 1 }] } }"), "{text}");
+    assert!(imported.notes.iter().any(|n| n.contains("now sends to https://shop.recorded.example")), "{:?}", imported.notes);
+    resolved(&config);
+    std::fs::remove_dir_all(dir).unwrap();
+}

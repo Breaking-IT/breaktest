@@ -32,20 +32,16 @@ profiles:
   return { manifest, flow };
 }
 
-/** The `breaktest.config.ts` of a new project, in the style the recorder writes: one flow with a
- * request as a head start, one default profile with a base URL, and one test that runs the
- * flow. A TypeScript project is this one file; more flows and files are added by importing. */
+/** The `breaktest.config.ts` of a new project: a name and one default profile, and nothing
+ * else. Flows come from an import or are written in the code; the first HAR import also gives
+ * the profile its address. */
 export function newTypeScriptProject(name: string): string {
-  return `import { defineProject, flow } from "breaktest";
-
-export const main = flow({ name: "Main" }, async (vu) => {
-    await vu.get("/");
-});
+  return `import { defineProject } from "breaktest";
 
 export default defineProject({
     name: ${JSON.stringify(name || "New test")},
-    profiles: { local: { default: true, http: { baseUrl: "http://localhost" } } },
-    tests: { load: { duration: "1m", flows: [{ flow: main, loops: 1 }] } },
+    profiles: { local: { default: true } },
+    tests: {},
 });
 `;
 }
