@@ -371,14 +371,15 @@ fn script_assertions_become_after_hooks_behind_post_processors() {
 }
 
 #[test]
-fn a_request_is_named_only_when_the_name_differs_from_its_path() {
+fn a_request_is_named_only_when_the_name_differs_from_its_default_name() {
     let sampler = |name: &str, domain: &str, path: &str| format!(r#"<HTTPSamplerProxy testclass="HTTPSamplerProxy" testname="{name}"><stringProp name="HTTPSampler.domain">{domain}</stringProp><stringProp name="HTTPSampler.protocol">https</stringProp><stringProp name="HTTPSampler.path">{path}</stringProp></HTTPSamplerProxy><hashTree/>"#);
     let xml = format!(r#"<jmeterTestPlan><hashTree><TestPlan testclass="TestPlan" testname="Names"/><hashTree>
 <ThreadGroup testclass="ThreadGroup" testname="Users"><stringProp name="ThreadGroup.num_threads">1</stringProp><stringProp name="ThreadGroup.on_sample_error">startnextloop</stringProp></ThreadGroup><hashTree>
-{}{}{}{}{}
+{}{}{}{}{}{}
 </hashTree></hashTree></hashTree></jmeterTestPlan>"#,
         sampler("/api/orders", "shop.test", "/api/orders"),
         sampler("/api/search", "shop.test", "/api/search?q=shoes"),
+        sampler("/api/search?q=boots", "shop.test", "/api/search?q=boots"),
         sampler("/api/orders/${id}", "shop.test", "/api/orders/${id}"),
         sampler("Named", "shop.test", "/api/named"),
         sampler("/asset.js", "cdn.test", "/asset.js"));
@@ -388,18 +389,21 @@ fn a_request_is_named_only_when_the_name_differs_from_its_path() {
     assert!(!loaded.has_errors(), "{:?}\n{:#}", loaded.diagnostics, imported.plan);
     let plan = loaded.plan.unwrap();
     let requests: Vec<&bt_plan::model::Request> = plan.flows["users"].steps.iter().filter_map(|step| match step { bt_plan::model::Step::Request(r) => Some(r), _ => None }).collect();
-    let names: Vec<(Option<&str>, String)> = requests.iter().map(|r| (r.name.as_deref(), r.default_name())).collect();
+    // An unnamed request of a TypeScript project is named after its URL argument as evaluated,
+    // query included when it is in the text.
+    let names: Vec<Option<&str>> = requests.iter().map(|r| r.name.as_deref()).collect();
     assert_eq!(names, [
-        (None, "/api/orders".to_owned()),
-        // The default name has no query string.
-        (None, "/api/search".to_owned()),
-        // A variable in the path stays as written.
-        (None, "/api/orders/${id}".to_owned()),
-        (Some("Named"), "/api/named".to_owned()),
-        // A full URL is named after the part behind the host.
-        (None, "/asset.js".to_owned()),
+        None,
+        // The engine would name it with the query.
+        Some("/api/search"),
+        None,
+        // A variable in the path: unnamed, the results would get a name per value.
+        Some("/api/orders/${id}"),
+        Some("Named"),
+        // A full URL would be the name.
+        Some("/asset.js"),
     ], "{:#}", imported.plan);
-    assert!(requests[4].url.is_some(), "{:#}", imported.plan);
+    assert!(requests[5].url.is_some(), "{:#}", imported.plan);
     // Start-next-loop is the flow's default; nothing equal to a default is written.
     let text = imported.plan.to_string();
     for unwanted in ["\"onError\"", "\"method\":\"GET\"", "\"version\":\"", "\"model\"", "\"followRedirects\":false", "\"maxConcurrency\""] {
