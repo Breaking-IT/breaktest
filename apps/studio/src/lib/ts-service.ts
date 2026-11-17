@@ -1,0 +1,248 @@
+// A TypeScript language service for the code editor: completion, hover, signature help and type
+// diagnostics over a virtual file system. It holds the project's .ts/.js files (the editor's
+// buffers), the declarations of the host module "breaktest" and the standard library, and nothing
+// else, so it runs the same in a Web Worker (ts-worker.ts) and in node (the tests).
+//
+// The module does not import the declaration texts: the worker reads them with Vite's `?raw`
+// (ts-declarations.ts), the tests read them from disk, and both hand them to `createTsService`.
+import ts from "typescript";
+
+export type Declarations = {
+  /** The standard library: `lib.es5.d.ts` … `lib.es2022.d.ts` by file name. */
+  libs: Record<string, string>;
+  /** `packages/breaktest/index.d.ts` and `native.d.ts`. */
+  breaktest: string;
+  native: string;
+};
+
+/** Project files live under this folder of the virtual file system. */
+export const PROJECT = "/project";
+const LIB = "/lib";
+const TYPES = "/types/breaktest";
+const SHIM = "/types/shim.d.ts";
+
+/** `Console` is a DOM/Node type; the declarations use it for `vu.log`, and no DOM library is loaded. */
+const SHIM_TEXT = `interface Console { debug(...data: any[]): void; info(...data: any[]): void; log(...data: any[]): void; warn(...data: any[]): void; error(...data: any[]): void }
+declare var console: Console;
+`;
+
+export const isSource = (file: string) => /\.[cm]?[jt]s$/.test(file) && !/\.d\.[cm]?ts$/.test(file);
+
+/** The project's name for a file of the editor: relative to the project folder. */
+export const virtualName = (relative: string) => `${PROJECT}/${relative.replace(/^\.?\/+/, "")}`;
+
+export type Edit = { from: number; to: number; insert: string };
+
+/** Applies edits given in the coordinates of `text` before any of them (a CodeMirror change set). */
+export function applyEdits(text: string, edits: Edit[]): string {
+  let out = "", at = 0;
+  for (const e of [...edits].sort((a, b) => a.from - b.from)) { out += text.slice(at, e.from) + e.insert; at = e.to; }
+  return out + text.slice(at);
+}
+
+/** What the snapshot of a new text changed against an older one: the common start and end are kept,
+ * which is what lets the compiler reparse only the changed part of a 441 KB file. */
+function changeRange(oldText: string, newText: string): ts.TextChangeRange {
+  const max = Math.min(oldText.length, newText.length);
+  let start = 0;
+  while (start < max && oldText.charCodeAt(start) === newText.charCodeAt(start)) start++;
+  let end = 0;
+  while (end < max - start && oldText.charCodeAt(oldText.length - 1 - end) === newText.charCodeAt(newText.length - 1 - end)) end++;
+  return { span: { start, length: oldText.length - start - end }, newLength: newText.length - start - end };
+}
+
+class Snapshot implements ts.IScriptSnapshot {
+  readonly text: string;
+  constructor(text: string) { this.text = text; }
+  getText(start: number, end: number) { return this.text.substring(start, end); }
+  getLength() { return this.text.length; }
+  getChangeRange(old: ts.IScriptSnapshot): ts.TextChangeRange | undefined {
+    return old instanceof Snapshot ? changeRange(old.text, this.text) : undefined;
+  }
+}
+
+export type CompletionItem = {
+  name: string; kind: string; kindModifiers?: string; sortText: string;
+  insertText?: string; replacementSpan?: { start: number; length: number };
+  source?: string; data?: unknown; hasAction?: boolean; isRecommended?: boolean;
+};
+export type Completions = {
+  entries: CompletionItem[];
+  isMemberCompletion: boolean; isNewIdentifierLocation: boolean;
+  /** Where the typed word starts, when the compiler knows (inside a string it is after the quote). */
+  replacement?: { start: number; length: number };
+};
+export type Details = {
+  display: string; documentation: string; tags: { name: string; text: string }[];
+  /** Edits of the file that the completion needs (an import), in the coordinates of the text. */
+  edits: Edit[];
+};
+export type Hover = { start: number; length: number; display: string; documentation: string; tags: { name: string; text: string }[] };
+export type Problem = { from: number; to: number; severity: "error" | "warning" | "info"; message: string; code: number; syntax: boolean };
+export type Signature = {
+  start: number; active: number; activeParameter: number;
+  items: { prefix: string; parameters: { label: string; documentation: string }[]; separator: string; suffix: string; documentation: string }[];
+};
+
+const flatten = (parts: ts.SymbolDisplayPart[] | undefined) => ts.displayPartsToString(parts ?? []);
+const tagsOf = (tags: ts.JSDocTagInfo[] | undefined) => (tags ?? []).map((t) => ({ name: t.name, text: flatten(t.text) }));
+
+export const compilerOptions: ts.CompilerOptions = {
+  target: ts.ScriptTarget.ES2022,
+  module: ts.ModuleKind.ESNext,
+  moduleResolution: ts.ModuleResolutionKind.Bundler,
+  strict: true,
+  noEmit: true,
+  allowJs: true,
+  checkJs: false,
+  skipLibCheck: true,
+  allowImportingTsExtensions: true,
+  isolatedModules: true,
+  esModuleInterop: true,
+  types: [],
+  lib: ["lib.es2022.d.ts"],
+};
+
+export function createTsService(decl: Declarations) {
+  type Entry = { text: string; version: number; snapshot?: Snapshot };
+  const files = new Map<string, Entry>();
+  let sources: string[] = [];
+  const fixed = new Map<string, string>([
+    [`${TYPES}/index.d.ts`, decl.breaktest],
+    [`${TYPES}/native.d.ts`, decl.native],
+    [SHIM, SHIM_TEXT],
+    ...Object.entries(decl.libs).map(([name, text]) => [`${LIB}/${name}`, text] as [string, string]),
+  ]);
+  const roots = [`${TYPES}/index.d.ts`, `${TYPES}/native.d.ts`, SHIM];
+  const dirs = new Set<string>(["/", PROJECT, LIB, "/types", TYPES]);
+  const read = (file: string) => files.get(file)?.text ?? fixed.get(file);
+
+  const host: ts.LanguageServiceHost = {
+    getCompilationSettings: () => compilerOptions,
+    getScriptFileNames: () => [...roots, ...sources],
+    getScriptVersion: (file) => { const e = files.get(file); return e ? String(e.version) : "0"; },
+    getScriptSnapshot: (file) => {
+      const e = files.get(file);
+      if (e) return (e.snapshot ??= new Snapshot(e.text));
+      const text = fixed.get(file);
+      return text === undefined ? undefined : new Snapshot(text);
+    },
+    getCurrentDirectory: () => PROJECT,
+    getDefaultLibFileName: () => `${LIB}/lib.es2022.d.ts`,
+    fileExists: (file) => read(file) !== undefined,
+    readFile: (file) => read(file),
+    directoryExists: (dir) => dirs.has(dir) || [...files.keys()].some((f) => f.startsWith(`${dir}/`)),
+    getDirectories: () => [],
+    realpath: (p) => p,
+    useCaseSensitiveFileNames: () => true,
+  };
+  const service = ts.createLanguageService(host, ts.createDocumentRegistry(true, PROJECT), ts.LanguageServiceMode.Semantic);
+
+  const touch = (file: string, text: string) => {
+    const e = files.get(file);
+    if (e) { if (e.text === text) return false; e.text = text; e.version++; e.snapshot = undefined; }
+    else files.set(file, { text, version: 1 });
+    sources = [...files.keys()].filter(isSource);
+    return true;
+  };
+
+  return {
+    /** Replaces (or adds) a file's text. */
+    setFile: (file: string, text: string) => touch(file, text),
+    /** Applies the editor's changes to a file; false when the service does not know the file. */
+    edit(file: string, edits: Edit[]) {
+      const e = files.get(file);
+      if (!e) return false;
+      touch(file, applyEdits(e.text, edits));
+      return true;
+    },
+    /** Forgets every project file not in `keep`. */
+    retain(keep: Iterable<string>) {
+      const names = new Set(keep);
+      for (const file of [...files.keys()]) if (!names.has(file)) files.delete(file);
+      sources = [...files.keys()].filter(isSource);
+    },
+    text: (file: string) => files.get(file)?.text,
+    has: (file: string) => files.has(file),
+    files: () => [...files.keys()],
+
+    complete(file: string, pos: number, explicit: boolean, trigger?: string): Completions | null {
+      const options: ts.GetCompletionsAtPositionOptions = {
+        includeCompletionsForModuleExports: true,
+        includeCompletionsWithInsertText: true,
+        includeAutomaticOptionalChainCompletions: true,
+        allowIncompleteCompletions: true,
+        includePackageJsonAutoImports: "off",
+        quotePreference: "double",
+        triggerKind: trigger && !explicit ? ts.CompletionTriggerKind.TriggerCharacter : ts.CompletionTriggerKind.Invoked,
+        triggerCharacter: trigger as ts.CompletionsTriggerCharacter | undefined,
+      };
+      const info = service.getCompletionsAtPosition(file, pos, options);
+      if (!info) return null;
+      // Auto-imports only from the project's own files; the standard library has no module exports.
+      const entries = info.entries.filter((e) => !e.source || e.source.startsWith(PROJECT) || !e.source.startsWith("/"));
+      return {
+        entries: entries.map((e) => ({
+          name: e.name, kind: e.kind, kindModifiers: e.kindModifiers, sortText: e.sortText,
+          insertText: e.insertText, replacementSpan: e.replacementSpan, source: e.source, data: e.data,
+          hasAction: e.hasAction, isRecommended: e.isRecommended,
+        })),
+        isMemberCompletion: info.isMemberCompletion, isNewIdentifierLocation: info.isNewIdentifierLocation,
+        replacement: info.optionalReplacementSpan,
+      };
+    },
+
+    details(file: string, pos: number, name: string, source?: string, data?: unknown): Details | null {
+      const d = service.getCompletionEntryDetails(file, pos, name, {}, source, { includeCompletionsForModuleExports: true, quotePreference: "double" }, data as ts.CompletionEntryData | undefined);
+      if (!d) return null;
+      const edits: Edit[] = [];
+      for (const action of d.codeActions ?? []) for (const change of action.changes) {
+        if (change.fileName !== file) continue;
+        for (const t of change.textChanges) edits.push({ from: t.span.start, to: t.span.start + t.span.length, insert: t.newText });
+      }
+      return { display: flatten(d.displayParts), documentation: flatten(d.documentation), tags: tagsOf(d.tags), edits };
+    },
+
+    hover(file: string, pos: number): Hover | null {
+      const q = service.getQuickInfoAtPosition(file, pos);
+      if (!q) return null;
+      return { start: q.textSpan.start, length: q.textSpan.length, display: flatten(q.displayParts), documentation: flatten(q.documentation), tags: tagsOf(q.tags) };
+    },
+
+    /** Syntax and type errors of one file, positions in its text. */
+    diagnostics(file: string): Problem[] {
+      if (!files.has(file)) return [];
+      const out: Problem[] = [];
+      const add = (list: readonly ts.Diagnostic[], syntax: boolean) => {
+        for (const d of list) {
+          if (d.file === undefined || d.start === undefined) continue;
+          out.push({
+            from: d.start, to: d.start + Math.max(d.length ?? 0, 0), syntax, code: d.code,
+            severity: d.category === ts.DiagnosticCategory.Error ? "error" : d.category === ts.DiagnosticCategory.Warning ? "warning" : "info",
+            message: ts.flattenDiagnosticMessageText(d.messageText, "\n"),
+          });
+        }
+      };
+      add(service.getSyntacticDiagnostics(file), true);
+      // Type errors of a file with syntax errors are noise.
+      if (!out.length) add(service.getSemanticDiagnostics(file), false);
+      return out;
+    },
+
+    signature(file: string, pos: number, retrigger = false): Signature | null {
+      const help = service.getSignatureHelpItems(file, pos, { triggerReason: retrigger ? { kind: "retrigger" } : { kind: "invoked" } });
+      if (!help) return null;
+      return {
+        start: help.applicableSpan.start, active: help.selectedItemIndex, activeParameter: help.argumentIndex,
+        items: help.items.map((i) => ({
+          prefix: flatten(i.prefixDisplayParts), separator: flatten(i.separatorDisplayParts), suffix: flatten(i.suffixDisplayParts),
+          documentation: flatten(i.documentation),
+          parameters: i.parameters.map((p) => ({ label: flatten(p.displayParts), documentation: flatten(p.documentation) })),
+        })),
+      };
+    },
+    dispose: () => service.dispose(),
+  };
+}
+
+export type TsService = ReturnType<typeof createTsService>;

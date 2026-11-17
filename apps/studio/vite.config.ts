@@ -10,5 +10,9 @@ const proxy = api ? { "/api": { target: api, changeOrigin: true, configure: (ser
 export default defineConfig({
   plugins: [svelte()],
   clearScreen: false,
-  server: { port: 1420, strictPort: true, watch: { ignored: ["**/src-tauri/**"] }, proxy },
+  // The editor's language service reads the declarations of the host module from packages/breaktest
+  // (outside this folder, `?raw`), so the dev server may serve that folder too.
+  server: { port: 1420, strictPort: true, watch: { ignored: ["**/src-tauri/**"] }, proxy, fs: { allow: [".", "../../packages/breaktest"] } },
+  // The TypeScript language service runs in a module worker (src/lib/ts-worker.ts).
+  worker: { format: "es" },
 });

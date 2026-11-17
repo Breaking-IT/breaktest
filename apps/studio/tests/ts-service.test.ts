@@ -1,0 +1,263 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { EditorState } from "@codemirror/state";
+import { javascript } from "@codemirror/lang-javascript";
+import { createTsService, virtualName, applyEdits, type TsService } from "../src/lib/ts-service.ts";
+import { createHandler } from "../src/lib/ts-handler.ts";
+import { TsClient, type Transport } from "../src/lib/ts-client.ts";
+import { boostOf, iconOf, inObjectLiteral, shouldComplete } from "../src/lib/ts-editor.ts";
+import { newTypeScriptProject } from "../src/lib/new-project.ts";
+import { diskDeclarations } from "./support/declarations.ts";
+import { generatedFlow } from "./support/generated-flow.ts";
+
+const declarations = diskDeclarations();
+const CONFIG = virtualName("breaktest.config.ts");
+const FLOW = virtualName("flow.ts");
+
+/** A service with one file; `|` in the text marks the cursor, and is not part of the file. */
+function open(marked: string, file = FLOW, extra: Record<string, string> = {}): { service: TsService; at: number; text: string } {
+  const at = marked.indexOf("|");
+  const text = marked.replace("|", "");
+  const service = createTsService(declarations);
+  for (const [name, content] of Object.entries(extra)) service.setFile(name, content);
+  service.setFile(file, text);
+  return { service, at, text };
+}
+const names = (service: TsService, file: string, at: number) => (service.complete(file, at, true)?.entries ?? []).map((e) => e.name);
+const body = (code: string) => `import { flow } from "breaktest";\nexport const f = flow({ name: "F" }, async (vu) => {\n${code}\n});\n`;
+
+test("typing a prefix inside vu.sleep({ }) offers random", () => {
+  const { service, at } = open(body("  await vu.sleep({ ra| });"));
+  const found = service.complete(FLOW, at, false)!;
+  assert.ok(found.entries.some((e) => e.name === "random" && iconOf(e.kind) === "property"), "random is offered");
+  // The word typed so far is what the editor replaces.
+  assert.deepEqual(found.replacement, { start: at - 2, length: 2 });
+});
+
+test("an empty position inside vu.sleep({ }) offers the members of SleepDelay", () => {
+  const { service, at } = open(body("  await vu.sleep({ | });"));
+  assert.deepEqual(names(service, FLOW, at).sort(), ["fixed", "gaussian", "random"]);
+});
+
+test("the members of random are min and max", () => {
+  const { service, at } = open(body(`  await vu.sleep({ random: { | } });`));
+  assert.deepEqual(names(service, FLOW, at).sort(), ["max", "min"]);
+});
+
+test("request option names are offered inside vu.get(url, { })", () => {
+  const { service, at } = open(body(`  await vu.get("/x", { | });`));
+  const found = names(service, FLOW, at);
+  for (const option of ["id", "headers", "query", "json", "extract", "check", "after", "name"]) assert.ok(found.includes(option), `${option} offered`);
+  assert.ok(!found.includes("method"), "method is not an option of vu.get");
+});
+
+test("string literal unions complete: from: \"…\"", () => {
+  const { service, at } = open(body(`  await vu.get("/x", { extract: { t: { from: "|" } } });`));
+  const found = service.complete(FLOW, at, true)!;
+  assert.ok(found.entries.length > 0 && found.entries.every((e) => e.kind === "string"));
+  assert.ok(found.entries.some((e) => e.name === "headers"));
+  assert.equal(found.replacement?.start, at, "replaces from after the quote");
+});
+
+test("vu. offers the members of the virtual user", () => {
+  const { service, at } = open(body("  vu.|"));
+  const found = names(service, FLOW, at);
+  for (const member of ["get", "post", "transaction", "parallel", "sleep", "vars"]) assert.ok(found.includes(member), `${member} offered`);
+  assert.ok(!found.includes("setTimeout") && !found.includes("Array"), "only members after a dot");
+});
+
+test("completion details carry the signature and the doc comment", () => {
+  const { service, at } = open(body("  vu.|"));
+  const vars = service.complete(FLOW, at, true)!.entries.find((e) => e.name === "vars")!;
+  const details = service.details(FLOW, at, "vars", vars.source, vars.data)!;
+  assert.match(details.display, /vars: Record<string, string/);
+  assert.match(details.documentation, /extract/i);
+});
+
+test("hover on vu.transaction shows its signature", () => {
+  const { service, text } = open(body(`  await vu.transaction("t", async () => {});`));
+  const hover = service.hover(FLOW, text.indexOf("transaction") + 3)!;
+  assert.equal(text.slice(hover.start, hover.start + hover.length), "transaction");
+  assert.match(hover.display, /transaction<\w+>\(name: string, body: \(\) => Promise<\w+>\): Promise<\w+>/);
+});
+
+test("hover shows the doc comment of the declaration", () => {
+  const { service, text } = open(body(`  vu.log.info(String(vu.vars.token));`));
+  const hover = service.hover(FLOW, text.indexOf("vars") + 1)!;
+  assert.match(hover.display, /vars: Record<string, string/);
+  assert.match(hover.documentation, /extract/i);
+});
+
+test("hover on something without a type is null", () => {
+  const { service } = open(body("  // a comment"));
+  assert.equal(service.hover(FLOW, 3), null);
+});
+
+test("a wrong option is a diagnostic at that property", () => {
+  const { service, text } = open(body(`  await vu.get("/x", { nope: 1 });`));
+  const found = service.diagnostics(FLOW);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].severity, "error");
+  assert.equal(found[0].syntax, false);
+  assert.equal(text.slice(found[0].from, found[0].to), "nope");
+  assert.match(found[0].message, /'nope' does not exist in type/);
+});
+
+test("a wrong value type is a diagnostic on the value", () => {
+  const { service, text } = open(body(`  await vu.sleep({ fixed: 5 });`));
+  const [d] = service.diagnostics(FLOW);
+  assert.equal(text.slice(d.from, d.to), "fixed");
+  assert.match(d.message, /Type 'number' is not assignable/);
+});
+
+test("a syntax error is reported as syntax, without type errors of the same file", () => {
+  const { service } = open(body(`  await vu.get("/x", { id: });\n  const n: number = "s";`));
+  const found = service.diagnostics(FLOW);
+  assert.ok(found.length > 0 && found.every((d) => d.syntax));
+});
+
+test("the starter project has no diagnostics, without breaktest types on disk", () => {
+  const { service } = open(newTypeScriptProject("Shop"), CONFIG);
+  assert.deepEqual(service.diagnostics(CONFIG), []);
+});
+
+test("a flow imported from another project file resolves and completes in flows: [{ flow: }]", () => {
+  const flows = `import { flow } from "breaktest";\nexport const checkout = flow({ name: "Checkout" }, async (vu) => { await vu.get("/pay"); });\n`;
+  const config = `import { defineProject } from "breaktest";\nimport { checkout } from "./flows/checkout";\nexport default defineProject({ tests: { load: { duration: "1m", flows: [{ flow: | }] } } });\n`;
+  const { service, at, text } = open(config, CONFIG, { [virtualName("flows/checkout.ts")]: flows });
+  assert.ok(names(service, CONFIG, at).includes("checkout"));
+  service.setFile(CONFIG, text.replace("flow: ", "flow: checkout"));
+  assert.deepEqual(service.diagnostics(CONFIG), [], "no 'cannot find module'");
+  // A wrong flow value is told.
+  service.setFile(CONFIG, text.replace("flow: ", "flow: 3"));
+  assert.equal(service.diagnostics(CONFIG).length, 1);
+});
+
+test("an export of a project file that is not imported yet comes with its import", () => {
+  const flows = `import { flow } from "breaktest";\nexport const checkout = flow({ name: "Checkout" }, async (vu) => { await vu.get("/pay"); });\n`;
+  const config = `import { defineProject } from "breaktest";\nexport default defineProject({ tests: { load: { duration: "1m", flows: [{ flow: chec| }] } } });\n`;
+  const { service, at } = open(config, CONFIG, { [virtualName("flows/checkout.ts")]: flows });
+  const entry = service.complete(CONFIG, at, false)!.entries.find((e) => e.name === "checkout");
+  assert.ok(entry?.hasAction && entry.source);
+  const details = service.details(CONFIG, at, "checkout", entry.source, entry.data)!;
+  const fixed = applyEdits(service.text(CONFIG)!, details.edits);
+  assert.match(fixed, /import \{ checkout \} from "\.\/flows\/checkout";/);
+});
+
+test("a missing relative import is an error, and 'breaktest' is not", () => {
+  const { service } = open(`import { flow } from "breaktest";\nimport { nope } from "./missing";\nexport const f = flow({ name: "F" }, async (vu) => { nope; });\n`);
+  const found = service.diagnostics(FLOW);
+  assert.equal(found.length, 1);
+  assert.match(found[0].message, /Cannot find module '\.\/missing'/);
+});
+
+test("ordinary code sees the ES2022 standard library but no DOM", () => {
+  const { service } = open(body(`  const a = [1, 2].at(-1);\n  const o = Object.fromEntries([["a", 1]]);\n  await new Promise<void>((r) => r());\n  vu.log.info(String(a), JSON.stringify(o));`));
+  assert.deepEqual(service.diagnostics(FLOW), []);
+  const dom = open(body(`  document.title;`));
+  assert.match(dom.service.diagnostics(FLOW)[0].message, /Cannot find name 'document'/);
+});
+
+test("an edit changes only what it says, and equals setting the new text", () => {
+  const { service, at } = open(body("  await vu.sleep({ | });"));
+  assert.ok(service.edit(FLOW, [{ from: at, to: at, insert: "ra" }]));
+  const found = service.complete(FLOW, at + 2, false)!;
+  assert.ok(found.entries.some((e) => e.name === "random"));
+  assert.equal(applyEdits("abcdef", [{ from: 1, to: 2, insert: "XX" }, { from: 4, to: 4, insert: "-" }]), "aXXcd-ef");
+  assert.equal(service.edit(virtualName("unknown.ts"), []), false);
+});
+
+test("a file removed from the project no longer resolves", () => {
+  const { service } = open(`import { x } from "./other";\nexport const y = x;\n`, FLOW, { [virtualName("other.ts")]: "export const x = 1;\n" });
+  assert.deepEqual(service.diagnostics(FLOW), []);
+  service.retain([FLOW]);
+  assert.match(service.diagnostics(FLOW)[0].message, /Cannot find module/);
+});
+
+test("JavaScript files complete too, without type errors", () => {
+  const js = virtualName("flow.js");
+  const { service, at } = open(`import { flow } from "breaktest";\nexport const f = flow({ name: "F" }, async (vu) => { vu.| });\n`, js);
+  assert.ok(names(service, js, at).includes("get"));
+  service.setFile(js, `import { flow } from "breaktest";\nexport const f = flow({ name: "F" }, async (vu) => { await vu.get("/x", { nope: 1 }); });\n`);
+  assert.deepEqual(service.diagnostics(js), [], "JavaScript is not type-checked");
+});
+
+test("signature help names the active parameter", () => {
+  const { service, at } = open(body(`  await vu.get("/x", |);`));
+  const help = service.signature(FLOW, at)!;
+  assert.match(help.items[help.active].prefix, /^get\(/);
+  assert.equal(help.activeParameter, 1);
+  assert.equal(help.items[help.active].parameters[0].label, "url: string");
+});
+
+test("the language service and the worker protocol agree: messages in, answers out, in order", async () => {
+  const handle = createHandler(createTsService(declarations));
+  const transport: Transport = { onmessage: () => {}, onerror: () => {}, terminate() {}, post: (message) => queueMicrotask(() => transport.onmessage(handle(message))) };
+  const client = new TsClient(() => transport);
+  const text = body("  await vu.sleep({ ra });");
+  await client.files({ [FLOW]: text });
+  const at = text.indexOf("ra }") + 2;
+  const found = await client.complete(FLOW, at, false);
+  assert.ok(found?.entries.some((e) => e.name === "random"));
+  // Changes are posted and the next question already sees them (no await between).
+  void client.edit(FLOW, [{ from: at, to: at, insert: "ndom" }]);
+  const hover = await client.hover(FLOW, text.indexOf("sleep") + 1);
+  assert.match(hover!.display, /sleep\(duration: SleepDelay\)/);
+  const problems = await client.diagnostics(FLOW);
+  assert.equal(problems.length, 1, "{ random } without a value is wrong");
+  assert.equal(await client.edit(virtualName("none.ts"), []), false);
+});
+
+test("the client falls back to the main-thread service when the worker cannot start", async () => {
+  const handle = createHandler(createTsService(declarations));
+  const fallback: Transport = { onmessage: () => {}, onerror: () => {}, terminate() {}, post: (message) => queueMicrotask(() => fallback.onmessage(handle(message))) };
+  const client = new TsClient(() => { throw new Error("no workers"); }, () => fallback);
+  let reset = 0;
+  client.onReset = () => { reset++; };
+  await client.files({ [FLOW]: body("  vu.") });
+  assert.ok((await client.complete(FLOW, body("  vu.").indexOf("vu.") + 3, true))?.entries.some((e) => e.name === "get"));
+  assert.equal(reset, 1);
+  const none = new TsClient(() => { throw new Error("no workers"); });
+  await assert.rejects(none.hover(FLOW, 0), /unavailable/);
+});
+
+test("completion kinds, boosts and triggers", () => {
+  assert.equal(iconOf("method"), "method");
+  assert.equal(iconOf("enum member"), "constant");
+  assert.equal(iconOf("string"), "text");
+  assert.equal(iconOf("local var"), "variable");
+  assert.ok(boostOf({ sortText: "11" }) > boostOf({ sortText: "15" }));
+  assert.ok(boostOf({ sortText: "15" }) > boostOf({ sortText: "16" }));
+  assert.ok(boostOf({ sortText: "11", kindModifiers: "deprecated" }) < boostOf({ sortText: "15" }));
+  assert.deepEqual(shouldComplete("ra", " ", false), { ask: true, trigger: undefined });
+  assert.deepEqual(shouldComplete("ra", ".", false), { ask: true, trigger: "." });
+  assert.equal(shouldComplete("12", " ", false).ask, false, "no completion inside a number");
+  assert.equal(shouldComplete("", " ", false).ask, false, "a space asks for nothing");
+  assert.equal(shouldComplete("", " ", true).ask, true, "Ctrl-Space does");
+  assert.deepEqual(shouldComplete("", '"', false), { ask: true, trigger: '"' });
+});
+
+test("a new line inside an object literal is a place for a property name; a block is not", () => {
+  const state = (marked: string) => ({ state: EditorState.create({ doc: marked.replace("|", ""), extensions: [javascript({ typescript: true })] }), at: marked.indexOf("|") });
+  for (const marked of [`vu.sleep({\n  |\n});`, `vu.get("/x", {\n  id: "a",\n  |\n});`, `const o = {|};`]) {
+    const { state: s, at } = state(marked);
+    assert.equal(inObjectLiteral(s, at), true, marked);
+  }
+  for (const marked of [`async (vu) => {\n  |\n};`, `if (a) {\n  |\n}`, `foo(|);`]) {
+    const { state: s, at } = state(marked);
+    assert.equal(inObjectLiteral(s, at), false, marked);
+  }
+});
+
+test("a generated 7,000-line flow checks clean and completes after an edit", () => {
+  const text = generatedFlow(7000);
+  assert.ok(text.split("\n").length >= 6990);
+  const service = createTsService(declarations);
+  service.setFile(CONFIG, text);
+  assert.deepEqual(service.diagnostics(CONFIG), []);
+  const at = text.indexOf("vu.sleep({ ", 100000) + 11;
+  service.edit(CONFIG, [{ from: at, to: at, insert: "ra" }]);
+  assert.ok(service.complete(CONFIG, at + 2, false)!.entries.some((e) => e.name === "random"));
+  service.edit(CONFIG, [{ from: at + 2, to: at + 2, insert: "x" }]);
+  assert.ok(service.diagnostics(CONFIG).some((d) => d.message.includes("'raxrandom'")));
+});
