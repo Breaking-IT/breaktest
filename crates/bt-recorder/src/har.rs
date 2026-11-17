@@ -1138,25 +1138,24 @@ fn request(entry: &Entry, counter: usize, options: &Options, connection: &Connec
     if entry.method == "OPTIONS" {
         name.push_str("_preflight");
     }
-    let mut out = Map::new();
-    // A request is named after its path; a name is written only when it says more.
-    if name != path {
-        out.insert("name".into(), literal(&name));
-    }
-    if entry.method != "GET" {
-        out.insert("method".into(), json!(entry.method));
-    }
     // Query parameters become a table, unless the request has a body (then they stay in the
     // path, as recorded) or a name repeats (a table cannot hold that).
     let pairs: Vec<(String, String)> = query.split('&').filter(|p| !p.is_empty()).map(|p| p.split_once('=').unwrap_or((p, ""))).map(|(k, v)| (percent_decode(k), percent_decode(v))).collect();
     let unique = pairs.iter().map(|(k, _)| k).collect::<std::collections::HashSet<_>>().len() == pairs.len();
     let as_table = !has_body && unique && !pairs.is_empty();
     let target = if as_table || query.is_empty() { path.to_owned() } else { format!("{path}?{query}") };
-    if origin == base {
-        out.insert("path".into(), json!(correlated.text(entry, &target, Raw)));
-    } else {
-        out.insert("url".into(), json!(correlated.text(entry, &format!("{origin}{target}"), Raw)));
+    let recorded = if origin == base { target.clone() } else { format!("{origin}{target}") };
+    let address = correlated.text(entry, &recorded, Raw);
+    let mut out = Map::new();
+    // A request is named after its path; a name is written only when it says more, or when
+    // the address holds a variable: unnamed, such a request would get a result name per value.
+    if name != path || address != recorded {
+        out.insert("name".into(), literal(&name));
     }
+    if entry.method != "GET" {
+        out.insert("method".into(), json!(entry.method));
+    }
+    out.insert(if origin == base { "path" } else { "url" }.into(), json!(address));
     if as_table {
         let table: Map<String, Value> = pairs.iter().map(|(key, value)| (escape(key), json!(correlated.text(entry, value, Decoded)))).collect();
         out.insert("query".into(), Value::Object(table));
