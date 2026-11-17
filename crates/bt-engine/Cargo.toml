@@ -39,7 +39,7 @@ webpki-roots = "1"
 scraper = "0.24"
 sxd-document = "0.3"
 sxd-xpath = "0.4"
-brotli = "8"
+brotli = "9.1"
 zstd = "0.13"
 
 base64 = "0.22"
