@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parse, stringify } from "yaml";
-import { typescriptOutline } from "../src/lib/typescript-plan.ts";
+import { typescriptOutline, setDefaultTypeScriptProfile, duplicateTypeScriptProfile, nodeFrom } from "../src/lib/typescript-plan.ts";
 import { formModel, applyForm } from "../src/lib/typescript-forms.ts";
 
 const source = `import { defineProject, flow, secret } from "breaktest";
@@ -131,4 +131,71 @@ test("a stale file or a computed member is refused or left alone", () => {
   assert.match(model.notes.join(" "), /Settings from `base`/);
   const next = edit(computed, "test", "smoke", (t) => { t.profile = "staging"; });
   assert.ok(next.includes("...base") && next.includes('profile: "staging"'));
+});
+
+const profiles = `import { defineProject, secret } from "breaktest";
+export default defineProject({
+    profiles: {
+        // the shop under test
+        dev: {
+            default: true, // used unless told otherwise
+            http: { baseUrl: "https://dev.example" },
+            variables: { user: secret("USER") },
+        },
+        "us-east": { http: { baseUrl: "https://us.example" } }, // the other one
+        empty: {},
+        "us-east-copy": { default: false },
+    },
+});`;
+const profile = (text: string, label: string) => typescriptOutline(text).outline.find((n) => n.kind === "profile" && n.label === label)!;
+const defaults = (text: string) => typescriptOutline(text).outline.filter((n) => n.kind === "profile" && n.detail === "default").map((n) => n.label);
+
+test("a profile marked default shows it in the outline", () => {
+  assert.deepEqual(defaults(profiles), ["dev"]);
+});
+
+test("a profile is set as the default one: first property, the mark taken off the others", () => {
+  const next = setDefaultTypeScriptProfile(profiles, profiles, profile(profiles, "us-east"));
+  assert.equal(typescriptOutline(next).diagnostics.length, 0);
+  assert.deepEqual(defaults(next), ["us-east"]);
+  assert.ok(next.includes('"us-east": { default: true, http: { baseUrl: "https://us.example" } }, // the other one'));
+  // The old default keeps its other properties, its comments and its layout.
+  assert.ok(next.includes("        // the shop under test\n        dev: {\n            http: { baseUrl"));
+  assert.ok(!next.includes("used unless told otherwise"), "the comment on the removed mark goes with it");
+  assert.equal(setDefaultTypeScriptProfile(next, next, profile(next, "us-east")), next);
+  const empty = setDefaultTypeScriptProfile(profiles, profiles, profile(profiles, "empty"));
+  assert.ok(empty.includes("empty: { default: true },") && defaults(empty).join() === "empty");
+  const flagged = setDefaultTypeScriptProfile(profiles, profiles, profile(profiles, "us-east-copy"));
+  assert.ok(flagged.includes('"us-east-copy": { default: true }') && defaults(flagged).join() === "us-east-copy");
+  const multi = setDefaultTypeScriptProfile(next, next, profile(next, "dev"));
+  assert.ok(multi.includes("        dev: {\n            default: true,\n            http:") && defaults(multi).join() === "dev");
+  assert.throws(() => setDefaultTypeScriptProfile(profiles, "other", profile(profiles, "dev")), /changed since/);
+});
+
+test("a profile is duplicated after itself under a free name, without the default mark", () => {
+  const { text, at } = duplicateTypeScriptProfile(profiles, profiles, profile(profiles, "dev"));
+  assert.equal(typescriptOutline(text).diagnostics.length, 0);
+  assert.ok(text.includes('        },\n        "dev-copy": {\n            http: { baseUrl: "https://dev.example" },\n            variables: { user: secret("USER") },\n        },\n        "us-east"'), text);
+  assert.equal(text.slice(at, at + 10), '"dev-copy"');
+  assert.deepEqual(defaults(text), ["dev"]);
+  assert.equal(nodeFrom(typescriptOutline(text).outline, "", at, "profile")?.label, "dev-copy");
+  // Taken names count up; the last property has no comma to follow; a comment stays with its profile.
+  const second = duplicateTypeScriptProfile(profiles, profiles, profile(profiles, "us-east")).text;
+  assert.ok(second.includes('"us-east-copy-2": { http: { baseUrl: "https://us.example" } },\n        empty'), second);
+  assert.ok(second.includes("// the other one\n        \"us-east-copy-2\""));
+  const last = duplicateTypeScriptProfile(profiles, profiles, profile(profiles, "us-east-copy")).text;
+  assert.ok(last.includes('"us-east-copy": { default: false },\n        "us-east-copy-copy": {},\n    },'), last);
+  const flat = `export default defineProject({ profiles: { a: { http: {} }, b: {} } });`;
+  const one = duplicateTypeScriptProfile(flat, flat, profile(flat, "b"));
+  assert.equal(one.text, `export default defineProject({ profiles: { a: { http: {} }, b: {}, "b-copy": {} } });`);
+  assert.equal(duplicateTypeScriptProfile(flat, flat, profile(flat, "a")).text, `export default defineProject({ profiles: { a: { http: {} }, "a-copy": { http: {} }, b: {} } });`);
+  assert.throws(() => duplicateTypeScriptProfile(profiles, profiles, { ...profile(profiles, "dev"), kind: "test" }), /Select a profile/);
+});
+
+test("a profile that is not an object literal is refused for both edits", () => {
+  const code = `const base = {};\nexport default defineProject({ profiles: { a: base, b: { default: true } } });`;
+  assert.throws(() => duplicateTypeScriptProfile(code, code, profile(code, "a")), /not written as an object/);
+  assert.throws(() => setDefaultTypeScriptProfile(code, code, profile(code, "a")), /not written as an object/);
+  // Setting the one that is an object still works; the code one is left alone.
+  assert.equal(setDefaultTypeScriptProfile(code, code, profile(code, "b")), code);
 });

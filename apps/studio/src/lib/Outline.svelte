@@ -11,7 +11,7 @@
   import { accepts, movable, planLevel, canInsert, canDisable, canRemove, canDuplicate, elements, elementGroups, type Placement } from "./plan-edit";
 
 
-  let { nodes, selected, onSelect, onMove, onAdd, onNew, flags = {}, onToggleFlag, onToggleEnabled, onRemove, onDefaultProfile, onDuplicate, onUndo, current = true, remembered = [] }: { remembered?: OutlineNode[]; onDuplicate?: (node: OutlineNode) => void; onUndo?: (redo: boolean) => void | Promise<void>; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void | Promise<void>; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onNew: () => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onToggleEnabled: (node: OutlineNode) => void; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
+  let { nodes, selected, onSelect, onMove, onAdd, onNew, flags = {}, onToggleFlag, onToggleEnabled, onRemove, onDefaultProfile, onDuplicate, onExtract, onUndo, current = true, remembered = [] }: { remembered?: OutlineNode[]; onDuplicate?: (node: OutlineNode) => void; onExtract?: (node: OutlineNode) => void; onUndo?: (redo: boolean) => void | Promise<void>; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void | Promise<void>; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onNew: () => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onToggleEnabled: (node: OutlineNode) => void; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
   const fallback: Record<string, string> = { test: "tests", flow: "flows", fragment: "shared", headerProfile: "shared", profile: "profiles" };
   const sectionOf = (node: OutlineNode) => node.section ?? fallback[node.kind] ?? "files";
   /** Shared is organised in two groups: the reusable header sets and the shared transactions. */
@@ -337,7 +337,9 @@
       <button disabled={!current} onclick={() => add("test")}>Add test</button>
       <button disabled={!current} onclick={() => add("profile")}>Add profile</button>
     {/if}
-    {#if menu.node?.kind === "profile" && menu.node.detail !== "default" && menu.node.path[0] !== "@ts"}<button disabled={!current} onclick={()=>{if(menu?.node)onDefaultProfile(menu.node);menu=null;}}>Set as default profile</button>{/if}
+    {#if menu.node?.kind === "profile" && menu.node.detail !== "default"}<button disabled={!current} onclick={()=>{if(menu?.node)onDefaultProfile(menu.node);menu=null;}}>Set as default profile</button>{/if}
+    {#if menu.node?.kind === "profile" && menu.node.path[0] === "@ts" && onDuplicate}<button disabled={!current} onclick={()=>{if(menu?.node)onDuplicate(menu.node);menu=null;}}>Duplicate profile</button>{/if}
+    {#if menu.node?.kind === "transaction" && menu.node.path[0] === "@ts" && onExtract}<button disabled={!current} onclick={()=>{if(menu?.node)onExtract(menu.node);menu=null;}}>Extract to function</button>{/if}
     {#if removable(menu.node)}<button class="danger" disabled={!current} onclick={()=>{if(menu?.node)onRemove(menu.node);menu=null;}}>{menu.node?.kind === "file" || !menu.node?.path.length ? "Delete file…" : "Delete"}<kbd>⌫</kbd></button>{/if}
     {#if onDuplicate && canDuplicate(menu.node)}<button disabled={!current} onclick={()=>{if(menu?.node)onDuplicate(menu.node);menu=null;}}>Duplicate</button>{/if}
     {#if menu.node}<button onclick={()=>{if(menu?.node)onToggleFlag(menu.node);menu=null;}}>Toggle flag</button>{/if}

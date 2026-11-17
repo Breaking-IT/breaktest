@@ -300,9 +300,13 @@ type Edit = { start: number; end: number; text: string };
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const lineIndent = (text: string, at: number) => /^[ \t]*/.exec(text.slice(text.lastIndexOf("\n", at - 1) + 1))![0];
 
+/** The order the recorder writes a request's options in; a key not named here is "the rest",
+ *  after these and before `after`. */
+const OPTION_ORDER = [["name"], ["rec"], ["query"], ["headers"], ["body", "json", "form"], ["extract"], ["check", "assert"], [], ["after"]];
+const optionRank = (key: string | null): number | undefined => { const rank = OPTION_ORDER.findIndex((keys) => key !== null && keys.includes(key)); return rank < 0 ? undefined : rank; };
 type Ctx = { current: string; root: ts.SourceFile; edits: Edit[]; codes: Map<string, string>; indent: string };
 /** Sets, adds or removes one property of an object in the source. */
-function putOption(ctx: Ctx, options: ts.ObjectLiteralExpression, key: string, value: Value | undefined, write: (key: string, value: Value, inner: string) => string = (_k, v, inner) => expression(v, inner, ctx.codes)) {
+function putOption(ctx: Ctx, options: ts.ObjectLiteralExpression, key: string, value: Value | undefined, write: (key: string, value: Value, inner: string) => string = (_k, v, inner) => expression(v, inner, ctx.codes), ordered = false) {
   const { current, root, edits, indent } = ctx;
   const existing = options.properties.find((p) => p.name && keyOf(p.name) === key);
   const multiline = options.getText(root).includes("\n"), inner = multiline && options.properties.length ? lineIndent(current, options.properties[0].getStart(root)) : indent + "    ";
@@ -316,9 +320,19 @@ function putOption(ctx: Ctx, options: ts.ObjectLiteralExpression, key: string, v
     edits.push({ start, end: hasComma ? comma + 1 : existing.end, text: "" }); return;
   }
   if (value === undefined) return;
-  // A new option goes before the code (`after`), else at the end.
-  const code = options.properties.find((p) => !ts.isPropertyAssignment(p) && !ts.isShorthandPropertyAssignment(p) && !ts.isSpreadAssignment(p));
+  // A new option goes before the code (`after`), else at the end. A request's goes before the
+  // first option the recorder writes after it; options it does not know keep their place.
+  const rank = optionRank(key) ?? 7;
+  const code = ordered ? options.properties.find((p) => (optionRank(p.name ? keyOf(p.name) : null) ?? -1) > rank)
+    : options.properties.find((p) => !ts.isPropertyAssignment(p) && !ts.isShorthandPropertyAssignment(p) && !ts.isSpreadAssignment(p));
   const written = `${identifier(key) ? key : JSON.stringify(key)}: ${write(key, value, multiline ? inner : indent)}`;
+  if (code && ordered) {
+    // Before the comments written for that option, when it is on a line of its own.
+    const lineStart = ts.getTrailingCommentRanges(current, code.getFullStart())?.at(-1)?.end ?? code.getFullStart();
+    if (multiline && current.slice(lineStart, code.getStart(root)).includes("\n")) edits.push({ start: lineStart, end: lineStart, text: `\n${inner}${written},` });
+    else edits.push({ start: code.getStart(root), end: code.getStart(root), text: multiline ? `${written},\n${inner}` : `${written}, ` });
+    return;
+  }
   if (code) { const at = code.getStart(root); edits.push({ start: at, end: at, text: multiline ? `${written},\n${inner}` : `${written}, ` }); return; }
   if (!options.properties.length) { edits.push({ start: options.getStart(root), end: options.end, text: `{ ${written} }` }); return; }
   const lastProperty = options.properties[options.properties.length - 1], at = options.properties.hasTrailingComma ? current.indexOf(",", lastProperty.end) + 1 : lastProperty.end;
@@ -362,7 +376,7 @@ export function applyForm(current: string, expected: string, node: OutlineNode, 
   if (!next || typeof next !== "object") throw new Error("The form produced no step.");
   const before = step.fields, edits: Edit[] = [], indent = lineIndent(current, call.getStart(root));
   const ctx: Ctx = { current, root, edits, codes, indent };
-  const setOption = (options: ts.ObjectLiteralExpression, key: string, value: Value | undefined, write?: (key: string, value: Value, inner: string) => string) => putOption(ctx, options, key, value, write);
+  const setOption = (options: ts.ObjectLiteralExpression, key: string, value: Value | undefined, write?: (key: string, value: Value, inner: string) => string, ordered = false) => putOption(ctx, options, key, value, write, ordered);
   const replace = (target: ts.Node, value: Value) => edits.push({ start: target.getStart(root), end: target.end, text: expression(value, indent, codes) });
 
   if (kind === "think") { if (!same(before.think, next.think)) replace(call.arguments[0], next.think); }
@@ -412,13 +426,13 @@ export function applyForm(current: string, expected: string, node: OutlineNode, 
     };
     if (changed.length && !options) {
       const inner = indent + "    ";
-      edits.push({ start: call.arguments[at].end, end: call.arguments[at].end, text: `, {\n${changed.filter((k) => now[k] !== undefined).map((k) => `${inner}${k}: ${text(k, now[k], inner)},`).join("\n")}\n${indent}}` });
-    } else for (const key of changed) setOption(options!, key, now[key], text);
+      edits.push({ start: call.arguments[at].end, end: call.arguments[at].end, text: `, {\n${changed.filter((k) => now[k] !== undefined).sort((a, b) => (optionRank(a) ?? 7) - (optionRank(b) ?? 7)).map((k) => `${inner}${k}: ${text(k, now[k], inner)},`).join("\n")}\n${indent}}` });
+    } else for (const key of [...changed].sort((a, b) => (optionRank(b) ?? 7) - (optionRank(a) ?? 7))) setOption(options!, key, now[key], text, true);
   }
 
   if (!edits.length) return current;
   let result = current;
-  for (const edit of edits.sort((a, b) => b.start - a.start)) result = result.slice(0, edit.start) + edit.text + result.slice(edit.end);
+  for (const edit of edits.sort((a, b) => b.start - a.start || +(a.start === a.end) - +(b.start === b.end))) result = result.slice(0, edit.start) + edit.text + result.slice(edit.end);
   if (typescriptOutline(result).diagnostics.length) throw new Error("The edit would produce invalid TypeScript.");
   return result;
 }

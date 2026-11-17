@@ -20,7 +20,7 @@ export function movable(node: TreeNode): boolean {
 }
 export function accepts(source: TreeNode, target: TreeNode, placement: Placement): boolean {
   if (source.path[0] === "@ts" || target.path[0] === "@ts") return source.path[0] === "@ts" && target.path[0] === "@ts" && movable(source) && !source.path.every((s, i) => target.path[i] === s)
-    && (placement === "inside" ? ["flow", "fragment", "transaction", "parallel", "group", "repeat", "retry", "background"].includes(target.kind) : movable(target));
+    && (placement === "inside" ? TS_CONTAINERS.includes(target.kind) : movable(target));
   if (!movable(source) || source.path.every((s, i) => target.path[i] === s)) return false;
   if (named.includes(source.kind)) return placement !== "inside" && source.kind === target.kind;
   if (source.kind === "workload") return placement === "inside" ? target.kind === "test" : target.kind === "workload";
@@ -165,7 +165,7 @@ export function insertFileOf(target: { file?: string | null } | null, kind: stri
   return planLevel(kind) ? "" : target?.file ?? "";
 }
 /** The containers of a TypeScript flow that steps can be added to. */
-const TS_CONTAINERS = ["flow", "fragment", "transaction", "parallel", "group", "repeat", "retry", "background"];
+const TS_CONTAINERS = ["flow", "fragment", "transaction", "parallel", "group", "repeat", "retry", "background", "if"];
 /** Whether steps can be added to a TypeScript node: inside a container, or before or after a step. */
 export const tsContainer = (node: TreeNode) => TS_CONTAINERS.includes(node.kind);
 export function canInsert(target: TreeNode | null): boolean {

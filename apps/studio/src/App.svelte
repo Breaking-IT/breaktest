@@ -28,7 +28,7 @@
   import { explorerKey } from "./lib/outline-nav";
   import Inspector from "./lib/Inspector.svelte";
   import TypeScriptInspector from "./lib/TypeScriptInspector.svelte";
-  import { isTypeScript, moveTypeScriptStep, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, nodeFrom, nodeNear, locateTypeScriptCall, addTypeScriptResponseRule } from "./lib/typescript-plan";
+  import { isTypeScript, moveTypeScriptStep, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, setDefaultTypeScriptProfile, duplicateTypeScriptProfile, extractTypeScriptTransaction, nodeFrom, nodeNear, locateTypeScriptCall, addTypeScriptResponseRule } from "./lib/typescript-plan";
   import Results from "./lib/Results.svelte";
   import ValidationPanel from "./lib/ValidationPanel.svelte";
   import ValidationView from "./lib/ValidationView.svelte";
@@ -1087,7 +1087,7 @@
       try {
         await editIn(node.file ?? "", node);
         if (node.path[0] === "@ts") {
-          const copied = duplicateTypeScriptStep(text, checkedText!, node);
+          const copied = node.kind === "profile" ? duplicateTypeScriptProfile(text, checkedText!, node) : duplicateTypeScriptStep(text, checkedText!, node);
           await showEdit(copied.text, null, undefined, nodeKey(node));
           clearTimeout(checkTimer); await recheck();
           const copy = nodeFrom(checked.outline, node.file ?? "", copied.at, node.kind);
@@ -1164,9 +1164,31 @@
     } catch (error) { message = String(error); }
   }
 
+  /** Moves a transaction of a TypeScript flow into a function of its own. */
+  function extractItem(node: OutlineNode) {
+    return queued(async () => {
+      try {
+        await editIn(node.file ?? "", node);
+        const extracted = extractTypeScriptTransaction(text, checkedText!, node);
+        await showEdit(extracted.text, null, undefined, nodeKey(node));
+        clearTimeout(checkTimer); await recheck();
+        const call = nodeFrom(checked.outline, node.file ?? "", extracted.at, "call");
+        if (call) await select(call, "scroll");
+        message = `Extracted ${node.label} to a function`;
+      } catch (error) { message = String(error instanceof Error ? error.message : error); }
+    });
+  }
+
   async function makeDefaultProfile(node: OutlineNode) {
     try {
       await editIn(node.file ?? "", node);
+      if (node.path[0] === "@ts") {
+        await queued(async () => {
+          await showEdit(setDefaultTypeScriptProfile(text, checkedText!, node), null, undefined, nodeKey(node));
+          clearTimeout(checkTimer); await recheck();
+        });
+        message = `${node.label} is the default profile`; return;
+      }
       changed(setDefaultProfile(text, node.path[1])); clearTimeout(checkTimer); await recheck();
       message = `${node.label} is the default profile`;
     } catch (error) { message = String(error); }
@@ -1566,7 +1588,7 @@
     <Workspace bind:this={workspace} showChat={assistantOpen}>
       {#snippet outline()}
         {#if flagsOpen}<FlagPanel bind:sets={flagSets} results={flagResults} selectedKey={selected ? nodeKey(selected) : null} kinds={flagKinds} manual={flags.length} onStep={stepToFlag} onClearManual={() => (flags = [])} onClose={() => (flagsOpen = false)} />{/if}
-        {#key plan}<Outline bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onDuplicate={duplicateItem} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? explorerKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onNew={newPlan} onToggleEnabled={toggleNode} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
+        {#key plan}<Outline bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onDuplicate={duplicateItem} onExtract={extractItem} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? explorerKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onNew={newPlan} onToggleEnabled={toggleNode} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
       {/snippet}
       {#snippet editor()}

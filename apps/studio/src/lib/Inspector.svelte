@@ -360,7 +360,7 @@
     {:else if node.kind === "fragment"}
       <p class="dim note">A shared transaction. A flow runs its steps with <code>call: {node.label}</code>. Add steps to it in the explorer.</p>
     {:else if node.kind === "profile"}
-      <ProfileEditor {text} path={base} {onEdit} {api} {folder} {files} {onOpenFile} onSelect={onSelectPath} {onFilesChanged}/>
+      <ProfileEditor {text} path={base} {onEdit} {api} {folder} {files} {onOpenFile} onSelect={onSelectPath} {onFilesChanged} actions={!typescript}/>
     {:else if node.kind === "flow"}
       <FlowEditor {text} path={base} {onEdit} id={node.detail} {profiles}/>
     {:else if node.kind === "test" || node.kind === "workload"}

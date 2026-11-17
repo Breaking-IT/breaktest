@@ -121,5 +121,41 @@ export default flow({ name: "Vars" }, async (vu) => {
   });
   assert.equal(applyForm(text, text, node, model.yaml), text);
   const named = edit(text, node.label, (r) => { r.name = "Account"; });
-  assert.equal(named, text.replace('"x-csrf": vu.vars.csrf },', '"x-csrf": vu.vars.csrf },\n        name: "Account",'));
+  // A new name goes first, where the recorder writes it.
+  assert.equal(named, text.replace("\n        query:", '\n        name: "Account",\n        query:'));
+});
+
+const flowWith = (...steps: string[]) => `import { flow } from "breaktest";\nexport default flow({ name: "O" }, async (vu) => {\n${steps.map((s) => `    ${s}`).join("\n")}\n});`;
+
+test("a new option goes where the recorder writes it, before the first option that comes later", () => {
+  const text = flowWith(`await vu.get("/a", {\n        name: "A",\n        extract: { t: { regex: "x" } },\n        check: { status: 200 },\n    });`);
+  const next = edit(text, "A", (f) => { f.headers = { accept: "x" }; f.query = { q: "1" }; f.rec = "r1"; });
+  assert.ok(next.includes(`        name: "A",\n        rec: "r1",\n        query: { q: "1" },\n        headers: { accept: "x" },\n        extract:`), next);
+  const body = edit(text, "A", (f) => { f.body = { json: { a: 1 } }; });
+  assert.ok(body.includes(`        name: "A",\n        json: { a: 1 },\n        extract:`), body);
+  const asserted = edit(flowWith(`await vu.get("/a", { name: "A", headers: { a: "b" } });`), "A", (f) => { f.assert = [{ status: 200 }]; });
+  assert.ok(asserted.includes(`{ name: "A", headers: { a: "b" }, check: [{ status: 200 }] }`), asserted);
+});
+
+test("the option order keeps existing options, spreads, computed and unknown options where they are", () => {
+  const text = flowWith(`await vu.get("/a", {\n        ...base,\n        timeout: 5,\n        // what must come back\n        check: { status: 200 },\n        [dynamic]: 1,\n        after(response, sample) { sample.fail("x"); },\n    });`);
+  const next = edit(text, "GET /a", (f) => { f.name = "Named"; f.extract = { t: { regex: "x" } }; f.headers = { a: "b" }; });
+  assert.ok(next.includes(`        ...base,\n        timeout: 5,\n        name: "Named",\n        headers: { a: "b" },\n        extract: { t: { regex: "x" } },\n        // what must come back\n        check: { status: 200 },\n        [dynamic]: 1,\n        after(response, sample)`), next);
+  // Options that only an `after` or nothing follows go at the end of the written ones, before `after`.
+  const tail = edit(flowWith(`await vu.get("/b", { name: "B", ...base, after(r, s) {} });`), "B", (f) => { f.assert = [{ status: 200 }]; });
+  assert.ok(tail.includes(`{ name: "B", ...base, check: [{ status: 200 }], after(r, s) {} }`), tail);
+  // With nothing to go before, a new option follows the code that is there.
+  const end = edit(flowWith(`await vu.get("/c", { ...base });`), "GET /c", (f) => { f.name = "C"; });
+  assert.ok(end.includes(`{ ...base, name: "C" }`), end);
+  // The options of a request that had none are written in order too.
+  const fresh = edit(flowWith(`await vu.get("/d");`), "GET /d", (f) => { f.assert = [{ status: 200 }]; f.headers = { a: "b" }; f.name = "D"; f.query = { q: "1" }; });
+  assert.ok(fresh.indexOf("name:") < fresh.indexOf("query:") && fresh.indexOf("query:") < fresh.indexOf("headers:") && fresh.indexOf("headers:") < fresh.indexOf("check:"), fresh);
+});
+
+test("a new option that is added with another change keeps single-line and trailing-comma layouts", () => {
+  const trailing = flowWith(`await vu.get("/e", {\n        name: "E",\n        check: { status: 200 }, // ok\n    });`);
+  const next = edit(trailing, "E", (f) => { f.headers = { a: "b" }; f.assert = [{ status: 200 }, { status: 201 }]; });
+  assert.ok(next.includes(`        name: "E",\n        headers: { a: "b" },\n        check:`), next);
+  assert.ok(next.includes("// ok"));
+  assert.equal(typescriptOutline(next).diagnostics.length, 0);
 });

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { typescriptOutline, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, nodeFrom, nodeNear } from "../src/lib/typescript-plan.ts";
-import { canRemove, canDuplicate, canInsert, canDisable, toggleEnabled, TS_DISABLE } from "../src/lib/plan-edit.ts";
+import { typescriptOutline, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, moveTypeScriptStep, extractTypeScriptTransaction, nodeFrom, nodeNear } from "../src/lib/typescript-plan.ts";
+import { accepts, canRemove, canDuplicate, canInsert, canDisable, toggleEnabled, TS_DISABLE } from "../src/lib/plan-edit.ts";
 
 const source = `import { flow } from "breaktest";
 export default flow({ name: "Shop" }, async (vu) => {
@@ -131,4 +131,172 @@ test("the explorer offers remove, duplicate and add for TypeScript steps, and no
   assert.ok(!canRemove(flow) && !canDuplicate(flow));
   assert.ok(!canDisable(step));
   assert.throws(() => toggleEnabled(source, step), (e: Error) => e.message === TS_DISABLE && /Remove it, or comment it out/.test(e.message));
+});
+
+const branchy = `import { flow } from "breaktest";
+export default flow({ name: "Branchy" }, async (vu) => {
+    const user = "a";
+    if (user) {
+        await vu.get("/then", { name: "T1" }); // first
+        await vu.get("/then2", { name: "T2" });
+    } else {
+        await vu.get("/else", { name: "E1" });
+    }
+    if (user) await vu.get("/bare", { name: "Bare" });
+    await vu.get("/end", { name: "End" });
+});`;
+const order = (text: string, ...parts: string[]) => parts.map((p) => text.indexOf(p)).every((at, i, all) => at >= 0 && (i === 0 || at > all[i - 1]));
+/** The labels of the steps in the Then and Else groups of the first `if`. */
+const branches = (text: string) => { const found = nodes(text).find((n) => n.kind === "if"); return found.children.map((g: any) => g.children.map((c: any) => c.label)); };
+
+test("steps are added before, after and inside steps of an if and an else", () => {
+  const before = addTypeScriptStep(branchy, branchy, pick(branchy, "T1"), "request", "before");
+  clean(before.text);
+  assert.deepEqual(branches(before.text), [["New request", "T1", "T2"], ["E1"]]);
+  assert.equal(nodeFrom(typescriptOutline(before.text).outline, "", before.at, "request")?.label, "New request");
+  const after = addTypeScriptStep(branchy, branchy, pick(branchy, "T1"), "think", "after");
+  clean(after.text);
+  assert.ok(order(after.text, "// first", 'vu.sleep("1s")', "T2") && after.text.includes("// first\n        await vu.sleep"));
+  const inElse = addTypeScriptStep(branchy, branchy, pick(branchy, "E1"), "transaction", "after");
+  clean(inElse.text);
+  assert.deepEqual(branches(inElse.text)[1], ["E1", "New transaction"]);
+  const last = addTypeScriptStep(branchy, branchy, pick(branchy, "T2"), "request", "after");
+  clean(last.text);
+  assert.deepEqual(branches(last.text)[0], ["T1", "T2", "New request"]);
+  assert.ok(last.text.includes('        await vu.get("/", { name: "New request" });\n    } else {'));
+});
+
+test("inside an if adds to its then-block, inside Else to the else-block", () => {
+  const node = nodes(branchy).find((n) => n.kind === "if");
+  const added = addTypeScriptStep(branchy, branchy, node, "request", "inside");
+  clean(added.text);
+  assert.deepEqual(branches(added.text), [["T1", "T2", "New request"], ["E1"]]);
+  const elseGroup = node.children[1];
+  const inElse = addTypeScriptStep(branchy, branchy, elseGroup, "think", "inside");
+  clean(inElse.text);
+  assert.deepEqual(branches(inElse.text), [["T1", "T2"], ["E1", "Sleep \"1s\""]]);
+  assert.ok(canInsert(node) && accepts(pick(branchy, "T1"), node, "inside") && accepts(pick(branchy, "End"), node, "inside"));
+});
+
+test("a branch of an if without braces cannot take steps, and says why", () => {
+  const bare = pick(branchy, "Bare");
+  for (const placement of ["before", "after"] as const) assert.throws(() => addTypeScriptStep(branchy, branchy, bare, "request", placement), /without braces/);
+  const second = nodes(branchy).filter((n) => n.kind === "if")[1];
+  assert.throws(() => addTypeScriptStep(branchy, branchy, second, "request", "inside"), /without braces/);
+  assert.throws(() => removeTypeScriptStep(branchy, branchy, bare), /without braces/);
+  assert.throws(() => duplicateTypeScriptStep(branchy, branchy, bare), /without braces/);
+});
+
+test("steps of an if can be removed, duplicated and moved", () => {
+  const removed = removeTypeScriptStep(branchy, branchy, pick(branchy, "T1"));
+  clean(removed.text);
+  assert.deepEqual(branches(removed.text), [["T2"], ["E1"]]);
+  assert.ok(!removed.text.includes("// first"));
+  assert.equal(nodeNear(typescriptOutline(removed.text).outline, "", removed.at)?.label, "T2");
+  const only = removeTypeScriptStep(branchy, branchy, pick(branchy, "E1"));
+  clean(only.text);
+  assert.deepEqual(branches(only.text), [["T1", "T2"], []]);
+  const copied = duplicateTypeScriptStep(branchy, branchy, pick(branchy, "T2"));
+  clean(copied.text);
+  assert.deepEqual(branches(copied.text)[0], ["T1", "T2", "T2"]);
+  assert.ok(copied.text.includes('        await vu.get("/then2", { name: "T2" });\n        await vu.get("/then2", { name: "T2" });\n    } else {'));
+  // Out of the then-block to after the if, then into the else-block.
+  const out = moveTypeScriptStep(branchy, branchy, pick(branchy, "T2"), pick(branchy, "End"), "before");
+  clean(out.text);
+  assert.deepEqual(branches(out.text)[0], ["T1"]);
+  assert.ok(order(out.text, '"/else"', '"/then2"', '"/end"'));
+  const across = moveTypeScriptStep(branchy, branchy, pick(branchy, "T1"), pick(branchy, "E1"), "after");
+  clean(across.text);
+  assert.deepEqual(branches(across.text), [["T2"], ["E1", "T1"]]);
+  const into = moveTypeScriptStep(branchy, branchy, pick(branchy, "End"), nodes(branchy).find((n) => n.kind === "if"), "inside");
+  clean(into.text);
+  assert.deepEqual(branches(into.text)[0], ["T1", "T2", "End"]);
+  assert.throws(() => moveTypeScriptStep(branchy, branchy, nodes(branchy).find((n) => n.kind === "if"), pick(branchy, "T1"), "after"), /into itself/);
+});
+
+const shop = `import { defineProject, flow } from "breaktest";
+const common = { accept: "*/*" };
+
+// Buys things.
+export const buy = flow({ name: "buy" }, async (vu) => {
+    await vu.get("/", { name: "Home" });
+    // sign in
+    await vu.transaction("Log in", async () => {
+        await vu.get("/login", { name: "Login page", headers: common });
+        for (const n of [1, 2]) { if (n) continue; else break; }
+        await vu.post("/login", { json: { user: "a" } });
+    }); // done
+    await vu.get("/shop");
+});
+
+export default defineProject({ tests: {} });`;
+const requests = (text: string) => nodes(text).filter((n) => n.kind === "request").length;
+
+test("a transaction becomes a function written as the recorder writes a shared one", () => {
+  const { text, at } = extractTypeScriptTransaction(shop, shop, pick(shop, "Log in"));
+  const outline = typescriptOutline(text);
+  assert.equal(outline.diagnostics.length, 0);
+  assert.equal(requests(text), requests(shop));
+  assert.ok(text.startsWith('import { defineProject, flow, type VU } from "breaktest";\nconst common = { accept: "*/*" };\n\nasync function logIn(vu: VU) {\n    await vu.transaction("Log in", async () => {\n        await vu.get("/login", { name: "Login page", headers: common });\n'));
+  assert.ok(text.includes('    });\n}\n\n// Buys things.\nexport const buy = flow('));
+  assert.ok(text.includes("    // sign in\n    await logIn(vu); // done\n    await vu.get(\"/shop\");"));
+  assert.equal(text.slice(at, at + 15), "await logIn(vu)");
+  assert.equal(nodeFrom(outline.outline, "", at, "call")?.label, "logIn");
+  // The outline still shows the transaction's steps, now in the shared function.
+  const fragment = outline.outline.find((n) => n.kind === "fragment");
+  assert.equal(fragment?.label, "logIn");
+  assert.deepEqual(all(fragment!.children).filter((n) => n.kind === "request").map((n) => n.label), ["Login page", "POST /login"]);
+});
+
+test("the function name is unique among the file's names, the type comes from the existing import", () => {
+  const taken = shop.replace('import { defineProject, flow }', 'import { defineProject, flow, type VU }').replace("const common", "async function logIn(vu: VU) {}\nconst logIn2 = 1;\nconst common");
+  const { text } = extractTypeScriptTransaction(taken, taken, pick(taken, "Log in"));
+  assert.equal(typescriptOutline(text).diagnostics.length, 0);
+  assert.ok(text.includes("async function logIn3(vu: VU) {") && text.includes("await logIn3(vu);"));
+  assert.equal(text.match(/type VU/g)!.length, 1);
+  // A multi-line import with a trailing comma, a type-only import, and no import of breaktest at all.
+  const multi = shop.replace('import { defineProject, flow } from "breaktest";', 'import {\n    defineProject,\n    flow,\n} from "breaktest";');
+  assert.ok(extractTypeScriptTransaction(multi, multi, pick(multi, "Log in")).text.startsWith('import {\n    defineProject,\n    flow,\n    type VU,\n} from "breaktest";'));
+  const typeOnly = shop.replace('import { defineProject, flow } from "breaktest";', 'import { defineProject, flow } from "breaktest";\nimport type { Other } from "breaktest";');
+  assert.ok(extractTypeScriptTransaction(typeOnly, typeOnly, pick(typeOnly, "Log in")).text.startsWith('import { defineProject, flow, type VU } from "breaktest";'));
+  const none = shop.replace('import { defineProject, flow } from "breaktest";\n', "");
+  const added = extractTypeScriptTransaction(none, none, pick(none, "Log in")).text;
+  assert.ok(added.startsWith('import type { VU } from "breaktest";\n'));
+  assert.equal(typescriptOutline(added).diagnostics.length, 0);
+});
+
+test("the flow's own name for its parameter is used in the function and the call", () => {
+  const renamed = shop.replaceAll("vu", "v").replace("export const buy = flow({ name: \"buy\" }, async (v)", "export const buy = flow({ name: \"buy\" }, async (v)");
+  const start = renamed.indexOf("await v.transaction"), end = renamed.indexOf("}); // done") + 3;
+  const node = { kind: "transaction", label: "Log in", detail: "", path: ["@ts", "2", "1"], line: 1, children: [], source: { start, end, revision: "" } };
+  const { text } = extractTypeScriptTransaction(renamed, renamed, node);
+  assert.equal(typescriptOutline(text).diagnostics.length, 0);
+  assert.ok(text.includes("async function logIn(v: VU) {\n    await v.transaction(") && text.includes("await logIn(v); // done"));
+});
+
+test("a transaction that uses a variable of the flow is refused, naming it; so are other shapes", () => {
+  const uses = shop.replace('    await vu.get("/", { name: "Home" });', '    const token = "t";\n    await vu.get("/", { name: "Home" });').replace('{ user: "a" }', "{ user: token }");
+  assert.throws(() => extractTypeScriptTransaction(uses, uses, pick(uses, "Log in")), /uses `token`/);
+  const nested = `import { flow } from "breaktest";\nexport default flow({ name: "N" }, async (vu) => {\n    for (const page of [1, 2]) {\n        await vu.transaction("Page", async () => { await vu.get(\`/p/\${page}\`); });\n    }\n});`;
+  assert.throws(() => extractTypeScriptTransaction(nested, nested, pick(nested, "Page")), /uses `page`/);
+  const inFragment = `import { flow, type VU } from "breaktest";\nasync function f(vu: VU) {\n    await vu.transaction("T", async () => { await vu.get("/"); });\n}\nexport default flow({ name: "N" }, async (vu) => { await f(vu); });`;
+  assert.throws(() => extractTypeScriptTransaction(inFragment, inFragment, pick(inFragment, "T")), /inside a flow/);
+  const parallel = `import { flow } from "breaktest";\nexport default flow({ name: "N" }, async (vu) => {\n    await vu.parallel([() => vu.transaction("T", async () => { await vu.get("/"); })]);\n});`;
+  assert.throws(() => extractTypeScriptTransaction(parallel, parallel, pick(parallel, "T")), /parallel branch|part of other code/);
+  assert.throws(() => extractTypeScriptTransaction(shop, "other", pick(shop, "Log in")), /changed since/);
+  assert.throws(() => extractTypeScriptTransaction(shop, shop, pick(shop, "Home")), /Only a transaction/);
+});
+
+test("a return, break or continue inside the transaction's own callback stays inside it", () => {
+  const early = shop.replace('        await vu.post("/login", { json: { user: "a" } });', '        if (Math.random() > 2) return;\n        for (;;) { break; }\n        await vu.post("/login", { json: { user: "a" } });');
+  const { text } = extractTypeScriptTransaction(early, early, pick(early, "Log in"));
+  assert.equal(typescriptOutline(text).diagnostics.length, 0);
+  assert.equal(requests(text), requests(early));
+});
+
+test("a transaction in an if is extracted from its place", () => {
+  const inIf = `import { flow } from "breaktest";\nexport default flow({ name: "N" }, async (vu) => {\n    if (vu.state.x) {\n        await vu.transaction("Pay now", async () => {\n            await vu.get("/pay");\n        });\n    }\n});`;
+  const { text } = extractTypeScriptTransaction(inIf, inIf, pick(inIf, "Pay now"));
+  assert.equal(typescriptOutline(text).diagnostics.length, 0);
+  assert.ok(text.includes("async function payNow(vu: VU) {\n    await vu.transaction(\"Pay now\", async () => {\n        await vu.get(\"/pay\");\n    });\n}") && text.includes("        await payNow(vu);\n"));
 });
