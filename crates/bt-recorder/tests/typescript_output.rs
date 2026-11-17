@@ -34,7 +34,7 @@ fn emitted_large_recording_prepares_resolves_and_preserves_workload() {
         "tests:\n  smoke: {duration: 30s, profile: local, flows: [{flow: browse, loops: 1}]}\n",
     );
     let output = bt_recorder::typescript::from_yaml(&source).unwrap();
-    assert_eq!(output.matches("vu.request(").count(), 300);
+    assert_eq!(output.matches("vu.get(").count(), 300);
     let folder = Folder::new();
     let path = folder.0.join("breaktest.config.ts");
     std::fs::write(&path, output).unwrap();
@@ -98,9 +98,53 @@ fn force_success_is_diagnosed_before_har_assets_are_written() {
 fn shaped_think_uses_native_seeded_sleep() {
     let source="version: 3\nname: Delays\nflows:\n  main:\n    steps:\n      - think: {random: {min: 1ms, max: 2ms}}\n      - think: {gaussian: {min: 3ms, max: 4ms}}\n";
     let output=bt_recorder::typescript::from_yaml(source).unwrap();
-    assert!(output.contains("await vu.sleep({ \"random\""));
-    assert!(output.contains("await vu.sleep({ \"gaussian\""));
+    assert!(output.contains("await vu.sleep({ random"));
+    assert!(output.contains("await vu.sleep({ gaussian"));
     assert!(!output.contains("Math.random"));
     let folder=Folder::new();let path=folder.0.join("flow.ts");std::fs::write(&path,output).unwrap();
     assert!(bt_plan::typescript::prepare(&path).is_ok());
+}
+
+#[test]
+fn extracted_values_are_read_from_vu_vars_without_after() {
+    let source = r#"version: 3
+name: Vars
+flows:
+  main:
+    steps:
+      - request:
+          path: /login
+          extract: {csrf: {regex: 'csrf=(\w+)'}, session-id: {from: headers, regex: 'sid=(\w+)'}}
+      - request:
+          path: /account/${csrf}
+          headers: {x-session: '${session-id}'}
+          query: {token: '${csrf}'}
+"#;
+    let output = bt_recorder::typescript::from_yaml(source).unwrap();
+    assert!(!output.contains("after("), "{output}");
+    assert!(!output.contains("state"), "{output}");
+    assert!(output.contains(r#"vu.get(`/account/${vu.vars.csrf ?? ""}`"#), "{output}");
+    assert!(output.contains(r#""x-session": vu.vars["session-id"] ?? """#), "{output}");
+    assert!(output.contains(r#"token: vu.vars.csrf ?? """#), "{output}");
+    let folder = Folder::new();
+    let path = folder.0.join("flow.ts");
+    std::fs::write(&path, output).unwrap();
+    assert!(bt_plan::typescript::prepare(&path).is_ok());
+}
+#[test]
+fn plans_with_scripts_keep_the_state_shim() {
+    let source = r#"version: 3
+name: Scripted
+flows:
+  main:
+    steps:
+      - request:
+          path: /login
+          extract: {csrf: {regex: 'csrf=(\w+)'}}
+      - script: {inline: 'vars.set("seen", "1");'}
+      - request: {path: '/account/${csrf}'}
+"#;
+    let output = bt_recorder::typescript::from_yaml(source).unwrap();
+    assert!(!output.contains("vu.vars"), "{output}");
+    assert!(output.contains(r#"vu.state["csrf"] = response.extracted["csrf"];"#), "{output}");
 }
