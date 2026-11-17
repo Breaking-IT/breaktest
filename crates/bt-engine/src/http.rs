@@ -15,7 +15,6 @@ use hyper_util::rt::TokioIo;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
 use std::net::SocketAddr;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -24,8 +23,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use url::Url;
 
-/// Largest response body kept for extractors and checks.
-pub(crate) const BODY_LIMIT: usize = 16 * 1024 * 1024;
+mod content_encoding;
+pub(crate) use content_encoding::BODY_LIMIT;
 
 trait Stream: AsyncRead + AsyncWrite + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Unpin> Stream for T {}
@@ -1274,21 +1273,8 @@ async fn tunnel(tcp: &TcpStream, host: &str, port: u16, authorization: Option<&s
 fn decode(headers: &HeaderMap, mut body: Bytes) -> Result<Bytes, String> {
     let encodings: Vec<_> = headers.get_all(CONTENT_ENCODING).iter().map(|v| v.to_str().map_err(|_| "invalid Content-Encoding".to_owned())).collect::<Result<Vec<_>, _>>()?
         .iter().flat_map(|v| v.split(',').map(|s| s.trim().to_ascii_lowercase())).collect();
-    fn read(reader: impl std::io::Read) -> Result<Bytes, String> {
-        let mut out = Vec::new();
-        reader.take(BODY_LIMIT as u64 + 1).read_to_end(&mut out).map_err(|e| format!("compressed response is damaged: {e}"))?;
-        if out.len() > BODY_LIMIT { return Err("decoded response exceeds the body limit".into()); }
-        Ok(Bytes::from(out))
-    }
     for encoding in encodings.iter().rev() {
-        body = match encoding.as_str() {
-            "" | "identity" => body,
-            "gzip" | "x-gzip" => read(flate2::read::MultiGzDecoder::new(&body[..]))?,
-            "deflate" => read(flate2::read::ZlibDecoder::new(&body[..])).or_else(|_| read(flate2::read::DeflateDecoder::new(&body[..])))?,
-            "br" => read(brotli::Decompressor::new(&body[..], 4096))?,
-            "zstd" => read(zstd::stream::read::Decoder::new(&body[..]).map_err(|e| format!("invalid zstd response: {e}"))?)?,
-            other => return Err(format!("unsupported response Content-Encoding: {other}")),
-        };
+        body = content_encoding::decode_one(encoding, body)?;
     }
     Ok(body)
 }

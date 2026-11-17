@@ -32,6 +32,6 @@ export default flow({ name: "Purchase", onError: "continue" }, async vu => {
             });
         });
     } catch (error) {
-        vu.log.error(error instanceof Error ? error.message : String(error));
+        log.error(error instanceof Error ? error.message : String(error));
     }
 });

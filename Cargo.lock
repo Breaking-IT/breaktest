@@ -454,7 +454,7 @@ name = "bt-engine"
 version = "0.0.0"
 dependencies = [
  "base64 0.22.1",
- "brotli 8.0.4",
+ "brotli 9.1.1",
  "bt-plan",
  "bt-writer-csv",
  "bt-writer-db",
@@ -565,6 +565,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-rustls",
+ "url",
  "webpki-roots",
 ]
 
