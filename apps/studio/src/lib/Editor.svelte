@@ -9,7 +9,7 @@
   import { keymap, runScopeHandlers } from "@codemirror/view";
   import { completionStatus, hasNextSnippetField, hasPrevSnippetField } from "@codemirror/autocomplete";
   import { indentUnit } from "@codemirror/language";
-  import { openSearchPanel } from "@codemirror/search";
+  import { SearchQuery, search, setSearchQuery, findNext, findPrevious, replaceNext, replaceAll } from "@codemirror/search";
   import { typescriptEditing, nameOf, type EditorProject } from "./ts-editor";
   import { tsClient } from "./ts-client";
   import type { Problem } from "./ts-service";
@@ -27,13 +27,14 @@
 
   // `project` (optional) lets the language service see the other files of a project.
   // `file` names the document: each file keeps its own editor state and undo history.
-  let { text, diagnostics, onChange, project, file = "" }: { text: string; diagnostics: Diagnostic[]; onChange: (text: string) => void; project?: EditorProject; file?: string } = $props();
+  let { text, diagnostics, onChange, onPointerEdit, project, file = "" }: { text: string; diagnostics: Diagnostic[]; onChange: (text: string) => void; onPointerEdit?:()=>void; project?: EditorProject; file?: string } = $props();
 
   let host: HTMLDivElement;
   let view: EditorView | undefined;
   // A local edit already sent this exact string to the parent. Avoid flattening the
   // entire CodeMirror document again when the parent echoes it back.
   let lastPublished: { doc: EditorState["doc"]; text: string } | undefined;
+  let scrolledFromExplorer = false;
   const readOnly = new Compartment();
   /** Escape ends a completion snippet or closes the completion list and nothing more. Without
    * this, CodeMirror takes any Escape as "leave the editor": for two seconds Tab then moves the
@@ -103,7 +104,8 @@
       state: EditorState.create({
         doc: text,
         extensions: [
-          basicSetup,
+          basicSetup, search(),
+          Prec.highest(keymap.of([{key:"Mod-f",run:()=>{find();return true;}}])),
           language.of(syntaxFor()),
           assist.of(assistFor()),
           indentUnit.of("  "), idPreference.of(showRequestIds.of(idsShown)),
@@ -113,7 +115,16 @@
           readOnly.of(EditorState.readOnly.of(false)),
           // The app's own shortcuts win over the editor's for these keys.
           keymap.of([{ key: "Mod-Enter", run: () => true }]),
-          Prec.highest(EditorView.domEventHandlers({ keydown: (event, editor) => { escapeStaysInEditor(event, editor); return false; } })),
+          Prec.highest(EditorView.domEventHandlers({ mousedown(event, editor) {
+            onPointerEdit?.();
+            const placeCaret = scrolledFromExplorer && event.button === 0 && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey;
+            scrolledFromExplorer = false;
+            if (placeCaret) {
+              const pos = editor.posAtCoords({x:event.clientX,y:event.clientY});
+              if (pos !== null) { editor.dispatch({selection:{anchor:pos}}); editor.focus(); }
+            }
+            return false; // CodeMirror still handles drag, double-click and modifier selection.
+          }, keydown: (event, editor) => { escapeStaysInEditor(event, editor); return false; } })),
           EditorView.updateListener.of((update) => {
             if (!update.docChanged) return;
             // The marks kept for the next combined list move with the text, as the shown ones do.
@@ -211,8 +222,9 @@
    * (stepping through matches from a panel, where Enter goes to the next one). */
   export function goToLine(line: number, focus = true) {
     if (!view || line < 1) return;
+    scrolledFromExplorer = !focus;
     const target = view.state.doc.line(Math.min(line, view.state.doc.lines));
-    view.dispatch({ selection: { anchor: target.from }, effects: EditorView.scrollIntoView(target.from, { y: "center" }) });
+    view.dispatch({ ...(focus ? {selection: {anchor:target.from}} : {}), effects: EditorView.scrollIntoView(target.from, { y: "center" }) });
     if (focus) view.focus();
   }
 
@@ -234,9 +246,35 @@
   }
 
   /** Opens Find / Replace in the file in the editor. */
+  let searching = $state(false);
+  let term = $state(""), replacement = $state("");
+  let caseSensitive = $state(false), regexp = $state(false), wholeWord = $state(false);
+  let matches = $state(0);
+  let valid = $state(false);
   export function find() {
-    if (view) openSearchPanel(view);
+    if (!view) return;
+    const selection = view.state.selection.main;
+    if (!selection.empty) term = view.state.sliceDoc(selection.from,selection.to);
+    searching = true;
   }
+  function openFind(dialog:HTMLDialogElement) {
+    dialog.showModal();
+    dialog.querySelector("input")?.select();
+  }
+  function closeFind() { searching=false; view?.focus(); }
+  $effect(()=>{
+    if(!searching || !view) return;
+    void text;
+    const query = new SearchQuery({search:term, replace:replacement, caseSensitive, regexp, wholeWord});
+    view.dispatch({effects:setSearchQuery.of(query)});
+    valid=query.valid;
+    let count=0;
+    if(query.valid){
+      const cursor=query.getCursor(view.state);
+      while(!cursor.next().done) count++;
+    }
+    matches=count;
+  });
 
   /** Undoes the last edit of the file in the editor, as ⌘Z in the editor does; false when
    * there is nothing to undo. */
@@ -258,12 +296,29 @@
 <div class="code-editor">
   <div class="tools" aria-label="Code tools">
     {#if isTypeScript(file)}<label><input type="checkbox" checked={idsShown} onchange={toggleIds} /> Show request ids</label>{/if}
-    <button class="ghost" onclick={() => { if (view) openSearchPanel(view); }}>Find / Replace</button>
+    <button class="ghost" onclick={find}>Find / Replace</button>
   </div>
   <div class="editor" bind:this={host}></div>
 </div>
 
+{#if searching}
+  <dialog aria-label="Find / Replace in file" use:openFind oncancel={closeFind}>
+    <header><strong>Find / Replace in file</strong><button aria-label="Close" onclick={closeFind}>×</button></header>
+    <label>Find <input bind:value={term} onkeydown={e=>{if(e.key==="Enter" && matches && view){e.preventDefault();(e.shiftKey?findPrevious:findNext)(view);}}} /></label>
+    <span role="status">{term && !valid ? "Invalid pattern" : matches+" match"+(matches===1?"":"es")}</span>
+    <label>Replace with <input bind:value={replacement} /></label>
+    <div class="find-options"><label><input type="checkbox" bind:checked={caseSensitive}/> Match case</label><label><input type="checkbox" bind:checked={wholeWord}/> Whole word</label><label><input type="checkbox" bind:checked={regexp}/> Regex</label></div>
+    <div class="find-options"><button disabled={!matches} onclick={()=>view && findPrevious(view)}>Previous</button><button disabled={!matches} onclick={()=>view && findNext(view)}>Next</button><button disabled={!matches} onclick={()=>view && replaceNext(view)}>Replace</button><button disabled={!matches} onclick={()=>view && replaceAll(view)}>Replace all</button></div>
+  </dialog>
+{/if}
 <style>
+  dialog { width:min(420px,90vw); padding:16px; border:1px solid var(--line); border-radius:10px; color:var(--text); background:var(--panel) }
+  dialog header, .find-options { display:flex; align-items:center; gap:8px; margin:8px 0 }
+  dialog header { justify-content:space-between }
+  dialog > label { display:grid; gap:4px; margin:8px 0 }
+  dialog [role=status] { font-size:12px; color:var(--dim) }
+  dialog::backdrop { background:#0004 }
+
   .code-editor { height: 100%; display: flex; flex-direction: column; min-height: 0; }
   .tools { flex: none; display: flex; gap: 6px; align-items: center; padding: 4px 8px; border-bottom: 1px solid var(--line); overflow-x: auto; }
   .tools label { display: inline-flex; align-items: center; white-space: nowrap; font-size: 12px; }

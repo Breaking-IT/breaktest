@@ -85,7 +85,7 @@ export type Details = {
 };
 export type Target = { file: string; pos: number; label: string };
 export type Definition = { targets: Target[]; hover?: Hover | null };
-export type Hover = { start: number; length: number; display: string; documentation: string; tags: { name: string; text: string }[] };
+export type Hover = { targets?:Target[]; start: number; length: number; display: string; documentation: string; tags: { name: string; text: string }[] };
 export type Problem = { from: number; to: number; severity: "error" | "warning" | "info"; message: string; code: number; syntax: boolean };
 export type Signature = {
   start: number; active: number; activeParameter: number;
@@ -301,7 +301,7 @@ export function createTsService(decl: Declarations) {
       if (node && variable !== undefined) {
         const found = origins(variable, file, pos);
         return { start: node.getStart(), length: node.getWidth(), display: q ? flatten(q.displayParts) : variable,
-          documentation: found.length ? found.map(t => t.label).join("\n") : "not set anywhere in this project", tags: [] };
+          targets:found, documentation: found.length ? found.map(t => t.label).join("\n") : "not set anywhere in this project", tags: [] };
       }
       if (!q) return null;
       if (node && ts.isIdentifier(node) && (q.kind === ts.ScriptElementKind.constElement || q.kind === ts.ScriptElementKind.alias || ts.isShorthandPropertyAssignment(node.parent))) {

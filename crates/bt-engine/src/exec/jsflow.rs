@@ -29,6 +29,7 @@ impl<'p> User<'p> {
         callback: Option<v8::Global<v8::Function>>,
         child: Option<v8::Global<v8::Object>>,
     ) -> Result<(), Abort> {
+        if self.run_stopped() { return Err(Abort::StopUser); }
         let child_instance = RefCell::new(child);
         let instance = if callback.is_some() {
             &child_instance
@@ -90,6 +91,16 @@ impl<'p> User<'p> {
         let mut closing_deadline = None;
         let mut reported_failure = false;
         let outcome = loop {
+            if self.run_stopped() {
+                // Finish sends that started before Stop. Leave the JS continuation suspended.
+                while waiting.next().await.is_some() {}
+                // Flush the last started retry attempt, including nested attempts, without
+                // reporting partially executed transactions as failed transactions.
+                let mut active: Vec<_> = attempts.drain().collect();
+                active.sort_unstable_by_key(|(index, _)| std::cmp::Reverse(*index));
+                for (_, (attempt, _, _)) in active { attempt.release(&self.recorder); }
+                return Err(Abort::StopUser);
+            }
             if let Some(abort) = self.script_stop().or_else(|| self.interrupted()) {
                 if let Some(message) = ops.invalid.take() {
                     self.recorder.borrow_mut().diagnostic("TypeScript flow", &format!("flow `{}`: {message}", flow.name), None);
@@ -234,8 +245,9 @@ impl<'p> User<'p> {
                         let ops = &ops;
                         let stopped = stop.is_some();
                         waiting.push(Box::pin(async move {
-                            if stopped { return (resolver, Settle::Reject("ScopeClosedError".into()), None); }
+                            if stopped || self.run_stopped() { return (resolver, Settle::Reject("ScopeClosedError".into()), None); }
                             if let Some(limit) = &self.max_rate { self.throttle(limit).await; }
+                            if self.run_stopped() { return (resolver, Settle::Undefined, None); }
                             let started = Instant::now();
                             let delay = sample.latency.map_or(Duration::ZERO, |d| d.0);
                             if !delay.is_zero() { self.sleep(delay).await; }
@@ -247,7 +259,7 @@ impl<'p> User<'p> {
                             if let Some(tx) = parent && !ok { tx.failed.set(true); }
                             let detail = bt_writer_db::ErrorDetail { url: "", assertions: "", message: "", request_headers: "", response_headers: "", response_body: sample.body.as_deref(), request_body: None, protocol: "dummy" };
                             let elapsed = started.elapsed();
-                            let record = || self.recorder.borrow_mut().record(&Sample {
+                            let record = || self.recorder.borrow_mut().record(&Sample { recording_id: None, flow: self.validation_flow,
                                 transaction_id: parent.map(|t| t.id.as_str()), transaction_started: parent.map(|t| t.started),
                                 kind: Kind::Request, name: &sample.name, status, ok, elapsed, latency: elapsed,
                                 sent: 0, received: 0, connect: None, parent: parent.map(|t| t.name.as_str()),
@@ -274,7 +286,7 @@ impl<'p> User<'p> {
                         waiting.push(Box::pin(async move {
                             if !self.skips_pauses() {
                                 let duration=delay.pick(&mut self.rng.borrow_mut());
-                                self.sleep(duration).await;
+                                self.pause(duration).await;
                             }
                             (resolver, Settle::Undefined, None)
                         }));
@@ -313,6 +325,7 @@ impl<'p> User<'p> {
                         waiting.push(Box::pin(async move{
                             let shape=match shape{Ok(s)=>s,Err(e)=>return(resolver,Settle::Reject(e),None)};
                             if let Some(limit)=&self.max_rate{self.throttle(limit).await;}
+                            if self.run_stopped() { return (resolver,Settle::Undefined,None); }
                             let mut handle=None;
                             let mut responded=false;
                             let mut sample_failed=false;
@@ -356,7 +369,7 @@ impl<'p> User<'p> {
                                 if vars.len()<=shape.last_slot{vars.resize(shape.last_slot+1,None);}
                                 for (name,slot,_) in shape.extracted.iter() { vars[*slot]=None; self.js_names.borrow_mut().insert(*slot,name.clone()); }
                             }
-                            let request=self.request_with_hook(&shape.request,tx.as_deref().or(outer),Some(&mut hook));
+                            let request=self.request_with_hook(&shape.request,tx.as_deref().or(outer),after.is_some(),Some(&mut hook));
                             let result=match attempt.as_ref(){Some(a)=>a.clone().scope(request).await,None=>request.await};
                             let failed=sample_failed||!responded||result.is_err();
                             let abort=if attempt.is_some(){None}else if failed {
@@ -448,6 +461,7 @@ impl<'p> User<'p> {
                 );
                 break Err(stop.unwrap_or(Abort::StopUser));
             };
+            if self.run_stopped() { continue; }
             if let Some(abort) = abort {
                 stop = Some(abort);
             }
@@ -509,7 +523,7 @@ impl<'p> User<'p> {
             .flatten();
         let up = up.as_deref().or(outer);
         let record = || {
-            self.recorder.borrow_mut().record(&Sample {
+            self.recorder.borrow_mut().record(&Sample { recording_id: None, flow: self.validation_flow,
                 transaction_id: Some(&inner.id),
                 transaction_started: Some(inner.started),
                 response_stats: None,

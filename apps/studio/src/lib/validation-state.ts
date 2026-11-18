@@ -42,6 +42,8 @@ export type ValidationState = {
   requests: number;
   failed: number;
   options: ValidationOptions;
+  flows: {value:string;label:string}[];
+  target: string;
   planName: string;
   planPath: string | null;
   /** Something else keeps the engine busy (a load run): a validation cannot start. */
@@ -60,12 +62,12 @@ export type Action =
   | { type: "exit"; code: number | null }
   /** A run reported whole, as the agent chat's validations are. */
   | { type: "replace"; samples: ValidationItem[]; logs: string[]; summary: Summary | null; running: boolean; phase: string; exitCode: number | null }
-  | { type: "patch"; fields: Partial<Pick<ValidationState, "options" | "planName" | "planPath" | "busy" | "notice" | "stale" | "stopping" | "running" | "phase">> };
+  | { type: "patch"; fields: Partial<Pick<ValidationState, "options" | "flows" | "target" | "planName" | "planPath" | "busy" | "notice" | "stale" | "stopping" | "running" | "phase">> };
 
 export const MAX_LOG_LINES = 500;
 
 export function emptyValidation(options: ValidationOptions = { onError: "continue", thinkTime: false }): ValidationState {
-  return { run: 0, running: false, stopping: false, stopped: false, agent: false, phase: "", pending: [], samples: [], logs: [], summary: null, exitCode: null, seconds: 0, requests: 0, failed: 0, options, planName: "", planPath: null, busy: false, notice: "", stale: false };
+  return { run: 0, running: false, stopping: false, stopped: false, agent: false, phase: "", pending: [], samples: [], logs: [], summary: null, exitCode: null, seconds: 0, requests: 0, failed: 0, options, flows: [], target: "all-sequential", planName: "", planPath: null, busy: false, notice: "", stale: false };
 }
 
 function clearResults(state: ValidationState) {
@@ -211,6 +213,7 @@ const TIMING = ["priorMs", "dnsMs", "connectionMs", "sslMs", "gapMs", "waitMs", 
 export function lightSample(sample: Sample): LightSample {
   if (isLight(sample)) return sample;
   const row: Record<string, unknown> = { type: "sample", light: true, kind: sample.kind, name: sample.name, ok: sample.ok, status: sample.status, ms: round(sample.ms) };
+  if (sample.flowId != null) { row.flowId=sample.flowId; row.flowName=sample.flowName; }
   if (sample.responseDiff !== undefined) row.responseDiff = sample.responseDiff;
   if (sample.startMs != null) row.startMs = round(sample.startMs);
   if (sample.transactionStartMs != null) row.transactionStartMs = round(sample.transactionStartMs);
@@ -263,6 +266,7 @@ export type DetailsMessage = { kind: "details"; run: number; index: number; samp
 
 /** What the validation view itself asks for, in the panel and in the detached window. */
 export type ViewCommand =
+  | { type: "target"; value: string }
   | { type: "start" }
   | { type: "stop" }
   | { type: "options"; options: ValidationOptions }
@@ -589,6 +593,7 @@ export function isCommand(value: unknown): value is WireCommand {
   switch (value.type) {
     case "bye": case "start": case "stop": return true;
     case "hello": return typeof value.client === "string" && Number.isInteger(value.have);
+    case "target": return typeof value.value === "string";
     case "options": return isOptions(value.options);
     case "navigate": return place(value.index);
     case "attach": return Number.isInteger(value.pick) && Number.isInteger(value.run);

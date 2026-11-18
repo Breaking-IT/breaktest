@@ -215,7 +215,7 @@ impl Server {
         Ok(Some(reply["result"].clone()))
     }
     /// Studio's state, when it runs with this plan open.
-    fn snapshot(&self) -> Result<Option<Value>> {
+    pub fn snapshot(&self) -> Result<Option<Value>> {
         let Some(snapshot) = self.bridge("snapshot", json!({}))? else { return Ok(None) };
         let plan = self.plan.clone().ok_or("Call plan_open first")?;
         if self.resolve(string(&snapshot, "path")?, false)? != plan {
@@ -275,7 +275,16 @@ impl Server {
             "plan_outline" | "plan_check" => self.ts_check(name == "plan_outline"),
             "validate" | "run_start" => {
                 self.ensure_studio_idle()?;
-                self.ts_start(args, name == "run_start")
+                let started = self.ts_start(args, name == "run_start")?;
+                if name == "validate" && args["wait"].as_bool() == Some(true) {
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    loop {
+                        let result = self.status()?;
+                        if result["state"] == "finished" || Instant::now() >= deadline { return Ok(result); }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                }
+                Ok(started)
             }
             "guide" => Ok(json!({"markdown":typescript::reference(&self.exe, &self.config_word())})),
             "script_api" => Ok(json!({"breaktest":typescript::API,"breaktest/native":typescript::NATIVE})),
@@ -604,8 +613,8 @@ fn tools_list(allow_load: bool) -> Vec<Value> {
         ),
         tool(
             "validate",
-            "Run every flow once with one user (with `test`, that test's flows) from the files on disk, as `bt validate`; returns immediately. `profile` overrides the profile, `params` sets --param values. Poll run_status. Results can contain credentials.",
-            json!({"test":s,"profile":s,"params":{"type":"object","additionalProperties":{"type":"string"}},"timeoutSeconds":{"type":"integer","minimum":1,"maximum":120}}),
+            "Run every flow once with one user (with `test`, that test's flows) from the files on disk, as `bt validate`; with wait=true returns the failure digest directly for runs up to ten seconds. Otherwise returns immediately. `profile` overrides the profile, `params` sets --param values. Poll run_status. Results can contain credentials.",
+            json!({"wait":{"type":"boolean"},"flow":s,"parallel":{"type":"boolean"},"test":s,"profile":s,"params":{"type":"object","additionalProperties":{"type":"string"}},"timeoutSeconds":{"type":"integer","minimum":1,"maximum":120}}),
             &[],
         ),
         tool(

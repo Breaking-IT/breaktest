@@ -8,7 +8,7 @@ use tauri::menu::{IsMenuItem, Menu, MenuItem, MenuItemBuilder, PredefinedMenuIte
 use tauri::{AppHandle, Emitter, Manager, Wry};
 
 /// Items that need an open plan.
-const NEED_PLAN: [&str; 11] = ["close-project", "save", "save-all", "find-replace", "toggle-mode", "toggle-chat", "next-problem", "validate", "run", "csv-results", "palette"];
+const NEED_PLAN: [&str; 12] = ["enable-editor-support", "close-project", "save", "save-all", "find-replace", "toggle-mode", "toggle-chat", "next-problem", "validate", "run", "csv-results", "palette"];
 
 #[derive(Default)]
 pub struct MenuState(Mutex<Option<Handles>>);
@@ -49,7 +49,7 @@ const VIEW: &[(&str, &str, Option<&str>)] = &[
 const THEMES: &[(&str, &str, Option<&str>)] = &[("theme-system", "Follow the System", None), ("theme-light", "Light", None), ("theme-dark", "Dark", None)];
 const RUN: &[(&str, &str, Option<&str>)] = &[("validate", "Validate", Some("CmdOrCtrl+Enter")), ("run", "Run", Some("CmdOrCtrl+R")), ("stop", "Stop", Some("CmdOrCtrl+."))];
 const RUN_MORE: &[(&str, &str, Option<&str>)] = &[("csv-results", "Save Results as CSV…", None)];
-const TOOLS: &[(&str, &str, Option<&str>)] = &[("correlation-rules", "Correlation Rules…", None), ("jmx-report", "Show JMX Import Report", None)];
+const TOOLS: &[(&str, &str, Option<&str>)] = &[("enable-editor-support", "Enable editor support", None), ("correlation-rules", "Correlation Rules…", None), ("jmx-report", "Show JMX Import Report", None)];
 const HELP: &[(&str, &str, Option<&str>)] = &[("shortcuts", "Keyboard Shortcuts", None)];
 
 fn items(app: &AppHandle, list: &[(&str, &str, Option<&str>)], all: &mut HashMap<String, MenuItem<Wry>>) -> tauri::Result<Vec<MenuItem<Wry>>> {
@@ -151,7 +151,8 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         if from_validation && !stays_in_validation_window(id) {
             crate::validation_window::focus_main(app.clone());
         }
-        let _ = app.emit_to(MAIN, "menu", id);
+        let action = if from_validation && id == "validate" { "start-validation" } else { id };
+        let _ = app.emit_to(MAIN, "menu", action);
     });
     *app.state::<MenuState>().0.lock().unwrap() = Some(Handles { recent, items: all });
     Ok(())

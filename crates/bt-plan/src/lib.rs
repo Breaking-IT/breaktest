@@ -52,4 +52,5 @@ pub fn schema() -> serde_json::Value {
 
 pub mod condition;
 
+pub mod editor_support;
 pub mod typescript;

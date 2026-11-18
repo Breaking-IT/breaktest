@@ -80,7 +80,7 @@ function classify(literal: ts.Node, root: ts.SourceFile): Scope {
       const option = keys.at(-1);
       if (option === "headers") return "headers";
       if (option === "name") return "names";
-      return option && ["body", "json", "form", "multipart"].includes(option)
+      return option && bodyOptions.has(option)
         ? "bodies"
         : "all";
     }
@@ -106,7 +106,22 @@ function classify(literal: ts.Node, root: ts.SourceFile): Scope {
   return "all";
 }
 
-export function indexSource(text: string, file: string) {
+const bodyOptions = new Set(["body", "json", "form", "multipart"]);
+
+function requestBodyExpression(node: ts.Node): ts.Expression | undefined {
+  if (!ts.isPropertyAssignment(node) && !ts.isShorthandPropertyAssignment(node)) return;
+  if (!ts.isIdentifier(node.name) && !ts.isStringLiteral(node.name)) return;
+  if (!bodyOptions.has(node.name.text)) return;
+  const options = node.parent, call = options.parent;
+  if (!ts.isObjectLiteralExpression(options) || !ts.isCallExpression(call) || !ts.isPropertyAccessExpression(call.expression)) return;
+  const { expression: receiver, name } = call.expression;
+  if (!ts.isIdentifier(receiver) || receiver.text !== "vu") return;
+  if (name.text !== "request" && !HTTP_METHODS.includes(name.text)) return;
+  if (options !== call.arguments[name.text === "request" ? 2 : 1]) return;
+  return ts.isPropertyAssignment(node) ? node.initializer : node.name;
+}
+
+export function indexSource(text: string, file: string, purpose: "search" | "flag" = "search") {
   const lines = [0];
   for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1))
     lines.push(i + 1);
@@ -115,6 +130,13 @@ export function indexSource(text: string, file: string) {
   if (!file || /\.ts$/.test(file)) {
     const root = parseSource(text, file || "breaktest.config.ts");
     function visit(node: ts.Node) {
+      // Flag the request when any part of its body expression matches. Replacements
+      // keep their narrower literal spans so they do not rename keys or identifiers.
+      const body = purpose === "flag" && requestBodyExpression(node);
+      if (body) {
+        spans.push({start: body.getStart(root), end: body.end, label: "", scope: "bodies"});
+        return;
+      }
       if (
         ts.isStringLiteralLike(node) ||
         node.kind === ts.SyntaxKind.TemplateHead ||

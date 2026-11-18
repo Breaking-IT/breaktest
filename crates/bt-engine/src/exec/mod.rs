@@ -51,8 +51,38 @@ struct Tx {
     received: Cell<u64>,
 }
 
+/// A worker-wide stop signal for load-test users.
+pub struct RunStop {
+    flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    signal: std::cell::OnceCell<tokio::sync::watch::Receiver<bool>>,
+}
+
+impl RunStop {
+    pub fn new(flag: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Self {
+        Self { flag, signal: Default::default() }
+    }
+
+    async fn wait(&self) {
+        let mut signal = self.signal.get_or_init(|| {
+            let (sender, receiver) = tokio::sync::watch::channel(false);
+            let flag = self.flag.clone();
+            // Poll once per worker. Sleeping users are woken only when Stop arrives.
+            tokio::task::spawn_local(async move {
+                while !flag.load(std::sync::atomic::Ordering::Relaxed) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                sender.send_replace(true);
+            });
+            receiver
+        }).clone();
+        let _ = signal.wait_for(|stopped| *stopped).await;
+    }
+}
+
 /// What one virtual user owns.
 pub struct User<'p> {
+    pub run_stop: Option<&'p RunStop>,
+    pub validation_flow: Option<(&'p str, &'p str)>,
     pub program: &'p Program,
     pub vars: RefCell<Vec<Option<String>>>,
     pub client: Client,
@@ -109,11 +139,28 @@ impl Seen<'_> {
 }
 
 impl<'p> User<'p> {
+    pub(crate) fn run_stopped(&self) -> bool {
+        self.run_stop.is_some_and(|stop| stop.flag.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    async fn pause(&self, duration: Duration) {
+        if let Some(stop) = self.run_stop {
+            tokio::select! {
+                _ = self.sleep(duration) => {},
+                _ = stop.wait() => {},
+            }
+        } else {
+            self.sleep(duration).await;
+        }
+    }
+
     /// A validation run does not wait for think time, delays or pacing, unless asked to.
     pub(super) fn skips_pauses(&self) -> bool { self.verbose && !self.program.think_time }
 
     pub fn new(program: &'p Program, client: Client, recorder: Rc<RefCell<Recorder>>, on_error: OnError, scripts: Option<Rc<RefCell<crate::script::Engine>>>, id: u64, verbose: bool) -> User<'p> {
         User {
+            run_stop: None,
+            validation_flow: None,
             program,
             vars: RefCell::new(vec![None; program.vars.len()]),
             client,
@@ -154,7 +201,7 @@ impl<'p> User<'p> {
     }
 
     fn execution_failed(&self, name: &str, error: &str, tx: Option<&Tx>) -> Result<(), Abort> {
-        self.recorder.borrow_mut().record(&Sample { transaction_id: tx.map(|t| t.id.as_str()), transaction_started: tx.map(|t| t.started), response_stats: None, source_path: None, kind: Kind::Request, name, ok: false, elapsed: Duration::ZERO, latency: Duration::ZERO, connect: None, sent: 0, received: 0, status: 0, error: Some(error), parent: tx.map(|t| t.name.as_str()), detail: None });
+        self.recorder.borrow_mut().record(&Sample { recording_id: None, flow: self.validation_flow, transaction_id: tx.map(|t| t.id.as_str()), transaction_started: tx.map(|t| t.started), response_stats: None, source_path: None, kind: Kind::Request, name, ok: false, elapsed: Duration::ZERO, latency: Duration::ZERO, connect: None, sent: 0, received: 0, status: 0, error: Some(error), parent: tx.map(|t| t.name.as_str()), detail: None });
         if let Some(tx) = tx {
             tx.failed.set(true);
         }
@@ -183,7 +230,7 @@ impl<'p> User<'p> {
                     let arguments: Vec<String> = arguments.iter().map(|a| self.render(a)).collect();
                     let mut context = crate::functions::Context { rng: &mut self.rng.borrow_mut(), user: self.id, iteration: self.iteration.get(), slots: &self.program.slots, vars: &self.vars, extra: &self.extra, params: &self.program.params };
                     if let Err(error) = function(&mut context, &arguments, out) {
-                        self.recorder.borrow_mut().record(&Sample { transaction_id: None, transaction_started: None, response_stats: None, source_path: None, kind: Kind::Request, name: "Template function", ok: false, elapsed: Duration::ZERO, latency: Duration::ZERO, connect: None, sent: 0, received: 0, status: 0, error: Some(&error), parent: None, detail: None });
+                        self.recorder.borrow_mut().record(&Sample { recording_id: None, flow: self.validation_flow, transaction_id: None, transaction_started: None, response_stats: None, source_path: None, kind: Kind::Request, name: "Template function", ok: false, elapsed: Duration::ZERO, latency: Duration::ZERO, connect: None, sent: 0, received: 0, status: 0, error: Some(&error), parent: None, detail: None });
                     }
                 }
                 plain => Tpl::segment_into(plain, &self.vars.borrow(), &self.program.vars, out),

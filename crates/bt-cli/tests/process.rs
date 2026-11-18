@@ -112,8 +112,20 @@ fn standalone_validate_streams_events_and_csv_and_refuses_overwrite() {
 
 #[test]
 fn standalone_stop_flushes_csv_before_exit() {
+    check_load_stop(false);
+}
+
+#[test]
+fn standalone_stop_wakes_sleep_and_skips_the_next_request() {
+    check_load_stop(true);
+}
+
+fn check_load_stop(during_sleep: bool) {
     let (plan, csv) = fixture();
-    // Stop must interrupt both pacing and pending ramp-up users.
+    // Stop during an iteration must skip the rest of the flow and pending ramp-up users.
+    if during_sleep {
+        write_flow(&plan, &format!("{VISIT}\n  await vu.sleep('20s');\n  await vu.get('/after-stop');"));
+    }
     edit_config(&plan, "{ flow: main, pacing: '10ms' }", "{ flow: main, stages: [{ users: 2, ramp: '20s' }], pacing: '10s' }");
     let mut child = Command::new(env!("CARGO_BIN_EXE_bt"))
         .arg("run")
@@ -132,7 +144,7 @@ fn standalone_stop_flushes_csv_before_exit() {
         let mut events = Vec::new();
         for line in BufReader::new(stdout).lines() {
             let event: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
-            if event["type"] == "tick" {
+            if event["type"] == "tick" && event["requests"].as_u64().unwrap_or(0) > 0 {
                 let _ = tx.send(());
             }
             events.push(event);
@@ -160,6 +172,7 @@ fn standalone_stop_flushes_csv_before_exit() {
     let summary = events.last().unwrap();
     assert_eq!(summary["type"], "summary");
     let rows = summary["csv"]["rows"].as_u64().unwrap();
+    if during_sleep { assert_eq!(summary["requests"], 1); }
     assert!(rows > 0);
     assert_eq!(
         std::fs::read_to_string(&csv).unwrap().lines().count() as u64,

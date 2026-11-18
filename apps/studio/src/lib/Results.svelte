@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ChartClock from "./ChartClock.svelte";
   // The results of a run: every request of a validation (in the validation window), or the
   // live picture of a load run (in the dock).
   import { untrack } from "svelte";
@@ -7,7 +8,9 @@
   import { clampSplit, restoredPick } from "./validation-state";
   import TimingBar from "./TimingBar.svelte";
   import LiveChart from "./LiveChart.svelte";
-  import { runSeries } from "./live-chart";
+  import RawScatter from "./RawScatter.svelte";
+  import RunErrors from "./RunErrors.svelte";
+  import { runSeries,granularities,intervalLabel,latestRequestValues } from "./live-chart";
   import MessageBody from "./MessageBody.svelte";
   import { phases } from "./result-timing";
   import RecordedView from "./RecordedView.svelte";
@@ -23,7 +26,7 @@
     mode,
     running,
     samples,
-    ticks,
+    ticks, runStartMs=0, rawPoints=new Map(), runErrors=[],
     summary,
     logs,
     exitCode,
@@ -37,7 +40,7 @@
     initialPick = -1,
     onRequestEdit,
     details,
-  }: { onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
+  }: { runStartMs?:number; rawPoints?:Map<string,import("./backend").RawPoint[]>; runErrors?:import("./backend").RunError[]; onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
     /** Validation: the list beside the details, or above them. */
     layout?: "side" | "stacked";
     /** Validation: the list's share of the room, in percent. */
@@ -72,7 +75,15 @@
     const again = setInterval(() => source.want(row, at), 2000);
     return () => clearInterval(again);
   });
-  let tab = $state<'request' | 'response' | 'variables' | 'metadata'>('response');
+  type InspectorTab = 'request' | 'response' | 'variables' | 'metadata';
+  const savedTab = localStorage.getItem("bt-sampler-tab");
+  let samplerTab = $state<InspectorTab>(savedTab === "request" || savedTab === "variables" || savedTab === "metadata" ? savedTab : "response");
+  let transactionTab = $state<InspectorTab>("metadata");
+  const tab = $derived(picked?.kind === "transaction" ? transactionTab : samplerTab);
+  function selectTab(next:InspectorTab) {
+    if (picked?.kind === "transaction") transactionTab = next;
+    else { samplerTab = next; localStorage.setItem("bt-sampler-tab", next); }
+  }
   // The recording of the picked request, shown over the results: on its own, or compared with the request or response of the run.
   let recordedView = $state<'response' | null>(null);
   let compareSide = $state<'request' | 'response' | null>(null);
@@ -82,7 +93,7 @@
     const index = tabs.indexOf(tab);
     const next = event.key === 'ArrowRight' ? (index + 1) % tabs.length : event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : -1;
     if (next < 0) return;
-    event.preventDefault(); tab = tabs[next];
+    event.preventDefault(); selectTab(tabs[next]);
     (event.currentTarget as HTMLElement).parentElement?.querySelectorAll<HTMLButtonElement>('[role=tab]')[next]?.focus();
   }
   const timing = (value: number | null | undefined) => value == null ? "—" : ms(value);
@@ -103,26 +114,18 @@
     });
   });
 
-  const ms = (value: number) => (value >= 1000 ? `${(value / 1000).toFixed(2)} s` : value >= 10 ? `${value.toFixed(0)} ms` : `${value.toFixed(1)} ms`);
-
-  // Per second: requests and their average time, from the ticks.
-  const series = $derived(
-    ticks.map((tick, index) => {
-      const requests = tick.rows.filter((r) => r.kind === "request");
-      const count = requests.reduce((a, r) => a + r.count, 0);
-      const time = requests.reduce((a, r) => a + r.avgMs * r.count, 0);
-      return { second: tick.seconds, rate: count / Math.max(0.001, tick.seconds - (ticks[index - 1]?.seconds ?? 0)), avg: count ? time / count : 0, errors: requests.reduce((a, r) => a + r.errors, 0), users: tick.users };
-    }),
-  );
+  const metricValue = (value:number) => Number.isFinite(value) ? value.toLocaleString(undefined,{maximumFractionDigits:2}) : "…";
+  const ms = (value: number) => !Number.isFinite(value) ? "…" : (value >= 1000 ? `${(value / 1000).toFixed(2)} s` : value >= 10 ? `${value.toFixed(0)} ms` : `${value.toFixed(1)} ms`);
 
   // Running totals per name while the run is going; the engine's own summary once it ends.
-  const table = $derived.by(() => {
-    if (summary && summary.rows.length) return summary.rows;
-    const totals = new Map<string, { kind: string; name: string; count: number; errors: number; time: number; maxMs: number }>();
+  type MetricRow = Omit<import("./backend").SummaryRow,"reasons"|"perSecond"> & {parent:string|null};
+  const table = $derived.by(():MetricRow[] => {
+
+    const totals = new Map<string, { parent:string|null; kind: string; name: string; count: number; errors: number; time: number; maxMs: number }>();
     for (const tick of ticks) {
       for (const row of tick.rows) {
-        const key = `${row.kind}/${row.name}`;
-        const entry = totals.get(key) ?? { kind: row.kind, name: row.name, count: 0, errors: 0, time: 0, maxMs: 0 };
+        const key = JSON.stringify([row.parent ?? null,row.kind,row.name]);
+        const entry = totals.get(key) ?? { parent:row.parent ?? null, kind: row.kind, name: row.name, count: 0, errors: 0, time: 0, maxMs: 0 };
         entry.count += row.count;
         entry.errors += row.errors;
         entry.time += row.avgMs * row.count;
@@ -130,13 +133,44 @@
         totals.set(key, entry);
       }
     }
-    return [...totals.values()].map((t) => ({ ...t, avgMs: t.count ? t.time / t.count : 0, p50Ms: NaN, p95Ms: NaN, p99Ms: NaN, perSecond: NaN }));
+    const live = [...totals.values()].map(t => ({...t,avgMs:t.count ? t.time/t.count : 0,p50Ms:NaN,p95Ms:NaN,p99Ms:NaN}));
+    if (!summary?.rows.length) return live;
+    return summary.rows.flatMap<MetricRow>(row => {
+      const parts = live.filter(t=>t.kind===row.kind && t.name===row.name);
+      return parts.length > 1 ? parts : [{...row,parent:parts[0]?.parent ?? null}];
+    });
+  });
+  let expanded = $state<string[]>([]);
+  const children = $derived.by(()=>{
+    const groups = new Map<string,typeof table>();
+    for(const row of table) if(row.kind==="request" && row.parent!=null){
+      const rows=groups.get(row.parent) ?? []; rows.push(row); groups.set(row.parent, rows);
+    }
+    return groups;
+  });
+  const tableRows = $derived.by(()=>{
+    const parents = table.filter(r=>r.kind==="transaction");
+    // Requests can finish in a tick before their enclosing transaction finishes.
+    for(const name of children.keys()) if(!parents.some(r=>r.name===name)) parents.push({kind:"transaction",name,parent:null,count:0,errors:0,avgMs:NaN,p50Ms:NaN,p95Ms:NaN,p99Ms:NaN,maxMs:NaN});
+    return [...parents.flatMap(row=>[row,...(expanded.includes(row.name) ? children.get(row.name) ?? [] : [])]), ...table.filter(r=>r.kind!=="transaction" && r.parent==null)];
   });
 
   const last = $derived(ticks.at(-1));
-  const dropped = $derived(summary?.droppedArrivals ?? last?.droppedArrivals);
+  type TimeRange=import("./chart-time").TimeRange;
+  let absolute=$state(localStorage.getItem("bt-chart-clock")==="absolute");
+  function changeClock(value:boolean){absolute=value;localStorage.setItem("bt-chart-clock",value?"absolute":"relative");}
+  let zooms=$state<Record<string,TimeRange>>({});
+  let sharedZoom=$state<TimeRange|null>(null);
+  const anyZoom=$derived(sharedZoom!==null || Object.keys(zooms).length>0);
+  function zoomAll(range:TimeRange|null){zooms={};sharedZoom=range;}
+  let granularity = $state(0);
+  let rawKey = $state<string|null>(null);
+  const metricKey=(r:MetricRow)=>JSON.stringify([r.kind,r.name,r.parent]);
+  const rawRow=$derived(table.find(r=>metricKey(r)===rawKey));
 
-  const graphs = $derived(runSeries(ticks));
+
+  const latestValues = $derived(latestRequestValues(ticks));
+  const graphs = $derived(runSeries(ticks,granularity));
 
   // The validation window moves between the Studio window and a window of its own: the
   // selection goes with it, as the request's place in `samples`.
@@ -177,13 +211,16 @@
 </script>
 
 <div class="results">
-  <RunLog lines={logs} />
+  <div class="run-toolbar"><RunLog lines={logs} />
+    {#if mode==="run"}      <label class="granularity">Granularity <select bind:value={granularity}><option value={0}>Auto ({intervalLabel(graphs.width)})</option>{#each granularities as seconds}<option value={seconds}>{intervalLabel(seconds)}</option>{/each}</select></label>
+    <ChartClock {absolute} onChange={changeClock}/>{/if}
+  </div>
   {#if mode === null}
     <p class="empty dim">Run <kbd>⌘R</kbd> starts the load and shows it here. Validate <kbd>⌘↵</kbd> runs every flow once and shows each request in the validation window.</p>
   {:else if mode === "validate"}
     <div class="split" class:stacked={layout === "stacked"} bind:this={splitHost} style:--split="{split}%">
       <div class="list">
-        <ValidationList {samples} {picked} onPick={(sample, transaction) => { pickedAt = samples.indexOf(sample); restored = true; if (transaction) tab = 'metadata'; }} {onNavigate} {running} {pending} {phase} {exitCode} seconds={last?.seconds ?? seconds} {run} {autoScroll} />
+        <ValidationList {samples} {picked} onPick={(sample) => { pickedAt = samples.indexOf(sample); restored = true; }} {onNavigate} {running} {pending} {phase} {exitCode} seconds={last?.seconds ?? seconds} {run} {autoScroll} />
       </div>
       <button class="split-divider" aria-label="Resize the result list" title="Drag to resize; arrow keys adjust" onpointerdown={dragSplit} onkeydown={keySplit}></button>
       <div class="detail">
@@ -200,7 +237,7 @@
             </div>
           {/if}
           <div class="inspector-tabs" role="tablist" aria-label="Request inspector">
-            {#each tabs as name}<button class="ghost" role="tab" id={`inspector-${name}`} aria-controls="inspector-panel" aria-selected={tab === name} tabindex={tab === name ? 0 : -1} onclick={() => tab = name} onkeydown={tabKey}>{tabNames[name]}{#if name === 'variables' && detail.variables?.some((v) => v.changed)}<span class="changed-count" title="Variables this request set or changed">{detail.variables.filter((v) => v.changed).length}</span>{/if}</button>{/each}
+            {#each tabs as name}<button class="ghost" role="tab" id={`inspector-${name}`} aria-controls="inspector-panel" aria-selected={tab === name} tabindex={tab === name ? 0 : -1} onclick={() => selectTab(name)} onkeydown={tabKey}>{tabNames[name]}{#if name === 'variables' && detail.variables?.some((v) => v.changed)}<span class="changed-count" title="Variables this request set or changed">{detail.variables.filter((v) => v.changed).length}</span>{/if}</button>{/each}
           </div>
           <div id="inspector-panel" role="tabpanel" aria-labelledby={`inspector-${tab}`} tabindex="0">
             {#key detail}
@@ -211,20 +248,20 @@
                 <p class="timing-note dim">{detail.kind === 'transaction' ? 'Transaction wall time; requests below share their own time axis.' : 'Network phases are shown sequentially. Client overhead is excluded. Setup gaps and earlier exchanges are aggregated when present.'}</p>
                 {#if detail.responseStats}
                   {@const stats = detail.responseStats}
-              <dl class="response-stats" title="Network timing phases add up to total response time (subject to rounding). Client overhead and connection-pool queue time are excluded.">
-                <div><dt>DNS</dt><dd>{timing(stats.dnsMs)}</dd></div>
-                <div><dt>Connection</dt><dd>{stats.reused ? "Reused" : timing(stats.connectionMs)}</dd></div>
-                <div><dt>SSL / TLS</dt><dd>{stats.reused ? "Reused" : detail.protocol === "HTTP/3" ? "Included in QUIC" : timing(stats.sslMs)}</dd></div>
-                <div title={`Sending the request and waiting for the first response byte (complete headers for HTTP/2 and HTTP/3), excluding connection setup and setup gaps. Cumulative TTFB: ${ms(stats.ttfbMs)}`}><dt>Send / wait</dt><dd>{ms(stats.waitMs ?? Math.max(0, stats.ttfbMs - (stats.dnsMs ?? 0) - (stats.connectionMs ?? 0) - (stats.sslMs ?? 0) - (stats.gapMs ?? 0)))}</dd></div>
-                <div><dt>Receive</dt><dd>{ms(stats.receiveMs)}</dd></div>
-                <div title="Time between the measured setup phases and starting request transmission; included in response time"><dt>Setup gaps</dt><dd>{ms(stats.gapMs ?? 0)}</dd></div>
-                {#if stats.priorMs}<div title="Network time spent on earlier redirect, authentication or retry exchanges"><dt>Earlier exchanges</dt><dd>{ms(stats.priorMs)}</dd></div>{/if}
-                <div title="First required network operation (DNS, connection, or request send) through the last response byte; excludes client overhead"><dt>Total response</dt><dd>{ms(detail.ms)}</dd></div>
-                <div title="Request preparation, before scripts, pool lookup and decoding after receiving the body. Excluded from total response time."><dt>Client overhead (excluded)</dt><dd>{timing(stats.overheadMs)}</dd></div>
-                <div class="wide"><dt>Source → destination</dt><dd>{stats.source ?? "Unavailable"} → {stats.destination ?? "Unavailable"}</dd></div>
-                <div class="wide"><dt>Size · {stats.compression ? "compressed / decompressed" : "received / decoded"}</dt><dd>{bytes(stats.encodedBytes)} / {bytes(stats.decodedBytes)}{#if stats.compression} · {stats.compression}{#if stats.decodedBytes !== null && stats.decodedBytes > 0} ({((stats.encodedBytes / stats.decodedBytes - 1) * 100).toFixed(1)}%){/if}{/if}</dd></div>
-                <div><dt>TLS version</dt><dd>{tlsLabel(stats.tlsVersion)}</dd></div>
-              </dl>
+              <table class="response-stats" title="Network timing phases add up to total response time (subject to rounding). Client overhead and connection-pool queue time are excluded."><tbody>
+                <tr><th scope="row">DNS</th><td>{timing(stats.dnsMs)}</td></tr>
+                <tr><th scope="row">Connection</th><td>{stats.reused ? "Reused" : timing(stats.connectionMs)}</td></tr>
+                <tr><th scope="row">SSL / TLS</th><td>{stats.reused ? "Reused" : detail.protocol === "HTTP/3" ? "Included in QUIC" : timing(stats.sslMs)}</td></tr>
+                <tr title={`Sending the request and waiting for the first response byte (complete headers for HTTP/2 and HTTP/3), excluding connection setup and setup gaps. Cumulative TTFB: ${ms(stats.ttfbMs)}`}><th scope="row">Send / wait</th><td>{ms(stats.waitMs ?? Math.max(0, stats.ttfbMs - (stats.dnsMs ?? 0) - (stats.connectionMs ?? 0) - (stats.sslMs ?? 0) - (stats.gapMs ?? 0)))}</td></tr>
+                <tr><th scope="row">Receive</th><td>{ms(stats.receiveMs)}</td></tr>
+                <tr title="Time between the measured setup phases and starting request transmission; included in response time"><th scope="row">Setup gaps</th><td>{ms(stats.gapMs ?? 0)}</td></tr>
+                {#if stats.priorMs}<tr title="Network time spent on earlier redirect, authentication or retry exchanges"><th scope="row">Earlier exchanges</th><td>{ms(stats.priorMs)}</td></tr>{/if}
+                <tr title="First required network operation (DNS, connection, or request send) through the last response byte; excludes client overhead"><th scope="row">Total response</th><td>{ms(detail.ms)}</td></tr>
+                <tr title="Request preparation, before scripts, pool lookup and decoding after receiving the body. Excluded from total response time."><th scope="row">Client overhead (excluded)</th><td>{timing(stats.overheadMs)}</td></tr>
+                <tr class="wide"><th scope="row">Source → destination</th><td>{stats.source ?? "Unavailable"} → {stats.destination ?? "Unavailable"}</td></tr>
+                <tr class="wide"><th scope="row">Size · {stats.compression ? "compressed / decompressed" : "received / decoded"}</th><td>{bytes(stats.encodedBytes)} / {bytes(stats.decodedBytes)}{#if stats.compression} · {stats.compression}{#if stats.decodedBytes !== null && stats.decodedBytes > 0} ({((stats.encodedBytes / stats.decodedBytes - 1) * 100).toFixed(1)}%){/if}{/if}</td></tr>
+                <tr><th scope="row">TLS version</th><td>{tlsLabel(stats.tlsVersion)}</td></tr>
+              </tbody></table>
                 {:else}<p class="dim">Detailed network timings are not available for this sample.</p>{/if}
               {:else if tab === 'variables'}
                 {#if detail.kind === 'transaction'}<p class="dim">Variables are shown per request: select one of the transaction's requests.</p>
@@ -247,36 +284,43 @@
       <div class="tiles">
         <div class="tile"><span class="dim">Users</span><b>{last?.users ?? 0}</b></div>
         <div class="tile"><span class="dim">Requests</span><b>{(summary?.requests ?? last?.requests ?? 0).toLocaleString()}</b></div>
-        <div class="tile"><span class="dim">Per second</span><b>{(series.at(-1)?.rate ?? 0).toLocaleString(undefined, {maximumFractionDigits: 1})}</b></div>
-        <div class="tile"><span class="dim">Average</span><b>{ms(series.at(-1)?.avg ?? 0)}</b></div>
+        <div class="tile"><span class="dim">Per second</span><b>{(latestValues.rate).toLocaleString(undefined, {maximumFractionDigits: 1})}</b></div>
+        <div class="tile"><span class="dim">Average</span><b>{ms(latestValues.avgMs)}</b></div>
         <div class="tile" class:bad={(summary?.errors ?? last?.errors ?? 0) > 0}><span class="dim">Failed</span><b>{(summary?.errors ?? last?.errors ?? 0).toLocaleString()}</b></div>
-        <div class="tile" class:bad={Boolean(dropped)} title="Scheduled arrivals skipped because maxUsers was reached"><span class="dim">Dropped arrivals</span><b>{dropped?.toLocaleString() ?? "—"}</b></div>
+
         <div class="tile"><span class="dim">{running ? "Running" : "Finished"}</span><b>{(summary?.seconds ?? last?.seconds ?? 0).toFixed(0)} s</b></div>
       </div>
+
       <div class="charts">
         {#each graphs.charts as chart (chart.title)}
-          <LiveChart title={chart.title} times={graphs.times} series={chart.series} />
+          <LiveChart startMs={runStartMs} {absolute} onTimeChange={changeClock} {anyZoom} zoom={zooms[chart.title] ?? sharedZoom} onZoom={r=>zooms[chart.title]=r} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} title={chart.title} times={graphs.times} series={chart.series} />
         {/each}
       </div>
       <table>
         <thead>
-          <tr><th>Name</th><th class="num">Count</th><th class="num">Failed</th><th class="num">Average</th><th class="num">p50</th><th class="num">p95</th><th class="num">p99</th><th class="num">Max</th></tr>
+          <tr><th>Name</th><th class="num">Count</th><th class="num">Failed</th><th class="num">Average (ms)</th><th class="num">p50 (ms)</th><th class="num">p95 (ms)</th><th class="num">p99 (ms)</th><th class="num">Max (ms)</th></tr>
         </thead>
         <tbody>
-          {#each table as row (row.kind + row.name)}
-            <tr>
-              <td><span class="tag">{row.kind === "transaction" ? "tx" : "req"}</span> {row.name}</td>
+          {#each tableRows as row (JSON.stringify([row.kind,row.name,row.parent]))}
+            <!-- svelte-ignore a11y_click_events_have_key_events (the metric name is a keyboard-accessible button) -->
+            <tr class="metric-row" onclick={()=>rawKey=metricKey(row)}>
+              <td class:child-row={row.kind==="request" && row.parent!=null}>
+                {#if row.kind==="transaction"}<button class="ghost" aria-label={"Toggle requests in "+row.name} aria-expanded={expanded.includes(row.name)} onclick={e=>{e.stopPropagation();expanded=expanded.includes(row.name)?expanded.filter(n=>n!==row.name):[...expanded,row.name];}}>{expanded.includes(row.name)?"▾":"▸"}</button>{/if}
+                <button class="metric-name" title="Show individual response times">{row.name}</button>
+              </td>
               <td class="num">{row.count.toLocaleString()}</td>
               <td class="num" class:bad={row.errors > 0}>{row.errors.toLocaleString()}</td>
-              <td class="num">{ms(row.avgMs)}</td>
-              <td class="num">{Number.isNaN(row.p50Ms) ? "…" : ms(row.p50Ms)}</td>
-              <td class="num">{Number.isNaN(row.p95Ms) ? "…" : ms(row.p95Ms)}</td>
-              <td class="num">{Number.isNaN(row.p99Ms) ? "…" : ms(row.p99Ms)}</td>
-              <td class="num">{ms(row.maxMs)}</td>
+              <td class="num">{metricValue(row.avgMs)}</td>
+              <td class="num">{metricValue(row.p50Ms)}</td>
+              <td class="num">{metricValue(row.p95Ms)}</td>
+              <td class="num">{metricValue(row.p99Ms)}</td>
+              <td class="num">{metricValue(row.maxMs)}</td>
             </tr>
           {/each}
         </tbody>
       </table>
+      <RunErrors errors={runErrors} {plan} {api}/>
+      {#if rawRow}<RawScatter {running} startMs={runStartMs} {absolute} onTimeChange={changeClock} zoom={zooms[metricKey(rawRow)] ?? sharedZoom} onZoom={r=>{if(rawRow)zooms[metricKey(rawRow)]=r;}} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} name={rawRow.name} points={rawPoints.get(metricKey(rawRow)) ?? []} total={rawRow.count} onClose={()=>rawKey=null}/>{/if}
       {#if !running && exitCode !== undefined && exitCode !== 0}<p class="bad">Engine ended (exit {exitCode ?? "unknown"}). See the engine log for details.</p>{/if}
     </div>
   {/if}
@@ -285,6 +329,7 @@
 {#if recordedView && detail?.rec && api && plan}<RecordedView {api} {plan} sample={detail} initial={recordedView} onClose={() => (recordedView = null)} actions={responseActionsFor(detail, onRequestEdit)} />{/if}
 
 <style>
+  td.child-row { padding-left: 30px; }
   .recorded-actions { display:flex; align-items:center; gap:8px; margin:0 0 8px; font-size:12px; }
   .recorded-actions button { font-size:12px; }
   .compare { font-size:12px; }
@@ -302,10 +347,11 @@
 
   .response-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 
-  .response-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px 16px; margin: 8px 0; padding: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
-  .response-stats dt { color: var(--dim); font-size: 11px; }
-  .response-stats dd { margin: 2px 0 0; font: 12px/1.5 var(--mono); overflow-wrap: anywhere; }
-  .response-stats .wide { grid-column: 1 / -1; }
+  .response-stats { width:100%;border-collapse:collapse;margin:8px 0;background:var(--bg); }
+  .response-stats th,.response-stats td { padding:4px 8px;text-align:left;border-bottom:1px solid var(--line); }
+  .response-stats th { color:var(--dim);font-weight:normal;width:36%; }
+  .response-stats td { font:12px/1.5 var(--mono);overflow-wrap:anywhere; }
+
 
   .results {
     container-type: inline-size;
@@ -438,14 +484,17 @@
     flex-direction: column;
   }
 
+  .run-toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-right:8px}.run-toolbar label{display:flex;align-items:center;gap:5px;font-size:12px}
+  .metric-row{cursor:pointer}.metric-name{background:transparent;border:none;color:inherit;padding:2px 0;font:inherit;text-align:left}.metric-row:hover{background:var(--select)}
   .tile b {
+    text-align:right;
     font-size: 18px;
     font-variant-numeric: tabular-nums;
   }
 
   .charts {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 480px), 1fr));
     gap: 8px;
     margin: 8px 0;
   }
@@ -474,14 +523,7 @@
     border-bottom: 1px solid var(--line);
   }
 
-  .tag {
-    font-size: 10px;
-    color: var(--dim);
-    border: 1px solid var(--line);
-    border-radius: 4px;
-    padding: 0 4px;
-    margin-right: 4px;
-  }
+
   @container (max-width:700px) {
     .split { flex-direction:column; }
     .split > .split-divider { width:auto; height:6px; cursor:row-resize; }

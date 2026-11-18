@@ -68,6 +68,11 @@ fn list_dir(root: &Path, dir: &Path, depth: usize, budget: &mut usize) -> Vec<Fi
     out
 }
 
+#[tauri::command]
+fn enable_editor_support(dir: String) -> Result<String, String> {
+    bt_plan::editor_support::enable(Path::new(&dir))
+}
+
 /// The files and folders under `dir` (the project folder, or the folder of a plan file).
 #[tauri::command]
 fn list_files(dir: String) -> Vec<FileEntry> {
@@ -175,6 +180,15 @@ fn initial_path() -> Option<String> {
     std::env::args().skip(1).find(|a| !a.starts_with('-')).and_then(|a| std::fs::canonicalize(a).ok()).map(|p| p.to_string_lossy().into_owned())
 }
 
+/// On an explicit desktop restart, transfer editor buffers from the still-running window.
+#[tauri::command]
+fn initial_editor() -> Result<Option<serde_json::Value>, String> {
+    if !std::env::args().any(|arg| arg == "--resume-editor") { return Ok(None); }
+    let path = PathBuf::from(initial_path().ok_or("Missing project to resume")?);
+    let server = bt_agent::Server::new(path.parent().ok_or("Missing project folder")?, engine(), false)?.for_plan(&path)?;
+    Ok(server.snapshot()?.map(|s| serde_json::json!({"file":s["file"],"text":s["text"],"dirtyFiles":s["dirtyFiles"]})))
+}
+
 /// Lets the interface write to this program's error output: start-up progress and failures
 /// that would otherwise only show as a blank window.
 #[tauri::command]
@@ -201,15 +215,20 @@ fn engine() -> PathBuf {
 }
 
 #[tauri::command]
-fn start(app: AppHandle, running: State<Running>, path: String, test: Option<String>, validate: bool, insecure: bool, csv: Option<String>, on_error: Option<String>, think_time: Option<bool>) -> Result<(), String> {
+fn start(app: AppHandle, running: State<Running>, path: String, test: Option<String>, validate: bool, insecure: bool, csv: Option<String>, on_error: Option<String>, think_time: Option<bool>, flow: Option<String>, parallel: Option<bool>, proxy: Option<String>) -> Result<(), String> {
     let mut slot = running.0.lock().unwrap();
     if slot.is_some() {
         return Err("a run is already in progress or draining results".into());
     }
     let engine = engine();
     let mut command = Command::new(&engine);
-    command.env("BT_STUDIO_INFO_LOG", "1");
+    if let Some(proxy) = proxy { command.env("BT_STUDIO_PROXY", proxy); }
+    command.env("BT_STUDIO_INFO_LOG", "1").env("BT_STUDIO_RUN_DETAILS", "1");
     command.arg(if validate { "validate" } else { "run" }).arg(&path).arg("--events").arg("--control");
+    if validate {
+        if let Some(flow) = flow { command.args(["--flow", &flow]); }
+        if parallel == Some(true) { command.arg("--parallel"); }
+    }
     if let Some(csv) = csv { command.arg("--csv").arg(csv); }
     if let Some(test) = test {
         command.args(["--test", &test]);
@@ -279,7 +298,7 @@ fn main() {
         .manage(validation_window::Closing::default())
         .setup(|app| { app.state::<bridge::Bridge>().start(app.handle().clone()).map_err(std::io::Error::other)?; menu::install(app.handle())?; validation_window::install(app.handle()); Ok(()) })
         .on_page_load(|webview, payload| eprintln!("[page] {:?} {}", payload.event(), webview.url().map(|u| u.to_string()).unwrap_or_default()))
-        .invoke_handler(tauri::generate_handler![bridge::bridge_publish, bridge::chat::agent_list, bridge::chat::agent_send, bridge::chat::agent_chat_state, bridge::chat::agent_new_chat, bridge::chat::agent_stop, configuration_check, read_file, list_files, delete_file, save_plan, initial_path, start, stop, note, har_analyze, har_import, curl_import, har_correlations, record::record_start, record::record_mark, record::record_status, record::record_stop, record::record_cancel, jmx_import, translate::translate_script, har_project::har_import_project, recorded::recorded_read, recorded::recorded_status, recorded::recorded_clean, rules::rules_load, rules::rules_save, rules::rules_test, rules::rules_files, menu::menu_recent, menu::menu_state, validation_window::validation_window, validation_window::validation_window_title, validation_window::validation_window_close, validation_window::focus_main])
+        .invoke_handler(tauri::generate_handler![bridge::bridge_publish, bridge::chat::agent_list, bridge::chat::agent_send, bridge::chat::agent_undo, bridge::chat::agent_chat_state, bridge::chat::agent_new_chat, bridge::chat::agent_stop, configuration_check, read_file, list_files, enable_editor_support, delete_file, save_plan, initial_path, initial_editor, start, stop, note, har_analyze, har_import, curl_import, har_correlations, record::record_start, record::record_mark, record::record_status, record::record_stop, record::record_cancel, jmx_import, translate::translate_script, har_project::har_import_project, recorded::recorded_read, recorded::recorded_status, recorded::recorded_clean, rules::rules_load, rules::rules_save, rules::rules_test, rules::rules_files, menu::menu_recent, menu::menu_state, validation_window::validation_window, validation_window::validation_window_title, validation_window::validation_window_close, validation_window::focus_main])
         .build(tauri::generate_context!())
         .expect("the Studio could not start")
         .run(|app, event| {

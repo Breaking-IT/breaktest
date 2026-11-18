@@ -89,6 +89,12 @@ enum Command {
         /// workload's `pacing` and `maxRate` never apply to a validation run.
         #[arg(long)]
         think_time: bool,
+        /// Validate only this flow ID.
+        #[arg(long, conflicts_with = "test")]
+        flow: Option<String>,
+        /// Start all selected flows concurrently.
+        #[arg(long)]
+        parallel: bool,
     },
     /// Run the test named by `--test` and print the results.
     Run {
@@ -451,8 +457,8 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let format = cli.format;
     match cli.command {
-        Command::InitTypes { directory } => match project::init_types(&directory) {
-            Ok(()) => { println!("Editor types written to {}", directory.display()); ExitCode::SUCCESS },
+        Command::InitTypes { directory } => match bt_plan::editor_support::enable(&directory) {
+            Ok(status) => { println!("{status}"); ExitCode::SUCCESS },
             Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
         },
         Command::Studio { path, port, no_open } => match studio::serve(&path, port, !no_open) {
@@ -490,11 +496,11 @@ fn main() -> ExitCode {
                 }
             } else { status }
         },
-        Command::Validate { plan, mut target, think_time } => { target.events |= matches!(format, Format::Json); execute(&plan, target, None, true, true, None, Default::default(), think_time) },
+        Command::Validate { plan, mut target, think_time, flow, parallel } => { target.events |= matches!(format, Format::Json); execute(&plan, target, None, true, true, None, Default::default(), think_time, flow, parallel) },
         Command::Run { plan, mut target, workers, quiet, store, load } => {
             target.events |= matches!(format, Format::Json);
             let overrides = bt_engine::program::Overrides { users: load.users, ramp_up: load.ramp_up, duration: load.duration, rate: load.rate, workload: load.workload };
-            execute(&plan, target, workers, false, quiet, Some(store), overrides, false)
+            execute(&plan, target, workers, false, quiet, Some(store), overrides, false, None, false)
         }
         Command::ImportK6 { script, out } => {
             let result = (|| -> Result<(), String> {
@@ -864,7 +870,7 @@ fn writer(store: Store) -> Result<Option<bt_writer_db::Config>, String> {
     Ok(Some(bt_writer_db::Config { url, run_id, token, location: store.location, node_name, response_bodies: store.response_bodies }))
 }
 
-fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, validate: bool, quiet: bool, store: Option<Store>, overrides: bt_engine::program::Overrides, think_time: bool) -> ExitCode {
+fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, validate: bool, quiet: bool, store: Option<Store>, overrides: bt_engine::program::Overrides, think_time: bool, flow: Option<String>, parallel: bool) -> ExitCode {
     let csv_stdout = target.csv.as_deref() == Some(std::path::Path::new("-"));
     if csv_stdout && target.events {
         eprintln!("--csv - cannot be combined with --events: stdout must contain only CSV");
@@ -890,7 +896,7 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
             eprintln!("invalid runtime secret binding name"); return ExitCode::FAILURE;
         }
     }
-    let loaded = match project::load_for_execution(plan, &inputs) {
+    let loaded = match project::load_for_execution(plan, &inputs, validate && target.test.is_none()) {
         Ok(loaded) => loaded,
         Err(errors) => {
             for error in errors { eprintln!("{error}"); }
@@ -928,6 +934,10 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
                 eprintln!("error: {message}");
                 return ExitCode::FAILURE;
             }
+            if validate && target.test.is_none() && flow.is_none() && !loaded.flow_sources.is_empty() {
+                let unique: std::collections::HashSet<_> = loaded.flow_sources.values().collect();
+                program.flows.retain(|id, _| unique.contains(id));
+            }
             program.think_time = think_time;
             std::sync::Arc::new(program)
         },
@@ -960,7 +970,8 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
     }
     let events = target.events;
     let options = bt_engine::Options { test: target.test, workers, insecure: target.insecure, validate, quiet, writer, events, csv: target.csv, stop: Some(stop) };
-    match bt_engine::run(program, &options) {
+    let flow = flow.map(|id| if program.flows.contains_key(&id) { id } else { loaded.flow_sources.get(&id).cloned().unwrap_or(id) });
+    match bt_engine::run_selected(program, &options, flow.as_deref(), parallel) {
         Ok(summary) => {
             if events {
                 println!("{}", summary.to_json());

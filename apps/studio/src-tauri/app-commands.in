@@ -3,8 +3,8 @@
 // keeps this list and main.rs the same.
 &[
     "bridge_publish",
-    "agent_list", "agent_send", "agent_chat_state", "agent_new_chat", "agent_stop",
-    "configuration_check", "read_file", "list_files", "delete_file", "save_plan", "initial_path",
+    "agent_list", "agent_send", "agent_chat_state", "agent_new_chat", "agent_stop", "agent_undo",
+    "configuration_check", "read_file", "list_files", "enable_editor_support", "delete_file", "save_plan", "initial_path", "initial_editor",
     "start", "stop", "note",
     "har_analyze", "har_import", "curl_import", "har_correlations",
     "record_start", "record_mark", "record_status", "record_stop", "record_cancel",

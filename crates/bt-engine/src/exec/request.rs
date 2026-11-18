@@ -76,7 +76,7 @@ impl Drop for CanceledFlowRequest<'_, '_> {
             tx.failed.set(true);
         }
         if self.request.report != bt_plan::model::ReportPolicy::Never {
-            self.user.recorder.borrow_mut().record(&Sample {
+            self.user.recorder.borrow_mut().record(&Sample { recording_id: self.request.id.as_deref(), flow: self.user.validation_flow,
                 transaction_id: self.tx.map(|t| t.id.as_str()),
                 transaction_started: self.tx.map(|t| t.started),
                 response_stats: None,
@@ -196,6 +196,7 @@ impl<'p> User<'p> {
         &self,
         request: &Request,
         tx: Option<&Tx>,
+        has_after: bool,
         mut hook: Option<&mut dyn FnMut(&Response, &mut Vec<String>) -> Option<Duration>>,
     ) -> Result<(), Abort> {
         let flow_request = hook.is_some();
@@ -216,7 +217,9 @@ impl<'p> User<'p> {
         }
         let started = Instant::now();
         // A validation run for the Studio keeps every response, to show it.
+        let run_details = self.recorder.borrow().studio_details;
         let capture = self.verbose && self.recorder.borrow().json;
+        let inspect_success_body = run_details && (has_after || !request.checks.is_empty() || !request.extract.is_empty());
         let mut failed_elapsed = Duration::ZERO;
         let outcome = match self.prepare(request) {
             Ok(mut prepared) => {
@@ -229,7 +232,7 @@ impl<'p> User<'p> {
                 if flow_request {
                     cancellation.started = Some(sending);
                 }
-                let result = self.client.send(&mut prepared, if request.needs_body || capture || request.response == Some(bt_plan::model::ResponsePolicy::Keep) { crate::http::BodyMode::Keep } else if request.response == Some(bt_plan::model::ResponsePolicy::KeepOnError) { crate::http::BodyMode::OnError } else { crate::http::BodyMode::Discard }, request.follow_redirects).await;
+                let result = self.client.send(&mut prepared, if request.needs_body || capture || inspect_success_body || request.response == Some(bt_plan::model::ResponsePolicy::Keep) { crate::http::BodyMode::Keep } else if run_details || request.response == Some(bt_plan::model::ResponsePolicy::KeepOnError) { crate::http::BodyMode::OnError } else { crate::http::BodyMode::Discard }, request.follow_redirects).await;
                 failed_elapsed = sending.elapsed().saturating_sub(prepared.queued.get());
                 if wire {
                     self.client.capture.set(false);
@@ -262,14 +265,14 @@ impl<'p> User<'p> {
             }
             Err(message) => (false, Some(message), None),
         };
-        if request.response == Some(bt_plan::model::ResponsePolicy::Discard) || (ok && request.response == Some(bt_plan::model::ResponsePolicy::KeepOnError)) {
+        if (!run_details || ok) && request.response == Some(bt_plan::model::ResponsePolicy::Discard) || (ok && request.response == Some(bt_plan::model::ResponsePolicy::KeepOnError)) {
             if let Some(response) = &mut response { response.body = Bytes::new(); }
         }
         let (sent, received) = response.as_ref().map(|r| (r.sent, r.received)).unwrap_or((0, 0));
         // The results store keeps what was sent and received for every failed request.
         let inspect = self.verbose && self.recorder.borrow().json;
         let report = request.report == bt_plan::model::ReportPolicy::Always || (!ok && request.report == bt_plan::model::ReportPolicy::OnError);
-        let texts = if (!ok && self.recorder.borrow().rows.is_some()) || inspect {
+        let texts = if (!ok && (run_details || self.recorder.borrow().rows.is_some())) || inspect {
             // A validation run for the Studio: the variables as this request left them.
             if inspect && report {
                 self.inspect_after(request, prepared.as_ref());
@@ -324,7 +327,7 @@ impl<'p> User<'p> {
             protocol,
         });
         if report {
-        self.recorder.borrow_mut().record(&Sample { transaction_id: tx.map(|t| t.id.as_str()), transaction_started: tx.map(|t| t.started),
+        self.recorder.borrow_mut().record(&Sample { recording_id: request.id.as_deref(), flow: self.validation_flow, transaction_id: tx.map(|t| t.id.as_str()), transaction_started: tx.map(|t| t.started),
             response_stats: response.as_ref().and_then(|r| r.stats.as_ref()),
             source_path: Some(&request.source_path),
             kind: Kind::Request,

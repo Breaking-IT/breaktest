@@ -184,7 +184,7 @@ pub fn prepare_cached(path:&Path,buffers:Buffers,mut cache:Option<&mut ModuleCac
             code
         ));
     }
-    bundle.push_str("function require(id) { if (id==='breaktest') return __host; if (__cache[id]) return __cache[id]; if (!__factories[id]) throw new Error('Unknown module '+id); const exports=__cache[id]=Object.create(null); __factories[id](exports,require); for (const name of Object.keys(exports)) { const value=exports[name]; if(typeof value==='function' && value.__options && !value.__btFlow) Object.defineProperty(value,'__btFlow',{value:{module:id,exportName:name}}); } return exports; }\nreturn {require, secretReferences:__btSecretReferences};\n})();\n");
+    bundle.push_str("function require(id) { if (id==='breaktest') return __host; if (__cache[id]) return __cache[id]; if (!__factories[id]) throw new Error('Unknown module '+id); const exports=__cache[id]=Object.create(null); __factories[id](exports,require); for (const name of Object.keys(exports)) { const value=exports[name]; if(typeof value==='function' && value.__options && !value.__btFlow) Object.defineProperty(value,'__btFlow',{value:{module:id,exportName:name}}); } return exports; }\nreturn {require, flowExports: () => Object.keys(__factories).flatMap(id => Object.values(require(id))).filter(v => typeof v === 'function' && v.__btFlow), secretReferences:__btSecretReferences};\n})();\n");
     Ok(Project {
         root,
         entry: id,
@@ -802,7 +802,7 @@ impl<'a> Visit<'a> for Scan<'_> {
                                 let Some(oxc_ast::ast::Expression::CallExpression(request)) = element.as_expression() else { continue };
                                 let oxc_ast::ast::Expression::StaticMemberExpression(callee) = &request.callee else { continue };
                                 if self.receivers.is_vu(&callee.object)
-                                    && REQUEST_METHODS.contains(&callee.property.name.as_str())
+                                    && (callee.property.name == "dummy" || REQUEST_METHODS.contains(&callee.property.name.as_str()))
                                 {
                                     self.edits.push((request.span.start as usize, "() => ".into()));
                                 }
@@ -893,7 +893,7 @@ impl Project {
     /// Caller must execute this in a bounded isolated context. The final expression is JSON.
     pub fn evaluation_script(&self) -> String {
         format!(
-            "{}\n(()=>{{ const entry=__btModules.require({}); let project=entry.default; if(typeof project==='function') {{ project={{name:project.__options?.name || {}, profiles:{{}},tests:{{}},flows:{{default:project}}}}; if(entry.options) {{ project.tests={{default:{{duration:'1s',...entry.options,flows:entry.options.flows || [{{flow:entry.default,loops:1}}]}}}}; }} }} if(!project || typeof project!=='object') throw new Error('Default export must be defineProject(...) or flow(...)'); return JSON.stringify({{__btProject:project,__btInputs,__btSecretReferences:[...__btModules.secretReferences]}},(key,value)=>{{ if(typeof value==='function') {{ if(value.__btFlow) return {{__btFlow:value.__btFlow,options:{{name:value.__options?.name,onError:value.__options?.onError,profile:value.__options?.profile,overrides:value.__options?.overrides}}}}; throw new Error('Configuration contains an unregistered function at '+key); }} return value; }}); }})()",
+            "{}\n(()=>{{ const entry=__btModules.require({}); let project=entry.default; if(typeof project==='function') {{ project={{name:project.__options?.name || {}, profiles:{{}},tests:{{}},flows:{{default:project}}}}; if(entry.options) {{ project.tests={{default:{{duration:'1s',...entry.options,flows:entry.options.flows || [{{flow:entry.default,loops:1}}]}}}}; }} }} if(!project || typeof project!=='object') throw new Error('Default export must be defineProject(...) or flow(...)'); if (typeof __btValidateFlows !== 'undefined' && __btValidateFlows) {{ const flows = {{...project.flows}}; const known = new Set(Object.values(flows)); for (const fn of __btModules.flowExports()) {{ const ref = fn.__btFlow; const id = ref.module+'#'+ref.exportName; if (!known.has(fn) && !Object.hasOwn(flows,id)) flows[id]=fn; }} project={{...project,flows}}; }} return JSON.stringify({{__btProject:project,__btInputs,__btSecretReferences:[...__btModules.secretReferences]}},(key,value)=>{{ if(typeof value==='function') {{ if(value.__btFlow) return {{__btFlow:value.__btFlow,options:{{name:value.__options?.name,onError:value.__options?.onError,profile:value.__options?.profile,overrides:value.__options?.overrides}}}}; throw new Error('Configuration contains an unregistered function at '+key); }} return value; }}); }})()",
             self.bundle,
             q(&self.entry),
             q(&self.entry)
@@ -1097,6 +1097,7 @@ impl Project {
             }
         }
         let mut flows = serde_json::Map::new();
+        let mut flow_sources = BTreeMap::new();
         for (id, definition) in definitions {
             let reference = definition
                 .get("__btFlow")
@@ -1132,6 +1133,7 @@ impl Project {
                     flow[key] = value.clone();
                 }
             }
+            flow_sources.insert(format!("{module}#{export}"), id.clone());
             flows.insert(id, flow);
         }
         object.insert("flows".into(), Value::Object(flows));
@@ -1139,6 +1141,7 @@ impl Project {
             .map_err(|e| format!("{} :: invalid resolved configuration: {}",e.path(),e.inner()))?;
         let mut loaded = Loaded::empty_for(&self.root.join(&self.entry));
         loaded.plan = Some(plan);
+        loaded.flow_sources = flow_sources;
         loaded.root = Some(self.root.clone());
         // Keep entry first: relative resources and diagnostics use files[0].
         loaded.files.extend(
@@ -1727,6 +1730,7 @@ pub fn vars_declaration_of(root: &Path) -> String {
         let mut entries: Vec<_> = entries.flatten().map(|e| e.path()).collect();
         entries.sort();
         for path in entries {
+            if path.is_symlink() { continue; }
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if path.is_dir() {
                 if name != "node_modules" && !name.starts_with('.') {

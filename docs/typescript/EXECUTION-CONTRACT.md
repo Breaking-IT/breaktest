@@ -195,11 +195,15 @@ constants. The loader validates them; pack records them. Microtask fairness need
 bounded scheduler design; the 5 s watchdog is a failure bound, not an acceptable scheduling
 pause or a claim that V8 already supports per-user interruption. Phase 1 must demonstrate it.
 
+During a load run, Studio Stop (or `stop` on control stdin) ends sleeps and rate-limit
+waits immediately. Requests already in flight finish under their request timeouts. The
+engine records their results, skips subsequent flow and teardown steps, and flushes output.
+
 Cancellation before native request dispatch produces an execution cancellation diagnostic,
 not an HTTP sample for unsent work. Once dispatched, cancellation finalizes one failed request
 with a cancellation diagnostic and the elapsed native time, except when the test is ending: a
-request cut off by the duration's hard stop, by a stop of the test (Stop in the Studio, `stop`
-on `--control` stdin, `vu.stop('test')` or `onError: 'stopTest'`, for background branches that
+request cut off by the duration's hard stop, by a scripted stop of the test (
+`vu.stop('test')` or `onError: 'stopTest'`, for background branches that
 `onTestEnd` cancels), or by Stop in a validation is interrupted, not failed. It is no sample (not
 in errors, transactions, the CSV, BreakTest DB or the exit status) and is counted only in the
 summary's `interrupted`. Its transaction, also cut off, is not published. Users that finish
