@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import ts from "typescript";
 import { EditorState, Transaction, type TransactionSpec } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
+import { forceParsing } from "@codemirror/language";
 import { javascript } from "@codemirror/lang-javascript";
 import { replaceAll, search, SearchQuery, getSearchQuery, setSearchQuery } from "@codemirror/search";
 import * as cmd from "@codemirror/commands";
@@ -50,7 +51,7 @@ function parse(text: string) {
 function editor(decorated: boolean, text = fixture) {
   let state = EditorState.create({
     doc: text,
-    extensions: [javascript({ typescript: true }), cmd.history(), search(), decorated ? idDisplay : []],
+    extensions: [javascript({ typescript: true }), cmd.history({ newGroupDelay: Infinity }), search(), decorated ? idDisplay : []],
   });
   // Commands read real atomicRanges through instanceof EditorView. Only DOM layout (vertical
   // cursor placement after deleteLine) is replaced, deterministically, for this headless test.
@@ -168,6 +169,9 @@ test("seeded edit sequences preserve request identity, parse and match plain Cod
       const selection = { anchor, head };
       for (const v of [plain, view]) {
         v.dispatch({ selection });
+        // A headless view has no background parse worker. Indentation and comments
+        // must see the same complete syntax tree in both editors under load.
+        assert.ok(forceParsing(v, v.state.doc.length, Infinity));
         if (action < commands.length) commands[action](v);
         else if (action === 16) v.dispatch(v.state.replaceSelection(""), { userEvent: "delete.cut" });
         else
