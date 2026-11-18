@@ -124,7 +124,7 @@
       {#if error}<p role="alert">{error}</p>{/if}
     </div>
   {:else if formNode && shown}
-    <div class="form"><Inspector node={formNode} data={shown.model.data} onEdit={formEdit} onError={(message) => (error = message)} {api} {planPath} {outline} plan={shown.model.plan ?? null} {validationSample} {validationStale} {literals} {flowChoices} {variables} {folder} {files} {onOpenFile} {onFilesChanged} /></div>
+    <div class="form"><Inspector node={formNode} data={shown.model.data} requestDefaults={shown.model.requestDefaults} onEdit={formEdit} onError={(message) => (error = message)} {api} {planPath} {outline} plan={shown.model.plan ?? null} {validationSample} {validationStale} {literals} {flowChoices} {variables} {folder} {files} {onOpenFile} {onFilesChanged} /></div>
     {#if error}<p class="warning pad" role="alert">{error}</p>{/if}
     {#if shown.model.notes.length}<ul class="notes dim">{#each shown.model.notes as note}<li>{note}</li>{/each}</ul>{/if}
     <details class="code" bind:open={showCode}>

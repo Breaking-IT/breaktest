@@ -20,6 +20,7 @@
   // engine's default.
   const inheritedScalar = $derived(inherited !== undefined && inherited !== null && typeof inherited !== 'object');
   const fallback = $derived(inheritedScalar ? inherited : formDefault(path, active));
+  const defaultLabel = $derived(fallback == null ? '' : `${fallback} (default)`);
   const types = $derived([active.type].flat());
   const object = $derived(types.includes('object') || !!active.properties);
   const array = $derived(types.includes('array'));
@@ -58,9 +59,9 @@
 {#snippet control()}
   {#if choices.length}
     <Dropdown unset={plain === undefined} aria-label={label || 'Value'} value={plain === undefined ? '' : String(plain)} onchange={v=>v === '' ? act(()=>editFormValue(data,path,undefined,true)) : change(v)}
-      options={[{value:'',label:required ? 'Choose…' : fallback === undefined ? 'Default' : `${inheritedScalar ? 'From profile' : 'Default'} (${fallback})`}, ...choices.map(choice=>({value:String(choice),label:String(choice)}))]}/>
+      options={[{value:'',label:required ? 'Choose…' : defaultLabel || 'Default'}, ...choices.map(choice=>({value:String(choice),label:String(choice)}))]}/>
   {:else}
-    <input aria-label={label || 'Value'} value={plain === undefined || plain === null ? '' : String(plain)} placeholder={fallback === undefined ? '' : String(fallback)} onchange={e=>e.currentTarget.value === '' && !required && plain !== undefined ? act(()=>editFormValue(data,path,undefined,true)) : change(e.currentTarget.value)}/>
+    <input aria-label={label || 'Value'} value={plain === undefined || plain === null ? '' : String(plain)} placeholder={defaultLabel} onchange={e=>e.currentTarget.value === '' && !required && plain !== undefined ? act(()=>editFormValue(data,path,undefined,true)) : change(e.currentTarget.value)}/>
   {/if}
 {/snippet}
 {#if bare}

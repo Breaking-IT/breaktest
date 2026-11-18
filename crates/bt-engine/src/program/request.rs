@@ -131,7 +131,9 @@ impl Compiler<'_> {
         });
         crate::settings::HttpSettings {
             keep_alive: http.keep_alive.unwrap_or(true),
-            max_connections_per_host: http.max_connections_per_host.map(|n| n as usize),
+            // Script flows can issue concurrent requests even without an explicit limit.
+            // Use the HTTP/1 pool default and negotiate multiplexing for HTTP/2 and HTTP/3.
+            max_connections_per_host: Some(http.max_connections_per_host.unwrap_or(6) as usize),
             source: http.source_address.as_deref().and_then(|a| a.parse().ok()),
             proxy,
             hosts: http.hosts.iter().filter_map(|(name,address)| address.parse().ok().map(|ip| (name.clone(),ip))).collect(),

@@ -27,7 +27,9 @@ fn tls(alpn: &[u8]) -> rustls::ServerConfig {
 }
 
 /// Starts an HTTP/3 server and an HTTPS server that advertises it. Returns (TCP port, UDP port).
-fn servers() -> (u16, u16) {
+fn servers() -> (u16, u16) { servers_with_alpn(b"http/1.1", None) }
+
+fn servers_with_alpn(alpn: &'static [u8], advertised: Option<u16>) -> (u16, u16) {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -38,8 +40,9 @@ fn servers() -> (u16, u16) {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             tx.send((listener.local_addr().unwrap().port(), udp)).unwrap();
 
+            let advertised = advertised.unwrap_or(udp);
             // HTTPS over TCP: answers "tcp" and says HTTP/3 is available on the UDP port.
-            let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls(b"http/1.1")));
+            let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls(alpn)));
             tokio::spawn(async move {
                 loop {
                     let Ok((stream, _)) = listener.accept().await else { continue };
@@ -47,8 +50,12 @@ fn servers() -> (u16, u16) {
                     tokio::spawn(async move {
                         let Ok(stream) = acceptor.accept(stream).await else { return };
                         let service = service_fn(move |_request| async move {
-                            Ok::<_, std::convert::Infallible>(hyper::Response::builder().header("alt-svc", format!("h3=\":{udp}\"; ma=3600")).body(Full::new(Bytes::from_static(b"{\"proto\":\"tcp\"}"))).unwrap())
+                            Ok::<_, std::convert::Infallible>(hyper::Response::builder().header("alt-svc", format!("h3=\":{advertised}\"; ma=3600")).body(Full::new(Bytes::from_static(b"{\"proto\":\"tcp\"}"))).unwrap())
                         });
+                        if alpn == b"h2" {
+                            let _ = hyper::server::conn::http2::Builder::new(hyper_util::rt::TokioExecutor::new()).serve_connection(TokioIo::new(stream), service).await;
+                            return;
+                        }
                         let _ = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(stream), service).await;
                     });
                 }
@@ -119,6 +126,45 @@ fn an_advertised_http3_is_used_for_the_next_connection() {
     assert_eq!(summary.errors(), 0, "{summary}");
     assert_eq!(count(&summary, "Over tcp").0, 1, "only the first user had to start on TCP\n{summary}");
     assert_eq!(count(&summary, "Over h3").0, 5, "{summary}");
+}
+
+#[test]
+fn warm_http2_upgrades_parallel_requests_to_one_http3_session() {
+    use bt_engine::http::{BodyMode, Client, Prepared, Tls, Versions};
+    use bt_engine::settings::HttpSettings;
+    use std::time::Duration;
+    let (tcp, _) = servers_with_alpn(b"h2", None);
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    tokio::task::LocalSet::new().block_on(&runtime, async {
+        let client = Client::new(Arc::new(Tls::new(Versions::Auto, true, None).unwrap()), Default::default(),
+            Arc::new(HttpSettings { max_connections_per_host: Some(6), ..Default::default() }), false, Duration::from_secs(3));
+        client.capture.set(true);
+        let request = || Prepared {
+            method: http::Method::GET, url: format!("https://127.0.0.1:{tcp}/").parse().unwrap(), headers: Vec::new(), body: Bytes::new(),
+            keep_alive: true, connect_timeout: None, version: None, credentials: None, header_names: None, route: None,
+            response_timeout: Duration::from_secs(3), queued: Default::default(),
+        };
+        let warm = client.send(&mut request(), BodyMode::Keep, false).await.unwrap();
+        assert_eq!(warm.wire.unwrap().protocol, "HTTP/2");
+        let replies = futures_util::future::join_all((0..8).map(|_| async {
+            client.send(&mut request(), BodyMode::Keep, false).await.unwrap()
+        })).await;
+        assert!(replies.iter().all(|r| r.wire.as_ref().unwrap().protocol == "HTTP/3"));
+        assert_eq!(replies.iter().filter(|r| !r.stats.as_ref().unwrap().reused).count(), 1);
+    });
+}
+
+#[test]
+fn unreachable_advertised_quic_falls_back_to_warm_http2() {
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let (tcp, _) = servers_with_alpn(b"h2", Some(silent.local_addr().unwrap().port()));
+    let flow = format!(r#"
+        for(let i=0;i<4;i++) await vu.get('https://127.0.0.1:{tcp}/', {{name:'Get',check:{{jsonpath:'$.proto',equals:'tcp'}}}});
+    "#);
+    let summary = run("fallback", json!({"connectTimeout":"200ms"}), &flow, json!({"duration":"10s","flows":[{"flow":"main","loops":1}]}));
+    assert_eq!(count(&summary, "Get"), (4, 0), "{summary}");
+    silent.set_nonblocking(true).unwrap();
+    assert!(silent.recv(&mut [0; 1500]).is_ok(), "client should have attempted QUIC");
 }
 
 /// A proxy that only opens tunnels (HTTP CONNECT), and counts them.
@@ -196,6 +242,12 @@ fn validation_stats_keep_tls_and_endpoints_on_reused_connections() {
             };
             let first = client.send(&mut request, BodyMode::Keep, false).await.unwrap().stats.unwrap();
             let second = client.send(&mut request, BodyMode::Keep, false).await.unwrap().stats.unwrap();
+            if version == Versions::Auto {
+                assert!(!second.reused);
+                assert_eq!(second.connection.destination.unwrap().port(), udp);
+                assert!(client.send(&mut request, BodyMode::Keep, false).await.unwrap().stats.unwrap().reused);
+                continue;
+            }
             assert!(!first.reused);
             assert!(second.reused);
             assert_eq!(first.connection.tls_version.as_deref(), Some("TLSv1_3"));

@@ -242,6 +242,7 @@ struct Pool {
     connections: Vec<Conn>,
     // Allocated only for plans that can execute concurrent requests.
     gate: Option<Arc<tokio::sync::Semaphore>>,
+    upgrade: Option<Rc<tokio::sync::Mutex<()>>>,
     negotiated: bool,
     multiplexed: bool,
 }
@@ -263,7 +264,9 @@ pub struct Net {
     /// Whether an HTTPS server chose HTTP/2 the first time it was asked.
     http2: RefCell<HashMap<Origin, bool>>,
     /// Servers that advertised HTTP/3 (Alt-Svc), with the UDP port they named.
-    http3: RefCell<HashMap<Origin, u16>>,
+    http3: RefCell<HashMap<Origin, (u16, Instant)>>,
+    /// Back off after a failed automatic QUIC handshake, even if TCP advertises it again.
+    h3_retry_after: RefCell<HashMap<Origin, (u16, Instant)>>,
     /// QUIC sockets of this thread: one for IPv4, one for IPv6, shared by all connections.
     quic: RefCell<HashMap<SocketAddr, quinn::Endpoint>>,
     buffers: Buffers,
@@ -450,36 +453,41 @@ impl Client {
         let mut force_dedicated = false;
         loop {
             attempt += 1;
-            let pooled = if force_dedicated {
-                force_dedicated = false;
-                None
+            let connect_timeout = request.connect_timeout.unwrap_or(self.connect_timeout);
+            let (mut conn, connect) = if let Some(result) = self.advertised_h3(&origin, settings, connect_timeout.min(remaining / 2)).await {
+                result
             } else {
-                match self.checkout(&origin) {
-                    Some(conn) => Some(conn),
-                    None => self.coalesce(&origin, settings, request.connect_timeout.unwrap_or(self.connect_timeout)).await,
+                let pooled = if force_dedicated {
+                    force_dedicated = false;
+                    None
+                } else {
+                    match self.checkout(&origin) {
+                        Some(conn) => Some(conn),
+                        None => self.coalesce(&origin, settings, connect_timeout).await,
+                    }
+                };
+                match pooled {
+                    Some(conn) => (conn, None),
+                    None => {
+                        let conn = tokio::time::timeout(connect_timeout, self.connect(&origin, settings)).await.map_err(|_| format!("connect to {}:{} timed out", origin.host, origin.port))??;
+                        let elapsed = conn.started.elapsed();
+                        (conn, Some(elapsed))
+                    }
                 }
             };
-            let mut begin = Instant::now();
-            let (mut conn, connect) = match pooled {
-                Some(conn) => (conn, None),
-                None => {
-                    let conn = tokio::time::timeout(request.connect_timeout.unwrap_or(self.connect_timeout), self.connect(&origin, settings)).await.map_err(|_| format!("connect to {}:{} timed out", origin.host, origin.port))??;
-                    begin = conn.started;
-                    (conn, Some(begin.elapsed()))
-                }
-            };
+            let mut begin = if connect.is_some() { conn.started } else { Instant::now() };
             let mut reused = connect.is_none();
             let mut stats = ResponseStats { connection: if self.capture.get() { conn.info.clone() } else { ConnectionInfo::default() }, reused, ..Default::default() };
             if reused { stats.connection.dns_ms = None; stats.connection.connection_ms = None; stats.connection.ssl_ms = None; }
-            if !reused && settings.max_connections_per_host.is_some() {
+            if !reused && (settings.max_connections_per_host.is_some() || matches!(conn.transport, Transport::H3(_))) {
                 let multiplexed = matches!(&conn.transport, Transport::H2(_) | Transport::H3(_));
                 let mut pools = self.idle.borrow_mut();
                 let pool = pools.entry(origin.clone()).or_default();
                 if !pool.negotiated {
                     pool.negotiated = true;
-                    pool.multiplexed = multiplexed;
                     if !multiplexed { if let Some(gate) = &pool.gate { gate.add_permits(settings.max_connections_per_host.unwrap_or(6).saturating_sub(1)); } }
                 }
+                pool.multiplexed = multiplexed;
                 match &conn.transport {
                     Transport::H2(sender) => { pool.connections.push(Conn { transport: Transport::H2(sender.clone()), info: conn.info.clone(), started: conn.started, h2_authority: conn.h2_authority.clone() }); reused = true; },
                     Transport::H3(sender) => { pool.connections.push(Conn { transport: Transport::H3(sender.clone()), info: conn.info.clone(), started: conn.started, h2_authority: conn.h2_authority.clone() }); reused = true; },
@@ -490,6 +498,7 @@ impl Client {
             if let Transport::H3(sender) = &mut conn.transport {
                 match self.exchange_h3(sender, request, mode, connect.map(|_| begin), stats).await {
                     Ok(mut response) => {
+                        self.note_alt_svc(&origin, &response.headers);
                         if self.use_cookies {
                             self.store_cookies(&origin, request.url.path(), &response.headers);
                         }
@@ -498,7 +507,7 @@ impl Client {
                         self.checkin(origin, conn, reused);
                         return Ok(response);
                     }
-                    Err(_) if reused && attempt == 1 => {
+                    Err(_) if connect.is_none() && attempt == 1 => {
                         prior += begin.elapsed();
                         // The connection died while idle: forget it and open a new one.
                         if let Some(conns) = self.idle.borrow_mut().get_mut(&origin) {
@@ -705,7 +714,7 @@ impl Client {
             let conn = conns.last()?;
             let transport = match &conn.transport {
                 Transport::H2(sender) if !sender.is_closed() => Some(Transport::H2(sender.clone())),
-                Transport::H3(sender) => Some(Transport::H3(sender.clone())),
+                Transport::H3(sender) if origin.version == Versions::Http3 => Some(Transport::H3(sender.clone())),
                 Transport::H1(sender) if !sender.is_closed() => return conns.pop(),
                 Transport::Lean(lean) if !lean.closed => return conns.pop(),
                 Transport::Lean2(lean) if !lean.conn.closed => return conns.pop(),
@@ -721,7 +730,6 @@ impl Client {
         if !origin.https || !matches!(origin.version, Versions::Auto | Versions::Http2)
             || self.tls.client_auth || self.dedicated.borrow().contains(origin)
             || settings.proxy.as_ref().is_some_and(|p| p.applies(&origin.host))
-            || (origin.version == Versions::Auto && self.net.http3.borrow().contains_key(origin))
         { return None; }
         let shareable = |other: &Origin| other.https && other.host != origin.host && other.port == origin.port
             && other.version == origin.version && other.route == origin.route
@@ -812,21 +820,47 @@ impl Client {
         if keep { self.idle.borrow_mut().entry(origin).or_default().connections.push(conn); }
     }
 
+    /// Prefer the advertised protocol even when this VU already has a warm TCP connection.
+    /// Serialize just the handshake so a parallel batch can share its first QUIC session.
+    async fn advertised_h3(&self, origin: &Origin, settings: &HttpSettings, timeout: Duration) -> Option<(Conn, Option<Duration>)> {
+        if origin.version != Versions::Auto || settings.proxy.as_ref().is_some_and(|p| p.applies(&origin.host)) {
+            return None;
+        }
+        let advertised_port = || self.net.http3.borrow().get(origin)
+            .and_then(|(port, expires)| (Instant::now() < *expires).then_some(*port));
+        let port = advertised_port()?;
+        let backed_off = || self.net.h3_retry_after.borrow().get(origin)
+            .is_some_and(|(failed, until)| *failed == port && Instant::now() < *until);
+        let pooled = || self.idle.borrow().get(origin)?.connections.iter().rev().find_map(|conn| {
+            let Transport::H3(sender) = &conn.transport else { return None };
+            if conn.info.destination?.port() != port { return None; }
+            Some(Conn { transport: Transport::H3(sender.clone()), info: conn.info.clone(), started: conn.started, h2_authority: None })
+        });
+        if let Some(conn) = pooled() { return Some((conn, None)); }
+        if backed_off() { return None; }
+        let lock = self.idle.borrow_mut().entry(origin.clone()).or_default().upgrade.get_or_insert_with(Default::default).clone();
+        let _guard = lock.lock().await;
+        if advertised_port() != Some(port) { return None; }
+        if let Some(conn) = pooled() { return Some((conn, None)); }
+        if backed_off() { return None; }
+        // Leave time for TCP fallback on networks that silently drop UDP.
+        match tokio::time::timeout(timeout.min(Duration::from_secs(2)), self.connect_h3(origin, port, settings)).await {
+            Ok(Ok(conn)) => {
+                let elapsed = conn.started.elapsed();
+                Some((conn, Some(elapsed)))
+            }
+            _ => {
+                self.net.h3_retry_after.borrow_mut().insert(origin.clone(), (port, Instant::now() + Duration::from_secs(60)));
+                None
+            }
+        }
+    }
+
     async fn connect(&self, origin: &Origin, settings: &HttpSettings) -> Result<Conn, String> {
-        // HTTP/3 when asked for, or when this server advertised it earlier. A proxy carries TCP
-        // only, so HTTP/3 is not used through one.
         let version = origin.version;
         let proxied = settings.proxy.as_ref().is_some_and(|p| p.applies(&origin.host));
-        let advertised = self.net.http3.borrow().get(origin).copied();
-        if origin.https && !proxied && (version == Versions::Http3 || (version == Versions::Auto && advertised.is_some())) {
-            match self.connect_h3(origin, advertised.unwrap_or(origin.port), settings).await {
-                Ok(conn) => return Ok(conn),
-                Err(message) if version == Versions::Http3 => return Err(message),
-                Err(_) => {
-                    // The advertisement did not hold (UDP blocked, for instance): stay on TCP.
-                    self.net.http3.borrow_mut().remove(origin);
-                }
-            }
+        if origin.https && !proxied && version == Versions::Http3 {
+            return self.connect_h3(origin, origin.port, settings).await;
         }
         let mut info = ConnectionInfo::default();
         let (tcp, started) = self.open(origin, settings, &mut info).await?;
@@ -904,7 +938,7 @@ impl Client {
 
     /// Remembers that a server offers HTTP/3, from its `Alt-Svc` header (`h3=":443"`).
     fn note_alt_svc(&self, origin: &Origin, headers: &HeaderMap) {
-        if self.tls.versions != Versions::Auto || !origin.https {
+        if origin.version != Versions::Auto || !origin.https {
             return;
         }
         for value in headers.get_all("alt-svc").iter().filter_map(|v| v.to_str().ok()) {
@@ -916,7 +950,12 @@ impl Client {
                 let Some(authority) = rest.split('"').next() else { continue };
                 // Only the same host on another port is followed; another host would need its own certificate check.
                 if let Some(port) = authority.strip_prefix(':').and_then(|p| p.parse::<u16>().ok()) {
-                    self.net.http3.borrow_mut().insert(origin.clone(), port);
+                    let max_age = rest.split(';').skip(1).filter_map(|param| param.trim().split_once('='))
+                        .find(|(name, _)| name.eq_ignore_ascii_case("ma"))
+                        .map_or(Some(86400), |(_, value)| value.trim().trim_matches('"').parse::<u64>().ok());
+                    if let Some(expires) = max_age.and_then(|s| Instant::now().checked_add(Duration::from_secs(s))) {
+                        self.net.http3.borrow_mut().insert(origin.clone(), (port, expires));
+                    }
                 }
             }
         }
