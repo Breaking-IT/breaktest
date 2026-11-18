@@ -1,8 +1,8 @@
 # Attached agent chat
 
-Studio's **Chat** panel replaces the Ask AI popup. Choose Codex or Claude Code,
+Studio's **Chat** panel replaces the Ask AI popup. Choose an installed coding agent,
 send a message and continue the conversation beside the editor. The installed CLI
-handles authentication and model access; Studio supplies the BreakTest MCP server.
+handles authentication and model access.
 Replies and tool activity appear as the CLI produces them. Replies render Markdown,
 including headings, emphasis, lists, links, tables and fenced code blocks. Raw HTML
 is displayed as text and remote images are not loaded. **Stop** terminates the
@@ -10,7 +10,13 @@ active CLI process group; **New chat** starts a separate conversation.
 
 ## Setup and behavior
 
-- Install and sign in to `codex` or `claude`, and ensure it is on Studio's PATH.
+- Install and sign in to a supported CLI on Studio's PATH. Codex (`codex`), Claude Code
+  (`claude`) and GitHub Copilot CLI (`copilot`) receive the BreakTest MCP server for each turn.
+  Pi (`pi`), OpenCode (`opencode`), Cursor CLI (`cursor-agent` or `agent`), Antigravity CLI
+  (headless `agy`) and Gemini CLI (`gemini`) use the engine's `guide`, `check` and `validate`
+  commands. Their headless permission settings must allow the project operations you request.
+  For Gemini CLI, trust the project in an interactive Gemini session before opening its chat in Studio.
+  Copilot returns reply text. Tool activity is displayed for providers that emit tool events.
 - Build the `bt` engine or set `BT_BIN` to its executable. The existing packaged /
   development engine selection also applies to chat.
 - Open a TypeScript project (a folder with `breaktest.config.ts`, or a single `.ts` project
@@ -59,10 +65,10 @@ Claude-compatible MCP entry, and `bt mcp --root <project>` serves the tools over
 
 ## JMeter scripts
 
-Studio's one-click translation of scripts left over by a JMX import (it sent each Groovy,
-BeanShell or JMeter JavaScript source to the CLI) was removed with the YAML plans. The import
-report (`bt import-jmx --report`) still lists what needs review; ask the chat agent to port a
-script in the project's TypeScript, which it edits like any other file, and validate.
+The JMX import report offers tool-free script translation with Codex, Claude Code or Pi.
+Studio validates the returned TypeScript and applies it to the matching import marker in
+the editor. For a script that needs project context, ask any supported chat agent to port
+it in the project and validate the result.
 
 ## Verification
 

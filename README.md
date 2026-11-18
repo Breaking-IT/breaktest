@@ -142,10 +142,9 @@ in the editor, untouched.
 
 ## Coding agents
 
-The **Chat** panel works with your installed, signed-in Codex or Claude Code CLI. The agent
-reads and edits the project's `.ts` files with its own file tools; Studio gives it the BreakTest
-MCP tools to check and validate the project and to inspect the run, the response bodies and the
-recordings. See [agent chat setup and behavior](docs/AGENT-CHAT.md).
+The desktop **Chat** panel supports Codex, Claude Code, Pi, OpenCode, Cursor CLI,
+Antigravity CLI, GitHub Copilot CLI and Gemini CLI. Choose an installed, signed-in agent
+to read and edit project files and check and validate the project with BreakTest. See [agent chat setup and behavior](docs/AGENT-CHAT.md).
 
 Outside Studio, `bt mcp --root /path/to/project` serves the same tools over stdio MCP,
 `bt guide` prints the guide (layout, API how-to, repair recipe, declarations), and

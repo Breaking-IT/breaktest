@@ -103,7 +103,7 @@ export type ImportScript = { file: string; language: string; lines: number; uses
  * `TODO(bt import)` or `REVIEW(bt import)` comment: `path` is the flow and the steps down to it. */
 export type ManualNote = { path: string; element: string; status: "todo" | "approximated" | "leftOut" | "translated"; reason: string };
 /** A script of a JMX import to translate with an agent: what script-translate.ts found at its
- *  marker, the project (`breaktest.config.ts`) and the agent CLI (`codex`, `claude`). */
+ *  marker, the project (`breaktest.config.ts`) and the selected translation CLI. */
 export type TranslateScriptRequest = TranslationJob & { project: string; agent: string };
 /** The agent's validated reply (translate.rs): code to apply, and `raw`, the whole reply. */
 export type TranslatedScript = TranslationReply & { agent: string; seconds: number; raw: string };
