@@ -101,7 +101,7 @@ pub struct Translated {
 }
 
 pub fn agent_label(agent: &str) -> &'static str {
-    if agent == "codex" { "Codex" } else { "Claude Code" }
+    crate::agents::find(agent).map_or("Unknown agent", |a| a.label.as_str())
 }
 
 /// The original script in the project's `scripts/` folder: a relative path without `..`, that
@@ -364,13 +364,9 @@ fn has_after_key(options: &str) -> bool {
 }
 
 fn executable(agent: &str) -> Result<PathBuf, String> {
-    if !["codex", "claude"].contains(&agent) {
-        return Err("Choose Codex or Claude Code".into());
-    }
-    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-        .map(|p| p.join(agent))
-        .find(|p| p.is_file())
-        .ok_or_else(|| format!("`{agent}` was not found on PATH"))
+    crate::agents::find(agent).filter(|a| a.translation)
+        .ok_or("Choose an agent with tool-free translation support")?
+        .executable().ok_or_else(|| format!("`{agent}` was not found on PATH"))
 }
 
 /// The arguments of a one-shot call without tools, in `folder`, that reads the prompt from
@@ -388,7 +384,9 @@ fn arguments(agent: &str, folder: &Path, answer: &Path) -> Vec<String> {
             args.extend([text("--output-last-message"), answer.to_string_lossy().into_owned(), text("-")]);
             args
         }
-        _ => ["-p", "--output-format", "text", "--tools", "", "--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands"].map(text).to_vec(),
+        "pi" => ["-p", "--no-tools", "--no-mcp", "--no-extensions", "--no-skills", "--no-session"].map(text).to_vec(),
+        "claude" => ["-p", "--output-format", "text", "--tools", "", "--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands"].map(text).to_vec(),
+        _ => unreachable!("translation provider validated before launch"),
     }
 }
 
@@ -475,8 +473,8 @@ fn run(agent: &str, program: &Path, folder: &Path, prompt: &str) -> Result<Strin
 
 /// Reads the script, asks the agent and validates its reply. Nothing is written.
 pub fn translate(request: &TranslateRequest) -> Result<Translated, String> {
-    if !["codex", "claude"].contains(&request.agent.as_str()) {
-        return Err("Choose Codex or Claude Code".into());
+    if !crate::agents::find(&request.agent).is_some_and(|a| a.translation) {
+        return Err("Choose an agent with tool-free translation support".into());
     }
     let file = script_path(Path::new(&request.project), &request.script)?;
     if std::fs::metadata(&file).map_err(|e| format!("cannot read {}: {e}", request.script))?.len() > MAX_SOURCE {
@@ -627,7 +625,7 @@ mod tests {
         std::fs::write(dir.join("scripts/small.groovy"), "x").unwrap();
         let base = TranslateRequest { project: dir.join("breaktest.config.ts").to_string_lossy().into_owned(), ..request(Kind::Sampler) };
         assert!(translate(&TranslateRequest { script: "scripts/big.groovy".into(), ..base.clone() }).unwrap_err().contains("too large"));
-        assert!(translate(&TranslateRequest { script: "scripts/small.groovy".into(), agent: "sh".into(), ..base.clone() }).unwrap_err().contains("Choose Codex or Claude Code"));
+        assert!(translate(&TranslateRequest { script: "scripts/small.groovy".into(), agent: "sh".into(), ..base.clone() }).unwrap_err().contains("Choose an agent with tool-free translation support"));
         assert!(translate(&TranslateRequest { script: "scripts/small.groovy".into(), marker: "x".repeat(MAX_CONTEXT + 1), ..base }).unwrap_err().contains("too large to send"));
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -637,6 +635,10 @@ mod tests {
         let folder = Path::new("/tmp/bt-translate-x");
         let claude = arguments("claude", folder, &folder.join("answer.txt"));
         assert_eq!(claude, ["-p", "--output-format", "text", "--tools", "", "--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands"]);
+        let pi = arguments("pi", folder, &folder.join("answer.txt"));
+        for flag in ["--no-tools", "--no-mcp", "--no-extensions", "--no-session"] {
+            assert!(pi.iter().any(|arg| arg == flag));
+        }
         let codex = arguments("codex", folder, &folder.join("answer.txt")).join(" ");
         for part in ["--sandbox read-only", "-C /tmp/bt-translate-x", "-c mcp_servers={}", "--disable shell_tool", "--ephemeral", "--output-last-message /tmp/bt-translate-x/answer.txt -"] {
             assert!(codex.contains(part), "{part} in {codex}");

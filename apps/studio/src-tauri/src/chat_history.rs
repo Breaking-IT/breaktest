@@ -44,7 +44,7 @@ struct Activity {
 }
 
 fn location(path: &str, agent: &str, create: bool) -> Result<PathBuf, String> {
-    if !["codex", "claude"].contains(&agent) {
+    if crate::agents::find(agent).is_none() {
         return Err("Unknown chat provider".into());
     }
     let plan = Path::new(path);
@@ -165,7 +165,7 @@ mod tests {
     fn restart_restores_transcript_and_exact_provider_sessions() {
         let f = Fixture::new();
         let plan = f.plan("breaktest.config.ts");
-        for agent in ["codex", "claude"] {
+        for agent in crate::agents::AGENTS.iter().map(|a| a.id.as_str()) {
             save(
                 &plan,
                 agent,
@@ -174,7 +174,7 @@ mod tests {
             )
             .unwrap();
         }
-        for agent in ["codex", "claude"] {
+        for agent in crate::agents::AGENTS.iter().map(|a| a.id.as_str()) {
             let restored = load(&plan, agent).unwrap().unwrap();
             assert_eq!(restored.session, Some(format!("{agent}-session")));
             assert_eq!(restored.turns[0]["text"], "**Reply**");

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import catalog from "./lib/agents.json";
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { timed, measure } from "./lib/perf";
   import { reconcile, outlineMemory } from "./lib/outline-edit";
@@ -963,7 +964,7 @@
     select(node);
   }
 
-  const agentName = (agent: string) => (agent === "codex" ? "Codex" : "Claude Code");
+  const agentName = (agent: string) => catalog.find(a => a.id === agent)?.label ?? agent;
 
   /** Translates the script of a marker with `agent` and puts the code in its place: the file is
    * brought into the editor and changed there, as one step that Undo takes back. The marker
@@ -1212,7 +1213,7 @@
   async function stop() {
     try {
       if (agentRun && path) {
-        await Promise.all(["codex", "claude"].map(agent => invoke("agent_stop", {path: plan, agent})));
+        await Promise.all(catalog.map(({id: agent}) => invoke("agent_stop", {path: plan, agent})));
         running = false;
         dispatch({ type: "patch", fields: { running: false, phase: "Validation stopped with chat" } });
       } else await api?.stop();
@@ -1760,7 +1761,7 @@
     api = await backend;
     ready = true;
     // The translator starts as the chat's agent (Assistant.svelte keeps it), else the first found.
-    api.agents().then((found) => { agents = found; const chat = localStorage.getItem("bt-agent") ?? ""; translator = found.includes(chat) ? chat : (found[0] ?? ""); }).catch(() => {});
+    api.agents().then((found) => { agents = found.filter(id => catalog.some(a => a.id === id && a.translation)); const chat = localStorage.getItem("bt-agent") ?? ""; translator = agents.includes(chat) ? chat : (agents[0] ?? ""); }).catch(() => {});
     api.onEvent((event) => {
       for (const line of eventLogLines(event)) appendRunLog(line);
       if (event.type === "engine") engineInfo = `${event.path} · PID ${event.pid}`;

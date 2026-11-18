@@ -1,0 +1,267 @@
+use super::Chat;
+use serde_json::Value;
+
+impl Chat {
+    pub(super) fn output_line(&mut self, line: &str) {
+        if self.agent == "copilot" {
+            self.block("reply", line, true);
+            return;
+        }
+        let v: Value = match serde_json::from_str(line) {
+            Ok(v) => v,
+            Err(_) => return self.failure(line),
+        };
+        let kind = v["type"].as_str().unwrap_or_default();
+        match self.agent.as_str() {
+            "pi" => match kind {
+                "session" => self.remember(&v["id"]),
+                "message_start" if v["message"]["role"] == "assistant" => {
+                    self.streaming_id = v["message"]["timestamp"].to_string();
+                }
+                "message_update" if v["assistantMessageEvent"]["type"] == "text_delta" => {
+                    if let Some(delta) = v["assistantMessageEvent"]["delta"].as_str() {
+                        self.block(&self.streaming_id.clone(), delta, true);
+                    }
+                }
+                "message_end" if v["message"]["role"] == "assistant" => {
+                    let msg = &v["message"];
+                    if let Some(error) = msg["errorMessage"].as_str() {
+                        self.failure(error);
+                    }
+                    let text = msg["content"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|c| c["type"] == "text")
+                        .filter_map(|c| c["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    if !text.is_empty() {
+                        self.block(&msg["timestamp"].to_string(), &text, false);
+                    }
+                }
+                "tool_execution_start" | "tool_execution_end" => self.activity(
+                    v["toolCallId"].as_str().unwrap_or("tool"),
+                    v["toolName"].as_str().unwrap_or("tool"),
+                    if kind.ends_with("start") {
+                        "running"
+                    } else if v["isError"] == true {
+                        "failed"
+                    } else {
+                        "completed"
+                    },
+                ),
+                _ => {}
+            },
+            "opencode" => {
+                self.remember(&v["sessionID"]);
+                let part = &v["part"];
+                let id = part["id"].as_str().unwrap_or("reply");
+                match kind {
+                    "text" => self.block(id, part["text"].as_str().unwrap_or_default(), false),
+                    "tool_use" => self.activity(
+                        id,
+                        part["tool"].as_str().unwrap_or("tool"),
+                        match part["state"]["status"].as_str() {
+                            Some("error") => "failed",
+                            Some("completed") => "completed",
+                            _ => "running",
+                        },
+                    ),
+                    "error" => self.failure(
+                        v["error"]["data"]["message"]
+                            .as_str()
+                            .or(v["error"]["message"].as_str())
+                            .unwrap_or("OpenCode request failed"),
+                    ),
+                    _ => {}
+                }
+            }
+            "gemini" => match kind {
+                "init" => self.remember(&v["session_id"]),
+                "message" if v["role"] == "assistant" => self.block(
+                    "reply",
+                    v["content"].as_str().unwrap_or_default(),
+                    v["delta"] == true,
+                ),
+                "tool_use" => self.activity(
+                    v["tool_id"].as_str().unwrap_or("tool"),
+                    v["tool_name"].as_str().unwrap_or("tool"),
+                    "running",
+                ),
+                "tool_result" => {
+                    let id = v["tool_id"].as_str().unwrap_or("tool");
+                    if let Some(item) = self
+                        .turns
+                        .last_mut()
+                        .and_then(|t| t["activity"].as_array_mut())
+                        .and_then(|a| a.iter_mut().find(|i| i["id"] == id))
+                    {
+                        item["status"] = if v["status"] == "error" {
+                            "failed"
+                        } else {
+                            "completed"
+                        }
+                        .into();
+                    }
+                }
+                "result" if v["status"] == "error" => self.failure(
+                    v["error"]["message"]
+                        .as_str()
+                        .unwrap_or("Gemini request failed"),
+                ),
+                "error" if v["severity"] != "warning" => {
+                    self.failure(v["message"].as_str().unwrap_or("Gemini request failed"))
+                }
+                _ => {}
+            },
+            "antigravity" => match v["event"].as_str() {
+                Some("init") => self.remember(&v["conversation_id"]),
+                Some("step_update") => {
+                    let step = &v["step_update"];
+                    if step["step_type"] == "agent_response" {
+                        self.block(
+                            "reply",
+                            step["text_delta"].as_str().unwrap_or_default(),
+                            true,
+                        );
+                    } else if step["step_type"] == "tool" {
+                        self.activity(
+                            &step["step_index"].to_string(),
+                            step["tool_name"].as_str().unwrap_or("tool"),
+                            if !step["tool_info"]["error"].is_null() {
+                                "failed"
+                            } else if step["state"] == "DONE" {
+                                "completed"
+                            } else {
+                                "running"
+                            },
+                        );
+                    }
+                }
+                Some("result") => {
+                    let result = &v["result"];
+                    self.remember(&result["conversation_id"]);
+                    if result["status"] == "SUCCESS" {
+                        if let Some(text) = result["response"].as_str() {
+                            self.block("reply", text, false);
+                        }
+                    } else {
+                        self.failure(
+                            result["error"]["message"]
+                                .as_str()
+                                .or(result["response"].as_str())
+                                .unwrap_or("Antigravity request failed"),
+                        );
+                    }
+                }
+                _ => {}
+            },
+            "cursor" if kind == "tool_call" => {
+                let name = v["tool_call"]
+                    .as_object()
+                    .and_then(|o| o.keys().next())
+                    .map_or("tool", String::as_str);
+                self.activity(
+                    v["call_id"].as_str().unwrap_or("tool"),
+                    name,
+                    if v["subtype"] == "completed" {
+                        "completed"
+                    } else {
+                        "running"
+                    },
+                );
+            }
+            "cursor" if kind == "result" && v["is_error"] != true => {
+                self.remember(&v["session_id"]);
+                if let Some(reply) = v["result"].as_str() {
+                    self.blocks.clear();
+                    self.order.clear();
+                    self.block("reply", reply, false);
+                }
+            }
+            _ => self.event(&v),
+        }
+    }
+
+    fn remember(&mut self, value: &Value) {
+        if let Some(id) = value.as_str() {
+            self.session = Some(id.into());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn provider_transcripts_resume_the_same_session() {
+        let session = "8eb727ce-af46-4397-8ebc-8e56786170bf";
+        for (agent, resume, events) in [
+            (
+                "pi",
+                "--session",
+                vec![
+                    json!({"type":"session","id":session}),
+                    json!({"type":"message_start","message":{"role":"assistant","timestamp":1}}),
+                    json!({"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"hel"}}),
+                    json!({"type":"message_end","message":{"role":"assistant","timestamp":1,"content":[{"type":"text","text":"hello"}]}}),
+                ],
+            ),
+            (
+                "opencode",
+                "--session",
+                vec![json!({"type":"text","sessionID":session,"part":{"id":"a","text":"hello"}})],
+            ),
+            (
+                "cursor",
+                "--resume",
+                vec![
+                    json!({"type":"system","subtype":"init","session_id":session}),
+                    json!({"type":"assistant","message":{"content":[{"type":"text","text":"hel"}]}}),
+                    json!({"type":"result","result":"hello","session_id":session}),
+                ],
+            ),
+            (
+                "antigravity",
+                "--conversation",
+                vec![
+                    json!({"event":"init","conversation_id":session}),
+                    json!({"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"hel"}}),
+                    json!({"event":"result","result":{"status":"SUCCESS","response":"hello","conversation_id":session}}),
+                ],
+            ),
+            (
+                "gemini",
+                "--resume",
+                vec![
+                    json!({"type":"init","session_id":session}),
+                    json!({"type":"message","role":"assistant","content":"hel","delta":true}),
+                    json!({"type":"message","role":"assistant","content":"lo","delta":true}),
+                ],
+            ),
+            ("copilot", "--session-id", vec![]),
+        ] {
+            let mut chat = Chat {
+                agent: agent.into(),
+                ..Default::default()
+            };
+            chat.turns.push(json!({"activity":[]}));
+            for event in events {
+                chat.output_line(&event.to_string());
+            }
+            if agent == "copilot" {
+                chat.session = Some(session.into());
+                chat.output_line("hello");
+            }
+            assert_eq!(chat.turns[0]["text"], "hello", "{agent}");
+            assert_eq!(chat.session.as_deref(), Some(session), "{agent}");
+            let path = std::path::Path::new("/p");
+            let args =
+                super::super::arguments(agent, path, path, path, chat.session.as_deref()).unwrap();
+            assert!(args.ends_with(&[resume.into(), session.into()]), "{agent}");
+        }
+    }
+}
