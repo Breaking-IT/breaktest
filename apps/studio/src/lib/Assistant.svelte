@@ -1,4 +1,6 @@
 <script lang="ts">
+  import catalog from "./agents.json";
+  const label = (id:string) => catalog.find(a => a.id === id)?.label ?? id;
   import { onMount, tick } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
@@ -19,7 +21,7 @@
     if(!preview)void invoke<ChatState>('agent_chat_state',{path:currentPath,agent:currentAgent}).then(value=>{if(round===generation)chat=value;}).catch(e=>{if(round===generation)error=String(e);}).finally(()=>{if(round===generation)loading=false;});
   });
   onMount(()=>{
-    if(preview){agents=['codex','claude'];return;}
+    if(preview){agents=catalog.map(a=>a.id);return;}
     let disposed=false,unlisten:(()=>void)|undefined;
     void invoke<string[]>('agent_list').then(found=>{agents=found;if(found.length&&!found.includes(agent))agent=found[0];}).catch(e=>error=String(e));
     void listen<ChatState>('bt-agent-chat',e=>{if(e.payload.path===path&&e.payload.agent===agent){chat=e.payload;fresh=false;}}).then(off=>{if(disposed)off();else unlisten=off;}).catch(e=>error=String(e));
@@ -50,7 +52,7 @@
 </script>
 <section class="agent-chat" aria-label="Agent chat">
   <header><strong>Chat</strong><span class="grow"></span>{#if onUndo}<button class="ghost" onclick={onUndo}>Undo edit</button>{/if}<button class="ghost" onclick={reset} disabled={chat.running||sending} title="Start a new conversation">New chat</button><button class="ghost" onclick={onClose} aria-label="Hide chat">×</button></header>
-  <div class="connection"><label>Agent <Dropdown aria-label="Chat agent" bind:value={agent} disabled={chat.running||sending} options={agents.map(value=>({value,label:value==='codex'?'Codex':'Claude Code'}))}/></label><span class="connection-state">{loading?'Restoring conversation…':chat.running?'Working…':chat.session&&!fresh?'Conversation connected':'Ready'}</span></div>
+  <div class="connection"><label>Agent <Dropdown aria-label="Chat agent" bind:value={agent} disabled={chat.running||sending} options={agents.map(value=>({value,label:label(value)}))}/></label><span class="connection-state">{loading?'Restoring conversation…':chat.running?'Working…':chat.session&&!fresh?'Conversation connected':'Ready'}</span></div>
   <div class="transcript" role="log" aria-label="Conversation" aria-live="polite" bind:this={transcript} onscroll={()=>follow=transcript.scrollHeight-transcript.scrollTop-transcript.clientHeight<70}>
     {#if !chat.turns.length}
       <div class="welcome"><div class="mark">✦</div><h3>Work on this plan together</h3><p>Ask a question, change a request, or fix a failing check. Changes appear directly in the editor.</p>
@@ -60,7 +62,7 @@
     {/if}
     {#each chat.turns as turn (turn.id)}
       <article class="user"><span class="who">You</span><div>{turn.prompt}</div></article>
-      <article class="assistant"><span class="who">{agent==='codex'?'Codex':'Claude Code'}</span>
+      <article class="assistant"><span class="who">{label(agent)}</span>
         {#if turn.activity.length}<details class="activity"><summary>{turn.activity.length} tool {turn.activity.length===1?'call':'calls'}</summary>{#each turn.activity as item}<div><span>{item.status==='running'&&turn.status==='running'?'◌':item.status==='failed'?'!':'✓'}</span> {item.label}</div>{/each}</details>{/if}
         {#if turn.text}<div class="reply"><ChatMarkdown text={turn.text} /></div>{/if}
         {#if turn.status==='running'}<div class="working-bubble" role="status"><span class="working-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>Still working…</span></div>{/if}
@@ -71,7 +73,7 @@
   </div>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if chat.storageError}<p class="error" role="alert">Chat history could not be saved: {chat.storageError}</p>{/if}
-  {#if preview}<p class="hint notice">Open the desktop app to connect your installed CLI.</p>{:else if !agents.length}<p class="hint notice">Install Codex or Claude Code and sign in, then restart Studio.</p>{/if}
+  {#if preview}<p class="hint notice">Open the desktop app to connect your installed CLI.</p>{:else if !agents.length}<p class="hint notice">Install and sign in to a supported CLI ({catalog.map(a=>a.label).join(', ')}), then restart Studio.</p>{/if}
   <form onsubmit={e=>{e.preventDefault();void send();}}>
     <textarea aria-label="Message" placeholder="Message about this plan…" rows="3" bind:value={draft} disabled={preview||!agents.length} onkeydown={e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();void send();}e.stopPropagation();}}></textarea>
     <div class="composer-actions"><span class="hint">Enter to send · Shift+Enter for a new line</span><span class="grow"></span>{#if chat.running}<button type="button" onclick={stop}>Stop</button>{:else}<button class="primary" type="submit" disabled={loading||sending||!draft.trim()||preview||!agents.length}>{sending?'Connecting…':'Send'}</button>{/if}</div>
