@@ -237,6 +237,86 @@ export function createEntity(
   return changes;
 }
 
+/** Prepare one undoable edit for a flow and the literal test entries that use it. */
+export function planFlowDeletion(sources: Sources, node: OutlineNode) {
+  const config = sources[""];
+  const root = parseSource(config, "breaktest.config.ts");
+  const file = node.file ?? "";
+  const exported = node.detail.split("#").at(-1)!;
+  const aliases = new Set<string>();
+  const removedTests: string[] = [];
+  const updatedTests: string[] = [];
+  const edits: {start:number; end:number; text:string}[] = [];
+  function edit(n:ts.Node, text = "", comma = false) {
+    const tail = comma ? config.slice(n.end).match(/^([ \t]*,)/)?.[0] ?? "" : "";
+    edits.push({start:n.getStart(root), end:n.end + tail.length, text});
+  }
+  if (!file) aliases.add(exported);
+  for (const imp of root.statements) {
+    if (!file || !ts.isImportDeclaration(imp) || !ts.isStringLiteral(imp.moduleSpecifier) ||
+        imp.moduleSpecifier.text.replace(/^\.\//,"").replace(/\.ts$/,"") !== file.replace(/\.ts$/,"")) continue;
+    const clause = imp.importClause;
+    if (!clause) continue;
+    const removeDefault = exported === "default" && !!clause.name;
+    if (removeDefault) aliases.add(clause.name!.text);
+    const named = clause.namedBindings;
+    const bindings = named && ts.isNamedImports(named) ? named.elements : [];
+    const matched = bindings.filter(b => (b.propertyName ?? b.name).text === exported);
+    if (!removeDefault && !matched.length) continue;
+    matched.forEach(b => aliases.add(b.name.text));
+    const rest = bindings.filter(b => !matched.includes(b));
+    const keep = [!removeDefault && clause.name?.text,
+      named && ts.isNamespaceImport(named) ? named.getText(root) :
+        rest.length ? "{ " + rest.map(b=>b.getText(root)).join(", ") + " }" : ""
+    ].filter(Boolean);
+    if (keep.length) edit(clause, keep.join(", "));
+    else edit(imp, "import " + imp.moduleSpecifier.getText(root) + ";");
+  }
+  if (aliases.size) {
+    const project = root.statements.find(ts.isExportAssignment)?.expression;
+    const options = project && ts.isCallExpression(project) ? project.arguments[0] : undefined;
+    function property(n:ts.Node | undefined, key:string) {
+      if (!n || !ts.isObjectLiteralExpression(n)) return;
+      return n.properties.find((p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) &&
+        (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) && p.name.text === key)?.initializer;
+    }
+    const tests = property(options, "tests");
+    if (tests && ts.isObjectLiteralExpression(tests)) for (const test of tests.properties) {
+      if (!ts.isPropertyAssignment(test)) continue;
+      const flows = property(test.initializer, "flows");
+      if (!flows || !ts.isArrayLiteralExpression(flows)) continue;
+      const matches = flows.elements.filter(item=>{
+        const flow = property(item, "flow");
+        return flow && ts.isIdentifier(flow) && aliases.has(flow.text);
+      });
+      if (!matches.length) continue;
+      const name = test.name.getText(root);
+      if (matches.length === flows.elements.length) { removedTests.push(name); edit(test,"",true); }
+      else { updatedTests.push(name); matches.forEach(item=>edit(item,"",true)); }
+    }
+    // An alias in arbitrary project code needs a human decision about its replacement.
+    function inspect(n:ts.Node) {
+      if (edits.some(e=>n.getStart(root)>=e.start && n.end<=e.end)) return;
+      if (!file && n.getStart(root) === (node as TypeScriptNode).source?.start && n.end === (node as TypeScriptNode).source?.end) return;
+      if (ts.isIdentifier(n) && aliases.has(n.text) &&
+          !(ts.isPropertyAssignment(n.parent) && n.parent.name===n) &&
+          !(ts.isPropertyAccessExpression(n.parent) && n.parent.name===n)) {
+        throw new Error("Update the custom reference to " + n.text + " at breaktest.config.ts:" +
+          (root.getLineAndCharacterOfPosition(n.getStart(root)).line+1) + " before deleting this flow.");
+      }
+      ts.forEachChild(n,inspect);
+    }
+    inspect(root);
+  }
+  let next = config;
+  for(const e of edits.sort((a,b)=>b.start-a.start)) next=next.slice(0,e.start)+e.text+next.slice(e.end);
+  const patches = deleteEntity({...sources,"":next},node);
+  const manifest = patches.find(p=>p.file==="");
+  if(manifest) manifest.before=config;
+  else if(next!==config) patches.unshift(valid("",config,next));
+  return {patches,removedTests,updatedTests};
+}
+
 export function deleteEntity(sources: Sources, node: OutlineNode): Patch[] {
   const file = node.file ?? "",
     source = sources[file],
@@ -250,15 +330,15 @@ export function deleteEntity(sources: Sources, node: OutlineNode): Patch[] {
   if (!row) throw new Error("The source changed. Select the element again.");
   let { start, end } = row.source;
   const uses: string[] = [];
+  const moduleLinks: {path:string; statement:ts.ImportDeclaration|ts.ExportDeclaration}[] = [];
   const exported = node.kind === "flow" ? row.detail : node.label;
   for (const [path, text] of Object.entries(sources)) {
     const tree = parseSource(text, path);
     function visit(n: ts.Node) {
       if (path === file && n.getStart(tree) >= start && n.end <= end) return;
       if (
-        ts.isImportDeclaration(n) &&
-        ts.isStringLiteral(n.moduleSpecifier) &&
-        n.importClause
+        (ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) &&
+        n.moduleSpecifier && ts.isStringLiteral(n.moduleSpecifier) && n.moduleSpecifier.text.startsWith(".")
       ) {
         const components = path.split("/").slice(0, -1);
         for (const part of n.moduleSpecifier.text.split("/")) {
@@ -269,6 +349,9 @@ export function deleteEntity(sources: Sources, node: OutlineNode): Patch[] {
           components.join("/").replace(/\.ts$/, "") ===
           file.replace(/\.ts$/, "")
         ) {
+          moduleLinks.push({path,statement:n});
+          if (ts.isExportDeclaration(n)) { mark(n); return; }
+          if (!n.importClause) return;
           const bindings = n.importClause.namedBindings;
           if (
             (exported === "default" && n.importClause.name) ||
@@ -284,6 +367,7 @@ export function deleteEntity(sources: Sources, node: OutlineNode): Patch[] {
       if (
         (ts.isIdentifier(n) || ts.isStringLiteralLike(n)) &&
         n.text === exported &&
+        (node.kind !== "flow" || path === file) &&
         !["default"].includes(exported)
       ) {
         if (
@@ -324,5 +408,21 @@ export function deleteEntity(sources: Sources, node: OutlineNode): Patch[] {
       return [valid(file, source, rest.slice(0, i) + rest.slice(i + 1))];
     }
   }
-  return [valid(file, source, source.slice(0, start) + source.slice(end))];
+  const remaining = source.slice(0, start) + source.slice(end);
+  // A Studio-created flow module has only this import after its declaration is removed.
+  // Leave files containing comments, other declarations, or imports under user control.
+  if (node.kind === "flow" && /^flows\/[\w-]+\.ts$/.test(file) &&
+      /^\s*import\s*\{\s*flow\s*\}\s*from\s*["']breaktest["'];?\s*$/.test(remaining)) {
+    const config = sources[""];
+    const manifest = parseSource(config, "breaktest.config.ts");
+    if (moduleLinks.length && moduleLinks.every(link => link.path === "" &&
+        ts.isImportDeclaration(link.statement) && !link.statement.importClause)) {
+      let next = config;
+      for (const {statement} of moduleLinks.slice().reverse()) {
+        next = next.slice(0, statement.getStart(manifest)) + next.slice(statement.end).replace(/^\r?\n/,"");
+      }
+      return [valid("", config, next), valid(file,source,null)];
+    }
+  }
+  return [valid(file, source, remaining)];
 }

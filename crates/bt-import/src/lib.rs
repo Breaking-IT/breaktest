@@ -62,6 +62,7 @@ pub fn import_typescript(source: &Path, out: &Path) -> Result<Imported, String> 
         if let Some(parent) = path.parent() { std::fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
         std::fs::write(path, bytes).map_err(|e| e.to_string())?;
     }
+    bt_plan::editor_support::enable(out)?;
     std::fs::write(out.join("import-report.json"), serde_json::to_vec_pretty(&imported.report).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     Ok(imported)
 }

@@ -124,7 +124,9 @@ impl Compiler<'_> {
 
 impl Compiler<'_> {
     pub(super) fn http_settings(&mut self, http: &m::HttpSettings) -> crate::settings::HttpSettings {
-        let proxy = http.proxy.as_ref().and_then(|p| match crate::settings::ProxySetting::parse(&p.url, p.username.as_deref(), p.password.as_deref(), &p.exclude) {
+        let proxy = http.proxy.as_ref().map(|p| crate::settings::ProxySetting::parse(&p.url, p.username.as_deref(), p.password.as_deref(), &p.exclude))
+            .or_else(|| std::env::var("BT_STUDIO_PROXY").ok().map(|url| crate::settings::ProxySetting::parse(&url, None, None, &[])))
+            .and_then(|result| match result {
             Ok(p) => Some(p), Err(e) => { self.errors.push(e); None }
         });
         crate::settings::HttpSettings {

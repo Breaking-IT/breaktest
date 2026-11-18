@@ -53,10 +53,11 @@
 
 <div class="validation">
   <div class="toolbar" data-drag-handle>
+    <Dropdown aria-label="Validation target" value={run.target} disabled={run.running} onchange={value=>send({type:"target",value})} options={[...run.flows,{value:"all-sequential",label:"All one-by-one"},{value:"all-parallel",label:"All in parallel"}]} />
     {#if run.running}
       <button class="run" onclick={() => send({ type: "stop" })} disabled={run.stopping} title="Stop the validation">■ {run.stopping ? "Finishing…" : "Stop"} <kbd>{mod}.</kbd></button>
     {:else}
-      <button class="run primary" onclick={() => send({ type: "start" })} disabled={!!blocked} title={blocked || "Run every flow once"}>▶ Start <kbd>{mod}↵</kbd></button>
+      <button class="run primary" onclick={() => send({ type: "start" })} disabled={!!blocked} title={blocked || "Run the selected flows once"}>▶ Validate <kbd>{mod}↵</kbd></button>
     {/if}
     <Dropdown aria-label="When a request fails during validation" title="What a failed request does to the validation" value={run.options.onError} onchange={(value) => setOptions({ onError: value === "stop" ? "stop" : "continue" })} disabled={run.running} options={[{ value: "continue", label: "continue on error" }, { value: "stop", label: "stop on error" }]} />
     <label class="check" class:off={run.running} title="Wait for the pauses of the flows as a load run does: vu.sleep and the waits between vu.retry attempts (bt validate --think-time). Off, the validation runs without waiting."><input type="checkbox" checked={run.options.thinkTime} disabled={run.running} onchange={(event) => setOptions({ thinkTime: event.currentTarget.checked })} /> Think time</label>
@@ -77,7 +78,7 @@
 
 <style>
   .validation { display: flex; flex-direction: column; height: 100%; min-height: 0; min-width: 0; background: var(--panel); }
-  .toolbar { flex: none; display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 5px 10px; background: var(--raised); border-bottom: 1px solid var(--line); font-size: 12px; min-width: 0; }
+  .toolbar { flex-wrap: wrap; flex: none; display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 5px 10px; background: var(--raised); border-bottom: 1px solid var(--line); font-size: 12px; min-width: 0; }
   .toolbar button, .toolbar :global(.dropdown) { font-size: 12px; }
   .run { min-width: 96px; justify-content: center; }
   .check { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; color: var(--text); }

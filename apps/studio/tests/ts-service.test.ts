@@ -491,3 +491,9 @@ test("nested extractor and check key completions show the generated schema docum
     assert.match(service.details(FLOW, at, key)!.documentation, pattern);
   }
 });
+
+test("direct dummy branches retain their result type", () => {
+  const { service } = open(body(`const [sample] = await vu.parallel([vu.dummy("OK", { status: 200 })]);
+    const status: number = sample.status;`));
+  assert.deepEqual(service.diagnostics(FLOW), []);
+});

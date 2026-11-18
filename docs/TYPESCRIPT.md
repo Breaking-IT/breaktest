@@ -21,8 +21,16 @@ my-test/
   shared/headers.ts       any module: header sets, helpers, shared transactions
   data/customers.csv      data files, relative to the project folder
   recorded/api-login.json what was recorded for the request with id "api-login"
-  tsconfig.json, *.d.ts   written by `bt init-types`, for the editor
+  tsconfig.json, *.d.ts   TypeScript editor support
 ```
+
+Studio sets up editor support when it creates a project or imports HAR or JMX.
+For an existing project, choose **Tools → Enable editor support** in desktop Studio,
+use the same action in the command palette, or run `bt init-types` in the project folder.
+Each uses the declarations bundled with BreakTest. If you supply a custom
+`tsconfig.json`, the action preserves it and writes a local type entry in
+`node_modules/breaktest`. Run the action again if a package manager removes that entry.
+
 
 Only the `breaktest` module and relative imports (`"./shared/headers"`, no extension) work: no
 npm packages, no Node APIs, no cyclic or dynamic imports, no top-level `await`. The engine strips

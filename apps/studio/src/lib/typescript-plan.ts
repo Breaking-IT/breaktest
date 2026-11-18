@@ -70,7 +70,7 @@ function callback(node: ts.Node | undefined): ts.ConciseBody | undefined {
  *  branch written directly in its array. */
 function isRequestCall(node: ts.Node): node is ts.CallExpression {
   return ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression) && node.expression.expression.text === "vu"
-    && (node.expression.name.text === "request" || HTTP_METHODS.includes(node.expression.name.text));
+    && (node.expression.name.text === "dummy" || node.expression.name.text === "request" || HTTP_METHODS.includes(node.expression.name.text));
 }
 /** A pause as written in `vu.sleep(…)`: each bound is a duration text, a variable of the user
  *  (`vu.vars.x`) or something that is only known when the test runs. */
@@ -612,7 +612,7 @@ export function addTypeScriptStep(current: string, expected: string, target: Out
   const code = NEW_STEP_CODE[kind as NewStep];
   const statement = ["repeat", "while", "forEach", "if", "scope", "try", "chance", "stop", "log", "set"].includes(kind);
   const snippet = statement ? (to.array ? `async () => { ${code} }` : code)
-    : !to.array ? `await ${code};` : kind === "request" ? code : `() => ${code}`;
+    : !to.array ? `await ${code};` : (kind === "request" || kind === "dummy") ? code : `() => ${code}`;
   const container = lineIndent(current, to.parent.getStart(root)), neighbour = to.list[Math.min(insertAt, to.list.length - 1)];
   const sameLine = neighbour && current.slice(to.parent.getStart(root), neighbour.getStart(root)).indexOf("\n") < 0;
   const indent = neighbour && !sameLine ? lineIndent(current, neighbour.getStart(root)) : container + "    ";

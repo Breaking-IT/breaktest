@@ -21,7 +21,7 @@ impl User<'_> {
             }
         };
         if turn > now {
-            tokio::time::sleep(Duration::from_nanos(turn - now)).await;
+            self.pause(Duration::from_nanos(turn - now)).await;
         }
     }
 }

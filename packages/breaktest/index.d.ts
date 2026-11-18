@@ -122,7 +122,7 @@ declare module "breaktest" {
      *  or a request written directly in the array literal, such as `vu.get(…)`, which the block
      *  starts as it starts a callback. A request made before and passed in has already started:
      *  it is awaited with the block, outside its concurrency limit. */
-    export type Branch = (() => unknown) | Promise<Response<{}>>;
+    export type Branch = (() => unknown) | Promise<Response<{}> | DummyResponse>;
     export type BranchResults<T extends readonly Branch[]> = {
         -readonly [K in keyof T]: T[K] extends () => infer R ? Awaited<R> : Awaited<T[K]>;
     };

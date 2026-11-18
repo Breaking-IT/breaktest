@@ -4,15 +4,18 @@ use std::path::Path;
 pub fn load_for_execution(
     path: &Path,
     inputs: &std::collections::HashMap<String, String>,
+    validate_flows: bool,
 ) -> Result<bt_plan::Loaded, Vec<String>> {
     if !bt_plan::typescript::is_typescript(path) {
         return Ok(bt_plan::check(path));
     }
     let project = bt_plan::typescript::prepare(path)
         .map_err(|errors| errors.iter().map(ToString::to_string).collect::<Vec<_>>())?;
-    let json = bt_engine::script::evaluate_project(&project.evaluation_script_with_inputs(
+    let script = project.evaluation_script_with_inputs(
         &inputs.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-    ))
+    );
+    let script = if validate_flows { format!("const __btValidateFlows = true;\n{script}") } else { script };
+    let json = bt_engine::script::evaluate_project(&script)
     .map_err(|error| {
         vec![format!(
             "{}: configuration evaluation failed: {error}",
@@ -65,31 +68,6 @@ pub fn pack(
         errors: vec![error],
         warnings: vec![],
     })
-}
-
-pub fn init_types(directory: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(directory).map_err(|e| e.to_string())?;
-    let files = [
-        ("breaktest.d.ts", include_str!("../../../packages/breaktest/index.d.ts").to_owned()),
-        ("native.d.ts", include_str!("../../../packages/breaktest/native.d.ts").to_owned()),
-        ("vars.d.ts", bt_plan::typescript::vars_declaration_of(directory)),
-        ("tsconfig.json", serde_json::to_string_pretty(&serde_json::json!({
-            "compilerOptions":{"target":"ES2022","module":"ESNext","moduleResolution":"Bundler","strict":true,"noEmit":true,"paths":{"breaktest":["./breaktest.d.ts"]}},
-            "include":["**/*.ts"],"exclude":["node_modules"]
-        })).unwrap()+"\n"),
-    ];
-    for (name, _) in &files {
-        if directory.join(name).exists() {
-            return Err(format!(
-                "{} already exists; no files were overwritten",
-                directory.join(name).display()
-            ));
-        }
-    }
-    for (name, text) in files {
-        std::fs::write(directory.join(name), text).map_err(|e| e.to_string())?;
-    }
-    Ok(())
 }
 
 pub fn typecheck(path: &Path) -> Result<(), String> {

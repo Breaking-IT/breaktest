@@ -29,3 +29,15 @@ test("scoped replacements edit the literal text and leave template expressions a
     assert.ok(after.includes("${token}"));
   }
 });
+
+test("body flags include nested JSON keys and expressions, excluding other request fields", () => {
+  const text = `await vu.post("/ticket", {name: "ticket", headers: {ticket: "ticket"}, json: {
+    tickets: [{ "ticketNumber": randomTicketNumber() }]
+  }});
+  await vu.request("POST", "/", {json: {tickets: []}});
+  await vu.get("/ticket");`;
+  const query: Parameters<typeof search>[1] = {scope:"bodies", term:"ticket", regex:false, word:false, exact:false};
+  const matches = search(indexSource(text, "flow.ts", "flag"), query);
+  assert.deepEqual(matches.map(m => m.value), ["ticket","ticket","Ticket","ticket"]);
+  assert.equal(search(indexSource(text, "flow.ts"), query).length, 0);
+});

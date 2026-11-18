@@ -135,7 +135,7 @@
       </section>
     {/each}
     {#if running}<div class="dim pad" role="status">{pending.length ? `Waiting for ${pending.length} request(s): ${pending.slice(0, 4).join(", ")}` : samples.length ? "Executing flow…" : phase} · {seconds.toFixed(0)} s · {completed} completed</div>{/if}
-    {#if run === 0 && !running && samples.length === 0}<div class="dim pad">Start runs every flow once and shows each request here.</div>
+    {#if run === 0 && !running && samples.length === 0}<div class="dim pad">Validate runs the selected flows once and shows each request here.</div>
     {:else if !running}<div class="pad">{exitCode === 0 ? "Validation finished" : `Validation ended (exit ${exitCode ?? "unknown"})`}</div>
       {#if samples.length === 0}<div class="dim pad">Nothing ran. See the engine log for details.</div>{/if}
     {/if}
@@ -153,7 +153,7 @@
   .sample, .group-name { -webkit-user-select: text; user-select: text; }
   .waterfall-group { padding-bottom: 4px; border-bottom: 1px solid var(--line); }
   .waterfall-group.collapsed { padding-bottom: 0; }
-  .flow { padding: 5px 12px 0; font-weight: 600; color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; }
+  .flow { padding: 8px 12px; background: var(--raised); border-left: 3px solid var(--accent); font-weight: 600; color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; }
   .group-heading { display: flex; align-items: stretch; }
   .group-heading.picked { background: var(--select); }
   .twist { flex: none; width: 24px; justify-content: center; padding: 3px 0 3px 6px; border-radius: 0; color: var(--dim); font-size: 11px; }
