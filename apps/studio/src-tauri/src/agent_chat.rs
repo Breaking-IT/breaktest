@@ -43,6 +43,36 @@ fn skip_line(reader: &mut impl BufRead) -> std::io::Result<()> {
     }
 }
 
+/// Frame stdout by bytes: a size limit can land inside a UTF-8 character.
+/// For an oversized event, drain its remainder and return the oversized prefix.
+fn read_event(reader: &mut impl BufRead, line: &mut Vec<u8>) -> std::io::Result<usize> {
+    line.clear();
+    let n = reader.take(MAX_LINE + 1).read_until(b'\n', line)?;
+    if n as u64 > MAX_LINE && !line.ends_with(b"\n") {
+        skip_line(reader)?;
+    }
+    Ok(n)
+}
+
+/// Drain stderr through EOF, keeping the last 8 KiB in the order the CLI wrote it.
+fn diagnostic_tail(mut reader: impl Read) -> String {
+    const LIMIT: usize = 8192;
+    let mut tail = Vec::with_capacity(LIMIT);
+    let mut chunk = [0; LIMIT];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                tail.drain(..(tail.len() + n).saturating_sub(LIMIT));
+                tail.extend_from_slice(&chunk[..n]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&tail).into_owned()
+}
+
 #[derive(Default)]
 pub(super) struct Chat {
     path: String,
@@ -600,9 +630,9 @@ pub fn agent_send(
     let stdout_thread = std::thread::spawn(move || {
         let mut reader = BufReader::new(stdout);
         let mut session_file = None;
+        let mut line = Vec::new();
         loop {
-            let mut line = String::new();
-            match reader.by_ref().take(MAX_LINE + 1).read_line(&mut line) {
+            match read_event(&mut reader, &mut line) {
                 Ok(0) => {
                     if let Some(info) = session_file.as_mut().and_then(|f| model::context(f, started_ms))
                         && let Some(chat) = out_state.0.lock().unwrap().chats.get_mut(&out_id) {
@@ -616,9 +646,6 @@ pub fn agent_send(
             // One event larger than the limit (a tool call that returned a whole large file) is
             // left out; the agent goes on and the turn says what was not shown.
             if line.len() as u64 > MAX_LINE {
-                if !line.ends_with('\n') && skip_line(&mut reader).is_err() {
-                    break;
-                }
                 if let Some(chat) = out_state.0.lock().unwrap().chats.get_mut(&out_id) {
                     chat.activity(&uuid::Uuid::new_v4().to_string(), "a tool result over 1 MiB was not shown", "completed");
                 }
@@ -629,7 +656,7 @@ pub fn agent_send(
                 break;
             };
             let previous_session = chat.session.clone();
-            chat.output_line(&line);
+            chat.output_line(&String::from_utf8_lossy(&line));
             if chat.agent == "codex" && chat.turns.last().is_some_and(|t| t["model"].is_null() || t["effort"].is_null()) {
                 if session_file.is_none() {
                     session_file = chat.session.as_deref().and_then(model::codex_session).and_then(|p| fs::File::open(p).ok());
@@ -644,19 +671,7 @@ pub fn agent_send(
             let _ = out_app.emit("bt-agent-chat", view);
         }
     });
-    let stderr_thread = std::thread::spawn(move || {
-        let mut reader = BufReader::new(stderr);
-        let mut tail = String::new();
-        loop {
-            let mut line = String::new();
-            match reader.by_ref().take(MAX_LINE + 1).read_line(&mut line) {
-                Ok(0) | Err(_) => break,
-                _ => {}
-            }
-            tail = limited(&(line + &tail), 8192);
-        }
-        tail
-    });
+    let stderr_thread = std::thread::spawn(move || diagnostic_tail(stderr));
     std::thread::spawn(move || {
         let outcome = loop {
             match child.lock().unwrap().try_wait() {
@@ -741,6 +756,32 @@ mod tests {
         let mut rest = String::new();
         reader.read_line(&mut rest).unwrap();
         assert_eq!(rest, "next\n");
+    }
+
+    #[test]
+    fn pi_output_continues_after_a_split_utf8_tool_event() {
+        let mut input = vec![b'x'; MAX_LINE as usize];
+        input.extend_from_slice("✓ trailing tool output\n".as_bytes());
+        input.extend_from_slice(b"{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Validated\"}]}}\n");
+        let mut reader = BufReader::new(input.as_slice());
+        let mut line = Vec::new();
+        assert_eq!(read_event(&mut reader, &mut line).unwrap() as u64, MAX_LINE + 1);
+        assert!(std::str::from_utf8(&line).is_err());
+        assert!(read_event(&mut reader, &mut line).unwrap() > 0);
+        let mut c = chat();
+        c.agent = "pi".into();
+        c.output_line(std::str::from_utf8(&line).unwrap());
+        assert_eq!(c.turns[0]["text"], "Validated");
+        assert_eq!(read_event(&mut reader, &mut line).unwrap(), 0);
+    }
+
+    #[test]
+    fn stderr_retains_the_chronological_tail_after_non_utf8_output() {
+        let mut input = vec![b'x'; 12000];
+        input.extend_from_slice(b"\xff\nError: write EPIPE\n    at write\nNode.js\n");
+        let tail = diagnostic_tail(input.as_slice());
+        assert!(tail.ends_with("�\nError: write EPIPE\n    at write\nNode.js\n"));
+        assert_eq!(tail, String::from_utf8_lossy(&input[input.len() - 8192..]));
     }
 
     #[test]
