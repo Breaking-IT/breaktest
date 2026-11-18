@@ -2,7 +2,7 @@
  *  is shown to the form inspector as the same step in plan form; a form edit is written back
  *  into the source, changing only the options that changed. Code is never evaluated. */
 import ts from "typescript";
-import { plain, type Json } from "./form-value.ts";
+import { getIn, isObject, plain, type Json } from "./form-value.ts";
 import type { OutlineNode } from "./backend.ts";
 import { HTTP_METHODS, RESERVED, camelCase, headerSet, spanOf, typescriptOutline } from "./typescript-plan.ts";
 
@@ -17,6 +17,7 @@ export type FormModel = {
   /** The profiles the config defines, as a plan (`{ profiles: { id: { default?, … } } }`), for
    *  the forms that choose one; absent when it defines none. */
   plan?: Json;
+  requestDefaults?: Fields;
 };
 type Value = string | number | boolean | null | Value[] | { [key: string]: Value };
 type Fields = Record<string, Value>;
@@ -517,6 +518,31 @@ function diffMembers(ctx: Ctx, object: ts.ObjectLiteralExpression, was: { [key: 
 /** A form model of values read from the source: a copy, as JSON would write it. */
 const model = (value: unknown): Json => plain(value);
 
+/** Request defaults in the flow's validation context. A load test can select a different profile. */
+function requestDefaults(call: ts.CallExpression, root: ts.SourceFile, config: string | undefined): Fields {
+  const profiles = getIn(profilesPlan(config === undefined ? root : source(config)), ["profiles"]);
+  const entries = isObject(profiles) ? Object.entries(profiles) : [];
+  let profile = entries.find(([, value]) => getIn(value, ["default"]) === true)?.[1]
+    ?? (entries.length === 1 ? entries[0][1] : undefined);
+  let overrides: Json | undefined;
+  for (let parent = call.parent; parent; parent = parent.parent) {
+    if (!ts.isCallExpression(parent) || parent.expression.getText(root) !== "flow") continue;
+    const options = parent.arguments[0];
+    if (options && ts.isObjectLiteralExpression(options)) {
+      const { shown } = namedFields({ kind: "flow", collection: "flows", id: "", object: options, root });
+      if (typeof shown.profile === "string" && isObject(profiles)) profile = profiles[shown.profile] ?? profile;
+      overrides = getIn(shown, ["overrides", "http"]);
+    }
+    break;
+  }
+  const defaults: Fields = {};
+  for (const key of ["responseTimeout", "connectTimeout", "version", "followRedirects", "keepAlive"]) {
+    const value = getIn(overrides, [key]) ?? getIn(profile, ["http", key]);
+    if (value != null) defaults[key === "responseTimeout" ? "timeout" : key] = value;
+  }
+  return defaults;
+}
+
 /** The step as a plan for the form inspector, or null when it is edited as code. */
 export function formModel(text: string, node: OutlineNode, project: FormProject = {}): FormModel | null {
   const named = namedAt(text, node);
@@ -529,7 +555,7 @@ export function formModel(text: string, node: OutlineNode, project: FormProject 
   if (set) return { kind: "headerProfile", data: model({ shared: { headers: { [set.name]: set.own } } }), path: ["shared", "headers", set.name], notes: set.sets.length ? [`Builds on ${set.sets.map((s) => `\`${s}\``).join(", ")}: those headers are edited there.`] : [] };
   const step = read(text, node, project);
   if (!step) return null;
-  return { kind: step.kind, data: model({ flows: { flow: { steps: [wrap(step.kind, step.fields)] } } }), path: [...PATH, step.kind], notes: step.notes };
+  return { kind: step.kind, data: model({ flows: { flow: { steps: [wrap(step.kind, step.fields)] } } }), path: [...PATH, step.kind], ...(step.kind === "request" ? {requestDefaults: requestDefaults(step.call, step.root, project.config)} : {}), notes: step.notes };
 }
 
 type Edit = { start: number; end: number; text: string };

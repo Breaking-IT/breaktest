@@ -24,7 +24,7 @@
   import type { LiteralAccess } from "./literal-use";
   import type { PickedPart } from "./rule-builder";
 
-  let { node, data, onEdit, onError = () => {}, api, planPath, outline = [], plan = data, folder = "", files = [], onOpenFile, onFilesChanged, validationSamples = [], validationSample, validationStale = false, literals, flowChoices, variables = { names: [], secrets: [] } }: {
+  let { node, data, requestDefaults, onEdit, onError = () => {}, api, planPath, outline = [], plan = data, folder = "", files = [], onOpenFile, onFilesChanged, validationSamples = [], validationSample, validationStale = false, literals, flowChoices, variables = { names: [], secrets: [] } }: {
     /** The results of the last validation run: a request's last response is tested against too. */
     validationSamples?: readonly unknown[];
     /** The request's last validation response, when the caller found it. */
@@ -34,6 +34,7 @@
     /** Later requests that send an extracted value, and the edit that sends the variable instead. */
     literals: LiteralAccess;
     api: Backend; planPath: string; node: OutlineNode | null;
+    requestDefaults?: Record<string,Json>;
     /** The form model, and where an edited copy of it goes. */
     data: Json; onEdit: (data: Json) => void;
     /** An edit the form model refused (a name that is taken), for the user. */
@@ -390,7 +391,7 @@
       {/if}
       </div>
       <div class="tab-panel" role="tabpanel" id="request-panel-Advanced" aria-labelledby="request-tab-Advanced" hidden={requestTab !== "Advanced"}>
-      <SchemaForm {data} path={base} {onEdit} only={["response", "report", "timeout", "connectTimeout", "keepAlive", "version", "followRedirects"]}/>
+      <SchemaForm {data} path={base} {onEdit} inherited={requestDefaults} only={["response", "report", "timeout", "connectTimeout", "keepAlive", "version", "followRedirects"]}/>
 
       </div>
       {#if recorded?.read && RECORDED_TABS.includes(requestTab)}

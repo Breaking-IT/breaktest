@@ -61,11 +61,16 @@ const documentedDefaults: Record<string, unknown> = {
   // A profile's (or a flow override's) HTTP settings.
   'http.connectTimeout': '10s', 'http.responseTimeout': '60s', 'http.version': 'auto', 'http.followRedirects': false,
   'http.keepAlive': true, 'http.maxConnectionsPerHost': 6,
+  'request.response': 'Analysis and validation only', 'request.report': 'always',
   'scripts.timeout': '5s',
 };
 /** What applies when the field is not written: shown grey in the form, and never written to the file. */
 export function formDefault(path: FormPath, s: FormSchema): unknown {
   if (s.default !== undefined && s.default !== null) return s.default;
+  const field = path.at(-1);
+  if (path.at(-2) === 'request' && ['timeout','connectTimeout','version','keepAlive','followRedirects'].includes(String(field))) {
+    return documentedDefaults['http.' + (field === 'timeout' ? 'responseTimeout' : field)];
+  }
   return documentedDefaults[path.slice(-2).join('.')];
 }
 export function initialValue(s: FormSchema, depth = 0): unknown {

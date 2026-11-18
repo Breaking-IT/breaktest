@@ -34,7 +34,6 @@
   // A local edit already sent this exact string to the parent. Avoid flattening the
   // entire CodeMirror document again when the parent echoes it back.
   let lastPublished: { doc: EditorState["doc"]; text: string } | undefined;
-  let scrolledFromExplorer = false;
   const readOnly = new Compartment();
   /** Escape ends a completion snippet or closes the completion list and nothing more. Without
    * this, CodeMirror takes any Escape as "leave the editor": for two seconds Tab then moves the
@@ -115,15 +114,9 @@
           readOnly.of(EditorState.readOnly.of(false)),
           // The app's own shortcuts win over the editor's for these keys.
           keymap.of([{ key: "Mod-Enter", run: () => true }]),
-          Prec.highest(EditorView.domEventHandlers({ mousedown(event, editor) {
+          Prec.highest(EditorView.domEventHandlers({ mousedown() {
             onPointerEdit?.();
-            const placeCaret = scrolledFromExplorer && event.button === 0 && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey;
-            scrolledFromExplorer = false;
-            if (placeCaret) {
-              const pos = editor.posAtCoords({x:event.clientX,y:event.clientY});
-              if (pos !== null) { editor.dispatch({selection:{anchor:pos}}); editor.focus(); }
-            }
-            return false; // CodeMirror still handles drag, double-click and modifier selection.
+            return false;
           }, keydown: (event, editor) => { escapeStaysInEditor(event, editor); return false; } })),
           EditorView.updateListener.of((update) => {
             if (!update.docChanged) return;
@@ -222,9 +215,8 @@
    * (stepping through matches from a panel, where Enter goes to the next one). */
   export function goToLine(line: number, focus = true) {
     if (!view || line < 1) return;
-    scrolledFromExplorer = !focus;
     const target = view.state.doc.line(Math.min(line, view.state.doc.lines));
-    view.dispatch({ ...(focus ? {selection: {anchor:target.from}} : {}), effects: EditorView.scrollIntoView(target.from, { y: "center" }) });
+    view.dispatch({ selection: {anchor:target.from}, effects: EditorView.scrollIntoView(target.from, { y: "center" }) });
     if (focus) view.focus();
   }
 
