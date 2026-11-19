@@ -1,6 +1,6 @@
 <script lang="ts">
   import ChartClock from "./ChartClock.svelte";
-  import {niceStep} from "./live-chart";
+  import {formatChartMetric, niceStep} from "./live-chart";
   import type {RawPoint} from "./backend";
   import {dragTime,timeAxis,type TimeRange} from "./chart-time";
   let {running,name,points,total,onClose,startMs,timingDecimals,absolute,onTimeChange,zoom,onZoom,onZoomAll,onReset}:{
@@ -36,7 +36,7 @@
   {#if points.length}
     <svg use:dragTime={{left:65,right:705,top:32,bottom:252,range,select:onZoom}} ondblclick={onReset} viewBox="0 0 770 296" role="img" aria-label="Individual response times by completion time">
       <text x="65" y="19">Response time (ms)</text>
-      {#each [0,1,2,3,4] as i}<line x1="65" x2="705" y1={252-i*55} y2={252-i*55}/><text x="59" y={256-i*55} text-anchor="end">{(i*step).toLocaleString(undefined, { maximumFractionDigits: timingDecimals })}</text>{/each}
+      {#each [0,1,2,3,4] as i}<line x1="65" x2="705" y1={252-i*55} y2={252-i*55}/><text x="59" y={256-i*55} text-anchor="end">{formatChartMetric(i*step, "ms", timingDecimals)}</text>{/each}
       <g transform={`translate(${x(0)},0) scale(${640/(range[1]-range[0])},1)`}>
       <path d={dots.ok} fill="none" stroke="#41ae86" stroke-width="3" vector-effect="non-scaling-stroke" stroke-linecap="round"/>
       <path d={dots.error} fill="none" stroke="#e35f61" stroke-width="3" vector-effect="non-scaling-stroke" stroke-linecap="round"/>
