@@ -378,6 +378,7 @@ pub struct Response {
     pub sent: u64,
     pub received: u64,
     pub http2: bool,
+    pub http3: bool,
     /// What went over the wire, when the client was asked to keep it.
     pub wire: Option<Wire>,
 }
@@ -632,7 +633,7 @@ impl Client {
                             response: fields(&[(":status", &reply.status.to_string())], &reply.headers),
                         });
                         self.checkin(origin, conn, reused);
-                        return Ok(Response { elapsed: prior + received_in, stats: self.capture.get().then_some(stats), status: reply.status, headers: reply.headers, body, diagnostic, latency, connect, sent: reply.sent, received: reply.received, http2: true, wire });
+                        return Ok(Response { elapsed: prior + received_in, stats: self.capture.get().then_some(stats), status: reply.status, headers: reply.headers, body, diagnostic, latency, connect, sent: reply.sent, received: reply.received, http2: true, http3: false, wire });
                     }
                     Err(Failure::Stale) if attempt == 1 => { prior += begin.elapsed(); continue; },
                     Err(Failure::Stale) => return Err("the server closed the connection".into()),
@@ -679,7 +680,7 @@ impl Client {
                         let (status, headers, sent, received) = (reply.status, reply.headers, reply.sent, reply.received);
                         self.checkin(origin, conn, reused);
                         let wire = reply.head.map(|response| Wire { protocol: "HTTP/1.1", request: String::from_utf8_lossy(&head).into_owned(), response });
-                        return Ok(Response { elapsed: prior + received_in, stats: self.capture.get().then_some(stats), status, headers, body, diagnostic, latency, connect, sent, received, http2: false, wire });
+                        return Ok(Response { elapsed: prior + received_in, stats: self.capture.get().then_some(stats), status, headers, body, diagnostic, latency, connect, sent, received, http2: false, http3: false, wire });
                     }
                     Err(Failure::Stale) if attempt == 1 => { prior += begin.elapsed(); continue; },
                     Err(Failure::Stale) => return Err("the server closed the connection".into()),
@@ -754,7 +755,7 @@ impl Client {
                     Wire { protocol: "HTTP/1.1", request: format!("{} {} HTTP/1.1\n{}", request.method, &request.url[url::Position::BeforePath..], fields(&[], &sent_headers)), response: format!("HTTP/1.1 {}\n{}", parts.status, fields(&[], &parts.headers)) }
                 }
             });
-            return Ok(Response { elapsed: prior + received_in, stats: self.capture.get().then_some(stats), status: parts.status.as_u16(), headers: parts.headers, body, diagnostic, latency, connect, sent, received, http2, wire });
+            return Ok(Response { elapsed: prior + received_in, stats: self.capture.get().then_some(stats), status: parts.status.as_u16(), headers: parts.headers, body, diagnostic, latency, connect, sent, received, http2, http3: false, wire });
         }
         }).await.unwrap_or_else(|_| Err(format!("no complete response within {}", crate::metrics::human(request.response_timeout))))
     }
@@ -1129,7 +1130,7 @@ impl Client {
             let status = parts.status.as_u16().to_string();
             Wire { protocol: "HTTP/3", request: fields(&[(":method", request.method.as_str()), (":scheme", "https"), (":authority", request.url.authority()), (":path", &request.url[url::Position::BeforePath..])], &sent_headers), response: fields(&[(":status", &status)], &parts.headers) }
         });
-        Ok(Response { elapsed: received_in, stats: self.capture.get().then_some(stats), status: parts.status.as_u16(), headers: parts.headers, body, diagnostic, latency, connect: None, sent, received, http2: false, wire })
+        Ok(Response { elapsed: received_in, stats: self.capture.get().then_some(stats), status: parts.status.as_u16(), headers: parts.headers, body, diagnostic, latency, connect: None, sent, received, http2: false, http3: true, wire })
     }
 
     /// Opens a TCP connection. A name can have several addresses (`localhost` is often both
