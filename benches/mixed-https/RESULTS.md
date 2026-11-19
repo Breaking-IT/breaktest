@@ -134,3 +134,5 @@ After benchmarking, restore the original host port range:
 ```sh
 sudo sysctl -w net.inet.ip.portrange.first=49152
 ```
+
+The separate [HTTP/2 comparison](HTTP2-RESULTS.md) reruns this workload with one multiplexed connection per VU and a rebuilt current JMeter fork.

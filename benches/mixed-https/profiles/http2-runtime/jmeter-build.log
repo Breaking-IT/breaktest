@@ -1,0 +1,345 @@
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/9.2.1/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+Type-safe project accessors is an incubating feature.
+> Task :build-logic-commons:gradle-plugin:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :build-logic-commons:gradle-plugin:generateExternalPluginSpecBuilders UP-TO-DATE
+> Task :build-logic-commons:gradle-plugin:extractPrecompiledScriptPluginPlugins UP-TO-DATE
+> Task :build-logic-commons:gradle-plugin:mirrorKotlinDslPluginSpecBuilders
+> Task :build-logic-commons:gradle-plugin:compilePluginsBlocks UP-TO-DATE
+> Task :build-logic-commons:gradle-plugin:generatePrecompiledScriptPluginAccessors UP-TO-DATE
+> Task :build-logic-commons:gradle-plugin:generateScriptPluginAdapters UP-TO-DATE
+> Task :build-logic-commons:gradle-plugin:mirrorKotlinDslAccessors
+> Task :build-logic-commons:gradle-plugin:compileKotlin UP-TO-DATE
+> Task :build-logic-commons:gradle-plugin:compileJava NO-SOURCE
+> Task :build-logic-commons:gradle-plugin:pluginDescriptors UP-TO-DATE
+> Task :build-logic-commons:gradle-plugin:processResources UP-TO-DATE
+> Task :build-logic-commons:gradle-plugin:classes UP-TO-DATE
+> Task :build-logic-commons:gradle-plugin:jar UP-TO-DATE
+> Task :build-logic:build-parameters:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :build-logic:root-build:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :build-logic:basics:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :build-logic:verification:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :build-logic:basics:extractPrecompiledScriptPluginPlugins UP-TO-DATE
+> Task :build-logic:build-parameters:generatePluginCode UP-TO-DATE
+> Task :build-logic:verification:extractPrecompiledScriptPluginPlugins UP-TO-DATE
+> Task :build-logic:basics:generateScriptPluginAdapters UP-TO-DATE
+> Task :build-logic:verification:generateScriptPluginAdapters UP-TO-DATE
+> Task :build-logic:basics:pluginDescriptors UP-TO-DATE
+> Task :build-logic:build-parameters:compileKotlin NO-SOURCE
+> Task :build-logic:verification:pluginDescriptors UP-TO-DATE
+> Task :build-logic:basics:processResources UP-TO-DATE
+> Task :build-logic:verification:processResources UP-TO-DATE
+> Task :build-logic:root-build:extractPrecompiledScriptPluginPlugins
+> Task :build-logic:root-build:generateScriptPluginAdapters
+> Task :build-logic:root-build:pluginDescriptors UP-TO-DATE
+> Task :build-logic:root-build:processResources UP-TO-DATE
+> Task :build-logic:build-parameters:compileJava UP-TO-DATE
+> Task :build-logic:build-parameters:pluginDescriptors UP-TO-DATE
+> Task :build-logic:build-parameters:processResources UP-TO-DATE
+> Task :build-logic:build-parameters:classes UP-TO-DATE
+> Task :build-logic:build-parameters:jar UP-TO-DATE
+> Task :build-logic:basics:generateExternalPluginSpecBuilders UP-TO-DATE
+> Task :build-logic:basics:compilePluginsBlocks UP-TO-DATE
+> Task :build-logic:basics:generatePrecompiledScriptPluginAccessors UP-TO-DATE
+> Task :build-logic:basics:compileKotlin UP-TO-DATE
+> Task :build-logic:basics:compileJava NO-SOURCE
+> Task :build-logic:basics:classes UP-TO-DATE
+> Task :build-logic:basics:jar UP-TO-DATE
+> Task :build-logic:verification:generateExternalPluginSpecBuilders UP-TO-DATE
+> Task :build-logic:verification:compilePluginsBlocks UP-TO-DATE
+> Task :build-logic:verification:generatePrecompiledScriptPluginAccessors UP-TO-DATE
+> Task :build-logic:verification:compileKotlin UP-TO-DATE
+> Task :build-logic:verification:compileJava NO-SOURCE
+> Task :build-logic:verification:classes UP-TO-DATE
+> Task :build-logic:verification:jar UP-TO-DATE
+> Task :build-logic:root-build:generateExternalPluginSpecBuilders UP-TO-DATE
+> Task :build-logic:root-build:compilePluginsBlocks UP-TO-DATE
+> Task :build-logic:root-build:generatePrecompiledScriptPluginAccessors
+> Task :build-logic:root-build:compileKotlin
+> Task :build-logic:root-build:compileJava NO-SOURCE
+> Task :build-logic:root-build:classes UP-TO-DATE
+> Task :build-logic:root-build:jar
+
+> Configure project :
+Building BreakTest 2026.10.26-SNAPSHOT
+
+> Task :build-logic:jvm:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :build-logic:publishing:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :build-logic:publishing:extractPrecompiledScriptPluginPlugins
+> Task :build-logic:publishing:generateScriptPluginAdapters
+> Task :build-logic:publishing:pluginDescriptors UP-TO-DATE
+> Task :build-logic:publishing:processResources UP-TO-DATE
+> Task :build-logic:jvm:generateExternalPluginSpecBuilders UP-TO-DATE
+> Task :build-logic:jvm:extractPrecompiledScriptPluginPlugins
+> Task :build-logic:jvm:generateScriptPluginAdapters
+> Task :build-logic:jvm:pluginDescriptors UP-TO-DATE
+> Task :build-logic:jvm:processResources UP-TO-DATE
+> Task :build-logic:jvm:compilePluginsBlocks
+> Task :build-logic:jvm:generatePrecompiledScriptPluginAccessors
+> Task :build-logic:jvm:compileKotlin
+> Task :build-logic:jvm:compileJava NO-SOURCE
+> Task :build-logic:jvm:classes UP-TO-DATE
+> Task :build-logic:publishing:generateExternalPluginSpecBuilders UP-TO-DATE
+> Task :build-logic:jvm:jar
+> Task :build-logic:publishing:compilePluginsBlocks UP-TO-DATE
+> Task :build-logic:publishing:generatePrecompiledScriptPluginAccessors
+> Task :build-logic:publishing:compileKotlin
+> Task :build-logic:publishing:compileJava NO-SOURCE
+> Task :build-logic:publishing:classes UP-TO-DATE
+> Task :build-logic:publishing:jar
+
+> Configure project :src:components
+RenderInBrowser is excluded from compilation. If you want to compile it, add -PenableJavaFx
+
+> Task :build-logic:batchtest:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :build-logic:batchtest:generateExternalPluginSpecBuilders UP-TO-DATE
+> Task :build-logic:batchtest:extractPrecompiledScriptPluginPlugins UP-TO-DATE
+> Task :build-logic:batchtest:compilePluginsBlocks UP-TO-DATE
+> Task :build-logic:batchtest:generatePrecompiledScriptPluginAccessors UP-TO-DATE
+> Task :build-logic:batchtest:generateScriptPluginAdapters UP-TO-DATE
+> Task :build-logic:batchtest:compileKotlin UP-TO-DATE
+> Task :build-logic:batchtest:compileJava NO-SOURCE
+> Task :build-logic:batchtest:pluginDescriptors UP-TO-DATE
+> Task :build-logic:batchtest:processResources UP-TO-DATE
+> Task :build-logic:batchtest:classes UP-TO-DATE
+> Task :build-logic:batchtest:jar UP-TO-DATE
+
+> Configure project :src:dist-check
+Certain tests will be skipped as they depend on external services and fail too often. Please add -PenableFlaky to enable them: [batchSlowCharsFeatureJava, batchTCP_TESTS, batchTestKeepAlive, batchTestRedirectionPolicies]
+
+> Task :src:jorphan:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :src:protocol:http:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :src:protocol:jdbc:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :src:core:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :src:functions:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :src:components:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :src:protocol:bolt:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :src:protocol:ftp:processResources NO-SOURCE
+> Task :src:functions:processResources UP-TO-DATE
+> Task :src:protocol:jms:processResources NO-SOURCE
+> Task :src:protocol:junit:processResources NO-SOURCE
+> Task :src:protocol:ldap:processResources NO-SOURCE
+> Task :src:protocol:native:processResources NO-SOURCE
+> Task :src:protocol:bolt:processResources UP-TO-DATE
+> Task :src:protocol:java:processResources UP-TO-DATE
+> Task :src:protocol:tcp:processResources NO-SOURCE
+> Task :src:protocol:udp:processResources NO-SOURCE
+> Task :src:protocol:junit-sample:processResources NO-SOURCE
+> Task :src:protocol:mail:processResources UP-TO-DATE
+> Task :src:core:versionClass
+> Task :src:protocol:jdbc:processResources UP-TO-DATE
+> Task :src:core:versionProperties
+> Task :src:protocol:http:processResources
+> Task :src:protocol:http:processTestFixturesResources NO-SOURCE
+> Task :src:protocol:http:processTestResources
+> Task :src:components:processResources
+> Task :src:core:processResources
+> Task :src:core:processTestFixturesResources UP-TO-DATE
+> Task :src:testkit:compileJava
+> Task :src:testkit:processResources NO-SOURCE
+> Task :src:testkit:classes
+> Task :src:testkit:jar
+> Task :src:testkit:compileTestFixturesJava NO-SOURCE
+> Task :src:testkit:processTestFixturesResources NO-SOURCE
+> Task :src:testkit:testFixturesClasses UP-TO-DATE
+> Task :src:testkit:testFixturesJar
+> Task :src:xstream-compat:compileJava
+> Task :src:xstream-compat:processResources NO-SOURCE
+> Task :src:xstream-compat:classes
+> Task :src:xstream-compat:jar
+> Task :src:launcher:compileJava
+> Task :src:launcher:processResources
+> Task :src:launcher:classes
+> Task :src:launcher:jar
+> Task :src:testkit-wiremock:compileJava
+> Task :src:testkit-wiremock:processResources NO-SOURCE
+> Task :src:testkit-wiremock:classes
+> Task :src:testkit-wiremock:jar
+> Task :src:testkit-wiremock:compileTestFixturesJava NO-SOURCE
+> Task :src:testkit-wiremock:processTestFixturesResources NO-SOURCE
+> Task :src:testkit-wiremock:testFixturesClasses UP-TO-DATE
+> Task :src:testkit-wiremock:testFixturesJar
+> Task :src:jorphan:processResources UP-TO-DATE
+> Task :src:jorphan:processTestFixturesResources NO-SOURCE
+
+> Task :src:jorphan:kaptGenerateStubsKotlin
+w: API version 1.9 is deprecated and its support will be removed in a future version of Kotlin
+
+> Task :src:jorphan:kaptKotlin
+
+> Task :src:jorphan:compileKotlin
+w: API version 1.9 is deprecated and its support will be removed in a future version of Kotlin
+
+> Task :src:jorphan:compileJava
+Note: /Users/jvangaalen/git/breakingit/breaktest/src/jorphan/src/main/java/org/apache/jorphan/gui/DynamicStyle.java uses unchecked or unsafe operations.
+Note: Recompile with -Xlint:unchecked for details.
+
+> Task :src:jorphan:classes
+> Task :src:jorphan:jar
+
+> Task :src:jorphan:kaptGenerateStubsTestFixturesKotlin
+w: API version 1.9 is deprecated and its support will be removed in a future version of Kotlin
+
+> Task :src:jorphan:kaptTestFixturesKotlin
+> Task :src:jorphan:compileTestFixturesKotlin
+> Task :src:jorphan:compileTestFixturesJava NO-SOURCE
+> Task :src:jorphan:testFixturesClasses UP-TO-DATE
+> Task :src:jorphan:testFixturesJar
+
+> Task :src:core:kaptGenerateStubsKotlin
+w: API version 1.9 is deprecated and its support will be removed in a future version of Kotlin
+
+> Task :src:core:kaptKotlin
+Note: GraalVmProcessor: writing GraalVM metadata for 1 Java classes to `META-INF/native-image/log4j-generated/nl.breakingit.breaktest/ApacheJMeter_core/reflect-config.json`.
+Note: PluginProcessor: writing plugin descriptor for 1 Log4j Plugins to `META-INF/org/apache/logging/log4j/core/config/plugins/Log4j2Plugins.dat`.
+
+> Task :src:core:compileKotlin
+w: API version 1.9 is deprecated and its support will be removed in a future version of Kotlin
+
+> Task :src:core:compileJava
+Note: /Users/jvangaalen/git/breakingit/breaktest/src/core/src/main/java/org/apache/jmeter/testbeans/gui/GenericTestBeanCustomizer.java uses unchecked or unsafe operations.
+Note: Recompile with -Xlint:unchecked for details.
+
+> Task :src:core:classes
+> Task :src:core:jar
+> Task :src:protocol:java:compileJava
+> Task :src:protocol:java:classes
+> Task :src:protocol:java:jar
+
+> Task :src:protocol:jdbc:kaptGenerateStubsKotlin
+w: API version 1.9 is deprecated and its support will be removed in a future version of Kotlin
+
+> Task :src:protocol:bolt:kaptGenerateStubsKotlin
+w: API version 1.9 is deprecated and its support will be removed in a future version of Kotlin
+
+> Task :src:protocol:native:compileJava
+> Task :src:protocol:native:classes
+> Task :src:protocol:native:jar
+> Task :src:protocol:jdbc:kaptKotlin
+> Task :src:protocol:jdbc:compileKotlin NO-SOURCE
+> Task :src:protocol:tcp:compileJava
+> Task :src:protocol:tcp:classes
+> Task :src:protocol:tcp:jar
+> Task :src:protocol:bolt:kaptKotlin
+> Task :src:protocol:bolt:compileKotlin NO-SOURCE
+
+> Task :src:core:kaptGenerateStubsTestFixturesKotlin
+w: API version 1.9 is deprecated and its support will be removed in a future version of Kotlin
+
+> Task :src:core:kaptTestFixturesKotlin
+> Task :src:core:compileTestFixturesKotlin
+
+> Task :src:components:kaptGenerateStubsKotlin
+w: API version 1.9 is deprecated and its support will be removed in a future version of Kotlin
+
+> Task :src:protocol:junit-sample:compileJava
+> Task :src:protocol:junit-sample:classes
+> Task :src:protocol:junit-sample:jar
+> Task :src:protocol:ftp:compileJava
+> Task :src:protocol:ftp:classes
+> Task :src:protocol:ftp:jar
+> Task :src:core:compileTestFixturesJava
+> Task :src:core:testFixturesClasses
+> Task :src:core:testFixturesJar
+> Task :src:protocol:bolt:compileJava
+> Task :src:protocol:bolt:classes
+> Task :src:protocol:bolt:jar
+> Task :src:protocol:ldap:compileJava
+> Task :src:protocol:ldap:classes
+> Task :src:protocol:ldap:jar
+> Task :src:protocol:udp:compileJava
+> Task :src:protocol:udp:classes
+> Task :src:protocol:udp:jar
+> Task :src:protocol:jdbc:compileJava
+> Task :src:protocol:jdbc:classes
+> Task :src:protocol:jdbc:jar
+> Task :src:protocol:mail:compileJava
+> Task :src:protocol:mail:classes
+> Task :src:protocol:junit:compileJava
+> Task :src:protocol:mail:jar
+> Task :src:protocol:junit:classes
+> Task :src:protocol:junit:jar
+> Task :src:components:kaptKotlin
+
+> Task :src:components:compileKotlin
+w: API version 1.9 is deprecated and its support will be removed in a future version of Kotlin
+
+> Task :src:protocol:jms:compileJava
+> Task :src:protocol:jms:classes
+> Task :src:protocol:jms:jar
+
+> Task :src:components:compileJava
+Note: Some input files use unchecked or unsafe operations.
+Note: Recompile with -Xlint:unchecked for details.
+
+> Task :src:components:classes
+> Task :src:components:jar
+
+> Task :src:functions:kaptGenerateStubsKotlin
+w: API version 1.9 is deprecated and its support will be removed in a future version of Kotlin
+
+> Task :src:functions:kaptKotlin
+> Task :src:functions:compileKotlin NO-SOURCE
+
+> Task :src:protocol:http:kaptGenerateStubsKotlin
+w: API version 1.9 is deprecated and its support will be removed in a future version of Kotlin
+
+> Task :src:protocol:http:kaptKotlin
+> Task :src:functions:compileJava
+> Task :src:functions:classes
+> Task :src:functions:jar
+
+> Task :src:protocol:http:compileKotlin
+w: API version 1.9 is deprecated and its support will be removed in a future version of Kotlin
+
+> Task :src:protocol:http:compileJava
+> Task :src:protocol:http:classes
+> Task :src:protocol:http:jar
+
+> Task :src:protocol:http:kaptGenerateStubsTestFixturesKotlin
+w: API version 1.9 is deprecated and its support will be removed in a future version of Kotlin
+
+> Task :src:protocol:http:kaptTestFixturesKotlin
+> Task :src:protocol:http:compileTestFixturesKotlin
+> Task :src:protocol:http:compileTestFixturesJava NO-SOURCE
+> Task :src:protocol:http:testFixturesClasses UP-TO-DATE
+> Task :src:protocol:http:testFixturesJar
+> Task :src:dist:populateLibs
+> Task :src:dist:copyBinLibs
+> Task :src:dist:copyLibs
+> Task :src:dist:createDist
+
+> Task :src:protocol:http:kaptGenerateStubsTestKotlin
+w: API version 1.9 is deprecated and its support will be removed in a future version of Kotlin
+
+> Task :src:protocol:http:kaptTestKotlin
+> Task :src:protocol:http:compileTestKotlin
+> Task :src:protocol:http:compileTestJava
+> Task :src:protocol:http:testClasses
+
+> Task :src:protocol:http:test
+
+HTTPHC5H2DirectAsyncTest STANDARD_OUT
+    Setting JMeterHome: /Users/jvangaalen/git/breakingit/breaktest/src/protocol/http/../../../.
+        [0;1m  2,0sec[0m, org.apache.jmeter.protocol.http.sampler.[0;1mHTTPHC5H2DirectAsyncTest[0m > [0;1mslowlyArrivingBodyIsNotATimeout()[0m
+        [0;1m  1,0sec[0m, org.apache.jmeter.protocol.http.sampler.[0;1mHTTPHC5H2DirectAsyncTest[0m > [0;1msilentServerTimesOut()[0m
+        [0;1m  3,0sec[0m,    4 completed,   0 failed,   0 skipped, org.apache.jmeter.protocol.http.sampler.HTTPHC5H2DirectAsyncTest
+        [0;1m  1,6sec[0m, org.apache.jmeter.protocol.http.sampler.[0;1mHTTPHC5H2SharedReactorTest[0m > [0;1midleSharedClientOutlivesItsLastUserForTheGracePeriod()[0m
+
+Gradle Test Executor 10 STANDARD_ERROR
+    Nov 16, 2026 12:52:53 PM org.junit.platform.launcher.core.DiscoveryIssueNotifier logIssues
+    INFO: TestEngine with ID 'junit-jupiter' encountered a non-critical issue during test discovery:
+
+    (1) [INFO] Parallel test execution is enabled but the default ForkJoinPool-based executor service will be used. Please give the new implementation based on a regular thread pool a try by setting the 'junit.jupiter.execution.parallel.config.executor-service' configuration parameter to 'WORKER_THREAD_POOL' and report any issues to the JUnit team. Alternatively, set the configuration parameter to 'FORK_JOIN_POOL' to hide this message and keep using the original implementation.
+[0;34;1mWARNING[0m [0;1m  7,7sec[0m,   21 completed,   0 failed, [0;34;1m  1[0m skipped, [0;34;1mGradle Test Run :src:protocol:http:test[0m
+
+[Incubating] Problems report is available at: file:///Users/jvangaalen/git/breakingit/breaktest/build/reports/problems/problems-report.html
+
+Deprecated Gradle features were used in this build, making it incompatible with Gradle 10.
+
+You can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.
+
+For more on this, please refer to https://docs.gradle.org/9.2.1/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
+
+BUILD SUCCESSFUL in 5m 48s
+167 actionable tasks: 108 executed, 59 up-to-date

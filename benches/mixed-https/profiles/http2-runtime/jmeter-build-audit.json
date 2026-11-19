@@ -1,0 +1,8 @@
+{
+  "installedHttpJarSha256": "258f0b406384a5ec138e1fc81c63d26fa0d0be473ca2fc08c26e928b3dafe6d6",
+  "jarFilesystemMtime": "2026-10-03T22:01:51.636200",
+  "sourceCheckoutHead": "44f3e1bc58dbcbce9c8e5134e819765cdf61ec13",
+  "sourceHasSharedReactor": true,
+  "installedClassHasSharedReactor": false,
+  "note": "Source checkout head is not proof of the installed JAR build revision. The installed JAR is the same artifact used in the HTTP/1.1 reference."
+}

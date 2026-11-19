@@ -24,6 +24,8 @@ def cpu_seconds(text):
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--cooldown", type=float, default=35, help="seconds between runs; use 35 for measured comparisons")
+    parser.add_argument("--http-version", choices=["1.1","2"], default="1.1")
     parser.add_argument("--out", type=pathlib.Path, required=True)
     parser.add_argument("--users", type=int, default=4000)
     parser.add_argument("--seconds", type=int, default=115)
@@ -50,11 +52,16 @@ def main():
         parser.error("bt-workers must be positive")
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     resource.setrlimit(resource.RLIMIT_NOFILE, (min(65536, hard), hard))
-    if not 0 <= a.ramp < a.seconds or a.users < 1 or a.repeats < 1:
+    if not 0 <= a.ramp < a.seconds or a.users < 1 or a.repeats < 1 or a.cooldown < 0:
         parser.error("require users/repeats > 0 and 0 <= ramp < seconds")
     tools = tuple(a.tools.split(","))
+    if a.http_version=="2" and "locust" in tools: parser.error("Locust FastHttpUser does not support HTTP/2; omit it from --tools")
     out = a.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
+    jmeter_plan = HERE/"plan.jmx"
+    if a.http_version=="2":
+        jmeter_plan=out/"http2-plan.jmx"
+        jmeter_plan.write_text((HERE/"plan.jmx").read_text().replace(">HTTP/1.1<", ">HTTP/2<"))
     ctx = ssl._create_unverified_context()
     base = "https://127.0.0.1:18443"
 
@@ -94,7 +101,7 @@ def main():
     if not variant_args: variant_args=['-']
     variant_args.append(str(manifest))
     serverlog = open(out / "server.log", "w")
-    server = subprocess.Popen([str(ROOT / "target/release/examples/mock_https"), "18443", str(out / "payload.gz"), str(out / "small.gz"), str(out / "tiny.gz"), *variant_args], stdout=serverlog, stderr=subprocess.STDOUT, env=os.environ | {"BENCH_ASSET_DELAY_MS":str(a.asset_delay_ms)})
+    server = subprocess.Popen([str(ROOT / "target/release/examples/mock_https"), "18443", str(out / "payload.gz"), str(out / "small.gz"), str(out / "tiny.gz"), *variant_args], stdout=serverlog, stderr=subprocess.STDOUT, env=os.environ | {"BENCH_ASSET_DELAY_MS":str(a.asset_delay_ms),"BENCH_HTTP_VERSION":a.http_version})
     env = {k: v for k, v in os.environ.items() if not k.startswith(("K6_", "BT_", "BREAKTEST_", "JAVA_OPTS", "JDK_JAVA_OPTIONS", "GOMAXPROCS"))}
     env["K6_NO_USAGE_REPORT"] = "true"
     metadata = {
@@ -103,7 +110,7 @@ def main():
         "gatling": "3.14.3 (Java DSL), " + subprocess.run(["java", "-version"], capture_output=True, text=True).stderr.splitlines()[0],
         "gitHead": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
         "bodyVariants": a.body_variants, "users": a.users, "seconds": a.seconds, "rampSeconds": a.ramp, "requestsPerUserPerSecond": 1,
-        "http": "HTTPS HTTP/1.1 keep-alive, up to ten parallel asset requests per user", "payloadBytes": len(body), "gzipBytes": len(payload), "bodyRetention": "large response decoded for assertions and regex; small responses have no explicit checks",
+        "http": f"HTTPS HTTP/{a.http_version} keep-alive, up to ten parallel asset requests per user", "httpVersion":a.http_version, "payloadBytes": len(body), "gzipBytes": len(payload), "bodyRetention": "large response decoded for assertions and regex; small responses have no explicit checks",
         "mockWorkers":4,"mockAcceptThread":"dedicated",
         "cpuLimits": "none (k6 default GOMAXPROCS, JVM all processors)",
         "btPlan":str(a.bt_plan),
@@ -127,10 +134,10 @@ def main():
     if a.gatling_classpath:
         shutil.copy2(a.gatling_classpath, out / 'gatling-classpath.txt')
     (out / "metadata.json").write_text(json.dumps(metadata, indent=2))
-    artifacts = [a.bt_binary, ROOT / 'target/release/examples/mock_https', a.bt_plan, HERE / 'k6.js', HERE / 'src/Users.java', HERE / 'run.py', HERE/'locustfile.py', HERE/'plan.jmx', out / 'payload.gz']
+    artifacts = [a.bt_binary, ROOT / 'target/release/examples/mock_https', a.bt_plan, HERE / 'k6.js', HERE / 'src/Users.java', HERE / 'run.py', HERE/'locustfile.py', jmeter_plan, out / 'payload.gz']
     (out / 'sha256.json').write_text(json.dumps({str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in artifacts}, indent=2))
     for source in ('k6.js', 'plan.yaml', 'run.py', 'locustfile.py', 'plan.jmx', 'make_jmx.py'):
-        shutil.copy2(a.bt_plan if source=='plan.yaml' else HERE / source, out / ('source-' + source))
+        shutil.copy2(a.bt_plan if source=='plan.yaml' else jmeter_plan if source=='plan.jmx' else HERE / source, out / ('source-' + source))
     shutil.copy2(HERE / 'src/Users.java', out / 'Users.java')
     records = []
 
@@ -138,16 +145,17 @@ def main():
         if tool == 'locust':
             return ['locust','-f',str(HERE/'locustfile.py'),'--headless','--only-summary','--users',str(a.users),'--spawn-rate',str(a.users/max(a.ramp,.01)),'--run-time',str(a.seconds),'--stop-timeout','8'], env | {'SECONDS':str(a.seconds),'BASE_URL':base,'SUMMARY_FILE':str(out/f'{tag}-summary.json')}
         if tool == 'jmeter':
-            return ['java','-Xms256m','-Xmx8g','-Djava.awt.headless=true','--enable-native-access=ALL-UNNAMED','--sun-misc-unsafe-memory-access=allow','-jar',str(a.jmeter_home/'bin/breaktest.jar'),'-n','-t',str(HERE/'plan.jmx'),'-j',str(out/f'{tag}.log'),'-l',str(out/f'{tag}.jtl'),f'-Jbench.threads={a.users}',f'-Jbench.ramp={a.ramp}',f'-Jbench.seconds={a.seconds}','-Jjmeter.save.saveservice.output_format=csv','-Jjmeter.save.saveservice.print_field_names=true'],env
+            return ['java','-Xms256m','-Xmx8g','-Djava.awt.headless=true','--enable-native-access=ALL-UNNAMED','--sun-misc-unsafe-memory-access=allow','-jar',str(a.jmeter_home/'bin/breaktest.jar'),'-n','-t',str(jmeter_plan),'-j',str(out/f'{tag}.log'),'-l',str(out/f'{tag}.jtl'),f'-Jbench.threads={a.users}',f'-Jbench.ramp={a.ramp}',f'-Jbench.seconds={a.seconds}','-Jjmeter.save.saveservice.output_format=csv','-Jjmeter.save.saveservice.print_field_names=true'],env
         if tool == "k6":
             return ["k6", "run", "--quiet", "--no-usage-report", str(HERE / "k6.js")], env | {
                 "USERS": str(a.users), "SECONDS": str(a.seconds), "RAMP": f"{a.ramp}s", "BASE_URL": base,
                 "SUMMARY_FILE": str(out / f"{tag}-summary.json")}
         if tool == "gatling":
             classpath = f"{a.gatling_classes.resolve()}:{a.gatling_classpath.read_text().strip()}"
-            return ["java", *JVM, f"-Dusers={a.users}", f"-Dseconds={a.seconds}", f"-Dramp={a.ramp}", f"-Dbase={base}",
+            return ["java", *JVM, f"-Dusers={a.users}", f"-Dseconds={a.seconds}", f"-Dramp={a.ramp}", f"-Dbase={base}", f"-Dhttp2={str(a.http_version=="2").lower()}",
                     "-cp", classpath, "io.gatling.app.Gatling", "-s", "Users", "-rf", str(out / f"{tag}-gatling"), "-nr"], env
         plan = a.bt_plan.read_text().replace("USERS", str(a.users)).replace("RAMP", f"{a.ramp}s").replace("HARDSTOP", f"{a.seconds+8}s").replace("DEADLINE", str(int(time.time()*1000)+a.seconds*1000))
+        if a.http_version=="2": plan=plan.replace("version: '1.1'", "version: '2'")
         path = out / f"{tag}.yaml"
         path.write_text(plan)
         cmd = [str(a.bt_binary), "run", str(path), "--test", "many", "--insecure", "--quiet", "--events"]
@@ -280,9 +288,14 @@ def main():
             "avgRssMiBDuringLoad": statistics.mean(load_rss) if load_rss else None,
             "peakRssMiB": usage.ru_maxrss / (1024 ** 2 if platform.system() == "Darwin" else 1024),
             "clientConnections": client_connections, "command": cmd,
+            "httpVersion":a.http_version,"h2Requests":stats.get("h2Requests",0),"h1Requests":stats.get("h1Requests",0),"dataConnections":stats.get("dataConnections",0),
         }
         (out / f"{tag}-samples.json").write_text(json.dumps(samples))
         problems = []
+        if a.http_version=="2" and (stats.get("h2Requests")!=served or stats.get("h1Requests")!=0):
+            problems.append("HTTP/2 protocol audit failed")
+        if a.http_version=="2" and stats.get("dataConnections")!=a.users:
+            problems.append(f"{stats.get("dataConnections")} data connections, expected one per VU ({a.users})")
         if a.body_variants > 1 and stats["variantRequests"] != stats["counts"][0]+stats["counts"][3]:
             problems.append("variant fixture did not serve every large response")
         if stats["auditErrors"]:
@@ -331,7 +344,7 @@ def main():
             order = tools[repetition % len(tools):] + tools[:repetition % len(tools)]
             for tool in order:
                 run(tool, f"run-{repetition + 1}-{tool}")
-                time.sleep(35)  # macOS TIME_WAIT is 30 s; release ports before the next engine
+                time.sleep(a.cooldown)  # Measured runs use 35 s to release macOS TIME_WAIT ports.
         keys = ("steadyRps", "steadyCpuPercent", "requests", "errors", "rps", "cpuSeconds", "cpuMicrosecondsPerRequest", "avgCpuPercent", "avgCpuPercentDuringLoad", "peakCpuPercent", "avgRssMiBDuringLoad", "peakRssMiB")
         median = {tool: {k: (statistics.median(values) if (values := [r[k] for r in records if r["tool"] == tool and r[k] is not None]) else None) for k in keys} for tool in tools}
         (out / "summary.json").write_text(json.dumps({"metadata": metadata, "median": median}, indent=2))

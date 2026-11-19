@@ -58,6 +58,7 @@ public class Users extends Simulation {
       .pause(Duration.ofMillis(2500)).exec(transaction("T2",3)));
 
   {
+    if (Boolean.getBoolean("http2")) protocol = protocol.enableHttp2();
     setUp(many.injectOpen(RAMP > 0 ? rampUsers(USERS).during(Duration.ofSeconds(RAMP)) : atOnceUsers(USERS)))
         .protocols(protocol)
         .maxDuration(Duration.ofSeconds(SECONDS + 8))
