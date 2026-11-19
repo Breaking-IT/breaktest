@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { compareDocuments, compareTitle, NOT_CAPTURED, type RunMessage } from '../src/lib/compare-document.ts';
+import { compareDocuments, compareTitle, NOT_CAPTURED, responseDiffPercent, type RunMessage } from '../src/lib/compare-document.ts';
 import { collapse, sideBySide, unified, type Recorded } from '../src/lib/recorded.ts';
 
 const recording = (request: Partial<Recorded['request']> = {}, response: Partial<Recorded['response']> = {}): Recorded => ({
@@ -93,6 +93,15 @@ test('a body of another type than the recorded one is compared as received; a lo
   const cut = compareDocuments(recording({}, { body: { mimeType: 'application/json', size: long.length, text: long } }), run({ responseBody: long.slice(0, 65536), responseStats: { decodedBytes: long.length } }), 'response');
   assert.deepEqual(changed(cut).filter((line) => !line.startsWith('+content') && !line.startsWith('-content')).slice(2), []);
   assert.equal(cut.left.at(-1), cut.right.at(-1));
+});
+
+test('a complete validation body still compares changes after 64 KiB', () => {
+  const prefix = 'x'.repeat(70_000);
+  const baseline = recording({}, { headers: ['Content-Type: text/plain'], body: { size: prefix.length + 4, text: prefix + '\nold' } });
+  const sample = run({ responseHeaders: head('200 OK', 'content-type: text/plain'), responseBody: prefix + '\nnew',
+    responseBodyTruncated: false, responseStats: { decodedBytes: prefix.length + 4 } });
+  assert.ok(changed(compareDocuments(baseline, sample, 'response')).includes('+new'));
+  assert.ok(responseDiffPercent(baseline, sample)! > 0);
 });
 
 test('the request line and the body of another request differ', () => {

@@ -30,7 +30,7 @@
   {#if side === "response"}{#each timings as [phase, value]}<div><dt>{phase === "total" ? "Time" : phase}</dt><dd>{ms(value)}</dd></div>{/each}{/if}
 </dl>
 {#if bodyNote(message.body)}<p class="note">{bodyNote(message.body)}</p>{/if}
-{#key side}<MessageBody label={side === "request" ? "Recorded request" : "Recorded response"} headers={head} body={bodyText(message.body)} bodyTruncated={!!message.body?.truncated} actions={side === "response" ? actions : undefined} />{/key}
+{#key side}<MessageBody label={side === "request" ? "Recorded request" : "Recorded response"} headers={head} body={bodyText(message.body)} bodyTruncated={!!message.body?.truncated} response={side === "response"} actions={side === "response" ? actions : undefined} />{/key}
 
 <style>
   .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px 16px; margin: 0 0 10px; padding: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }

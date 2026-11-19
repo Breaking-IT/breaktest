@@ -477,7 +477,13 @@
    * unsaved text of the project's other files. */
   function snapshotNow() {
     const dirtyFiles = Object.fromEntries(Object.entries(others).filter(([, o]) => o.text !== o.saved).map(([file, o]) => [file, o.text]));
-    return { validationTarget: validationTarget === "all-parallel" ? {parallel:true} : validationTarget === "all-sequential" ? {} : {flow:validationTarget}, path: plan, file: path, text, dirtyFiles, revision, selected, checked, validation: { samples: validation.samples.slice(-100), logs: (runMode === "validate" ? validation.logs : logs).slice(-100), summary: lastSummary, running, agent: agentRun, mode: runMode } };
+    // The editor bridge needs response text and image metadata, not the image bytes.
+    const samples = validation.samples.slice(-100).map(sample => {
+      if ("flow" in sample || !sample.responseImage?.base64) return sample;
+      const { mimeType, size } = sample.responseImage;
+      return { ...sample, responseImage: { mimeType, size } };
+    });
+    return { validationTarget: validationTarget === "all-parallel" ? {parallel:true} : validationTarget === "all-sequential" ? {} : {flow:validationTarget}, path: plan, file: path, text, dirtyFiles, revision, selected, checked, validation: { samples, logs: (runMode === "validate" ? validation.logs : logs).slice(-100), summary: lastSummary, running, agent: agentRun, mode: runMode } };
   }
   $effect(() => {
     if (!isDesktop || !path) return;
@@ -1863,7 +1869,7 @@
         <button class:on={view === "code"} onclick={() => (view = "code")} role="tab" aria-selected={view === "code"}>Code</button>
       </div>
       <div class="validation-actions">
-        <button onclick={() => start(true)} title="Start validation with the last selected target">Validate <kbd>{mod}↵</kbd></button>
+        <button onclick={openValidation} title="Open the validation window">Validate</button>
       </div>
       {#if running}
         <button onclick={stop} disabled={forceStopping || (stopping && runMode === "validate")}>{stopping ? (runMode === "run" ? "Force Stop" : "Stopping…") : "Stop"} <kbd>{mod}.</kbd></button>
@@ -1996,7 +2002,7 @@
     <ValidationView bind:this={validationView} state={validation} api={api ?? null} send={handleCommand} initialPick={pickIn(validation, validationPick)} onRequestEdit={editFromPanel}>
       {#snippet controls()}
         <span title={canDetach ? "Move the validation into a window of its own" : "A window of its own needs the desktop app: the browser preview has only this panel"}><button onclick={detach} disabled={!canDetach}>Detach</button></span>
-        <button class="ghost" onclick={closeValidation} aria-label="Hide the validation window" title="Hide (Esc). The command palette can reopen the validation window.">×</button>
+        <button class="ghost" onclick={closeValidation} aria-label="Hide the validation window" title="Hide (Esc). Validate reopens this window.">×</button>
       {/snippet}
     </ValidationView>
   </ValidationPanel>
