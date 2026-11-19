@@ -12,27 +12,24 @@
 
 
   let { onEntity, nodes, selected, onSelect, onMove, onAdd, onCsv, flags = {}, onToggleFlag, onRemoveMany, onRemove, onDefaultProfile, onDuplicate, onExtract, scriptActions, onUndo, current = true, remembered = [] }: { onEntity:(section:Entity)=>void; remembered?: OutlineNode[]; /** Actions on a step an imported script's marker is about: translate it with an agent. */ scriptActions?: (node: OutlineNode) => { label: string; run: () => void }[]; onDuplicate?: (node: OutlineNode) => void; onExtract?: (node: OutlineNode) => void; onUndo?: (redo: boolean) => void | Promise<void>; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void | Promise<void>; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onCsv: (node: OutlineNode) => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onRemoveMany:(nodes:OutlineNode[])=>Promise<unknown>; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
-  const customCodePreference = "bt-outline-hide-custom-code";
-  let showCustomCode = $state(localStorage.getItem(customCodePreference) !== "1");
-  function groupCode(node: OutlineNode, hideCode: boolean): OutlineNode {
+  function groupCode(node: OutlineNode): OutlineNode {
     if (!node.children.length) return node;
     const children: OutlineNode[] = [];
     for (const child of node.children) {
       if (["code", "call"].includes(child.kind) && !child.disabled && node.kind !== "request") {
-        if (hideCode) continue;
         let group = children.at(-1);
         if (group?.kind !== "customCode") {
           group = { kind: "customCode", label: "Custom code", file: child.file, detail: "", line: child.line, path: [...child.path, "@code"], children: [] };
           children.push(group);
         }
-        group.children.push(groupCode(child, hideCode));
-      } else children.push(groupCode(child, hideCode));
+        group.children.push(groupCode(child));
+      } else children.push(groupCode(child));
     }
     return { ...node, children };
   }
+  const displayed = $derived(nodes.map(groupCode));
   const fallback: Record<string, string> = { test: "tests", flow: "flows", fragment: "shared", headerProfile: "shared", profile: "profiles" };
   const sectionOf = (node: OutlineNode) => node.section ?? fallback[node.kind] ?? "files";
-  const displayed = $derived(nodes.map(node => groupCode(node, !showCustomCode && sectionOf(node) === "flows")));
   /** Shared is organised in two groups: the reusable header sets and the shared transactions. */
   const group = (id: string, label: string, kind: string): OutlineNode => ({ kind: "sharedGroup", label, detail: id, path: ["@shared", id], section: "shared", line: 0, children: displayed.filter(node => node.kind === kind) });
   // Every section shows with a heading, Tests, Profiles, Flows and Shared even when empty.
@@ -209,18 +206,6 @@
   let removing = false;
   const rows = $derived(visibleRows(sections.map((section) => ({ id: section.id, nodes: section.nodes })), { key, isOpen, sectionOpen: (id) => expanded[sectionRowId(id)] ?? true }));
   const rowAt = $derived(new Map(rows.map((row, index) => [row.id, index])));
-  function setShowCustomCode(show: boolean) {
-    const previousRows = rows;
-    let index = rowAt.get(cursor) ?? -1;
-    showCustomCode = show;
-    localStorage.setItem(customCodePreference, show ? "0" : "1");
-    clearTimeout(timer);
-    timer = undefined;
-    marked = [];
-    while (index >= 0 && !rowAt.has(previousRows[index].id)) index = previousRows[index].parent;
-    if (index >= 0) cursor = previousRows[index].id;
-    anchor = cursor;
-  }
   const domId = (id: string) => `ot-${instance}-${rowAt.get(id) ?? "x"}`;
   // A selection made elsewhere (palette, search, the editor) moves the cursor with it.
   $effect(() => {
@@ -347,7 +332,6 @@
 <svelte:window onpointermove={movePointer} onpointerup={release} onpointercancel={cancel} onblur={cancel} onresize={() => menu = null} onkeydown={(event) => { if (event.key === "Escape") { cancel(); menu = null; } }} />
 
 <div class="tree-tools"><button class="ghost" onclick={(event) => context(event, selectedNode ?? null)}>Add…</button><button class="ghost" onclick={() => all(true)}>Expand all</button><button class="ghost" onclick={() => all(false)}>Collapse all</button><button class="ghost" disabled={!outer || !selectedNode || !current} title="Move out: move the selected step before its enclosing controller" aria-label="Move out of the enclosing controller" onclick={() => { if (selectedNode && outer) onMove(selectedNode, outer, "before"); }}>↑</button></div>
-<label class="code-visibility"><input type="checkbox" checked={showCustomCode} onchange={(event) => setShowCustomCode(event.currentTarget.checked)} /> Show custom code in flows</label>
 <div class="outline-tree" role="tree" aria-multiselectable="true" tabindex="0" aria-label="Plan explorer" aria-activedescendant={rowAt.has(cursor) ? domId(cursor) : undefined} bind:this={treeElement} onkeydown={onTreeKey} onfocus={onTreeFocus} onfocusin={bounceFocus} oncontextmenu={(event) => context(event, null)}>
   {#each sections as section (section.id)}
     {@const open = expanded[`section:${section.id}`] ?? true}
@@ -445,8 +429,6 @@
   .add-menu strong { padding: 4px 8px; }
   .add-menu :global(.dropdown) { max-width: 100%; }
   .tree-tools { flex-wrap: wrap; }
-  .code-visibility { display: flex; align-items: center; gap: 5px; margin: 0 8px; color: var(--dim); font-size: 11px; }
-  .code-visibility input { margin: 0; }
   .outline-tree:focus { outline: none; }
   .outline-tree:focus-visible .item.selected, .outline-tree:focus-visible .section.cursor { outline: 1px solid var(--accent); outline-offset: -1px; }
   .section { display:flex; align-items:center; }
