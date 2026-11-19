@@ -368,21 +368,56 @@ fn shell_word(text: &str) -> String {
         format!("'{}'", text.replace('\'', r"'\''"))
     }
 }
-/// The shell commands a Claude Code agent may run in a TypeScript project: the engine's
-/// `check` and `validate`, as the guide writes them (and unquoted, when that differs).
-fn engine_commands(engine: &Path) -> Vec<String> {
+/// The engine's path as the guide writes it in a shell command (and unquoted, when that differs).
+fn engine_words(engine: &Path) -> Vec<String> {
     let raw = engine.to_string_lossy().into_owned();
     let mut words = vec![raw.clone()];
     if shell_word(&raw) != raw {
         words.push(shell_word(&raw));
     }
-    words.iter().flat_map(|bt| ["check", "validate"].map(|command| format!("Bash({bt} {command} *)"))).collect()
+    words
 }
-/// The command line of one turn. The agent reads and edits the TypeScript project's files
-/// itself and runs the engine's `check` and `validate`; Codex gets a writable
-/// sandbox for the project folder with network (validation reaches the target host), Claude Code
-/// the file tools confined to the project folder plus those two engine commands, and nothing
-/// that would stop to ask (`dontAsk` denies the rest).
+/// The shell commands a Claude Code agent may run in a TypeScript project: the engine's
+/// `check` and `validate` (the guide comes over MCP).
+fn engine_commands(engine: &Path) -> Vec<String> {
+    engine_words(engine).iter().flat_map(|bt| ["check", "validate"].map(|command| format!("Bash({bt} {command} *)"))).collect()
+}
+/// The engine commands an agent without the MCP server may run: `guide`, `check` and `validate`.
+fn engine_shell(engine: &Path) -> Vec<String> {
+    engine_words(engine).iter().flat_map(|bt| ["guide", "check", "validate"].map(|command| format!("{bt} {command}"))).collect()
+}
+/// Environment for one turn. OpenCode takes its permissions as JSON: deny every tool, then
+/// allow reading and editing (inside the project; `external_directory` is denied) and only the
+/// engine commands in the shell. Later rules win, so the catch-all comes first.
+fn environment(agent: &str, engine: &Path) -> Vec<(String, String)> {
+    if agent != "opencode" {
+        return Vec::new();
+    }
+    let mut bash = serde_json::Map::new();
+    bash.insert("*".into(), json!("deny"));
+    for command in engine_shell(engine) {
+        bash.insert(command.clone(), json!("allow"));
+        bash.insert(format!("{command} *"), json!("allow"));
+    }
+    let mut permission = serde_json::Map::new();
+    permission.insert("*".into(), json!("deny"));
+    for tool in ["read", "glob", "grep", "list", "edit", "todowrite"] {
+        permission.insert(tool.into(), json!("allow"));
+    }
+    permission.insert("bash".into(), Value::Object(bash));
+    permission.insert("external_directory".into(), json!("deny"));
+    vec![("OPENCODE_PERMISSION".into(), Value::Object(permission).to_string())]
+}
+/// The command line of one turn. Every agent reads and edits the TypeScript project's files
+/// itself, gets no blanket approval flag (`--yolo`, `--force`, `--auto`, bypass modes) and
+/// nothing that would stop to ask. Codex gets a writable sandbox for the project folder with
+/// network (validation reaches the target host); Claude Code the file tools with edits
+/// confined to the project folder plus the engine's `check` and `validate` (`dontAsk` denies
+/// the rest). The others as close as their CLIs allow: Gemini edits in its workspace and runs
+/// only the engine commands; Cursor runs in its sandbox confined to the workspace; Copilot
+/// writes within the working directory with only the BreakTest server; Pi has no shell (it
+/// cannot confine one). OpenCode's permissions come from `environment`. Antigravity has no
+/// permission flags Studio could verify; `agents.json` tells the user what each cannot confine.
 fn arguments(
     agent: &str,
     engine: &Path,
@@ -420,10 +455,19 @@ fn arguments(
             "--mcp-config".into(),
             json!({"mcpServers":{"breaktest":{"command":engine,"args":mcp}}}).to_string(),
         ],
-        "pi" => ["--print", "--mode", "json"].map(String::from).to_vec(),
-        "opencode" => ["run", "--format", "json"].map(String::from).to_vec(),
-        "cursor" => ["--print", "--output-format", "stream-json"].map(String::from).to_vec(),
-        "gemini" => ["--output-format", "stream-json", "--approval-mode", "auto_edit"].map(String::from).to_vec(),
+        // Pi has no permission prompts or sandbox, so its shell would be unrestricted: file tools only.
+        "pi" => ["--print", "--mode", "json", "--tools", "read,grep,find,ls,edit,write"].map(String::from).to_vec(),
+        "opencode" => vec!["run".into(), "--format".into(), "json".into(), "--dir".into(), root.to_string_lossy().into()],
+        // Without --force, print mode runs only allowlisted commands; the sandbox keeps those
+        // in the workspace too.
+        "cursor" => vec![
+            "--print".into(), "--output-format".into(), "stream-json".into(),
+            "--sandbox".into(), "enabled".into(), "--workspace".into(), root.to_string_lossy().into(),
+        ],
+        // auto_edit approves edits in the workspace; other shell commands are denied headless.
+        "gemini" => ["--output-format", "stream-json", "--approval-mode", "auto_edit"].map(String::from).into_iter()
+            .chain(engine_shell(engine).into_iter().flat_map(|c| ["--allowed-tools".into(), format!("run_shell_command({c})")]))
+            .collect(),
         "antigravity" => ["--output-format", "stream-json"].map(String::from).to_vec(),
         "copilot" => vec![
             "--silent".into(), "--allow-tool=breaktest".into(), "--allow-tool=write".into(),
@@ -572,15 +616,8 @@ pub fn agent_send(
             .as_bytes(),
     )?;
     let instruction = format!("{}\nCurrent validation selection: {}.", instruction(&agent, &prompt, &path, root, &context, &engine), inner.snapshot["validationTarget"]);
-    let mut command = Command::new(executable);
+    let mut command = turn_command(&executable, &agent, &engine, root, args, instruction);
     command
-        .args(args)
-        .arg(match agent.as_str() {
-            "gemini" | "antigravity" | "copilot" => "-p",
-            _ => "--",
-        })
-        .arg(instruction)
-        .current_dir(root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -725,12 +762,29 @@ pub fn agent_send(
     });
     Ok(initial)
 }
+/// The process of one turn: the arguments, the message, the permission environment, and the
+/// project folder as the working directory (the workspace the CLIs confine edits to).
+fn turn_command(executable: &Path, agent: &str, engine: &Path, root: &Path, args: Vec<String>, instruction: String) -> Command {
+    let mut command = Command::new(executable);
+    command
+        .args(args)
+        .arg(match agent {
+            "gemini" | "antigravity" | "copilot" => "-p",
+            _ => "--",
+        })
+        .arg(instruction)
+        .envs(environment(agent, engine))
+        .current_dir(root);
+    command
+}
 /// What the agent is told for one turn: the user's message, then how to work on this project.
 fn instruction(agent: &str, prompt: &str, path: &str, root: &Path, context: &Path, engine: &Path) -> String {
     let bt = shell_word(&engine.to_string_lossy());
     let config = shell_word(Path::new(path).strip_prefix(root).map(|p| p.to_string_lossy().into_owned()).as_deref().unwrap_or(path));
     let guide = if matches!(agent, "codex" | "claude" | "copilot") {
         format!("Consult the guide tool (or `{bt} guide`) when you need an API detail. For changes to behavior, use plan_check or `{bt} check {config} --format json` when appropriate. Only run flows when the user asks to validate or fixing a runtime problem requires it. For a validation request call validate with wait=true as the first tool (use flow from validationTarget for an individual flow, or parallel for all in parallel). Its compact result includes the failures. Only poll run_status if it is still running. Read or edit just the failing source and confirm a runtime fix once. Alternatively use `{bt} validate {config} --format json [--test <test>]`.")
+    } else if agent == "pi" {
+        "This chat gives you no shell, so you cannot run the engine's guide, check or validate. After changing behavior, ask the user to check and validate the project in Studio.".into()
     } else {
         format!("Consult `{bt} guide` when you need an API detail. For behavior changes, check with `{bt} check {config} --format json` and, when requested or needed for a runtime fix, validate with `{bt} validate {config} --format json [--test <test>]` in the project folder.")
     };
@@ -876,6 +930,65 @@ mod tests {
         // A single TypeScript file is TypeScript too; resuming keeps the same permissions.
         let resumed = arguments("claude", Path::new("/opt/bt"), Path::new("/p"), Path::new("/p/shop.ts"), Some("s")).unwrap();
         assert!(pair(&resumed, "--permission-mode", "dontAsk") && resumed.ends_with(&["--resume".into(), "s".into()]));
+    }
+    /// The exact command line of every agent for a new and a resumed chat. No agent gets a
+    /// blanket approval flag, and each one is confined to the project folder `/p`.
+    #[test]
+    fn every_agent_has_an_exact_confined_command_line() {
+        let mcp = r#"["mcp","--root","/p","--plan","/p/breaktest.config.ts"]"#;
+        let expected: [(&str, Vec<String>, &[&str]); 8] = [
+            ("codex", ["exec", "--json", "--skip-git-repo-check", "--sandbox", "workspace-write", "-c", "sandbox_workspace_write.network_access=true", "-c", "model_reasoning_effort=\"low\"", "-c"].map(String::from).into_iter()
+                .chain([format!(r#"mcp_servers.breaktest={{command="/opt/bt",args={mcp},enabled=true,required=true,default_tools_approval_mode="approve",tool_timeout_sec=130}}"#)]).collect(), &["resume", "s-1"]),
+            ("claude", ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--strict-mcp-config", "--mcp-config"].map(String::from).into_iter()
+                .chain([format!(r#"{{"mcpServers":{{"breaktest":{{"command":"/opt/bt","args":{mcp}}}}}}}"#)])
+                .chain(["--tools", "Read,Edit,Write,Glob,Grep,Bash", "--allowedTools", "mcp__breaktest__*", "Read", "Glob", "Grep", "Edit(./**)", "Write(./**)", "Bash(/opt/bt check *)", "Bash(/opt/bt validate *)", "--permission-mode", "dontAsk"].map(String::from)).collect(), &["--resume", "s-1"]),
+            ("pi", ["--print", "--mode", "json", "--tools", "read,grep,find,ls,edit,write"].map(String::from).to_vec(), &["--session", "6f1c1f6e-8f0a-4a8e-9f00-1c2d3e4f5a6b"]),
+            ("opencode", ["run", "--format", "json", "--dir", "/p"].map(String::from).to_vec(), &["--session", "s-1"]),
+            ("cursor", ["--print", "--output-format", "stream-json", "--sandbox", "enabled", "--workspace", "/p"].map(String::from).to_vec(), &["--resume", "s-1"]),
+            ("gemini", ["--output-format", "stream-json", "--approval-mode", "auto_edit", "--allowed-tools", "run_shell_command(/opt/bt guide)", "--allowed-tools", "run_shell_command(/opt/bt check)", "--allowed-tools", "run_shell_command(/opt/bt validate)"].map(String::from).to_vec(), &["--resume", "s-1"]),
+            ("antigravity", ["--output-format", "stream-json"].map(String::from).to_vec(), &["--conversation", "s-1"]),
+            ("copilot", ["--silent", "--allow-tool=breaktest", "--allow-tool=write"].map(String::from).into_iter()
+                .chain([format!(r#"--additional-mcp-config={{"mcpServers":{{"breaktest":{{"type":"local","command":"/opt/bt","args":{mcp},"tools":["*"],"timeout":130000}}}}}}"#)]).collect(), &["--session-id", "s-1"]),
+        ];
+        // Every agent in the catalog is covered.
+        let mut ids: Vec<_> = crate::agents::AGENTS.iter().map(|a| a.id.as_str()).collect();
+        ids.sort();
+        let mut tested = expected.each_ref().map(|e| e.0);
+        tested.sort();
+        assert_eq!(ids, tested);
+        for (agent, fresh, resume) in expected {
+            assert_eq!(args(agent, "/p/breaktest.config.ts"), fresh, "{agent}");
+            let resumed = arguments(agent, Path::new("/opt/bt"), Path::new("/p"), Path::new("/p/breaktest.config.ts"), Some(resume[1])).unwrap();
+            assert_eq!(resumed, [fresh.clone(), resume.iter().map(|s| s.to_string()).collect()].concat(), "{agent}");
+            for line in [&fresh, &resumed] {
+                assert!(!line.iter().any(|s| ["--yolo", "-y", "--force", "-f", "--auto", "--approve", "bypassPermissions", "yolo", "danger-full-access", "--allow-all-tools", "--allow-all-paths", "--allow-all", "--trust", "--skip-trust"].contains(&s.as_str())
+                    || s.contains("dangerously") || s == "Bash" || s == "--allow-tool=shell"), "{agent}: {line:?}");
+            }
+            // The project folder is the working directory, and the message follows the arguments.
+            let command = turn_command(Path::new("/bin/agent"), agent, Path::new("/opt/bt"), Path::new("/p"), fresh.clone(), "Fix it".into());
+            assert_eq!(command.get_current_dir(), Some(Path::new("/p")), "{agent}");
+            let separator = if matches!(agent, "gemini" | "antigravity" | "copilot") { "-p" } else { "--" };
+            assert_eq!(command.get_args().map(|a| a.to_str().unwrap()).collect::<Vec<_>>(), [fresh.iter().map(String::as_str).collect(), vec![separator, "Fix it"]].concat(), "{agent}");
+            assert_eq!(command.get_envs().count(), usize::from(agent == "opencode"), "{agent}");
+        }
+    }
+    #[test]
+    fn opencode_denies_everything_but_project_files_and_the_engine_commands() {
+        let env = environment("opencode", Path::new("/opt/bt"));
+        assert_eq!(env.len(), 1);
+        assert_eq!(env[0].0, "OPENCODE_PERMISSION");
+        assert_eq!(env[0].1, r#"{"*":"deny","read":"allow","glob":"allow","grep":"allow","list":"allow","edit":"allow","todowrite":"allow","bash":{"*":"deny","/opt/bt guide":"allow","/opt/bt guide *":"allow","/opt/bt check":"allow","/opt/bt check *":"allow","/opt/bt validate":"allow","/opt/bt validate *":"allow"},"external_directory":"deny"}"#);
+        // A quoted engine path may be run either way; nothing else reaches the shell.
+        let spaced: Value = serde_json::from_str(&environment("opencode", Path::new("/Apps/Break Test/bt"))[0].1).unwrap();
+        assert_eq!(spaced["bash"]["'/Apps/Break Test/bt' validate *"], "allow");
+        assert_eq!(spaced["bash"]["/Apps/Break Test/bt validate *"], "allow");
+        assert_eq!(spaced["bash"].as_object().unwrap().len(), 13);
+        assert!(environment("claude", Path::new("/opt/bt")).is_empty());
+    }
+    #[test]
+    fn pi_is_told_it_has_no_shell() {
+        let text = instruction("pi", "Fix it", "/p/breaktest.config.ts", Path::new("/p"), Path::new("/p/.bt/context-1.json"), Path::new("/opt/bt"));
+        assert!(text.contains("no shell") && !text.contains("/opt/bt validate"), "{text}");
     }
     #[test]
     fn the_typescript_prompt_allows_direct_edits_and_names_the_commands() {

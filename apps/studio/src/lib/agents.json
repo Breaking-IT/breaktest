@@ -1,10 +1,10 @@
 [
   {"id":"codex","label":"Codex","commands":["codex"],"translation":true},
   {"id":"claude","label":"Claude Code","commands":["claude"],"translation":true},
-  {"id":"pi","label":"Pi","commands":["pi"],"translation":true},
+  {"id":"pi","label":"Pi","commands":["pi"],"translation":true,"access":"Pi cannot confine its file tools to the project folder, and Studio gives it no shell, so it cannot check or validate."},
   {"id":"opencode","label":"OpenCode","commands":["opencode"]},
-  {"id":"cursor","label":"Cursor CLI","commands":["cursor-agent","agent"]},
-  {"id":"antigravity","label":"Antigravity CLI","commands":["agy"]},
+  {"id":"cursor","label":"Cursor CLI","commands":["cursor-agent","agent"],"access":"Cursor runs commands in its sandbox; validation reaches the target host only if Cursor's sandbox network settings allow it."},
+  {"id":"antigravity","label":"Antigravity CLI","commands":["agy"],"access":"Studio cannot restrict Antigravity's tools; its own settings decide what it may read, edit and run."},
   {"id":"copilot","label":"GitHub Copilot CLI","commands":["copilot"]},
   {"id":"gemini","label":"Gemini CLI","commands":["gemini"]}
 ]

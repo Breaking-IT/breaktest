@@ -2,6 +2,8 @@
   import catalog from "./agents.json";
   const label = (id:string) => catalog.find(a => a.id === id)?.label ?? id;
   import { onMount, tick, untrack } from 'svelte';
+  // What Studio cannot confine for this agent, shown beside the picker.
+  const access = (id:string) => catalog.find(a => a.id === id)?.access;
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
   import ChatMarkdown from './ChatMarkdown.svelte';
@@ -60,6 +62,7 @@
 <section class="agent-chat" aria-label="Agent chat">
   <header><strong>Chat</strong><span class="grow"></span><button class="ghost" onclick={reset} disabled={chat.running||sending} title="Start a new conversation">New chat</button><button class="ghost" onclick={onClose} aria-label="Hide chat">×</button></header>
   <div class="connection"><label>Agent <Dropdown aria-label="Chat agent" bind:value={agent} disabled={chat.running||sending} options={agents.map(value=>({value,label:label(value)}))}/></label><span class="connection-state">{loading?'Restoring conversation…':chat.running?'Working…':chat.session&&!fresh?'Conversation connected':'Ready'}</span></div>
+  {#if access(agent)}<p class="hint notice">{access(agent)}</p>{/if}
   <div class="transcript" role="log" aria-label="Conversation" aria-live="polite" bind:this={transcript} onscroll={()=>follow=transcript.scrollHeight-transcript.scrollTop-transcript.clientHeight<70}>
     {#if !chat.turns.length}
       <div class="welcome"><div class="mark">✦</div><h3>Work on this plan together</h3><p>Ask a question, change a request, or fix a failing check. Changes appear directly in the editor.</p>
