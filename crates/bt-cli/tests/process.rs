@@ -856,6 +856,54 @@ fn validation_events_carry_the_request_as_sent() {
 }
 
 #[test]
+fn validation_events_keep_complete_text_and_image_bodies() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let raw_text = format!("{{\"text\":\"{}response end\"}}", "x".repeat(70_000));
+    let svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\"><!--{}--></svg>", "x".repeat(1_100_000));
+    let (expected_text, image_size) = (raw_text.clone(), svg.len());
+    let server = std::thread::spawn(move || {
+        for (mime, body) in [
+            ("application/json", raw_text.as_bytes()),
+            ("image/svg+xml", svg.as_bytes()),
+            ("application/octet-stream", &[0xff, 0xd8, 0xff, 0x01][..]),
+        ] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&mut socket);
+            let mut len = 0;
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" { break; }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    len = value.trim().parse().unwrap();
+                }
+            }
+            reader.read_exact(&mut vec![0; len]).unwrap();
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+            socket.write_all(body).unwrap();
+        }
+    });
+    let dir = std::env::temp_dir().join(format!("bt-validation-bodies-{}-{}", std::process::id(), address.port()));
+    let plan = project(&dir, address, "  await vu.post('/text', { body: 'x'.repeat(70_000) + 'request end' });\n  await vu.get('/svg');\n  await vu.get('/jpeg');", "{ flow: main, loops: 1 }");
+    let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("validate").arg(&plan).arg("--events").output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let samples: Vec<_> = events(output.stdout).into_iter().filter(|e| e["type"] == "sample").collect();
+    assert_eq!(samples.len(), 3);
+    server.join().unwrap();
+    assert_eq!(samples[0]["requestBody"].as_str().unwrap(), "x".repeat(70_000) + "request end");
+    assert_eq!(samples[0]["responseBody"].as_str().unwrap(), expected_text);
+    assert_eq!(samples[0]["responseBodyTruncated"], false);
+    assert!(samples[1]["responseBody"].is_null());
+    assert_eq!(samples[1]["responseImage"]["mimeType"], "image/svg+xml");
+    assert_eq!(samples[1]["responseImage"]["size"], image_size);
+    assert_eq!(samples[1]["responseImage"]["base64"].as_str().unwrap().len(), image_size.div_ceil(3) * 4);
+    assert_eq!(samples[2]["responseImage"]["mimeType"], "image/jpeg");
+    assert_eq!(samples[2]["responseImage"]["base64"], "/9j/AQ==");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_project_checks_the_same_from_inside_its_folder() {
     let dir = std::env::temp_dir().join(format!("bt-process-relative-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

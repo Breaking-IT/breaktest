@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { phases, waterfalls } from '../src/lib/result-timing.ts';
 import { formatBody } from '../src/lib/format-body.ts';
+import { responseViewFormat } from '../src/lib/response-view.ts';
 import type { Sample } from '../src/lib/backend.ts';
 const sample = (fields: Partial<Sample>): Sample => ({ type:'sample', kind:'request', name:'r', ms:10, startMs:0, transaction:'Same name', transactionId:'one', ok:true, status:200, sent:0, received:0, error:null, url:null, requestHeaders:null, responseHeaders:null, responseBody:null, ...fields });
 
@@ -24,6 +25,17 @@ test('pretty print formats request JSON and form data and response HTML, JS and 
   assert.match(await formatBody('function f(){return 1;}','content-type: application/javascript'),/\n  return 1;/);
   assert.match(await formatBody('a{color:red}','content-type: text/css'),/\n  color: red;/);
   await assert.rejects(formatBody('{"incomplete":','content-type: application/json'));
+});
+
+test('response views are offered for recognizable HTML and valid JSON', () => {
+  assert.equal(responseViewFormat('<article><p>Hello</p></article>', ''), 'html');
+  assert.equal(responseViewFormat('<span>Hello</span>', 'TEXT/HTML; charset=utf-8'), 'html');
+  assert.equal(responseViewFormat('{"ok":true}', 'application/problem+json'), 'json');
+  assert.equal(responseViewFormat('[1,2]', 'text/plain'), 'json');
+  assert.equal(responseViewFormat('false', 'application/json'), 'json');
+  assert.equal(responseViewFormat('[Wed Nov 19] Finished', 'text/plain'), null);
+  assert.equal(responseViewFormat('{"incomplete":', 'application/json'), null);
+  assert.equal(responseViewFormat('body { color: red; }', 'text/css'), null);
 });
 
 test('live transaction waterfall includes initial delay and keeps its origin on completion', () => {

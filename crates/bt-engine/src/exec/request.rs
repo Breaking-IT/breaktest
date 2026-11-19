@@ -1,7 +1,7 @@
 //! Sending a request: preparing it, sending, recording the result.
 
 use super::*;
-use super::inspect::is_binary;
+use super::inspect::{image_type, is_binary};
 
 /// Form encoding of already-encoded bytes: letters, digits and `*-._` stay, a space becomes
 /// `+`, everything else `%XX`.
@@ -20,8 +20,8 @@ pub(super) fn quote(text: &str) -> String {
     text.replace('"', "%22").replace('\r', "%0D").replace('\n', "%0A")
 }
 
-/// How much of a body the results keep: 64 KiB.
-pub(super) const SHOWN_BODY: usize = 64 * 1024;
+/// How much of a body the load-run error details keep.
+const ERROR_BODY_LIMIT: usize = 64 * 1024;
 
 /// The character set a `Content-Type` value names (`text/html; charset=ISO-8859-1`), when it
 /// names one this build knows.
@@ -281,9 +281,12 @@ impl<'p> User<'p> {
         let inspect = self.verbose && self.recorder.borrow().json;
         let report = request.report == bt_plan::model::ReportPolicy::Always || (!ok && request.report == bt_plan::model::ReportPolicy::OnError);
         let texts = if (!ok && (run_details || self.recorder.borrow().rows.is_some())) || inspect {
+            let content_type = response.as_ref().and_then(|r| r.headers.get(http::header::CONTENT_TYPE)).and_then(|v| v.to_str().ok());
+            let image = response.as_ref().filter(|r| inspect && !r.body.is_empty())
+                .and_then(|r| image_type(&r.body, content_type));
             // A validation run for the Studio: the variables as this request left them.
             if inspect && report {
-                self.inspect_after(request, prepared.as_ref());
+                self.inspect_after(request, prepared.as_ref(), response.as_ref(), image);
             }
             let url = prepared.as_ref().map(|p| p.url.to_string()).unwrap_or_default();
             // What really went over the wire when the client kept it; otherwise put together
@@ -305,17 +308,16 @@ impl<'p> User<'p> {
                 }
             }
             let (body, sent_body) = if inspect {
-                // The Studio compares the body with the recording: read it in its own character
-                // set, and never cut a character in two.
-                let charset = response.as_ref().and_then(|r| r.headers.get(http::header::CONTENT_TYPE)).and_then(|v| v.to_str().ok()).and_then(charset_of);
+                // Validation shows the complete body in its own character set.
+                let charset = content_type.and_then(charset_of);
                 (
-                    response.as_ref().filter(|r| !r.body.is_empty()).map(|r| decode_text(&r.body, charset.unwrap_or(encoding_rs::UTF_8), SHOWN_BODY)),
-                    prepared.as_ref().filter(|p| !p.body.is_empty() && !is_binary(&p.body[..p.body.len().min(SHOWN_BODY)], request.encoding)).map(|p| decode_text(&p.body, request.encoding.unwrap_or(encoding_rs::UTF_8), SHOWN_BODY)),
+                    response.as_ref().filter(|r| image.is_none() && !r.body.is_empty()).map(|r| decode_text(&r.body, charset.unwrap_or(encoding_rs::UTF_8), r.body.len())),
+                    prepared.as_ref().filter(|p| !p.body.is_empty() && !is_binary(&p.body, request.encoding)).map(|p| decode_text(&p.body, request.encoding.unwrap_or(encoding_rs::UTF_8), p.body.len())),
                 )
             } else {
                 (
-                    response.as_ref().filter(|r| !r.body.is_empty()).map(|r| String::from_utf8_lossy(&r.body[..r.body.len().min(SHOWN_BODY)]).into_owned()),
-                    prepared.as_ref().filter(|p| !p.body.is_empty()).map(|p| String::from_utf8_lossy(&p.body[..p.body.len().min(SHOWN_BODY)]).into_owned()),
+                    response.as_ref().filter(|r| !r.body.is_empty()).map(|r| String::from_utf8_lossy(&r.body[..r.body.len().min(ERROR_BODY_LIMIT)]).into_owned()),
+                    prepared.as_ref().filter(|p| !p.body.is_empty()).map(|p| String::from_utf8_lossy(&p.body[..p.body.len().min(ERROR_BODY_LIMIT)]).into_owned()),
                 )
             };
             let protocol = wire.map(|w| w.protocol).unwrap_or("");

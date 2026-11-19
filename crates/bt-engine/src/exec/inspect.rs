@@ -8,7 +8,6 @@
 
 use super::*;
 use std::sync::atomic::AtomicU64;
-use super::request::SHOWN_BODY;
 
 /// How many variable snapshots were taken in this process. Stays 0 in load runs.
 pub static SNAPSHOTS: AtomicU64 = AtomicU64::new(0);
@@ -16,10 +15,24 @@ pub static SNAPSHOTS: AtomicU64 = AtomicU64::new(0);
 /// A variable's value in an event is cut at this many bytes.
 const VALUE_LIMIT: usize = 4096;
 
-/// Whether a body (cut at a limit, so possibly in the middle of a character) is not text in
-/// `encoding`: only checked for UTF-8, the default; other character sets show as text.
+pub(super) fn image_type(body: &[u8], content_type: Option<&str>) -> Option<&'static str> {
+    if body.starts_with(b"\xff\xd8\xff") { return Some("image/jpeg"); }
+    if body.starts_with(b"\x89PNG\r\n\x1a\n") { return Some("image/png"); }
+    if body.starts_with(b"GIF87a") || body.starts_with(b"GIF89a") { return Some("image/gif"); }
+    if body.starts_with(b"RIFF") && body.get(8..12) == Some(b"WEBP") { return Some("image/webp"); }
+    if body.get(4..12) == Some(b"ftypavif") || body.get(4..12) == Some(b"ftypavis") { return Some("image/avif"); }
+    if body.starts_with(b"BM") && body.get(6..10) == Some(&[0; 4]) { return Some("image/bmp"); }
+    if body.starts_with(b"\0\0\x01\0") && body.get(4..6).is_some_and(|count| count != [0, 0]) { return Some("image/x-icon"); }
+
+    let content_type = content_type?.split(';').next()?.trim();
+    ["image/jpeg", "image/png", "image/gif", "image/webp", "image/avif", "image/bmp", "image/x-icon", "image/vnd.microsoft.icon", "image/svg+xml"]
+        .into_iter()
+        .find(|mime| content_type.eq_ignore_ascii_case(mime))
+}
+
+/// Whether a body is not text in `encoding`: only checked for UTF-8, the default.
 pub(super) fn is_binary(bytes: &[u8], encoding: Option<&'static encoding_rs::Encoding>) -> bool {
-    encoding.is_none_or(|e| e == encoding_rs::UTF_8) && std::str::from_utf8(bytes).is_err_and(|e| e.error_len().is_some())
+    encoding.is_none_or(|e| e == encoding_rs::UTF_8) && std::str::from_utf8(bytes).is_err()
 }
 
 /// A user's variables by name, sorted.
@@ -63,7 +76,7 @@ impl User<'_> {
 
     /// Hands the variables after `request`, and which of them it set or changed, to the
     /// request's event.
-    pub(super) fn inspect_after(&self, request: &Request, sent: Option<&crate::http::Prepared>) {
+    pub(super) fn inspect_after(&self, request: &Request, sent: Option<&crate::http::Prepared>, response: Option<&crate::http::Response>, image_type: Option<&str>) {
         let after = self.snapshot();
         let mut recorder = self.recorder.borrow_mut();
         let before = recorder.inspect.before.remove(&(self.id, request as *const Request as usize)).unwrap_or_default();
@@ -84,18 +97,26 @@ impl User<'_> {
             .collect();
         let mut shown = serde_json::Map::new();
         shown.insert("variables".into(), variables.into());
+        let truncated = response.is_some_and(|r| !r.body.is_empty() && r.stats.as_ref().is_some_and(|stats| stats.decoded_bytes.is_none()));
+        shown.insert("responseBodyTruncated".into(), truncated.into());
+        if let (Some(response), Some(mime_type)) = (response, image_type) {
+            use base64::Engine as _;
+            let mut image = serde_json::json!({"mimeType": mime_type, "size": response.body.len()});
+            if !truncated {
+                image["base64"] = base64::engine::general_purpose::STANDARD.encode(&response.body).into();
+            }
+            shown.insert("responseImage".into(), image);
+        }
         // The request as sent: its method, and a body that is not text in the request's
         // character set as base64 (the event's `requestBody` is then absent).
         if let Some(sent) = sent {
             shown.insert("method".into(), sent.method.as_str().into());
             if !sent.body.is_empty() {
                 shown.insert("requestBodySize".into(), sent.body.len().into());
-                if sent.body.len() > SHOWN_BODY {
-                    shown.insert("requestBodyTruncated".into(), true.into());
-                }
-                if is_binary(&sent.body[..sent.body.len().min(SHOWN_BODY)], request.encoding) {
+                shown.insert("requestBodyTruncated".into(), false.into());
+                if is_binary(&sent.body, request.encoding) {
                     use base64::Engine as _;
-                    shown.insert("requestBodyBase64".into(), base64::engine::general_purpose::STANDARD.encode(&sent.body[..sent.body.len().min(SHOWN_BODY)]).into());
+                    shown.insert("requestBodyBase64".into(), base64::engine::general_purpose::STANDARD.encode(&sent.body).into());
                 }
             }
         }

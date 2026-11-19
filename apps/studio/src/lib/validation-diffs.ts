@@ -25,6 +25,7 @@ export class ValidationDiffs {
       let values: [number, number | null][] = [];
       for (const { index, sample } of items) {
         if (generation !== this.generation) return;
+        if (sample.responseImage) continue;
         const id = sample.rec!;
         try {
           const recorded = this.baseline?.id === id ? this.baseline.recorded : await api.recordedRead(plan, id);
@@ -37,7 +38,8 @@ export class ValidationDiffs {
             worker.onerror = reject;
             worker.postMessage({ recorded, sample: {
               url: null, requestHeaders: null, status: sample.status, responseHeaders: sample.responseHeaders,
-              responseBody: sample.responseBody, responseStats: { decodedBytes: sample.responseStats?.decodedBytes ?? null },
+              responseBody: sample.responseBody, responseBodyTruncated: sample.responseBodyTruncated,
+              responseStats: { decodedBytes: sample.responseStats?.decodedBytes ?? null },
             } });
           });
           if (generation !== this.generation) return;

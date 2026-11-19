@@ -5,6 +5,7 @@
 
 import { parseSentHead, recordedAuthority, splitHeader, withHost } from "./header-diff.ts";
 import { diffLines, headerValue, normalHeaders, prettyBody, splitHead, volatileHeader, type DiffLine, type Recorded, type RecordedBody } from "./recorded.ts";
+import type { ResponseImage } from "./response-view.ts";
 
 export type Side = "request" | "response";
 
@@ -20,13 +21,15 @@ export type RunMessage = {
   status: number;
   responseHeaders: string | null;
   responseBody: string | null;
+  responseBodyTruncated?: boolean | null;
+  responseImage?: ResponseImage | null;
   responseStats?: { decodedBytes: number | null } | null;
 };
 
 /** The line shown for a body the run did not keep, on both sides: there is nothing to compare. */
 export const NOT_CAPTURED = "(body not captured)";
 
-/** What the run keeps of a body: the engine shows the first 64 KiB. */
+/** Older validation events kept the first 64 KiB and omitted the truncation flag. */
 const RUN_BODY_LIMIT = 64 * 1024;
 /** Bodies longer than this are compared as they are, without laying them out first. */
 const PRETTY_LIMIT = 1024 * 1024;
@@ -39,6 +42,7 @@ const bare = (type: string): string => type.split(";")[0].trim().toLowerCase();
 /** A body as a run sent or received it: its text (the start of a long one), its full size when
  * known (null: unknown), and whether it is binary (then only its size is known). */
 type RunBody = { text: string | null; size: number | null; type: string; binary?: boolean; truncated?: boolean };
+const truncated = (flag: boolean | null | undefined, size: number | null | undefined) => flag ?? ((size ?? 0) > RUN_BODY_LIMIT);
 
 /** The boundary of a multipart body: from the first of `types` (a MIME type, a Content-Type
  * header) that names it; for a multipart type that does not, from the body's first delimiter
@@ -74,7 +78,7 @@ function bodyTexts(recorded: RecordedBody | null, recordedType: string, run: Run
   let left = sameBoundary(recorded?.text ?? "", recorded?.mimeType, recordedType), right = sameBoundary(runText, run.type);
   let pretty = !recorded?.truncated;
   // The run keeps the start of a long body: compare that much of both, as they are.
-  if (run.truncated || (run.size != null && run.size > RUN_BODY_LIMIT) || new TextEncoder().encode(right).length >= RUN_BODY_LIMIT) {
+  if (run.truncated ?? ((run.size ?? new TextEncoder().encode(right).length) >= RUN_BODY_LIMIT)) {
     pretty = false;
     if (left.length > right.length) left = left.slice(0, right.length);
   }
@@ -125,12 +129,12 @@ export function compareDocuments(recorded: Recorded, run: RunMessage, side: Side
     headers = [normalHeaders(withHost(recorded.request.headers, recordedAuthority(recorded.request.headers))), normalHeaders(withHost(sent.headers, sent.authority))];
     const binary = !!run.requestBodyBase64 && run.requestBody == null;
     const size = run.requestBodySize ?? (binary ? base64Bytes(run.requestBodyBase64!) : run.requestBody != null ? new TextEncoder().encode(run.requestBody).length : 0);
-    bodies = bodyTexts(recorded.request.body, headerValue(recorded.request.headers, "content-type"), { text: binary ? null : run.requestBody ?? null, size, type: headerValue(sent.headers, "content-type"), binary, truncated: !!run.requestBodyTruncated });
+    bodies = bodyTexts(recorded.request.body, headerValue(recorded.request.headers, "content-type"), { text: binary ? null : run.requestBody ?? null, size, type: headerValue(sent.headers, "content-type"), binary, truncated: run.requestBodyTruncated ?? undefined });
   } else {
     const head = splitHead(run.responseHeaders);
     heads = [`HTTP ${recorded.response.status}`, run.status ? `HTTP ${run.status}` : "no response"];
     headers = [normalHeaders(recorded.response.headers), normalHeaders(head.headers)];
-    bodies = bodyTexts(recorded.response.body, headerValue(recorded.response.headers, "content-type"), { text: run.responseBody, size: run.responseStats?.decodedBytes ?? null, type: headerValue(head.headers, "content-type") });
+    bodies = bodyTexts(recorded.response.body, headerValue(recorded.response.headers, "content-type"), { text: run.responseBody, size: run.responseImage?.size ?? run.responseStats?.decodedBytes ?? null, type: run.responseImage?.mimeType ?? headerValue(head.headers, "content-type"), binary: !!run.responseImage, truncated: run.responseBodyTruncated ?? undefined });
   }
   const left = toLines(heads[0], headers[0], bodies[0]), right = toLines(heads[1], headers[1], bodies[1]);
   // A changed date or cookie is expected; so is another Host with another base URL.
@@ -141,10 +145,10 @@ export function compareDocuments(recorded: Recorded, run: RunMessage, side: Side
 /** Percentage of nonblank response lines changed, relative to the longer normalized document. */
 export function responseDiffPercent(recorded: Recorded, run: RunMessage): number | null {
   const body = recorded.response.body;
-  if (!run.status || !recorded.response.status || body?.omitted || body?.truncated || body?.binary) return null;
+  if (!run.status || !recorded.response.status || run.responseImage || body?.omitted || body?.truncated || body?.binary) return null;
   const live = run.responseBody ?? "";
   const size = run.responseStats?.decodedBytes;
-  if ((!live && (size ?? body?.size ?? 0) > 0) || (size != null && size > RUN_BODY_LIMIT)
+  if ((!live && (size ?? body?.size ?? 0) > 0) || truncated(run.responseBodyTruncated, size)
       || looksBinary(live) || binaryType(body?.mimeType ?? headerValue(recorded.response.headers, "content-type"))
       || binaryType(headerValue(splitHead(run.responseHeaders).headers, "content-type"))) return null;
   const { lines } = compareDocuments(recorded, run, "response");

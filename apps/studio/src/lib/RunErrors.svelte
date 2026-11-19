@@ -5,7 +5,9 @@
   import type {Backend,RunError} from "./backend";
   let {errors,api,plan}:{errors:RunError[];api:Backend|null;plan:string|null}=$props();
   let picked=$state.raw<RunError>();
-  import {bodyFormat,prettyJson} from "./format-body";
+  import {prettyJson} from "./format-body";
+  import {headerValue} from "./recorded";
+  import {htmlPreview,responseViewFormat} from "./response-view";
   const current=$derived(picked);
   let view=$state<"request"|"response"|"html"|"json">("response");
   let baseline=$state.raw<Recorded|null>(null), recordingError=$state("");
@@ -19,21 +21,9 @@
     return ()=>{active=false;};
   });
   const diff=$derived(current && baseline && showDiff && (view==="request" || view==="response") ? compareDocuments(baseline,current,view) : null);
-  const format=$derived(current?.responseBody ? bodyFormat(current.responseBody,current.responseHeaders ?? "") : null);
+  const format=$derived(current?.responseBody ? responseViewFormat(current.responseBody,headerValue((current.responseHeaders ?? "").split(/\r?\n/),"content-type")) : null);
   const json=$derived.by(()=>{if(format!=="json")return null;try{return prettyJson(current!.responseBody!).text;}catch{return null;}});
   function modal(el:HTMLDialogElement){el.showModal();}
-  function htmlPreview(source:string){
-    // Parse into an inert template and render only static document content.
-    const template=document.createElement("template");
-    template.innerHTML=source;
-    const allowed=new Set("article section main header footer div span p br h1 h2 h3 h4 h5 h6 b strong i em small pre code blockquote ul ol li table thead tbody tfoot tr th td hr dl dt dd".split(" "));
-    template.content.querySelectorAll("script,style,template,iframe,object,noscript").forEach(n=>n.remove());
-    for(const el of Array.from(template.content.querySelectorAll("*")).reverse()){
-      if(!allowed.has(el.localName)){el.replaceWith(...el.childNodes);continue;}
-      for(const attr of Array.from(el.attributes))el.removeAttribute(attr.name);
-    }
-    return '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'"><style>body{font:14px system-ui;overflow-wrap:anywhere}pre{white-space:pre-wrap}table{border-collapse:collapse}td,th{padding:4px;border:1px solid #aaa}</style>'+template.innerHTML;
-  }
   const html=$derived(format==="html" && current?.responseBody ? htmlPreview(current.responseBody) : "");
 
   const clock=(at:number)=>new Date(at).toLocaleTimeString(undefined,{hour12:false,hour:"2-digit",minute:"2-digit",second:"2-digit",fractionalSecondDigits:3});

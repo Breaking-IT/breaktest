@@ -1,17 +1,20 @@
 <script lang="ts">
-  import { bodyFormat, layOutBody, type Laid } from './format-body';
+  import { bodyFormat, layOutBody, prettyJson, type Laid } from './format-body';
+  import { htmlPreview, responseViewFormat, type ResponseImage } from './response-view';
   import ResponseMenu from './ResponseMenu.svelte';
   import { bodySelection, menuHeadSelection, type ResponseActions, type ResponseSelection } from './response-actions';
   import { headerValue } from './recorded';
-  let { headers, body, label, actions, bodyTruncated = false }: {
+  let { headers, body, label, actions, bodyTruncated = false, response = false, image }: {
     headers: string | null; body: string | null | undefined; label: string;
     /** For a response: what right-clicking selected text offers (assertions, extractors). */
     actions?: ResponseActions;
     /** The body shown is only the start of the body. */
     bodyTruncated?: boolean;
+    response?: boolean;
+    image?: ResponseImage | null;
   } = $props();
   let formatted = $state<{ text: string; laid: Laid | null } | null>(null), pretty = $state(false), busy = $state(false), error = $state('');
-  const format = $derived(body ? bodyFormat(body, headers ?? '') : null);
+  const format = $derived(!response && body ? bodyFormat(body, headers ?? '') : null);
   async function toggle() {
     if (pretty) { pretty = false; return; }
     busy = true; error = '';
@@ -21,7 +24,18 @@
   }
 
   const headText = $derived(headers?.trimEnd() || '');
-  const bodyText = $derived(pretty ? formatted?.text ?? '' : body || '');
+  const contentType = $derived(headerValue(headText.split(/\r?\n/), 'content-type'));
+  const responseFormat = $derived(response && !image && body ? responseViewFormat(body, contentType) : null);
+  let view = $state<'text' | 'html' | 'json'>('text');
+  let imageFailed = $state(false);
+  const viewOption = $derived(responseFormat === 'json' && bodyTruncated ? null : responseFormat);
+  const renderedHtml = $derived(view === 'html' && body ? htmlPreview(body) : '');
+  const json = $derived.by(() => {
+    if (view !== 'json' || !body) return null;
+    try { return prettyJson(body); } catch { return null; }
+  });
+  const imageSrc = $derived(image?.base64 && /^image\/[a-z0-9.+-]+$/i.test(image.mimeType) ? `data:${image.mimeType};base64,${image.base64}` : null);
+  const bodyText = $derived(json?.text ?? (pretty ? formatted?.text ?? '' : body || ''));
   let headPre = $state<HTMLPreElement>(), bodyPre = $state<HTMLPreElement>();
   let menu = $state<{ x: number; y: number; selection: ResponseSelection | { part: 'headerName'; name: string } | null; text: string; why?: string } | null>(null);
 
@@ -63,9 +77,8 @@
     } else {
       if (!body) return;
       text = bodyText.slice(start, end);
-      const contentType = headerValue(headText.split(/\r?\n/), 'content-type');
       // What the selection is in the body as received: checks and extractors work on that.
-      selection = bodySelection(bodyText, body, pretty ? formatted?.laid ?? null : null, start, end, contentType, bodyTruncated);
+      selection = bodySelection(bodyText, body, json ?? (pretty ? formatted?.laid ?? null : null), start, end, contentType, bodyTruncated);
       if (!selection) why = 'Only layout is selected.';
     }
     event.preventDefault();
@@ -75,10 +88,32 @@
 <section aria-label={label} oncontextmenu={contextMenu}>
   <h5>Headers</h5>
   <pre bind:this={headPre}>{headText || 'No headers captured.'}</pre>
-  <div class="heading"><h5>Body</h5><button class="ghost" disabled={!body || !format || busy} aria-pressed={pretty} onclick={toggle} title={format ? 'Format the displayed body without changing the recorded data' : 'Supports JSON, HTML, JavaScript, CSS and form data'}>{busy ? 'Formatting…' : pretty ? 'Show raw' : 'Pretty print'}</button></div>
+  <div class="heading">
+    <h5>Body</h5>
+    {#if viewOption}
+      {#if view === 'text'}
+        <button class="ghost" onclick={() => { if (viewOption) view = viewOption; }}>{viewOption === 'html' ? 'HTML View' : 'JSON View'}</button>
+      {:else}
+        <button class="ghost" onclick={() => view = 'text'}>Text View</button>
+      {/if}
+    {:else if format}
+      <button class="ghost" disabled={busy} aria-pressed={pretty} onclick={toggle}>{busy ? 'Formatting…' : pretty ? 'Show raw' : 'Pretty print'}</button>
+    {/if}
+  </div>
   {#if error}<p role="alert">{error}</p>{/if}
-  <pre class="body" bind:this={bodyPre}>{bodyText || 'No body captured.'}</pre>
-  {#if actions}<p class="hint dim">Select text in a header or the body and right-click to add an assertion or an extractor.</p>{/if}
+  {#if image}
+    {#if imageSrc && !imageFailed}
+      <img class="image" src={imageSrc} alt="Response body" onerror={() => imageFailed = true} />
+    {:else}
+      <p class="hint">{imageFailed ? 'The captured image could not be displayed.' : 'No image data captured.'}</p>
+    {/if}
+  {:else if renderedHtml}
+    <iframe title="HTML response" sandbox="" srcdoc={renderedHtml}></iframe>
+  {:else}
+    {#if view === 'json' && !json}<p role="alert">This JSON could not be formatted.</p>{/if}
+    <pre class="body" bind:this={bodyPre}>{bodyText || 'No body captured.'}</pre>
+  {/if}
+  {#if actions}<p class="hint dim">Select text {image || renderedHtml ? 'in a header' : 'in a header or the body'} and right-click to add an assertion or an extractor.</p>{/if}
 </section>
 {#if menu && actions}<ResponseMenu {...menu} {actions} onClose={() => (menu = null)} />{/if}
 <style>
@@ -87,6 +122,8 @@
   button { font-size:12px; }
   pre { white-space:pre-wrap; overflow-wrap:anywhere; font:12px/1.6 var(--mono); margin:0; padding:12px; border:1px solid var(--line); border-radius:6px; background:var(--bg); user-select:text; -webkit-user-select:text; }
   .body { background:color-mix(in srgb,var(--accent) 4%,var(--bg)); }
+  .image { display:block; max-width:100%; max-height:55vh; object-fit:contain; }
+  iframe { display:block; width:100%; height:35vh; border:1px solid var(--line); border-radius:6px; background:white; }
   p { color:var(--warn); font-size:12px; }
   p.hint { color:var(--dim); font-size:11px; margin:6px 0 0; }
 </style>

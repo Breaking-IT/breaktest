@@ -58,14 +58,17 @@ export type Sample = {
   requestHeaders: string | null;
   responseHeaders: string | null;
   responseBody: string | null;
+  /** Validation runs: captured image bytes and their MIME type. */
+  responseImage?: import('./response-view.ts').ResponseImage | null;
+  responseBodyTruncated?: boolean | null;
   requestBody?: string | null;
   /** Validation runs: the request method as sent. */
   method?: string | null;
   /** Validation runs: size in bytes of the request body as sent (absent without a body). */
   requestBodySize?: number | null;
-  /** Validation runs: `requestBody` holds only the first 64 KiB of a larger body. */
+  /** Whether the event lacks the end of the request body. */
   requestBodyTruncated?: boolean | null;
-  /** Validation runs: a body that is not UTF-8 text, as base64 (first 64 KiB); `requestBody` is then null. */
+  /** Validation runs: a binary request body as base64. */
   requestBodyBase64?: string | null;
   protocol?: string | null;
   /** The `id` of the request (the wire name stays `rec`): its recording is in the store beside the plan. */

@@ -15,7 +15,7 @@ pub const HARD_BYTES: usize = 96 * 1024 * 1024;
 /// What Studio's Results panel is sent at most (its bridge reads lines up to 8 MiB).
 pub const STUDIO_BYTES: usize = 6 * 1024 * 1024;
 
-const DETAIL: [&str; 5] = ["requestHeaders", "responseHeaders", "responseBody", "requestBody", "variables"];
+const DETAIL: [&str; 7] = ["requestHeaders", "responseHeaders", "responseBody", "responseImage", "requestBody", "requestBodyBase64", "variables"];
 
 fn cut(text: &str, max: usize) -> (&str, bool) {
     if text.len() <= max {
@@ -52,6 +52,9 @@ pub fn cap_fields(event: &mut Value) -> usize {
                 let (kept, _) = cut(text, FIELD_CAP);
                 *text = kept.to_owned();
                 cut_fields.push(json!({"field":name,"bytes":total}));
+                if name == "responseBody" || name == "requestBody" {
+                    fields.insert(format!("{name}Truncated"), true.into());
+                }
             }
         }
         if !cut_fields.is_empty() {
