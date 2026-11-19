@@ -133,6 +133,7 @@ pub struct Recorder {
     pub studio_details: bool,
     pub recent_errors: std::collections::VecDeque<serde_json::Value>,
     pub window: Option<std::collections::HashMap<(Kind, String, Option<String>), Window>>,
+    pub(crate) on_first_request: Option<Box<dyn FnOnce(&mut Recorder) + Send>>,
     /// The plan has a `retry`: results carry their attempt, and `report: last` holds them.
     pub retry: bool,
     /// Variables per request, for a validation run that prints events; empty otherwise.
@@ -159,7 +160,7 @@ fn micros_per_tick(precision: MetricsPrecision) -> u64 {
 
 impl Recorder {
     pub fn new(progress: std::sync::Arc<Progress>, trace: bool, precision: MetricsPrecision) -> Recorder {
-        Recorder { origin: std::time::Instant::now(), precision, entries: IndexMap::new(), script_errors: 0, interrupted: 0, progress, trace, rows: None, csv: None, json: false, studio_details: false, recent_errors: Default::default(), window: None, retry: false, inspect: Default::default() }
+        Recorder { origin: std::time::Instant::now(), precision, entries: IndexMap::new(), script_errors: 0, interrupted: 0, progress, trace, rows: None, csv: None, json: false, studio_details: false, recent_errors: Default::default(), on_first_request: None, window: None, retry: false, inspect: Default::default() }
     }
 
     pub(crate) fn flush_studio_points(&mut self) {
@@ -182,6 +183,7 @@ impl Recorder {
     }
 
     pub fn record(&mut self, sample: &Sample) {
+        let end = std::time::SystemTime::now();
         let mut attempt = None;
         // Only plans with a `retry` look for the attempt a result belongs to.
         if self.retry
@@ -189,15 +191,15 @@ impl Recorder {
         {
             attempt = Some(current.number);
             if let Some(holder) = current.holder() {
-                holder.hold(self.keep(sample, current.number));
+                holder.hold(self.keep(sample, current.number, end));
                 return;
             }
         }
-        self.write(sample, std::time::SystemTime::now(), attempt, None);
+        self.write(sample, end, attempt, None);
     }
 
     /// An owned copy of a result whose attempt may still be dropped (`report: last`).
-    fn keep(&self, sample: &Sample, attempt: u32) -> Kept {
+    fn keep(&self, sample: &Sample, attempt: u32, end: std::time::SystemTime) -> Kept {
         Kept {
             recording_id: sample.recording_id.map(str::to_owned),
             transaction_id: sample.transaction_id.map(str::to_owned),
@@ -224,7 +226,7 @@ impl Recorder {
                 request_body: d.request_body.map(str::to_owned),
                 protocol: d.protocol.to_owned(),
             }),
-            end: std::time::SystemTime::now(),
+            end,
             attempt,
             event: (self.trace && self.json).then(|| self.event(sample, Some(attempt)).to_string()),
         }
@@ -327,12 +329,15 @@ impl Recorder {
                 attempt,
             });
         }
-        if sample.kind == Kind::Request {
-            self.progress.requests.fetch_add(1, Ordering::Relaxed);
+        let first_request = if sample.kind == Kind::Request {
+            let previous = self.progress.requests.fetch_add(1, Ordering::Relaxed);
             if !sample.ok {
                 self.progress.errors.fetch_add(1, Ordering::Relaxed);
             }
-        }
+            previous == 0
+        } else {
+            false
+        };
         let end_ms = || end.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
         if self.studio_details && sample.kind == Kind::Request && !sample.ok {
             let mut error = self.event(sample, attempt);
@@ -348,6 +353,7 @@ impl Recorder {
             let us = ticks * micros_per_tick(self.precision);
             if self.studio_details {
                 if entry.points.len() == 128 { entry.points.pop_front(); }
+                // Scatter points keep their completion time even when a retry delays publication.
                 entry.points.push_back((end_ms(), us, sample.ok));
             }
             entry.min_us = if entry.count == 0 { us } else { entry.min_us.min(us) };
@@ -395,6 +401,9 @@ impl Recorder {
             let reason = sample.error.unwrap_or("failed");
             let reason = reason.split('\n').next().unwrap_or(reason);
             *stats.reasons.entry(reason.to_owned()).or_insert(0) += 1;
+        }
+        if first_request && let Some(publish) = self.on_first_request.take() {
+            publish(self);
         }
     }
 
@@ -656,6 +665,25 @@ mod timing_tests {
 #[cfg(test)]
 mod attempt_tests {
     use super::*;
+
+    #[test]
+    fn scatter_points_keep_request_and_transaction_completion_times() {
+        let mut recorder = Recorder::new(Default::default(), false, MetricsPrecision::Microseconds);
+        recorder.studio_details = true;
+        recorder.window = Some(Default::default());
+        let completed = std::time::UNIX_EPOCH + Duration::from_millis(1234);
+        for kind in [Kind::Request, Kind::Transaction] {
+            let sample = Sample { recording_id: None, flow: None, transaction_id: None,
+                transaction_started: None, response_stats: None, source_path: None,
+                kind, name: "pay", ok: true, elapsed: Duration::from_millis(40),
+                latency: Duration::ZERO, connect: None, sent: 0, received: 0,
+                status: 200, error: None, parent: None, detail: None };
+            let held = recorder.keep(&sample, 2, completed);
+            recorder.write_kept(&held);
+            let window = &recorder.window.as_ref().unwrap()[&(kind, "pay".into(), None)];
+            assert_eq!(window.points.front(), Some(&(1234, 40_000, true)));
+        }
+    }
 
     #[test]
     fn sample_events_carry_the_attempt_only_inside_a_retry() {

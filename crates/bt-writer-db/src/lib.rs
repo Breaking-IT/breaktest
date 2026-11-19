@@ -3,10 +3,10 @@
 //! numbered batches with a watermark that tells the store which seconds are complete.
 //!
 //! Rows are encoded on the worker thread that produced them ([`Rows`]). Once a second every
-//! worker hands its rows over; one writer thread ([`Writer`]) joins them and sends them.
+//! worker hands its rows to the [`Writer`], which batches them across the configured sources.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel, Sender as Queue};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -21,12 +21,31 @@ pub struct Config {
     /// Base URL of the store, for example `http://localhost:8099`.
     pub url: String,
     pub run_id: String,
-    /// The producer token of this run.
+    /// One to four comma-separated producer tokens assigned to this generator.
     pub token: String,
     pub location: String,
     pub node_name: String,
-    /// Store the response body of failed requests, not only their headers.
+    /// Store diagnostic rows for failed requests. Counts always include failures.
+    pub error_details: bool,
+    /// Include failed response bodies in diagnostic rows.
     pub response_bodies: bool,
+    /// Memory the writer may hold for rows not yet delivered. A store that stays slower than
+    /// the load for longer than this fails the run (default 1 GiB, see [`DEFAULT_QUEUE_BYTES`]).
+    pub queue_bytes: usize,
+}
+
+/// Default for [`Config::queue_bytes`].
+pub const DEFAULT_QUEUE_BYTES: usize = 1024 * 1024 * 1024;
+
+fn lane_tokens(value: &str) -> Result<Vec<&str>, String> {
+    let mut tokens = Vec::new();
+    for token in value.split(',').map(str::trim) {
+        if token.is_empty() || tokens.contains(&token) || tokens.len() == 4 {
+            return Err("expected one to four distinct, nonempty BreakTest DB producer tokens".into());
+        }
+        tokens.push(token);
+    }
+    Ok(tokens)
 }
 
 pub fn pg_micros(time: SystemTime) -> i64 {
@@ -95,7 +114,8 @@ pub struct ErrorDetail<'a> {
     pub request_headers: &'a str,
     pub response_headers: &'a str,
     pub response_body: Option<&'a str>,
-    /// Not stored; for showing the exchange in the Studio.
+    /// Stored after the request headers in the same column, separated by a blank line as in a
+    /// raw HTTP request (the table has no body column). Only when error details are recorded.
     pub request_body: Option<&'a str>,
     pub protocol: &'a str,
 }
@@ -119,6 +139,7 @@ pub struct Rows {
     run_id: Vec<u8>,
     location: Vec<u8>,
     node: Vec<u8>,
+    error_details: bool,
     response_bodies: bool,
     requests: Vec<u8>,
     transactions: Vec<u8>,
@@ -148,13 +169,22 @@ impl Rows {
             run_id: config.run_id.clone().into_bytes(),
             location: config.location.clone().into_bytes(),
             node: config.node_name.clone().into_bytes(),
-            response_bodies: config.response_bodies,
+            error_details: config.error_details,
+            response_bodies: config.error_details && config.response_bodies,
             requests: Vec::new(),
             transactions: Vec::new(),
             errors: Vec::new(),
             precision,
             clock: 0,
         }
+    }
+
+    pub fn records_errors(&self) -> bool {
+        self.error_details
+    }
+
+    pub fn records_response_bodies(&self) -> bool {
+        self.response_bodies
     }
 
     fn time(&mut self, at: SystemTime) -> i64 {
@@ -187,7 +217,7 @@ impl Rows {
         int32(out, millis(row.latency));
         int32(out, millis(row.elapsed));
 
-        let Some(error) = error else { return };
+        let Some(error) = error.filter(|_| self.error_details) else { return };
         // `requests_error`: time, run_id, location, node_name, transaction_name, sampler_name,
         // response_code, response_time, connection_time, url, assertions, response_message,
         // request_headers, response_headers, response_data, id.
@@ -211,7 +241,13 @@ impl Rows {
         text(out, error.url.as_bytes());
         text(out, error.assertions.as_bytes());
         text(out, error.message.as_bytes());
-        text(out, error.request_headers.as_bytes());
+        match error.request_body.filter(|body| !body.is_empty()) {
+            Some(body) => {
+                let gap = if error.request_headers.ends_with('\n') { "\n" } else { "\n\n" };
+                text(out, format!("{}{gap}{body}", error.request_headers).as_bytes());
+            }
+            None => text(out, error.request_headers.as_bytes()),
+        }
         text(out, error.response_headers.as_bytes());
         match error.response_body {
             Some(body) if self.response_bodies => text(out, body.as_bytes()),
@@ -240,9 +276,14 @@ impl Rows {
     /// Hands over everything recorded so far. Future rows have a time at or after
     /// the returned `before_us`.
     pub fn take(&mut self) -> Chunk {
-        let before_us = self.time(SystemTime::now()) + self.precision.step_us();
-        self.clock = before_us;
-        Chunk { requests: std::mem::take(&mut self.requests), transactions: std::mem::take(&mut self.transactions), errors: std::mem::take(&mut self.errors), before_us }
+        self.clock = self.time(SystemTime::now()) + self.precision.step_us();
+        self.take_pending()
+    }
+
+    /// Hands over the current rows without advancing past the completion times already seen.
+    /// A retry may release more completed samples immediately after the first one.
+    pub fn take_pending(&mut self) -> Chunk {
+        Chunk { requests: std::mem::take(&mut self.requests), transactions: std::mem::take(&mut self.transactions), errors: std::mem::take(&mut self.errors), before_us: self.clock }
     }
 }
 
@@ -276,7 +317,7 @@ pub struct Totals {
 /// this, a stand-alone run does it itself.
 pub fn create_run(url: &str, admin_token: &str, run_id: &str, producer_token: &str) -> Result<(), String> {
     let agent = agent();
-    let body = serde_json::json!({ "run_id": run_id, "origin_us": pg_micros(SystemTime::now()), "source_tokens": [producer_token], "block_seconds": 10 });
+    let body = serde_json::json!({ "run_id": run_id, "origin_us": pg_micros(SystemTime::now()), "source_tokens": lane_tokens(producer_token)?, "block_seconds": 10 });
     let response = agent
         .post(format!("{}/runs/create", url.trim_end_matches('/')))
         .header("Authorization", format!("Bearer {admin_token}"))
@@ -305,6 +346,7 @@ struct Lane {
     watermark: i64,
     precision: TimestampPrecision,
     totals: Totals,
+    state: Arc<State>,
 }
 
 impl Lane {
@@ -328,12 +370,12 @@ impl Lane {
             return Err(format!("BreakTest DB refused this run or token: {status} {}", text.trim()));
         }
         let reply: serde_json::Value = serde_json::from_str(&text).map_err(|_| "BreakTest DB sent an unreadable reply to hello".to_owned())?;
-        if reply["sealed"].as_bool() == Some(true) {
+        if reply["sealed"].as_bool().ok_or("invalid sealed flag in BreakTest DB hello")? {
             return Err(format!("run `{}` is already finished in BreakTest DB", self.config.run_id));
         }
-        self.incarnation = reply["incarnation"].as_str().map(str::to_owned).unwrap_or_else(|| reply["incarnation"].to_string());
-        self.sequence = reply["accepted_sequence"].as_u64().unwrap_or(0);
-        Ok(reply["checkpoint_sequence"].as_u64().unwrap_or(0))
+        self.incarnation = reply["incarnation"].as_str().filter(|s| !s.is_empty()).ok_or("missing incarnation in BreakTest DB hello")?.to_owned();
+        self.sequence = reply["accepted_sequence"].as_u64().ok_or("missing accepted sequence in BreakTest DB hello")?;
+        reply["checkpoint_sequence"].as_u64().ok_or_else(|| "missing checkpoint sequence in BreakTest DB hello".into())
     }
 
     /// Sends one request until the store acknowledges `sequence`. The same bytes and the same
@@ -354,14 +396,18 @@ impl Lane {
             if path == "/ingest/batch" {
                 request = request.header("Content-Encoding", "zstd");
             }
-            if let Some(watermark) = watermark {
+            if let Some(watermark) = watermark.filter(|_| path == "/ingest/batch") {
                 request = request.header("X-Watermark-Us", watermark.to_string());
             }
-            match request.send(body) {
+            let response = request.send(body).and_then(|response| {
+                let status = response.status().as_u16();
+                let text = response.into_body().read_to_string()?;
+                Ok((status, text))
+            });
+            match response {
+                // A connection lost while reading the acknowledgement is ambiguous too.
                 Err(e) => last = e.to_string(),
-                Ok(response) => {
-                    let status = response.status().as_u16();
-                    let text = response.into_body().read_to_string().unwrap_or_default();
+                Ok((status, text)) => {
                     match status {
                         200 => {
                             let reply: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
@@ -375,21 +421,34 @@ impl Lane {
                                 }
                                 self.watermark = wanted;
                             }
+                            if path == "/finish" && reply["finished"] != true {
+                                return Err("BreakTest DB did not acknowledge the finish barrier".into());
+                            }
+                            self.sequence = sequence;
+                            self.state.progress(if path == "/finish" { "finish_ack" } else { "batch_ack" });
                             return Ok(());
                         }
                         409 => {
                             // The store restarted or lost track of this source: register again
                             // and continue from what it has.
                             let before = self.incarnation.clone();
-                            let covered = self.hello()?;
-                            if before != self.incarnation {
-                                if sequence <= covered {
-                                    return Ok(());
+                            let checkpoint = self.hello()?;
+                            let changed = before != self.incarnation;
+                            // A new incarnation only keeps what its checkpoint covers. The same
+                            // one may already hold this batch whose ack we lost (duplicate).
+                            let covered = if changed { checkpoint } else { self.sequence };
+                            if path == "/ingest/batch" && sequence <= covered {
+                                // Sequence coverage proves the rows survived. Re-acknowledge
+                                // the separate watermark promise.
+                                if let Some(wanted) = watermark {
+                                    self.advance(wanted)?;
                                 }
-                                sequence = if path == "/ingest/batch" { self.sequence + 1 } else { self.sequence };
-                            } else {
-                                last = format!("409 {}", text.trim());
+                                return Ok(());
                             }
+                            if !changed {
+                                return Err(format!("BreakTest DB rejected sequence {sequence}: 409 {}", text.trim()));
+                            }
+                            sequence = if path == "/ingest/batch" { self.sequence + 1 } else { self.sequence };
                         }
                         429 | 500..=599 => last = format!("{status} {}", text.trim()),
                         _ => return Err(format!("BreakTest DB rejected sequence {sequence}: {status} {}", text.chars().take(256).collect::<String>())),
@@ -403,29 +462,15 @@ impl Lane {
         Err(format!("BreakTest DB did not accept sequence {sequence} within 60 s: {last}"))
     }
 
-    /// Sends the rows of one flush as one or more batches; the last one carries the watermark.
-    fn send(&mut self, parts: Vec<(&'static str, Vec<u8>)>, watermark: Option<i64>) -> Result<(), String> {
+    fn advance(&mut self, watermark: i64) -> Result<(), String> {
+        let body = serde_json::json!({ "before_us": watermark }).to_string();
+        self.post("/watermark", body.as_bytes(), "application/json", self.sequence, Some(watermark))
+    }
+
+    fn send(&mut self, groups: Vec<Vec<Part>>, watermark: Option<i64>) -> Result<(), String> {
         let watermark = watermark.filter(|w| *w > self.watermark);
-        let pieces = split(parts);
-        if pieces.is_empty() {
-            // Nothing to send, but the store still needs to know these seconds are complete.
-            if let Some(watermark) = watermark {
-                let body = serde_json::json!({ "before_us": watermark }).to_string();
-                self.post("/watermark", body.as_bytes(), "application/json", self.sequence, None)?;
-                self.watermark = watermark;
-            }
-            return Ok(());
-        }
-        let mut groups: Vec<Vec<(&'static str, Vec<u8>)>> = vec![Vec::new()];
-        let mut size = 128;
-        for piece in pieces {
-            let charge = piece.1.len() + 160;
-            if size + charge > MAX_BATCH_BYTES && !groups.last().unwrap().is_empty() {
-                groups.push(Vec::new());
-                size = 128;
-            }
-            size += charge;
-            groups.last_mut().unwrap().push(piece);
+        if groups.is_empty() && let Some(wanted) = watermark {
+            self.advance(wanted)?;
         }
         let count = groups.len();
         for (index, group) in groups.into_iter().enumerate() {
@@ -439,11 +484,13 @@ impl Lane {
                 raw.extend_from_slice(b"\r\n");
             }
             raw.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+            if raw.len() > MAX_BATCH_BYTES {
+                return Err("a BreakTest DB row exceeds the decoded batch limit of 4 MiB".into());
+            }
             let body = compress(&raw)?;
             let barrier = if index + 1 == count { watermark } else { None };
             let sequence = self.sequence + 1;
             self.post("/ingest/batch", &body, &format!("multipart/mixed; boundary={boundary}"), sequence, barrier)?;
-            self.sequence = self.sequence.max(sequence);
             self.totals.batches += 1;
             self.totals.wire_bytes += body.len() as u64;
         }
@@ -468,19 +515,42 @@ fn compress(raw: &[u8]) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+type Part = (&'static str, Vec<u8>);
+
+/// Leave room for each MIME header and COPY envelope and the closing boundary.
+fn batches(parts: Vec<Part>) -> Vec<Vec<Part>> {
+    let mut groups = Vec::new();
+    let mut group = Vec::new();
+    let mut size = 128;
+    for piece in split(parts) {
+        let charge = piece.1.len() + 256;
+        if size + charge > MAX_BATCH_BYTES && !group.is_empty() {
+            groups.push(std::mem::take(&mut group));
+            size = 128;
+        }
+        size += charge;
+        group.push(piece);
+    }
+    if !group.is_empty() {
+        groups.push(group);
+    }
+    groups
+}
+
 /// Cuts tables that are too large for one batch into pieces at row boundaries.
-fn split(parts: Vec<(&'static str, Vec<u8>)>) -> Vec<(&'static str, Vec<u8>)> {
+fn split(parts: Vec<Part>) -> Vec<Part> {
     let cap = MAX_BATCH_BYTES - 1024;
     let mut pieces = Vec::new();
     for (table, rows) in parts {
         if rows.is_empty() {
             continue;
         }
-        if rows.len() <= cap {
+        if rows.len() <= cap && table != "requests_raw" {
             pieces.push((table, rows));
             continue;
         }
         let mut start = 0;
+        let mut part_rows = 0;
         let mut at = 0;
         while at < rows.len() {
             let row_start = at;
@@ -490,81 +560,191 @@ fn split(parts: Vec<(&'static str, Vec<u8>)>) -> Vec<(&'static str, Vec<u8>)> {
                 let length = i32::from_be_bytes([rows[at], rows[at + 1], rows[at + 2], rows[at + 3]]);
                 at += 4 + length.max(0) as usize;
             }
-            if at - start > cap && row_start > start {
+            if row_start > start && (at - start > cap || (table == "requests_raw" && part_rows == 20_000)) {
                 pieces.push((table, rows[start..row_start].to_vec()));
                 start = row_start;
+                part_rows = 0;
             }
+            part_rows += 1;
         }
-        pieces.push((table, rows[start..].to_vec()));
+        if start == 0 {
+            pieces.push((table, rows));
+        } else {
+            pieces.push((table, rows[start..].to_vec()));
+        }
     }
     pieces
 }
 
+struct State {
+    /// Byte budget of the queue; the only bound on it, so a send never blocks a worker.
+    limit: usize,
+    stop: Arc<AtomicBool>,
+    queued: AtomicUsize,
+    failure: Mutex<Option<String>>,
+    shutdown_progress: Mutex<Option<u64>>,
+}
+
+impl State {
+    fn new(stop: Arc<AtomicBool>, limit: usize) -> Self {
+        Self { limit, stop, queued: AtomicUsize::new(0), failure: Mutex::new(None), shutdown_progress: Mutex::new(None) }
+    }
+
+    fn fail(&self, reason: &str) {
+        let mut failure = self.failure.lock().unwrap();
+        if failure.is_none() {
+            eprintln!("BREAKTEST_DB_FAILED: {reason}");
+            *failure = Some(reason.to_owned());
+            self.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn progress(&self, phase: &str) {
+        let mut progress = self.shutdown_progress.lock().unwrap();
+        if let Some(value) = progress.as_mut() {
+            *value += 1;
+            eprintln!("BREAKTEST_DB_SHUTDOWN phase={phase} progress={value}");
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Sender {
+    queue: Queue<Message>,
+    state: Arc<State>,
+}
+
+impl Message {
+    fn charge(&self) -> usize {
+        std::mem::size_of::<Self>() + match self {
+            Message::Rows { chunk, .. } => chunk.requests.capacity() + chunk.transactions.capacity() + chunk.errors.capacity(),
+            Message::Users { .. } => 0,
+        }
+    }
+}
+
+impl Sender {
+    /// A stalled database must neither block a load worker nor silently lose samples.
+    pub fn send(&self, message: Message) -> Result<(), String> {
+        let charge = message.charge();
+        let reserved = self.state.queued.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            n.checked_add(charge).filter(|&n| n <= self.state.limit)
+        });
+        if reserved.is_ok() {
+            if self.queue.send(message).is_ok() {
+                return Ok(());
+            }
+            self.state.queued.fetch_sub(charge, Ordering::Relaxed);
+        }
+        let reason = "BreakTest DB writer queue is full or closed; run incomplete";
+        self.state.fail(reason);
+        Err(reason.into())
+    }
+}
+
 /// The writer thread and the way to feed it.
 pub struct Writer {
-    sender: Sender<Message>,
+    sender: Sender,
     handle: std::thread::JoinHandle<Result<Totals, String>>,
-    failure: Arc<Mutex<Option<String>>>,
 }
 
 impl Writer {
-    /// Registers with the store and starts the writer thread. `workers` is the number of
-    /// worker threads that will hand over rows. When the store stops accepting data, `stop`
-    /// is set so the run ends instead of producing results that go nowhere.
+    /// Register every source before the engine starts its workers. A terminal
+    /// delivery error sets `stop` and prevents a successful final barrier.
     pub fn start(config: Config, workers: usize, stop: Arc<AtomicBool>) -> Result<Writer, String> {
         Self::start_with_precision(config, workers, stop, TimestampPrecision::default())
     }
 
     pub fn start_with_precision(config: Config, workers: usize, stop: Arc<AtomicBool>, precision: TimestampPrecision) -> Result<Writer, String> {
-        let mut lane = Lane { agent: agent(), config, incarnation: String::new(), sequence: 0, watermark: i64::MIN, precision, totals: Totals::default() };
-        lane.hello()?;
-        let (sender, receiver) = channel();
-        let failure = Arc::new(Mutex::new(None));
-        let noted = failure.clone();
+        let state = Arc::new(State::new(stop, config.queue_bytes));
+        let mut lanes = Vec::new();
+        for token in lane_tokens(&config.token)? {
+            let config = Config { token: token.to_owned(), ..config.clone() };
+            let mut lane = Lane { agent: agent(), config, incarnation: String::new(), sequence: 0, watermark: i64::MIN, precision, totals: Totals::default(), state: state.clone() };
+            lane.hello()?;
+            lanes.push(lane);
+        }
+        let (queue, receiver) = channel();
+        let sender = Sender { queue, state: state.clone() };
         let handle = std::thread::Builder::new()
             .name("bt-db-writer".into())
             .spawn(move || {
-                let result = pump(&mut lane, receiver, workers);
+                let result = pump(&mut lanes, receiver, workers, &state);
                 if let Err(message) = &result {
-                    eprintln!("BREAKTEST_DB_FAILED: {message}");
-                    *noted.lock().unwrap() = Some(message.clone());
-                    stop.store(true, Ordering::Relaxed);
+                    state.fail(message);
                 }
                 result
             })
             .map_err(|e| e.to_string())?;
-        Ok(Writer { sender, handle, failure })
+        Ok(Writer { sender, handle })
     }
 
-    pub fn sender(&self) -> Sender<Message> {
+    pub fn sender(&self) -> Sender {
         self.sender.clone()
     }
 
     pub fn failed(&self) -> Option<String> {
-        self.failure.lock().unwrap().clone()
+        self.sender.state.failure.lock().unwrap().clone()
     }
 
-    /// Waits until everything is sent and the final barrier is acknowledged.
+    /// Waits until everything is sent and every source acknowledges its final barrier.
     pub fn finish(self) -> Result<Totals, String> {
+        *self.sender.state.shutdown_progress.lock().unwrap() = Some(0);
+        self.sender.state.progress("teardown");
         drop(self.sender);
         self.handle.join().map_err(|_| "the BreakTest DB writer thread failed".to_owned())?
     }
 }
 
-fn pump(lane: &mut Lane, receiver: Receiver<Message>, workers: usize) -> Result<Totals, String> {
+fn flush(lanes: &mut [Lane], next: &mut usize, parts: Vec<Part>, watermark: Option<i64>) -> Result<(), String> {
+    let groups = batches(parts);
+    if lanes.len() == 1 {
+        return lanes[0].send(groups, watermark);
+    }
+    let mut assigned = vec![Vec::new(); lanes.len()];
+    for group in groups {
+        assigned[*next].push(group);
+        *next = (*next + 1) % lanes.len();
+    }
+    // One ordered stream per source. Idle lanes must also advance for the store
+    // to certify a second across all sources.
+    std::thread::scope(|scope| {
+        let sends: Vec<_> = lanes.iter_mut().zip(assigned)
+            .map(|(lane, groups)| scope.spawn(move || lane.send(groups, watermark)))
+            .collect();
+        for send in sends {
+            send.join().map_err(|_| "BreakTest DB lane thread failed")??;
+        }
+        Ok(())
+    })
+}
+
+fn pump(lanes: &mut [Lane], receiver: Receiver<Message>, workers: usize, state: &State) -> Result<Totals, String> {
+    let mut next_lane = 0;
+    let mut buffered = 0;
+    let mut request_rows = 0;
     let mut requests = Vec::new();
     let mut transactions = Vec::new();
     let mut errors = Vec::new();
     let mut users = Vec::new();
+    let mut last_runtime_sample = None;
     // Per worker: the time before which it will send nothing more; `None` until it reported.
     let mut promised: Vec<Option<i64>> = vec![None; workers];
     let mut finished = vec![false; workers];
     let mut next_flush = Instant::now() + Duration::from_secs(1);
     let mut open = true;
     while open {
-        match receiver.recv_timeout(next_flush.saturating_duration_since(Instant::now())) {
+        let received = receiver.recv_timeout(next_flush.saturating_duration_since(Instant::now()));
+        if let Some(reason) = state.failure.lock().unwrap().as_ref() {
+            return Err(reason.clone());
+        }
+        if let Ok(message) = &received {
+            buffered += message.charge();
+        }
+        let had_requests = request_rows != 0;
+        match received {
             Ok(Message::Rows { worker, chunk, last }) => {
-                lane.totals.request_rows += count_rows(&chunk.requests);
+                request_rows += count_rows(&chunk.requests);
                 requests.extend_from_slice(&chunk.requests);
                 transactions.extend_from_slice(&chunk.transactions);
                 errors.extend_from_slice(&chunk.errors);
@@ -575,10 +755,11 @@ fn pump(lane: &mut Lane, receiver: Receiver<Message>, workers: usize) -> Result<
                 // `virtual_users`: time, run_id, location, node_name, active, started, finished.
                 users.extend_from_slice(&7i16.to_be_bytes());
                 // Never older than what the store was already told is complete.
-                int64(&mut users, lane.precision.time(at).max(lane.watermark));
-                text(&mut users, lane.config.run_id.as_bytes());
-                text(&mut users, lane.config.location.as_bytes());
-                text(&mut users, lane.config.node_name.as_bytes());
+                let time = lanes[0].precision.time(at).max(lanes[0].watermark);
+                int64(&mut users, time);
+                text(&mut users, lanes[0].config.run_id.as_bytes());
+                text(&mut users, lanes[0].config.location.as_bytes());
+                text(&mut users, lanes[0].config.node_name.as_bytes());
                 int32(&mut users, active);
                 int32(&mut users, started);
                 int32(&mut users, finished);
@@ -586,25 +767,84 @@ fn pump(lane: &mut Lane, receiver: Receiver<Message>, workers: usize) -> Result<
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => open = false,
         }
-        if open && Instant::now() < next_flush {
+        let first_requests = !had_requests && request_rows != 0;
+        let now = Instant::now();
+        if open && !first_requests && buffered < MAX_BATCH_BYTES && now < next_flush {
             continue;
         }
-        next_flush = Instant::now() + Duration::from_secs(1);
+        // Publish the first request rows early without delaying the usual flush.
+        if !first_requests || now >= next_flush {
+            next_flush = now + Duration::from_secs(1);
+        }
         // Complete up to the earliest promise of the workers still running. At the very end
         // everything is complete up to now.
         let running: Vec<Option<i64>> = promised.iter().zip(&finished).filter(|(_, done)| !**done).map(|(p, _)| *p).collect();
-        let watermark = if !open || running.is_empty() { Some(lane.precision.time(SystemTime::now())) } else { running.into_iter().min().flatten() };
+        let watermark = if !open || running.is_empty() { Some(lanes[0].precision.time(SystemTime::now())) } else { running.into_iter().min().flatten() };
+        let mut runtime = Vec::new();
+        if last_runtime_sample.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(1)) {
+            let time = lanes[0].precision.time(SystemTime::now()).max(lanes[0].watermark);
+            runtime_metrics(&mut runtime, &lanes[0].config, time);
+            last_runtime_sample = Some(Instant::now());
+        }
         let parts = vec![
+            ("runtime_metrics", runtime),
             ("requests_raw", std::mem::take(&mut requests)),
             ("requests_error", std::mem::take(&mut errors)),
             ("transactions", std::mem::take(&mut transactions)),
             ("virtual_users", std::mem::take(&mut users)),
         ];
-        lane.send(parts, watermark)?;
+        if !open {
+            if finished.contains(&false) || state.shutdown_progress.lock().unwrap().is_none() {
+                return Err("BreakTest DB writer closed before all workers finished".into());
+            }
+            state.progress("final_flush");
+        }
+        flush(lanes, &mut next_lane, parts, watermark)?;
+        state.queued.fetch_sub(buffered, Ordering::Relaxed);
+        buffered = 0;
     }
-    lane.post("/finish", b"", "application/octet-stream", lane.sequence, None)?;
-    Ok(lane.totals.clone())
+    state.progress("finish");
+    let mut totals = Totals { request_rows, ..Default::default() };
+    for lane in lanes {
+        lane.post("/finish", b"", "application/octet-stream", lane.sequence, None)?;
+        totals.batches += lane.totals.batches;
+        totals.wire_bytes += lane.totals.wire_bytes;
+        totals.retries += lane.totals.retries;
+    }
+    state.progress("complete");
+    Ok(totals)
 }
+
+/// Native process counters in the store's nine-column runtime_metrics schema.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn runtime_metrics(rows: &mut Vec<u8>, config: &Config, time: i64) {
+    let mut usage = std::mem::MaybeUninit::uninit();
+    // SAFETY: getrusage initializes the entire rusage on success.
+    if unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) } != 0 {
+        return;
+    }
+    let usage = unsafe { usage.assume_init() };
+    let seconds = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
+    let cpu = seconds(usage.ru_utime) + seconds(usage.ru_stime);
+    // macOS reports bytes and Linux reports KiB.
+    let peak_bytes = usage.ru_maxrss as f64 * if cfg!(target_os = "linux") { 1024.0 } else { 1.0 };
+    for (name, value, unit) in [("process_cpu_seconds", cpu, "s"), ("process_peak_rss_bytes", peak_bytes, "bytes")] {
+        rows.extend_from_slice(&9i16.to_be_bytes());
+        int64(rows, time);
+        text(rows, config.run_id.as_bytes());
+        text(rows, config.location.as_bytes());
+        text(rows, config.node_name.as_bytes());
+        text(rows, b"breaktest-rs");
+        text(rows, name.as_bytes());
+        rows.extend_from_slice(&8i32.to_be_bytes());
+        rows.extend_from_slice(&value.to_be_bytes());
+        text(rows, unit.as_bytes());
+        text(rows, b"bt-writer-db");
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn runtime_metrics(_: &mut Vec<u8>, _: &Config, _: i64) {}
 
 fn count_rows(rows: &[u8]) -> u64 {
     let mut at = 0;
@@ -626,7 +866,7 @@ mod tests {
     use super::*;
 
     fn config() -> Config {
-        Config { url: "http://localhost:1".into(), run_id: "run-1".into(), token: "t".repeat(32), location: "Local".into(), node_name: "node".into(), response_bodies: false }
+        Config { url: "http://localhost:1".into(), run_id: "run-1".into(), token: "t".repeat(32), location: "Local".into(), node_name: "node".into(), error_details: true, response_bodies: false, queue_bytes: DEFAULT_QUEUE_BYTES }
     }
 
     fn sample(rows: &mut Rows, name: &str) {
@@ -695,6 +935,19 @@ mod tests {
     }
 
     #[test]
+    fn early_handover_keeps_the_completion_time_of_the_next_buffered_sample() {
+        let mut rows = Rows::new(&config());
+        let first_end = SystemTime::now() - Duration::from_secs(2);
+        rows.transaction(first_end, "First", true, 0, 0, Duration::from_secs(1));
+        let first = rows.take_pending();
+        assert_eq!(first.before_us, pg_micros(first_end));
+        let next_end = first_end + Duration::from_millis(100);
+        rows.transaction(next_end, "Next", true, 0, 0, Duration::from_secs(1));
+        let next = rows.take_pending();
+        assert_eq!(i64::from_be_bytes(next.transactions[6..14].try_into().unwrap()), pg_micros(next_end));
+    }
+
+    #[test]
     fn large_tables_are_cut_at_row_boundaries() {
         let mut rows = Rows::new(&config());
         let name = "x".repeat(1000);
@@ -722,9 +975,58 @@ mod tests {
     }
 
     #[test]
+    fn lane_lists_match_enterprise_storage_tokens() {
+        assert_eq!(lane_tokens("one, two, three,four").unwrap(), ["one", "two", "three", "four"]);
+        for value in ["", ",one", "one,", "one, one", "a,b,c,d,e"] {
+            assert!(lane_tokens(value).is_err());
+        }
+    }
+
+    #[test]
+    fn a_full_queue_stops_the_run_before_finish() {
+        let stop = Arc::new(AtomicBool::new(false));
+        // Room for exactly one message.
+        let users = || Message::Users { at: SystemTime::now(), active: 1, started: 1, finished: 0 };
+        let state = Arc::new(State::new(stop.clone(), users().charge()));
+        let (queue, receiver) = channel();
+        let sender = Sender { queue, state: state.clone() };
+        sender.send(users()).unwrap();
+        assert!(sender.send(users()).is_err());
+        assert!(stop.load(Ordering::Relaxed));
+        assert!(pump(&mut [], receiver, 0, &state).is_err());
+    }
+
+    #[test]
+    fn request_parts_are_limited_to_twenty_thousand_rows() {
+        let mut rows = Rows::new(&config());
+        for _ in 0..20_001 {
+            sample(&mut rows, "A");
+        }
+        let parts = split(vec![("requests_raw", rows.requests)]);
+        assert_eq!(parts.iter().map(|(_, bytes)| count_rows(bytes)).collect::<Vec<_>>(), [20_000, 1]);
+    }
+
+    #[test]
+    fn failed_request_body_follows_the_headers_in_the_error_row() {
+        let mut rows = Rows::new(&config());
+        let row = RequestRow { end: SystemTime::now(), transaction: None, name: "Pay", ok: false, sent: 1, received: 0, code: "500", connect: None, latency: Duration::ZERO, elapsed: Duration::ZERO };
+        let detail = |headers, body| ErrorDetail { url: "u", assertions: "", message: "m", request_headers: headers, response_headers: "", response_body: None, request_body: body, protocol: "h1" };
+        rows.request(&row, Some(&detail("POST /pay HTTP/1.1\r\nA: b\r\n", Some("{\"x\":1}"))));
+        rows.request(&row, Some(&detail("GET / HTTP/1.1", Some("raw"))));
+        rows.request(&row, Some(&detail("GET / HTTP/1.1", None)));
+        let has = |needle: &[u8]| rows.errors.windows(needle.len()).any(|w| w == needle);
+        assert!(has(b"POST /pay HTTP/1.1\r\nA: b\r\n\n{\"x\":1}"));
+        assert!(has(b"GET / HTTP/1.1\n\nraw"));
+        assert_eq!(count_rows(&rows.errors), 3);
+    }
+
+    #[test]
     fn error_ids_are_time_ordered_uuids() {
         let id = uuid_v7(pg_micros(SystemTime::now()));
         assert_eq!(id[6] >> 4, 7);
         assert_eq!(id[8] >> 6, 2);
     }
 }
+
+#[cfg(test)]
+mod transport_tests;

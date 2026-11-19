@@ -86,7 +86,7 @@ impl Client {
             } else {
                 answer(&handshake, &reply.headers, credentials)?
             };
-            let mut headers = self.headers(request, origin, true)?;
+            let mut headers = self.headers(request, origin, true, true)?;
             headers.insert(http::header::AUTHORIZATION, header(&token));
             let body = if negotiate {
                 headers.remove(http::header::CONNECTION);

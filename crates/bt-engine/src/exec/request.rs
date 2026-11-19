@@ -44,6 +44,20 @@ pub(super) fn decode_text(bytes: &[u8], encoding: &'static encoding_rs::Encoding
     out
 }
 
+/// Text for requests_error.response_data, or the marker used by the JMeter writer.
+fn diagnostic_body(body: &[u8], content_type: &str) -> String {
+    let mime = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    let bytes = &body[..body.len().min(ERROR_BODY_LIMIT)];
+    let charset = encoding_rs::Encoding::for_bom(bytes).map(|(encoding, _)| encoding).or_else(|| charset_of(content_type));
+    if mime == "application/octet-stream" || mime.starts_with("audio/") || mime.starts_with("video/")
+        || (mime.starts_with("image/") && mime != "image/svg+xml")
+        || (charset.is_none() && bytes.contains(&0)) || is_binary(bytes, charset)
+    {
+        return "binary".into();
+    }
+    decode_text(body, charset.unwrap_or(encoding_rs::UTF_8), ERROR_BODY_LIMIT)
+}
+
 pub(super) fn render_json(json: &Json) -> &serde_json::Value {
     match json {
         Json::Literal(value) => value,
@@ -228,6 +242,16 @@ impl<'p> User<'p> {
         let run_details = self.recorder.borrow().studio_details;
         let capture = self.verbose && self.recorder.borrow().json;
         let inspect_success_body = run_details && (has_after || !request.checks.is_empty() || !request.extract.is_empty());
+        let db_body = self.recorder.borrow().rows.as_ref().is_some_and(|rows| rows.records_response_bodies());
+        let mode = if request.needs_body || capture || inspect_success_body || request.response == Some(bt_plan::model::ResponsePolicy::Keep) {
+            crate::http::BodyMode::Keep
+        } else if run_details || request.response == Some(bt_plan::model::ResponsePolicy::KeepOnError) {
+            crate::http::BodyMode::OnError
+        } else if db_body && request.response != Some(bt_plan::model::ResponsePolicy::Discard) {
+            crate::http::BodyMode::Diagnostics
+        } else {
+            crate::http::BodyMode::Discard
+        };
         let mut failed_elapsed = Duration::ZERO;
         let outcome = match self.prepare(request) {
             Ok(mut prepared) => {
@@ -240,7 +264,7 @@ impl<'p> User<'p> {
                 if flow_request {
                     cancellation.started = Some(sending);
                 }
-                let result = self.client.send(&mut prepared, if request.needs_body || capture || inspect_success_body || request.response == Some(bt_plan::model::ResponsePolicy::Keep) { crate::http::BodyMode::Keep } else if run_details || request.response == Some(bt_plan::model::ResponsePolicy::KeepOnError) { crate::http::BodyMode::OnError } else { crate::http::BodyMode::Discard }, request.follow_redirects).await;
+                let result = self.client.send(&mut prepared, mode, request.follow_redirects).await;
                 failed_elapsed = sending.elapsed().saturating_sub(prepared.queued.get());
                 if wire {
                     self.client.capture.set(false);
@@ -280,7 +304,7 @@ impl<'p> User<'p> {
         // The results store keeps what was sent and received for every failed request.
         let inspect = self.verbose && self.recorder.borrow().json;
         let report = request.report == bt_plan::model::ReportPolicy::Always || (!ok && request.report == bt_plan::model::ReportPolicy::OnError);
-        let texts = if (!ok && (run_details || self.recorder.borrow().rows.is_some())) || inspect {
+        let texts = if (!ok && (run_details || self.recorder.borrow().rows.as_ref().is_some_and(|rows| rows.records_errors()))) || inspect {
             let content_type = response.as_ref().and_then(|r| r.headers.get(http::header::CONTENT_TYPE)).and_then(|v| v.to_str().ok());
             let image = response.as_ref().filter(|r| inspect && !r.body.is_empty())
                 .and_then(|r| image_type(&r.body, content_type));
@@ -292,18 +316,14 @@ impl<'p> User<'p> {
             // What really went over the wire when the client kept it; otherwise put together
             // from what was prepared.
             let wire = response.as_ref().and_then(|r| r.wire.as_ref());
-            let mut sent_headers = match wire {
+            let sent_headers = match wire {
                 Some(wire) => wire.request.clone(),
-                None => prepared.as_ref().map(|p| format!("{} {}\n", p.method, p.url)).unwrap_or_default(),
+                None => prepared.as_ref().map(|p| self.client.describe_request(p)).unwrap_or_default(),
             };
-            if wire.is_none() {
-                for (header, value) in prepared.iter().flat_map(|p| p.headers.iter()) {
-                    sent_headers.push_str(&format!("{header}: {}\n", value.to_str().unwrap_or("")));
-                }
-            }
             let mut received_headers = wire.map(|w| w.response.clone()).unwrap_or_default();
-            if wire.is_none() {
-                for (header, value) in response.iter().flat_map(|r| r.headers.iter()) {
+            if wire.is_none() && let Some(r) = response.as_ref() {
+                received_headers = format!("{} {}\n", if r.http2 { "HTTP/2" } else { "HTTP/1.1" }, r.status);
+                for (header, value) in &r.headers {
                     received_headers.push_str(&format!("{header}: {}\n", value.to_str().unwrap_or("")));
                 }
             }
@@ -315,10 +335,17 @@ impl<'p> User<'p> {
                     prepared.as_ref().filter(|p| !p.body.is_empty() && !is_binary(&p.body, request.encoding)).map(|p| decode_text(&p.body, request.encoding.unwrap_or(encoding_rs::UTF_8), p.body.len())),
                 )
             } else {
-                (
-                    response.as_ref().filter(|r| !r.body.is_empty()).map(|r| String::from_utf8_lossy(&r.body[..r.body.len().min(ERROR_BODY_LIMIT)]).into_owned()),
-                    prepared.as_ref().filter(|p| !p.body.is_empty()).map(|p| String::from_utf8_lossy(&p.body[..p.body.len().min(ERROR_BODY_LIMIT)]).into_owned()),
-                )
+                // The body was kept (undecoded, for the DB) for a possible failure; decode its start now.
+                let body = response.as_ref().filter(|_| db_body || run_details).and_then(|r| {
+                    let content_type = r.headers.get(http::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("");
+                    let text = if r.diagnostic.is_empty() { r.body.clone() } else { crate::http::diagnostic_text(&r.headers, &r.diagnostic, ERROR_BODY_LIMIT) };
+                    (!text.is_empty()).then(|| diagnostic_body(&text, content_type))
+                });
+                let sent_body = prepared.as_ref().filter(|p| !p.body.is_empty()).map(|p| {
+                    let content_type = p.headers.iter().find(|(name, _)| name == http::header::CONTENT_TYPE).and_then(|(_, v)| v.to_str().ok()).unwrap_or("");
+                    diagnostic_body(&p.body, content_type)
+                });
+                (body, sent_body)
             };
             let protocol = wire.map(|w| w.protocol).unwrap_or("");
             Some((url, sent_headers, received_headers, body, sent_body, protocol))
