@@ -1,5 +1,17 @@
 /target/
+# Extra Cargo target directories (bisects, side builds with CARGO_TARGET_DIR).
+/target-*/
+*.profraw
 .DS_Store
+
+# Local secrets: BreakTest DB tokens and other credentials are passed as environment
+# variables and must never be committed.
+.env
+.env.*
+!.env.example
+
+# Personal Claude Code settings; the shared ones are .claude/settings.json.
+/.claude/settings.local.json
 *.class
 __pycache__/
 
