@@ -3,8 +3,8 @@
   import {niceStep} from "./live-chart";
   import type {RawPoint} from "./backend";
   import {dragTime,timeAxis,type TimeRange} from "./chart-time";
-  let {running,name,points,total,onClose,startMs,absolute,onTimeChange,zoom,onZoom,onZoomAll,onReset}:{
-    running:boolean;name:string;points:RawPoint[];total:number;onClose:()=>void;startMs:number;absolute:boolean;onTimeChange:(v:boolean)=>void;
+  let {running,name,points,total,onClose,startMs,timingDecimals,absolute,onTimeChange,zoom,onZoom,onZoomAll,onReset}:{
+    running:boolean;name:string;points:RawPoint[];total:number;onClose:()=>void;startMs:number;timingDecimals:number;absolute:boolean;onTimeChange:(v:boolean)=>void;
     zoom:TimeRange|null;onZoom:(r:TimeRange)=>void;onZoomAll:(r:TimeRange)=>void;onReset:()=>void;
   }=$props();
   let now=$state(0);
@@ -19,7 +19,7 @@
   const range=$derived<TimeRange>(zoom ?? [0,end]);
   const ticks=$derived(timeAxis(range,startMs,absolute));
   const x=(s:number)=>65+640*(s-range[0])/(range[1]-range[0]);
-  const step=$derived(niceStep(points.reduce((v,p)=>Math.max(v,p[1]/1000),0)/4));
+  const step=$derived(Math.max(10 ** -timingDecimals, niceStep(points.reduce((v,p)=>Math.max(v,p[1]/1000),0)/4)));
   const dots=$derived.by(()=>{
     const paths={ok:"",error:""};
     for(const [at,us,ok] of points){
@@ -36,7 +36,7 @@
   {#if points.length}
     <svg use:dragTime={{left:65,right:705,top:32,bottom:252,range,select:onZoom}} ondblclick={onReset} viewBox="0 0 770 296" role="img" aria-label="Individual response times by completion time">
       <text x="65" y="19">Response time (ms)</text>
-      {#each [0,1,2,3,4] as i}<line x1="65" x2="705" y1={252-i*55} y2={252-i*55}/><text x="59" y={256-i*55} text-anchor="end">{(i*step).toLocaleString()}</text>{/each}
+      {#each [0,1,2,3,4] as i}<line x1="65" x2="705" y1={252-i*55} y2={252-i*55}/><text x="59" y={256-i*55} text-anchor="end">{(i*step).toLocaleString(undefined, { maximumFractionDigits: timingDecimals })}</text>{/each}
       <g transform={`translate(${x(0)},0) scale(${640/(range[1]-range[0])},1)`}>
       <path d={dots.ok} fill="none" stroke="#41ae86" stroke-width="3" vector-effect="non-scaling-stroke" stroke-linecap="round"/>
       <path d={dots.error} fill="none" stroke="#e35f61" stroke-width="3" vector-effect="non-scaling-stroke" stroke-linecap="round"/>

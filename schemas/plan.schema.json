@@ -85,7 +85,7 @@
           ]
         },
         "metricsPrecision": {
-          "description": "Precision of the stored load-run durations. Defaults to whole milliseconds.",
+          "description": "Precision of load-run timestamps and duration metrics. Defaults to whole milliseconds.",
           "$ref": "#/$defs/MetricsPrecision"
         },
         "order": {

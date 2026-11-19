@@ -10,13 +10,13 @@
   import LiveChart from "./LiveChart.svelte";
   import RawScatter from "./RawScatter.svelte";
   import RunErrors from "./RunErrors.svelte";
-  import { type FirstResponse, runSeries,granularities,intervalLabel,latestRequestValues } from "./live-chart";
+  import { type FirstResponse, runSeries,granularities,intervalLabel,latestRequestValues,timingDigits } from "./live-chart";
   import MessageBody from "./MessageBody.svelte";
   import { phases } from "./result-timing";
   import RecordedView from "./RecordedView.svelte";
   import CompareView from "./CompareView.svelte";
   import VariablesTable from "./VariablesTable.svelte";
-  import type { Backend, Sample, Summary, Tick } from "./backend";
+  import type { Backend, MetricsPrecision, Sample, Summary, Tick } from "./backend";
   import { responseActionsFor, type RequestEdit, type RequestEditResult } from "./response-actions";
 
   let {
@@ -26,7 +26,7 @@
     mode,
     running,
     samples,
-    ticks, firstResponse=null, runStartMs=0, rawPoints=new Map(), runErrors=[],
+    ticks, firstResponse=null, runStartMs=0, runPrecision, rawPoints=new Map(), runErrors=[],
     summary,
     logs,
     exitCode,
@@ -43,6 +43,7 @@
   }: { firstResponse?:FirstResponse|null; runStartMs?:number; rawPoints?:Map<string,import("./backend").RawPoint[]>; runErrors?:import("./backend").RunError[]; onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
     /** Validation: the list beside the details, or above them. */
     layout?: "side" | "stacked";
+    runPrecision?: MetricsPrecision;
     /** Validation: the list's share of the room, in percent. */
     split?: number;
     /** Validation: the list follows the newest result. */
@@ -114,7 +115,9 @@
     });
   });
 
-  const metricValue = (value:number) => Number.isFinite(value) ? value.toLocaleString(undefined,{maximumFractionDigits:3}) : "…";
+  const precision = $derived(summary?.metricsPrecision ?? ticks.at(-1)?.metricsPrecision ?? runPrecision ?? "milliseconds");
+  const timingDecimals = $derived(timingDigits(precision));
+  const metricValue = (value:number) => Number.isFinite(value) ? value.toLocaleString(undefined,{maximumFractionDigits:timingDecimals}) : "…";
   const ms = (value: number) => !Number.isFinite(value) ? "…" : (value >= 1000 ? `${(value / 1000).toFixed(2)} s` : value >= 10 ? `${value.toFixed(0)} ms` : `${value.toFixed(1)} ms`);
 
   // Running totals per name while the run is going; the engine's own summary once it ends.
@@ -170,7 +173,7 @@
 
 
   const latestValues = $derived(latestRequestValues(ticks));
-  const graphs = $derived(runSeries(ticks,granularity,firstResponse));
+  const graphs = $derived(runSeries(ticks,granularity,firstResponse,precision));
 
   // The validation window moves between the Studio window and a window of its own: the
   // selection goes with it, as the request's place in `samples`.
@@ -286,7 +289,7 @@
         <div class="tile"><span class="dim">Users</span><b>{last?.users ?? 0}</b></div>
         <div class="tile"><span class="dim">Requests</span><b>{(summary?.requests ?? last?.requests ?? 0).toLocaleString()}</b></div>
         <div class="tile"><span class="dim">Per second</span><b>{(latestValues.rate).toLocaleString(undefined, {maximumFractionDigits: 1})}</b></div>
-        <div class="tile"><span class="dim">Average</span><b>{ms(latestValues.avgMs)}</b></div>
+        <div class="tile"><span class="dim">Average</span><b>{metricValue(latestValues.avgMs)} ms</b></div>
         <div class="tile" class:bad={(summary?.errors ?? last?.errors ?? 0) > 0}><span class="dim">Failed</span><b>{(summary?.errors ?? last?.errors ?? 0).toLocaleString()}</b></div>
 
         <div class="tile"><span class="dim">{running ? "Running" : "Finished"}</span><b>{(summary?.seconds ?? last?.seconds ?? 0).toFixed(0)} s</b></div>
@@ -294,7 +297,7 @@
 
       <div class="charts">
         {#each graphs.charts as chart (chart.title)}
-          <LiveChart startMs={runStartMs} {absolute} onTimeChange={changeClock} {anyZoom} zoom={zooms[chart.title] ?? sharedZoom} onZoom={r=>zooms[chart.title]=r} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} title={chart.title} times={chart.times ?? graphs.times} series={chart.series} />
+          <LiveChart startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} {anyZoom} zoom={zooms[chart.title] ?? sharedZoom} onZoom={r=>zooms[chart.title]=r} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} title={chart.title} times={chart.times ?? graphs.times} series={chart.series} />
         {/each}
       </div>
       <table>
@@ -321,7 +324,7 @@
         </tbody>
       </table>
       <RunErrors errors={runErrors} {plan} {api}/>
-      {#if rawRow}<RawScatter {running} startMs={runStartMs} {absolute} onTimeChange={changeClock} zoom={zooms[metricKey(rawRow)] ?? sharedZoom} onZoom={r=>{if(rawRow)zooms[metricKey(rawRow)]=r;}} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} name={rawRow.name} points={rawPoints.get(metricKey(rawRow)) ?? []} total={rawRow.count} onClose={()=>rawKey=null}/>{/if}
+      {#if rawRow}<RawScatter {running} startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} zoom={zooms[metricKey(rawRow)] ?? sharedZoom} onZoom={r=>{if(rawRow)zooms[metricKey(rawRow)]=r;}} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} name={rawRow.name} points={rawPoints.get(metricKey(rawRow)) ?? []} total={rawRow.count} onClose={()=>rawKey=null}/>{/if}
       {#if !running && exitCode !== undefined && exitCode !== 0}<p class="bad">Engine ended (exit {exitCode ?? "unknown"}). See the engine log for details.</p>{/if}
     </div>
   {/if}

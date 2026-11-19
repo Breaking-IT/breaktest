@@ -118,15 +118,26 @@ fn load_run_uses_the_selected_tests_metrics_precision() {
         "coarse: { duration: '1s', flows: [{ flow: main, loops: 1 }] }, fine: { duration: '1s', metricsPrecision: 'microseconds', flows: [{ flow: main, loops: 1 }] }");
     for (name, unit, ticks_per_ms) in [("coarse", "ms", 1.0), ("fine", "us", 1000.0)] {
         let csv = dir.join(format!("{name}.csv"));
-        let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("run").arg(&plan)
+        let output = Command::new(env!("CARGO_BIN_EXE_bt")).env("BT_STUDIO_RUN_DETAILS", "1").arg("run").arg(&plan)
             .args(["--test", name, "--events", "--workers", "1"]).arg("--csv").arg(&csv).output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let csv = std::fs::read_to_string(csv).unwrap();
         let mut lines = csv.lines();
-        assert!(lines.next().unwrap().contains(&format!("elapsed_{unit},latency_{unit},connect_{unit}")));
-        let elapsed: f64 = lines.find(|row| row.contains(",request,")).unwrap().split(',').nth(6).unwrap().parse().unwrap();
+        let header = lines.next().unwrap();
+        assert!(header.starts_with(&format!("end_time_unix_{unit},")));
+        assert!(header.contains(&format!("elapsed_{unit},latency_{unit},connect_{unit}")));
+        let row: Vec<_> = lines.find(|row| row.contains(",request,")).unwrap().split(',').collect();
+        let timestamp: f64 = row[0].parse().unwrap();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+        assert!((now - timestamp / ticks_per_ms / 1000.0).abs() < 30.0, "{header}\n{row:?}");
+        let elapsed: f64 = row[6].parse().unwrap();
         let events = events(output.stdout);
         let summary = events.iter().find(|event| event["type"] == "summary").unwrap();
+        let precision = if unit == "ms" { "milliseconds" } else { "microseconds" };
+        for kind in ["runClock", "tick", "summary"] {
+            let event = events.iter().find(|event| event["type"] == kind).unwrap_or_else(|| panic!("missing {kind}: {events:?}"));
+            assert_eq!(event["metricsPrecision"], precision);
+        }
         let request = summary["rows"].as_array().unwrap().iter().find(|row| row["kind"] == "request").unwrap();
         assert_eq!(request["count"], 1);
         assert_eq!(request["avgMs"].as_f64().unwrap(), elapsed / ticks_per_ms);

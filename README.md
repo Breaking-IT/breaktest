@@ -191,13 +191,14 @@ store and reads it back needs the store's binary:
 BREAKTEST_DB_BIN=/path/to/breaktest-db cargo test -p bt-engine --test breaktest_db
 ```
 
-CSV has a header and one row per request or transaction: completion timestamp
-(`end_time_unix_us`), kind, name, parent transaction, success, response code, elapsed, latency
-and connect time, sent/received bytes and error text. Load tests default to whole milliseconds
-for duration metrics and CSV duration columns (`elapsed_ms`, `latency_ms`, `connect_ms`).
-Set `metricsPrecision: "microseconds"` on a test for microsecond aggregation and the
-`_us` duration columns. Validation CSV retains microsecond durations. BreakTest DB
-stores durations in milliseconds in either mode. Absent values are
+CSV has a header and one row per request or transaction. Load tests default to whole
+milliseconds for completion timestamps (`end_time_unix_ms`), elapsed time (`elapsed_ms`),
+latency (`latency_ms`), and connection time (`connect_ms`). Each row also includes kind, name,
+parent transaction, success, response code, bytes sent and received, and any error.
+Set `metricsPrecision: "microseconds"` in the test's TypeScript configuration to use
+microseconds for aggregation and CSV timing columns. Validation CSV retains microsecond
+timestamps and durations. BreakTest DB honors the sample timestamp precision and stores
+durations in milliseconds in either mode. Absent values are
 empty; commas, quotes and newlines are escaped. Existing files are never overwritten. A
 dedicated writer thread flushes every second and at completion; its bounded queue holds at
 most 1024 rows of 64 KiB each. Queue saturation or disk errors stop new iterations, mark the
