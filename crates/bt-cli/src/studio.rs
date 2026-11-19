@@ -473,6 +473,21 @@ fn dispatch(state: &Arc<State>, command: &str, args: &Value) -> Result<Value, St
                 json!({"path":out,"requests":converted.requests,"transactions":converted.transactions,"notes":converted.notes}),
             )
         }
+        "export_pack" => {
+            // `bt pack` of the open project into a `.btz` inside the opened folder.
+            let plan = state.path(arg(args, "plan")?, false)?;
+            let out = state.path(arg(args, "out")?, true)?;
+            let options = bt_plan::pack::Options {
+                output: Some(out),
+                exclude_data: args["includeData"] == json!(false),
+                engine: env!("CARGO_PKG_VERSION").into(),
+                ..Default::default()
+            };
+            match crate::project::pack(&plan, &options) {
+                Ok(packed) => serde_json::to_value(packed).map_err(|e| e.to_string()),
+                Err(refused) => Err(refused.errors.join("\n")),
+            }
+        }
         "jmx_import" => {
             let path = state.path(arg(args, "path")?, false)?;
             let (config, imported) = bt_import::import_typescript_beside(&path)?;

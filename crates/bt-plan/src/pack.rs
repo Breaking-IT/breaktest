@@ -14,6 +14,10 @@ pub struct Options {
     pub params: Option<PathBuf>,
     /// Pack files that look like private keys or certificates (a warning names each one).
     pub include_secrets: bool,
+    /// Leave the data files (the CSV files a project reads) out of the archive: the archive
+    /// lists them, and a run reads each one from beside the archive, at its path in the project
+    /// folder. For data that is large, private or supplied where the test runs.
+    pub exclude_data: bool,
     /// Version of the engine, recorded in the manifest.
     pub engine: String,
 }
@@ -29,6 +33,10 @@ pub struct Packed {
     pub archive_size: u64,
     pub sha256: String,
     pub warnings: Vec<String>,
+    /// Data files left out (`exclude_data`), by their path in the project folder: a run reads
+    /// them from beside the archive.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub external: Vec<String>,
 }
 
 /// Why nothing was written.

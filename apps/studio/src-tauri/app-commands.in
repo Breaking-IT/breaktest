@@ -8,7 +8,7 @@
     "start", "stop", "note",
     "har_analyze", "har_import", "curl_import", "har_correlations",
     "record_start", "record_mark", "record_status", "record_stop", "record_cancel",
-    "jmx_import", "translate_script", "har_import_project",
+    "jmx_import", "export_pack", "translate_script", "har_import_project",
     "recorded_read", "recorded_status", "recorded_clean",
     "rules_load", "rules_save", "rules_test", "rules_files",
     "menu_recent", "menu_state",

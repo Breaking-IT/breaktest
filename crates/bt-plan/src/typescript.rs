@@ -1172,6 +1172,7 @@ impl Project {
     /// (`evaluated` is already evaluated with the `--params` values; `options.output` is not read).
     pub fn pack_with(&self, evaluated: &str, output: &Path, options: &crate::pack::Options) -> Result<crate::pack::Packed, String> {
         let mut warnings = Vec::new();
+        let mut external = std::collections::BTreeSet::new();
         let loaded = self.resolve(evaluated).map_err(|ds| ds.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"))?;
         let plan =
             serde_json::to_vec_pretty(loaded.plan.as_ref().unwrap()).map_err(|e| e.to_string())?;
@@ -1191,6 +1192,11 @@ impl Project {
                     if !real.starts_with(self.root.canonicalize().map_err(|e| e.to_string())?) {
                         return Err(format!("asset {asset} symlink escapes project folder"));
                     }
+                }
+                // `csv(...)` paths: data files, left out with `exclude_data`.
+                if options.exclude_data {
+                    external.insert(asset.clone());
+                    continue;
                 }
                 let bytes = crate::archive::read(&path).map_err(|e| e.to_string())?;
                 files.insert(asset.clone(), bytes.to_vec());
@@ -1226,6 +1232,10 @@ impl Project {
                     reference.relative
                 ));
             }
+            if options.exclude_data && reference.what == "CSV file" {
+                external.insert(reference.relative.clone());
+                continue;
+            }
             files.insert(
                 reference.relative.clone(),
                 crate::archive::read(&path)
@@ -1236,6 +1246,9 @@ impl Project {
         for pattern in &options.include {
             crate::pack::include(&self.root, pattern, Some(output), &mut files, &mut warnings)?;
         }
+        // A data file an `--include` glob names explicitly is packed after all.
+        external.retain(|path| !files.contains_key(path));
+        let external: Vec<String> = external.into_iter().collect();
         for (path, bytes) in &files {
             if crate::pack::looks_secret(path, bytes) {
                 if !options.include_secrets {
@@ -1292,17 +1305,18 @@ impl Project {
             let role = if self.files.iter().any(|m| &m.path == path) { "module" } else if path.ends_with(".map") { "sourceMap" } else { "asset" };
             json!({"path":path,"sha256":hash(bytes),"size":bytes.len(),"role":role})
         }).chain(std::iter::once(json!({"path":"breaktest.resolved.json","sha256":hash(&plan),"size":plan.len(),"role":"resolvedConfiguration"}))).collect();
-        let metadata = json!({"schemaVersion":1,"requiredSecretBindings":loaded.required_secrets,"apiVersion":"0.1","entryModule":self.entry,"resolvedConfig":serde_json::from_slice::<Value>(&plan).unwrap(),"resolvedConfigurationSha256":hash(&plan),"originalConfigurationSha256":hash(&serde_json::to_vec(original_config).unwrap()),"nonsecretInputsSha256":hash(&serde_json::to_vec(&explicit_inputs).unwrap()),"inputs":explicit_inputs,"flows":flow_identities,"files":entries});
+        let metadata = json!({"schemaVersion":1,"requiredSecretBindings":loaded.required_secrets,"apiVersion":"0.1","entryModule":self.entry,"resolvedConfig":serde_json::from_slice::<Value>(&plan).unwrap(),"resolvedConfigurationSha256":hash(&plan),"originalConfigurationSha256":hash(&serde_json::to_vec(original_config).unwrap()),"nonsecretInputsSha256":hash(&serde_json::to_vec(&explicit_inputs).unwrap()),"inputs":explicit_inputs,"flows":flow_identities,"files":entries,"externalData":external});
         files.insert(
             "breaktest.project.json".into(),
             serde_json::to_vec_pretty(&metadata).unwrap(),
         );
-        let bytes = crate::archive::write(
+        let bytes = crate::archive::write_with_external(
             "breaktest.resolved.json",
             &plan,
             &files,
             None,
             env!("CARGO_PKG_VERSION"),
+            external.clone(),
         )?;
         let temporary = output.with_extension("btz.part");
         std::fs::write(&temporary, &bytes).map_err(|e| e.to_string())?;
@@ -1316,6 +1330,7 @@ impl Project {
             archive_size: bytes.len() as u64,
             sha256: hash(&bytes),
             warnings,
+            external,
         })
     }
 }

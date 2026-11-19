@@ -175,6 +175,35 @@ fn convert_jmx(path: &str) -> Result<JmxImported, String> {
     Ok(JmxImported { path: config.to_string_lossy().into_owned(), summary: imported.report.summary(), report: imported.report })
 }
 
+/// Packs the project of `plan` into the archive `out` with the engine (`bt pack`); without
+/// `include_data` its CSV data files are left out (`--no-data`). The engine's JSON report is
+/// the result, its errors the failure.
+#[tauri::command]
+async fn export_pack(plan: String, out: String, include_data: bool) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let engine = engine();
+        let mut command = Command::new(&engine);
+        command.args(["--format", "json", "pack"]).arg(&plan).arg("--output").arg(&out);
+        if !include_data {
+            command.arg("--no-data");
+        }
+        let output = command.output().map_err(|e| format!("cannot start the engine ({}): {e}", engine.display()))?;
+        pack_report(output.status.success(), &output.stdout, &output.stderr)
+    })
+    .await
+    .map_err(|e| format!("packing stopped: {e}"))?
+}
+
+/// The result of `bt --format json pack`: its report when it packed, else its errors.
+fn pack_report(success: bool, stdout: &[u8], stderr: &[u8]) -> Result<serde_json::Value, String> {
+    let report = serde_json::from_slice::<serde_json::Value>(stdout).ok();
+    if success {
+        return report.ok_or_else(|| format!("the engine gave no pack report: {}", String::from_utf8_lossy(stderr).trim()));
+    }
+    let errors: Vec<&str> = report.as_ref().and_then(|r| r["errors"].as_array()).map(|e| e.iter().filter_map(|e| e.as_str()).collect()).unwrap_or_default();
+    Err(if errors.is_empty() { String::from_utf8_lossy(stderr).trim().to_owned() } else { errors.join("\n") })
+}
+
 /// The project (or file) given on the command line, if any.
 #[tauri::command]
 fn initial_path() -> Option<String> {
@@ -299,7 +328,7 @@ fn main() {
         .manage(validation_window::Closing::default())
         .setup(|app| { app.state::<bridge::Bridge>().start(app.handle().clone()).map_err(std::io::Error::other)?; menu::install(app.handle())?; validation_window::install(app.handle()); Ok(()) })
         .on_page_load(|webview, payload| eprintln!("[page] {:?} {}", payload.event(), webview.url().map(|u| u.to_string()).unwrap_or_default()))
-        .invoke_handler(tauri::generate_handler![bridge::bridge_publish, bridge::chat::agent_list, bridge::chat::agent_send, bridge::chat::agent_undo, bridge::chat::agent_chat_state, bridge::chat::agent_new_chat, bridge::chat::agent_stop, configuration_check, read_file, list_files, enable_editor_support, delete_file, save_plan, initial_path, initial_editor, start, stop, note, har_analyze, har_import, curl_import, har_correlations, record::record_start, record::record_mark, record::record_status, record::record_stop, record::record_cancel, jmx_import, translate::translate_script, har_project::har_import_project, recorded::recorded_read, recorded::recorded_status, recorded::recorded_clean, rules::rules_load, rules::rules_save, rules::rules_test, rules::rules_files, menu::menu_recent, menu::menu_state, validation_window::validation_window, validation_window::validation_window_title, validation_window::validation_window_close, validation_window::focus_main])
+        .invoke_handler(tauri::generate_handler![bridge::bridge_publish, bridge::chat::agent_list, bridge::chat::agent_send, bridge::chat::agent_undo, bridge::chat::agent_chat_state, bridge::chat::agent_new_chat, bridge::chat::agent_stop, configuration_check, read_file, list_files, enable_editor_support, delete_file, save_plan, initial_path, initial_editor, start, stop, note, har_analyze, har_import, curl_import, har_correlations, record::record_start, record::record_mark, record::record_status, record::record_stop, record::record_cancel, jmx_import, export_pack, translate::translate_script, har_project::har_import_project, recorded::recorded_read, recorded::recorded_status, recorded::recorded_clean, rules::rules_load, rules::rules_save, rules::rules_test, rules::rules_files, menu::menu_recent, menu::menu_state, validation_window::validation_window, validation_window::validation_window_title, validation_window::validation_window_close, validation_window::focus_main])
         .build(tauri::generate_context!())
         .expect("the Studio could not start")
         .run(|app, event| {
@@ -333,6 +362,19 @@ mod script_file_tests {
         save_plan(path.clone(),"mine".into(),Some("agent".into())).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(),"mine");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod pack_tests {
+    use super::*;
+    #[test]
+    fn the_pack_report_is_the_result_and_its_errors_the_failure() {
+        let packed = pack_report(true, br#"{"output":"/p/shop.btz","files":[],"external":["data/users.csv"]}"#, b"").unwrap();
+        assert_eq!(packed["external"][0], "data/users.csv");
+        assert_eq!(pack_report(false, br#"{"errors":["one","two"],"warnings":[]}"#, b"").unwrap_err(), "one\ntwo");
+        assert_eq!(pack_report(false, b"", b"error: unexpected argument\n").unwrap_err(), "error: unexpected argument");
+        assert!(pack_report(true, b"", b"boom").unwrap_err().contains("boom"));
     }
 }
 

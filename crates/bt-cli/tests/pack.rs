@@ -121,3 +121,46 @@ fn pack_then_check_validate_and_run_the_archive_of_a_typescript_project() {
     assert!(String::from_utf8_lossy(&again.stderr).contains("already an archive"), "{}", String::from_utf8_lossy(&again.stderr));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn pack_without_data_reads_the_csv_from_beside_the_archive() {
+    let (address, seen) = server();
+    let dir = std::env::temp_dir().join(format!("bt-cli-pack-no-data-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("project/data")).unwrap();
+    let project = dir.join("project");
+    std::fs::write(project.join("data/users.csv"), "name\nann\n").unwrap();
+    std::fs::create_dir_all(project.join("flows")).unwrap();
+    std::fs::write(
+        project.join("flows/main.ts"),
+        "import { flow } from 'breaktest';\nexport default flow({ name: 'main' }, async (vu) => {\n  const row = vu.csv('data/users.csv');\n  await vu.get(`/${row.name}`, { name: 'Home' });\n});\n",
+    )
+    .unwrap();
+    std::fs::write(
+        project.join("breaktest.config.ts"),
+        format!("import {{ defineProject }} from 'breaktest';\nimport main from './flows/main';\nexport default defineProject({{\n  name: 'Shop',\n  profiles: {{ local: {{ http: {{ baseUrl: 'http://{address}' }} }} }},\n  tests: {{ smoke: {{ duration: '1m', profile: 'local', flows: [{{ flow: main, loops: 1 }}] }} }},\n}});\n"),
+    )
+    .unwrap();
+    let stderr = |output: &std::process::Output| String::from_utf8_lossy(&output.stderr).into_owned();
+    // Elsewhere, as on a load generator: the archive with the data beside it, or without.
+    std::fs::create_dir_all(dir.join("run/data")).unwrap();
+    let archive = dir.join("run/shop.btz");
+    let packed = bt(&["pack".as_ref(), project.as_os_str(), "--no-data".as_ref(), "-o".as_ref(), archive.as_os_str(), "--format".as_ref(), "json".as_ref()]);
+    assert!(packed.status.success(), "{}", stderr(&packed));
+    let report: serde_json::Value = serde_json::from_slice(&packed.stdout).unwrap();
+    assert_eq!(report["external"], serde_json::json!(["data/users.csv"]));
+    let opened = bt_plan::archive::Archive::open(&archive).unwrap();
+    assert!(opened.get("data/users.csv").is_none());
+    assert_eq!(opened.manifest.external, vec!["data/users.csv".to_owned()]);
+    let missing = bt(&["validate".as_ref(), archive.as_os_str()]);
+    assert!(!missing.status.success(), "{}", stderr(&missing));
+    std::fs::write(dir.join("run/data/users.csv"), "name\nbob\n").unwrap();
+    let validated = bt(&["validate".as_ref(), archive.as_os_str()]);
+    assert!(validated.status.success(), "{}", stderr(&validated));
+    assert!(seen.lock().unwrap().iter().any(|line| line.starts_with("GET /bob ")), "{:?}", seen.lock().unwrap());
+    // Packed with the data, the archive holds it and ignores the file beside it.
+    let packed = bt(&["pack".as_ref(), project.as_os_str(), "-o".as_ref(), archive.as_os_str()]);
+    assert!(packed.status.success(), "{}", stderr(&packed));
+    assert!(bt_plan::archive::Archive::open(&archive).unwrap().get("data/users.csv").is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}

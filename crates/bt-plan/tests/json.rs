@@ -108,6 +108,7 @@ fn a_packed_typescript_project_is_read_as_json() {
         params: None,
         files: stored.iter().map(|(name, bytes)| (name.to_string(), bt_plan::archive::FileEntry { size: bytes.len() as u64, sha256: bt_plan::archive::sha256(bytes) })).collect(),
         total_size: stored.iter().map(|(_, b)| b.len() as u64).sum(),
+        external: vec![],
     };
     let manifest = serde_json::to_vec(&manifest).unwrap();
     let mut entries: Vec<(&str, &[u8])> = vec![("manifest.json", &manifest)];

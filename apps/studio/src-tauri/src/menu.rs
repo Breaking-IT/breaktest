@@ -8,7 +8,7 @@ use tauri::menu::{IsMenuItem, Menu, MenuItem, MenuItemBuilder, PredefinedMenuIte
 use tauri::{AppHandle, Emitter, Manager, Wry};
 
 /// Items that need an open plan.
-const NEED_PLAN: [&str; 12] = ["enable-editor-support", "close-project", "save", "save-all", "find-replace", "toggle-mode", "toggle-chat", "next-problem", "validate", "run", "csv-results", "palette"];
+const NEED_PLAN: [&str; 13] = ["enable-editor-support", "close-project", "export-pack", "save", "save-all", "find-replace", "toggle-mode", "toggle-chat", "next-problem", "validate", "run", "csv-results", "palette"];
 
 #[derive(Default)]
 pub struct MenuState(Mutex<Option<Handles>>);
@@ -39,6 +39,7 @@ const FILE: &[(&str, &str, Option<&str>)] = &[
 const FILE_AFTER_RECENT: &[(&str, &str, Option<&str>)] = &[("close-project", "Close Project", None)];
 const IMPORT: &[(&str, &str, Option<&str>)] = &[("import-har", "Import HAR…", Some("CmdOrCtrl+I")), ("import-jmx", "Import JMX…", Some("CmdOrCtrl+Shift+I"))];
 const SAVE: &[(&str, &str, Option<&str>)] = &[("save", "Save", Some("CmdOrCtrl+S")), ("save-all", "Save All", Some("CmdOrCtrl+Alt+S"))];
+const EXPORT: &[(&str, &str, Option<&str>)] = &[("export-pack", "Export Pack…", None)];
 const EDIT: &[(&str, &str, Option<&str>)] = &[("find-replace", "Search and Replace…", Some("CmdOrCtrl+Shift+F"))];
 const VIEW: &[(&str, &str, Option<&str>)] = &[
     ("palette", "Command Palette…", Some("CmdOrCtrl+K")),
@@ -80,7 +81,8 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     let close = items(app, FILE_AFTER_RECENT, &mut all)?;
     let import = items(app, IMPORT, &mut all)?;
     let save = items(app, SAVE, &mut all)?;
-    let mut file = SubmenuBuilder::new(app, "File").items(&refs(&file_items)).item(&recent).items(&refs(&close)).item(&separator()?).items(&refs(&import)).item(&separator()?).items(&refs(&save));
+    let export = items(app, EXPORT, &mut all)?;
+    let mut file = SubmenuBuilder::new(app, "File").items(&refs(&file_items)).item(&recent).items(&refs(&close)).item(&separator()?).items(&refs(&import)).item(&separator()?).items(&refs(&save)).item(&separator()?).items(&refs(&export));
     if !cfg!(target_os = "macos") {
         file = file.item(&separator()?).item(&PredefinedMenuItem::quit(app, Some("Exit"))?);
     }
@@ -213,7 +215,7 @@ mod tests {
         for id in ["validate", "stop", "save", "save-all", "theme-dark", "theme-system"] {
             assert!(stays_in_validation_window(id), "{id}");
         }
-        for id in ["palette", "toggle-mode", "run", "open-plan", "import-har", "find-replace", "shortcuts", "close-project", "csv-results", "recent:0", "correlation-rules"] {
+        for id in ["palette", "toggle-mode", "run", "open-plan", "import-har", "find-replace", "shortcuts", "close-project", "export-pack", "csv-results", "recent:0", "correlation-rules"] {
             assert!(!stays_in_validation_window(id), "{id}");
         }
     }
@@ -224,7 +226,7 @@ mod tests {
         // window forward: this lists which, so that adding one is a decision.
         let keep = ["validate", "stop", "save", "save-all"];
         let forward = ["open-plan", "import-har", "import-jmx", "find-replace", "palette", "toggle-mode", "run"];
-        for list in [FILE, FILE_AFTER_RECENT, IMPORT, SAVE, EDIT, VIEW, THEMES, RUN, RUN_MORE, TOOLS, HELP] {
+        for list in [FILE, FILE_AFTER_RECENT, IMPORT, SAVE, EXPORT, EDIT, VIEW, THEMES, RUN, RUN_MORE, TOOLS, HELP] {
             for (id, _, keys) in list {
                 if keys.is_some() {
                     assert!(keep.contains(id) || forward.contains(id), "{id} has a shortcut and no route");

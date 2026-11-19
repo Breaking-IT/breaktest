@@ -45,6 +45,7 @@
   import Palette, { type Command } from "./lib/Palette.svelte";
   import HarWizard from "./lib/HarWizard.svelte";
   import CorrelationRules from "./lib/CorrelationRules.svelte";
+  import ExportPack from "./lib/ExportPack.svelte";
   import { menuDispatcher, recentTarget } from "./lib/app-menu";
   import Backdrop from "./lib/Backdrop.svelte";
   import { readRecentPlans, storeRecentPlans, type RecentPlan } from "./lib/recent-plans";
@@ -565,6 +566,7 @@
   // The report of the JMX opened last, and whether its sheet is showing.
   let jmx = $state<(JmxImported & { source: string }) | null>(null);
   let jmxOpen = $state(false);
+  let exportOpen = $state(false);
   /** A JMX being converted, or why it could not be opened: shown over everything until done. */
   let jmxImport = $state<JmxImportState>(null);
   // Coding-agent CLIs on PATH (none in the browser), the one that translates imported scripts
@@ -1098,13 +1100,13 @@
     activeFile = ""; others = {}; text = savedText = checkedText = outlineText = "";
     lastShown = []; pendingLine = null;
     checked = { name: null, diagnostics: [], outline: [], tests: [] };
-    selected = null; flags = []; flagSets = []; flagsOpen = false; jmx = null; jmxOpen = false; files = []; message = "";
+    selected = null; flags = []; flagSets = []; flagsOpen = false; jmx = null; jmxOpen = false; exportOpen = false; files = []; message = "";
   }
 
   // The application menu (and its shortcuts) run the same actions as the buttons.
   const runMenu = menuDispatcher({
     "enable-editor-support": enableEditorSupport, "new-project": newPlan, "new-single-file": newSingleFilePlan, "open-project": openFolder, "open-plan": open, "close-project": closeProject,
-    "import-har": () => (importing = true), "import-jmx": importJmx, save: saveCurrent, "save-all": save,
+    "import-har": () => (importing = true), "import-jmx": importJmx, save: saveCurrent, "save-all": save, "export-pack": () => { if (plan) exportOpen = true; },
     "find-replace": findInCode, palette: () => (palette = true),
     "toggle-mode": () => (view = view === "code" ? "ui" : "code"), "toggle-chat": () => (assistantOpen = !assistantOpen), "next-problem": nextProblem,
     "theme-system": () => (theme = "system"), "theme-light": () => (theme = "light"), "theme-dark": () => (theme = "dark"),
@@ -1713,7 +1715,7 @@
     { id: "import-jmx", title: "Open JMeter plan (JMX)…", hint: "convert it to a plan beside the JMX", keys: `${mod}⇧I`, run: importJmx },
     { id: "correlation-rules", title: "Correlation rules…", hint: "built-in, your own and the project's", run: () => (rulesOpen = true) },
     ...(path ? [{ id: "recordings", title: "Recordings…", hint: "what was recorded per request, and what is left over", run: () => (recordingsOpen = true) }, { id: "clean-recordings", title: "Remove orphaned recordings", hint: "recordings no request uses", run: cleanRecordings }] : []),
-    ...(path ? [{ id: "save-all", title: "Save all", keys: `${mod}⌥S`, run: async () => { await save(); } }, { id: "close-project", title: "Close project", run: closeProject }] : []),
+    ...(path ? [{ id: "save-all", title: "Save all", keys: `${mod}⌥S`, run: async () => { await save(); } }, { id: "close-project", title: "Close project", run: closeProject }, { id: "export-pack", title: "Export pack…", hint: "the project as one .btz archive, with or without its data files", run: () => (exportOpen = true) }] : []),
     ...(jmx ? [{ id: "jmx-report", title: "Show JMX import report", hint: jmx.summary, run: () => (jmxOpen = true) }] : []),
     ...scriptMarkers.flatMap((m) => agents.map((agent) => ({ id: `translate-${m.line}-${agent}`, title: `Translate ${m.element} "${m.name}" with ${agentName(agent)}`, hint: `imported script · line ${m.line} · ${m.script}`, run: () => void translateHere(m, agent) }))),
     { id: "toggle", title: view === "code" ? "Switch to UI" : "Switch to Code", keys: `${mod}E`, run: () => (view = view === "code" ? "ui" : "code") },
@@ -1750,7 +1752,7 @@
       help = true;
     } else if (event.key === "Escape") {
       // The floating validation panel hides when nothing else takes the key.
-      const other = help || runMenuOpen || typing || palette || importing || rulesOpen || recordingsOpen || jmxOpen || jmxImport !== null || notes.length > 0;
+      const other = help || runMenuOpen || typing || palette || importing || rulesOpen || recordingsOpen || jmxOpen || exportOpen || jmxImport !== null || notes.length > 0;
       help = false;
       if (runMenuOpen) closeRunMenu();
       if (!other && validationOpen && !validationDetached) closeValidation();
@@ -2015,6 +2017,10 @@
       {/if}
     </div>
   </div>
+{/if}
+
+{#if exportOpen && api && plan}
+  <ExportPack {api} {plan} folder={base} beforeExport={async () => !dirty || !!(await save())} onClose={() => (exportOpen = false)} />
 {/if}
 
 {#if jmx && jmxOpen}

@@ -281,6 +281,11 @@ enum Command {
         /// a warning names each one. Secret values (`--secret`) are never packed.
         #[arg(long)]
         include_secrets: bool,
+        /// Leave the data files (the CSV files the project reads) out of the archive. The
+        /// archive lists them; a run reads each from beside the archive, at its path in the
+        /// project folder (`data/users.csv` next to `shop.btz`).
+        #[arg(long)]
+        no_data: bool,
     },
     /// Print the JSON Schema of the plan data a project's configuration resolves to.
     Schema {},
@@ -773,8 +778,8 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Command::Pack { plan, output, include, params, include_secrets } => {
-            let options = bt_plan::pack::Options { output, include, params, include_secrets, engine: env!("CARGO_PKG_VERSION").into() };
+        Command::Pack { plan, output, include, params, include_secrets, no_data } => {
+            let options = bt_plan::pack::Options { output, include, params, include_secrets, exclude_data: no_data, engine: env!("CARGO_PKG_VERSION").into() };
             let result = project::pack(&plan, &options);
             if matches!(format, Format::Json) {
                 let value = match &result { Ok(packed) => serde_json::to_value(packed), Err(refused) => serde_json::to_value(refused) };
@@ -787,6 +792,9 @@ fn main() -> ExitCode {
                         let kib = |bytes: u64| bytes.div_ceil(1024);
                         println!("{}", packed.output.display());
                         eprintln!("{} file(s), {} KiB packed into {} KiB", packed.files.len(), kib(packed.total_size), kib(packed.archive_size));
+                        if !packed.external.is_empty() {
+                            eprintln!("data left out, read from beside the archive: {}", packed.external.join(", "));
+                        }
                     }
                     ExitCode::SUCCESS
                 }
