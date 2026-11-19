@@ -3,6 +3,15 @@ import type { MetricsPrecision, RawRows, Tick } from "./backend.ts";
 export type Unit = "RPS" | "TPS" | "ms" | "VU" | "errors";
 export type Series = { name: string; unit: Unit; avg?: number | null; min?: number | null; max?: number | null; values: (number | null)[] };
 export const timingDigits = (precision: MetricsPrecision) => precision === "microseconds" ? 3 : 0;
+
+export function formatChartMetric(value: number | null | undefined, unit: Unit, timingDecimals: number) {
+  if (value == null) return "—";
+  if (unit === "RPS") {
+    return value.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  }
+  return value.toLocaleString(undefined, { maximumFractionDigits: unit === "ms" ? timingDecimals : 2 });
+}
+
 type Count = { count: number; totalMs: number; min: number; max: number };
 const empty = (): Count => ({count: 0, totalMs: 0, min: Infinity, max: 0});
 function include(stat: Count, row: Tick["rows"][number]) {

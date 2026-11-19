@@ -1,7 +1,7 @@
 <script lang="ts">
   import ChartClock from "./ChartClock.svelte";
   import { untrack } from "svelte";
-  import { niceStep, type Series, type Unit } from "./live-chart";
+  import { formatChartMetric, niceStep, type Series, type Unit } from "./live-chart";
   import {dragTime,timeAxis,timeLabel,type TimeRange} from "./chart-time";
   let {title,times,series,startMs,timingDecimals,absolute,onTimeChange,zoom,anyZoom,onZoom,onZoomAll,onReset}:{
     title:string; times:number[]; series:Series[]; startMs:number;timingDecimals:number;absolute:boolean;onTimeChange:(v:boolean)=>void;
@@ -84,14 +84,14 @@
     const result = new Map<Unit, number>();
     for (const u of units) {
       const max = rows.reduce((m,r) => r.unit === u && visible(r.name) ? Math.max(m,r.peak ?? 0) : m, 0);
-      const minStep = u === "ms" ? 10 ** -timingDecimals : u === "VU" || u === "errors" ? 1 : 0;
+      const minStep = u === "ms" ? 10 ** -timingDecimals : u === "RPS" ? 0.1 : u === "VU" || u === "errors" ? 1 : 0;
       result.set(u, Math.max(minStep, niceStep(max / 4)));
     }
     return result;
   });
   const x = (t:number) => left + (right-left)*(t-range[0])/(range[1]-range[0]);
   const y = (v:number,u:Unit) => bottom - (bottom-top)*v/(4*scales.get(u)!);
-  const metric = (value:number|null|undefined, unit:Unit) => value == null ? "—" : value.toLocaleString(undefined,{maximumFractionDigits:unit==="ms" ? timingDecimals : 2});
+  const metric = (value:number|null|undefined, unit:Unit) => formatChartMetric(value, unit, timingDecimals);
   let pointer = $state<{x:number;y:number;cx:number;cy:number}|null>(null);
   function hover(event:PointerEvent) {
     const transform=(event.currentTarget as SVGSVGElement).getScreenCTM();
@@ -192,7 +192,7 @@
 <style>
   .plot{position:relative}
   aside{position:fixed;inset:auto;margin:0;pointer-events:none;max-width:min(480px,85vw);padding:6px 9px;background:color-mix(in srgb,var(--panel) 88%,transparent);color:var(--text);border:1px solid var(--line);border-radius:5px;font-size:11px}
-  aside div{display:flex;justify-content:space-between;gap:12px}aside div span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}aside div span:last-child{white-space:nowrap}aside .closest{font-weight:750;color:var(--accent)}
+  aside div{display:flex;justify-content:space-between;gap:12px}aside div span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}aside div span:last-child{white-space:nowrap;font-variant-numeric:tabular-nums}aside .closest{font-weight:750;color:var(--accent)}
   figcaption{display:flex;justify-content:space-between;align-items:center}
   figcaption{gap:6px}figcaption>span{margin-right:auto}.zoom-all{margin-right:5px}
   .expand{padding:2px 6px;background:transparent;color:var(--dim)}

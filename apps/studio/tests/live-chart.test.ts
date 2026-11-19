@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Tick } from "../src/lib/backend.ts";
-import { runSeries } from "../src/lib/live-chart.ts";
+import { formatChartMetric, runSeries, timingDigits } from "../src/lib/live-chart.ts";
 const tick = (seconds:number, count:number, avgMs:number):Tick => ({
   type:"tick", seconds, users:4, requests:count, errors:0,
   rows:[{kind:"request", name:"Cart", count, avgMs, maxMs:avgMs, errors:0}],
@@ -75,6 +75,16 @@ test("millisecond charts round the weighted average after combining intervals", 
   assert.deepEqual(millisecond.values, [2]);
   const microsecond = runSeries(ticks, 5, null, "microseconds").charts[2].series[0];
   assert.ok(Math.abs(microsecond.avg! - (100 * 1.49 + 10 * 2.49) / 110) < 1e-9);
+});
+
+test("chart labels use the selected latency precision and one fixed RPS decimal", () => {
+  const milliseconds = timingDigits("milliseconds"), microseconds = timingDigits("microseconds");
+  const decimal = (1.1).toLocaleString().replace(/\p{Number}/gu, "");
+  const digit = (value: number) => value.toLocaleString();
+  assert.equal(formatChartMetric(2.035, "ms", milliseconds), digit(2));
+  assert.equal(formatChartMetric(2.035, "ms", microseconds), `${digit(2)}${decimal}${digit(0)}${digit(3)}${digit(5)}`);
+  assert.equal(formatChartMetric(2, "RPS", milliseconds), `${digit(2)}${decimal}${digit(0)}`);
+  assert.equal(formatChartMetric(2.16, "RPS", microseconds), `${digit(2)}${decimal}${digit(2)}`);
 });
 
 test("the first raw response previews latency until a request window replaces it", async () => {

@@ -10,7 +10,7 @@
   import LiveChart from "./LiveChart.svelte";
   import RawScatter from "./RawScatter.svelte";
   import RunErrors from "./RunErrors.svelte";
-  import { type FirstResponse, runSeries,granularities,intervalLabel,latestRequestValues,timingDigits } from "./live-chart";
+  import { type FirstResponse, formatChartMetric,runSeries,granularities,intervalLabel,latestRequestValues,timingDigits } from "./live-chart";
   import MessageBody from "./MessageBody.svelte";
   import { phases } from "./result-timing";
   import RecordedView from "./RecordedView.svelte";
@@ -117,7 +117,7 @@
 
   const precision = $derived(summary?.metricsPrecision ?? ticks.at(-1)?.metricsPrecision ?? runPrecision ?? "milliseconds");
   const timingDecimals = $derived(timingDigits(precision));
-  const metricValue = (value:number) => Number.isFinite(value) ? value.toLocaleString(undefined,{maximumFractionDigits:timingDecimals}) : "…";
+  const metricValue = (value:number) => Number.isFinite(value) ? formatChartMetric(value, "ms", timingDecimals) : "…";
   const ms = (value: number) => !Number.isFinite(value) ? "…" : (value >= 1000 ? `${(value / 1000).toFixed(2)} s` : value >= 10 ? `${value.toFixed(0)} ms` : `${value.toFixed(1)} ms`);
 
   // Running totals per name while the run is going; the engine's own summary once it ends.
@@ -288,7 +288,7 @@
       <div class="tiles">
         <div class="tile"><span class="dim">Users</span><b>{last?.users ?? 0}</b></div>
         <div class="tile"><span class="dim">Requests</span><b>{(summary?.requests ?? last?.requests ?? 0).toLocaleString()}</b></div>
-        <div class="tile"><span class="dim">Per second</span><b>{(latestValues.rate).toLocaleString(undefined, {maximumFractionDigits: 1})}</b></div>
+        <div class="tile"><span class="dim">Per second</span><b>{formatChartMetric(latestValues.rate, "RPS", timingDecimals)}</b></div>
         <div class="tile"><span class="dim">Average</span><b>{metricValue(latestValues.avgMs)} ms</b></div>
         <div class="tile" class:bad={(summary?.errors ?? last?.errors ?? 0) > 0}><span class="dim">Failed</span><b>{(summary?.errors ?? last?.errors ?? 0).toLocaleString()}</b></div>
 
