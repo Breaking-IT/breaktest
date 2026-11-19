@@ -315,8 +315,51 @@ pub struct Prepared {
 }
 
 #[derive(Clone, Copy)]
-pub enum BodyMode { Discard, Keep, OnError }
-impl BodyMode { pub fn keeps(self, status: u16) -> bool { matches!(self, Self::Keep) || matches!(self, Self::OnError) && status >= 400 } }
+pub enum BodyMode {
+    Discard,
+    Keep,
+    OnError,
+    /// The DB writer may need the start of the response once the verdict is known. Only the
+    /// first [`DIAGNOSTIC_LIMIT`] wire bytes are kept and nothing is decoded: a request that
+    /// passes drops them, one that fails decodes them with [`diagnostic_text`].
+    Diagnostics,
+}
+
+/// Wire bytes kept for a failed request's diagnostics. Compressed, they decode to at least
+/// as much text as the DB stores (64 KiB).
+pub const DIAGNOSTIC_LIMIT: usize = 64 * 1024;
+
+impl BodyMode {
+    pub fn keeps(self, status: u16) -> bool {
+        matches!(self, Self::Keep | Self::Diagnostics) || matches!(self, Self::OnError) && status >= 400
+    }
+
+    /// Most wire bytes of the body to keep.
+    pub fn limit(self) -> usize {
+        if matches!(self, Self::Diagnostics) { DIAGNOSTIC_LIMIT } else { BODY_LIMIT }
+    }
+
+    /// The decoded body and, for [`BodyMode::Diagnostics`], the undecoded start of it.
+    fn body(self, status: u16, headers: &HeaderMap, bytes: Bytes) -> Result<(Bytes, Bytes), String> {
+        match self {
+            _ if !self.keeps(status) => Ok((Bytes::new(), Bytes::new())),
+            Self::Diagnostics => Ok((Bytes::new(), bytes)),
+            _ => Ok((decode(headers, bytes)?, Bytes::new())),
+        }
+    }
+}
+
+/// Decodes as much of a body's start as its content codings allow, up to `limit` bytes. A
+/// cut-off or damaged stream gives what decoded before the damage.
+pub fn diagnostic_text(headers: &HeaderMap, raw: &[u8], limit: usize) -> Bytes {
+    let encodings: Vec<String> = headers.get_all(CONTENT_ENCODING).iter().filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(',').map(|s| s.trim().to_ascii_lowercase()).collect::<Vec<_>>()).collect();
+    let mut body = Bytes::copy_from_slice(&raw[..raw.len().min(if encodings.iter().all(|e| e.is_empty() || e == "identity") { limit } else { raw.len() })]);
+    for encoding in encodings.iter().rev() {
+        body = content_encoding::decode_prefix(encoding, &body, limit);
+    }
+    body
+}
 
 pub struct Response {
     /// Network exchanges only: first required network operation through the last received byte.
@@ -326,6 +369,8 @@ pub struct Response {
     pub headers: HeaderMap,
     /// Decoded body when it was asked for, empty otherwise.
     pub body: Bytes,
+    /// [`BodyMode::Diagnostics`] only: the undecoded start of the body.
+    pub diagnostic: Bytes,
     /// Time to the first byte of the response, connect time included.
     pub latency: Duration,
     /// Set when this request opened a connection.
@@ -538,7 +583,7 @@ impl Client {
                 }
             }
             if let Transport::Lean2(lean) = &mut conn.transport {
-                let mut headers = self.headers(request, &origin, false)?;
+                let mut headers = self.headers(request, &origin, false, true)?;
                 // Connection-specific fields have no meaning in HTTP/2 (RFC 9113 8.2.2).
                 for name in [http::header::CONNECTION, HeaderName::from_static("keep-alive"), HeaderName::from_static("proxy-connection"), http::header::TRANSFER_ENCODING, http::header::UPGRADE] {
                     headers.remove(name);
@@ -578,7 +623,7 @@ impl Client {
                         let want_body = mode.keeps(reply.status);
                         let encoded = reply.body_bytes;
                         let complete = want_body && encoded == reply.body.len() as u64;
-                        let body = if want_body { decode(&reply.headers, Bytes::from(reply.body))? } else { Bytes::new() };
+                        let (body, diagnostic) = mode.body(reply.status, &reply.headers, Bytes::from(reply.body))?;
                         if self.capture.get() { stats.finish(received_in, latency, &reply.headers, encoded, &body, complete); }
                         self.note_alt_svc(&origin, &reply.headers);
                         let wire = self.capture.get().then(|| Wire {
@@ -587,7 +632,7 @@ impl Client {
                             response: fields(&[(":status", &reply.status.to_string())], &reply.headers),
                         });
                         self.checkin(origin, conn, reused);
-                        return Ok(Response { elapsed: prior + received_in, stats: self.capture.get().then_some(stats), status: reply.status, headers: reply.headers, body, latency, connect, sent: reply.sent, received: reply.received, http2: true, wire });
+                        return Ok(Response { elapsed: prior + received_in, stats: self.capture.get().then_some(stats), status: reply.status, headers: reply.headers, body, diagnostic, latency, connect, sent: reply.sent, received: reply.received, http2: true, wire });
                     }
                     Err(Failure::Stale) if attempt == 1 => { prior += begin.elapsed(); continue; },
                     Err(Failure::Stale) => return Err("the server closed the connection".into()),
@@ -595,7 +640,7 @@ impl Client {
                 }
             }
             if let Transport::Lean(lean) = &mut conn.transport {
-                let mut headers = self.headers(request, &origin, true)?;
+                let mut headers = self.headers(request, &origin, true, true)?;
                 if ntlm.is_some() { headers.remove(http::header::CONNECTION); }
                 let mut head = Self::http11_head(request, &origin, settings, &headers, request.body.len());
                 let capture = self.capture.get();
@@ -625,7 +670,7 @@ impl Client {
                         let want_body = mode.keeps(reply.status);
                         let encoded = reply.body_bytes;
                         let complete = want_body && encoded == reply.body.len() as u64;
-                        let body = if want_body { decode(&reply.headers, Bytes::from(reply.body))? } else { Bytes::new() };
+                        let (body, diagnostic) = mode.body(reply.status, &reply.headers, Bytes::from(reply.body))?;
                         if self.capture.get() { stats.finish(received_in, latency, &reply.headers, encoded, &body, complete); }
                         self.note_alt_svc(&origin, &reply.headers);
                         if !request.keep_alive || (ntlm.is_some() && reply.status == 401) {
@@ -634,7 +679,7 @@ impl Client {
                         let (status, headers, sent, received) = (reply.status, reply.headers, reply.sent, reply.received);
                         self.checkin(origin, conn, reused);
                         let wire = reply.head.map(|response| Wire { protocol: "HTTP/1.1", request: String::from_utf8_lossy(&head).into_owned(), response });
-                        return Ok(Response { elapsed: prior + received_in, stats: self.capture.get().then_some(stats), status, headers, body, latency, connect, sent, received, http2: false, wire });
+                        return Ok(Response { elapsed: prior + received_in, stats: self.capture.get().then_some(stats), status, headers, body, diagnostic, latency, connect, sent, received, http2: false, wire });
                     }
                     Err(Failure::Stale) if attempt == 1 => { prior += begin.elapsed(); continue; },
                     Err(Failure::Stale) => return Err("the server closed the connection".into()),
@@ -686,8 +731,8 @@ impl Client {
                 if let Some(data) = frame.data_ref() {
                     received += data.len() as u64;
                     encoded += data.len() as u64;
-                    if want_body && kept.len() < BODY_LIMIT {
-                        kept.extend_from_slice(&data[..data.len().min(BODY_LIMIT - kept.len())]);
+                    if want_body && kept.len() < mode.limit() {
+                        kept.extend_from_slice(&data[..data.len().min(mode.limit() - kept.len())]);
                     }
                 }
             }
@@ -699,7 +744,7 @@ impl Client {
             self.checkin(origin, conn, reused);
             let received_in = last_received.saturating_duration_since(begin);
             let complete = want_body && encoded == kept.len() as u64;
-            let body = if want_body { decode(&parts.headers, kept.freeze())? } else { Bytes::new() };
+            let (body, diagnostic) = mode.body(parts.status.as_u16(), &parts.headers, kept.freeze())?;
             if self.capture.get() { stats.finish(received_in, latency, &parts.headers, encoded, &body, complete); }
             let wire = self.capture.get().then(|| {
                 let status = parts.status.as_u16().to_string();
@@ -709,7 +754,7 @@ impl Client {
                     Wire { protocol: "HTTP/1.1", request: format!("{} {} HTTP/1.1\n{}", request.method, &request.url[url::Position::BeforePath..], fields(&[], &sent_headers)), response: format!("HTTP/1.1 {}\n{}", parts.status, fields(&[], &parts.headers)) }
                 }
             });
-            return Ok(Response { elapsed: prior + received_in, stats: self.capture.get().then_some(stats), status: parts.status.as_u16(), headers: parts.headers, body, latency, connect, sent, received, http2, wire });
+            return Ok(Response { elapsed: prior + received_in, stats: self.capture.get().then_some(stats), status: parts.status.as_u16(), headers: parts.headers, body, diagnostic, latency, connect, sent, received, http2, wire });
         }
         }).await.unwrap_or_else(|_| Err(format!("no complete response within {}", crate::metrics::human(request.response_timeout))))
     }
@@ -1042,7 +1087,7 @@ impl Client {
     async fn exchange_h3(&self, sender: &mut H3Sender, request: &Prepared, mode: BodyMode, begin: Option<Instant>, mut stats: ResponseStats) -> Result<Response, String> {
         use bytes::Buf;
         let origin = Origin { ntlm: None, https: true, host: request.url.host_str().unwrap_or("").into(), port: request.url.port_or_known_default().unwrap_or(443), version: request.version.unwrap_or(self.tls.versions), route: request.route.as_ref().map_or(0, |r| Arc::as_ptr(r) as usize) };
-        let headers = self.headers(request, &origin, false)?;
+        let headers = self.headers(request, &origin, false, true)?;
         let mut sent = (request.method.as_str().len() + request.url.path().len() + 12 + request.body.len()) as u64 + headers.iter().map(|(k, v)| k.as_str().len() + v.len() + 4).sum::<usize>() as u64;
         let mut built = Request::builder().method(request.method.clone()).uri(request.url.as_str());
         let sent_headers = if self.capture.get() { headers.clone() } else { HeaderMap::new() };
@@ -1069,8 +1114,8 @@ impl Client {
             while chunk.has_remaining() {
                 let piece = chunk.chunk();
                 let length = piece.len();
-                if want_body && kept.len() < BODY_LIMIT {
-                    kept.extend_from_slice(&piece[..piece.len().min(BODY_LIMIT - kept.len())]);
+                if want_body && kept.len() < mode.limit() {
+                    kept.extend_from_slice(&piece[..piece.len().min(mode.limit() - kept.len())]);
                 }
                 chunk.advance(length);
             }
@@ -1078,13 +1123,13 @@ impl Client {
         sent += 0;
         let received_in = begin.elapsed();
         let complete = want_body && encoded == kept.len() as u64;
-        let body = if want_body { decode(&parts.headers, kept.freeze())? } else { Bytes::new() };
+        let (body, diagnostic) = mode.body(parts.status.as_u16(), &parts.headers, kept.freeze())?;
         if self.capture.get() { stats.finish(received_in, latency, &parts.headers, encoded, &body, complete); }
         let wire = self.capture.get().then(|| {
             let status = parts.status.as_u16().to_string();
             Wire { protocol: "HTTP/3", request: fields(&[(":method", request.method.as_str()), (":scheme", "https"), (":authority", request.url.authority()), (":path", &request.url[url::Position::BeforePath..])], &sent_headers), response: fields(&[(":status", &status)], &parts.headers) }
         });
-        Ok(Response { elapsed: received_in, stats: self.capture.get().then_some(stats), status: parts.status.as_u16(), headers: parts.headers, body, latency, connect: None, sent, received, http2: false, wire })
+        Ok(Response { elapsed: received_in, stats: self.capture.get().then_some(stats), status: parts.status.as_u16(), headers: parts.headers, body, diagnostic, latency, connect: None, sent, received, http2: false, wire })
     }
 
     /// Opens a TCP connection. A name can have several addresses (`localhost` is often both
@@ -1150,7 +1195,7 @@ impl Client {
         let target = if http2 { request.url.as_str().to_owned() } else { path.clone() };
         let mut builder = Request::builder().method(request.method.clone()).uri(target);
         let mut sent = (request.method.as_str().len() + path.len() + 12) as u64 + request.body.len() as u64;
-        let headers = self.headers(request, origin, !http2)?;
+        let headers = self.headers(request, origin, !http2, true)?;
         sent += headers.iter().map(|(k, v)| k.as_str().len() + v.len() + 4).sum::<usize>() as u64;
         *builder.headers_mut().ok_or("invalid request")? = headers;
         let built = builder.body(Full::new(request.body.clone())).map_err(|e| format!("invalid request: {e}"))?;
@@ -1188,8 +1233,32 @@ impl Client {
         head
     }
 
+    /// The request line and headers of a request that failed, put together again only then so
+    /// that requests that pass pay nothing for it. Cookies are the jar as it is now, so they
+    /// include any the failed response set; a digest answer is not computed again.
+    pub fn describe_request(&self, request: &Prepared) -> String {
+        let mut out = format!("{} {}\n", request.method, request.url);
+        let origin = Origin {
+            ntlm: None,
+            https: request.url.scheme() == "https",
+            host: request.url.host_str().unwrap_or("").into(),
+            port: request.url.port_or_known_default().unwrap_or(80),
+            version: request.version.unwrap_or(self.tls.versions),
+            route: 0,
+        };
+        let headers = self.headers(request, &origin, true, false).unwrap_or_else(|_| {
+            request.headers.iter().cloned().collect()
+        });
+        for (name, value) in &headers {
+            let name = request.header_names.as_ref().and_then(|names| names.get(name)).map(String::as_str).unwrap_or(name.as_str());
+            out.push_str(&format!("{name}: {}\n", value.to_str().unwrap_or("")));
+        }
+        out
+    }
+
     /// The headers to send: the request's own, plus Host, Accept-Encoding and cookies.
-    fn headers(&self, request: &Prepared, origin: &Origin, host: bool) -> Result<HeaderMap, String> {
+    /// `answer` computes a digest answer; it changes the challenge's nonce count.
+    fn headers(&self, request: &Prepared, origin: &Origin, host: bool, answer: bool) -> Result<HeaderMap, String> {
         let mut headers = HeaderMap::with_capacity(request.headers.len() + 3);
         for (name, value) in &request.headers {
             headers.append(name.clone(), value.clone());
@@ -1208,6 +1277,8 @@ impl Client {
         if let Some(credentials) = request.credentials.as_ref().filter(|_| !headers.contains_key(http::header::AUTHORIZATION)) {
             let value = if credentials.mechanism == AuthMechanism::Ntlm {
                 None
+            } else if credentials.mechanism == AuthMechanism::Digest && !answer {
+                Some("Digest (answer to the server's challenge)".to_owned())
             } else if credentials.mechanism == AuthMechanism::Digest {
                 // Answer the challenge this server gave earlier, if it gave one.
                 let target = &request.url[url::Position::BeforePath..];

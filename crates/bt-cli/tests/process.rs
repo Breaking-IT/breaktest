@@ -179,7 +179,7 @@ fn check_load_stop(during_sleep: bool) {
         let mut events = Vec::new();
         for line in BufReader::new(stdout).lines() {
             let event: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
-            if event["type"] == "tick" && event["requests"].as_u64().unwrap_or(0) > 0 {
+            if event["type"] == "tick" && event["rows"].as_array().is_some_and(|rows| rows.iter().any(|row| row["kind"] == "request")) {
                 let _ = tx.send(());
             }
             events.push(event);
@@ -204,6 +204,16 @@ fn check_load_stop(during_sleep: bool) {
         std::thread::sleep(Duration::from_millis(20));
     }
     let events = reader.join().unwrap();
+    if during_sleep {
+        let first = events.iter().find(|event| event["type"] == "tick").unwrap();
+        assert!(first["seconds"].as_f64().unwrap() < 1.0, "{first}");
+        assert_eq!(first["rows"][0]["name"], "Home");
+        assert_eq!(first["rows"][0]["count"], 1);
+        assert_eq!(events.iter().filter(|event| event["type"] == "tick")
+            .flat_map(|event| event["rows"].as_array().unwrap())
+            .filter(|row| row["kind"] == "request")
+            .map(|row| row["count"].as_u64().unwrap()).sum::<u64>(), 1);
+    }
     let summary = events.last().unwrap();
     assert_eq!(summary["type"], "summary");
     let rows = summary["csv"]["rows"].as_u64().unwrap();

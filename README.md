@@ -74,7 +74,7 @@ The [TypeScript guide](docs/TYPESCRIPT.md) explains the whole API. The reference
 [`packages/breaktest/index.d.ts`](packages/breaktest/index.d.ts). Maintained examples:
 [typescript](examples/typescript) (a purchase flow), [shop](examples/shop/README.md),
 [uploads](examples/uploads/README.md) and the
-[BenchMark Rust reference flow](examples/benchmark-rust/README.md) (97 requests).
+[Synthetic HTTP benchmark](examples/benchmark-rust/README.md) (97 requests).
 
 ## Commands
 
@@ -180,12 +180,30 @@ requests that overlapped in the recording run in `vu.parallel`.
 bt validate my-test --csv validation.csv
 bt validate my-test --csv -                # CSV-only stdout; summary and diagnostics go to stderr
 bt run my-test --test load --csv results.csv
-bt run my-test --test load --db-url http://localhost:8099 --db-run-id RUN --db-token TOKEN
+# The launcher supplies BT_DB_TOKEN in the child process environment.
+BT_DB_URL=http://localhost:8099 BT_DB_RUN_ID=RUN bt run my-test --test load --csv managed-results.csv
 ```
 
-The platform supplies the run and its producer token to `--db-url`. For a stand-alone run, give
-`--db-admin-token` instead and `bt` creates the run itself. The test that writes to a real
-store and reads it back needs the store's binary:
+For a managed run, the launcher sets `BT_DB_URL`, `BT_DB_RUN_ID`, and `BT_DB_TOKEN`.
+Use the producer token assigned to this generator, or its comma-separated list of up to four
+distinct lane tokens. Pass credentials in the process environment to keep them out of command
+lines and test plans. The corresponding flags are `--db-url`, `--db-run-id`, and `--db-token`.
+Optional settings are `BT_DB_LOCATION` (default `Local`), `BT_DB_NODE_NAME` (default hostname),
+and `BT_DB_RESPONSE_BODIES=true` to capture the first 64 KiB of a failed response as text.
+A failed request's row holds its request line, headers and body (first 64 KiB, text only); they are
+put together only when a request fails. With response bodies on, each response keeps at most its
+first 64 KiB on the wire, undecoded, until the request passes or fails.
+Set `BT_DB_ERROR_DETAILS=false` to omit the diagnostic rows and keep the failure counts. For a local
+run, set `BT_DB_URL` and `BREAKTEST_DB_ADMIN_TOKEN` and `bt` creates a run and prints its ID.
+
+The writer sends zstd-compressed PostgreSQL COPY batches over HTTP using `breaktest-db-v1`.
+It writes requests, transactions, error details, and VU counts. On Linux and macOS it also
+writes process CPU time and peak resident memory to `runtime_metrics`. Each lane registers,
+acknowledges its numbered batches, advances a watermark, and acknowledges a final barrier.
+Undelivered results queue in memory (1 GiB by default; `--db-queue-mb` or `BT_DB_QUEUE_MB` sets it in MiB). A full writer queue or failed delivery makes the command exit unsuccessfully. Shutdown progress
+is reported on stderr using the Enterprise generator’s `BREAKTEST_DB_SHUTDOWN` format.
+
+Run the integration test against a local BreakTest DB executable with
 
 ```bash
 BREAKTEST_DB_BIN=/path/to/breaktest-db cargo test -p bt-engine --test breaktest_db
@@ -254,6 +272,9 @@ examples/                typescript, shop, uploads, benchmark-rust
 benches/                 benchmark harnesses; each runs TypeScript projects
 tools/                   JMX survey and conversion helpers
 ```
+
+Use synthetic data and scripts in tests, examples, and benchmarks, including HAR and JMX fixtures.
+Use reserved example names for hostnames and email addresses, and loopback addresses for mock servers.
 
 ## Try it
 

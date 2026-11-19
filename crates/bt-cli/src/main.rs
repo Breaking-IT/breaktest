@@ -300,21 +300,27 @@ struct Store {
     /// Run to write to. The platform supplies it; with --db-admin-token a new run is created.
     #[arg(long = "db-run-id", env = "BT_DB_RUN_ID")]
     run_id: Option<String>,
-    /// Producer token of the run.
+    /// Producer token, or up to four comma-separated lane tokens. Prefer BT_DB_TOKEN.
     #[arg(long = "db-token", env = "BT_DB_TOKEN", hide_env_values = true)]
     token: Option<String>,
     /// Admin token of the store: creates the run instead of expecting an existing one.
     #[arg(long = "db-admin-token", env = "BREAKTEST_DB_ADMIN_TOKEN", hide_env_values = true)]
     admin_token: Option<String>,
     /// Location name stored with every result.
-    #[arg(long, default_value = "Local")]
+    #[arg(long, env = "BT_DB_LOCATION", default_value = "Local")]
     location: String,
     /// Name of this load generator. Default: the host name.
-    #[arg(long = "node-name")]
+    #[arg(long = "node-name", env = "BT_DB_NODE_NAME")]
     node_name: Option<String>,
+    /// Store failed HTTP exchange details. Failure counts are always written.
+    #[arg(long = "db-error-details", env = "BT_DB_ERROR_DETAILS", action = clap::ArgAction::Set, default_value_t = true)]
+    error_details: bool,
     /// Also store the response body of failed requests.
-    #[arg(long = "db-response-bodies")]
+    #[arg(long = "db-response-bodies", env = "BT_DB_RESPONSE_BODIES")]
     response_bodies: bool,
+    /// Memory in MiB for results not yet delivered to the DB; the run fails when the store falls further behind.
+    #[arg(long = "db-queue-mb", env = "BT_DB_QUEUE_MB", default_value_t = 1024, value_parser = clap::value_parser!(u64).range(1..=1 << 30))]
+    queue_mb: u64,
 }
 
 /// Change the load without editing the project.
@@ -861,21 +867,34 @@ fn check(plan: &std::path::Path, format: Format, strict: bool, inputs:&std::coll
 
 /// Works out where to write, creating the run when an admin token was given.
 fn writer(store: Store) -> Result<Option<bt_writer_db::Config>, String> {
-    let Some(url) = store.url else { return Ok(None) };
+    let Some(url) = store.url else {
+        if store.run_id.is_some() || store.token.is_some() {
+            return Err("a DB run ID or producer token requires --db-url or BT_DB_URL".into());
+        }
+        return Ok(None);
+    };
     let node_name = store.node_name.unwrap_or_else(|| std::process::Command::new("hostname").output().ok().and_then(|o| String::from_utf8(o.stdout).ok()).map(|h| h.trim().to_owned()).filter(|h| !h.is_empty()).unwrap_or_else(|| "bt".into()));
-    let random = || format!("{:032x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0) ^ ((std::process::id() as u128) << 64));
     let (run_id, token) = match (store.run_id, store.token, store.admin_token) {
         (Some(run_id), Some(token), _) => (run_id, token),
-        (run_id, _, Some(admin)) => {
-            let run_id = run_id.unwrap_or_else(|| format!("bt-{}", &random()[..16]));
-            let token = format!("{}{}", random(), random());
+        (run_id, None, Some(admin)) => {
+            let mut bytes = [0u8; 32];
+            getrandom::fill(&mut bytes).map_err(|e| format!("cannot generate a DB producer token: {e}"))?;
+            let token = hex::encode(bytes);
+            let run_id = match run_id {
+                Some(id) => id,
+                None => {
+                    let mut id = [0u8; 8];
+                    getrandom::fill(&mut id).map_err(|e| format!("cannot generate a DB run ID: {e}"))?;
+                    format!("bt-{}", hex::encode(id))
+                }
+            };
             bt_writer_db::create_run(&url, &admin, &run_id, &token)?;
             eprintln!("BreakTest DB run: {run_id}");
             (run_id, token)
         }
         _ => return Err("--db-url needs --db-run-id and --db-token, or --db-admin-token to create a run".into()),
     };
-    Ok(Some(bt_writer_db::Config { url, run_id, token, location: store.location, node_name, response_bodies: store.response_bodies }))
+    Ok(Some(bt_writer_db::Config { url, run_id, token, location: store.location, node_name, error_details: store.error_details, response_bodies: store.response_bodies, queue_bytes: (store.queue_mb as usize).saturating_mul(1024 * 1024) }))
 }
 
 fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, validate: bool, quiet: bool, store: Option<Store>, overrides: bt_engine::program::Overrides, think_time: bool, flow: Option<String>, parallel: bool) -> ExitCode {

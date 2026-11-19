@@ -82,19 +82,25 @@ fn a_run_arrives_complete_in_breaktest_db() {
     let program = Arc::new(bt_engine::compile(&loaded).unwrap());
 
     let run_id = "stored-run-1";
-    let token = "producer-token-0123456789abcdef0123456789";
+    let token = "source-one-0123456789abcdef0123456789,source-two-0123456789abcdef0123456789";
     bt_writer_db::create_run(&url, ADMIN, run_id, token).unwrap();
-    let writer = bt_writer_db::Config { url: url.clone(), run_id: run_id.into(), token: token.into(), location: "Test".into(), node_name: "node-1".into(), response_bodies: true };
+    let writer = bt_writer_db::Config { url: url.clone(), run_id: run_id.into(), token: token.into(), location: "Test".into(), node_name: "node-1".into(), error_details: true, response_bodies: true, queue_bytes: bt_writer_db::DEFAULT_QUEUE_BYTES };
     let summary = bt_engine::run(program, &Options { test: Some("test".into()), workers: Some(3), insecure: false, validate: false, quiet: true, writer: Some(writer), events: false, csv: None, stop: None }).unwrap();
 
     let totals = summary.written.clone().expect("writer was on").expect("everything was written");
     assert_eq!(totals.request_rows, summary.requests(), "{summary}");
     assert!(summary.requests() > 1000, "{summary}");
-    assert_eq!(summary.errors() * 5, summary.requests() * 2, "{summary}");
+    // The deadline can interrupt a VU partway through its five-request iteration.
+    let expected_errors: u64 = ["Missing", "Wrong"].iter()
+        .map(|name| summary.entries[&(Kind::Request, (*name).to_owned())].count)
+        .sum();
+    assert_eq!(summary.errors(), expected_errors, "{summary}");
 
     // Read it back: every second complete, the source finished, the same counts.
     let snapshot = post(&format!("{url}/runs/{run_id}/snapshot"), "{}");
-    assert_eq!(snapshot["sources"][0]["finished"], true, "{snapshot}");
+    let sources = snapshot["sources"].as_array().unwrap();
+    assert_eq!(sources.len(), 2);
+    assert!(sources.iter().all(|s| s["finished"] == true), "{sources:?}");
     assert!(snapshot["gaps"].as_array().is_none_or(|g| g.is_empty()), "{}", snapshot["gaps"]);
     assert!(snapshot["buckets"].as_array().unwrap().iter().all(|b| b["complete"] == true));
     let rows = snapshot["rows"].as_array().unwrap();
@@ -109,10 +115,25 @@ fn a_run_arrives_complete_in_breaktest_db() {
     let errors = post(&format!("{url}/runs/{run_id}/query"), &format!(r#"{{"table":"requests_error",{window}}}"#));
     let rows = errors["rows"].as_array().unwrap();
     assert_eq!(rows.len() as u64, summary.errors());
+    let missing = rows.iter().find(|r| r[5] == "Missing").unwrap();
+    assert!(missing[12].as_str().unwrap().to_ascii_lowercase().contains("host:"));
+    assert!(missing[14].as_str().unwrap().contains("not found"), "status-only failure captures its body");
     let wrong = rows.iter().find(|r| r[5] == "Wrong").unwrap();
     assert_eq!(wrong[6], "200");
     assert_eq!(wrong[10], "the body does not contain `Bank`");
     assert!(wrong[9].as_str().unwrap().ends_with("/api/home"));
     assert!(wrong[14].as_str().unwrap().contains("Shop"), "the response body is stored: {}", wrong[14]);
+    let users = post(&format!("{url}/runs/{run_id}/query"), &format!(r#"{{"table":"virtual_users",{window}}}"#));
+    let user_rows = users["rows"].as_array().unwrap();
+    assert!(user_rows.iter().any(|r| r[2] == "Test" && r[3] == "node-1" && r[4].as_i64().unwrap() > 0));
+    assert!(user_rows.iter().any(|r| r[4] == 0 && r[5] == 20 && r[6] == 20));
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let metrics = post(&format!("{url}/runs/{run_id}/query"), &format!(r#"{{"table":"runtime_metrics",{window}}}"#));
+        let rows = metrics["rows"].as_array().unwrap();
+        for metric in ["process_cpu_seconds", "process_peak_rss_bytes"] {
+            assert!(rows.iter().any(|r| r[4] == "breaktest-rs" && r[5] == metric && r[6].as_f64().unwrap() > 0.0));
+        }
+    }
     drop(store);
 }

@@ -17,3 +17,5 @@ bt-recorder = { path = "../bt-recorder" }
 bt-import = { path = "../bt-import" }
 clap = { version = "4", features = ["derive", "env"] }
 serde_json = "1"
+getrandom = "0.4"
+hex = "0.4"

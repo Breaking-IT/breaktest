@@ -446,6 +446,8 @@ dependencies = [
  "bt-recorder",
  "bt-writer-db",
  "clap",
+ "getrandom 0.4.3",
+ "hex",
  "serde_json",
 ]
 
@@ -600,6 +602,7 @@ name = "bt-writer-db"
 version = "0.0.0"
 dependencies = [
  "fastrand",
+ "libc",
  "serde_json",
  "ureq",
  "zstd",

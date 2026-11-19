@@ -213,6 +213,7 @@ impl LeanConn {
 
         let mut parser = Parser::new(head_method, mode.keeps(200));
         parser.on_error = matches!(mode, crate::http::BodyMode::OnError);
+        parser.limit = mode.limit();
         parser.capture = capture;
         let mut received = 0u64;
         loop {
@@ -372,6 +373,8 @@ struct Parser {
     keep_alive: bool,
     head_method: bool,
     want_body: bool,
+    /// Most body bytes to keep.
+    limit: usize,
     on_error: bool,
     body: Vec<u8>,
     body_bytes: u64,
@@ -383,7 +386,7 @@ struct Parser {
 
 impl Parser {
     fn new(head_method: bool, want_body: bool) -> Parser {
-        Parser { framing: Framing::Head, partial: Vec::new(), status: 0, headers: None, keep_alive: true, head_method, want_body, on_error: false, body: Vec::new(), body_bytes: 0, first_byte: None, capture: false, raw_head: None }
+        Parser { framing: Framing::Head, partial: Vec::new(), status: 0, headers: None, keep_alive: true, head_method, want_body, limit: crate::http::BODY_LIMIT, on_error: false, body: Vec::new(), body_bytes: 0, first_byte: None, capture: false, raw_head: None }
     }
 
     fn done(&self) -> bool {
@@ -403,8 +406,8 @@ impl Parser {
 
     fn keep(&mut self, data: &[u8]) {
         self.body_bytes += data.len() as u64;
-        if self.want_body && self.body.len() < crate::http::BODY_LIMIT {
-            self.body.extend_from_slice(&data[..data.len().min(crate::http::BODY_LIMIT - self.body.len())]);
+        if self.want_body && self.body.len() < self.limit {
+            self.body.extend_from_slice(&data[..data.len().min(self.limit - self.body.len())]);
         }
     }
 

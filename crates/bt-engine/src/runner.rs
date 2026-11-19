@@ -43,6 +43,35 @@ enum Task {
     Arrivals { workload: usize, share: u32 },
 }
 
+type LiveWindow = (
+    std::collections::HashMap<(crate::metrics::Kind, String, Option<String>), crate::metrics::Window>,
+    std::collections::VecDeque<serde_json::Value>,
+);
+
+enum Report {
+    FirstRequest,
+    Finished,
+}
+
+fn first_request_handover(
+    recorder: &mut Recorder,
+    worker: usize,
+    db: Option<bt_writer_db::Sender>,
+    live: Option<std::sync::mpsc::Sender<LiveWindow>>,
+    report: std::sync::mpsc::Sender<Report>,
+) {
+    if db.is_none() && live.is_none() { return; }
+    recorder.on_first_request = Some(Box::new(move |recorder| {
+        if let (Some(db), Some(rows)) = (db, &mut recorder.rows) {
+            let _ = db.send(bt_writer_db::Message::Rows { worker, chunk: rows.take_pending(), last: false });
+        }
+        if let (Some(live), Some(window)) = (live, &mut recorder.window) {
+            let _ = live.send((std::mem::take(window), std::mem::take(&mut recorder.recent_errors)));
+            let _ = report.send(Report::FirstRequest);
+        }
+    }));
+}
+
 /// In a sequence: the next workload starts when every task of this one has ended.
 struct Gate {
     tasks: usize,
@@ -187,8 +216,126 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
     let csv = options.csv.as_ref().map(|path| bt_writer_csv::Writer::start_with_precision(path, stop.clone(), program.retry, csv_precision)).transpose()?;
     crate::startup::phase("results store ready");
 
-    let (live_sender, live_receiver) = std::sync::mpsc::channel::<(std::collections::HashMap<(crate::metrics::Kind, String, Option<String>), crate::metrics::Window>, std::collections::VecDeque<serde_json::Value>)>();
+    let (live_sender, live_receiver) = std::sync::mpsc::channel::<LiveWindow>();
     let live_sender = options.events.then_some(live_sender);
+    let (report, signals) = std::sync::mpsc::channel();
+
+    let print = !(options.quiet || options.validate || options.events || csv_stdout);
+    let events = options.events;
+    let final_tick = events && !options.validate;
+    let users_to = writer.as_ref().map(|(writer, _)| writer.sender());
+    let reporter = if !print && users_to.is_none() && !events {
+        None
+    } else {
+        let progress = progress.clone();
+        let handle = std::thread::spawn(move || {
+            let mut last = 0;
+            let mut ticks = 0u64;
+            let report_users = |progress: &Progress| {
+                if let Some(sender) = &users_to {
+                    let message = bt_writer_db::Message::Users {
+                        at: std::time::SystemTime::now(),
+                        active: progress.users.load(Ordering::Relaxed) as i32,
+                        started: progress.users_started.load(Ordering::Relaxed) as i32,
+                        finished: progress.users_finished.load(Ordering::Relaxed) as i32,
+                    };
+                    let _ = sender.send(message);
+                }
+            };
+            let report_tick = |finished: bool, first_request: bool| {
+                // Join what every worker saw in the last second.
+                let mut joined: std::collections::HashMap<(crate::metrics::Kind, String, Option<String>), crate::metrics::Window> = Default::default();
+                let mut errors = Vec::new();
+                while let Ok((window, failures)) = live_receiver.try_recv() {
+                    errors.extend(failures);
+                    for (key, value) in window {
+                        let entry = joined.entry(key).or_default();
+                        entry.points.extend(value.points);
+                        entry.min_us = if entry.count == 0 { value.min_us } else { entry.min_us.min(value.min_us) };
+                        entry.count += value.count;
+                        entry.errors += value.errors;
+                        entry.total_us += value.total_us;
+                        entry.max_us = entry.max_us.max(value.max_us);
+                    }
+                }
+                if first_request && joined.is_empty() { return; }
+                errors.sort_by_key(|e| std::cmp::Reverse(e["endMs"].as_u64()));
+                errors.truncate(20);
+                let rows: Vec<serde_json::Value> = joined
+                    .into_iter()
+                    .map(|((kind, name, parent), mut w)| {
+                        let points = w.points.make_contiguous();
+                        points.sort_by_key(|p| p.0);
+                        serde_json::json!({
+                            "points": &points[points.len().saturating_sub(128)..],
+                            "kind": if kind == crate::metrics::Kind::Transaction { "transaction" } else { "request" },
+                            "name": name,
+                            "parent": parent,
+                            "count": w.count,
+                            "errors": w.errors,
+                            "avgMs": w.total_us as f64 / w.count.max(1) as f64 / 1000.0,
+                            "minMs": w.min_us as f64 / 1000.0,
+                            "maxMs": w.max_us as f64 / 1000.0,
+                        })
+                    })
+                    .collect();
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "type": "tick",
+                        "metricsPrecision": precision,
+                        "finished": finished,
+                        "recentErrors": errors,
+                        "seconds": run_started.elapsed().as_secs_f64(),
+                        "users": progress.users.load(Ordering::Relaxed),
+                        "droppedArrivals": progress.dropped_arrivals.load(Ordering::Relaxed),
+                        "requests": progress.requests.load(Ordering::Relaxed),
+                        "errors": progress.errors.load(Ordering::Relaxed),
+                        "rows": rows,
+                    })
+                );
+            };
+            let period = Duration::from_millis(200);
+            let mut next_tick = Instant::now() + period;
+            loop {
+                match signals.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
+                    Ok(Report::FirstRequest) => {
+                        report_tick(false, true);
+                        continue;
+                    }
+                    Ok(Report::Finished) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                }
+                next_tick = Instant::now() + period;
+                ticks += 1;
+                if ticks.is_multiple_of(5) {
+                    report_users(&progress);
+                    if events {
+                        report_tick(false, false);
+                    }
+                }
+                if print && ticks.is_multiple_of(25) {
+                    let requests = progress.requests.load(Ordering::Relaxed);
+                    let seconds = run_started.elapsed().as_secs();
+                    eprintln!(
+                        "[{:02}:{:02}] users {:>5}  requests {:>9} ({:.1}/s)  errors {}",
+                        seconds / 60,
+                        seconds % 60,
+                        progress.users.load(Ordering::Relaxed),
+                        requests,
+                        (requests - last) as f64 / 5.0,
+                        progress.errors.load(Ordering::Relaxed)
+                    );
+                    last = requests;
+                }
+            }
+            // Flush the workers' partial interval, including runs shorter than one second.
+            if final_tick { report_tick(true, false); }
+            // One last count, so the store sees the users end.
+            report_users(&progress);
+        });
+        Some(handle)
+    };
 
     // Lifecycle flows run on one coordinator before/after workload threads. Nothing is
     // allocated for this path when the test has no setup or teardown.
@@ -198,7 +345,15 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
         recorder.borrow_mut().retry = program.retry;
         recorder.borrow_mut().json = options.events;
         recorder.borrow_mut().csv = csv.as_ref().map(|w| w.sender());
-        if let Some((_, config)) = &writer { recorder.borrow_mut().rows = Some(bt_writer_db::Rows::with_precision(config, timestamp_precision)); }
+        let db = writer.as_ref().map(|(writer, config)| {
+            recorder.borrow_mut().rows = Some(bt_writer_db::Rows::with_precision(config, timestamp_precision));
+            writer.sender()
+        });
+        if !options.validate {
+            let mut recorder = recorder.borrow_mut();
+            recorder.window = options.events.then(Default::default);
+            first_request_handover(&mut recorder, plans.len(), db, live_sender.clone(), report.clone());
+        }
         let scripts = checked.take().map(|engine| Rc::new(RefCell::new(engine)));
         let worker = Worker { script_stop: script_stop.clone(), run_stop: crate::exec::RunStop::new(stop.clone()), program: program.clone(), tls: tls.clone(), dns: Dns::default(), recorder: recorder.clone(), stop: stop.clone(), started, validate: options.validate, test: test_name.clone(), validation_test: validation_test.clone(), scripts, users: next_user.clone(), gates: None, alive: alive.clone() };
         let local = tokio::task::LocalSet::new();
@@ -216,6 +371,7 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
             let sink = writer.as_ref().map(|(writer, config)| (writer.sender(), bt_writer_db::Rows::with_precision(config, timestamp_precision)));
             let script_stop = script_stop.clone();
             let (events, live_to) = (options.events, live_sender.clone());
+            let report = report.clone();
             let (program, tls, progress, stop, test_name) = (program.clone(), tls.clone(), progress.clone(), stop.clone(), test_name.clone());
             let (validate, next_user, gates, alive) = (options.validate, next_user.clone(), gates.clone(), alive.clone());
             let validation_test = validation_test.clone();
@@ -239,6 +395,9 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
                     recorder.studio_details = !validate && std::env::var_os("BT_STUDIO_RUN_DETAILS").is_some();
                     recorder.window = Some(Default::default());
                 }
+                if !validate {
+                    first_request_handover(&mut recorder.borrow_mut(), index, sender.clone(), live_to.clone(), report);
+                }
                 local.block_on(&runtime, async {
                     let points = recorder.borrow().studio_details.then(|| {
                         let recorder = recorder.clone();
@@ -255,9 +414,11 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
                         tokio::task::spawn_local(async move {
                             loop {
                                 tokio::time::sleep(Duration::from_secs(1)).await;
-                                let window = recorder.borrow_mut().window.as_mut().map(std::mem::take);
-                                if let Some(window) = window {
-                                    let _ = live_to.send((window, std::mem::take(&mut recorder.borrow_mut().recent_errors)));
+                                let mut recorder = recorder.borrow_mut();
+                                // Keep raw points on the faster stream before handing off the aggregates.
+                                if recorder.studio_details { recorder.flush_studio_points(); }
+                                if let Some(window) = recorder.window.as_mut().map(std::mem::take) {
+                                    let _ = live_to.send((window, std::mem::take(&mut recorder.recent_errors)));
                                 }
                             }
                         })
@@ -330,117 +491,6 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
     // start from its compiled code); freed only now, so it does not delay the first request.
     drop(checked);
 
-    let print = !(options.quiet || options.validate || options.events || csv_stdout);
-    let events = options.events;
-    let final_tick = events && !options.validate;
-    let users_to = writer.as_ref().map(|(writer, _)| writer.sender());
-    let reporter = if !print && users_to.is_none() && !events {
-        None
-    } else {
-        let (progress, stop) = (progress.clone(), Arc::new(AtomicBool::new(false)));
-        let done = stop.clone();
-        let handle = std::thread::spawn(move || {
-            let mut last = 0;
-            let mut ticks = 0u64;
-            let report_users = |progress: &Progress| {
-                if let Some(sender) = &users_to {
-                    let message = bt_writer_db::Message::Users {
-                        at: std::time::SystemTime::now(),
-                        active: progress.users.load(Ordering::Relaxed) as i32,
-                        started: progress.users_started.load(Ordering::Relaxed) as i32,
-                        finished: progress.users_finished.load(Ordering::Relaxed) as i32,
-                    };
-                    let _ = sender.send(message);
-                }
-            };
-            let report_tick = |finished: bool| {
-                // Join what every worker saw in the last second.
-                let mut joined: std::collections::HashMap<(crate::metrics::Kind, String, Option<String>), crate::metrics::Window> = Default::default();
-                let mut errors = Vec::new();
-                while let Ok((window, failures)) = live_receiver.try_recv() {
-                    errors.extend(failures);
-                    for (key, value) in window {
-                        let entry = joined.entry(key).or_default();
-                        entry.points.extend(value.points);
-                        entry.min_us = if entry.count == 0 { value.min_us } else { entry.min_us.min(value.min_us) };
-                        entry.count += value.count;
-                        entry.errors += value.errors;
-                        entry.total_us += value.total_us;
-                        entry.max_us = entry.max_us.max(value.max_us);
-                    }
-                }
-                errors.sort_by_key(|e| std::cmp::Reverse(e["endMs"].as_u64()));
-                errors.truncate(20);
-                let rows: Vec<serde_json::Value> = joined
-                    .into_iter()
-                    .map(|((kind, name, parent), mut w)| {
-                        let points = w.points.make_contiguous();
-                        points.sort_by_key(|p| p.0);
-                        serde_json::json!({
-                            "points": &points[points.len().saturating_sub(128)..],
-                            "kind": if kind == crate::metrics::Kind::Transaction { "transaction" } else { "request" },
-                            "name": name,
-                            "parent": parent,
-                            "count": w.count,
-                            "errors": w.errors,
-                            "avgMs": w.total_us as f64 / w.count.max(1) as f64 / 1000.0,
-                            "minMs": w.min_us as f64 / 1000.0,
-                            "maxMs": w.max_us as f64 / 1000.0,
-                        })
-                    })
-                    .collect();
-                println!(
-                    "{}",
-                    serde_json::json!({
-                        "type": "tick",
-                        "metricsPrecision": precision,
-                        "finished": finished,
-                        "recentErrors": errors,
-                        "seconds": run_started.elapsed().as_secs_f64(),
-                        "users": progress.users.load(Ordering::Relaxed),
-                        "droppedArrivals": progress.dropped_arrivals.load(Ordering::Relaxed),
-                        "requests": progress.requests.load(Ordering::Relaxed),
-                        "errors": progress.errors.load(Ordering::Relaxed),
-                        "rows": rows,
-                    })
-                );
-            };
-            while !done.load(Ordering::Relaxed) {
-                // Woken early when the run ends, so a short run does not wait for this tick.
-                std::thread::park_timeout(Duration::from_millis(200));
-                if done.load(Ordering::Relaxed) {
-                    break;
-                }
-                ticks += 1;
-                if ticks.is_multiple_of(5) {
-                    report_users(&progress);
-                    if events {
-                        report_tick(false);
-                    }
-                }
-                if print && ticks.is_multiple_of(25) {
-                    let requests = progress.requests.load(Ordering::Relaxed);
-                    let seconds = run_started.elapsed().as_secs();
-                    eprintln!(
-                        "[{:02}:{:02}] users {:>5}  requests {:>9} ({:.1}/s)  errors {}",
-                        seconds / 60,
-                        seconds % 60,
-                        progress.users.load(Ordering::Relaxed),
-                        requests,
-                        (requests - last) as f64 / 5.0,
-                        progress.errors.load(Ordering::Relaxed)
-                    );
-                    last = requests;
-                }
-            }
-            // Flush the workers' partial interval, including runs shorter than one second.
-            if final_tick { report_tick(true); }
-            // One last count, so the store sees the users end.
-            report_users(&progress);
-        });
-        Some((handle, stop))
-    };
-
     let mut merged = Recorder::new(progress.clone(), false, precision);
     for handle in handles {
         let recorder = handle.join().map_err(|_| "a worker thread failed".to_owned())?;
@@ -448,6 +498,9 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
     }
     if let Some((runtime, local, worker, recorder, index)) = lifecycle {
         local.block_on(&runtime, worker.lifecycle(&test.teardown, true));
+        if let (Some(live), Some(window)) = (&live_sender, recorder.borrow_mut().window.take()) {
+            let _ = live.send((window, Default::default()));
+        }
         if let Some((writer, _)) = &writer {
             if let Some(rows) = recorder.borrow_mut().rows.as_mut() {
                 let _ = writer.sender().send(bt_writer_db::Message::Rows { worker: index, chunk: rows.take(), last: true });
@@ -458,9 +511,8 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
         merged.merge(Rc::try_unwrap(recorder).ok().expect("lifecycle recorder still in use").into_inner());
     }
     let elapsed = run_started.elapsed();
-    if let Some((handle, done)) = reporter {
-        done.store(true, Ordering::Relaxed);
-        handle.thread().unpark();
+    if let Some(handle) = reporter {
+        let _ = report.send(Report::Finished);
         let _ = handle.join();
     }
     let written = writer.map(|(writer, _)| writer.finish());
@@ -533,7 +585,9 @@ impl Worker {
     fn create_user(&self, flow: &str, on_error: Option<OnError>, index: usize) -> User<'_> {
         let (flow_id, flow) = self.program.flows.get_key_value(flow).expect("compiled flow");
         let client = Client::new(self.tls.clone(), self.dns.clone(), self.program.http.clone(), flow.cookies, self.program.connect_timeout);
-        // A validation run for the Studio shows each exchange as it went over the wire.
+        // A validation run for the Studio shows each exchange as it went over the wire, and so
+        // does a Studio load run that shows failures live. DB error details are put together
+        // only for requests that fail, so a load run without the Studio keeps capture off.
         client.capture.set((self.validate && self.recorder.borrow().json) || self.recorder.borrow().studio_details);
         let id = self.users.fetch_add(1, Ordering::Relaxed) + 1;
         let mut user = User::new(&self.program, client, self.recorder.clone(), on_error.unwrap_or(flow.on_error), self.scripts.clone(), id, self.validate);

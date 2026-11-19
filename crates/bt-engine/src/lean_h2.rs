@@ -352,8 +352,8 @@ impl State {
                     stream.unacked += payload.len() as u32;
                     let data = unpad(flags, payload)?;
                     stream.body_bytes += data.len() as u64;
-                    if stream.keep && stream.body.len() < crate::http::BODY_LIMIT {
-                        stream.body.extend_from_slice(&data[..data.len().min(crate::http::BODY_LIMIT - stream.body.len())]);
+                    if stream.keep && stream.body.len() < stream.mode.limit() {
+                        stream.body.extend_from_slice(&data[..data.len().min(stream.mode.limit() - stream.body.len())]);
                     }
                     if flags & END_STREAM != 0 {
                         stream.done = true;

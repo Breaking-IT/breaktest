@@ -117,6 +117,27 @@ fn large_bodies_flow_both_ways() {
 }
 
 #[test]
+fn diagnostics_keep_only_the_undecoded_start_of_a_body() {
+    run(async {
+        let server = server().await;
+        let client = client();
+        let kept = client.send(&mut request(&server, "/big?500000"), BodyMode::Diagnostics, false).await.unwrap();
+        // Nothing decoded for a request that may pass; the start stays for one that fails.
+        assert!(kept.body.is_empty());
+        assert_eq!(kept.diagnostic.len(), crate::http::DIAGNOSTIC_LIMIT);
+        assert!(kept.received > 500_000);
+        let probe = request(&server, "/big?1");
+        let origin = Origin { ntlm: None, https: true, host: probe.url.host_str().unwrap().into(), port: server.port, version: client.tls.versions, route: 0 };
+        let mut set = HeaderMap::new();
+        set.insert(SET_COOKIE, HeaderValue::from_static("session=abc; Path=/"));
+        client.store_cookies(&origin, "/", &set);
+        // Put together only for a failed request, with what the transport adds.
+        let head = client.describe_request(&probe);
+        assert!(head.starts_with("GET https://") && head.contains("host: ") && head.contains("accept-encoding: gzip") && head.contains("cookie: session=abc"), "{head}");
+    });
+}
+
+#[test]
 fn many_requests_keep_header_compression_in_step() {
     run(async {
         let server = server().await;
