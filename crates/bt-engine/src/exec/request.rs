@@ -176,10 +176,18 @@ impl<'p> User<'p> {
             }
         }
         // The first credentials whose URL prefix matches, filled in for this user.
-        let credentials = request.auth.as_deref().unwrap_or(&self.program.auth).iter().find(|rule| url.as_str().starts_with(&self.render(&rule.prefix))).map(|rule| crate::settings::Credentials {
-            username: self.render(&rule.username),
-            password: self.render(&rule.password),
-            digest: rule.digest,
+        let credentials = request.auth.as_deref().unwrap_or(&self.program.auth).iter().find_map(|rule| {
+            let prefix = self.render(&rule.prefix);
+            if !url.as_str().starts_with(&prefix) { return None; }
+            if rule.mechanism == bt_plan::model::AuthMechanism::Ntlm && !prefix.is_empty()
+                && !url::Url::parse(&prefix).is_ok_and(|scope| scope.origin() == url.origin()) { return None; }
+            Some(crate::settings::Credentials {
+                username: self.render(&rule.username),
+                password: self.render(&rule.password),
+                mechanism: rule.mechanism,
+                domain: rule.domain.as_ref().map(|domain| self.render(domain)),
+                prefix,
+            })
         });
         let version = request.version.map(|v| match v {
             bt_plan::model::HttpVersion::Http11 => crate::http::Versions::Http11,

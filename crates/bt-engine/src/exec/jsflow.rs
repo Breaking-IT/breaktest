@@ -991,7 +991,8 @@ impl<'p> User<'p> {
                                 prefix: Tpl::literal(&r.url),
                                 username: Tpl::literal(&r.username),
                                 password: Tpl::literal(&r.password),
-                                digest: r.mechanism == Some(bt_plan::model::AuthMechanism::Digest),
+                                mechanism: r.mechanism.unwrap_or(bt_plan::model::AuthMechanism::Basic),
+                                domain: r.domain.as_deref().map(Tpl::literal),
                             })
                             .collect()
                     })

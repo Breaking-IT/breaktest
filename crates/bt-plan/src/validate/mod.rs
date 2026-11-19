@@ -158,6 +158,9 @@ impl Checker<'_> {
         let mut sets = Vec::new();
         for (name, profile) in &plan.profiles {
             let others = std::mem::take(&mut self.defined);
+            for (i, asset) in profile.assets.iter().enumerate() {
+                self.file_exists(0, &at(&[], &["profiles", name, "assets", &i.to_string()]), asset, "profile asset");
+            }
             for (i, entry) in profile.files.iter().enumerate() {
                 let here = at(&[], &["profiles", name, "files", &i.to_string()]);
                 self.profile_file(&here, entry);
@@ -180,6 +183,16 @@ impl Checker<'_> {
 
     /// A file of a profile: a value file defines the variables it holds, a CSV file its columns.
     fn profile_file(&mut self, here: &[String], entry: &ProfileFile) {
+        if let ProfileFile::Records(source) = entry {
+            let at = at(here, &["records"]);
+            if let Some(path) = self.file_exists(0, &at, &source.records, "test data") {
+                match crate::values::records(&path) {
+                    Ok((names, _)) => for key in names { self.define(0, &at, &key); },
+                    Err(reason) => self.error(0, &at, "profile-file", reason),
+                }
+            }
+            return;
+        }
         if let Some(csv) = entry.csv() {
             let file_at = if matches!(entry, ProfileFile::Csv(_)) { at(here, &["file"]) } else { here.to_vec() };
             return self.csv_at(0, here, &file_at, &csv);

@@ -442,10 +442,6 @@
             "null"
           ]
         },
-        "scripts": {
-          "description": "Execution limits for scripts in this environment.",
-          "$ref": "#/$defs/ScriptDefaults"
-        },
         "variables": {
           "description": "Variables of this environment. They are set after the values of `files` and win\nfrom them.",
           "type": "object",
@@ -458,6 +454,13 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/ProfileFile"
+          }
+        },
+        "assets": {
+          "description": "Additional project files to include in packed projects without loading them as variables.",
+          "type": "array",
+          "items": {
+            "type": "string"
           }
         }
       },
@@ -653,8 +656,15 @@
           "description": "Password sent for matching URLs.",
           "type": "string"
         },
+        "domain": {
+          "description": "Windows domain for NTLM. Alternatively, use DOMAIN\\username in the username field.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "mechanism": {
-          "description": "`basic` (default) sends the credentials with every request; `digest` answers the server's challenge.",
+          "description": "Basic (default), Digest, or connection-bound NTLMv2 over HTTP/1.1.",
           "anyOf": [
             {
               "$ref": "#/$defs/AuthMechanism"
@@ -676,7 +686,8 @@
       "type": "string",
       "enum": [
         "basic",
-        "digest"
+        "digest",
+        "ntlm"
       ]
     },
     "ClientCertificate": {
@@ -697,24 +708,6 @@
         "cert",
         "key"
       ]
-    },
-    "ScriptDefaults": {
-      "description": "Settings for every script of the run.",
-      "type": "object",
-      "properties": {
-        "timeout": {
-          "description": "Longest one script call may run (default 5s). A script that runs longer is stopped\nand counted as a failed step; the user carries on as the flow's `onError` says.",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Duration"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
-      "additionalProperties": false
     },
     "Scalar": {
       "description": "A plain value: text, number or true/false.",
@@ -740,6 +733,10 @@
         {
           "description": "A CSV file (whatever its extension) with `sharing`, `onEnd`, `order` and the other\noptions of the `csv` step.",
           "$ref": "#/$defs/Csv"
+        },
+        {
+          "description": "JSON, YAML or XML records that advance once per iteration.",
+          "$ref": "#/$defs/RecordFile"
         }
       ]
     },
@@ -849,6 +846,56 @@
         "recycle",
         "stopUser",
         "stopTest"
+      ]
+    },
+    "RecordFile": {
+      "type": "object",
+      "properties": {
+        "records": {
+          "type": "string"
+        },
+        "sharing": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CsvSharing"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "order": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CsvOrder"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "seed": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "onEnd": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CsvEnd"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "records"
       ]
     },
     "Shared": {

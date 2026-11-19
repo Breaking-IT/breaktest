@@ -414,13 +414,21 @@ impl Converter<'_> {
                 let mut auth=Vec::new();
                 for item in element.elements("AuthManager.auth_list") {
                     let mechanism=item.text("Authorization.mechanism");
-                    let mapped=match mechanism {""|"BASIC"=>Some("basic"),"DIGEST"=>Some("digest"),"BASIC_DIGEST"=>{notes.push("legacy BASIC_DIGEST was mapped to basic; verify the server's challenge".into());Some("basic")},_=>None};
+                    let domain = item.text("Authorization.domain");
+                    let mapped=match mechanism {
+                        "NTLM" => Some("ntlm"),
+                        "" | "BASIC_DIGEST" | "DIGEST" if !domain.is_empty() => {
+                            notes.push("domain credentials were mapped to NTLM; verify the server's challenge".into());
+                            Some("ntlm")
+                        }
+                        ""|"BASIC"=>Some("basic"),"DIGEST"=>Some("digest"),"BASIC_DIGEST"=>{notes.push("legacy BASIC_DIGEST was mapped to basic; verify the server's challenge".into());Some("basic")},_=>None};
                     if let Some(mechanism)=mapped {
                         let mut value=json!({"url":text(item.text("Authorization.url")),"username":text(item.text("Authorization.username")),"password":text(item.text("Authorization.password"))});
                         if mechanism!="basic"{value["mechanism"]=json!(mechanism);}
+                        if mechanism == "ntlm" && !domain.is_empty() { value["domain"] = json!(text(domain)); }
                         auth.push(value);
-                    }else{notes.push("authorization mechanism needs review; only Basic and Digest are supported".into());}
-                    if !item.text("Authorization.domain").is_empty() || !item.text("Authorization.realm").is_empty() {notes.push("authorization domain/realm restrictions need review".into());}
+                    }else{notes.push("authorization mechanism needs review; Basic, Digest and NTLM are supported".into());}
+                    if (!domain.is_empty() && mapped != Some("ntlm")) || !item.text("Authorization.realm").is_empty() {notes.push("authorization domain/realm restrictions need review".into());}
                 }
                 scope.request_settings.insert("auth".into(),json!(auth));
                 if element.flag("AuthManager.clearEachIteration",false){notes.push("clearing cached Digest challenges each iteration needs review".into());}

@@ -45,11 +45,13 @@ impl ProxySetting {
 }
 
 /// Credentials for one request, already filled in for the user that sends it.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Credentials {
     pub username: String,
     pub password: String,
-    pub digest: bool,
+    pub mechanism: bt_plan::model::AuthMechanism,
+    pub domain: Option<String>,
+    pub prefix: String,
 }
 
 pub fn base64(bytes: &[u8]) -> String {
@@ -160,7 +162,7 @@ mod tests {
     fn digest_answer_matches_the_rfc_example() {
         // RFC 2617, section 3.5.
         let mut challenge = Challenge::parse(r#"Digest realm="testrealm@host.com", qop="auth,auth-int", nonce="dcd98b7102dd2f0e8b11d0f600bfb0c093", opaque="5ccc069c403ebaf9f0171e9517f40e41""#).unwrap();
-        let credentials = Credentials { username: "Mufasa".into(), password: "Circle Of Life".into(), digest: true };
+        let credentials = Credentials { username: "Mufasa".into(), password: "Circle Of Life".into(), mechanism: bt_plan::model::AuthMechanism::Digest, domain: None, prefix: String::new() };
         let answer = challenge.answer_with(&credentials, "GET", "/dir/index.html", "0a4f113b");
         assert!(answer.contains(r#"response="6629fae49393a05397450978507c4ef1""#), "{answer}");
         assert!(answer.contains(r#"realm="testrealm@host.com""#) && answer.contains("nc=00000001") && answer.contains("qop=auth"), "{answer}");

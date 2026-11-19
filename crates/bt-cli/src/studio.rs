@@ -6,7 +6,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     path::{Component, Path, PathBuf},
-    process::{ChildStdin, Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -29,7 +29,7 @@ struct State {
     events: Mutex<EventHistory>,
     running: AtomicBool,
     files: Mutex<()>,
-    stdin: Mutex<Option<ChildStdin>>,
+    child: Mutex<Option<Child>>,
     recording: Mutex<Option<bt_recorder::proxy::Recording>>,
 }
 impl State {
@@ -121,7 +121,7 @@ pub fn serve(path: &Path, port: u16, open: bool) -> Result<(), String> {
         events: Mutex::default(),
         running: AtomicBool::new(false),
         files: Mutex::new(()),
-        stdin: Mutex::new(None),
+        child: Mutex::new(None),
         recording: Mutex::new(None),
     });
     println!("BreakTest Studio: {url}");
@@ -354,8 +354,13 @@ fn dispatch(state: &Arc<State>, command: &str, args: &Value) -> Result<Value, St
         }
         "start" => start(state, args),
         "stop" => {
-            if let Some(stdin) = state.stdin.lock().unwrap().as_mut() {
-                writeln!(stdin, "stop").map_err(|e| e.to_string())?;
+            if let Some(child) = state.child.lock().unwrap().as_mut() {
+                if args["force"] == true {
+                    child.kill().map_err(|e| e.to_string())?;
+                } else {
+                    let stdin = child.stdin.as_mut().ok_or("engine control pipe is unavailable")?;
+                    writeln!(stdin, "stop").map_err(|e| e.to_string())?;
+                }
             }
             Ok(Value::Null)
         }
@@ -706,9 +711,9 @@ fn start(state: &Arc<State>, args: &Value) -> Result<Value, String> {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| e.to_string())?;
-        *state.stdin.lock().unwrap() = child.stdin.take();
         let out = child.stdout.take().unwrap();
         let err = child.stderr.take().unwrap();
+        *state.child.lock().unwrap() = Some(child);
         let state = state.clone();
         std::thread::spawn(move || {
             let logs = state.clone();
@@ -723,9 +728,8 @@ fn start(state: &Arc<State>, args: &Value) -> Result<Value, String> {
                     Err(_) => state.push("bt-log", json!(line)),
                 }
             }
-            let code = child.wait().ok().and_then(|s| s.code());
             let _ = log_thread.join();
-            *state.stdin.lock().unwrap() = None;
+            let code = state.child.lock().unwrap().take().and_then(|mut child| child.wait().ok()).and_then(|s| s.code());
             state.running.store(false, Ordering::Release);
             state.push("bt-exit", json!(code));
         });
@@ -748,7 +752,7 @@ mod tests {
             events: Mutex::default(),
             running: AtomicBool::new(false),
             files: Mutex::new(()),
-            stdin: Mutex::new(None),
+            child: Mutex::new(None),
             recording: Mutex::new(None),
         })
     }

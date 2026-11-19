@@ -378,32 +378,36 @@ main.__options = {{ teardown: async (vu) => {{ await vu.get('/teardown'); }} }};
     assert_eq!(paths(&f).len(), 2);
 }
 
-/// A flow that runs over `profiles.<p>.scripts.timeout` is stopped at the limit, a script error.
-/// Its worker cannot resume (the engine poisons it), so no request follows, for that user or the
-/// others on the worker; the run itself ends promptly instead of hanging.
 #[test]
-fn a_script_over_its_time_limit_is_stopped_and_the_run_ends() {
-    let main = common::flow(
-        r#"
-if (vu.id === 1) { try { while (true) {} } catch (e) {} }
-await vu.get('/after/' + vu.id);
-"#,
-    );
-    let f = fixture(&[("main", main)], json!({"duration": "1m", "flows": [{"flow": "main", "stages": [{"users": 2}], "loops": 2}]}), json!({"scripts": {"timeout": "100ms"}}));
-    let started = std::time::Instant::now();
-    let s = run(&f);
-    assert!(started.elapsed() < std::time::Duration::from_secs(3), "{:?}", started.elapsed());
-    assert_eq!(s.errors(), 0, "{:#?}", common::reasons(&s));
-    assert!(s.script_errors >= 1, "the timeout is a script error");
-    assert!(!paths(&f).contains(&"/after/1".to_owned()), "{:?}", paths(&f));
+fn old_profile_time_limit_does_not_interrupt_flow_code() {
+    let main = common::flow("const until = Date.now() + 75; while (Date.now() < until) {} await vu.get('/done');");
+    let f = fixture(&[("main", main)], json!({"duration":"2s","flows":[{"flow":"main","loops":1}]}), json!({"scripts":{"timeout":"1ms"}}));
+    let summary = run(&f);
+    assert_eq!(summary.script_errors, 0);
+    assert!(paths(&f).contains(&"/done".to_owned()));
 }
 
 #[test]
-fn bt_check_refuses_a_zero_time_limit() {
-    let dir = common::temp_dir("wp6-check");
-    let mut plan = common::plan("http://127.0.0.1:1", &[("main", common::flow("1;"))], json!({"duration": "1m", "flows": [{"flow": "main", "loops": 1}]}));
-    plan["profiles"]["local"]["scripts"] = json!({"timeout": "0s"});
-    let loaded = bt_plan::from_json(&dir.join("plan.json"), &plan);
-    assert!(loaded.diagnostics.iter().any(|d| format!("{d:?}").contains("script-timeout")), "{:?}", loaded.diagnostics);
-    std::fs::remove_dir_all(dir).unwrap();
+fn stopping_a_run_interrupts_synchronous_flow_code() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+    let f = script("await vu.get('/started'); while (true) {}");
+    let stop = Arc::new(AtomicBool::new(false));
+    let observed = f.seen.clone();
+    let cancel = stop.clone();
+    let timer = std::thread::spawn(move || {
+        let start = Instant::now();
+        while observed.lock().unwrap().is_empty() && start.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        cancel.store(true, Ordering::Relaxed);
+    });
+    let mut options = common::options("test");
+    options.stop = Some(stop);
+    let start = Instant::now();
+    bt_engine::run(Arc::new(bt_engine::compile(&f.loaded).unwrap()), &options).unwrap();
+    timer.join().unwrap();
+    assert_eq!(paths(&f), ["/started"]);
+    assert!(start.elapsed() < Duration::from_secs(5));
 }

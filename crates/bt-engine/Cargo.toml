@@ -42,6 +42,7 @@ sxd-xpath = "0.4"
 brotli = "9.1"
 zstd = "0.13"
 
+ntlmssp = "0.1.1"
 base64 = "0.22"
 chrono = "0.4"
 html-escape = "0.2"

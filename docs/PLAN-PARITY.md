@@ -393,8 +393,7 @@ What the 974 unique Groovy scripts do, and the JavaScript they need:
 
 - Browser globals: `URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder`, `structuredClone`,
   `console` (mapped to `log`).
-- Time limit per script call (default 5 s, `defaults.scripts.timeout`), reported as a failed
-  step, not a hung user.
+- Stopping a run can interrupt synchronous flow code.
 - V8 is started only when the compiled plan contains a script, and scripts are compiled
   once (today twice). Report start-up with a script before and after.
 

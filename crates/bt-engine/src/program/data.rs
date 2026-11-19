@@ -69,15 +69,19 @@ impl Compiler<'_> {
         }
         // A header line sets the declared width; explicit names select the leading columns.
         let expected = header_len.unwrap_or(names.len());
-        let (mut rows, warnings) = crate::csvrows::fit(&c.file, expected, names.len(), numbered);
+        let (rows, warnings) = crate::csvrows::fit(&c.file, expected, names.len(), numbered);
         for warning in warnings {
             eprintln!("warning: {warning}");
         }
-        if c.order == Some(m::CsvOrder::Random) {
-            let mut rng = c.seed.map(fastrand::Rng::with_seed).unwrap_or_default();
+        Some(self.row_source(names, rows, c.order, c.seed, c.sharing, c.on_end))
+    }
+
+    pub(super) fn row_source(&mut self, names: Vec<String>, mut rows: Vec<Vec<String>>, order: Option<m::CsvOrder>, seed: Option<u64>, sharing: Option<m::CsvSharing>, end: Option<m::CsvEnd>) -> CsvSource {
+        if order == Some(m::CsvOrder::Random) {
+            let mut rng = seed.map(fastrand::Rng::with_seed).unwrap_or_default();
             rng.shuffle(&mut rows);
         }
-        let cursor = match c.sharing.unwrap_or(m::CsvSharing::Shared) {
+        let cursor = match sharing.unwrap_or(m::CsvSharing::Shared) {
             m::CsvSharing::Shared => self.cursor(false),
             m::CsvSharing::PerUser => self.cursor(true),
             m::CsvSharing::Workload => {
@@ -85,11 +89,11 @@ impl Compiler<'_> {
                 Cursor::Workload(Mutex::new(Default::default()))
             }
         };
-        Some(CsvSource {
+        CsvSource {
             rows,
             slots: names.iter().map(|n| self.slot(n)).collect(),
             cursor,
-            end: c.on_end.unwrap_or(m::CsvEnd::Recycle),
-        })
+            end: end.unwrap_or(m::CsvEnd::Recycle),
+        }
     }
 }

@@ -20,6 +20,9 @@
     onFilesChanged?: () => void;
   } = $props();
 
+  const tabs = ['Variables', 'Test Data', 'Files', 'HTTP Settings', 'DNS', 'Proxy', 'Auth', 'Certificates'] as const;
+  let tab = $state<(typeof tabs)[number]>('Variables');
+  const httpFields = { DNS: 'hosts', Proxy: 'proxy', Auth: 'auth', Certificates: 'clientCertificate' } as const;
   const profile: any = $derived(getIn(data, path) ?? {});
   const profileFiles: unknown[] = $derived(Array.isArray(profile.files) ? profile.files : []);
   let error = $state('');
@@ -52,6 +55,7 @@
       onOpenFile?.(name);
     } catch (e) { error = e instanceof Error ? e.message : String(e); }
   }
+  const availableAssets = $derived(files.filter(f => !profile.assets?.includes(f) && !f.startsWith('.') && !f.endsWith('.d.ts') && f !== 'breaktest.config.ts'));
   const existing = $derived(dataFiles(files).filter(f => !profileFiles.some(p => fileOf(p) === f)));
   async function preview(file: string, delimiter?: string) {
     if (previews[file]) { delete previews[file]; return; }
@@ -68,52 +72,60 @@
   </div>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
 
+  <nav aria-label="Profile settings">
+    {#each tabs as item}<button class:active={tab === item} aria-pressed={tab === item} onclick={() => tab = item}>{item}</button>{/each}
+  </nav>
+  {#if tab === 'HTTP Settings'}
   <section>
-    <h4>HTTP settings</h4>
-    <SchemaForm {data} path={[...path, 'http']} {onEdit} definition={{ $ref: '#/$defs/HttpSettings' }} />
+    <SchemaForm {data} path={[...path, 'http']} {onEdit} exclude={Object.values(httpFields)} definition={{ $ref: '#/$defs/HttpSettings' }} />
     <div class="row">
       <span>Cookies</span>
       <Dropdown unset={profile.cookies == null} value={show(profile.cookies)} onchange={v => act(() => !v ? deleteIn(data, [...path, 'cookies']) : placeKey(data, path, 'cookies', v === 'true'))} options={[{ value: '', label: 'Default (a cookie jar per user)' }, { value: 'true', label: 'A cookie jar per user' }, { value: 'false', label: 'No cookies' }]} />
     </div>
-    <SchemaForm {data} path={[...path, 'scripts', 'timeout']} {onEdit} label="Code time limit" definition={{ anyOf: [{ $ref: '#/$defs/Duration' }, { type: 'null' }] }} />
-    <p class="hint">How long a flow's code may run without awaiting something (a request, <code>vu.sleep</code>, …) before the user's iteration is stopped.</p>
-  </section>
-
-  <section>
     <HeaderTable {data} path={[...path, 'headers']} title="Headers" {onEdit} />
     <p class="hint">Sent with every request. A flow's overrides, the request's header sets and its own headers come on top.</p>
   </section>
 
+  {:else if tab === 'Variables'}
   <section>
-    <h4>Variables</h4>
-    <SchemaForm {data} path={[...path, 'variables']} {onEdit} label="variable" />
+    <SchemaForm {data} path={[...path, 'variables']} {onEdit} label="variable" definition={{type:"object", additionalProperties:{type:"string"}}} />
   </section>
 
+  {:else if tab === 'Files'}
   <section>
-    <h4>Files</h4>
-    <p class="hint">A .json or .xml file sets a variable per value when a user starts. A .csv file gives every iteration its next row, a variable per column: <code>vu.vars.column</code>. Paths are relative to the project folder.</p>
+    <p class="hint">Custom files bundled with this profile, relative to the project folder.</p>
+    {#if availableAssets.length}
+      <Dropdown aria-label="Add project file" value="" placeholder="Add a project file…" options={availableAssets.map(f => ({value:f,label:f}))} onchange={f => { if (f) act(() => placeKey(data, path, 'assets', [...(profile.assets ?? []), f])); }}/>
+    {/if}
+    <SchemaForm {data} path={[...path, 'assets']} {onEdit} label="File" definition={{type:'array', items:{type:'string'}}}/>
+  </section>
+  {:else if tab === 'Test Data'}
+  <section>
+    <p class="hint">CSV, JSON, YAML and XML datasets supply one record per iteration. Access each field through <code>vu.vars.column</code>. Paths are relative to the project folder.</p>
     {#each profileFiles as entry, i (i)}
       {@const file = fileOf(entry)}
-      {@const csv = !isValueFile(file)}
+      {@const structured = !!(entry && typeof entry === "object" && "records" in entry)}
+      {@const csv = !structured && (typeof entry === "object" || !isValueFile(file))}
       {@const options: any = entry && typeof entry === 'object' ? entry : {}}
       <div class="file">
         <div class="file-head">
-          <span class="badge">{csv ? 'CSV' : 'values'}</span>
+          <span class="badge">{structured ? file.split('.').pop()?.toUpperCase() : csv ? 'CSV' : 'values'}</span>
           <input class="mono path" aria-label="File {i + 1}" value={file} onchange={e => act(() => setFilePath(data, path, i, e.currentTarget.value.trim()))} />
           <button class="ghost" disabled={!onOpenFile} onclick={() => onOpenFile?.(file)} title={onOpenFile ? 'Open the file in the code view' : 'Open the file from Files in the explorer'}>Edit</button>
           {#if csv}<button class="ghost" onclick={() => preview(file, options.delimiter)}>{previews[file] ? 'Hide rows' : 'Read first 10 rows'}</button>{/if}
           <button class="ghost" aria-label="Remove {file} from the profile" title="Remove from the profile (the file stays)" onclick={() => act(() => removeProfileFile(data, path, i))}>✕</button>
         </div>
-        {#if csv}
-          <details class="csv-options" open={Object.keys(options).some(k => k !== 'file')}>
-          <summary>CSV options{#if Object.keys(options).some(k => k !== 'file')}<span class="dim"> · {Object.keys(options).filter(k => k !== 'file').join(', ')}</span>{/if}</summary>
+        {#if csv || structured}
+          <details class="csv-options" open={Object.keys(options).some(k => k !== 'file' && k !== 'records')}>
+          <summary>{csv ? "CSV" : "Record"} options{#if Object.keys(options).some(k => k !== 'file' && k !== 'records')}<span class="dim"> · {Object.keys(options).filter(k => k !== 'file' && k !== 'records').join(', ')}</span>{/if}</summary>
           <div class="csv">
-            <label><span>Variable names</span><input value={Array.isArray(options.variables) ? options.variables.join(', ') : ''} placeholder="from the first line" title="Comma separated; empty: the first line names the columns" onchange={e => option(i, 'variables', e.currentTarget.value)} /></label>
+            {#if csv}<label><span>Variable names</span><input value={Array.isArray(options.variables) ? options.variables.join(', ') : ''} placeholder="from the first line" title="Comma separated; empty: the first line names the columns" onchange={e => option(i, 'variables', e.currentTarget.value)} /></label>
             <label><span>First line</span>
               <Dropdown unset={options.header == null} value={show(options.header)} onchange={v => option(i, 'header', v === '' ? undefined : v === 'true')} options={[{ value: '', label: `Default (${Array.isArray(options.variables) && options.variables.length ? 'a row of data' : 'column names'})` }, { value: 'true', label: 'Column names (skipped as data)' }, { value: 'false', label: 'A row of data' }]} /></label>
             <label><span>Delimiter</span><input class="short" value={show(options.delimiter)} placeholder="," title="Use \t for a tab" onchange={e => option(i, 'delimiter', e.currentTarget.value)} /></label>
             <label><span>Quoted data</span>
               <Dropdown unset={options.quoted == null} value={show(options.quoted)} onchange={v => option(i, 'quoted', v === '' ? undefined : v === 'true')} options={[{ value: '', label: 'Default (allowed)' }, { value: 'true', label: 'Allowed' }, { value: 'false', label: 'Not parsed' }]} /></label>
+            {/if}
             <label><span>Order</span>
               <Dropdown unset={options.order == null} value={show(options.order)} onchange={v => option(i, 'order', v)} options={[{ value: '', label: 'Default (sequential)' }, { value: 'sequential', label: 'Sequential' }, { value: 'random', label: 'Random' }]} /></label>
             {#if options.order === 'random'}<label><span>Seed</span><input class="short" value={show(options.seed)} placeholder="random each run" onchange={e => option(i, 'seed', e.currentTarget.value)} /></label>{/if}
@@ -140,13 +152,19 @@
       {/if}
     </div>
   </section>
+  {:else}
+    <section><SchemaForm {data} path={[...path,'http',httpFields[tab]]} {onEdit} label={tab}/></section>
+  {/if}
 </div>
 
 <style>
+  nav { display:flex; flex-wrap:wrap; gap:3px; border-bottom:1px solid var(--line); }
+  nav button { background:transparent; border:0; border-radius:0; border-bottom:2px solid transparent; padding:7px 9px; color:var(--dim); }
+  nav button.active { color:var(--accent); border-bottom-color:var(--accent); }
   .actions { display: flex; gap: 8px; align-items: center; margin-bottom: 6px; }
   .chip { color: var(--accent); border: 1px solid var(--accent); border-radius: 10px; padding: 1px 9px; font-weight: 600; font-size: 12px; }
   section { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
-  h4 { margin: 0 0 8px; font-size: 13px; }
+
   .hint { color: var(--dim); font-size: 11px; margin: 0 0 8px; }
   .row, .csv label { display: grid; grid-template-columns: minmax(110px, 190px) minmax(0, 1fr); align-items: center; gap: 12px; margin: 6px 0; font-size: 12px; }
   .row :global(.dropdown), .csv :global(.dropdown), .csv input { max-width: 440px; width: 100%; }

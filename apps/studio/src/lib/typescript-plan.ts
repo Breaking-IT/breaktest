@@ -5,7 +5,7 @@ import type { Checked, OutlineNode } from "./backend.ts";
 export type SourceSpan = { start: number; end: number; revision: string };
 /** `unit` is what moves with the node when it is not the node itself: the branch around a
  *  single step of `vu.parallel`. */
-export type TypeScriptNode = OutlineNode & { source: SourceSpan; rec?: string; unit?: { start: number; end: number }; delay?: Delay };
+export type TypeScriptNode = OutlineNode & { source: SourceSpan; rec?: string; unit?: { start: number; end: number }; delay?: Delay; sleepProfile?: string; sleepVariables?: Record<string,string> };
 /** The request methods of `vu`; any other method is `vu.request("HEAD", …)`. */
 export const HTTP_METHODS = ["get", "post", "put", "patch", "delete"];
 export const isTypeScript = (file: string) => /\.[cm]?[jt]s$/.test(file);
@@ -124,31 +124,39 @@ export function delayDetail(delay: Delay, variables: Readonly<Record<string, str
   if (delay.shape === "fixed") return formatSeconds(seconds[0]!);
   return `~${formatSeconds((seconds[0]! + seconds[1]!) / 2)}`;
 }
-/** The `variables` of the default profile of a `defineProject({ profiles })` in this file, as text. */
-export function projectVariables(text: string, file = "flow.ts"): Record<string, string> {
-  const root = parse(text, file), out: Record<string, string> = {};
+/** Read duration values and env defaults without executing user code. An unknown
+ *  override still masks the inherited value. */
+function staticVariables(object: ts.Expression | undefined): Record<string,string> {
+  const result: Record<string,string> = Object.create(null);
+  if (object && ts.isObjectLiteralExpression(object)) for (const p of object.properties) {
+    if (!ts.isPropertyAssignment(p) || ts.isComputedPropertyName(p.name)) continue;
+    const expr = p.initializer;
+    const v = ts.isCallExpression(expr) && name(expr.expression) === "env" ? expr.arguments[1] : expr;
+    result[name(p.name)] = v && (ts.isStringLiteralLike(v) || ts.isNumericLiteral(v)) ? v.text : "";
+  }
+  return {...result};
+}
+export function projectVariables(text: string, file = "flow.ts", profile?: string): Record<string, string> {
+  const root = parse(text, file);
   for (const node of root.statements) {
     const expr = ts.isExportAssignment(node) ? node.expression : ts.isVariableStatement(node) ? node.declarationList.declarations[0]?.initializer : undefined;
     if (!expr || !ts.isCallExpression(expr) || name(expr.expression) !== "defineProject") continue;
     const profiles = value(expr.arguments[0], "profiles");
     if (!profiles || !ts.isObjectLiteralExpression(profiles)) continue;
     const items = profiles.properties.filter(ts.isPropertyAssignment);
-    const chosen = items.find(defaultMark) ?? (items.length === 1 ? items[0] : undefined);
-    const variables = chosen && value(chosen.initializer, "variables");
-    if (variables && ts.isObjectLiteralExpression(variables)) for (const p of variables.properties) {
-      if (!ts.isPropertyAssignment(p) || !p.name || ts.isComputedPropertyName(p.name)) continue;
-      const v = p.initializer;
-      if (ts.isStringLiteralLike(v) || ts.isNumericLiteral(v)) out[name(p.name)] = v.text;
-    }
+    const chosen = profile ? items.find(item => name(item.name) === profile) : items.find(defaultMark) ?? (items.length === 1 ? items[0] : undefined);
+    return staticVariables(chosen && value(chosen.initializer, "variables"));
   }
-  return out;
+  return {};
 }
 /** Sets the detail of every pause in the outline from the variables of the project. */
-export function resolveSleeps(nodes: OutlineNode[], variables: Readonly<Record<string, string>>): void {
+export function resolveSleeps(nodes: OutlineNode[], variables: Readonly<Record<string, string>>, forProfile?: (name: string) => Record<string,string>): void {
   for (const node of nodes) {
     const delay = (node as TypeScriptNode).delay;
     if (delay) node.detail = delayDetail(delay, variables);
-    resolveSleeps(node.children, variables);
+    const flow = node as TypeScriptNode;
+    const inherited = flow.sleepProfile ? forProfile?.(flow.sleepProfile) ?? {} : variables;
+    resolveSleeps(node.children, flow.sleepVariables ? {...inherited, ...flow.sleepVariables} : inherited, forProfile);
   }
 }
 // An inert block gives a commented statement a real, movable syntax span even when
@@ -253,7 +261,9 @@ export function typescriptOutline(text: string, file = "flow.ts"): Checked {
     if (ts.isVariableStatement(node)) expr = node.declarationList.declarations[0]?.initializer;
     if (expr && ts.isCallExpression(expr) && name(expr.expression) === "flow") {
       const exported = ts.isExportAssignment(node) ? "default" : ts.isVariableStatement(node) ? node.declarationList.declarations[0]?.name.getText(root) ?? "default" : "default";
-      outline.push({ ...make(node, "flow", name(value(expr.arguments[0], "name")) || "Flow", body(callback(expr.arguments[1])), exported), section: "flows" });
+      const sleepProfile = name(value(expr.arguments[0], "profile"));
+      const sleepVariables = staticVariables(value(value(expr.arguments[0], "overrides"), "variables"));
+      outline.push({ ...(sleepProfile ? {sleepProfile} : {}), ...(Object.keys(sleepVariables).length ? {sleepVariables} : {}), ...make(node, "flow", name(value(expr.arguments[0], "name")) || "Flow", body(callback(expr.arguments[1])), exported), section: "flows" });
     } else if (expr && ts.isCallExpression(expr) && name(expr.expression) === "defineProject") {
       for (const [key, kind] of [["profiles", "profile"], ["tests", "test"]]) {
         const collection = value(expr.arguments[0], key);
@@ -273,7 +283,7 @@ export function typescriptOutline(text: string, file = "flow.ts"): Checked {
     const pos = root.getLineAndCharacterOfPosition(d.start ?? 0);
     return { severity: "error" as const, code: `TS${d.code}`, message: ts.flattenDiagnosticMessageText(d.messageText, "\n"), file, line: pos.line + 1, column: pos.character + 1, path: "" };
   });
-  resolveSleeps(outline, projectVariables(text, file));
+  resolveSleeps(outline, projectVariables(text, file), id => projectVariables(text,file,id));
   return { name: file.split(/[\\/]/).at(-1) ?? null, diagnostics, outline, tests: outline.filter(n => n.kind === "test").map(n => [n.label, true]) };
 }
 /** Where a node of the outline is in the text the outline was made from. */

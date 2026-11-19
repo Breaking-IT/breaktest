@@ -17,6 +17,7 @@ export type FormModel = {
   /** The profiles the config defines, as a plan (`{ profiles: { id: { default?, … } } }`), for
    *  the forms that choose one; absent when it defines none. */
   plan?: Json;
+  textJson?: string;
   requestDefaults?: Fields;
 };
 type Value = string | number | boolean | null | Value[] | { [key: string]: Value };
@@ -177,6 +178,46 @@ function isHeaderSet(root: ts.SourceFile, name: string, project: readonly string
   }
   return false;
 }
+/** Expand referenced header objects for display without executing project code. */
+export async function inheritedHeaders(text: string, file: string, names: string[], files: string[], read: (file: string) => Promise<string>) {
+  const modules = new Map([[file, Promise.resolve(source(text))]]);
+  async function resolve(path: string, name: string, seen: string[]): Promise<Map<string,string>> {
+    const result = new Map<string,string>();
+    const key = path + ":" + name;
+    if (seen.includes(key)) return result;
+    const parents = [...seen, key];
+    if (!modules.has(path)) modules.set(path, read(path).then(source));
+    const root = await modules.get(path)!;
+    for (const stmt of root.statements) {
+      if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier) && stmt.moduleSpecifier.text.startsWith(".")) {
+        const bindings = stmt.importClause?.namedBindings;
+        const imported = bindings && ts.isNamedImports(bindings) && bindings.elements.find(n=>n.name.text===name);
+        if (!imported) continue;
+        const relative = new URL(stmt.moduleSpecifier.text, new URL(path, "https://project.invalid/")).pathname.slice(1);
+        const target = [relative,relative+".ts",relative+"/index.ts",relative.replace(/\.js$/, ".ts")].find(f=>files.includes(f));
+        if (target) return resolve(target, imported.propertyName?.text ?? name, parents);
+      }
+      if (!ts.isVariableStatement(stmt)) continue;
+      for (const decl of stmt.declarationList.declarations) {
+        if (!ts.isIdentifier(decl.name) || decl.name.text !== name || !decl.initializer) continue;
+        const obj = ts.isAsExpression(decl.initializer) ? decl.initializer.expression : decl.initializer;
+        if (!ts.isObjectLiteralExpression(obj)) continue;
+        for (const item of obj.properties) {
+          if (ts.isSpreadAssignment(item) && ts.isIdentifier(item.expression)) {
+            for (const [k,v] of await resolve(path,item.expression.text,parents)) result.set(k,v);
+          } else if (ts.isPropertyAssignment(item)) {
+            const k = keyOf(item.name);
+            if (k != null) result.set(k,ts.isStringLiteralLike(item.initializer) ? item.initializer.text : item.initializer.getText(root));
+          }
+        }
+        return result;
+      }
+    }
+    return result;
+  }
+  return Object.fromEntries(await Promise.all(names.map(async name => [name, Array.from(await resolve(file,name,[]))] as const)));
+}
+
 /** The options object of a request as plan fields. */
 function requestFields(root: ts.SourceFile, call: ts.CallExpression, method: string, headerSets: readonly string[] = []): Read | null {
   const at = method === "request" ? 1 : 0, target = call.arguments[at], options = call.arguments[at + 1];
@@ -555,7 +596,7 @@ export function formModel(text: string, node: OutlineNode, project: FormProject 
   if (set) return { kind: "headerProfile", data: model({ shared: { headers: { [set.name]: set.own } } }), path: ["shared", "headers", set.name], notes: set.sets.length ? [`Builds on ${set.sets.map((s) => `\`${s}\``).join(", ")}: those headers are edited there.`] : [] };
   const step = read(text, node, project);
   if (!step) return null;
-  return { kind: step.kind, data: model({ flows: { flow: { steps: [wrap(step.kind, step.fields)] } } }), path: [...PATH, step.kind], ...(step.kind === "request" ? {requestDefaults: requestDefaults(step.call, step.root, project.config)} : {}), notes: step.notes };
+  return { kind: step.kind, data: model({ flows: { flow: { steps: [wrap(step.kind, step.fields)] } } }), path: [...PATH, step.kind], ...(step.kind === "request" ? {textJson:step.textJson, requestDefaults: requestDefaults(step.call, step.root, project.config)} : {}), notes: step.notes };
 }
 
 type Edit = { start: number; end: number; text: string };

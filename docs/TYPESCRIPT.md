@@ -89,6 +89,24 @@ Secrets are declared with `secrets: ["API_KEY"]` in `defineProject`, supplied at
 `--secret API_KEY=value` or `--secrets file.json`, and read in a flow with `vu.secret("API_KEY")`;
 packed projects hold the names, not the values.
 
+For an NTLM-protected site, declare `TEST_PASSWORD` in the project’s `secrets`, import
+`secret` from `breaktest`, and set `profiles.local.http.auth` to a URL-scoped rule:
+
+```ts
+auth: [{
+  url: "https://intranet.example/reports/",
+  mechanism: "ntlm",
+  domain: "EXAMPLE",
+  username: "tester",
+  password: secret("TEST_PASSWORD"),
+}]
+```
+
+Use HTTP version `"auto"` or `"1.1"`. Matching requests perform NTLMv2 authentication
+on HTTP/1.1. Each virtual user reuses authenticated connections within the matching
+credential scope. The rule applies to the destination server. Proxy authentication
+is configured separately.
+
 A **test** has a `duration` and a list of workloads, each a flow with a load model:
 
 - closed (users): `stages: [{ users: 50, ramp: "1m", hold: "10m" }, ...]`, optionally `pacing: "5s"`
@@ -146,6 +164,15 @@ export default flow({ name: "Checkout" }, async (vu) => {
 ```
 
 ### Data files
+
+In Studio, **Profile → Test Data** configures record sources. For example,
+`files: [{ records: "data/accounts.yaml", sharing: "user", onEnd: "stopUser" }]`
+gives each user an independent sequence and stops that user after the last record.
+JSON and YAML accept a mapping or a list of mappings. In XML each child element of
+the document root is a record. Nested fields are available as `vu.vars["address.city"]`.
+Use `sharing: "all"` for a shared cursor or `"workload"` for one cursor per flow entry.
+Existing plain JSON and XML paths still supply startup variables. Under **Files**,
+add custom project assets to include in a packed test.
 
 A CSV listed in a profile's `files` gives each user a row: its columns become `vu.vars` before
 the flow's `setup`, and every later iteration reads the next row (`vu.vars.email` above); use `{ file, order, sharing, onEnd, ... }` instead of a plain

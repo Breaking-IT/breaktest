@@ -75,7 +75,7 @@ export type Sample = {
 };
 export type RawPoint = [endMs:number, durationUs:number, ok?:boolean];
 export type RunError = Sample & {endMs:number;connectMs?:number|null};
-export type TickRow = { points?:RawPoint[]; parent?:string|null; kind: string; name: string; count: number; errors: number; avgMs: number; maxMs: number };
+export type TickRow = { points?:RawPoint[]; parent?:string|null; kind: string; name: string; count: number; errors: number; avgMs: number; minMs?: number; maxMs: number };
 export type Tick = { finished?:boolean; recentErrors?:RunError[]; droppedArrivals?: number; type: "tick"; seconds: number; users: number; requests: number; errors: number; rows: TickRow[] };
 export type SummaryRow = { kind: string; name: string; count: number; errors: number; avgMs: number; p50Ms: number; p95Ms: number; p99Ms: number; maxMs: number; perSecond: number; reasons: Record<string, number> };
 export type Summary = { droppedArrivals?: number; scriptErrors?: number; /** Requests cut off because the test ended: neither samples nor failures. */ interrupted?: number; type: "summary"; seconds: number; requests: number; errors: number; rows: SummaryRow[]; startupMs: number | null; csv?: { rows?: number; error?: string } | null };
@@ -192,7 +192,7 @@ export interface Backend {
   confirm(message: string): Promise<boolean>;
   save(path: string, text: string): Promise<void>;
   start(path: string, test: string | null, validate: boolean, csv: string | null, onError: string | null, thinkTime?: boolean, flow?: string | null, parallel?: boolean): Promise<void>;
-  stop(): Promise<void>;
+  stop(force?: boolean): Promise<void>;
   onEvent(handler: (event: EngineEvent) => void): void;
   onLog(handler: (line: string) => void): void;
   onExit(handler: (code: number | null) => void): void;
@@ -213,7 +213,7 @@ async function tauriBackend(): Promise<Transport> {
   return {
     pickCsv: () => dialog.save({ defaultPath: `results-${Date.now()}.csv`, filters: [{ name: "CSV results", extensions: ["csv"] }] }),
     chooseDataFile: async () => {
-      const picked = await dialog.open({ multiple: false, filters: [{ name: "Data and value files", extensions: ["csv", "tsv", "txt", "json", "xml"] }] });
+      const picked = await dialog.open({ multiple: false, filters: [{ name: "Data and value files", extensions: ["csv", "tsv", "txt", "json", "xml", "yaml", "yml"] }] });
       return typeof picked === "string" ? { name: picked.split(/[\\/]/).pop() || "data.csv", text: await readFile(picked) } : null;
     },
     initialPath: () => invoke("initial_path"),
@@ -268,7 +268,7 @@ async function tauriBackend(): Promise<Transport> {
     confirm: (message) => dialog.ask(message, { kind: "warning" }),
     save: async (path, text) => { await invoke("save_plan", { path, text, expected: revisions.get(path) ?? null }); revisions.set(path, text); },
     start: (path, test, validate, csv, onError, thinkTime = false, flow = null, parallel = false) => invoke("start", { proxy: localStorage.getItem("bt-proxy") || null, flow, parallel, path, test, validate, csv, onError, thinkTime, insecure: false }),
-    stop: () => invoke("stop"),
+    stop: (force = false) => invoke("stop", { force }),
     onEvent: (handler) => void listen<EngineEvent>("bt-event", (e) => handler(e.payload)),
     onLog: (handler) => void listen<string>("bt-log", (e) => handler(e.payload)),
     onExit: (handler) => void listen<number | null>("bt-exit", (e) => handler(e.payload)),

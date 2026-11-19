@@ -181,7 +181,7 @@ fn route_and_destination_mismatches_do_not_share_connections() {
         // A different DNS answer must not reuse a connection merely because its certificate covers B.
         let mut settings = (*client.settings).clone();
         settings.hosts.insert("b.test".into(), "127.0.0.2".parse().unwrap());
-        let origin = Origin { https: true, host: "b.test".into(), port: server.port, version: Versions::Http2, route: 0 };
+        let origin = Origin { https: true, host: "b.test".into(), port: server.port, version: Versions::Http2, route: 0, ntlm: None };
         assert!(client.coalesce(&origin, &settings, Duration::from_secs(2)).await.is_none());
         let other_port = Origin { port: server.port.wrapping_add(1), ..origin.clone() };
         assert!(client.coalesce(&other_port, &client.settings, Duration::from_secs(2)).await.is_none());
@@ -229,7 +229,7 @@ fn proxy_and_client_certificate_connections_are_not_coalesced() {
         let server = server(&["a.test", "b.test"], false, false).await;
         let mut client = client(&server, false, None);
         client.send(&mut request(&server, "a.test"), BodyMode::Keep, false).await.unwrap();
-        let origin = Origin { https: true, host: "b.test".into(), port: server.port, version: Versions::Http2, route: 0 };
+        let origin = Origin { https: true, host: "b.test".into(), port: server.port, version: Versions::Http2, route: 0, ntlm: None };
         let mut settings = (*client.settings).clone();
         settings.proxy = Some(crate::settings::ProxySetting::parse("http://localhost:8080", None, None, &[]).unwrap());
         assert!(client.coalesce(&origin, &settings, Duration::from_secs(2)).await.is_none());

@@ -2,6 +2,8 @@
   // Import a HAR recording: with a project open it becomes a new flow of that project (never a
   // new project); with none, a new project. Choose the file, the hosts, and how to shape it. Or
   // paste curl commands ("Copy as cURL"), which become a new project in one step.
+  import stores from "./recorder-stores.json";
+  import { invoke, isTauri } from "@tauri-apps/api/core";
   import { groupHosts, groupSelection } from "./host-groups";
   import { countCurl, curlPlanName, looksLikeCurl } from "./curl-paste";
   import type { Backend, CorrelationProposal, HarAnalysis, HarOptions } from "./backend";
@@ -9,7 +11,7 @@
   import { flowIdFor, projectFlowFile, takenFlowIds } from "./app-menu";
   import { DEFAULT_THINK_NAMES, thinkChoice, thinkOffered, thinkProblem } from "./think-time";
 
-  let { api, initial = null, project = null, flows = [], beforeImport, onClose, onImported }: {
+  let { api, initial = null, project = null, flows = [], beforeImport, onJmx, onClose, onImported }: {
     api: Backend;
     initial?: string | null;
     /** The open project's manifest or configuration: the recording becomes a new flow of it. */
@@ -18,6 +20,7 @@
     flows?: string[];
     /** Saves the open project before the import changes its files; false stops the import. */
     beforeImport?: () => Promise<boolean>;
+    onJmx: (source: string) => Promise<void>;
     onClose: () => void;
     onImported: (path: string, notes: string[]) => void;
   } = $props();
@@ -99,7 +102,21 @@
     if (step === 4) await propose();
   }
 
-  let source = $state<"har" | "curl" | "record">("har");
+  let source = $state<"har" | "jmx" | "curl" | "record">("har");
+
+  async function chooseJmx() {
+    try {
+      const file = await api.pickJmx();
+      if (file) { onClose(); await onJmx(file); }
+    } catch (error) { problem = String(error); }
+  }
+
+  async function openStore(event: MouseEvent, store: string) {
+    if (!isTauri()) return;
+    event.preventDefault();
+    try { await invoke("open_recorder_store", { store }); }
+    catch (error) { problem = String(error); }
+  }
 
   // Recording through the proxy: markers start transactions; stopping continues as a HAR import.
   let recordPort = $state(8888);
@@ -282,7 +299,7 @@
     <div class="backdrop" onclick={close}>
   <div class="wizard" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.key === "Escape" && close()}>
     <header>
-      <h3>{source === "curl" ? "Import curl" : source === "record" ? "Record" : "Import HAR"}</h3>
+      <h3>{source === "curl" ? "Import curl" : source === "record" ? "Record" : "Import"}</h3>
       {#if source === "har"}
       <ol>
         <li class:on={step === 1}>File</li>
@@ -297,6 +314,7 @@
       {#if step === 1}
         <div class="source" role="tablist">
           <button role="tab" class:on={source === "har"} aria-selected={source === "har"} onclick={() => ((source = "har"), (problem = ""))}>HAR file</button>
+          <button role="tab" class:on={source === "jmx"} aria-selected={source === "jmx"} onclick={() => ((source = "jmx"), (problem = ""))} disabled={busy || !!recordingAt}>JMX file</button>
           <button role="tab" class:on={source === "curl"} aria-selected={source === "curl"} onclick={() => ((source = "curl"), (problem = ""))} disabled={!!recordingAt}>Paste curl</button>
           <button role="tab" class:on={source === "record"} aria-selected={source === "record"} onclick={() => ((source = "record"), (problem = ""))}>Record</button>
         </div>
@@ -316,6 +334,8 @@
           </div>
           {#if transactions.length}<p class="dim small">Transactions: {transactions.join(" → ")}</p>{:else}<p class="dim small">Without transactions, a new one starts after an idle gap.</p>{/if}
         {/if}
+      {:else if step === 1 && source === "jmx"}
+        <p>Convert a JMeter plan into a new BreakTest project beside the JMX file.</p>
       {:else if step === 1 && source === "curl"}
         <p>Paste one or more curl commands, for example from the browser's network tab (Copy → Copy as cURL, or Copy all as cURL).</p>
         <textarea class="mono curl" rows="10" spellcheck="false" placeholder={"curl 'https://shop.example.com/api/cart' \\\n  -H 'accept: application/json' \\\n  --data-raw '{\"item\":7}'"} bind:value={curlText}></textarea>
@@ -339,6 +359,11 @@
         <aside>
           <b>Need a HAR recorder?</b>
           <p class="dim">The BreakTest HAR recorder extension for Chrome, Edge and Firefox records requests and groups them into transactions. A recording made with it keeps those transactions here.</p>
+          <div class="store-links">
+            {#each Object.entries(stores) as [store, url]}
+              <a href={url} target="_blank" rel="noopener noreferrer" onclick={(event) => openStore(event, store)}>{store}</a>
+            {/each}
+          </div>
         </aside>
       {:else if step === 2 && analysis}
         <p>Select the hostnames to include:</p>
@@ -479,6 +504,8 @@
         {:else}
           <button class="primary" onclick={startRecording}>Start recording</button>
         {/if}
+      {:else if source === "jmx"}
+        <button class="primary" onclick={chooseJmx}>Choose JMX file…</button>
       {:else if source === "curl"}
         <button class="primary" onclick={finishCurl} disabled={busy || !curlCount}>{busy ? "Importing…" : "Finish"}</button>
       {:else if step < 4}
@@ -491,6 +518,8 @@
 </div>
 
 <style>
+  .store-links { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+  .store-links a { color: var(--accent); }
   .backdrop {
     position: fixed;
     inset: 0;

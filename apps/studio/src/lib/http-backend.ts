@@ -13,7 +13,7 @@ export async function httpBackend(): Promise<Transport | null> {
   const pick=(label:string,suggested='')=>Promise.resolve(window.prompt(label,suggested));
   // A data file comes from the browser's file picker: the server reads only the project's files.
   const chooseDataFile=()=>new Promise<{name:string;text:string}|null>((resolve)=>{
-    const input=document.createElement('input');input.type='file';input.accept='.csv,.tsv,.txt,.json,.xml';
+    const input=document.createElement('input');input.type='file';input.accept='.csv,.tsv,.txt,.json,.xml,.yaml,.yml';
     input.onchange=()=>{const file=input.files?.[0];if(!file){resolve(null);return;}file.text().then((text)=>resolve({name:file.name,text}),()=>resolve(null));};
     input.addEventListener('cancel',()=>resolve(null));input.click();
   });
@@ -24,7 +24,7 @@ export async function httpBackend(): Promise<Transport | null> {
     save:async(path:string,text:string)=>{await command('save_plan',{path,text,expected:revisions.get(path)??null});revisions.set(path,text);},
     enableEditorSupport:(dir:string)=>command("enable_editor_support",{dir}),
     listFiles:(dir:string)=>command('list_files',{dir}),deleteFile:async(path:string)=>{await command('delete_file',{path});revisions.delete(path);},confirm:async(message:string)=>window.confirm(message),
-    start:(path:string,test:string|null,validate:boolean,csv:string|null,onError:string|null,thinkTime=false,flow:string|null=null,parallel=false)=>command('start',{proxy:localStorage.getItem('bt-proxy')||null,flow,parallel,path,test,validate,csv,onError,thinkTime,insecure:false}),stop:()=>command('stop'),
+    start:(path:string,test:string|null,validate:boolean,csv:string|null,onError:string|null,thinkTime=false,flow:string|null=null,parallel=false)=>command('start',{proxy:localStorage.getItem('bt-proxy')||null,flow,parallel,path,test,validate,csv,onError,thinkTime,insecure:false}),stop:(force=false)=>command('stop',{force}),
     onEvent:(handler:(event:EngineEvent)=>void)=>listen('bt-event',handler),onLog:(handler:(line:string)=>void)=>listen('bt-log',handler),onExit:(handler:(code:number|null)=>void)=>listen('bt-exit',handler),
     pickCsv:()=>pick('CSV file path'),chooseDataFile,pickHar:()=>pick('HAR file path'),pickJmx:()=>pick('JMX file path'),pickRules:()=>pick('Rules file path'),
     jmxImport:(path:string)=>command('jmx_import',{path}),agents:()=>command('agent_list'),translateScript:(request:unknown)=>command('translate_script',{request}),harAnalyze:(path:string)=>command('har_analyze',{path}),harImport:(path:string,out:string,options:unknown)=>command('har_import',{path,out,options}),curlImport:(text:string,out:string,name:string)=>command('curl_import',{text,out,name}),

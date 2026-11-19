@@ -6,6 +6,7 @@
 use crate::lean::{Buffers, Failure, LeanConn};
 use crate::lean_h2::LeanH2;
 use crate::settings::{Challenge, Credentials, HttpSettings};
+use bt_plan::model::AuthMechanism;
 use bytes::{Bytes, BytesMut};
 use http::header::{ACCEPT_ENCODING, CONTENT_ENCODING, COOKIE, HOST, LOCATION, SET_COOKIE};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, Request};
@@ -24,6 +25,7 @@ use tokio::net::TcpStream;
 use url::Url;
 
 mod content_encoding;
+mod ntlm_auth;
 pub(crate) use content_encoding::BODY_LIMIT;
 
 trait Stream: AsyncRead + AsyncWrite + Unpin {}
@@ -124,6 +126,8 @@ pub struct Origin {
     /// The HTTP version asked for; connections for different versions are kept apart.
     version: Versions,
     route: usize,
+    // Authenticated HTTP/1.1 sockets can only be reused by the same credential scope.
+    ntlm: Option<Arc<Credentials>>,
 }
 
 type H3Sender = h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>;
@@ -381,7 +385,7 @@ impl Client {
             elapsed += response.elapsed;
             first_started = first_started.or(response.stats.as_ref().and_then(|stats| stats.started));
             // A server that asks for Digest credentials gets them on a second try.
-            if response.status == 401 && !challenged && request.credentials.as_ref().is_some_and(|c| c.digest) {
+            if response.status == 401 && !challenged && request.credentials.as_ref().is_some_and(|c| c.mechanism == AuthMechanism::Digest) {
                 let challenge = response.headers.get_all("www-authenticate").iter().filter_map(|v| v.to_str().ok()).find_map(Challenge::parse);
                 if let Some(challenge) = challenge {
                     challenged = true;
@@ -404,6 +408,11 @@ impl Client {
                         request.body = Bytes::new();
                         request.headers.retain(|(name, _)| name != http::header::CONTENT_TYPE && name != http::header::CONTENT_LENGTH);
                     }
+                    if request.credentials.as_ref().is_some_and(|c| c.mechanism == AuthMechanism::Ntlm
+                        && (next.origin() != request.url.origin() || !next.as_str().starts_with(&c.prefix))) {
+                        request.credentials = None;
+                        request.headers.retain(|(name, _)| name != http::header::AUTHORIZATION);
+                    }
                     request.url = next;
                 }
                 _ => {
@@ -425,7 +434,17 @@ impl Client {
 
     async fn once(&self, request: &Prepared, mode: BodyMode, started: Instant) -> Result<Response, String> {
         let settings = request.route.as_deref().unwrap_or(&self.settings);
+        let ntlm = request.credentials.as_ref().filter(|c| c.mechanism == AuthMechanism::Ntlm
+            && !request.headers.iter().any(|(k, _)| k == http::header::AUTHORIZATION));
+        let mut version = request.version.unwrap_or(self.tls.versions);
+        if ntlm.is_some() {
+            if !matches!(version, Versions::Auto | Versions::Http11) {
+                return Err("NTLM requires HTTP/1.1. Set HTTP version to auto or 1.1.".into());
+            }
+            version = Versions::Http11;
+        }
         let origin = Origin {
+            ntlm: ntlm.cloned().map(Arc::new),
             https: match request.url.scheme() {
                 "https" => true,
                 "http" => false,
@@ -433,7 +452,7 @@ impl Client {
             },
             host: request.url.host_str().ok_or("the URL has no host")?.into(),
             port: request.url.port_or_known_default().unwrap_or(80),
-            version: request.version.unwrap_or(self.tls.versions),
+            version,
             route: request.route.as_ref().map_or(0, |r| Arc::as_ptr(r) as usize),
         };
         let gate = if settings.max_connections_per_host.is_some() {
@@ -576,40 +595,28 @@ impl Client {
                 }
             }
             if let Transport::Lean(lean) = &mut conn.transport {
-                let headers = self.headers(request, &origin, true)?;
-                let mut head = Vec::with_capacity(512);
-                head.extend_from_slice(request.method.as_str().as_bytes());
-                head.push(b' ');
-                // Through a proxy, a plain HTTP request names the whole URL.
-                let proxied = !origin.https && settings.proxy.as_ref().is_some_and(|p| p.applies(&origin.host));
-                if proxied {
-                    head.extend_from_slice(request.url[..url::Position::BeforePath].as_bytes());
-                }
-                head.extend_from_slice(request.url.path().as_bytes());
-                if let Some(query) = request.url.query() {
-                    head.push(b'?');
-                    head.extend_from_slice(query.as_bytes());
-                }
-                head.extend_from_slice(b" HTTP/1.1\r\n");
-                for (name, value) in &headers {
-                    head.extend_from_slice(request.header_names.as_ref().and_then(|names| names.get(name)).map(String::as_str).unwrap_or(name.as_str()).as_bytes());
-                    head.extend_from_slice(b": ");
-                    head.extend_from_slice(value.as_bytes());
-                    head.extend_from_slice(b"\r\n");
-                }
-                if let Some(authorization) = settings.proxy.as_ref().filter(|_| proxied).and_then(|p| p.authorization.as_deref()) {
-                    head.extend_from_slice(format!("proxy-authorization: {authorization}\r\n").as_bytes());
-                }
-                if !headers.contains_key(http::header::CONTENT_LENGTH) && (!request.body.is_empty() || matches!(request.method, Method::POST | Method::PUT | Method::PATCH)) {
-                    head.extend_from_slice(format!("content-length: {}\r\n", request.body.len()).as_bytes());
-                }
-                head.extend_from_slice(b"\r\n");
+                let mut headers = self.headers(request, &origin, true)?;
+                if ntlm.is_some() { headers.remove(http::header::CONNECTION); }
+                let mut head = Self::http11_head(request, &origin, settings, &headers, request.body.len());
                 let capture = self.capture.get();
                 if connect.is_none() { begin = Instant::now(); }
                 stats.started = Some(begin);
                 stats.sending(begin.elapsed());
                 match lean.exchange(&self.net.buffers, &head, &request.body, request.method == Method::HEAD, mode, capture).await {
-                    Ok(reply) => {
+                    Ok(mut reply) => {
+                        if let Some(credentials) = ntlm
+                            && reply.status == 401 && ntlm_auth::offered(&reply.headers) {
+                            // The bare 401 may close its socket. Only Types 1, 2 and 3
+                            // are tied to the same physical connection.
+                            if lean.closed {
+                                let fresh = tokio::time::timeout(connect_timeout, self.connect(&origin, settings))
+                                    .await.map_err(|_| "NTLM reconnect timed out")??;
+                                let Transport::Lean(socket) = fresh.transport else { unreachable!("NTLM requires HTTP/1.1") };
+                                *lean = socket;
+                                conn.info = fresh.info;
+                            }
+                            (reply, head) = self.ntlm_handshake(request, &origin, settings, lean, mode, credentials, reply).await?;
+                        }
                         let received_in = reply.last_byte.saturating_duration_since(begin);
                         if self.use_cookies {
                             self.store_cookies(&origin, request.url.path(), &reply.headers);
@@ -621,7 +628,7 @@ impl Client {
                         let body = if want_body { decode(&reply.headers, Bytes::from(reply.body))? } else { Bytes::new() };
                         if self.capture.get() { stats.finish(received_in, latency, &reply.headers, encoded, &body, complete); }
                         self.note_alt_svc(&origin, &reply.headers);
-                        if !request.keep_alive {
+                        if !request.keep_alive || (ntlm.is_some() && reply.status == 401) {
                             lean.closed = true;
                         }
                         let (status, headers, sent, received) = (reply.status, reply.headers, reply.sent, reply.received);
@@ -1034,7 +1041,7 @@ impl Client {
 
     async fn exchange_h3(&self, sender: &mut H3Sender, request: &Prepared, mode: BodyMode, begin: Option<Instant>, mut stats: ResponseStats) -> Result<Response, String> {
         use bytes::Buf;
-        let origin = Origin { https: true, host: request.url.host_str().unwrap_or("").into(), port: request.url.port_or_known_default().unwrap_or(443), version: request.version.unwrap_or(self.tls.versions), route: request.route.as_ref().map_or(0, |r| Arc::as_ptr(r) as usize) };
+        let origin = Origin { ntlm: None, https: true, host: request.url.host_str().unwrap_or("").into(), port: request.url.port_or_known_default().unwrap_or(443), version: request.version.unwrap_or(self.tls.versions), route: request.route.as_ref().map_or(0, |r| Arc::as_ptr(r) as usize) };
         let headers = self.headers(request, &origin, false)?;
         let mut sent = (request.method.as_str().len() + request.url.path().len() + 12 + request.body.len()) as u64 + headers.iter().map(|(k, v)| k.as_str().len() + v.len() + 4).sum::<usize>() as u64;
         let mut built = Request::builder().method(request.method.clone()).uri(request.url.as_str());
@@ -1150,6 +1157,37 @@ impl Client {
         Ok((built, sent))
     }
 
+    fn http11_head(request: &Prepared, origin: &Origin, settings: &HttpSettings, headers: &HeaderMap, body_len: usize) -> Vec<u8> {
+        let mut head = Vec::with_capacity(512);
+        head.extend_from_slice(request.method.as_str().as_bytes());
+        head.push(b' ');
+        // Through a proxy, a plain HTTP request names the whole URL.
+        let proxied = !origin.https && settings.proxy.as_ref().is_some_and(|p| p.applies(&origin.host));
+        if proxied {
+            head.extend_from_slice(request.url[..url::Position::BeforePath].as_bytes());
+        }
+        head.extend_from_slice(request.url.path().as_bytes());
+        if let Some(query) = request.url.query() {
+            head.push(b'?');
+            head.extend_from_slice(query.as_bytes());
+        }
+        head.extend_from_slice(b" HTTP/1.1\r\n");
+        for (name, value) in headers {
+            head.extend_from_slice(request.header_names.as_ref().and_then(|names| names.get(name)).map(String::as_str).unwrap_or(name.as_str()).as_bytes());
+            head.extend_from_slice(b": ");
+            head.extend_from_slice(value.as_bytes());
+            head.extend_from_slice(b"\r\n");
+        }
+        if let Some(authorization) = settings.proxy.as_ref().filter(|_| proxied).and_then(|p| p.authorization.as_deref()) {
+            head.extend_from_slice(format!("proxy-authorization: {authorization}\r\n").as_bytes());
+        }
+        if !headers.contains_key(http::header::CONTENT_LENGTH) && (body_len > 0 || matches!(request.method, Method::POST | Method::PUT | Method::PATCH)) {
+            head.extend_from_slice(format!("content-length: {}\r\n", body_len).as_bytes());
+        }
+        head.extend_from_slice(b"\r\n");
+        head
+    }
+
     /// The headers to send: the request's own, plus Host, Accept-Encoding and cookies.
     fn headers(&self, request: &Prepared, origin: &Origin, host: bool) -> Result<HeaderMap, String> {
         let mut headers = HeaderMap::with_capacity(request.headers.len() + 3);
@@ -1168,7 +1206,9 @@ impl Client {
             headers.insert(http::header::CONNECTION, HeaderValue::from_static("close"));
         }
         if let Some(credentials) = request.credentials.as_ref().filter(|_| !headers.contains_key(http::header::AUTHORIZATION)) {
-            let value = if credentials.digest {
+            let value = if credentials.mechanism == AuthMechanism::Ntlm {
+                None
+            } else if credentials.mechanism == AuthMechanism::Digest {
                 // Answer the challenge this server gave earlier, if it gave one.
                 let target = &request.url[url::Position::BeforePath..];
                 self.challenges.borrow_mut().get_mut(request.url.authority()).map(|challenge| challenge.answer(credentials, request.method.as_str(), target, fastrand::u64(..)))

@@ -68,8 +68,6 @@ pub struct Program {
     pub slots: std::collections::HashMap<String, usize>,
     /// Where scripts' `files.*` paths start: the plan's folder.
     pub script_dir: std::path::PathBuf,
-    /// Longest one script call may run.
-    pub script_timeout: Duration,
 }
 
 #[derive(Default)]
@@ -86,7 +84,8 @@ pub struct AuthRule {
     pub prefix: Tpl,
     pub username: Tpl,
     pub password: Tpl,
-    pub digest: bool,
+    pub mechanism: m::AuthMechanism,
+    pub domain: Option<Tpl>,
 }
 
 pub struct Flow {
@@ -282,7 +281,6 @@ pub fn compile_for(loaded: &Loaded, target: &Target) -> Result<Program, Vec<Stri
     let settings = c.contexts[0].route.clone();
     let auth = c.auth(&http.auth);
     let client_certificate = http.client_certificate.as_ref().map(|cert| (loaded.dir_of(0).join(&cert.cert), loaded.dir_of(0).join(&cert.key)));
-    let script_timeout = run_profile.and_then(|name| plan.profiles[name].scripts.timeout).map(|d| d.0).unwrap_or(Duration::from_secs(5));
     if !c.errors.is_empty() {
         return Err(c.errors);
     }
@@ -295,7 +293,6 @@ pub fn compile_for(loaded: &Loaded, target: &Target) -> Result<Program, Vec<Stri
         slots: c.slots.iter().map(|(name, slot)| (name.clone(), *slot)).collect(),
         scripts: c.scripts,
         script_dir: loaded.dir_of(0),
-        script_timeout,
         background: !flows.is_empty(),
         retry: !flows.is_empty(),
         flows,
@@ -329,7 +326,7 @@ impl Compiler<'_> {
     }
 
     fn auth(&mut self, rules: &[m::Auth]) -> Vec<AuthRule> {
-        rules.iter().map(|a| AuthRule { prefix: self.tpl(&a.url), username: self.tpl(&a.username), password: self.tpl(&a.password), digest: a.mechanism == Some(m::AuthMechanism::Digest) }).collect()
+        rules.iter().map(|a| AuthRule { prefix: self.tpl(&a.url), username: self.tpl(&a.username), password: self.tpl(&a.password), mechanism: a.mechanism.unwrap_or(m::AuthMechanism::Basic), domain: a.domain.as_ref().map(|value| self.tpl(value)) }).collect()
     }
 
     /// A profile's own values: its files first, then its variables.
@@ -341,6 +338,13 @@ impl Compiler<'_> {
                 continue;
             }
             let path = self.loaded.dir_of(0).join(entry.path());
+            if let m::ProfileFile::Records(source) = entry {
+                match bt_plan::values::records(&path) {
+                    Ok((names, rows)) => compiled.data.push(self.row_source(names, rows, source.order, source.seed, source.sharing, source.on_end)),
+                    Err(error) => self.errors.push(format!("{}: {error}", path.display())),
+                }
+                continue;
+            }
             match bt_plan::values::read(&path) {
                 // File values are plain text: `${...}` in them is not filled in.
                 Ok(values) => compiled.values.extend(values.iter().map(|(key, value)| (self.slot(key), Tpl::literal(value)))),

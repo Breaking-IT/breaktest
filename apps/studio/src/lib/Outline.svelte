@@ -7,7 +7,6 @@
   import { SECTIONS, visibleRows, keyAction, rowAfterRemove, sectionRowId, shownChildren, undoKey, followSelection, afterDrag, type Cursor } from "./outline-nav";
   import { nodeKey, type OutlineNode } from "./backend";
   import type { Entity } from "./project-entities";
-  import Dropdown from "./Dropdown.svelte";
   import type { FlagMark } from "./plan-flags";
   import { accepts, movable, canInsert, canRemove, canDuplicate, type Placement } from "./outline-rules";
 
@@ -45,7 +44,6 @@
   ];
   let menu = $state<{x: number; y: number; node: OutlineNode | null} | null>(null);
   let menuElement = $state<HTMLDivElement>();
-  let insertion = $state<Placement>("inside");
   let menuSection=$state<Entity|null>(null);
   function context(event: MouseEvent, node: OutlineNode | null, section:Entity|null=null) {
     event.preventDefault(); event.stopPropagation(); cancel();
@@ -53,7 +51,6 @@
     if (!node || !marked.includes(key(node))) marked=[];
     if (node && node.kind !== "sharedGroup" && !marked.length) onSelect(node);
     menuSection=section ?? (node?.kind==="sharedGroup"?node.detail as Entity:null);
-    insertion = "inside";
     menu = {x: Math.max(0, Math.min(event.clientX, window.innerWidth - 250)), y: Math.max(0, Math.min(event.clientY, window.innerHeight - 510)), node};
     void tick().then(() => {
       if (!menu || !menuElement) return;
@@ -62,7 +59,7 @@
     });
   }
   const removable = (node: OutlineNode | null) => !!node && node.kind !== "customCode" && (["test","profile","flow","headerProfile"].includes(node.kind) || canRemove(node) || (!!node.file && (node.kind === "file" || !node.path.length)));
-  function add(kind: string) { if (menu) onAdd(menu.node, kind, insertion); menu = null; }
+  function add(kind: string) { if (menu) onAdd(menu.node, kind, "inside"); menu = null; }
   let dragging = $state<OutlineNode | null>(null);
   let drop = $state<{ key: string; placement: Placement } | null>(null);
   let pending: { node: OutlineNode; x: number; y: number; id: number } | null = null;
@@ -326,7 +323,6 @@
     if: "?",
     forEach: "∀",
     include: "⤷",
-    think: "…",
     csv: "▤",
     set: "=",
     script: "ƒ",
@@ -355,10 +351,14 @@
         <!-- svelte-ignore a11y_no_static_element_interactions -->
         <div class="item" class:disabled-step={!!node.disabled} class:flagged={!!mark?.colors.length} style:--flag={mark?.colors[0]} class:selected={marked.length ? marked.includes(key(node)) : cursor === key(node)} class:dragging={dragging && key(dragging) === key(node)} class:drop-before={drop?.key === key(node) && drop.placement === "before"} class:drop-after={drop?.key === key(node) && drop.placement === "after"} class:drop-inside={drop?.key === key(node) && drop.placement === "inside"} data-outline-path={key(node)} oncontextmenu={(event) => context(event, node)}>
           {#if shown.length}
-            <button class="disclosure ghost" tabindex="-1" style:margin-left="{4 + depth * 14}px" aria-label="{isOpen(node, depth) ? 'Collapse' : 'Expand'} {node.label}" aria-expanded={isOpen(node, depth)} onclick={() => { pointAt(key(node)); expanded[openKey(node)] = !isOpen(node, depth); }}>{isOpen(node, depth) ? "▾" : "▸"}</button>
-          {:else}<span class="spacer" style:margin-left="{4 + depth * 14}px"></span>{/if}
+            <button class="disclosure ghost" tabindex="-1" style:margin-left="{3 + depth * 9}px" aria-label="{isOpen(node, depth) ? 'Collapse' : 'Expand'} {node.label}" aria-expanded={isOpen(node, depth)} onclick={() => { pointAt(key(node)); expanded[openKey(node)] = !isOpen(node, depth); }}>{isOpen(node, depth) ? "▾" : "▸"}</button>
+          {:else}<span class="spacer" style:margin-left="{3 + depth * 9}px"></span>{/if}
           <button draggable={false} onpointerdown={(event) => begin(event, node)} class="row ghost" tabindex="-1" class:top={depth === 0} aria-current={selected === key(node) ? "true" : undefined} onclick={(event) => { if (movedPointer && event.detail !== 0) return; if(extendSelection(event,node))return; pointAt(key(node)); if (node.kind === "folder" || node.kind === "sharedGroup" || node.kind === "customCode") expanded[openKey(node)] = !isOpen(node, depth); else void onSelect(node); }} ondblclick={() => { if (shown.length && node.kind !== "folder") expanded[openKey(node)] = !isOpen(node, depth); }} title={`${node.label}${node.detail ? ' · ' + node.detail : ''}`}>
-            <span class="icon {node.kind}">{#if node.kind === "flow"}<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="4.6" r="3"/><path d="M2.2 14.5c0-3.3 2.6-5.4 5.8-5.4s5.8 2.1 5.8 5.4z"/></svg>{:else if node.kind === "test"}<svg viewBox="0 0 22 16" class="people" aria-hidden="true"><circle cx="4.6" cy="5.6" r="2.2"/><path d="M.6 14.5c0-2.6 1.7-4.2 4-4.2 1 0 1.9.3 2.6.9-.9 1-1.4 2.1-1.5 3.3z"/><circle cx="17.4" cy="5.6" r="2.2"/><path d="M21.4 14.5c0-2.6-1.7-4.2-4-4.2-1 0-1.9.3-2.6.9.9 1 1.4 2.1 1.5 3.3z"/><circle cx="11" cy="4.4" r="2.8"/><path d="M6.4 14.5c0-3 2-5 4.6-5s4.6 2 4.6 5z"/></svg>{:else}{icons[node.kind] ?? "·"}{/if}</span>
+            <span class="icon {node.kind}" aria-hidden="true">{#if node.kind === "think"}
+              <svg viewBox="0 0 16 16" class="outline-icon"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.5"/></svg>
+            {:else if node.kind === "customCode"}
+              <svg viewBox="0 0 16 16" class="outline-icon"><path d="m5.5 4-4 4 4 4m5-8 4 4-4 4"/></svg>
+            {:else if node.kind === "flow"}<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="4.6" r="3"/><path d="M2.2 14.5c0-3.3 2.6-5.4 5.8-5.4s5.8 2.1 5.8 5.4z"/></svg>{:else if node.kind === "test"}<svg viewBox="0 0 22 16" class="people" aria-hidden="true"><circle cx="4.6" cy="5.6" r="2.2"/><path d="M.6 14.5c0-2.6 1.7-4.2 4-4.2 1 0 1.9.3 2.6.9-.9 1-1.4 2.1-1.5 3.3z"/><circle cx="17.4" cy="5.6" r="2.2"/><path d="M21.4 14.5c0-2.6-1.7-4.2-4-4.2-1 0-1.9.3-2.6.9.9 1 1.4 2.1 1.5 3.3z"/><circle cx="11" cy="4.4" r="2.8"/><path d="M6.4 14.5c0-3 2-5 4.6-5s4.6 2 4.6 5z"/></svg>{:else}{icons[node.kind] ?? "·"}{/if}</span>
             <span class="label">{node.label}</span>{#if node.kind === "profile" && node.detail === "default"}<span class="default-mark" title="Used by validation and by tests and flows that name no profile">default</span>{/if}{#if mark?.colors.length}<span class="flag" role="img" aria-label="Flagged">{#each mark.colors as color}<span style:color={color}>⚑</span>{/each}</span>{/if}{#if !shown.length || !isOpen(node, depth)}{@render inside(["sharedGroup", "customCode"].includes(node.kind) ? flagsIn(node.children) : mark?.inside ?? [])}{/if}
             {#if shown.length}<span class="count">{shown.length}</span>{:else if node.kind === "think" && node.detail}<span class="count" title="Average pause">{node.detail}</span>{/if}
           </button>
@@ -388,7 +388,6 @@
     {#if onDuplicate && canDuplicate(menu.node)}<button disabled={!current} onclick={()=>{if(menu?.node)onDuplicate(menu.node);menu=null;}}>Duplicate</button>{/if}
     {#if menu.node}<button onclick={()=>{if(menu?.node)onToggleFlag(menu.node);menu=null;}}>Toggle flag</button>{/if}
     {#if canInsert(menu.node)}
-      <label>Insert <Dropdown aria-label="Where to insert" value={insertion} onchange={(v) => (insertion = v as Placement)} options={[{ value: "inside", label: "Inside controller / after step" }, ...(!["flow", "fragment"].includes(menu.node?.kind ?? "") ? [{ value: "before", label: "Before selected" }, { value: "after", label: "After selected" }] : [])]} /></label>
       <div class="element-groups">
         {#each stepGroups as group}
           <details name="insertion-category"><summary>{group.title}</summary>
@@ -411,7 +410,7 @@
   .menu-backdrop { position: fixed; inset: 0; z-index: 199; background: transparent; border: 0; border-radius: 0; }
   .add-menu { position: fixed; z-index: 200; display: flex; flex-direction: column; width: 250px; max-height: calc(100vh - 12px); overflow: auto; padding: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 30px #0006; }
   .add-menu button { justify-content: flex-start; border: 0; padding: 5px 8px; }
-  .add-menu strong, .add-menu label { padding: 4px 8px; }
+  .add-menu strong { padding: 4px 8px; }
   .add-menu :global(.dropdown) { max-width: 100%; }
   .tree-tools { flex-wrap: wrap; }
   .outline-tree:focus { outline: none; }
@@ -472,6 +471,7 @@
   }
 
   .icon svg { display: block; width: 13px; height: 13px; margin: 0 auto; fill: currentColor; }
+  .icon svg.outline-icon { fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
   .icon svg.people { width: 19px; height: 14px; }
   .default-mark { font-size: 10px; color: var(--accent); border: 1px solid var(--line); border-radius: 8px; padding: 0 5px; font-weight: 400; }
   .add-menu .danger { color: var(--bad); }
@@ -491,12 +491,12 @@
   .drag-preview { position: fixed; z-index: 100; pointer-events: none; padding: 6px 10px; background: var(--raised); border: 1px solid var(--accent); border-radius: 5px; box-shadow: 0 4px 16px #0005; max-width: 320px; }
   .item { display: flex; align-items: center; min-height: 29px; }
   .disclosure, .spacer { width: 20px; flex: none; padding: 0; justify-content: center; }
-  .disclosure { height: 24px; }
+  .disclosure { height: 24px; font-size: 16px; }
   .tree-tools { display: flex; padding: 3px 8px 7px; gap: 4px; }
   .tree-tools button { font-size: 11px; padding: 2px 5px; }
   .count { margin-left: auto; color: var(--dim); font-size: 10px; flex: none; }
   .section { display: flex; align-items: center; margin-top: 10px; border-top: 1px solid var(--line); padding-top: 4px; }
   .section-head { flex: 1; justify-content: flex-start; gap: 6px; padding: 4px 8px; font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); border-radius: 0; }
-  .section-head .caret { width: 12px; text-align: center; }
+  .section-head .caret { width: 12px; font-size: 14px; text-align: center; }
   .section-empty { margin: 2px 0 4px 34px; color: var(--dim); font-size: 11px; }
 </style>

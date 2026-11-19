@@ -24,7 +24,7 @@
   import type { LiteralAccess } from "./literal-use";
   import type { PickedPart } from "./rule-builder";
 
-  let { node, data, requestDefaults, onEdit, onError = () => {}, api, planPath, outline = [], plan = data, folder = "", files = [], onOpenFile, onFilesChanged, validationSamples = [], validationSample, validationStale = false, literals, flowChoices, variables = { names: [], secrets: [] } }: {
+  let { onRenameProfile, node, data, inherited = {}, textJson, requestDefaults, onEdit, onError = () => {}, api, planPath, outline = [], plan = data, folder = "", files = [], onOpenFile, onFilesChanged, validationSamples = [], validationSample, validationStale = false, literals, flowChoices, variables = { names: [], secrets: [] } }: {
     /** The results of the last validation run: a request's last response is tested against too. */
     validationSamples?: readonly unknown[];
     /** The request's last validation response, when the caller found it. */
@@ -34,6 +34,8 @@
     /** Later requests that send an extracted value, and the edit that sends the variable instead. */
     literals: LiteralAccess;
     api: Backend; planPath: string; node: OutlineNode | null;
+    textJson?: string;
+    inherited?: Record<string,[string,string][]>;
     requestDefaults?: Record<string,Json>;
     /** The form model, and where an edited copy of it goes. */
     data: Json; onEdit: (data: Json) => void;
@@ -47,6 +49,7 @@
     folder?: string; files?: string[];
     onOpenFile?: (file: string) => void;
     onFilesChanged?: () => void;
+    onRenameProfile?: (from:string, to:string)=>void;
     /** The flows a test can choose, by the name its entries write (testFlowChoices); else the outline's. */
     flowChoices?: { id: string; name: string }[];
     /** What `${…}` completes in the form's fields. */
@@ -129,14 +132,15 @@
   // ---- The name, edited in the title -------------------------------------------------------
   let titleEditing = $state(false), titleDraft = $state("");
   let titleInput = $state<HTMLInputElement>();
-  const nameEditable = $derived(!!node && ["request", "transaction", "sample"].includes(node.kind));
-  const currentName = $derived(nameEditable ? show(get("name")) : "");
+  const nameEditable = $derived(!!node && (["request", "transaction", "sample"].includes(node.kind) || (node.kind === "profile" && !!onRenameProfile)));
+  const currentName = $derived(node?.kind === "profile" ? node.label : nameEditable ? show(get("name")) : "");
   function startTitle() { titleDraft = currentName; titleEditing = true; queueMicrotask(() => { titleInput?.focus(); titleInput?.select(); }); }
   function saveTitle() {
     if (!titleEditing) return;
     titleEditing = false;
     const next = titleDraft.trim();
     if (next === currentName) return;
+    if (node?.kind === "profile") { onRenameProfile?.(currentName, next); return; }
     // A transaction needs its name; a request without one is named after its path.
     if (!next && node?.kind === "transaction") return;
     set(node?.kind === "request" && next === defaultName ? "" : next, "name");
@@ -235,15 +239,29 @@
 
   // --- request body -----------------------------------------------------------------------
 
-  const bodyKind = $derived.by(() => {
+  let textViewFor = $state<string|null>(null);
+  const storedKind = $derived.by(() => {
     const body = get("body");
     if (body === undefined || body === null) return "none";
     if (typeof body !== "object") return "text";
     return ["json", "form", "file", "multipart"].find((kind) => kind in (body as object)) ?? "text";
   });
 
+  const bodyKind = $derived(storedKind === "json" && textViewFor === shownKeyOf(node) ? "text" : storedKind);
   function setBodyKind(kind: string) {
     jsonError = "";
+    if (storedKind === "json" && (kind === "text" || kind === "json")) {
+      textViewFor = kind === "text" ? shownKeyOf(node) : null;
+      return;
+    }
+    textViewFor = null;
+    if (storedKind === "text" && kind === "json" && get("body") !== "") {
+      try {
+        const json = JSON.parse(String(get("body")));
+        edit(next => setIn(next,[...base,"body"],{json}));
+      } catch { jsonError = "The text is not valid JSON."; }
+      return;
+    }
     edit((next) => {
       const path = [...base, "body"];
       if (kind === "none") return deleteIn(next, path);
@@ -253,6 +271,17 @@
       if (kind === "multipart") return setIn(next, path, { multipart: { fields: { field: "" } } });
       return setIn(next, path, { file: "" });
     });
+  }
+
+  function setBodyText(value: string) {
+    if (storedKind === "json" && textJson === undefined) {
+      try {
+        const json = JSON.parse(value);
+        edit(next => setIn(next, [...base, "body"], {json}));
+        return;
+      } catch { /* Non-JSON input becomes a plain text request body. */ }
+    }
+    edit(next => setIn(next, [...base, "body"], value));
   }
 
   function setJson(raw: string) {
@@ -331,7 +360,7 @@
         {#if !entries("query").length}<p class="empty-hint">Add parameters to append to the request URL. Use the Body tab for form fields or JSON.</p>{/if}
       </div>
       <div class="tab-panel" role="tabpanel" id="request-panel-Headers" aria-labelledby="request-tab-Headers" hidden={requestTab !== "Headers"}>
-      <HeaderGroups {data} requestPath={base} available={headerSets} onEdit={onEdit}/>
+      <HeaderGroups {inherited} {data} requestPath={base} available={headerSets} onEdit={onEdit}/>
       <HeaderTable {data} path={[...base,"headers"]} title="Request headers" onEdit={onEdit}/>
 
       </div>
@@ -342,14 +371,14 @@
           <Dropdown aria-label="Body kind" value={bodyKind} unset={bodyKind === "none"} onchange={(v) => setBodyKind(v)} options={[{ value: "none", label: "None" }, { value: "text", label: "Text" }, { value: "json", label: "JSON" }, { value: "form", label: "Form fields" }, { value: "multipart", label: "Multipart (file upload)" }, { value: "file", label: "File" }]} />
         </h4>
         {#if bodyKind === "text"}
-          <textarea class="mono" rows="5" value={show(get("body"))} onchange={(e) => { const value = e.currentTarget.value; edit((next) => setIn(next, [...base, "body"], value)); }}></textarea>
+          <textarea class="mono" rows="5" value={storedKind === "json" ? (textJson ?? JSON.stringify(get("body","json"),null,2)) : show(get("body"))} onchange={(e) => setBodyText(e.currentTarget.value)}></textarea>
         {:else if bodyKind === "json"}
           <textarea class="mono" rows="7" value={JSON.stringify(get("body", "json"), null, 2)} onchange={(e) => setJson(e.currentTarget.value)}></textarea>
-          {#if jsonError}<small class="bad">{jsonError}</small>{/if}
         {:else if bodyKind === "file"}
           <input class="wide mono" value={show(get("body", "file"))} placeholder="path in the project folder" onchange={(e) => set(e.currentTarget.value, "body", "file")} />
         {/if}
       </section>
+      {#if jsonError}<small class="bad">{jsonError}</small>{/if}
       {#if bodyKind === "form"}{@render pairs("Form fields", ["body", "form"], "field", "name")}{/if}
       {#if bodyKind === "multipart"}
         {@render pairs("Form fields", ["body", "multipart", "fields"], "field", "name")}
@@ -444,6 +473,7 @@
   }
 
   .kind {
+    flex: none;
     font-size: 10px;
     text-transform: uppercase;
     letter-spacing: 0.06em;
@@ -461,10 +491,10 @@
     white-space: nowrap;
     flex: 1;
   }
-  .title-button { text-align: left; border: 1px solid transparent; background: transparent; padding: 2px 6px; margin-left: -6px; border-radius: 5px; color: inherit; cursor: text; min-width: 0; }
+  .title-button { text-align: left; border: 1px solid transparent; background: transparent; padding: 2px 6px; margin-left: 0; border-radius: 5px; color: inherit; cursor: text; min-width: 0; }
   .title-button:hover, .title-button:focus-visible { border-color: var(--line); background: var(--raised); }
   .title-button.placeholder { color: var(--dim); font-weight: 500; }
-  .title-input { font-size: 14px; padding: 2px 6px; margin-left: -6px; min-width: 0; }
+  .title-input { font-size: 14px; padding: 2px 6px; margin-left: 0; min-width: 0; }
   .back { font-size: 12px; margin-bottom: 8px; }
 
   .line {

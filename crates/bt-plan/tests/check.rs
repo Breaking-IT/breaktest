@@ -222,7 +222,7 @@ fn profile_file_problems_point_at_the_entry() {
         ("profile-file", "profiles.acceptance.files[3]", "is not valid XML"),
         ("profile-file", "profiles.acceptance.files[4]", "is not a `.json`, `.xml` or `.csv` file"),
         ("missing-file", "profiles.acceptance.files[5].file", "CSV file `data/missing.csv` does not exist"),
-        ("profile-file", "profiles.acceptance.files[6]", "YAML is no longer supported"),
+        ("profile-file", "profiles.acceptance.files[6]", "for a YAML dataset"),
     ] {
         assert!(found.iter().any(|(c, s, p, m)| *c == code && *s == Severity::Error && p == path && m.contains(words)), "missing {code} at {path} ({words}): {found:#?}");
     }

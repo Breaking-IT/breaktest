@@ -5,22 +5,23 @@
   import Inspector from "./Inspector.svelte";
   import { replaceTypeScriptNode, sourceRevision, spanOf, typescriptOutline, type TypeScriptNode } from "./typescript-plan";
   import { controlFields, editControlField } from "./typescript-plan";
-  import { applyForm, csvColumns, formModel, profileCsvFiles, projectFlows, testFlowChoices, type FormModel, type FormProject, type ProjectFlow } from "./typescript-forms";
+  import { applyForm, inheritedHeaders, csvColumns, formModel, profileCsvFiles, projectFlows, testFlowChoices, type FormModel, type FormProject, type ProjectFlow } from "./typescript-forms";
   import { fieldVariables } from "./input-complete";
-  import type { Json } from "./form-value";
+  import { getIn, type Json } from "./form-value";
   import { lastSampleFor } from "./rule-preview";
   import { literalAccess, tsLiteralUses, tsUseVariable } from "./literal-use";
 
-  let { node, text, onEdit, api, planPath, outline = [], validationSamples = [], validationStale = false, config, folder = "", files = [], onOpenFile, onFilesChanged }: {
+  let { onRenameProfile, node, text, onEdit, api, planPath, outline = [], validationSamples = [], validationStale = false, config, folder = "", files = [], readFile, onOpenFile, onFilesChanged }: {
     node: OutlineNode | null; text: string; onEdit: (text: string) => void; api: Backend; planPath: string; outline?: OutlineNode[]; validationSamples?: readonly unknown[]; validationStale?: boolean;
     /** The text of breaktest.config.ts as Studio holds it (unsaved edits too), whichever file is open. */
     config?: string;
     /** The project folder, and its files relative to it. */
-    folder?: string; files?: string[];
+    folder?: string; files?: string[]; readFile: (file:string)=>Promise<string>;
     /** Opens a file of the project (relative to `folder`) in the code view. */
     onOpenFile?: (file: string) => void;
     /** Files were added to the project. */
     onFilesChanged?: () => void;
+    onRenameProfile?: (from:string, to:string)=>void;
   } = $props();
 
   // Modules of the project the config does not reach yet: their flows can be added to a test
@@ -91,6 +92,21 @@
     return tsUseVariable(current_, text, node, literal, name);
   });
 
+  let inherited = $state.raw<Record<string,[string,string][]>>({});
+  $effect(() => {
+    let cancelled = false;
+    const model = shown?.model;
+    const file = node?.file ?? "";
+    const groups = model?.kind === "request" ? getIn(model.data,[...model.path,"useHeaders"]) : null;
+    inherited = {};
+    if (Array.isArray(groups) && groups.length) {
+      inheritedHeaders(text,file,groups.map(String),files,readFile).then(values=>{
+        if (!cancelled) inherited=values;
+      }).catch(e=>{ if (!cancelled) error=String(e); });
+    }
+    return () => { cancelled=true; };
+  });
+
   function formEdit(edited: Json) {
     try {
       if (!node || !shown) return;
@@ -124,7 +140,7 @@
       {#if error}<p role="alert">{error}</p>{/if}
     </div>
   {:else if formNode && shown}
-    <div class="form"><Inspector node={formNode} data={shown.model.data} requestDefaults={shown.model.requestDefaults} onEdit={formEdit} onError={(message) => (error = message)} {api} {planPath} {outline} plan={shown.model.plan ?? null} {validationSample} {validationStale} {literals} {flowChoices} {variables} {folder} {files} {onOpenFile} {onFilesChanged} /></div>
+    <div class="form"><Inspector {onRenameProfile} {inherited} node={formNode} data={shown.model.data} requestDefaults={shown.model.requestDefaults} textJson={shown.model.textJson} onEdit={formEdit} onError={(message) => (error = message)} {api} {planPath} {outline} plan={shown.model.plan ?? null} {validationSample} {validationStale} {literals} {flowChoices} {variables} {folder} {files} {onOpenFile} {onFilesChanged} /></div>
     {#if error}<p class="warning pad" role="alert">{error}</p>{/if}
     {#if shown.model.notes.length}<ul class="notes dim">{#each shown.model.notes as note}<li>{note}</li>{/each}</ul>{/if}
     <details class="code" bind:open={showCode}>

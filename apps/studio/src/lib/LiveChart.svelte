@@ -73,8 +73,10 @@
   const range=$derived<TimeRange>(zoom ?? [0,end]);
   const ticks=$derived(timeAxis(range,startMs,absolute));
   const units = $derived([...new Set(series.map(s => s.unit))]);
+  const showMin = $derived(units.includes("ms"));
   const rows = $derived(series.map((s,i) => ({
     ...s, color: s.unit==="errors" ? "#e35f61" : colors[i % colors.length], last: s.values.at(-1),
+    mean: s.avg !== undefined ? s.avg : s.values.reduce<number>((sum,v)=>sum+(v??0),0)/Math.max(1,s.values.length),
     peak: s.values.reduce<number | null>((m,v) => v === null ? m : Math.max(m ?? v, v), null),
   })));
   const plotRows=$derived([...rows.filter(r=>r.unit==="errors"),...rows.filter(r=>r.unit!=="errors")]);
@@ -88,6 +90,7 @@
   });
   const x = (t:number) => left + (right-left)*(t-range[0])/(range[1]-range[0]);
   const y = (v:number,u:Unit) => bottom - (bottom-top)*v/(4*scales.get(u)!);
+  const metric = (value:number|null|undefined, unit:Unit) => value == null ? "—" : value.toLocaleString(undefined,{maximumFractionDigits:unit==="ms" ? 3 : 2});
   const number = (v:number | null | undefined) => v == null ? "—" : v.toLocaleString(undefined, { maximumFractionDigits: 2 });
   let pointer = $state<{x:number;y:number;cx:number;cy:number}|null>(null);
   function hover(event:PointerEvent) {
@@ -167,14 +170,14 @@
       <small>{timeLabel(hovered.at,startMs,absolute)}</small>
       {#each hovered.shown as item}<div class:closest={item===hovered.closest}><span>{item.name}</span><span>{number(item.value)} {item.unit}</span></div>{/each}
     </aside>{/if}</div>
-    <div class="legend"><table><thead><tr><th>Series</th>{#each units as u}<th>Latest ({u})</th><th>Peak ({u})</th>{/each}</tr></thead><tbody>
+    <div class="legend"><table><thead><tr><th>Series</th>{#if showMin}<th>Min{units.length===1 ? " ("+units[0]+")" : ""}</th>{/if}<th>Avg{units.length===1 ? " ("+units[0]+")" : ""}</th><th>Max{units.length===1 ? " ("+units[0]+")" : ""}</th></tr></thead><tbody>
       {#each rows as row (row.name)}
         <!-- svelte-ignore a11y_click_events_have_key_events (the series button handles keyboard activation) -->
         <tr ondblclick={()=>selected=null} class:muted={!visible(row.name)} onclick={e=>select(row.name,e.shiftKey)}>
           <td><button class="series" aria-pressed={visible(row.name)} title={row.name+" · Click to isolate. Shift-click to toggle. Double-click to show all."} aria-label={row.name} onkeydown={e=>{
             if(e.shiftKey && (e.key==="Enter" || e.key===" ")) { e.preventDefault();select(row.name,true); }
-          }}><i style:background={row.color}></i><span class="metric-label"><span>{row.name.slice(0,Math.ceil(row.name.length*.65))}</span><span>{row.name.slice(Math.ceil(row.name.length*.65))}</span></span></button></td>
-          {#each units as u}<td>{row.unit===u ? number(row.last) : "—"}</td><td>{row.unit===u ? number(row.peak) : "—"}</td>{/each}
+          }}><i style:background={row.color}></i><span class="metric-label"><span>{row.name.slice(0,Math.ceil(row.name.length*.65))}</span><span>{row.name.slice(Math.ceil(row.name.length*.65))}</span></span>{#if units.length>1}<small>({row.unit})</small>{/if}</button></td>
+          {#if showMin}<td>{metric(row.min,row.unit)}</td>{/if}<td>{metric(row.mean,row.unit)}</td><td>{metric(row.max === undefined ? row.peak : row.max,row.unit)}</td>
         </tr>
       {/each}
     </tbody></table></div>
@@ -202,7 +205,7 @@
 
   figure{margin:0;min-width:0;border:1px solid var(--line);border-radius:6px;padding:10px;background:var(--bg)}
   figcaption{font-weight:600;font-size:12px}svg{touch-action:none;user-select:none;width:100%;display:block}svg text{fill:var(--dim);font:11px var(--mono)}line{stroke:var(--line);vector-effect:non-scaling-stroke}
-  .legend{max-height:150px;overflow:auto}table{table-layout:fixed;width:100%;border-collapse:collapse;font-size:11px}td,th{text-align:right;padding:1px 5px;line-height:1.2;font-variant-numeric:tabular-nums}th{color:var(--dim)}td:first-child,th:first-child{text-align:left}th:not(:first-child){width:clamp(38px,13%,86px);overflow-wrap:anywhere}
+  .legend{max-height:150px;overflow:auto}table{table-layout:fixed;width:100%;border-collapse:collapse;font-size:11px}td,th{text-align:right;padding:1px 5px;line-height:1.2;font-variant-numeric:tabular-nums}th{color:var(--dim);position:sticky;top:0;z-index:1;background:var(--raised)}td:not(:first-child){font-family:var(--mono);text-align:right;white-space:nowrap}td:first-child,th:first-child{text-align:left}th:not(:first-child){width:clamp(7ch,18%,13ch);overflow-wrap:anywhere}
   .metric-label{min-width:0;display:flex;white-space:nowrap}.metric-label>span:first-child{overflow:hidden;text-overflow:ellipsis}.metric-label>span:last-child{max-width:48%;overflow:hidden;direction:rtl;text-align:left}
   .series{max-width:100%;min-height:0;padding:0;line-height:1.2;font:inherit;background:transparent;border:0;color:inherit;display:flex;align-items:center;gap:5px}.series[aria-pressed="true"]{color:var(--accent)}i{width:12px;height:3px;flex:none}
 </style>

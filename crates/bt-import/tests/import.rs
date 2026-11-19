@@ -268,6 +268,15 @@ fn wp1_transport_managers_and_reporting_keep_their_scope() {
     assert!(b["hosts"].is_null()&&b["auth"].is_null()&&b["cache"].is_null());
     let checked=bt_plan::from_json(std::path::Path::new("/tmp/wp1-import.json"),&imported.plan);assert!(!checked.has_errors(),"{:?}",checked.diagnostics);
     for class in ["DNSCacheManager","AuthManager"] {assert_eq!(imported.report.elements[class].converted,1);}
+    let with_domain = xml.replace(
+        "<stringProp name=\"Authorization.mechanism\">DIGEST</stringProp>",
+        "<stringProp name=\"Authorization.mechanism\">DIGEST</stringProp><stringProp name=\"Authorization.domain\">DEMO</stringProp>",
+    );
+    let source = bt_import::jmx::read_bytes(with_domain.as_bytes()).unwrap();
+    let ntlm = bt_import::convert(&source, None, "ntlm");
+    let rule = &ntlm.plan["flows"]["users"]["steps"][0]["request"]["auth"][0];
+    assert_eq!(rule["mechanism"], "ntlm");
+    assert_eq!(rule["domain"], "DEMO");
     // The HTTP Cache Manager is dropped with a note: requests are sent as written.
     let cache=&imported.report.elements["CacheManager"];assert_eq!((cache.converted,cache.unsupported),(0,1));
     assert!(imported.report.unsupported.iter().any(|n|n.element=="CacheManager"&&n.reason.contains("does not emulate a browser cache")),"{:?}",imported.report.unsupported);
@@ -446,7 +455,7 @@ fn the_error_action_of_a_thread_group_becomes_the_flows_on_error() {
         let config = dir.join("project").join(bt_plan::typescript::MANIFEST);
         let mut source = String::new();
         for entry in walk(&dir.join("project")) {
-            if entry.extension().is_some_and(|e| e == "ts") {
+            if entry.extension().is_some_and(|e| e == "ts") && !entry.to_string_lossy().ends_with(".d.ts") {
                 source.push_str(&std::fs::read_to_string(entry).unwrap());
             }
         }
