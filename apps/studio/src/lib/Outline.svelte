@@ -12,24 +12,27 @@
 
 
   let { onEntity, nodes, selected, onSelect, onMove, onAdd, onCsv, flags = {}, onToggleFlag, onRemoveMany, onRemove, onDefaultProfile, onDuplicate, onExtract, scriptActions, onUndo, current = true, remembered = [] }: { onEntity:(section:Entity)=>void; remembered?: OutlineNode[]; /** Actions on a step an imported script's marker is about: translate it with an agent. */ scriptActions?: (node: OutlineNode) => { label: string; run: () => void }[]; onDuplicate?: (node: OutlineNode) => void; onExtract?: (node: OutlineNode) => void; onUndo?: (redo: boolean) => void | Promise<void>; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void | Promise<void>; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onCsv: (node: OutlineNode) => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onRemoveMany:(nodes:OutlineNode[])=>Promise<unknown>; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
-  function groupCode(node: OutlineNode): OutlineNode {
+  const customCodePreference = "bt-outline-hide-custom-code";
+  let showCustomCode = $state(localStorage.getItem(customCodePreference) !== "1");
+  function groupCode(node: OutlineNode, hideCode: boolean): OutlineNode {
     if (!node.children.length) return node;
     const children: OutlineNode[] = [];
     for (const child of node.children) {
       if (["code", "call"].includes(child.kind) && !child.disabled && node.kind !== "request") {
+        if (hideCode) continue;
         let group = children.at(-1);
         if (group?.kind !== "customCode") {
           group = { kind: "customCode", label: "Custom code", file: child.file, detail: "", line: child.line, path: [...child.path, "@code"], children: [] };
           children.push(group);
         }
-        group.children.push(groupCode(child));
-      } else children.push(groupCode(child));
+        group.children.push(groupCode(child, hideCode));
+      } else children.push(groupCode(child, hideCode));
     }
     return { ...node, children };
   }
-  const displayed = $derived(nodes.map(groupCode));
   const fallback: Record<string, string> = { test: "tests", flow: "flows", fragment: "shared", headerProfile: "shared", profile: "profiles" };
   const sectionOf = (node: OutlineNode) => node.section ?? fallback[node.kind] ?? "files";
+  const displayed = $derived(nodes.map(node => groupCode(node, !showCustomCode && sectionOf(node) === "flows")));
   /** Shared is organised in two groups: the reusable header sets and the shared transactions. */
   const group = (id: string, label: string, kind: string): OutlineNode => ({ kind: "sharedGroup", label, detail: id, path: ["@shared", id], section: "shared", line: 0, children: displayed.filter(node => node.kind === kind) });
   // Every section shows with a heading, Tests, Profiles, Flows and Shared even when empty.
@@ -51,11 +54,11 @@
     if (!node || !marked.includes(key(node))) marked=[];
     if (node && node.kind !== "sharedGroup" && !marked.length) onSelect(node);
     menuSection=section ?? (node?.kind==="sharedGroup"?node.detail as Entity:null);
-    menu = {x: Math.max(0, Math.min(event.clientX, window.innerWidth - 250)), y: Math.max(0, Math.min(event.clientY, window.innerHeight - 510)), node};
+    menu = {x: Math.max(0, Math.min(event.clientX, window.innerWidth - 250)), y: 4, node};
     void tick().then(() => {
       if (!menu || !menuElement) return;
       menu.y = Math.max(4, Math.min(event.clientY, window.innerHeight - menuElement.offsetHeight - 4));
-      menuElement.querySelector<HTMLButtonElement>("button")?.focus();
+      menuElement.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
     });
   }
   const removable = (node: OutlineNode | null) => !!node && node.kind !== "customCode" && (["test","profile","flow","headerProfile"].includes(node.kind) || canRemove(node) || (!!node.file && (node.kind === "file" || !node.path.length)));
@@ -206,6 +209,18 @@
   let removing = false;
   const rows = $derived(visibleRows(sections.map((section) => ({ id: section.id, nodes: section.nodes })), { key, isOpen, sectionOpen: (id) => expanded[sectionRowId(id)] ?? true }));
   const rowAt = $derived(new Map(rows.map((row, index) => [row.id, index])));
+  function setShowCustomCode(show: boolean) {
+    const previousRows = rows;
+    let index = rowAt.get(cursor) ?? -1;
+    showCustomCode = show;
+    localStorage.setItem(customCodePreference, show ? "0" : "1");
+    clearTimeout(timer);
+    timer = undefined;
+    marked = [];
+    while (index >= 0 && !rowAt.has(previousRows[index].id)) index = previousRows[index].parent;
+    if (index >= 0) cursor = previousRows[index].id;
+    anchor = cursor;
+  }
   const domId = (id: string) => `ot-${instance}-${rowAt.get(id) ?? "x"}`;
   // A selection made elsewhere (palette, search, the editor) moves the cursor with it.
   $effect(() => {
@@ -329,9 +344,10 @@
   };
 </script>
 
-<svelte:window onpointermove={movePointer} onpointerup={release} onpointercancel={cancel} onblur={cancel} onkeydown={(event) => { if (event.key === "Escape") { cancel(); menu = null; } }} />
+<svelte:window onpointermove={movePointer} onpointerup={release} onpointercancel={cancel} onblur={cancel} onresize={() => menu = null} onkeydown={(event) => { if (event.key === "Escape") { cancel(); menu = null; } }} />
 
 <div class="tree-tools"><button class="ghost" onclick={(event) => context(event, selectedNode ?? null)}>Add…</button><button class="ghost" onclick={() => all(true)}>Expand all</button><button class="ghost" onclick={() => all(false)}>Collapse all</button><button class="ghost" disabled={!outer || !selectedNode || !current} title="Move out: move the selected step before its enclosing controller" aria-label="Move out of the enclosing controller" onclick={() => { if (selectedNode && outer) onMove(selectedNode, outer, "before"); }}>↑</button></div>
+<label class="code-visibility"><input type="checkbox" checked={showCustomCode} onchange={(event) => setShowCustomCode(event.currentTarget.checked)} /> Show custom code in flows</label>
 <div class="outline-tree" role="tree" aria-multiselectable="true" tabindex="0" aria-label="Plan explorer" aria-activedescendant={rowAt.has(cursor) ? domId(cursor) : undefined} bind:this={treeElement} onkeydown={onTreeKey} onfocus={onTreeFocus} onfocusin={bounceFocus} oncontextmenu={(event) => context(event, null)}>
   {#each sections as section (section.id)}
     {@const open = expanded[`section:${section.id}`] ?? true}
@@ -356,7 +372,7 @@
           <button draggable={false} onpointerdown={(event) => begin(event, node)} class="row ghost" tabindex="-1" class:top={depth === 0} aria-current={selected === key(node) ? "true" : undefined} onclick={(event) => { if (movedPointer && event.detail !== 0) return; if(extendSelection(event,node))return; pointAt(key(node)); if (node.kind === "folder" || node.kind === "sharedGroup" || node.kind === "customCode") expanded[openKey(node)] = !isOpen(node, depth); else void onSelect(node); }} ondblclick={() => { if (shown.length && node.kind !== "folder") expanded[openKey(node)] = !isOpen(node, depth); }} title={`${node.label}${node.detail ? ' · ' + node.detail : ''}`}>
             <span class="icon {node.kind}" aria-hidden="true">{#if node.kind === "think"}
               <svg viewBox="0 0 16 16" class="outline-icon"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.5"/></svg>
-            {:else if node.kind === "customCode"}
+            {:else if ["customCode", "code", "call"].includes(node.kind)}
               <svg viewBox="0 0 16 16" class="outline-icon"><path d="m5.5 4-4 4 4 4m5-8 4 4-4 4"/></svg>
             {:else if node.kind === "flow"}<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="4.6" r="3"/><path d="M2.2 14.5c0-3.3 2.6-5.4 5.8-5.4s5.8 2.1 5.8 5.4z"/></svg>{:else if node.kind === "test"}<svg viewBox="0 0 22 16" class="people" aria-hidden="true"><circle cx="4.6" cy="5.6" r="2.2"/><path d="M.6 14.5c0-2.6 1.7-4.2 4-4.2 1 0 1.9.3 2.6.9-.9 1-1.4 2.1-1.5 3.3z"/><circle cx="17.4" cy="5.6" r="2.2"/><path d="M21.4 14.5c0-2.6-1.7-4.2-4-4.2-1 0-1.9.3-2.6.9.9 1 1.4 2.1 1.5 3.3z"/><circle cx="11" cy="4.4" r="2.8"/><path d="M6.4 14.5c0-3 2-5 4.6-5s4.6 2 4.6 5z"/></svg>{:else}{icons[node.kind] ?? "·"}{/if}</span>
             <span class="label">{node.label}</span>{#if node.kind === "profile" && node.detail === "default"}<span class="default-mark" title="Used by validation and by tests and flows that name no profile">default</span>{/if}{#if mark?.colors.length}<span class="flag" role="img" aria-label="Flagged">{#each mark.colors as color}<span style:color={color}>⚑</span>{/each}</span>{/if}{#if !shown.length || !isOpen(node, depth)}{@render inside(["sharedGroup", "customCode"].includes(node.kind) ? flagsIn(node.children) : mark?.inside ?? [])}{/if}
@@ -376,7 +392,7 @@
 
 {#if menu}
   <button class="menu-backdrop" aria-label="Close add menu" onclick={() => menu = null} oncontextmenu={(event) => { event.preventDefault(); menu = null; }}></button>
-  <div class="add-menu" bind:this={menuElement} role="dialog" aria-label="Add plan element" style:left="{menu.x}px" style:top="{menu.y}px">
+  <div class="add-menu" bind:this={menuElement} role="dialog" aria-label="Add plan element" style:left="{menu.x}px" style:--menu-top="{menu.y}px">
     <strong>{menu.node?.label ?? "Plan"}</strong>
     {#if menuSection}<button onclick={()=>{if(menuSection)onEntity(menuSection);menu=null;}}>Add to {menuSection}…</button>{/if}
     {#if menu.node?.kind === "profile"}<button disabled={!current} onclick={()=>{if(menu?.node)onCsv(menu.node);menu=null;}}>Add CSV file…</button>{/if}
@@ -408,11 +424,29 @@
   .item.flagged:not(.selected) { background: color-mix(in srgb, var(--flag) 13%, transparent); }
   .item.flagged:not(.drop-before):not(.drop-after) { box-shadow: inset 3px 0 var(--flag); }
   .menu-backdrop { position: fixed; inset: 0; z-index: 199; background: transparent; border: 0; border-radius: 0; }
-  .add-menu { position: fixed; z-index: 200; display: flex; flex-direction: column; width: 250px; max-height: calc(100vh - 12px); overflow: auto; padding: 8px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 30px #0006; }
+  .add-menu {
+    position: fixed;
+    z-index: 200;
+    top: var(--menu-top);
+    display: flex;
+    flex-direction: column;
+    width: 250px;
+    max-height: calc(100vh - var(--menu-top) - 4px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 8px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    box-shadow: 0 8px 30px #0006;
+  }
+  .add-menu > * { flex-shrink: 0; }
   .add-menu button { justify-content: flex-start; border: 0; padding: 5px 8px; }
   .add-menu strong { padding: 4px 8px; }
   .add-menu :global(.dropdown) { max-width: 100%; }
   .tree-tools { flex-wrap: wrap; }
+  .code-visibility { display: flex; align-items: center; gap: 5px; margin: 0 8px; color: var(--dim); font-size: 11px; }
+  .code-visibility input { margin: 0; }
   .outline-tree:focus { outline: none; }
   .outline-tree:focus-visible .item.selected, .outline-tree:focus-visible .section.cursor { outline: 1px solid var(--accent); outline-offset: -1px; }
   .section { display:flex; align-items:center; }
