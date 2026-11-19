@@ -1,7 +1,9 @@
 //! Writes a run to a real BreakTest DB and reads it back.
 //!
-//! Needs the store's binary: set `BREAKTEST_DB_BIN` to the `breaktest-db` executable. Without
-//! it the test passes without doing anything, and says so.
+//! Either set `BREAKTEST_DB_BIN` to the `breaktest-db` executable (the test starts its own
+//! store), or set `BREAKTEST_DB_URL` and `BREAKTEST_DB_ADMIN_TOKEN` to use a store that is
+//! already running; the test then creates its own uniquely named run in it. Without either the
+//! test passes without doing anything, and says so.
 
 #[path = "../examples/shop_server.rs"]
 mod shop_server;
@@ -15,12 +17,14 @@ use std::time::Duration;
 
 const ADMIN: &str = "test-admin-token-0123456789abcdef0123456789";
 
-struct Store(Child);
+struct Store(Option<Child>);
 
 impl Drop for Store {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        if let Some(child) = &mut self.0 {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
@@ -28,30 +32,33 @@ fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
 }
 
-fn post(url: &str, body: &str) -> serde_json::Value {
+fn post(url: &str, admin: &str, body: &str) -> serde_json::Value {
     let agent = ureq::Agent::new_with_config(ureq::Agent::config_builder().http_status_as_error(false).build());
-    let response = agent.post(url).header("Authorization", format!("Bearer {ADMIN}")).header("Content-Type", "application/json").send(body).unwrap();
+    let response = agent.post(url).header("Authorization", format!("Bearer {admin}")).header("Content-Type", "application/json").send(body).unwrap();
     serde_json::from_str(&response.into_body().read_to_string().unwrap()).unwrap()
 }
 
 #[test]
 fn a_run_arrives_complete_in_breaktest_db() {
-    let Ok(binary) = std::env::var("BREAKTEST_DB_BIN") else {
-        eprintln!("skipped: set BREAKTEST_DB_BIN to the breaktest-db executable to run this test");
-        return;
-    };
     let dir = std::env::temp_dir().join(format!("bt-db-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let port = free_port();
-    let store = Store(Command::new(binary).args(["serve", dir.to_str().unwrap(), &format!("127.0.0.1:{port}")]).env("BREAKTEST_DB_ADMIN_TOKEN", ADMIN).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
-    let url = format!("http://127.0.0.1:{port}");
-    for _ in 0..50 {
-        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            break;
+    let (store, url, admin) = if let Ok(binary) = std::env::var("BREAKTEST_DB_BIN") {
+        let port = free_port();
+        let store = Store(Some(Command::new(binary).args(["serve", dir.to_str().unwrap(), &format!("127.0.0.1:{port}")]).env("BREAKTEST_DB_ADMIN_TOKEN", ADMIN).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()));
+        for _ in 0..50 {
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
         }
-        std::thread::sleep(Duration::from_millis(100));
-    }
+        (store, format!("http://127.0.0.1:{port}"), ADMIN.to_owned())
+    } else if let (Ok(url), Ok(admin)) = (std::env::var("BREAKTEST_DB_URL"), std::env::var("BREAKTEST_DB_ADMIN_TOKEN")) {
+        (Store(None), url.trim_end_matches('/').to_owned(), admin)
+    } else {
+        eprintln!("skipped: set BREAKTEST_DB_BIN to the breaktest-db executable, or BREAKTEST_DB_URL and BREAKTEST_DB_ADMIN_TOKEN for a running store, to run this test");
+        return;
+    };
 
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -81,9 +88,13 @@ fn a_run_arrives_complete_in_breaktest_db() {
     let loaded = common::load(&dir, &common::plan(&shop, &[("main", main)], test));
     let program = Arc::new(bt_engine::compile(&loaded).unwrap());
 
-    let run_id = "stored-run-1";
-    let token = "source-one-0123456789abcdef0123456789,source-two-0123456789abcdef0123456789";
-    bt_writer_db::create_run(&url, ADMIN, run_id, token).unwrap();
+    // Unique per execution, so a shared store never sees a clash; two lanes, two sources.
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let run_id = format!("bt-it-{nanos:x}-{}", std::process::id());
+    let run_id = run_id.as_str();
+    let token = format!("source-one-{nanos:032x}{:08x},source-two-{nanos:032x}{:08x}", std::process::id(), std::process::id());
+    let token = token.as_str();
+    bt_writer_db::create_run(&url, &admin, run_id, token).unwrap();
     let writer = bt_writer_db::Config { url: url.clone(), run_id: run_id.into(), token: token.into(), location: "Test".into(), node_name: "node-1".into(), error_details: true, response_bodies: true, queue_bytes: bt_writer_db::DEFAULT_QUEUE_BYTES };
     let summary = bt_engine::run(program, &Options { test: Some("test".into()), workers: Some(3), insecure: false, validate: false, quiet: true, writer: Some(writer), events: false, csv: None, stop: None }).unwrap();
 
@@ -97,7 +108,7 @@ fn a_run_arrives_complete_in_breaktest_db() {
     assert_eq!(summary.errors(), expected_errors, "{summary}");
 
     // Read it back: every second complete, the source finished, the same counts.
-    let snapshot = post(&format!("{url}/runs/{run_id}/snapshot"), "{}");
+    let snapshot = post(&format!("{url}/runs/{run_id}/snapshot"), &admin, "{}");
     let sources = snapshot["sources"].as_array().unwrap();
     assert_eq!(sources.len(), 2);
     assert!(sources.iter().all(|s| s["finished"] == true), "{sources:?}");
@@ -109,10 +120,10 @@ fn a_run_arrives_complete_in_breaktest_db() {
     assert_eq!(sum(0, "errors"), summary.errors(), "failed requests in the store");
     let visits = summary.entries.get(&(Kind::Transaction, "Visit".to_owned())).unwrap().count;
     let window = format!(r#""start_us":0,"end_us":{},"limit":100000"#, i64::MAX / 2);
-    let transactions = post(&format!("{url}/runs/{run_id}/query"), &format!(r#"{{"table":"transactions",{window}}}"#));
+    let transactions = post(&format!("{url}/runs/{run_id}/query"), &admin, &format!(r#"{{"table":"transactions",{window}}}"#));
     assert_eq!(transactions["rows"].as_array().map(Vec::len), Some(visits as usize), "transactions in the store: {}", transactions.to_string().chars().take(400).collect::<String>());
     // A failed request is stored with what was sent and received.
-    let errors = post(&format!("{url}/runs/{run_id}/query"), &format!(r#"{{"table":"requests_error",{window}}}"#));
+    let errors = post(&format!("{url}/runs/{run_id}/query"), &admin, &format!(r#"{{"table":"requests_error",{window}}}"#));
     let rows = errors["rows"].as_array().unwrap();
     assert_eq!(rows.len() as u64, summary.errors());
     let missing = rows.iter().find(|r| r[5] == "Missing").unwrap();
@@ -123,13 +134,13 @@ fn a_run_arrives_complete_in_breaktest_db() {
     assert_eq!(wrong[10], "the body does not contain `Bank`");
     assert!(wrong[9].as_str().unwrap().ends_with("/api/home"));
     assert!(wrong[14].as_str().unwrap().contains("Shop"), "the response body is stored: {}", wrong[14]);
-    let users = post(&format!("{url}/runs/{run_id}/query"), &format!(r#"{{"table":"virtual_users",{window}}}"#));
+    let users = post(&format!("{url}/runs/{run_id}/query"), &admin, &format!(r#"{{"table":"virtual_users",{window}}}"#));
     let user_rows = users["rows"].as_array().unwrap();
     assert!(user_rows.iter().any(|r| r[2] == "Test" && r[3] == "node-1" && r[4].as_i64().unwrap() > 0));
     assert!(user_rows.iter().any(|r| r[4] == 0 && r[5] == 20 && r[6] == 20));
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        let metrics = post(&format!("{url}/runs/{run_id}/query"), &format!(r#"{{"table":"runtime_metrics",{window}}}"#));
+        let metrics = post(&format!("{url}/runs/{run_id}/query"), &admin, &format!(r#"{{"table":"runtime_metrics",{window}}}"#));
         let rows = metrics["rows"].as_array().unwrap();
         for metric in ["process_cpu_seconds", "process_peak_rss_bytes"] {
             assert!(rows.iter().any(|r| r[4] == "breaktest-rs" && r[5] == metric && r[6].as_f64().unwrap() > 0.0));
