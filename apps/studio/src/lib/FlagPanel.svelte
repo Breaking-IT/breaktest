@@ -2,14 +2,16 @@
   // Flags: a pattern per flag, and every element of the plan explorer that matches it gets
   // the flag's colour. Nothing in the plan changes and nothing is saved.
   import Dropdown from "./Dropdown.svelte";
-  import { newFlag, flagColor, type FlagSet } from "./plan-flags";
+  import { newFlag, flagColor, FLAG_COLORS, type FlagSet } from "./plan-flags";
 
-  let { sets = $bindable(), results, selectedKey, kinds, manual, onStep, onClearManual, onClose }: {
+  let { sets = $bindable(), results, selectedKey, kinds, manual, onStep, onClearManual, onRemoveFlagged, count, onClose }: {
     sets: FlagSet[];
     results: Record<number, { keys: string[]; error?: string }>;
     selectedKey: string | null;
     kinds: string[];
     manual: number;
+    count: number;
+    onRemoveFlagged: () => void;
     onStep: (keys: string[], delta: 1 | -1) => void;
     onClearManual: () => void;
     onClose: () => void;
@@ -18,6 +20,10 @@
   const modes = [
     { value: "names", label: "Names", hint: "element names" },
     { value: "types", label: "Element type" },
+    { value: "urls", label: "Request URLs" },
+    { value: "headers", label: "Header values" },
+    { value: "bodies", label: "Request bodies" },
+    { value: "all", label: "Source text" },
   ];
   function update(id: number, change: Partial<FlagSet>) { sets = sets.map((s) => (s.id === id ? { ...s, ...change } : s)); }
   function add() {
@@ -43,11 +49,18 @@
     {@const at = selectedKey ? found.indexOf(selectedKey) : -1}
     <div class="set" style:--flag={flagColor(set.color)}>
       <div class="line">
-        <span class="swatch" aria-hidden="true">⚑</span>
+        <select aria-label="Flag colour" style:color={flagColor(set.color)} value={set.color} onchange={e=>update(set.id,{color:e.currentTarget.value})}>
+          {#each FLAG_COLORS as color}<option value={color}>{color}</option>{/each}
+        </select>
         {#if set.mode === "types"}
-          <Dropdown class="grow" aria-label="Element type to flag" value={set.query} placeholder="Choose a type…" options={kinds.map((k) => ({ value: k, label: k }))} onchange={(v) => update(set.id, { query: v })} />
+          <fieldset><legend>Element types</legend>
+            {#each kinds as kind}
+              {@const selected = set.query.split(",").filter(Boolean)}
+              <label><input type="checkbox" checked={selected.includes(kind)} onchange={e=>update(set.id,{query:(e.currentTarget.checked ? [...selected,kind] : selected.filter(k=>k!==kind)).join(",")})}/> {kind}</label>
+            {/each}
+          </fieldset>
         {:else}
-          <input data-flag-input={set.id} aria-label="Pattern to flag" placeholder="Flag names matching…" spellcheck="false" value={set.query} oninput={(e) => update(set.id, { query: e.currentTarget.value })} onkeydown={(e) => keys(e, set)} />
+          <input data-flag-input={set.id} aria-label="Pattern to flag" placeholder="Pattern to match…" spellcheck="false" value={set.query} oninput={(e) => update(set.id, { query: e.currentTarget.value })} onkeydown={(e) => keys(e, set)} />
         {/if}
         <button class="ghost icon" aria-label="Remove this flag" title="Remove this flag" onclick={() => (sets = sets.filter((s) => s.id !== set.id))}>✕</button>
       </div>
@@ -68,21 +81,25 @@
   <div class="line foot">
     <button class="ghost add" onclick={add}>+ Add flag</button>
     {#if manual}<button class="ghost" onclick={onClearManual} title="Flags set from the explorer's menu">Clear {manual} hand flag{manual === 1 ? "" : "s"}</button>{/if}
-    {#if sets.some((s) => s.query)}<button class="ghost clear" onclick={() => (sets = sets.length ? [{ ...sets[0], query: "" }] : [])}>Clear all</button>{/if}
+    {#if manual || sets.some((s) => s.query)}<button class="ghost clear" onclick={() => {sets = [newFlag([])]; onClearManual();}}>Clear all flags</button>{/if}
+    {#if count}<button onclick={onRemoveFlagged}>Remove flagged elements ({count})…</button>{/if}
   </div>
 </section>
 
 <style>
-  .flags { position: sticky; top: -4px; z-index: 3; margin: -4px 0 6px; padding: 8px 8px 4px; background: var(--panel); border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
+  .flags { padding: 0 0 8px; background: var(--panel); border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; font-size: 12px; }
   header { display: flex; align-items: baseline; gap: 6px; }
   header .dim { font-size: 10px; }
   .close { margin-left: auto; padding: 0 5px; }
-  .set { display: flex; flex-direction: column; gap: 4px; padding: 6px; border: 1px solid var(--line); border-left: 3px solid var(--flag); border-radius: 6px; }
+  .set { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--line); border-left: 3px solid var(--flag); border-radius: 6px; }
   .line { display: flex; align-items: center; gap: 3px; min-width: 0; }
-  .swatch { color: var(--flag); width: 14px; flex: none; text-align: center; }
+
   .line input { flex: 1; min-width: 0; padding: 3px 6px; font: 12px var(--mono); }
   .line :global(.dropdown) { font-size: 11px; padding: 2px 5px; }
-  .line :global(.dropdown.grow) { flex: 1; }
+  fieldset { display:flex; flex:1; flex-wrap:wrap; gap:5px 12px; border:1px solid var(--line); border-radius:5px; }
+  fieldset label { display:inline-flex; align-items:center; gap:4px; }
+  fieldset input { flex:none; }
+
   .icon { padding: 0 6px; flex: none; }
   .toggle { padding: 0 4px; font: 10.5px var(--mono); border-color: transparent; background: transparent; color: var(--dim); }
   .toggle.word { text-decoration: underline; }

@@ -6,7 +6,7 @@ import { createTsService, virtualName, applyEdits, type TsService } from "../src
 import { createHandler } from "../src/lib/ts-handler.ts";
 import { TsClient, type Transport } from "../src/lib/ts-client.ts";
 import { boostOf, iconOf, inObjectLiteral, shouldComplete } from "../src/lib/ts-editor.ts";
-import { newTypeScriptProject } from "../src/lib/new-project.ts";
+import { newTypeScriptProject, starterFlow } from "../src/lib/new-project.ts";
 import { diskDeclarations } from "./support/declarations.ts";
 import { generatedFlow } from "./support/generated-flow.ts";
 
@@ -67,7 +67,7 @@ test("vu. offers the members of the virtual user", () => {
 });
 
 test("flows can use and complete the global logger without an import", () => {
-  const { service, at } = open(body('log.|info("ready"); log.warn("retry", 2); log.error(new Error("failed"));'));
+  const { service, at } = open(body('logs.|info("ready"); logs.warn("retry", 2); logs.error(new Error("failed")); log.info("legacy");'));
   assert.deepEqual(service.diagnostics(FLOW), []);
   assert.deepEqual(names(service, FLOW, at).sort(), ["debug", "error", "info", "warn"]);
 });
@@ -123,7 +123,7 @@ test("a syntax error is reported as syntax, without type errors of the same file
 });
 
 test("the starter project has no diagnostics, without breaktest types on disk", () => {
-  const { service } = open(newTypeScriptProject("Shop"), CONFIG);
+  const { service } = open(newTypeScriptProject("Shop"), CONFIG, { [virtualName("flows/main.ts")]: starterFlow });
   assert.deepEqual(service.diagnostics(CONFIG), []);
 });
 
@@ -193,6 +193,7 @@ test("signature help names the active parameter", () => {
   const help = service.signature(FLOW, at)!;
   assert.match(help.items[help.active].prefix, /^get\(/);
   assert.equal(help.activeParameter, 1);
+  assert.ok(help.items[help.active].examples?.some(example => example.includes('vu.get("/products/42"')));
   assert.equal(help.items[help.active].parameters[0].label, "url: string");
 });
 
@@ -489,4 +490,10 @@ test("nested extractor and check key completions show the generated schema docum
     assert.ok(names(service, FLOW, at).includes(key));
     assert.match(service.details(FLOW, at, key)!.documentation, pattern);
   }
+});
+
+test("direct dummy branches retain their result type", () => {
+  const { service } = open(body(`const [sample] = await vu.parallel([vu.dummy("OK", { status: 200 })]);
+    const status: number = sample.status;`));
+  assert.deepEqual(service.diagnostics(FLOW), []);
 });

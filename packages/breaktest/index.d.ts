@@ -1,6 +1,7 @@
 /// <reference path="./native.d.ts" />
 /** Write a message to the engine log from a flow. */
-declare const log: Readonly<Pick<Console, "debug" | "info" | "warn" | "error">>;
+declare const logs: Readonly<Pick<Console, "debug" | "info" | "warn" | "error">>;
+declare const log: typeof logs;
 
 /** BreakTest authoring API. Runtime capabilities are checked by the installed bt binary. */
 declare module "breaktest" {
@@ -121,7 +122,7 @@ declare module "breaktest" {
      *  or a request written directly in the array literal, such as `vu.get(…)`, which the block
      *  starts as it starts a callback. A request made before and passed in has already started:
      *  it is awaited with the block, outside its concurrency limit. */
-    export type Branch = (() => unknown) | Promise<Response<{}>>;
+    export type Branch = (() => unknown) | Promise<Response<{}> | DummyResponse>;
     export type BranchResults<T extends readonly Branch[]> = {
         -readonly [K in keyof T]: T[K] extends () => infer R ? Awaited<R> : Awaited<T[K]>;
     };
@@ -160,8 +161,26 @@ declare module "breaktest" {
         /** Drain or cancel background work at test end. Defaults to "stop". */
         onTestEnd?: "stop" | "cancel";
     }
+    export interface DummyOptions {
+        /** HTTP status to simulate. Defaults to 200. */
+        status?: number;
+        /** Local response delay, including during validation. */
+        latency?: Duration;
+        /** Text to return in the response and validation results. */
+        body?: string;
+    }
+    export interface DummyResponse {
+        /** Simulated HTTP status. */
+        readonly status: number;
+        /** Simulated response text. */
+        readonly body: string;
+        /** True for statuses below 400. */
+        readonly ok: boolean;
+    }
     export interface BackgroundHandle {
-        /** Stop the background branch, draining in-flight work or cancelling it. */
+        /** Stop the background branch, draining in-flight work or cancelling it.
+         * @example await refresh.stop("drain");
+         */
         stop(mode?: "drain" | "cancel"): Promise<void>;
         /** Wait for this background branch to finish. */
         join(): Promise<void>;
@@ -185,19 +204,37 @@ declare module "breaktest" {
         readonly vars: Vars;
         /** Write a message from this virtual user. */
         readonly log: typeof log;
-        /** Send an HTTP GET request. A relative path uses the profile’s baseUrl. */
+        /** Send an HTTP GET request. A relative path uses the profile’s baseUrl.
+         * @example await vu.get("/products/42", { name: "Product details", check: { status: 200 } });
+         */
         get<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;
-        /** Send an HTTP PUT request. A relative path uses the profile’s baseUrl. */
+        /** Send an HTTP PUT request. A relative path uses the profile’s baseUrl.
+         * @example await vu.put("/cart/42", { json: { quantity: 2 } });
+         */
         put<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;
-        /** Send an HTTP PATCH request. A relative path uses the profile’s baseUrl. */
+        /** Send an HTTP PATCH request. A relative path uses the profile’s baseUrl.
+         * @example await vu.patch("/profile", { json: { city: "Amsterdam" } });
+         */
         patch<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;
-        /** Send an HTTP DELETE request. A relative path uses the profile’s baseUrl. */
+        /** Send an HTTP DELETE request. A relative path uses the profile’s baseUrl.
+         * @example await vu.delete("/cart/42");
+         */
         delete<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;
-        /** Send an HTTP POST request. A relative path uses the profile’s baseUrl. */
+        /** Send an HTTP POST request. A relative path uses the profile’s baseUrl.
+         * @example await vu.post("/cart", { json: { productId: 42, quantity: 1 } });
+         */
         post<const E extends Extraction = {}>(url: string, options?: RequestOptions<E>): Promise<Response<E>>;
-        /** Send an HTTP request with an explicit method. Relative paths use the active profile’s baseUrl. */
+        /** Send an HTTP request with an explicit method. Relative paths use the active profile’s baseUrl.
+         * @example await vu.request("HEAD", "/health");
+         */
         request<const E extends Extraction = {}>(method: string, url: string, options?: RequestOptions<E>): Promise<Response<E>>;
-        /** Pause for a fixed or sampled duration. Validation skips pauses unless think time is enabled. */
+        /** Simulate a timed HTTP sample locally. Status codes of 400 and above fail the sample.
+         * @example const result = await vu.dummy("Cart preview", { status: 200, latency: "120ms", body: "Cart ready" });
+         */
+        dummy(name: string, options?: DummyOptions): Promise<DummyResponse>;
+        /** Pause for a fixed or sampled duration. Validation skips pauses unless think time is enabled.
+         * @example await vu.sleep({ random: { min: "1s", max: "3s" } });
+         */
         sleep(duration: SleepDelay): Promise<void>;
         /** Group requests into one timed transaction and return the callback result.
          * @example await vu.transaction("Login", async () => { await vu.get("/login"); })
@@ -211,9 +248,13 @@ declare module "breaktest" {
          * @example await vu.retry({ times: 2 }, async () => vu.get("/status"))
          */
         retry<T>(options: RetryOptions, body: () => Promise<T>): Promise<RetryResult<T>>;
-        /** Starts registered background work; does not await its completion. */
+        /** Starts registered background work; does not await its completion.
+         * @example await vu.background({ key: "refresh" }, async vu => { await vu.get("/session"); });
+         */
         background(options: BackgroundOptions, body: (vu: VU<S>) => Promise<void>): Promise<BackgroundHandle>;
-        /** End this iteration, virtual user or test. */
+        /** End this iteration, virtual user or test.
+         * @example if (!vu.vars.token) vu.stop("iteration");
+         */
         stop(scope: "iteration" | "user" | "test"): never;
     }
     export interface FlowOptions<S extends object> {
@@ -234,7 +275,9 @@ declare module "breaktest" {
     }
     const flowBrand: unique symbol;
     export interface Flow { readonly [flowBrand]: true }
-    /** Define a virtual-user flow with a callback that runs each iteration. */
+    /** Define a virtual-user flow with a callback that runs each iteration.
+     * @example export const browse = flow({ name: "Browse catalog" }, async vu => { await vu.get("/catalog"); });
+     */
     export function flow<S extends object = Record<string, unknown>>(
         options: FlowOptions<S>, body: (vu: VU<S>) => Promise<void>,
     ): Flow;
@@ -293,7 +336,9 @@ declare module "breaktest" {
             order?: "together" | "sequence";
         }>>;
     }
-    /** Declare profiles and the tests that run the imported flows. */
+    /** Declare profiles and the tests that run the imported flows.
+     * @example export default defineProject({ profiles: { local: { default: true } }, tests: { smoke: { flows: [{ flow: browse, loops: 1 }] } } });
+     */
     export function defineProject(project: Project): Project;
     export type CsvOptions = Omit<Native.Csv, "file">;
     export interface CsvSource<Row> {

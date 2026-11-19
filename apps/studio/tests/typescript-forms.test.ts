@@ -227,3 +227,13 @@ test("an extractor of all matches round-trips through the form", () => {
   const again = edit(rules, "GET /a", (r) => { r.name = "A"; });
   assert.deepEqual(step(again, "A").data.request.extract, { items: { jsonpath: "$.items[*].id", which: "all" } });
 });
+
+test("request defaults use the flow's validation profile and HTTP overrides without writing them to the request", () => {
+  const text = source.replace('name: "Recorded"', 'name: "Recorded", profile: "staging", overrides: {http: {keepAlive: false}}');
+  const config = 'export default defineProject({ profiles: { local: { default:true, http:{responseTimeout:"5s"} }, staging:{http:{responseTimeout:"24s", keepAlive:true, followRedirects:false}} } });';
+  const request = pick(text, "Login page");
+  const model = formModel(text, request, {config})!;
+  assert.deepEqual(model.requestDefaults, {timeout:"24s", keepAlive:false, followRedirects:false});
+  assert.equal(getIn(model.data, [...model.path, "timeout"]), undefined);
+  assert.equal(applyForm(text, text, request, model.data), text);
+});

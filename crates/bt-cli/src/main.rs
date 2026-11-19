@@ -67,6 +67,12 @@ enum Command {
         /// Treat warnings as errors.
         #[arg(long)]
         strict: bool,
+        /// Configuration input as NAME=VALUE (repeatable).
+        #[arg(long="param",value_name="NAME=VALUE")]
+        parameters: Vec<String>,
+        /// Read configuration inputs from a JSON name/value mapping.
+        #[arg(long,value_name="FILE")]
+        params: Option<PathBuf>,
         /// Also run the project's installed TypeScript compiler (tsc --noEmit).
         #[arg(long)]
         typecheck: bool,
@@ -83,6 +89,12 @@ enum Command {
         /// workload's `pacing` and `maxRate` never apply to a validation run.
         #[arg(long)]
         think_time: bool,
+        /// Validate only this flow ID.
+        #[arg(long, conflicts_with = "test")]
+        flow: Option<String>,
+        /// Start all selected flows concurrently.
+        #[arg(long)]
+        parallel: bool,
     },
     /// Run the test named by `--test` and print the results.
     Run {
@@ -157,38 +169,11 @@ enum Command {
         /// Start a new transaction after this many seconds without requests.
         #[arg(long, default_value_t = 4)]
         idle: u32,
-        /// Pause between transactions.
-        #[arg(long, value_enum, default_value_t = DelayMode::AsRecorded)]
-        delay: DelayMode,
-        /// With `as-recorded`: random spread, plus and minus this percentage.
-        #[arg(long, default_value_t = 50)]
-        spread: u32,
-        /// With `fixed`: the pause in milliseconds.
-        #[arg(long, default_value_t = 1000)]
-        fixed_ms: u64,
-        /// With `random` and `gaussian`: shortest and longest pause in milliseconds.
-        #[arg(long, default_value_t = 5000)]
-        min_ms: u64,
-        #[arg(long, default_value_t = 25000)]
-        max_ms: u64,
-        /// Write the pause as profile variables instead of numbers, so the think time can be
-        /// changed in one place or per profile: `thinkMin` and `thinkMax` for `random` and
-        /// `gaussian`, `thinkTime` for `fixed`. They hold durations such as 5s or 1500ms and are
-        /// defined in the project's profile with the values of --min-ms/--max-ms/--fixed-ms.
+        #[command(flatten)]
+        pause: PauseArgs,
+        /// Omit Sec-Fetch-* request headers.
         #[arg(long)]
-        think_variables: bool,
-        /// Name of the variable for the shortest pause with `random` and `gaussian` (implies
-        /// --think-variables; an error with another delay).
-        #[arg(long, value_name = "NAME")]
-        think_min_var: Option<String>,
-        /// Name of the variable for the longest pause with `random` and `gaussian` (implies
-        /// --think-variables; an error with another delay).
-        #[arg(long, value_name = "NAME")]
-        think_max_var: Option<String>,
-        /// Name of the variable for the pause with `fixed` (implies --think-variables; an error
-        /// with another delay).
-        #[arg(long, value_name = "NAME")]
-        think_var: Option<String>,
+        no_sec_fetch: bool,
         /// Uploaded files: save them next to the project file, only refer to them, or keep the recorded body.
         #[arg(long, value_enum, default_value_t = UploadMode::Save)]
         uploads: UploadMode,
@@ -204,6 +189,9 @@ enum Command {
         /// A custom correlation rule file (JSON); repeat for more. Read after the built-in rules.
         #[arg(long = "rules")]
         rule_files: Vec<PathBuf>,
+        /// Skip the user's and project's automatic correlation rule files.
+        #[arg(long)]
+        no_user_rules: bool,
         /// Leave out the correlation with this id (see --correlations); repeat for more.
         #[arg(long = "skip")]
         skip: Vec<String>,
@@ -231,6 +219,8 @@ enum Command {
     /// and Enter to start a transaction; `stop`, Ctrl+D or Ctrl+C ends the recording, which is
     /// then imported like a HAR file.
     Record {
+        #[command(flatten)]
+        pause: PauseArgs,
         /// Port to listen on, on 127.0.0.1.
         #[arg(long, default_value_t = 8888)]
         port: u16,
@@ -264,6 +254,9 @@ enum Command {
         /// A custom correlation rule file (JSON); repeat for more.
         #[arg(long = "rules")]
         rule_files: Vec<PathBuf>,
+        /// Skip the user's and project's automatic correlation rule files.
+        #[arg(long)]
+        no_user_rules: bool,
     },
     /// Pack a TypeScript project and every file it reads into one archive (.btz) that run,
     /// check and validate open directly.
@@ -377,6 +370,66 @@ struct Target {
     on_error: Option<String>,
 }
 
+#[derive(clap::Args)]
+struct PauseArgs {
+        /// Pause between transactions.
+        #[arg(long, value_enum, default_value_t = DelayMode::AsRecorded)]
+        delay: DelayMode,
+        /// With `as-recorded`: random spread, plus and minus this percentage.
+        #[arg(long)]
+        spread: Option<u32>,
+        /// With `fixed`: the pause in milliseconds.
+        #[arg(long, default_value_t = 1000)]
+        fixed_ms: u64,
+        /// With `random` and `gaussian`: shortest and longest pause in milliseconds.
+        #[arg(long, default_value_t = 5000)]
+        min_ms: u64,
+        #[arg(long, default_value_t = 25000)]
+        max_ms: u64,
+        /// Write the pause as profile variables instead of numbers, so the think time can be
+        /// changed in one place or per profile: `thinkMin` and `thinkMax` for `random` and
+        /// `gaussian`, `thinkTime` for `fixed`. They hold durations such as 5s or 1500ms and are
+        /// defined in the project's profile with the values of --min-ms/--max-ms/--fixed-ms.
+        #[arg(long)]
+        think_variables: bool,
+        /// Name of the variable for the shortest pause with `random` and `gaussian` (implies
+        /// --think-variables; an error with another delay).
+        #[arg(long, value_name = "NAME")]
+        think_min_var: Option<String>,
+        /// Name of the variable for the longest pause with `random` and `gaussian` (implies
+        /// --think-variables; an error with another delay).
+        #[arg(long, value_name = "NAME")]
+        think_max_var: Option<String>,
+        /// Name of the variable for the pause with `fixed` (implies --think-variables; an error
+        /// with another delay).
+        #[arg(long, value_name = "NAME")]
+        think_var: Option<String>,
+}
+
+impl PauseArgs {
+    fn resolve(self,default_spread:u32)->Result<(bt_recorder::har::Delay,Option<bt_recorder::har::ThinkVariables>),String>{
+        use bt_recorder::har as recorder;
+        let Self{delay,spread,fixed_ms,min_ms,max_ms,think_variables,think_min_var,think_max_var,think_var}=self;
+            let delay = match delay {
+                DelayMode::AsRecorded => recorder::Delay::AsRecorded { percent: spread.unwrap_or(default_spread) },
+                DelayMode::Fixed => recorder::Delay::Fixed { ms: fixed_ms },
+                DelayMode::Random => recorder::Delay::Random { min_ms, max_ms },
+                DelayMode::Gaussian => recorder::Delay::Gaussian { min_ms, max_ms },
+                DelayMode::None => recorder::Delay::None,
+            };
+        let names=recorder::think_variable_names(&delay,think_variables,(think_min_var,"--think-min-var"),(think_max_var,"--think-max-var"),(think_var,"--think-var"))?;
+        recorder::check_think_variables(&recorder::Options{delay:delay.clone(),think_variables:names.clone(),..Default::default()})?;
+        Ok((delay,names))
+    }
+}
+
+fn correlation_files(project:&std::path::Path,skip:bool,extra:Vec<PathBuf>)->Vec<PathBuf>{
+    let root=if project.is_dir(){project}else{project.parent().unwrap_or(std::path::Path::new("."))};
+    let mut files=if skip {Vec::new()} else {bt_recorder::correlate::default_rule_files(root)};
+    files.extend(extra);
+    files
+}
+
 #[derive(Clone, Copy, ValueEnum)]
 enum DelayMode {
     AsRecorded,
@@ -404,8 +457,8 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let format = cli.format;
     match cli.command {
-        Command::InitTypes { directory } => match project::init_types(&directory) {
-            Ok(()) => { println!("Editor types written to {}", directory.display()); ExitCode::SUCCESS },
+        Command::InitTypes { directory } => match bt_plan::editor_support::enable(&directory) {
+            Ok(status) => { println!("{status}"); ExitCode::SUCCESS },
             Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
         },
         Command::Studio { path, port, no_open } => match studio::serve(&path, port, !no_open) {
@@ -430,8 +483,12 @@ fn main() -> ExitCode {
                 Err(e) => { eprintln!("{e}"); ExitCode::FAILURE }
             }
         }
-        Command::Check { plan, strict, typecheck } => {
-            let status = check(&plan, format, strict);
+        Command::Check { plan, strict, typecheck, parameters, params } => {
+            let inputs=match parameters::load(params.as_deref(), &parameters) {
+                Ok(inputs)=>inputs.into_iter().collect(),
+                Err(e)=>{eprintln!("{e}");return ExitCode::FAILURE;}
+            };
+            let status = check(&plan, format, strict, &inputs);
             if status == ExitCode::SUCCESS && typecheck {
                 match project::typecheck(&plan) {
                     Ok(()) => ExitCode::SUCCESS,
@@ -439,11 +496,11 @@ fn main() -> ExitCode {
                 }
             } else { status }
         },
-        Command::Validate { plan, mut target, think_time } => { target.events |= matches!(format, Format::Json); execute(&plan, target, None, true, true, None, Default::default(), think_time) },
+        Command::Validate { plan, mut target, think_time, flow, parallel } => { target.events |= matches!(format, Format::Json); execute(&plan, target, None, true, true, None, Default::default(), think_time, flow, parallel) },
         Command::Run { plan, mut target, workers, quiet, store, load } => {
             target.events |= matches!(format, Format::Json);
             let overrides = bt_engine::program::Overrides { users: load.users, ramp_up: load.ramp_up, duration: load.duration, rate: load.rate, workload: load.workload };
-            execute(&plan, target, workers, false, quiet, Some(store), overrides, false)
+            execute(&plan, target, workers, false, quiet, Some(store), overrides, false, None, false)
         }
         Command::ImportK6 { script, out } => {
             let result = (|| -> Result<(), String> {
@@ -489,13 +546,15 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Command::Record { port, out, har, name, hosts, exclude, ca_dir, insecure, no_correlate, correlate_generic, rule_files } => {
+        Command::Record { port, out, har, name, hosts, exclude, ca_dir, insecure, no_correlate, correlate_generic, rule_files, no_user_rules, pause } => {
             use bt_recorder::{har as recorder, proxy};
             // Refused before anything is recorded.
             if let Err(message) = recorder::typescript_file(&out) {
                 eprintln!("error: {message}");
                 return ExitCode::FAILURE;
             }
+            let (delay,think_variables)=match pause.resolve(0){Ok(v)=>v,Err(e)=>{eprintln!("{e}");return ExitCode::FAILURE;}};
+            let rule_files=correlation_files(&out,no_user_rules,rule_files);
             let mut options = proxy::ProxyOptions::new(port);
             options.include = hosts;
             options.exclude = exclude;
@@ -557,7 +616,7 @@ fn main() -> ExitCode {
             }
             let options = recorder::Options {
                 name,
-                delay: recorder::Delay::AsRecorded { percent: 0 },
+                delay, think_variables,
                 correlation: bt_recorder::correlate::Choice { no_rules: no_correlate, generic: correlate_generic, rule_files, ..Default::default() },
                 ..Default::default()
             };
@@ -618,7 +677,7 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Command::ImportHar { har, out, into, flow, info, name, hosts, keep_errors, add_index, idle, delay, spread, fixed_ms, min_ms, max_ms, think_variables, think_min_var, think_max_var, think_var, uploads, correlations, no_correlate, correlate_generic, rule_files, skip, include } => {
+        Command::ImportHar { har, out, into, flow, info, name, hosts, keep_errors, add_index, idle, pause, no_sec_fetch, uploads, correlations, no_correlate, correlate_generic, rule_files, no_user_rules, skip, include } => {
             use bt_recorder::har as recorder;
             if info {
                 let analysis = std::fs::read_to_string(&har).map_err(|e| format!("cannot read {}: {e}", har.display())).and_then(|json| recorder::parse(&json)).map(|parsed| recorder::analyze(&parsed));
@@ -635,26 +694,16 @@ fn main() -> ExitCode {
             }
             let stem = har.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "recorded".into());
             let out = out.unwrap_or_else(|| har.with_extension("ts"));
-            let delay = match delay {
-                DelayMode::AsRecorded => recorder::Delay::AsRecorded { percent: spread },
-                DelayMode::Fixed => recorder::Delay::Fixed { ms: fixed_ms },
-                DelayMode::Random => recorder::Delay::Random { min_ms, max_ms },
-                DelayMode::Gaussian => recorder::Delay::Gaussian { min_ms, max_ms },
-                DelayMode::None => recorder::Delay::None,
-            };
-            let think_variables = match recorder::think_variable_names(&delay, think_variables, (think_min_var, "--think-min-var"), (think_max_var, "--think-max-var"), (think_var, "--think-var")) {
-                Ok(names) => names,
-                Err(message) => {
-                    eprintln!("error: {message}");
-                    return ExitCode::FAILURE;
-                }
-            };
+            let (delay,think_variables)=match pause.resolve(50){Ok(v)=>v,Err(e)=>{eprintln!("{e}");return ExitCode::FAILURE;}};
+            let project=into.as_deref().unwrap_or(&out);
+            let rule_files=correlation_files(project,no_user_rules,rule_files);
             let options = recorder::Options {
                 name: name.unwrap_or(stem),
                 hosts: if hosts.is_empty() { None } else { Some(hosts) },
                 ignore_errors: !keep_errors,
                 add_index,
                 idle_seconds: idle,
+                include_sec_fetch: !no_sec_fetch,
                 delay,
                 think_variables,
                 uploads: match uploads {
@@ -759,18 +808,17 @@ fn main() -> ExitCode {
     }
 }
 
-fn check(plan: &std::path::Path, format: Format, strict: bool) -> ExitCode {
-    let mut loaded = bt_plan::check(plan);
-    let typescript = bt_plan::typescript::is_typescript(plan);
-    if typescript && !loaded.has_errors() {
-        loaded.diagnostics.extend(orphaned_recordings(plan));
-    }
+fn check(plan: &std::path::Path, format: Format, strict: bool, inputs:&std::collections::BTreeMap<String,String>) -> ExitCode {
+    let (mut loaded,resolved)=bt_agent::check::project(plan,Default::default(),inputs);
+    let typescript=bt_plan::typescript::is_typescript(plan);
+    let evaluated=resolved.is_some();
+    if let Some(resolved)=resolved {loaded.plan=resolved.plan;loaded.diagnostics.extend(resolved.diagnostics);}
     let parameters = parameters::used(&loaded);
     let errors = loaded.diagnostics.iter().filter(|d| d.severity == Severity::Error).count();
-    let warnings = loaded.diagnostics.len() - errors;
+    let warnings = loaded.diagnostics.iter().filter(|d|d.severity==Severity::Warning).count();
     match format {
         Format::Text => {
-            if typescript { eprintln!("TypeScript syntax and local imports checked without executing configuration. Resolved configuration is validated on run; use --typecheck for a separate tsc check."); }
+            if typescript { eprintln!("Checked TypeScript and project configuration. Flow bodies were not run."); }
             if !parameters.is_empty() { eprintln!("Parameters: {}", parameters.join(", ")); }
             for diagnostic in &loaded.diagnostics {
                 eprintln!("{diagnostic}");
@@ -787,7 +835,7 @@ fn check(plan: &std::path::Path, format: Format, strict: bool) -> ExitCode {
                 .iter()
                 .map(|d| {
                     serde_json::json!({
-                        "severity": if d.severity == Severity::Error { "error" } else { "warning" },
+                        "severity": d.severity,
                         "code": d.code,
                         "message": d.message,
                         "file": d.file,
@@ -797,36 +845,10 @@ fn check(plan: &std::path::Path, format: Format, strict: bool) -> ExitCode {
                     })
                 })
                 .collect();
-            println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "errors": errors, "warnings": warnings, "diagnostics": items, "parameters": parameters, "checks": {"syntax":true,"imports":true,"resolvedConfiguration":!typescript,"typeChecking":false} })).expect("json"));
+            println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "errors": errors, "warnings": warnings, "diagnostics": items, "parameters": parameters, "checks": {"syntax":true,"imports":true,"resolvedConfiguration":evaluated || !typescript,"typeChecking":false} })).expect("json"));
         }
     }
     if errors > 0 || (strict && warnings > 0) { ExitCode::FAILURE } else { ExitCode::SUCCESS }
-}
-
-/// A warning for every recording in the project's store that no request names, when which
-/// recordings the requests name is known without running the project. An id without a
-/// recording is no problem: ids are also plain identities.
-fn orphaned_recordings(plan: &std::path::Path) -> Vec<bt_plan::Diagnostic> {
-    let Ok(project) = bt_plan::typescript::prepare(plan) else { return vec![] };
-    let uses = project.recording_uses();
-    if !uses.certain() {
-        return vec![];
-    }
-    let dir = bt_recorder::recorded::dir_for(plan);
-    let status = bt_recorder::recorded::status(&dir, &uses.ids);
-    status
-        .orphaned
-        .iter()
-        .map(|id| bt_plan::Diagnostic {
-            severity: Severity::Warning,
-            code: "orphaned-recording",
-            message: format!("no request has the id `{id}`, so this recording is not used; delete it (Studio: Remove orphaned recordings) or give a request this id"),
-            file: dir.join(format!("{id}.json")),
-            line: 0,
-            column: 0,
-            path: String::new(),
-        })
-        .collect()
 }
 
 /// Works out where to write, creating the run when an admin token was given.
@@ -848,7 +870,7 @@ fn writer(store: Store) -> Result<Option<bt_writer_db::Config>, String> {
     Ok(Some(bt_writer_db::Config { url, run_id, token, location: store.location, node_name, response_bodies: store.response_bodies }))
 }
 
-fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, validate: bool, quiet: bool, store: Option<Store>, overrides: bt_engine::program::Overrides, think_time: bool) -> ExitCode {
+fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, validate: bool, quiet: bool, store: Option<Store>, overrides: bt_engine::program::Overrides, think_time: bool, flow: Option<String>, parallel: bool) -> ExitCode {
     let csv_stdout = target.csv.as_deref() == Some(std::path::Path::new("-"));
     if csv_stdout && target.events {
         eprintln!("--csv - cannot be combined with --events: stdout must contain only CSV");
@@ -874,7 +896,7 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
             eprintln!("invalid runtime secret binding name"); return ExitCode::FAILURE;
         }
     }
-    let loaded = match project::load_for_execution(plan, &inputs) {
+    let loaded = match project::load_for_execution(plan, &inputs, validate && target.test.is_none()) {
         Ok(loaded) => loaded,
         Err(errors) => {
             for error in errors { eprintln!("{error}"); }
@@ -912,6 +934,10 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
                 eprintln!("error: {message}");
                 return ExitCode::FAILURE;
             }
+            if validate && target.test.is_none() && flow.is_none() && !loaded.flow_sources.is_empty() {
+                let unique: std::collections::HashSet<_> = loaded.flow_sources.values().collect();
+                program.flows.retain(|id, _| unique.contains(id));
+            }
             program.think_time = think_time;
             std::sync::Arc::new(program)
         },
@@ -944,7 +970,8 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
     }
     let events = target.events;
     let options = bt_engine::Options { test: target.test, workers, insecure: target.insecure, validate, quiet, writer, events, csv: target.csv, stop: Some(stop) };
-    match bt_engine::run(program, &options) {
+    let flow = flow.map(|id| if program.flows.contains_key(&id) { id } else { loaded.flow_sources.get(&id).cloned().unwrap_or(id) });
+    match bt_engine::run_selected(program, &options, flow.as_deref(), parallel) {
         Ok(summary) => {
             if events {
                 println!("{}", summary.to_json());

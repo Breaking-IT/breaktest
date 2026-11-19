@@ -19,7 +19,7 @@
 
   function move(event: PointerEvent) {
     const target = event.target as HTMLElement;
-    if (event.button !== 0 || !frame || !target.closest("[data-drag-handle]") || target.closest("button, input, label, select, .dropdown, a")) return;
+    if (event.button !== 0 || !frame || !target.closest("[data-drag-handle]") || target.closest("button, input, label, select, .dropdown, [role=listbox], a")) return;
     event.preventDefault();
     frame.focus();
     const box = frame.getBoundingClientRect();

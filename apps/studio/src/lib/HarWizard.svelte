@@ -371,11 +371,11 @@
         <label class="check"><input type="checkbox" bind:checked={addIndex} /> Add index number -### to requests</label>
         <label class="check" title="Sec-Fetch-Site, Sec-Fetch-Mode, Sec-Fetch-Dest and Sec-Fetch-User, as the browser sent them"><input type="checkbox" bind:checked={includeSecFetch} /> Include sec-fetch headers</label>
         <label class="check" title="Each request gets a readable `id` (for example `api-csrf`) that names the recorded request and response it was made from"><input type="checkbox" bind:checked={recordIds} /> Give each request an id (links it to its recording)</label>
-        <label class="row">
+        {#if !analysis.explicitTransactions}<label class="row">
           <span>New transaction after idle (seconds)</span>
-          <input type="number" min="1" bind:value={idleSeconds} disabled={analysis.explicitTransactions} />
+          <input type="number" min="1" bind:value={idleSeconds} />
         </label>
-        {#if analysis.explicitTransactions}<p class="dim small">This recording carries the recorder's own transactions; those are used.</p>{/if}
+        {:else}<p class="dim small">This recording carries the recorder's own transactions; those are used.</p>{/if}
 
         <fieldset>
           <legend>Transaction delay</legend>

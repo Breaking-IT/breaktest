@@ -138,6 +138,27 @@ export function compareDocuments(recorded: Recorded, run: RunMessage, side: Side
   return { left, right, lines: diffLines(left, right), volatile };
 }
 
+/** Percentage of nonblank response lines changed, relative to the longer normalized document. */
+export function responseDiffPercent(recorded: Recorded, run: RunMessage): number | null {
+  const body = recorded.response.body;
+  if (!run.status || !recorded.response.status || body?.omitted || body?.truncated || body?.binary) return null;
+  const live = run.responseBody ?? "";
+  const size = run.responseStats?.decodedBytes;
+  if ((!live && (size ?? body?.size ?? 0) > 0) || (size != null && size > RUN_BODY_LIMIT)
+      || looksBinary(live) || binaryType(body?.mimeType ?? headerValue(recorded.response.headers, "content-type"))
+      || binaryType(headerValue(splitHead(run.responseHeaders).headers, "content-type"))) return null;
+  const { lines } = compareDocuments(recorded, run, "response");
+  let same = 0, removed = 0, added = 0;
+  for (const line of lines) {
+    if (!line.text.trim()) continue;
+    if (line.op === "same") same++;
+    else if (line.op === "removed") removed++;
+    else added++;
+  }
+  const changed = Math.max(removed, added);
+  return 100 * changed / Math.max(1, same + changed);
+}
+
 /** "Response · recorded 23 Sep 10:21 ↔ this run" */
 export function compareTitle(side: Side, startedAt?: string): string {
   const when = startedAt ? new Date(startedAt) : null;

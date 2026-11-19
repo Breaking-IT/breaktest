@@ -27,7 +27,8 @@ active CLI process group; **New chat** starts a separate conversation.
   open file before each turn and reloads the files the agent changes, so the files on disk are
   the current ones. Text typed in the editor while a turn runs is not on disk; validation then
   uses the files as saved and the MCP reply says which files differ (`unsavedInStudio`).
-- **Check and validate.** The agent runs the engine's `check` and `validate` (`plan_check` and
+- Simple questions get direct replies. Formatting edits only need the relevant source. The guide is available for API questions.
+- **Check and validate.** For behavior changes and runtime investigations, the agent can run the engine's `check` and `validate` (`plan_check` and
   `validate` over MCP, or `bt check <config> --format json` and `bt validate <config> --format
   json [--test T]` in a shell), polls `run_status` until validation has finished and reads
   the digest: counts, the first failure with the request's `id`, failures, the engine log. It then

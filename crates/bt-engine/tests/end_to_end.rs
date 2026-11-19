@@ -285,6 +285,13 @@ fn proxy() -> (u16, Arc<std::sync::atomic::AtomicUsize>) {
                 let first = text.lines().next().unwrap_or("");
                 let target = first.split(' ').nth(1).unwrap_or("");
                 let tunnel = first.starts_with("CONNECT ");
+                // Hold the CONNECT handshake until the client times it out. With plain
+                // HTTP, the client has already connected and is waiting for a response.
+                if tunnel && target == "stall.invalid:443" {
+                    client.set_read_timeout(Some(std::time::Duration::from_secs(4))).unwrap();
+                    let _ = client.read(&mut byte);
+                    return;
+                }
                 let authority = if tunnel { target.to_owned() } else { target.trim_start_matches("http://").split('/').next().unwrap_or("").to_owned() };
                 let Ok(mut server) = std::net::TcpStream::connect(&authority) else { return };
                 if tunnel {
@@ -316,7 +323,7 @@ fn proxy_fixed_hosts_keep_alive_and_connect_timeout() {
         await vu.get('http://direct.test:PORT/headers', {name: 'Direct', check: {jsonpath: '$.host', equals: 'direct.test:PORT'}});
         await vu.get('/headers', {name: 'Closing', keepAlive: false, check: {jsonpath: '$.connection', equals: 'close'}});
         await vu.get('/headers', {name: 'Kept', check: {status: 200}});
-        try { await vu.get('http://10.255.255.1:81/', {name: 'Unreachable', connectTimeout: '300ms'}); } catch (e) {}
+        try { await vu.get('https://stall.invalid/', {name: 'Unreachable', connectTimeout: '300ms'}); } catch (e) {}
         "#
         .replace("PORT", &port.to_string())
         .as_str(),
@@ -331,6 +338,7 @@ fn proxy_fixed_hosts_keep_alive_and_connect_timeout() {
     // Three proxied requests per iteration; the direct one never reached the proxy.
     assert!(through_proxy.load(std::sync::atomic::Ordering::Relaxed) >= 2);
     assert_eq!(count(&summary, Kind::Request, "Unreachable"), (2, 2));
+    assert!(summary.to_string().contains("timed out"), "{summary}");
     assert!(summary.elapsed.as_secs_f64() < 5.0, "the connect timeout of 300 ms was not applied: {summary}");
 }
 

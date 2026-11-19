@@ -272,12 +272,12 @@ impl<'p> User<'p> {
             let branches: Vec<Rc<Branch>> = background.branches.borrow().iter().filter(|b| !b.done.get()).cloned().collect();
             let mut waits = Vec::new();
             for branch in branches {
-                let end = match branch.on_iteration_end {
+                let end = if self.run_stopped() { BackgroundEnd::Wait } else { match branch.on_iteration_end {
                     BackgroundEnd::Keep if keep => continue,
                     BackgroundEnd::Keep if branch.on_test_end == BackgroundFinal::Cancel => BackgroundEnd::Cancel,
                     BackgroundEnd::Keep => BackgroundEnd::Stop,
                     end => end,
-                };
+                }};
                 match end {
                     BackgroundEnd::Stop => background.stop(&branch, false),
                     BackgroundEnd::Cancel => background.stop(&branch, true),
@@ -297,7 +297,7 @@ impl<'p> User<'p> {
         let Some(background) = &self.background else { return };
         let branches: Vec<Rc<Branch>> = background.branches.borrow().iter().filter(|b| !b.done.get()).cloned().collect();
         for branch in &branches {
-            background.stop(branch, at_once || branch.on_test_end == BackgroundFinal::Cancel);
+            background.stop(branch, at_once || (!self.run_stopped() && branch.on_test_end == BackgroundFinal::Cancel));
         }
         self.drive(background.wait(&branches)).await;
         background.clear();

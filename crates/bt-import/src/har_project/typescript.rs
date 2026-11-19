@@ -67,6 +67,37 @@ impl Object {
         self.members.iter().find(|(k, ..)| k == key).map_or(0, |(.., at)| *at)
     }
 
+    /// Write new workloads on separate lines without reprinting existing tests.
+    fn add_test(&self, text: &str, name: &str, flow: &str) -> (usize, String) {
+        let line = text[..self.open].rsplit('\n').next().unwrap_or("");
+        let base = &line[..line.len() - line.trim_start_matches([' ', '\t']).len()];
+        let unit = self.indent.as_deref().and_then(|i| i.strip_prefix(base))
+            .filter(|u| !u.is_empty()).unwrap_or(if base.is_empty() { "    " } else { base });
+        let indent = format!("{base}{unit}");
+        let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
+        let (at, comma) = match self.last {
+            Some((_, Some(end))) => (end, ""),
+            Some((end, None)) => (end, ","),
+            None => (self.open, ""),
+        };
+        let mut insert = comma.to_owned();
+        for (depth, value) in [
+            (0, format!("{}: {{", key(name))), (1, "duration: \"1m\",".into()),
+            (1, "flows: [".into()), (2, "{".into()), (3, format!("flow: {flow},")),
+            (3, "loops: 1,".into()), (2, "},".into()), (1, "],".into()), (0, "},".into()),
+        ] {
+            insert.push_str(&format!("{nl}{indent}{}{value}", unit.repeat(depth)));
+        }
+        let rest = &text[at..];
+        let close = rest.trim_start_matches([' ', '\t']);
+        if close.starts_with('}') {
+            let existing = &rest[..rest.len() - close.len()];
+            insert.push_str(nl);
+            insert.push_str(base.strip_suffix(existing).unwrap_or(base));
+        }
+        (at, insert)
+    }
+
     /// The edit that adds `member` after the last member, in the object's layout.
     fn add(&self, member: &str) -> (usize, String) {
         match (&self.last, &self.indent) {
@@ -222,10 +253,37 @@ pub fn import(path: &Path, config_path: &Path, flow: &str, options: bt_recorder:
     let root = config_path.parent().ok_or("the project has no folder")?;
     let relative = format!("flows/{flow}.ts");
     let module_file = root.join(&relative);
-    if module_file.exists() {
+    let original = std::fs::read_to_string(config_path).map_err(|e| format!("cannot read {config_name}: {e}"))?;
+    let template: serde_json::Value = serde_json::from_str(include_str!("../../../../packages/breaktest/templates/starter.json")).expect("starter project");
+    // Older Studio releases used a compact starter. Only replace an exact template match.
+    const COMPACT_STARTER: &str = r#"import { defineProject } from "breaktest";
+import main from "./flows/main";
+
+export default defineProject({
+    name: __NAME__,
+    profiles: { local: { default: true, http: { baseUrl: "http://localhost" }, headers: { "User-Agent": "BreakTest", Accept: "*/*", "Accept-Encoding": "gzip, deflate, br" } } },
+    tests: { smoke: { duration: "1m", flows: [{ flow: main, loops: 1 }] } },
+});
+"#;
+    let pretty = template["config"].as_str().unwrap();
+    let starter_name = [pretty, COMPACT_STARTER].iter().find_map(|source| {
+        let (prefix, suffix) = source.split_once("__NAME__")?;
+        let quoted = original.strip_prefix(prefix)?.strip_suffix(suffix)?;
+        serde_json::from_str::<String>(quoted).ok().map(|_| quoted)
+    });
+    let starter_path = root.join("flows/main.ts");
+    let starter_code = template["flow"].as_str().unwrap();
+    let starter = starter_name.is_some()
+        && std::fs::read_to_string(&starter_path).ok().as_deref() == Some(starter_code);
+    if module_file.exists() && !(starter && module_file == starter_path) {
         return Err(format!("the project already has {relative}; choose another flow id"));
     }
-    let text = std::fs::read_to_string(config_path).map_err(|e| format!("cannot read {config_name}: {e}"))?;
+    let text = if starter {
+        let (profile, _) = pretty.split_once("    tests:").expect("starter tests");
+        profile.replace("import main from \"./flows/main\";\n", "")
+            .replace("            http: {\n                baseUrl: \"http://localhost\",\n            },\n", "")
+            .replacen("__NAME__", starter_name.unwrap(), 1) + "    tests: {},\n});\n"
+    } else { original.clone() };
     let config = Config::read(&text)?;
     let store = bt_recorder::recorded::dir_for(config_path);
     let mut recording: Recording = record(path, &store, project_ids(config_path, root), options)?;
@@ -272,7 +330,7 @@ pub fn import(path: &Path, config_path: &Path, flow: &str, options: bt_recorder:
                 }
                 name = format!("{flow}-{n}");
             }
-            edits.push(tests.add(&format!("{}: {{ duration: \"1m\", flows: [{{ flow: {export}, loops: 1 }}] }}", key(&name))));
+            edits.push(tests.add_test(&text, &name, &export));
             test = Some(name);
         }
         Err(why) => notes.push(format!("{manifest} was not changed to run the flow: {why}. Add a test that runs it to `tests` in `defineProject`, for example `{}: {{ duration: \"1m\", flows: [{{ flow: {export}, loops: 1 }}] }}`; until then Validate does not run it", key(flow))),
@@ -315,12 +373,24 @@ pub fn import(path: &Path, config_path: &Path, flow: &str, options: bt_recorder:
         edited.insert_str(*at, insert);
     }
 
-    let written = write_all(&writes)?;
+    if starter {
+        if std::fs::read_to_string(&starter_path).ok().as_deref() != Some(starter_code) || std::fs::read_to_string(config_path).ok().as_ref() != Some(&original) {
+            return Err("starter project changed during import".into());
+        }
+        std::fs::remove_file(&starter_path).map_err(|e| e.to_string())?;
+    }
+    let restore_starter = || {
+        if starter {
+            let _ = write_all(&[(starter_path.clone(), starter_code.as_bytes().to_vec())]);
+        }
+    };
+    let written = write_all(&writes).inspect_err(|_| restore_starter())?;
     // The configuration last; when it cannot be written, or the project no longer reads, the
     // project is put back as it was.
     let undo = |written: super::Written, why: String| {
-        let _ = std::fs::write(config_path, &text);
+        let _ = std::fs::write(config_path, &original);
         written.undo();
+        restore_starter();
         Err(why)
     };
     if let Err(e) = std::fs::write(config_path, &edited) {

@@ -127,7 +127,7 @@ one. `pnpm dev` alone serves the interface in a browser with stand-in data, for 
 work. The browser version (`bt studio`) does not launch local chat CLIs.
 
 Open **Engine log** in the validation window or load results dock to follow engine messages and
-`vu.log` output. The Info, Warning, and Error filters switch independently. Each view retains
+`logs.info`, `logs.warn`, and `logs.error` output. The Info, Warning, and Error filters switch independently. Each view retains
 the latest 500 lines for its run. Load results also show **Dropped arrivals**, the number of
 scheduled iterations skipped because an open workload reached `maxUsers`. JSON ticks and the
 final summary report this cumulative count as `droppedArrivals`.

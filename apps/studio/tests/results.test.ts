@@ -36,3 +36,12 @@ test('live transaction waterfall includes initial delay and keeps its origin on 
   assert.equal(done.start,100);
   assert.equal(done.span,70);
 });
+
+test('interleaved flows keep separate requests even with identical transaction IDs', () => {
+  const a = {flowId:"a", flowName:"First"}, b = {flowId:"b", flowName:"Second"};
+  const groups = waterfalls([{flow:"First"},{flow:"Second"},sample(a),sample(b),
+    sample({...a, transactionId:"next"}),sample({...b,kind:"transaction"}),sample(a)]);
+  assert.deepEqual(groups.map(g=>[g.flow,g.flowStart,g.requests.length,!!g.transaction]),[
+    ["First",true,2,false],["First",false,1,false],["Second",true,1,true],
+  ]);
+});

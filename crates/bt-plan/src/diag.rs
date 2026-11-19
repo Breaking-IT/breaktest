@@ -8,6 +8,7 @@ use std::path::PathBuf;
 pub enum Severity {
     Error,
     Warning,
+    Info,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -29,6 +30,7 @@ impl fmt::Display for Diagnostic {
         let severity = match self.severity {
             Severity::Error => "error",
             Severity::Warning => "warning",
+            Severity::Info => "info",
         };
         write!(f, "{}:{}:{}: {severity}: {} [{}]", self.file.display(), self.line, self.column, self.message, self.code)?;
         if !self.path.is_empty() {

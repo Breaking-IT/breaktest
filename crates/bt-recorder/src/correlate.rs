@@ -832,3 +832,21 @@ mod tests {
         assert!(checked >= 6, "{checked}");
     }
 }
+
+/// The user's rule file. `BT_CORRELATION_RULES` points elsewhere (for tests and shared setups).
+pub fn user_file() -> std::path::PathBuf {
+    if let Some(path) = std::env::var_os("BT_CORRELATION_RULES") {
+        return std::path::PathBuf::from(path);
+    }
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from("."));
+    home.join(".bt").join("correlation-rules.json")
+}
+
+/// The rule file of the project in `root` (its folder).
+pub fn project_file(root: &std::path::Path) -> std::path::PathBuf {
+    root.join("correlation-rules.json")
+}
+
+pub fn default_rule_files(root:&std::path::Path)->Vec<std::path::PathBuf>{
+    [user_file(),project_file(root)].into_iter().filter(|p|p.is_file()).collect()
+}

@@ -7,7 +7,7 @@
   import ChatMarkdown from './ChatMarkdown.svelte';
   import Dropdown from './Dropdown.svelte';
   import {emptyChat, type ChatState} from './agent-chat';
-  let {path, preview=false, sync, onClose, onUndo}: {path:string; preview?:boolean; sync:()=>Promise<void>; onClose:()=>void; onUndo?:()=>void}=$props();
+  let {path, preview=false, sync, onClose, undoTurn}: {path:string; preview?:boolean; sync:()=>Promise<void>; onClose:()=>void; undoTurn:(agent:string,id:string,files:string[])=>Promise<ChatState>}=$props();
   let agent=$state(localStorage.getItem('bt-agent') ?? 'codex');
   let agents=$state<string[]>([]), draft=$state(''), error=$state(''), sending=$state(false), fresh=$state(false);
   let chat=$state<ChatState>(emptyChat('',''));
@@ -51,7 +51,7 @@
   }
 </script>
 <section class="agent-chat" aria-label="Agent chat">
-  <header><strong>Chat</strong><span class="grow"></span>{#if onUndo}<button class="ghost" onclick={onUndo}>Undo edit</button>{/if}<button class="ghost" onclick={reset} disabled={chat.running||sending} title="Start a new conversation">New chat</button><button class="ghost" onclick={onClose} aria-label="Hide chat">×</button></header>
+  <header><strong>Chat</strong><span class="grow"></span><button class="ghost" onclick={reset} disabled={chat.running||sending} title="Start a new conversation">New chat</button><button class="ghost" onclick={onClose} aria-label="Hide chat">×</button></header>
   <div class="connection"><label>Agent <Dropdown aria-label="Chat agent" bind:value={agent} disabled={chat.running||sending} options={agents.map(value=>({value,label:label(value)}))}/></label><span class="connection-state">{loading?'Restoring conversation…':chat.running?'Working…':chat.session&&!fresh?'Conversation connected':'Ready'}</span></div>
   <div class="transcript" role="log" aria-label="Conversation" aria-live="polite" bind:this={transcript} onscroll={()=>follow=transcript.scrollHeight-transcript.scrollTop-transcript.clientHeight<70}>
     {#if !chat.turns.length}
@@ -62,10 +62,16 @@
     {/if}
     {#each chat.turns as turn (turn.id)}
       <article class="user"><span class="who">You</span><div>{turn.prompt}</div></article>
-      <article class="assistant"><span class="who">{label(agent)}</span>
-        {#if turn.activity.length}<details class="activity"><summary>{turn.activity.length} tool {turn.activity.length===1?'call':'calls'}</summary>{#each turn.activity as item}<div><span>{item.status==='running'&&turn.status==='running'?'◌':item.status==='failed'?'!':'✓'}</span> {item.label}</div>{/each}</details>{/if}
+      <article class="assistant"><span class="who">{label(agent)} · {turn.model ?? (turn.status === 'running' ? 'Awaiting model' : 'Model unreported')} · {turn.effort ? turn.effort + ' reasoning' : 'Reasoning unreported'}</span>
+        {#if turn.activity.length}<details class="activity" open={turn.status==="running"}><summary>{turn.activity.length} tool {turn.activity.length===1?'call':'calls'}</summary>{#each turn.activity as item}<div><span>{item.status==='running'&&turn.status==='running'?'◌':item.status==='failed'?'!':'✓'}</span> {item.label}</div>{/each}</details>{/if}
         {#if turn.text}<div class="reply"><ChatMarkdown text={turn.text} /></div>{/if}
         {#if turn.status==='running'}<div class="working-bubble" role="status"><span class="working-dots" aria-hidden="true"><i></i><i></i><i></i></span><span>Still working…</span></div>{/if}
+        {#if turn.files?.length}
+          <details><summary>{turn.files.length} changed {turn.files.length===1?'file':'files'}</summary>{#each turn.files as file}<div>{file}</div>{/each}</details>
+          {#if turn.undone}<small>Changes undone</small>
+          {:else if chat.undoable?.includes(turn.id)}<button disabled={chat.running || sending} onclick={async()=>{sending=true;try{chat=await undoTurn(agent, turn.id, turn.files!);}catch(e){error=String(e);}finally{sending=false;}}}>Undo this turn</button>{/if}
+        {/if}
+        {#if turn.editError}<p role="alert">{turn.editError}</p>{/if}
         {#if turn.error}<p class="error">{turn.error}</p>{/if}
         {#if turn.status==='stopped'}<p class="hint">Stopped</p>{/if}
       </article>

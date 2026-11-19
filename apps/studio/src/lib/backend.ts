@@ -8,12 +8,12 @@ import type { TranslationJob, TranslationReply } from "./script-translate.ts";
 import { requestIds } from "./typescript-plan.ts";
 import { streamValidation } from "./mock-validation.ts";
 import { projectFlowFile } from "./app-menu.ts";
-import { newTypeScriptProject } from "./new-project.ts";
+import { newSingleFileProject } from "./new-project.ts";
 
-export type Diagnostic = { severity: "error" | "warning"; code: string; message: string; file: string; line: number; column: number; path: string };
+export type Diagnostic = { severity: "error" | "warning" | "info"; code: string; message: string; file: string; line: number; column: number; path: string };
 /** `path` is the place inside `file`: relative to the project folder, empty for the plan file.
  * Top-level nodes carry the explorer `section` they belong to. */
-export type OutlineNode = { /** The explorer's row identity, kept across checks (outline-edit.ts). */ uid?: number; kind: string; label: string; detail: string; path: string[]; file?: string; section?: string; line: number; children: OutlineNode[] };
+export type OutlineNode = { /** The explorer's row identity, kept across checks (outline-edit.ts). */ uid?: number; disabled?: "step" | "child"; kind: string; label: string; detail: string; path: string[]; file?: string; section?: string; line: number; children: OutlineNode[] };
 /** `root` is the project folder: the folder of its `breaktest.config.ts`. */
 export type Checked = { name: string | null; diagnostics: Diagnostic[]; outline: OutlineNode[]; tests: [string, boolean][]; root?: string | null };
 
@@ -37,6 +37,8 @@ export type ResponseStats = {
 };
 
 export type Sample = {
+  flowId?:string; flowName?:string;
+  responseDiff?: number | null;
   startMs?: number;
   transactionStartMs?: number | null;
   transactionId?: string | null;
@@ -71,11 +73,14 @@ export type Sample = {
   /** The user's variables after the request (validation runs). */
   variables?: Variable[] | null;
 };
-export type TickRow = { kind: string; name: string; count: number; errors: number; avgMs: number; maxMs: number };
-export type Tick = { droppedArrivals?: number; type: "tick"; seconds: number; users: number; requests: number; errors: number; rows: TickRow[] };
+export type RawPoint = [endMs:number, durationUs:number, ok?:boolean];
+export type RunError = Sample & {endMs:number;connectMs?:number|null};
+export type TickRow = { points?:RawPoint[]; parent?:string|null; kind: string; name: string; count: number; errors: number; avgMs: number; maxMs: number };
+export type Tick = { finished?:boolean; recentErrors?:RunError[]; droppedArrivals?: number; type: "tick"; seconds: number; users: number; requests: number; errors: number; rows: TickRow[] };
 export type SummaryRow = { kind: string; name: string; count: number; errors: number; avgMs: number; p50Ms: number; p95Ms: number; p99Ms: number; maxMs: number; perSecond: number; reasons: Record<string, number> };
 export type Summary = { droppedArrivals?: number; scriptErrors?: number; /** Requests cut off because the test ended: neither samples nor failures. */ interrupted?: number; type: "summary"; seconds: number; requests: number; errors: number; rows: SummaryRow[]; startupMs: number | null; csv?: { rows?: number; error?: string } | null };
-export type EngineEvent = { type: "diagnostic"; severity: "error"; name: string; message: string; sourcePath?: string[] | null } | { type: "phase"; message: string } | { type: "requestStart"; name: string } | Sample | Tick | Summary | { type: "engine"; path: string; pid: number } | { type: "flow"; name: string };
+export type RawRows = Pick<TickRow,"kind"|"name"|"parent"|"points">[];
+export type EngineEvent = {type:"rawPoints";rows:RawRows} | {type:"runClock";startMs:number} | { type: "diagnostic"; severity: "error"; name: string; message: string; sourcePath?: string[] | null } | { type: "phase"; message: string } | { type: "requestStart"; name: string } | Sample | Tick | Summary | { type: "engine"; path: string; pid: number } | { type: "flow"; name: string };
 
 export type HarAnalysis = { requests: number; hosts: [string, number][]; uploads: string[]; explicitTransactions: boolean };
 export type HarDelay = { mode: "asRecorded"; percent: number } | { mode: "fixed"; ms: number } | { mode: "random" | "gaussian"; minMs: number; maxMs: number } | { mode: "none" };
@@ -158,23 +163,26 @@ export interface Backend {
   recordCancel(): Promise<void>;
   /** Converts pasted curl commands into a plan at `out`. */
   curlImport(text: string, out: string, name: string): Promise<HarImported>;
+  configurationCheck?(plan:string,buffers:Record<string,string>):Promise<Diagnostic[]>;
   initialPath(): Promise<string | null>;
-  pickPlan(): Promise<string | null>;
+  pickPlan(defaultPath?:string): Promise<string | null>;
   /** A project folder (one with a breaktest.config.ts). */
-  pickFolder(): Promise<string | null>;
+  pickFolder(defaultPath?:string): Promise<string | null>;
   /** Opens a TypeScript project: a `.ts` file as it is, a folder by its `breaktest.config.ts`. */
   open(path: string): Promise<Opened>;
   /** Checks `plan` (a project's `breaktest.config.ts` or a single `.ts` plan) and the files it
    * imports, reading `buffers` (unsaved text by absolute file path) instead of those files on disk. */
+  preview?(plan:string,file:string,text:string): OutlineNode[] | null;
   check(plan: string, buffers: Record<string, string>): Promise<Checked>;
   readFile(path: string): Promise<string>;
   /** Files and folders under a folder, folders first. */
+  enableEditorSupport(dir: string): Promise<string>;
   listFiles(dir: string): Promise<FileEntry[]>;
   deleteFile(path: string): Promise<void>;
   /** Asks a yes/no question before something that cannot be undone. */
   confirm(message: string): Promise<boolean>;
   save(path: string, text: string): Promise<void>;
-  start(path: string, test: string | null, validate: boolean, csv: string | null, onError: string | null, thinkTime?: boolean): Promise<void>;
+  start(path: string, test: string | null, validate: boolean, csv: string | null, onError: string | null, thinkTime?: boolean, flow?: string | null, parallel?: boolean): Promise<void>;
   stop(): Promise<void>;
   onEvent(handler: (event: EngineEvent) => void): void;
   onLog(handler: (line: string) => void): void;
@@ -200,12 +208,12 @@ async function tauriBackend(): Promise<Transport> {
       return typeof picked === "string" ? { name: picked.split(/[\\/]/).pop() || "data.csv", text: await readFile(picked) } : null;
     },
     initialPath: () => invoke("initial_path"),
-    pickPlan: async () => {
-      const picked = await dialog.open({ multiple: false, filters: [{ name: "Plans", extensions: ["ts", "js", "jmx"] }] });
+    pickPlan: async (defaultPath) => {
+      const picked = await dialog.open({ defaultPath, multiple: false, filters: [{ name: "Plans", extensions: ["ts", "js", "jmx"] }] });
       return typeof picked === "string" ? picked : null;
     },
-    pickFolder: async () => {
-      const picked = await dialog.open({ multiple: false, directory: true });
+    pickFolder: async (defaultPath) => {
+      const picked = await dialog.open({ defaultPath, multiple: false, directory: true });
       return typeof picked === "string" ? picked : null;
     },
     pickHar: async () => {
@@ -241,12 +249,14 @@ async function tauriBackend(): Promise<Transport> {
     rulesLoad: (project) => invoke("rules_load", { project }),
     rulesSave: (scope, project, data) => invoke("rules_save", { scope, project, data }),
     rulesTest: (rule, sample) => invoke("rules_test", { rule, sample }),
+    configurationCheck:(plan,buffers)=>invoke("configuration_check",{plan,buffers}),
     readFile,
+    enableEditorSupport: (dir) => invoke("enable_editor_support", { dir }),
     listFiles: (dir) => invoke("list_files", { dir }),
     deleteFile: async (path) => { await invoke("delete_file", { path }); revisions.delete(path); },
     confirm: (message) => dialog.ask(message, { kind: "warning" }),
     save: async (path, text) => { await invoke("save_plan", { path, text, expected: revisions.get(path) ?? null }); revisions.set(path, text); },
-    start: (path, test, validate, csv, onError, thinkTime = false) => invoke("start", { path, test, validate, csv, onError, thinkTime, insecure: false }),
+    start: (path, test, validate, csv, onError, thinkTime = false, flow = null, parallel = false) => invoke("start", { proxy: localStorage.getItem("bt-proxy") || null, flow, parallel, path, test, validate, csv, onError, thinkTime, insecure: false }),
     stop: () => invoke("stop"),
     onEvent: (handler) => void listen<EngineEvent>("bt-event", (e) => handler(e.payload)),
     onLog: (handler) => void listen<string>("bt-log", (e) => handler(e.payload)),
@@ -360,7 +370,7 @@ function previewBackend(): Transport {
     return { dir: "preview.recorded", stored: [...store.keys()].map((id) => [id, id === "p3c6" ? 913 : id === "c7d2" ? 1204 : 20811]), orphaned: [...store.keys()].filter((id) => !used.includes(id)), missing: [...new Set(used)].filter((id) => !store.has(id)), shared: [...new Set(used.filter((id, i) => used.indexOf(id) !== i))], planErrors: false };
   };
   /** An import writes a project at `out`: here a new, empty one, unless something is there. */
-  const standIn = (out: string, name = "Recording") => { if (!files.has(out)) files.set(out, newTypeScriptProject(name)); return out; };
+  const standIn = (out: string, name = "Recording") => { if (!files.has(out)) files.set(out, newSingleFileProject(name)); return out; };
   return {
     pickCsv: async () => "preview-results.csv",
     chooseDataFile: async () => ({ name: "customers.csv", text: "email,firstName\ncarla@example.com,Carla\n" }),
@@ -369,7 +379,7 @@ function previewBackend(): Transport {
     pickFolder: async () => PREVIEW,
     pickHar: async () => "recording.har",
     pickJmx: async () => "shop.jmx",
-    jmxImport: async () => { const path = "shop-plan/breaktest.config.ts"; if (!files.has(path)) files.set(path, newTypeScriptProject("Shop")); return { path, summary: "3 requests in 2 flows; 1 to review, 1 script", report: { requests: 3, flows: 2, review: [
+    jmxImport: async () => { const path = "shop-plan/breaktest.config.ts"; if (!files.has(path)) files.set(path, newSingleFileProject("Shop")); return { path, summary: "3 requests in 2 flows; 1 to review, 1 script", report: { requests: 3, flows: 2, review: [
       { path: "Test Plan / Browse / Products", element: "ResponseAssertion", reason: "checks on `response_message` are not converted" },
       { path: "Test Plan / Purchase / Pay / Sign", element: "JSR223PreProcessor", reason: "the script is not translated: the original is in scripts/sign-1a2b3c4d.groovy, and a TODO(bt import) comment marks where it ran" },
     ], unsupported: [{ path: "Test Plan / Browse / Socket", element: "OpenWebSocketSampler", reason: "outside what the engine does (HTTP only)" }], scripts: [{ file: "scripts/sign-1a2b3c4d.groovy", language: "groovy", lines: 12, uses: 1, status: "untranslated", element: "JSR223PreProcessor", name: "Sign" }], manual: [
@@ -408,6 +418,7 @@ function previewBackend(): Transport {
       if (text === undefined) throw new Error(`${path} does not exist in the browser preview`);
       return text;
     },
+    enableEditorSupport: async () => "Open a local project in Studio to enable editor support on disk.",
     listFiles: async (folder) => previewEntries(files, folder),
     deleteFile: async (path) => { files.delete(path); },
     confirm: async (message) => window.confirm(message),

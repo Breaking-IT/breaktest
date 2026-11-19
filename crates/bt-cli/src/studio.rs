@@ -15,11 +15,18 @@ use std::{
 };
 include!(concat!(env!("OUT_DIR"), "/studio_assets.rs"));
 
+#[derive(Default)]
+struct EventHistory {
+    cursor: u64,
+    bytes: usize,
+    entries: VecDeque<String>,
+}
+
 struct State {
     root: PathBuf,
     path: PathBuf,
     authority: String,
-    events: Mutex<(u64, VecDeque<Value>)>,
+    events: Mutex<EventHistory>,
     running: AtomicBool,
     files: Mutex<()>,
     stdin: Mutex<Option<ChildStdin>>,
@@ -28,13 +35,12 @@ struct State {
 impl State {
     fn push(&self, event: &str, payload: Value) {
         let mut queue = self.events.lock().unwrap();
-        queue.0 += 1;
-        let cursor = queue.0;
-        queue
-            .1
-            .push_back(json!({"cursor": cursor, "event":event, "payload":payload}));
-        while queue.1.len() > 20_000 {
-            queue.1.pop_front();
+        queue.cursor += 1;
+        let entry = json!({"cursor":queue.cursor, "event":event, "payload":payload}).to_string();
+        queue.bytes += entry.len();
+        queue.entries.push_back(entry);
+        while queue.entries.len() > 20_000 || (queue.entries.len() > 1 && queue.bytes > 32 * 1024 * 1024) {
+            queue.bytes -= queue.entries.pop_front().unwrap().len();
         }
     }
     fn path(&self, text: &str, writing: bool) -> Result<PathBuf, String> {
@@ -112,7 +118,7 @@ pub fn serve(path: &Path, port: u16, open: bool) -> Result<(), String> {
         root,
         path: plan,
         authority,
-        events: Mutex::new((0, VecDeque::new())),
+        events: Mutex::default(),
         running: AtomicBool::new(false),
         files: Mutex::new(()),
         stdin: Mutex::new(None),
@@ -241,20 +247,12 @@ fn handle(mut stream: TcpStream, state: &Arc<State>) -> std::io::Result<()> {
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
         let queue = state.events.lock().unwrap();
-        let events: Vec<_> = queue
-            .1
-            .iter()
-            .filter(|v| v["cursor"].as_u64().unwrap_or(0) > after)
-            .cloned()
-            .collect();
-        return response(
-            &mut stream,
-            200,
-            "application/json",
-            json!({"cursor":queue.0,"events":events})
-                .to_string()
-                .as_bytes(),
-        );
+        let first = queue.cursor - queue.entries.len() as u64;
+        let skip = after.saturating_sub(first).min(queue.entries.len() as u64) as usize;
+        let events = queue.entries.iter().skip(skip).map(String::as_str).collect::<Vec<_>>().join(",");
+        let body = format!("{{\"cursor\":{},\"events\":[{}]}}",queue.cursor,events);
+        drop(queue);
+        return response(&mut stream, 200, "application/json", body.as_bytes());
     }
     if method == "POST" && url.starts_with("/api/") {
         if !content_type.starts_with("application/json") || length > 16 * 1024 * 1024 {
@@ -345,6 +343,10 @@ fn dispatch(state: &Arc<State>, command: &str, args: &Value) -> Result<Value, St
         "delete_file" => {
             fs::remove_file(state.path(arg(args, "path")?, false)?).map_err(|e| e.to_string())?;
             Ok(Value::Null)
+        }
+        "enable_editor_support" => {
+            let dir = state.path(arg(args, "dir")?, false)?;
+            Ok(json!(bt_plan::editor_support::enable(&dir)?))
         }
         "list_files" => {
             let root = state.path(arg(args, "dir")?, false)?;
@@ -511,7 +513,7 @@ fn dispatch(state: &Arc<State>, command: &str, args: &Value) -> Result<Value, St
                 .unwrap_or(Value::Null);
             Ok(value)
         }
-        "recorded_status" | "recorded_clean" => {
+        "recorded_status" | "recorded_clean" | "configuration_check" => {
             let plan = state.path(arg(args, "plan")?, false)?;
             let buffers = args["buffers"]
                 .as_object()
@@ -524,6 +526,7 @@ fn dispatch(state: &Arc<State>, command: &str, args: &Value) -> Result<Value, St
                     ))
                 })
                 .collect::<Result<bt_plan::Buffers, String>>()?;
+            if command=="configuration_check" {return Ok(json!(bt_agent::check::diagnostics(&plan,buffers)));}
             bt_plan::load::refuse_legacy(&plan)?;
             if !bt_plan::typescript::is_typescript(&plan) {
                 return Err(format!("{} is not a TypeScript project ({})", plan.display(), bt_plan::typescript::MANIFEST));
@@ -631,7 +634,7 @@ fn list_files(root: &Path, dir: &Path, depth: usize, budget: &mut usize) -> Vec<
             vec![]
         };
         let metadata = entry.metadata().ok();
-        out.push(json!({"name":name,"path":path.strip_prefix(root).unwrap().to_string_lossy().replace('\\',"/"),"dir":meta.is_dir(),"size":metadata.as_ref().map(|m|m.len()).unwrap_or(0),"children":children}));
+        out.push(json!({"name":name,"path":path.strip_prefix(root).unwrap().to_string_lossy().replace('\\',"/"),"dir":meta.is_dir(),"modified":metadata.as_ref().and_then(|m|m.modified().ok()).and_then(|t|t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d|d.as_millis() as u64),"size":metadata.as_ref().map(|m|m.len()).unwrap_or(0),"children":children}));
     }
     out.sort_by(|a, b| {
         b["dir"]
@@ -653,7 +656,7 @@ fn start(state: &Arc<State>, args: &Value) -> Result<Value, String> {
     let result = (|| {
         let mut command = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
         command
-            .env("BT_STUDIO_INFO_LOG", "1")
+            .env("BT_STUDIO_INFO_LOG", "1").env("BT_STUDIO_RUN_DETAILS", "1")
             .args([
                 "--format",
                 "json",
@@ -670,6 +673,11 @@ fn start(state: &Arc<State>, args: &Value) -> Result<Value, String> {
         }
         if let Some(policy) = args["onError"].as_str() {
             command.args(["--on-error", policy]);
+        }
+        if let Some(proxy) = args["proxy"].as_str() { command.env("BT_STUDIO_PROXY", proxy); }
+        if args["validate"] == true {
+            if let Some(flow) = args["flow"].as_str() { command.arg("--flow").arg(flow); }
+            if args["parallel"] == true { command.arg("--parallel"); }
         }
         if args["thinkTime"].as_bool() == Some(true) && args["validate"].as_bool() == Some(true) {
             command.arg("--think-time");
@@ -722,7 +730,7 @@ mod tests {
             root: root.to_path_buf(),
             path: root.to_path_buf(),
             authority: String::new(),
-            events: Mutex::new((0, VecDeque::new())),
+            events: Mutex::default(),
             running: AtomicBool::new(false),
             files: Mutex::new(()),
             stdin: Mutex::new(None),
@@ -780,6 +788,18 @@ mod tests {
         assert!(fs::read_to_string(&config).unwrap().contains("import { shop } from \"./flows/shop\";"));
         assert_eq!(accepted(&config), 2);
         assert!(dispatch(&state, "har_import_project", &json!({"path": "shop.har", "manifest": "open/breaktest.config.ts", "flow": "shop", "options": {}})).is_err());
+        for project in ["har", "open", "shop-plan"] {
+            for file in ["tsconfig.json", "breaktest.d.ts", "vars.d.ts", "native.d.ts"] {
+                assert!(root.join(project).join(file).is_file(), "{project}/{file}");
+            }
+        }
+        let custom = "{ \"files\": [\"breaktest.config.ts\"] }";
+        fs::write(root.join("open/tsconfig.json"), custom).unwrap();
+        for _ in 0..2 {
+            dispatch(&state, "enable_editor_support", &json!({"dir":"open"})).unwrap();
+        }
+        assert_eq!(fs::read_to_string(root.join("open/tsconfig.json")).unwrap(), custom);
+        assert!(root.join("open/node_modules/breaktest/index.d.ts").is_file());
         fs::remove_dir_all(root).unwrap();
     }
 

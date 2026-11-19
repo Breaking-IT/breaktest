@@ -154,7 +154,7 @@ pub(super) fn log_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbackA
     static STUDIO_INFO: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("BT_STUDIO_INFO_LOG").as_deref() == Ok("1"));
     if level >= 2 || call(&host).verbose || (level == 1 && *STUDIO_INFO) {
         let label = ["debug", "info", "warn", "error"][level.clamp(0, 3) as usize];
-        eprintln!("       [{label}] {}", arg(scope, &args, 1));
+        eprintln!("[{label}] {}", arg(scope, &args, 1));
     }
 }
 

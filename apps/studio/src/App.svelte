@@ -1,15 +1,20 @@
 <script lang="ts">
   import catalog from "./lib/agents.json";
-  import { onMount, tick, untrack } from "svelte";
+  import { onDestroy, onMount, tick, untrack } from "svelte";
   import { timed, measure } from "./lib/perf";
   import { reconcile, outlineMemory } from "./lib/outline-edit";
   import { backend, isPreview, isDesktop, nodeKey, fileNodes, type FileEntry, type Backend, type Checked, type EngineEvent, type ImportNote, type JmxImported, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
   import { groupNotes, noteTarget } from "./lib/jmx-report";
   import { importJmxFile, errorText, type JmxImportState } from "./lib/jmx-import";
   import { applyTranslation, findMarkers, scriptOfNote, translationJob, type Marker } from "./lib/script-translate";
-  import { newTypeScriptProject } from "./lib/new-project";
-  import { tsContainer, TS_DISABLE, type Placement } from "./lib/outline-rules";
+  import { newTypeScriptProject, newSingleFileProject, starterFlow } from "./lib/new-project";
+  import { tsContainer, type Placement } from "./lib/outline-rules";
   import Recordings from "./lib/Recordings.svelte";
+  import { createEntity, deleteEntity, planFlowDeletion, type Entity, type Patch } from "./lib/project-entities";
+  import { typescriptOutline } from "./lib/typescript-plan";
+  import type { TypeScriptNode } from "./lib/typescript-plan";
+  import ProjectSearch from "./lib/ProjectSearch.svelte";
+  import { indexSource, search, type Match } from "./lib/project-search";
   import FlagPanel from "./lib/FlagPanel.svelte";
   import { flagKeys, flagMarks, flagColor, newFlag, stepFlag, explorerOrder, elementKinds, type FlagSet } from "./lib/plan-flags";
   import Workspace from "./lib/Workspace.svelte";
@@ -18,20 +23,22 @@
   let assistantOpen = $state(true);
   let revision = $state(0);
   let agentRun = $state(false);
-  let lastAgentEdit = $state<{before:string;after:string}|null>(null);
   import { listen } from "@tauri-apps/api/event";
   import type { ChatState } from "./lib/agent-chat";
   import { conflictQuestion, diskChanges, newConflicts, saveChecked, syncPoint, type Buffer } from "./lib/disk-sync";
   import { menuMove, runBlockedMessage } from "./lib/run-menu";
   import Editor from "./lib/Editor.svelte";
   import Outline from "./lib/Outline.svelte";
+  import { applyForm, formModel } from "./lib/typescript-forms";
+  import { addProfileFile, freeName } from "./lib/profile-edit";
   import TypeScriptInspector from "./lib/TypeScriptInspector.svelte";
   import { YAML_UNSUPPORTED } from "./lib/typescript-backend";
-  import { isTypeScript, moveTypeScriptStep, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, setDefaultTypeScriptProfile, duplicateTypeScriptProfile, extractTypeScriptTransaction, nodeFrom, nodeNear, locateTypeScriptCall, addTypeScriptResponseRule } from "./lib/typescript-plan";
+  import { isTypeScript, toggleTypeScriptStep, moveTypeScriptStep, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, setDefaultTypeScriptProfile, duplicateTypeScriptProfile, extractTypeScriptTransaction, nodeFrom, nodeNear, locateTypeScriptCall, addTypeScriptResponseRule } from "./lib/typescript-plan";
   import Results from "./lib/Results.svelte";
   import ValidationPanel from "./lib/ValidationPanel.svelte";
+  import { ValidationDiffs } from "./lib/validation-diffs";
   import ValidationView from "./lib/ValidationView.svelte";
-  import { eventLogLines } from "./lib/run-log";
+  import { eventLogLines, timestampLog } from "./lib/run-log";
   import { MAX_LOG_LINES, applyAction, emptyValidation, errorsNotice, planChangedSince, Host, isCommand, lightState, NO_PICK, onErrorPolicy, pickAfter, pickIn, Publisher, readOptions, SnapshotGate, storeOptions, windowTitle, type Action, type PickRef, type ValidationCommand, type LogEvent, type ValidationState } from "./lib/validation-state";
   import { canDetach, closeValidationWindow, focusMainWindow, mainLink, openValidationWindow, type Link, type MainMessage } from "./lib/validation-link";
   import Dropdown from "./lib/Dropdown.svelte";
@@ -87,7 +94,7 @@
   let flagSets = $state<FlagSet[]>([]);
   let flagsOpen = $state(false);
   let flagResults = $state<Record<number, { keys: string[]; error?: string }>>({});
-  let selected = $state<OutlineNode | null>(null);
+  let selected = $state.raw<OutlineNode | null>(null);
   let message = $state("");
 
   // The run the engine is on, or was on last: a validation shows in the validation window,
@@ -99,11 +106,48 @@
   let csv = $state<string | null>(null);
   let engineInfo = $state("");
   let stopping = $state(false);
+  let rawPoints = $state.raw(new Map<string, import("./lib/backend").RawPoint[]>());
+  let runErrors = $state.raw<import("./lib/backend").RunError[]>([]);
+  function addTick(event:Tick) {
+    const {recentErrors,rows,...tick}=event;
+    if(recentErrors?.length) runErrors=[...recentErrors,...runErrors].sort((a,b)=>b.endMs-a.endMs).slice(0,20);
+    collectPoints(rows);
+    const totals=rows.map(({points,...row})=>row);
+    ticks.push({...tick,rows:totals});
+  }
+  let runStartMs=$state(0);
+  let pendingPoints:import("./lib/backend").RawRows=[];
+  let pointFrame=0;
+  function collectPoints(rows:import("./lib/backend").RawRows) {
+    for(const row of rows) if(row.points?.length) pendingPoints.push(row);
+    if(!pendingPoints.length || pointFrame) return;
+    pointFrame=requestAnimationFrame(()=>{
+      const groups=new Map<string,import("./lib/backend").RawPoint[]>();
+      for(const row of pendingPoints){
+        const key=JSON.stringify([row.kind,row.name,row.parent ?? null]);
+        const points=groups.get(key) ?? [];
+        points.push(...row.points!);
+        groups.set(key,points);
+      }
+      const next=new Map(rawPoints);
+      for(const [key,points] of groups){
+        points.sort((a,b)=>a[0]-b[0]);
+        const prior=next.get(key) ?? [];
+        const combined=[...prior,...points];
+        if(prior.length && points[0][0]<prior[prior.length-1][0]) combined.sort((a,b)=>a[0]-b[0]);
+        next.set(key,combined.slice(-4096));
+      }
+      rawPoints=next; pendingPoints=[]; pointFrame=0;
+    });
+  }
   let ticks = $state<Tick[]>([]);
   let summary = $state<Summary | null>(null);
   let logs = $state<string[]>([]);
   let exitCode = $state<number | null | undefined>(undefined);
   // The list of tests that Run drops down when the plan has more than one.
+  let validationChoice = $state("");
+  const validationFlows = $derived(checked.outline.filter(n => n.kind === "flow"));
+  const validationTarget = $derived(validationFlows.some(n => n.detail === validationChoice) || ["all-sequential","all-parallel"].includes(validationChoice) ? validationChoice : validationFlows.find(n => n.file === activeFile)?.detail ?? validationFlows[0]?.detail ?? "all-sequential");
   let runMenuOpen = $state(false);
   const NONE: never[] = [];
 
@@ -126,7 +170,8 @@
   let validationLink: Link<MainMessage> | undefined;
   /** A detached window asked for a snapshot and takes the actions that follow it. */
   let replicaLive = false;
-  function appendRunLog(line: string) {
+  function appendRunLog(message: string) {
+    const line = timestampLog(message);
     if (runMode === "validate") queueValidation({ type: "log", line });
     else {
       logs.push(line);
@@ -134,7 +179,29 @@
     }
   }
 
+  const responseDiffs = new ValidationDiffs();
+  onDestroy(() => responseDiffs.reset());
   function dispatch(action: Action) {
+    let before = action.type === "events" ? validation.samples.length : 0;
+    if (action.type === "reset" || action.type === "clear") responseDiffs.reset();
+    if (action.type === "replace") {
+      // Chat sends growing snapshots of the same validation. Keep finished and in-flight
+      // comparisons when the recorded and actual response inputs still match at each index.
+      const old = validation.samples;
+      if (validation.agent && old.length <= action.samples.length && old.every((item, i) => {
+        const fresh = action.samples[i];
+        if ("flow" in item || "flow" in fresh) return "flow" in item && "flow" in fresh && item.flow === fresh.flow;
+        return item.kind === fresh.kind && item.rec === fresh.rec && item.status === fresh.status
+          && item.responseHeaders === fresh.responseHeaders && item.responseBody === fresh.responseBody
+          && item.responseStats?.decodedBytes === fresh.responseStats?.decodedBytes;
+      })) {
+        before = old.length;
+        for (let i = 0; i < before; i++) {
+          const prev = old[i], fresh = action.samples[i];
+          if ("kind" in prev && "kind" in fresh && prev.responseDiff !== undefined) fresh.responseDiff = prev.responseDiff;
+        }
+      } else responseDiffs.reset();
+    }
     const run = validation.run;
     applyAction(validation, action);
     validationPick = pickAfter(validationPick, action, run, validation.run);
@@ -142,6 +209,17 @@
     if (validation.run !== run || action.type === "reset") editsAtRun = planEdits;
     // The detached window gets the results as light rows: their bodies stay here.
     if (replicaLive && host.session !== null) void validationLink?.send(publisher.actions(host.session, [action]));
+    if (api && plan && (action.type === "events" || action.type === "replace")) {
+      const project = plan, runId = validation.run;
+      const items: { index: number; sample: Sample }[] = [];
+      for (let index = before; index < validation.samples.length; index++) {
+        const sample = validation.samples[index];
+        if ("kind" in sample && sample.kind === "request" && sample.rec) items.push({ index, sample });
+      }
+      responseDiffs.add(api, project, items, values => {
+        if (plan === project) dispatch({ type: "responseDiff", run: runId, values });
+      });
+    }
   }
   // One snapshot at a time, however often the detached window asks.
   const snapshots = new SnapshotGate(() => {
@@ -189,10 +267,6 @@
     validationPick = currentPick();
     validationOpen = false;
   }
-  function toggleValidation() {
-    if (validationOpen && !validationDetached) closeValidation();
-    else openValidation();
-  }
   function detach() {
     validationPick = currentPick();
     setDetached(true);
@@ -228,6 +302,12 @@
     switch (command.type) {
       case "start": void start(true); break;
       case "stop": void stop(); break;
+      case "target":
+        if (!running && plan && (validationFlows.some(n => n.detail === command.value) || ["all-sequential", "all-parallel"].includes(command.value))) {
+          validationChoice = command.value;
+          localStorage.setItem("bt-validation-target:" + plan, validationChoice);
+        }
+        break;
       case "options":
         storeOptions(localStorage, command.options);
         dispatch({ type: "patch", fields: { options: command.options } });
@@ -268,7 +348,7 @@
   }
   // The validation window names the plan and knows when the engine is busy with a load run.
   $effect(() => {
-    const fields = { planName: checked.name ?? fileName, planPath: plan, busy: running && runMode !== "validate" };
+    const fields = { flows: validationFlows.map(n=>({value:n.detail,label:n.label})), target:validationTarget, planName: checked.name ?? fileName, planPath: plan, busy: running && runMode !== "validate" };
     untrack(() => {
       const changed = Object.fromEntries(Object.entries(fields).filter(([key, value]) => validation[key as keyof typeof fields] !== value));
       if (Object.keys(changed).length) dispatch({ type: "patch", fields: changed });
@@ -306,6 +386,25 @@
   });
   const lastSummary = $derived(runMode === "validate" ? validation.summary : summary);
 
+  async function undoChatTurn(agent:string, turnId:string, files:string[]) {
+    for (const file of files) {
+      const target = base + "/" + file;
+      const buffer = target === path ? {text,saved:savedText} : others[target];
+      if (buffer && buffer.text !== buffer.saved) throw new Error("Save or discard your edits to " + file + " first.");
+    }
+    const state = await invoke<ChatState>("agent_undo", {path:plan, agent, turnId});
+    await refreshFiles();
+    for (const file of files) {
+      const target = base + "/" + file;
+      if (target !== plan && !savedFiles.has(file)) {
+        if (path === target) await switchFile("");
+        delete others[target];
+      }
+    }
+    syncFromDisk(true);
+    await diskSyncing;
+    return state;
+  }
   async function syncAgent() {
     if (!isDesktop || !path) return;
     // The agent reads and edits the files on disk, so they are saved first (as before a run).
@@ -346,10 +445,7 @@
       const fresh = await api!.readFile(file);
       if (file === path) {
         if (text !== expected.text || savedText !== expected.saved) return;
-        const before = text;
         changed(fresh); savedText = fresh;
-        // Chat's "Undo edit" takes it back, as it does an edit made through MCP.
-        lastAgentEdit = { before, after: fresh };
       } else {
         const now = others[file];
         if (!now || now.text !== expected.text || now.saved !== expected.saved) return;
@@ -377,7 +473,7 @@
    * unsaved text of the project's other files. */
   function snapshotNow() {
     const dirtyFiles = Object.fromEntries(Object.entries(others).filter(([, o]) => o.text !== o.saved).map(([file, o]) => [file, o.text]));
-    return { path: plan, file: path, text, dirtyFiles, revision, selected, checked, validation: { samples: validation.samples.slice(-100), logs: (runMode === "validate" ? validation.logs : logs).slice(-100), summary: lastSummary, running, agent: agentRun, mode: runMode } };
+    return { validationTarget: validationTarget === "all-parallel" ? {parallel:true} : validationTarget === "all-sequential" ? {} : {flow:validationTarget}, path: plan, file: path, text, dirtyFiles, revision, selected, checked, validation: { samples: validation.samples.slice(-100), logs: (runMode === "validate" ? validation.logs : logs).slice(-100), summary: lastSummary, running, agent: agentRun, mode: runMode } };
   }
   $effect(() => {
     if (!isDesktop || !path) return;
@@ -394,14 +490,17 @@
       if (payload.path !== plan) return;
       const result = payload.result;
       // The chat's validation shows in the validation window, which is not opened for it:
-      // Results in the top bar shows it.
+      // The command palette can reopen the validation window.
       runMode = "validate"; agentRun = true;
       running = result.state === "running" || result.state === "draining";
       dispatch({
         type: "replace",
         samples: result.events.filter(e=>e.type==="sample"||e.type==="flow").map(e=>e.type==="flow"?{flow:e.name}:e),
         summary: [...result.events].reverse().find(e=>e.type==="summary") ?? null,
-        logs: result.events.flatMap(e => e.type === "stderr" || e.type === "stdout" ? [e.message] : eventLogLines(e)),
+        logs: result.events.flatMap(e => {
+          const lines = e.type === "stderr" || e.type === "stdout" ? [String(e.message)] : eventLogLines(e);
+          return lines.map(line => timestampLog(line, new Date(e.capturedAtMs ?? Date.now())));
+        }),
         running,
         phase: running ? "Validating from chat…" : "Validation from chat finished",
         exitCode: running ? null : result.exit?.includes("status: 0") ? 0 : 1,
@@ -431,9 +530,30 @@
     else document.documentElement.dataset.theme = theme;
     localStorage.setItem("bt-theme", theme);
   });
-  function nextTheme() {
-    theme = theme === "system" ? "light" : theme === "light" ? "dark" : "system";
+  let settingsOpen = $state(false);
+  let directory = $state("");
+  let proxy = $state("");
+  let appearance = $state<Theme>("system");
+  let settingsError = $state("");
+  const defaultDirectory = () => localStorage.getItem("bt-directory") || undefined;
+  function openSettings() {
+    directory = defaultDirectory() ?? ""; proxy = localStorage.getItem("bt-proxy") ?? "";
+    appearance = theme; settingsError = ""; settingsOpen = true;
   }
+  function saveSettings() {
+    if (proxy.trim()) {
+      try {
+        const url = new URL(proxy.trim());
+        if (url.protocol !== "http:" || url.pathname !== "/" || url.search || url.hash || url.username || url.password) throw new Error();
+      } catch { settingsError = "Enter an HTTP proxy URL such as http://localhost:8080."; return; }
+    }
+    localStorage.setItem("bt-directory", directory.trim());
+    localStorage.setItem("bt-proxy", proxy.trim());
+    theme = appearance; settingsOpen = false;
+  }
+  let runScreen = $state(false);
+  let runName = $state("");
+  let entityError = $state("");
 
   let palette = $state(false);
   let importing = $state(false);
@@ -608,48 +728,49 @@
     editQueue = next.catch(() => {});
     return next;
   }
-  /** The next frame, painted; in a hidden window (no frames) a moment. */
-  const painted = () => new Promise<void>((resolve) => {
-    let done = false;
-    const go = () => { if (!done) { done = true; setTimeout(resolve, 0); } };
-    requestAnimationFrame(go); setTimeout(go, 50);
-  });
-  /** Shows an explorer edit: the tree changed as the edit changed it right away, then (after
-   * that is painted) the new text in the editor and forms; the check of the text follows and
-   * corrects what the tree here could not know (lines, labels). */
+  /** Apply one editor transaction and reveal its selected outline row. */
   async function showEdit(next: string, outline: OutlineNode[] | null, select?: { file?: string; path: string[] } | null, restore = "") {
     // A check of the text before this edit, still on its way, must not put its tree back.
     checkRound++;
     // One undo step of its own, in the file it changed; undo from the explorer goes there.
     codeEditor?.isolateNextChange();
-    explorerEdit = { file: activeFile, key: restore };
-    explorerRedo = null;
+    if (next !== text) {
+      explorerEdits.push({ file: activeFile, key: restore, after: select ? nodeKey(select) : "", beforeText: text, afterText: next });
+      explorerRedos.length = 0;
+    }
     if (outline) {
-      checked = { ...checked, outline };
+      checked = { ...checked, outline: reconcile(checked.outline, outline, lastShown) };
       // The tree is now that of `next`, no longer that of the checked text (undo goes back to
       // that text before this edit's check returns: the tree is not its tree).
       checkedText = null;
       outlineText = next;
       if (select !== undefined) outlineSelected = select ? nodeKey(select) : "";
-      await painted();
+
     }
     const start = performance.now();
     // An edit that leaves the text as it was schedules no check; the tree still needs one.
     if (next === text) { clearTimeout(checkTimer); checkTimer = setTimeout(recheck, 0); }
     changed(next);
-    if (select) selected = findNode(tree, nodeKey(select)) ?? selected;
+    if (select) selected = findNode(checked.outline, nodeKey(select)) ?? selected;
     else if (select === null) selected = null;
     outlineSelected = null;
     await tick();
     measure("render-text", start);
+  }
+  async function showStep(edit:{text:string;at:number}, original:OutlineNode, kind?:string) {
+    const outline=api?.preview?.(plan!,path!,edit.text);
+    if(!outline) throw new Error("The project changed. Refresh the outline before editing.");
+    const file=original.file ?? "";
+    const target=kind ? nodeFrom(outline,file,edit.at,kind) : nodeNear(outline,file,edit.at);
+    await showEdit(edit.text,outline,target,nodeKey(original));
   }
   /** The explorer's selection while an edit is shown in the tree before the text follows. */
   let outlineSelected = $state<string | null>(null);
 
   /** The last explorer edit (its file, and the key of the element to select once it is undone)
    * and the last one undone: undo and redo from the explorer go to that file first. */
-  let explorerEdit: { file: string; key: string } | null = null;
-  let explorerRedo: { file: string; key: string } | null = null;
+  type ExplorerEdit = { file: string; key: string; after: string; beforeText: string; afterText: string; patches?:Patch[] };
+  const explorerEdits: ExplorerEdit[] = [], explorerRedos: ExplorerEdit[] = [];
   let outlineView = $state<Outline>();
   /** The status message that offers Undo (a removal from the explorer), while it does:
    * "Removed <label> — Undo", then the rest of the message. */
@@ -666,22 +787,92 @@
   /** Cmd+Z / Shift+Cmd+Z in the explorer, or Undo in the status bar: undoes (redoes) the last
    * edit as the editor does, in the file of the last explorer edit, then selects the element
    * that came back and leaves the keyboard in the explorer. */
+  let entitySection = $state<Entity | null>(null);
+  let entityName = $state("");
+  async function projectSources() {
+    const project = editorProject!;
+    const names = [...new Set(["", ...project.files.filter(f => /\.ts$/.test(f) && !/(^|\/)(node_modules|recorded)\//.test(f))])];
+    return Object.fromEntries(await Promise.all(names.map(async f => [f, await project.read(f)] as const)));
+  }
+  async function applyPatches(patches:Patch[], reverse=false) {
+    await refreshFiles();
+    const edits=reverse ? patches.slice().reverse().map(p=>({file:p.file,before:p.after,after:p.before})) : patches;
+    for(const p of edits){
+      const present=p.file==="" || savedFiles.has(p.file);
+      const value=present ? await editorProject!.read(p.file) : null;
+      if(value!==p.before)throw new Error((p.file||"Configuration")+" changed. Refresh and try again.");
+    }
+    const applied:Patch[]=[];
+    try {
+      for(const p of edits){
+        const target=absOf(p.file);
+        if(p.before===null) await api!.save(target,p.after!);
+        else if(p.after===null){
+          const expected = activeFile===p.file ? savedText : others[target]?.saved ?? p.before;
+          if(await api!.readFile(target)!==expected)throw new Error(p.file+" changed on disk.");
+          if(activeFile===p.file)await switchFile("");
+          await api!.deleteFile(target);
+          delete others[target];
+        } else {
+          await switchFile(p.file);
+          if(activeFile!==p.file || text!==p.before)throw new Error("The active file changed.");
+          await tick(); codeEditor?.isolateNextChange(); changed(p.after); await tick();
+        }
+        applied.push(p);
+      }
+    } catch(error){
+      if(applied.length)await applyPatches(applied,true);
+      throw error;
+    }
+    await refreshFiles(); clearTimeout(checkTimer); await recheck();
+  }
+  async function editEntities(patches:Patch[], key="") {
+    const file=activeFile;
+    await applyPatches(patches);
+    explorerEdits.push({ file, key, after:"", beforeText:"", afterText:"", patches });
+    explorerRedos.length=0;
+  }
+  let creatingEntity = $state(false);
+  function submitEntity(){
+    const section=entitySection, name=entityName;
+    if(!section || creatingEntity)return;
+    creatingEntity=true;
+    return queued(async()=>{
+      try {
+        await editEntities(createEntity(await projectSources(),checked.outline,section,name));
+        entitySection=null; entityError=""; message="Added "+name.trim();
+        const node=checked.outline.find(n=>n.section===section && n.label===name.trim());
+        if(node) await select(node,"scroll");
+      }
+      catch(error){entityError=String(error);message=entityError;}
+      finally{creatingEntity=false;}
+    });
+  }
   function undoFromExplorer(redo = false) {
     return queued(async () => {
       undoOffer = null;
       try {
-        const last = redo ? explorerRedo : explorerEdit;
+        const history = redo ? explorerRedos : explorerEdits;
+        const last = history.at(-1);
+        if(last?.patches){
+          await applyPatches(last.patches,!redo);
+          history.pop(); (redo?explorerEdits:explorerRedos).push(last);
+          if(!redo && last.key){const node=findNode(checked.outline,last.key);if(node)await select(node,"none");}
+          message=redo?"Redone":"Undone";return;
+        }
         if (last && last.file !== activeFile) {
           await switchFile(last.file);
           if (last.file !== activeFile) return;
         }
         await tick(); // the editor shows that file's own history
+        const matches = last && text === (redo ? last.beforeText : last.afterText);
         const done = redo ? codeEditor?.redo() : codeEditor?.undo();
         if (!done) { message = redo ? "Nothing to redo" : "Nothing to undo"; return; }
-        if (redo) { explorerRedo = null; explorerEdit = last; } else { explorerEdit = null; explorerRedo = last; }
+        if (matches) { history.pop(); (redo ? explorerEdits : explorerRedos).push(last); }
         message = redo ? "Redone" : "Undone";
         clearTimeout(checkTimer); await recheck();
-        const node = !redo && last?.key ? findNode(checked.outline, last.key) : null;
+        const key = matches ? (redo ? last.after : last.key) : "";
+        const node = key ? findNode(checked.outline, key) : null;
         if (node) await select(node, "none");
         await tick();
         outlineView?.focusSelection();
@@ -695,10 +886,13 @@
     opening = true;
     try {
       const opened = await api.open(target);
-      plan = path = opened.path;
+      searchDisk.clear();
+      explorerEdits.length = explorerRedos.length = 0;
+      runScreen=false; runName=""; plan = path = opened.path;
+      validationChoice = localStorage.getItem("bt-validation-target:" + opened.path) ?? "";
       activeFile = "";
       others = {};
-      revision++; lastAgentEdit = null;
+      revision++;
       text = savedText = checkedText = opened.text;
       checked = { ...opened.checked, outline: reconcile([], opened.checked.outline) };
       lastShown = outlineMemory([], checked.outline);
@@ -722,7 +916,7 @@
   }
 
   async function open() {
-    const picked = await api?.pickPlan();
+    const picked = await api?.pickPlan(defaultDirectory());
     if (picked) await openPath(picked);
   }
 
@@ -900,7 +1094,7 @@
     if (!api || plan === null) return;
     if (running) { message = "Stop the run before closing"; return; }
     if (dirty && !(await api.confirm("Close without saving your changes?"))) return;
-    plan = path = null;
+    runScreen=false; runName=""; plan = path = null;
     activeFile = ""; others = {}; text = savedText = checkedText = outlineText = "";
     lastShown = []; pendingLine = null;
     checked = { name: null, diagnostics: [], outline: [], tests: [] };
@@ -909,7 +1103,7 @@
 
   // The application menu (and its shortcuts) run the same actions as the buttons.
   const runMenu = menuDispatcher({
-    "new-project": newPlan, "new-single-file": newSingleFilePlan, "open-project": openFolder, "open-plan": open, "close-project": closeProject,
+    "enable-editor-support": enableEditorSupport, "new-project": newPlan, "new-single-file": newSingleFilePlan, "open-project": openFolder, "open-plan": open, "close-project": closeProject,
     "import-har": () => (importing = true), "import-jmx": importJmx, save: saveCurrent, "save-all": save,
     "find-replace": findInCode, palette: () => (palette = true),
     "toggle-mode": () => (view = view === "code" ? "ui" : "code"), "toggle-chat": () => (assistantOpen = !assistantOpen), "next-problem": nextProblem,
@@ -920,6 +1114,7 @@
     "recent-clear": () => { recentPlans = []; storeRecentPlans(recentPlans); },
   });
   function menuAction(id: string) {
+    if (id === "start-validation") { void start(true); return; }
     const recent = recentTarget(id, recentPlans);
     if (recent) void openPath(recent);
     else runMenu(id, "menu");
@@ -977,9 +1172,14 @@
       if (validate) { noticeOfErrors = true; dispatch({ type: "patch", fields: { notice: message } }); }
       return;
     }
+    const target = validationTarget;
     starting = true;
     try {
       if (dirty && !(await save())) { if (validate) dispatch({ type: "patch", fields: { notice: "The plan could not be saved" } }); return; } // the engine reads the file
+      if (validate && plan) {
+        validationChoice = target;
+        localStorage.setItem("bt-validation-target:" + plan, target);
+      }
       agentRun = false;
       runMode = validate ? "validate" : "run";
       running = true;
@@ -990,16 +1190,16 @@
       eventQueue = [];
       dispatch({ type: "reset", phase: "Starting standalone engine…", agent: false });
     } else {
-      workspace?.showResults();
+      runScreen = true; runName = test ?? ""; closeValidation();
       dockMode = "run";
-      ticks = [];
+      cancelAnimationFrame(pointFrame); pointFrame=0; pendingPoints=[]; runStartMs=Date.now(); rawPoints=new Map(); runErrors=[]; ticks = [];
       summary = null;
       logs = [];
       exitCode = undefined;
     }
     appendRunLog(validate ? "[info] Starting validation" : `[info] Starting load test ${test}`);
     try {
-      await api.start(plan!, validate ? null : test, validate, csv, validate ? onErrorPolicy(validation.options) : onError==="plan"?null:onError, validate && validation.options.thinkTime);
+      await api.start(plan!, validate ? null : test, validate, csv, validate ? onErrorPolicy(validation.options) : onError==="plan"?null:onError, validate && validation.options.thinkTime, validate && !["all-sequential","all-parallel"].includes(target) ? target : null, validate && target === "all-parallel");
     } catch (error) {
       running = false;
       appendRunLog(`[error] ${error}`);
@@ -1035,7 +1235,7 @@
     if (!api) return;
     if (dirty && !(await save())) return;
     try {
-      const folder = await api.pickFolder();
+      const folder = await api.pickFolder(defaultDirectory());
       if (!folder) return;
       const manifest = `${folder}/breaktest.config.ts`;
       let exists = false;
@@ -1043,10 +1243,25 @@
       if (!exists) {
         const names = (await api.listFiles(folder).catch(() => [])).map((entry) => entry.name);
         if (names.some((name) => /^breaktest\.ya?ml$/i.test(name))) { message = YAML_UNSUPPORTED; return; }
-        await api.save(manifest, newTypeScriptProject(folder.split(/[\\/]/).pop() || "New test"));
+        const main = folder + "/flows/main.ts";
+        if ((await api.listFiles(folder)).some(e => e.path === "flows" && e.children.some(f => f.name === "main.ts"))) throw new Error("flows/main.ts already exists.");
+        await api.save(main,starterFlow);
+        try { await api.save(manifest, newTypeScriptProject(folder.split(/[\\/]/).pop() || "New test")); }
+        catch(error){ if(await api.readFile(main)===starterFlow)await api.deleteFile(main); throw error; }
       }
       await openPath(manifest);
+      if (!exists) await enableEditorSupport(folder);
     } catch (error) { message = String(error); }
+  }
+
+  async function enableEditorSupport(directory = base) {
+    if (!api || !directory) return;
+    try {
+      message = await api.enableEditorSupport(directory);
+      await refreshFiles();
+    } catch (error) {
+      message = `Editor support: ${errorText(error)}`;
+    }
   }
 
   /** A plan in one TypeScript file, without a project folder. */
@@ -1054,15 +1269,15 @@
     if (!api) return;
     if (dirty && !(await save())) return;
     try {
-      const target = await api.pickSavePlan("untitled.ts");
+      const target = await api.pickSavePlan(defaultDirectory() ? defaultDirectory() + "/untitled.ts" : "untitled.ts");
       if (!target) return;
-      await api.save(target, newTypeScriptProject("New test"));
+      await api.save(target, newSingleFileProject("New test"));
       await openPath(target);
     } catch (error) { message = String(error); }
   }
 
   async function openFolder() {
-    const picked = await api?.pickFolder();
+    const picked = await api?.pickFolder(defaultDirectory());
     if (picked) await openPath(picked);
   }
 
@@ -1072,17 +1287,30 @@
     return queued(async () => {
       try {
         await editIn(target.file ?? "", target);
-        const added = addTypeScriptStep(text, checkedText!, target, kind, placement === "inside" && !tsContainer(target) ? "after" : placement);
-        await showEdit(added.text, null, undefined, nodeKey(target));
-        clearTimeout(checkTimer); await recheck();
-        const created = nodeFrom(checked.outline, target.file ?? "", added.at, added.kind);
-        if (created) await select(created, "scroll");
+        const added = addTypeScriptStep(text, outlineText!, target, kind, placement === "inside" && !tsContainer(target) ? "after" : placement);
+        await showStep(added,target,added.kind);
         message = `Added ${kind === "think" ? "pause" : kind}`;
       } catch (error) { message = String(error instanceof Error ? error.message : error); }
     });
   }
 
   /** Adds a step from the explorer: only steps of a TypeScript flow take one. */
+  function addProfileCsv(node: OutlineNode) {
+    return queued(async () => {
+      try {
+        const chosen = await api?.chooseDataFile();
+        if (!chosen) return;
+        if (!/\.csv$/i.test(chosen.name)) throw new Error("Choose a CSV file.");
+        await editIn(node.file ?? "", node);
+        const model = formModel(text, node);
+        if (model?.kind !== "profile") throw new Error("This profile must be edited in Code view.");
+        await refreshFiles();
+        const file = freeName(projectFileList, "data", chosen.name.split(/[\\/]/).at(-1)!);
+        const after = applyForm(text, text, node, addProfileFile(model.data, model.path, file));
+        await editEntities([{ file, before: null, after: chosen.text }, { file: activeFile, before: text, after }], nodeKey(node));
+      } catch (error) { message = String(error); }
+    });
+  }
   function add(target: OutlineNode | null, kind: string, placement: Placement) {
     if (target?.path[0] === "@ts") return addTypeScript(target, kind, placement);
     message = "Select a flow or a step to add to.";
@@ -1110,7 +1338,6 @@
     // have been dropped when the other file left the editor, or the file changed on disk): check
     // the plan again, and until then explorer edits wait for it (editIn).
     checkedText = outlineText = null;
-    lastAgentEdit = null;
     revision++;
     checkRound++;
     clearTimeout(checkTimer);
@@ -1127,22 +1354,26 @@
     // explorer handed over may be at other places in the text.
     if (!outlineCurrent() && checkedText === null && outlineText === null) {
       for (let tries = 0; tries < 5 && !outlineCurrent(); tries++) { clearTimeout(checkTimer); await recheck(); }
-      if (outlineCurrent() && nodes.some((node) => node && node.kind !== "file" && findNode(checked.outline, nodeKey(node)) !== node)) throw new Error("The outline changed. Select the item again.");
+      if (outlineCurrent() && nodes.some((node) => node && node.kind !== "file" && (findNode(checked.outline, nodeKey(node)) as TypeScriptNode|undefined)?.source?.revision !== (node as TypeScriptNode).source?.revision)) throw new Error("The outline changed. Select the item again.");
     }
     if (!outlineCurrent()) throw new Error("Wait for the outline to finish updating.");
   }
 
+  function toggleStep(node:OutlineNode){
+    return queued(async()=>{
+      try {
+        await editIn(node.file??"",node);
+        await showStep(toggleTypeScriptStep(text,outlineText!,node),node,node.kind);
+      } catch(error){message=String(error);}
+    });
+  }
   function move(source: OutlineNode, target: OutlineNode, placement: Placement) {
     return queued(async () => {
       try {
         if ((source.file ?? "") !== (target.file ?? "")) throw new Error("Items move within their own file.");
         await editIn(source.file ?? "", source, target);
-        const moved = moveTypeScriptStep(text, checkedText!, source, target, placement);
-        changed(moved.text);
-        await recheck();
-        // The step has another place in the tree now: the selection goes with it.
-        const landed = nodeFrom(checked.outline, source.file ?? "", moved.at, source.kind);
-        if (landed) await select(landed, "scroll");
+        const moved = moveTypeScriptStep(text, outlineText!, source, target, placement);
+        if (moved.text !== text) await showStep(moved,source,source.kind);
         message = `Moved ${source.label}`;
       } catch (error) { message = String(error); }
     });
@@ -1181,11 +1412,8 @@
     return queued(async () => {
       try {
         await editIn(node.file ?? "", node);
-        const copied = node.kind === "profile" ? duplicateTypeScriptProfile(text, checkedText!, node) : duplicateTypeScriptStep(text, checkedText!, node);
-        await showEdit(copied.text, null, undefined, nodeKey(node));
-        clearTimeout(checkTimer); await recheck();
-        const copy = nodeFrom(checked.outline, node.file ?? "", copied.at, node.kind);
-        if (copy) await select(copy, "scroll");
+        const copied = node.kind === "profile" ? duplicateTypeScriptProfile(text, outlineText!, node) : duplicateTypeScriptStep(text, outlineText!, node);
+        await showStep(copied,node,node.kind);
         message = `Duplicated ${node.label}`;
       } catch (error) { message = String(error); }
     });
@@ -1201,6 +1429,19 @@
   async function removeNow(node: OutlineNode) {
     if (!api) return;
     try {
+      if(["test","profile","flow","headerProfile"].includes(node.kind)){
+        const sources = await projectSources();
+        if (node.kind === "flow") {
+          const {patches,removedTests,updatedTests} = planFlowDeletion(sources,node);
+          const impact = [
+            updatedTests.length && "Remove this flow from: " + updatedTests.join(", "),
+            removedTests.length && "Delete tests that would have no flows: " + removedTests.join(", ")
+          ].filter(Boolean);
+          if (impact.length && !(await api.confirm(["Delete flow " + node.label + "?", ...impact].join("\n")))) return;
+          await editEntities(patches,nodeKey(node));
+        } else await editEntities(deleteEntity(sources,node),nodeKey(node));
+        offerUndo("Removed "+node.label,"");return;
+      }
       if (node.kind === "file" || (node.file && !node.path.length)) {
         const target = absOf(node.file!);
         if (target === plan) throw new Error(`${plan.split(/[\\/]/).pop()} itself cannot be deleted here.`);
@@ -1214,14 +1455,10 @@
         return;
       }
       await editIn(node.file ?? "", node);
-      const removed = removeTypeScriptStep(text, checkedText!, node);
-      await showEdit(removed.text, null, null, nodeKey(node));
-      clearTimeout(checkTimer); await recheck();
-      // The step that took its place, or the container, is selected.
-      const near = nodeNear(checked.outline, node.file ?? "", removed.at);
-      if (near) await select(near, "scroll");
+      const removed = removeTypeScriptStep(text, outlineText!, node);
+      await showStep(removed,node);
       offerUndo(`Removed ${node.label}`, await orphanNote());
-    } catch (error) { message = String(error); }
+    } catch (error) { message = String(error); entityError=message; }
   }
 
   /** Moves a transaction of a TypeScript flow into a function of its own. */
@@ -1229,7 +1466,7 @@
     return queued(async () => {
       try {
         await editIn(node.file ?? "", node);
-        const extracted = extractTypeScriptTransaction(text, checkedText!, node);
+        const extracted = extractTypeScriptTransaction(text, outlineText!, node);
         await showEdit(extracted.text, null, undefined, nodeKey(node));
         clearTimeout(checkTimer); await recheck();
         const call = nodeFrom(checked.outline, node.file ?? "", extracted.at, "call");
@@ -1243,7 +1480,7 @@
     try {
       await editIn(node.file ?? "", node);
       await queued(async () => {
-        await showEdit(setDefaultTypeScriptProfile(text, checkedText!, node), null, undefined, nodeKey(node));
+        await showEdit(setDefaultTypeScriptProfile(text, outlineText!, node), null, undefined, nodeKey(node));
         clearTimeout(checkTimer); await recheck();
       });
       message = `${node.label} is the default profile`;
@@ -1306,7 +1543,7 @@
       if (file !== activeFile) await switchFile(file);
       const request = await locateTypeScriptCall(text, target.sourcePath);
       if (!request) return { ok: false, message: PLAN_CHANGED };
-      if (edit.add) { const result = addTypeScriptResponseRule(text, text, request, edit.add); changed(result.text); return { ok: true, message: result.message }; }
+      if (edit.add) { const result = addTypeScriptResponseRule(text, text, request, edit.add); await showEdit(result.text,null,request,nodeKey(request)); return { ok: true, message: result.message }; }
       await select({ ...request, file }); view = "ui";
       if (edit.show) showRequestTab(edit.show);
       return { ok: true, message: "Selected request" };
@@ -1319,16 +1556,35 @@
     const sets = $state.snapshot(flagSets) as FlagSet[];
     const outline = tree;
     const round = ++flagRound;
-    const timer = setTimeout(() => {
+    const timer = setTimeout(async () => {
       if (round !== flagRound) return;
       const next: Record<number, { keys: string[]; error?: string }> = {};
+      let indexed: ReturnType<typeof indexSource>[] | undefined;
       for (const set of sets) {
-        try { next[set.id] = { keys: flagKeys(set, outline) }; }
+        try {
+          if (!set.query || set.mode === "types" || set.mode === "names") {
+            next[set.id] = { keys: flagKeys(set, outline) };
+            continue;
+          }
+          indexed ??= Object.entries(await searchSources(false)).map(([file, source]) => indexSource(source,file,"flag"));
+          const keys = new Set<string>();
+          for (const index of indexed) {
+            const matches = search(index,{scope:set.mode, term:set.query, exact:set.caseSensitive, word:set.wholeWord, regex:set.regex});
+            const nodes = outline.flatMap(function collect(n): TypeScriptNode[] {
+              return [...(n.file === index.file && "source" in n && !n.path.includes("@caller") ? [n as TypeScriptNode] : []), ...n.children.flatMap(collect)];
+            }).sort((a,b)=>(a.source.end-a.source.start)-(b.source.end-b.source.start));
+            for (const match of matches) {
+              const node = nodes.find(n=>n.source.start<=match.from && n.source.end>=match.to);
+              if(node) keys.add(nodeKey(node));
+            }
+          }
+          next[set.id] = {keys:[...keys]};
+        }
         catch (error) { next[set.id] = { keys: [], error: error instanceof Error ? error.message.replace(/^Invalid regular expression: /, "") : String(error) }; }
       }
-      flagResults = next;
+      if (round === flagRound) flagResults = next;
     }, 120);
-    return () => clearTimeout(timer);
+    return () => {++flagRound;clearTimeout(timer);};
   });
   const flagMarksByKey = $derived(flagMarks(tree, [
     ...flagSets.filter((set) => set.query.trim()).map((set) => ({ color: flagColor(set.color), keys: flagResults[set.id]?.keys ?? [] })),
@@ -1337,9 +1593,54 @@
   /** The kinds of element in the plan, for the flag panel: once per outline. */
   const flagKinds = $derived(flagsOpen ? elementKinds(checked.outline) : []);
   const flagCount = $derived(Object.values(flagMarksByKey).filter((mark) => mark.colors.length).length);
+  async function removeTargets(targets:TypeScriptNode[],before:Record<string,string>){
+    const after={...before};
+    if(targets.some(n=>!n.source || n.path.includes("@caller"))) throw new Error("Select the elements in their defining TypeScript file.");
+    for (const n of targets.sort((a,b)=>b.source.start-a.source.start)) {
+      const file=n.file ?? "", source=after[file];
+      const current=nodeFrom(typescriptOutline(source,file).outline,"",n.source.start,n.kind) as TypeScriptNode|null;
+      if(!current || current.source.start!==n.source.start || current.label!==n.label) throw new Error("The selection changed. Select the elements again.");
+      if(["test","profile","flow","headerProfile"].includes(n.kind)) {
+        for(const p of (n.kind==="flow" ? planFlowDeletion(after,{...current,file}).patches : deleteEntity(after,{...current,file}))) {
+          if(p.after===null) delete after[p.file]; else after[p.file]=p.after;
+        }
+      } else after[file]=removeTypeScriptStep(source, source, current).text;
+    }
+    const patches = Object.keys(before).filter(f=>before[f]!==after[f]).map(file=>({file,before:before[file],after:after[file]??null}));
+    if(!patches.length) throw new Error("No removable plan elements matched.");
+    await editEntities(patches);
+  }
+  function removeSelected(nodes:OutlineNode[]){
+    return queued(async()=>{
+      try {
+        const chosen=new Set(nodes.map(nodeKey)), targets:TypeScriptNode[]=[];
+        function visit(n:OutlineNode){if(chosen.has(nodeKey(n))) targets.push(n as TypeScriptNode);else n.children.forEach(visit);}
+        checked.outline.forEach(visit);
+        if(!targets.length || !api || !await api.confirm(`Delete ${targets.length} selected plan elements and their children?`))return;
+        await removeTargets(targets,await projectSources());
+        offerUndo("Removed selected elements","");
+      }catch(error){message=String(error);entityError=message;}
+    });
+  }
+  async function removeFlagged() {
+    if (!api || !await api.confirm(`Remove ${flagCount} flagged elements from the project?`)) return;
+    try {
+      const before = await projectSources();
+      const targets: TypeScriptNode[] = [];
+      function visit(node:OutlineNode) {
+        if (flagMarksByKey[nodeKey(node)]?.colors.length) targets.push(node as TypeScriptNode);
+        else node.children.forEach(visit);
+      }
+      checked.outline.forEach(visit);
+      await removeTargets(targets,before); flags=[];flagSets=[newFlag([])];flagsOpen=false;
+      offerUndo("Removed flagged elements","");
+    } catch(error){message=String(error);flagError=message;}
+  }
+  let flagError=$state("");
+  function openDialog(el: HTMLDialogElement) { el.showModal(); }
   function openFlags() {
     if (!flagSets.length) flagSets = [newFlag([])];
-    flagsOpen = true;
+    flagError=""; searchOpen = false; flagsOpen = true;
   }
   /** Selects the next or previous flagged element in explorer order. */
   function stepToFlag(keys: string[], delta: 1 | -1) {
@@ -1348,12 +1649,36 @@
     if (node) void select(node, "scroll");
   }
 
-  /** Find / Replace in the file in the editor, in Code-mode. */
-  async function findInCode() {
-    if (!path) return;
-    view = "code";
-    await tick();
-    codeEditor?.find();
+  let searchOpen=$state(false);
+  function findInCode(){if(path){flagsOpen=false;searchOpen=true;}}
+  const searchDisk=new Map<string,{stamp:string,text:string}>();
+  async function searchSources(includeData:boolean): Promise<Record<string,string>> {
+    const project=editorProject!;
+    const names=[...new Set(["",...project.files.filter(f=>(includeData?/\.(ts|csv|json)$/i:/\.ts$/i).test(f)&&!/(^|\/)(recorded|node_modules|\.git)\//.test(f))])];
+    const entries=await Promise.all(names.map(async file=>{
+      const abs=absOf(file), buffer=others[abs];
+      if(file===activeFile)return [file,text];
+      if(buffer && buffer.text!==buffer.saved)return [file,buffer.text];
+      const meta=savedFiles.get(file);
+      const stamp=meta?.modified==null ? "" : meta.size+":"+meta.modified;
+      const cached=searchDisk.get(abs);
+      if(stamp && stamp===cached?.stamp)return [file,cached.text];
+      const content=await api!.readFile(abs);
+      if(stamp)searchDisk.set(abs,{stamp,text:content});
+      return [file,content];
+    }));
+    return Object.fromEntries(entries);
+  }
+  async function jumpMatch(m:Match){
+    await switchFile(m.file);
+    if(activeFile!==m.file)return;
+    view="code";await tick();codeEditor?.selectRange(m.from,m.to);
+  }
+  async function replaceFile(file:string,before:string,after:string){
+    await switchFile(file);await tick();
+    if(file!==activeFile || text!==before)throw new Error("The file changed. Search again.");
+    if((!file||file.endsWith(".ts")) && typescriptOutline(after,file).diagnostics.length)throw new Error("Replacement produces invalid TypeScript.");
+    await showEdit(after,null);
   }
 
   async function nextProblem() {
@@ -1371,16 +1696,17 @@
 
   const commands = $derived<Command[]>([
     { id: "ask-ai", title: "Open agent chat", run: () => (assistantOpen = true) },
-    ...(path ? [{ id: "find-replace", title: "Find / Replace", hint: "in the file in the editor", keys: `${mod}⇧F`, run: findInCode }] : []),
+    ...(path ? [{ id: "find-replace", title: "Find / Replace", hint: "across the project", keys: `${mod}⇧F`, run: findInCode }] : []),
     ...(path && isTypeScript(path) && textView ? [{ id: "definition", title: "Go to Definition", keys: "F12", run: () => codeEditor?.goToDefinition() }] : []),
     { id: "flag-plan", title: "Flag elements", hint: "highlight what matches a pattern in the plan explorer", run: openFlags },
-    { id: "validate", title: "Validate", hint: "run every flow once and show each request", keys: `${mod}↵`, run: () => start(true) },
+    { id: "validate", title: "Validate", hint: "run the selected flows once and show each request", keys: `${mod}↵`, run: () => start(true) },
     ...(path ? [{ id: "validation-window", title: "Show validation window", hint: "the requests of the last validation, without starting one", run: openValidation }] : []),
     { id: "run", title: "Run", hint: "start the load of a test", keys: `${mod}R`, run: runPressed },
     { id: "stop", title: "Stop", keys: `${mod}.`, run: stop },
     { id: "save", title: "Save", hint: "the file in the editor", keys: `${mod}S`, run: saveCurrent },
     { id: "open", title: "Open plan…", keys: `${mod}O`, run: open },
     { id: "open-folder", title: "Open project folder…", hint: "a folder with breaktest.config.ts", run: openFolder },
+    ...(plan ? [{ id: "enable-editor-support", title: "Enable editor support", hint: "TypeScript declarations for Cursor and other editors", run: enableEditorSupport }] : []),
     { id: "new-project", title: "New project…", hint: "a folder with breaktest.config.ts", run: newPlan },
     { id: "new-single-file", title: "New single-file plan (.ts)…", run: newSingleFilePlan },
     { id: "import-har", title: "Import HAR…", hint: "create a plan from a recording", keys: `${mod}I`, run: () => (importing = true) },
@@ -1402,7 +1728,10 @@
   function keydown(event: KeyboardEvent) {
     // A key can come from something that is no element (the window, the document).
     const origin = event.target instanceof Element ? event.target : null;
-    if (origin?.closest(".agent-chat")) return;
+    if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase()==="f" && !origin?.closest("dialog, .cm-editor")) {
+      if(path){event.preventDefault();findInCode();} return;
+    }
+    if (origin?.closest(".agent-chat, dialog")) return;
     const command = event.metaKey || event.ctrlKey;
     const typing = !!origin?.closest("input, select, textarea, .cm-editor, .dropdown");
     if (command) {
@@ -1411,7 +1740,7 @@
       if (event.shiftKey && event.key.toLowerCase() === "i") { event.preventDefault(); runMenu("import-jmx"); return; }
       if (event.altKey && event.code === "KeyS") { event.preventDefault(); runMenu("save-all"); return; }
       const actions: Record<string, string> = { s: "save", o: "open-plan", i: "import-har", k: "palette", p: "palette", e: "toggle-mode", r: "run", ".": "stop", Enter: "validate" };
-      if (event.key.toLowerCase() === "t" && !event.shiftKey && !event.altKey) { if (typing) return; event.preventDefault(); if (selected?.path[0] === "@ts") message = TS_DISABLE; return; }
+      if (event.key.toLowerCase() === "t" && !event.shiftKey && !event.altKey) { if (typing) return; event.preventDefault(); if (selected?.path[0] === "@ts") void toggleStep(selected); return; }
       const action = actions[event.key];
       if (action) {
         event.preventDefault();
@@ -1437,7 +1766,9 @@
       for (const line of eventLogLines(event)) appendRunLog(line);
       if (event.type === "engine") engineInfo = `${event.path} · PID ${event.pid}`;
       else if (runMode === "validate") queueValidation(event);
-      else if (event.type === "tick") ticks.push(event);
+      else if(event.type==="runClock") runStartMs=event.startMs;
+      else if(event.type==="rawPoints") collectPoints(event.rows);
+      else if (event.type === "tick") addTick(event);
       else if (event.type === "summary") summary = event;
     });
     api.onLog(appendRunLog);
@@ -1457,7 +1788,22 @@
     if (initial && /\.har$/i.test(initial)) {
       importFrom = initial;
       importing = true;
-    } else if (initial) await openPath(initial);
+    } else if (initial) {
+      try {
+        const resume = isDesktop ? await invoke<{file:string; text:string; dirtyFiles:Record<string,string>} | null>("initial_editor") : null;
+        await openPath(initial);
+        if (resume && plan) {
+          for (const [file, buffer] of Object.entries({...resume.dirtyFiles,[resume.file]:resume.text})) {
+            const relative = fileOf(file);
+            if (relative === null || (relative && !savedFiles.has(relative))) throw new Error("Could not restore editor file " + file);
+            await switchFile(relative);
+            changed(buffer);
+          }
+          await switchFile(fileOf(resume.file)!);
+          clearTimeout(checkTimer); await recheck();
+        }
+      } catch(error) { message=String(error); }
+    }
   });
 </script>
 
@@ -1472,15 +1818,20 @@
       <span class="dim file" title={fileName}>{checked.outline.find((n) => n.kind === "flow" && activeFile !== "" && (n.file ?? "") === activeFile)?.label ?? fileName}{dirty ? " •" : ""}</span>
     {/if}
     <span class="spacer"></span>
-    {#if path}
+    {#if path && runScreen}
+      <strong>{running ? "Running" : "Run results"} · {runName}</strong>
+      {#if running}<button onclick={stop} disabled={stopping}>{stopping ? "Finishing active requests…" : "Stop"}</button>{/if}
+      <button onclick={()=>runScreen=false}>Back to plan</button>
+    {:else if path}
+      {#if runName}<button onclick={()=>runScreen=true}>Run results</button>{/if}
+      <button onclick={openFlags}>⚑ Flags{flagCount ? ` · ${flagCount}` : ""}</button>
       <button class:on={assistantOpen} onclick={() => assistantOpen = !assistantOpen}>Chat</button>
       <div class="modes" role="tablist">
         <button class:on={view === "ui"} onclick={() => (view = "ui")} role="tab" aria-selected={view === "ui"}>UI</button>
         <button class:on={view === "code"} onclick={() => (view = "code")} role="tab" aria-selected={view === "code"}>Code</button>
       </div>
-      <div class="joined">
-        <button onclick={() => start(true)} disabled={running} title="Runs every flow once and shows each request in the validation window">Validate <kbd>{mod}↵</kbd></button>
-        <button class="joined-end" class:on={validationOpen && !validationDetached} aria-pressed={validationOpen && !validationDetached} onclick={toggleValidation} title={validationDetached ? "Bring the validation window to the front" : "Show or hide the validation window, without starting a validation"}>Results{#if validation.running}<span class="dim" aria-label="running"> ◌</span>{:else if validation.failed}<span class="bad" aria-label={`${validation.failed} failed`}> ✕ {validation.failed}</span>{:else if validation.run && validation.stopped}<span class="dim" aria-label="stopped"> ■</span>{:else if validation.run && validation.exitCode === 0}<span class="ok" aria-label="passed"> ✓</span>{/if}</button>
+      <div class="validation-actions">
+        <button onclick={() => start(true)} title="Start validation with the last selected target">Validate <kbd>{mod}↵</kbd></button>
       </div>
       {#if running}
         <button onclick={stop} disabled={stopping}>{stopping ? "Finishing…" : "Stop"} <kbd>{mod}.</kbd></button>
@@ -1497,22 +1848,10 @@
         </div>
       {/if}
     {/if}
-    <button class="ghost theme" onclick={nextTheme} title="Appearance: {theme === "system" ? "follows the system" : theme}. Click to change.">{theme === "light" ? "☀" : theme === "dark" ? "☾" : "◐"}</button>
+    <button class="ghost" onclick={openSettings}>Settings</button>
     <button class="ghost" onclick={() => (palette = true)} title="Command palette"><kbd>{mod}K</kbd></button>
   </header>
 
-  {#if path}
-    <div class="run-settings">
-      <button class:on={flagsOpen} onclick={() => (flagsOpen ? (flagsOpen = false) : openFlags())} title="Highlight elements that match a pattern in the plan explorer">⚑ Flags{flagCount ? ` · ${flagCount}` : ""}</button>
-      <span title={engineInfo || "Validate and Run launch the standalone bt process"}>{isPreview ? "Preview engine (simulated)" : engineInfo || "Standalone bt engine"}</span>
-      <span class="spacer"></span>
-      <label class="run-error">Run on error <Dropdown aria-label="On error during a load run" bind:value={onError} disabled={running} unset={onError === "plan"} title="What a user does after a failed request in a load run" options={[{ value: "plan", label: "as each flow says" }, { value: "continue", label: "continue" }, { value: "stop", label: "end the iteration" }, { value: "stopUser", label: "stop the user" }, { value: "stopTest", label: "stop the test" }]} /></label>
-      {#if lastSummary?.csv?.error}<span class="bad" title={lastSummary.csv.error}>CSV incomplete: {lastSummary.csv.error}</span>{:else if lastSummary?.csv?.rows !== undefined}<span>{lastSummary.csv.rows} CSV rows saved</span>{/if}
-      <button onclick={chooseCsv} disabled={running}>CSV results…</button>
-      <span class="csv-path" title={csv ?? "CSV output is off"}>{csv ?? "Off"}</span>
-      {#if csv}<button class="ghost" disabled={running} onclick={() => csv = null} aria-label="Disable CSV output">×</button>{/if}
-    </div>
-  {/if}
   {#if path === null}
     <main class="welcome">
       <Backdrop />
@@ -1550,21 +1889,21 @@
       {#if message}<p class="bad" role="alert">{message}</p>{/if}
     </main>
   {:else}
-    <Workspace bind:this={workspace} showChat={assistantOpen}>
+    <div class="workspace-shell" hidden={runScreen}><Workspace bind:this={workspace} showChat={assistantOpen}>
       {#snippet outline()}
-        {#if flagsOpen}<FlagPanel bind:sets={flagSets} results={flagResults} selectedKey={selected ? nodeKey(selected) : null} kinds={flagKinds} manual={flags.length} onStep={stepToFlag} onClearManual={() => (flags = [])} onClose={() => (flagsOpen = false)} />{/if}
-        {#key plan}<Outline bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onNew={newPlan} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
+        {#key plan}<Outline onEntity={(section)=>{entitySection=section;entityName="";entityError="";}} bind:this={outlineView} onUndo={undoFromExplorer} nodes={tree} onRemove={removeItem} onRemoveMany={removeSelected} onDuplicate={duplicateItem} onExtract={extractItem} {scriptActions} onDefaultProfile={makeDefaultProfile} selected={outlineSelected ?? (selected ? nodeKey(selected) : "")} onSelect={(node) => select(node, "scroll")} onMove={move} onAdd={add} onCsv={addProfileCsv} remembered={lastShown} flags={flagMarksByKey} onToggleFlag={(node)=>{const key=nodeKey(node);flags=flags.includes(key)?flags.filter(f=>f!==key):[...flags,key];}} current={outlineCurrent()} />{/key}
         {#if checked.outline.length === 0}<p class="dim pad">The outline appears when the plan can be read.</p>{/if}
       {/snippet}
       {#snippet editor()}
         <div class="pane" class:hidden={!textView}>
-          <Editor bind:this={codeEditor} {text} file={path ?? ""} diagnostics={activeDiagnostics} onChange={(next) => { pendingLine = null; changed(next); }} project={editorProject} />
+          <Editor bind:this={codeEditor} {text} file={path ?? ""} diagnostics={activeDiagnostics} onPointerEdit={()=>{pendingLine=null;}} onChange={(next) => { pendingLine = null; changed(next); }} project={editorProject} />
         </div>
         {#if !textView}<div class="pane"><TypeScriptInspector node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} onEdit={changed} api={api!} planPath={plan!} outline={checked.outline} validationSamples={validation.samples} validationStale={validation.stale} config={configText} folder={base} files={projectFileList} onOpenFile={(file) => void openProjectFile(file)} onFilesChanged={() => void refreshFiles()} /></div>{/if}
       {/snippet}
-      {#snippet chat()}<Assistant path={plan!} preview={!isDesktop} sync={syncAgent} onClose={()=>assistantOpen=false} onUndo={lastAgentEdit?.after===text ? ()=>{changed(lastAgentEdit!.before);lastAgentEdit=null;} : undefined} />{/snippet}
-      {#snippet results()}<Results {api} {plan} onNavigate={navigateSample} onRequestEdit={editRequest} mode={dockMode} pending={NONE} phase="" running={running && runMode === "run"} samples={NONE} {ticks} {summary} {logs} {exitCode} />{/snippet}
-    </Workspace>
+      {#snippet chat()}<Assistant path={plan!} preview={!isDesktop} sync={syncAgent} onClose={()=>assistantOpen=false} undoTurn={undoChatTurn} />{/snippet}
+      {#snippet results()}{#if !runScreen}<Results {api} {plan} onNavigate={navigateSample} onRequestEdit={editRequest} mode={dockMode} pending={NONE} phase="" running={running && runMode === "run"} samples={NONE} {runStartMs} {rawPoints} {runErrors} {ticks} {summary} {logs} {exitCode} />{/if}{/snippet}
+    </Workspace></div>
+    {#if runScreen}<main class="run-screen" aria-label="Test results"><Results {api} {plan} onNavigate={navigateSample} onRequestEdit={editRequest} mode="run" pending={NONE} phase="" running={running && runMode === "run"} samples={NONE} {runStartMs} {rawPoints} {runErrors} {ticks} {summary} {logs} {exitCode} /></main>{/if}
     <footer class="status">
       <button class="ghost" onclick={nextProblem} disabled={checked.diagnostics.length === 0}>
         {#if errors.length}<span class="bad">✕ {errors.length}</span>{/if}
@@ -1579,12 +1918,53 @@
   {/if}
 </div>
 
+{#if settingsOpen}
+  <dialog class="preferences" aria-label="Studio settings" use:openDialog oncancel={()=>settingsOpen=false}>
+    <h2>Studio settings</h2>
+    <label>Default project directory <input bind:value={directory} placeholder="System default" /></label>
+    <button onclick={async()=>{const folder=await api?.pickFolder(directory || undefined); if(folder)directory=folder;}}>Browse…</button>
+    <label>Appearance <select bind:value={appearance}><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+    <label>Default HTTP proxy <input bind:value={proxy} placeholder="http://localhost:8080" /></label>
+    {#if settingsError}<p role="alert">{settingsError}</p>{/if}
+    {#if path}<fieldset><legend>Current run options</legend>      <label class="run-error">Run on error <Dropdown aria-label="On error during a load run" bind:value={onError} disabled={running} unset={onError === "plan"} title="What a user does after a failed request in a load run" options={[{ value: "plan", label: "as each flow says" }, { value: "continue", label: "continue" }, { value: "stop", label: "end the iteration" }, { value: "stopUser", label: "stop the user" }, { value: "stopTest", label: "stop the test" }]} /></label>
+      {#if lastSummary?.csv?.error}<span class="bad" title={lastSummary.csv.error}>CSV incomplete: {lastSummary.csv.error}</span>{:else if lastSummary?.csv?.rows !== undefined}<span>{lastSummary.csv.rows} CSV rows saved</span>{/if}
+      <button onclick={chooseCsv} disabled={running}>CSV results…</button>
+      <span class="csv-path" title={csv ?? "CSV output is off"}>{csv ?? "Off"}</span>
+      {#if csv}<button class="ghost" disabled={running} onclick={() => csv = null} aria-label="Disable CSV output">×</button>{/if}
+</fieldset>{/if}
+    <div class="actions"><button onclick={()=>settingsOpen=false}>Cancel</button><button class="primary" onclick={saveSettings}>Save settings</button></div>
+  </dialog>
+{/if}
+{#if entitySection}
+  <dialog class="preferences" use:openDialog oncancel={()=>{entitySection=null;entityError="";}}>
+    <h2>Add to {entitySection}</h2>
+    <form onsubmit={(e)=>{e.preventDefault();void submitEntity();}}>
+      <label>Name <input bind:value={entityName} required /></label>
+      {#if entityError}<p role="alert">{entityError}</p>{/if}
+      <div class="actions"><button type="button" onclick={()=>{entitySection=null;entityError="";}}>Cancel</button><button class="primary" disabled={creatingEntity}>Create</button></div>
+    </form>
+  </dialog>
+{:else if entityError}
+  <dialog class="preferences" use:openDialog oncancel={()=>entityError=""}><p role="alert">{entityError}</p><button onclick={()=>entityError=""}>Close</button></dialog>
+{/if}
+{#if path && (flagsOpen || searchOpen)}
+  <dialog class="project-tools" use:openDialog oncancel={()=>{flagsOpen=false;searchOpen=false;}}>
+    <nav aria-label="Project tools">
+      <button class:on={flagsOpen} onclick={openFlags}>Flag</button>
+      <button class:on={searchOpen} onclick={findInCode}>Search / Replace</button>
+    </nav>
+        {#if searchOpen}<ProjectSearch {revision} main={plan?.split("/").at(-1) ?? "breaktest.config.ts"} read={searchSources} jump={jumpMatch} apply={replaceFile} close={()=>searchOpen=false}/>{/if}
+        {#if flagsOpen}<FlagPanel count={flagCount} onRemoveFlagged={removeFlagged} bind:sets={flagSets} results={flagResults} selectedKey={selected ? nodeKey(selected) : null} kinds={flagKinds} manual={flags.length} onStep={stepToFlag} onClearManual={() => (flags = [])} onClose={() => (flagsOpen = false)} />{/if}
+    {#if flagsOpen && flagError}<p role="alert">{flagError}</p>{/if}
+  </dialog>
+{/if}
+
 {#if validationOpen && !validationDetached && path}
   <ValidationPanel onClose={closeValidation}>
     <ValidationView bind:this={validationView} state={validation} api={api ?? null} send={handleCommand} initialPick={pickIn(validation, validationPick)} onRequestEdit={editFromPanel}>
       {#snippet controls()}
         <span title={canDetach ? "Move the validation into a window of its own" : "A window of its own needs the desktop app: the browser preview has only this panel"}><button onclick={detach} disabled={!canDetach}>Detach</button></span>
-        <button class="ghost" onclick={closeValidation} aria-label="Hide the validation window" title="Hide (Esc). A validation goes on; Results in the top bar shows it again.">×</button>
+        <button class="ghost" onclick={closeValidation} aria-label="Hide the validation window" title="Hide (Esc). The command palette can reopen the validation window.">×</button>
       {/snippet}
     </ValidationView>
   </ValidationPanel>
@@ -1767,6 +2147,10 @@
 {/if}
 
 <style>
+  .project-tools { width: min(580px, 90vw); max-height: 80vh; padding: 16px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; }
+  .project-tools::backdrop { background: #0007; }
+  .project-tools nav { display: flex; gap: 6px; margin-bottom: 14px; }
+
   .app {
     height: 100%;
     display: grid;
@@ -1774,22 +2158,23 @@
     grid-template-rows: 44px minmax(0, 1fr) 26px;
   }
 
-  .app.has-plan { grid-template-rows: 44px 34px minmax(0, 1fr) 26px; }
-  .run-settings { display: flex; align-items: center; gap: 8px; padding: 0 12px; border-bottom: 1px solid var(--line); font-size: 11px; min-width: 0; }
-  .run-settings > span:first-child, .csv-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40%; }
-  .run-settings button, .run-settings :global(.dropdown) { font-size: 11px; padding: 2px 6px; }
-  .run-settings button.on { background: var(--select); border-color: var(--accent); }
+  .workspace-shell { display:contents }
+  .workspace-shell[hidden] { display:none }
+  .run-screen { min-height:0; overflow:auto; background:var(--panel) }
+  .preferences { width:min(440px,90vw); padding:20px; background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:10px }
+  .preferences label { display:grid; gap:5px; margin:12px 0 6px }
+  .preferences input,.preferences select { width:100%; box-sizing:border-box; padding:7px }
+  .preferences fieldset { margin:14px 0; border:1px solid var(--line) }
+  .preferences .actions { display:flex; justify-content:flex-end; gap:8px; margin-top:16px }
+  .preferences::backdrop { background:#0006 }
   .run-error { display: flex; align-items: center; gap: 6px; color: var(--dim); }
-  .joined { display: flex; }
+  .validation-actions { display: inline-flex; align-items: stretch; gap: 4px; flex-shrink: 0; }
+  .validation-actions button { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
   .run-picker { position: relative; }
   .run-picker .menu-backdrop { position: fixed; inset: 0; z-index: 199; background: transparent; }
   .run-menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 200; display: flex; flex-direction: column; min-width: 200px; padding: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 30px #0006; }
   .run-menu button { justify-content: space-between; gap: 16px; border: 0; padding: 6px 10px; }
   .run-menu .dim { color: var(--dim); font-size: 11px; }
-  .joined button { border-radius: 6px 0 0 6px; }
-  .joined button.joined-end { border-radius: 0 6px 6px 0; border-left: 0; }
-  .joined button.on { background: var(--select); }
-  .joined :global(.dropdown.joined-end) { border-radius: 0 6px 6px 0; border-left: 0; background: var(--raised); font-size: 12px; padding-top: 4px; padding-bottom: 4px; }
 
   .bar {
     grid-column: 1 / -1;
@@ -1801,10 +2186,7 @@
     background: var(--panel);
   }
 
-  .theme {
-    font-size: 15px;
-    padding: 2px 6px;
-  }
+
 
   .product {
     letter-spacing: 0.01em;

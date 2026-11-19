@@ -129,7 +129,16 @@ fn parallel_http2_uses_one_connection_and_is_not_limited_to_h1_slots() {
         });}
     }));
     let url=format!("https://localhost:{}",rx.recv().unwrap());let body="const branches=[];\nfor(let n=0;n<8;n++) branches.push(()=>vu.get('/',{name:`h${n}`}));\nawait vu.parallel(branches,{concurrency:8});";
-    let result=run(&plan(&url,json!({"maxConnectionsPerHost":2}),body));assert_eq!(result.errors(),0,"{result}");assert_eq!(connections.load(Ordering::Relaxed),1);assert!(peak.load(Ordering::Relaxed)>2);
+    for (http, warm_up) in [(json!({}), true), (json!({}), false), (json!({"maxConnectionsPerHost":2}), false)] {
+        let before = connections.load(Ordering::Relaxed);
+        peak.store(0, Ordering::Relaxed);
+        let script = if warm_up { format!("await vu.get('/warmup');\n{body}") } else { body.to_owned() };
+        let result = run(&plan(&url, http, &script));
+        assert_eq!(result.errors(), 0, "{result}");
+        assert_eq!(result.requests(), if warm_up { 9 } else { 8 });
+        assert_eq!(connections.load(Ordering::Relaxed) - before, 1);
+        assert!(peak.load(Ordering::Relaxed) > 2, "HTTP/2 streams must overlap");
+    }
     // Pool publication must not make the first multiplexed response look reused.
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     tokio::task::LocalSet::new().block_on(&runtime, async {

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { typescriptOutline, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, moveTypeScriptStep, extractTypeScriptTransaction, nodeFrom, nodeNear } from "../src/lib/typescript-plan.ts";
-import { accepts, canRemove, canDuplicate, canInsert, movable, TS_DISABLE } from "../src/lib/outline-rules.ts";
+import { toggleTypeScriptStep, typescriptOutline, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, moveTypeScriptStep, extractTypeScriptTransaction, nodeFrom, nodeNear } from "../src/lib/typescript-plan.ts";
+import { accepts, canRemove, canDuplicate, canInsert, movable } from "../src/lib/outline-rules.ts";
 
 const source = `import { flow } from "breaktest";
 export default flow({ name: "Shop" }, async (vu) => {
@@ -124,7 +124,7 @@ test("adding refuses what code cannot take, and a kind TypeScript has no step fo
   assert.throws(() => addTypeScriptStep(source + "\n", source, pick(source, "Home"), "request", "after"), /changed/);
 });
 
-test("the explorer offers remove, duplicate and add for TypeScript steps, and no disable", () => {
+test("the explorer offers remove, duplicate and add for TypeScript steps", () => {
   const step = { kind: "request", path: ["@ts", "1", "0"] }, flow = { kind: "flow", path: ["@ts", "1"] };
   assert.ok(canRemove(step) && canDuplicate(step) && canInsert(step));
   assert.ok(canInsert({ kind: "transaction", path: ["@ts", "1", "2"] }));
@@ -134,7 +134,6 @@ test("the explorer offers remove, duplicate and add for TypeScript steps, and no
   for (const other of [{ kind: "file", path: ["@file"] }, { kind: "request", path: ["flows", "f", "steps", "0", "request"] }]) assert.ok(!canRemove(other) && !canDuplicate(other) && !canInsert(other) && !movable(other));
   assert.ok(!accepts(step, { kind: "transaction", path: ["flows", "f"] }, "inside"));
   // Disable has no TypeScript form: what Studio says instead.
-  assert.match(TS_DISABLE, /Remove it, or comment it out/);
 });
 
 const branchy = `import { flow } from "breaktest";
@@ -303,4 +302,44 @@ test("a transaction in an if is extracted from its place", () => {
   const { text } = extractTypeScriptTransaction(inIf, inIf, pick(inIf, "Pay now"));
   assert.equal(typescriptOutline(text).diagnostics.length, 0);
   assert.ok(text.includes("async function payNow(vu: VU) {\n    await vu.transaction(\"Pay now\", async () => {\n        await vu.get(\"/pay\");\n    });\n}") && text.includes("        await payNow(vu);\n"));
+});
+
+test("disabled containers retain their children and enable byte-for-byte", () => {
+  const original = source.replace('await vu.post', '// keep this comment\n        /* inner block */ await vu.post').replaceAll('\n', '\r\n');
+  const disabled = toggleTypeScriptStep(original, original, pick(original, "Checkout")).text;
+  const row = pick(disabled, "Checkout");
+  assert.equal(row.disabled, "step");
+  assert.equal(row.children[0].disabled, "child");
+  clean(disabled);
+  assert.equal(toggleTypeScriptStep(disabled, disabled, row).text, original);
+  assert.throws(() => toggleTypeScriptStep(source, source, pick(source, "Home")), /later step uses/);
+  assert.throws(() => toggleTypeScriptStep(source, source, pick(source, "GET \/a")), /expression/);
+});
+
+test("controller fields preserve code outside the header, validation rules use the request's quote and options",async()=>{
+ const {controlFields,editControlField,addTypeScriptResponseRule}=await import("../src/lib/typescript-plan.ts");
+ let code="export default flow({},async vu=>{if (true) {await vu.get('/x')} await vu.retry({times:2},async()=>{});});";
+ let row=nodes(code).find(n=>n.kind==="if");
+ assert.equal(controlFields(code,row)[0].value,"true");
+ code=editControlField(code,row,"Condition","vu.iteration > 0");
+ assert.match(code,/if \(vu.iteration > 0\)/);
+ row=nodes(code).find(n=>n.kind==="retry");
+ code=editControlField(code,row,"backoff","2");
+ assert.match(code,/times:2, backoff: 2/);
+ for(const options of ["",", { ...defaults }",", { ...defaults, check: { status: 200 } }"]){
+   const src="export default flow({},async vu=>{await vu.get('/x'"+options+")});";
+   const result=addTypeScriptResponseRule(src,src,pick(src,"GET /x"),{kind:"assert",value:{contains:"it's here"},label:"Body"}).text;
+   assert.ok(result.includes("contains: 'it\\'s here'"));clean(result);
+   if(options.includes("check:"))assert.match(result,/check: \[\{ status: 200 \},/);
+ }
+});
+
+test("explorer sampler and controller actions insert selectable steps in flows and parallel branches", () => {
+  for (const container of ["Shop", "Parallel"]) {
+    for (const kind of ["dummy", "repeat", "while", "forEach", "if", "retry", "background", "log", "set", "chance", "try", "scope", "stop"]) {
+      const edit = addTypeScriptStep(source, source, pick(source, container), kind, "inside");
+      clean(edit.text);
+      assert.ok(nodeFrom(typescriptOutline(edit.text).outline, "", edit.at, edit.kind), container + ": " + kind);
+    }
+  }
 });
