@@ -33,6 +33,30 @@ pub fn pg_micros(time: SystemTime) -> i64 {
     time.duration_since(UNIX_EPOCH).map(|d| d.as_micros() as i64).unwrap_or(0) - PG_EPOCH_US
 }
 
+/// Sample timestamp precision. COPY uses PostgreSQL microsecond units in both modes.
+#[derive(Clone, Copy, Default)]
+pub enum TimestampPrecision {
+    #[default]
+    Milliseconds,
+    Microseconds,
+}
+
+impl TimestampPrecision {
+    fn step_us(self) -> i64 {
+        match self {
+            Self::Milliseconds => 1000,
+            Self::Microseconds => 1,
+        }
+    }
+
+    fn time(self, at: SystemTime) -> i64 {
+        match self {
+            Self::Milliseconds => at.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64 * 1000 - PG_EPOCH_US,
+            Self::Microseconds => pg_micros(at),
+        }
+    }
+}
+
 fn int32(out: &mut Vec<u8>, value: i32) {
     out.extend_from_slice(&4i32.to_be_bytes());
     out.extend_from_slice(&value.to_be_bytes());
@@ -99,6 +123,7 @@ pub struct Rows {
     requests: Vec<u8>,
     transactions: Vec<u8>,
     errors: Vec<u8>,
+    precision: TimestampPrecision,
     /// Latest time handed out, so the promise "nothing older will follow" holds even if the
     /// wall clock steps back.
     clock: i64,
@@ -115,6 +140,10 @@ pub struct Chunk {
 
 impl Rows {
     pub fn new(config: &Config) -> Rows {
+        Self::with_precision(config, TimestampPrecision::default())
+    }
+
+    pub fn with_precision(config: &Config, precision: TimestampPrecision) -> Rows {
         Rows {
             run_id: config.run_id.clone().into_bytes(),
             location: config.location.clone().into_bytes(),
@@ -123,12 +152,13 @@ impl Rows {
             requests: Vec::new(),
             transactions: Vec::new(),
             errors: Vec::new(),
+            precision,
             clock: 0,
         }
     }
 
     fn time(&mut self, at: SystemTime) -> i64 {
-        self.clock = self.clock.max(pg_micros(at));
+        self.clock = self.clock.max(self.precision.time(at));
         self.clock
     }
 
@@ -207,10 +237,10 @@ impl Rows {
         int32(out, millis(elapsed));
     }
 
-    /// Hands over everything recorded so far. Rows recorded after this call carry a later
-    /// time than the returned `before_us`.
+    /// Hands over everything recorded so far. Future rows have a time at or after
+    /// the returned `before_us`.
     pub fn take(&mut self) -> Chunk {
-        let before_us = self.time(SystemTime::now()) + 1;
+        let before_us = self.time(SystemTime::now()) + self.precision.step_us();
         self.clock = before_us;
         Chunk { requests: std::mem::take(&mut self.requests), transactions: std::mem::take(&mut self.transactions), errors: std::mem::take(&mut self.errors), before_us }
     }
@@ -273,6 +303,7 @@ struct Lane {
     sequence: u64,
     /// Latest watermark the store acknowledged.
     watermark: i64,
+    precision: TimestampPrecision,
     totals: Totals,
 }
 
@@ -283,7 +314,7 @@ impl Lane {
 
     /// Registers with the store. Returns the highest sequence its last checkpoint covers.
     fn hello(&mut self) -> Result<u64, String> {
-        let body = serde_json::json!({ "source_clock_us": pg_micros(SystemTime::now()).max(self.watermark), "clock_contract": "sample-end-monotonic-v1" });
+        let body = serde_json::json!({ "source_clock_us": self.precision.time(SystemTime::now()).max(self.watermark), "clock_contract": "sample-end-monotonic-v1" });
         let response = self
             .agent
             .post(self.url("/hello"))
@@ -481,7 +512,11 @@ impl Writer {
     /// worker threads that will hand over rows. When the store stops accepting data, `stop`
     /// is set so the run ends instead of producing results that go nowhere.
     pub fn start(config: Config, workers: usize, stop: Arc<AtomicBool>) -> Result<Writer, String> {
-        let mut lane = Lane { agent: agent(), config, incarnation: String::new(), sequence: 0, watermark: i64::MIN, totals: Totals::default() };
+        Self::start_with_precision(config, workers, stop, TimestampPrecision::default())
+    }
+
+    pub fn start_with_precision(config: Config, workers: usize, stop: Arc<AtomicBool>, precision: TimestampPrecision) -> Result<Writer, String> {
+        let mut lane = Lane { agent: agent(), config, incarnation: String::new(), sequence: 0, watermark: i64::MIN, precision, totals: Totals::default() };
         lane.hello()?;
         let (sender, receiver) = channel();
         let failure = Arc::new(Mutex::new(None));
@@ -540,7 +575,7 @@ fn pump(lane: &mut Lane, receiver: Receiver<Message>, workers: usize) -> Result<
                 // `virtual_users`: time, run_id, location, node_name, active, started, finished.
                 users.extend_from_slice(&7i16.to_be_bytes());
                 // Never older than what the store was already told is complete.
-                int64(&mut users, pg_micros(at).max(lane.watermark));
+                int64(&mut users, lane.precision.time(at).max(lane.watermark));
                 text(&mut users, lane.config.run_id.as_bytes());
                 text(&mut users, lane.config.location.as_bytes());
                 text(&mut users, lane.config.node_name.as_bytes());
@@ -558,7 +593,7 @@ fn pump(lane: &mut Lane, receiver: Receiver<Message>, workers: usize) -> Result<
         // Complete up to the earliest promise of the workers still running. At the very end
         // everything is complete up to now.
         let running: Vec<Option<i64>> = promised.iter().zip(&finished).filter(|(_, done)| !**done).map(|(p, _)| *p).collect();
-        let watermark = if !open || running.is_empty() { Some(pg_micros(SystemTime::now())) } else { running.into_iter().min().flatten() };
+        let watermark = if !open || running.is_empty() { Some(lane.precision.time(SystemTime::now())) } else { running.into_iter().min().flatten() };
         let parts = vec![
             ("requests_raw", std::mem::take(&mut requests)),
             ("requests_error", std::mem::take(&mut errors)),
@@ -644,7 +679,19 @@ mod tests {
         sample(&mut rows, "B");
         let later = i64::from_be_bytes(rows.requests[6..14].try_into().unwrap());
         assert!(later >= first.before_us, "a row after the hand-over must not be older than the promise");
+        assert_eq!(first.before_us % 1000, 0);
+        assert_eq!(later % 1000, 0);
         assert!(rows.take().before_us > first.before_us);
+    }
+
+    #[test]
+    fn copy_timestamps_use_the_tests_precision_without_changing_postgres_units() {
+        let end = UNIX_EPOCH + Duration::from_micros(PG_EPOCH_US as u64 + 123_456);
+        for (precision, expected) in [(TimestampPrecision::Milliseconds, 123_000i64), (TimestampPrecision::Microseconds, 123_456)] {
+            let mut rows = Rows::with_precision(&config(), precision);
+            rows.transaction(end, "Pay", true, 0, 0, Duration::ZERO);
+            assert_eq!(&rows.transactions[6..14], &expected.to_be_bytes());
+        }
     }
 
     #[test]

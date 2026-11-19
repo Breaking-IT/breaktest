@@ -425,6 +425,7 @@ impl Recorder {
 
 /// The merged results of a run.
 pub struct Summary {
+    pub metrics_precision: MetricsPrecision,
     pub entries: IndexMap<(Kind, String), Stats>,
     /// Script/lifecycle failures, separate from actual HTTP samples.
     pub script_errors: u64,
@@ -467,6 +468,7 @@ impl Summary {
             .collect();
         serde_json::json!({
             "type": "summary",
+            "metricsPrecision": self.metrics_precision,
             "seconds": seconds,
             "requests": self.requests(),
             "errors": self.errors(),
@@ -642,7 +644,7 @@ mod timing_tests {
         assert_eq!(stats.mean_ms(), live_sum as f64 / 4.0 / 1000.0);
         assert_eq!(stats.times.min(), 0); // no network operation must remain zero
         assert!(stats.times.value_at_quantile(0.99) * scale < 66_000); // never includes the 1s overhead
-        let summary = Summary { script_errors: 0, interrupted: 0, entries: first.entries, elapsed: Duration::from_secs(5), dropped_arrivals: 7,
+        let summary = Summary { metrics_precision: precision, script_errors: 0, interrupted: 0, entries: first.entries, elapsed: Duration::from_secs(5), dropped_arrivals: 7,
             time_to_first_byte: None, startup_phases: vec![], written: None, csv_written: None };
         assert_eq!(summary.to_json()["droppedArrivals"], 7);
         let row = &summary.to_json()["rows"][0];

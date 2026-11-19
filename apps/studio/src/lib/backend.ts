@@ -79,11 +79,12 @@ export type Sample = {
 export type RawPoint = [endMs:number, durationUs:number, ok?:boolean];
 export type RunError = Sample & {endMs:number;connectMs?:number|null};
 export type TickRow = { points?:RawPoint[]; parent?:string|null; kind: string; name: string; count: number; errors: number; avgMs: number; minMs?: number; maxMs: number };
-export type Tick = { finished?:boolean; recentErrors?:RunError[]; droppedArrivals?: number; type: "tick"; seconds: number; users: number; requests: number; errors: number; rows: TickRow[] };
+export type MetricsPrecision = "milliseconds" | "microseconds";
+export type Tick = { metricsPrecision?:MetricsPrecision; finished?:boolean; recentErrors?:RunError[]; droppedArrivals?: number; type: "tick"; seconds: number; users: number; requests: number; errors: number; rows: TickRow[] };
 export type SummaryRow = { kind: string; name: string; count: number; errors: number; avgMs: number; p50Ms: number; p95Ms: number; p99Ms: number; maxMs: number; perSecond: number; reasons: Record<string, number> };
-export type Summary = { droppedArrivals?: number; scriptErrors?: number; /** Requests cut off because the test ended: neither samples nor failures. */ interrupted?: number; type: "summary"; seconds: number; requests: number; errors: number; rows: SummaryRow[]; startupMs: number | null; csv?: { rows?: number; error?: string } | null };
+export type Summary = { metricsPrecision?: MetricsPrecision; droppedArrivals?: number; scriptErrors?: number; /** Requests cut off because the test ended: neither samples nor failures. */ interrupted?: number; type: "summary"; seconds: number; requests: number; errors: number; rows: SummaryRow[]; startupMs: number | null; csv?: { rows?: number; error?: string } | null };
 export type RawRows = Pick<TickRow,"kind"|"name"|"parent"|"points">[];
-export type EngineEvent = {type:"rawPoints";rows:RawRows} | {type:"runClock";startMs:number} | { type: "diagnostic"; severity: "error"; name: string; message: string; sourcePath?: string[] | null } | { type: "phase"; message: string } | { type: "requestStart"; name: string } | Sample | Tick | Summary | { type: "engine"; path: string; pid: number } | { type: "flow"; name: string };
+export type EngineEvent = {type:"rawPoints";rows:RawRows} | {type:"runClock";startMs:number;metricsPrecision?:MetricsPrecision} | { type: "diagnostic"; severity: "error"; name: string; message: string; sourcePath?: string[] | null } | { type: "phase"; message: string } | { type: "requestStart"; name: string } | Sample | Tick | Summary | { type: "engine"; path: string; pid: number } | { type: "flow"; name: string };
 
 export type HarAnalysis = { requests: number; hosts: [string, number][]; uploads: string[]; explicitTransactions: boolean };
 export type HarDelay = { mode: "asRecorded"; percent: number } | { mode: "fixed"; ms: number } | { mode: "random" | "gaussian"; minMs: number; maxMs: number } | { mode: "none" };

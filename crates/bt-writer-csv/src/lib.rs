@@ -11,8 +11,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const HEADER: &str = "end_time_unix_us,kind,name,transaction,success,response_code,elapsed_us,latency_us,connect_us,sent_bytes,received_bytes,error\r\n";
 pub const HEADER_WITH_ATTEMPT: &str = "end_time_unix_us,kind,name,transaction,success,response_code,elapsed_us,latency_us,connect_us,sent_bytes,received_bytes,error,attempt\r\n";
-const HEADER_MS: &str = "end_time_unix_us,kind,name,transaction,success,response_code,elapsed_ms,latency_ms,connect_ms,sent_bytes,received_bytes,error\r\n";
-const HEADER_MS_WITH_ATTEMPT: &str = "end_time_unix_us,kind,name,transaction,success,response_code,elapsed_ms,latency_ms,connect_ms,sent_bytes,received_bytes,error,attempt\r\n";
+const HEADER_MS: &str = "end_time_unix_ms,kind,name,transaction,success,response_code,elapsed_ms,latency_ms,connect_ms,sent_bytes,received_bytes,error\r\n";
+const HEADER_MS_WITH_ATTEMPT: &str = "end_time_unix_ms,kind,name,transaction,success,response_code,elapsed_ms,latency_ms,connect_ms,sent_bytes,received_bytes,error,attempt\r\n";
 const MAX_ROW_BYTES: usize = 64 * 1024;
 const QUEUED_ROWS: usize = 1024;
 
@@ -199,11 +199,7 @@ fn encode(row: &Row<'_>, attempt: bool, precision: Precision) -> Result<Vec<u8>,
         return Err("CSV row exceeds 64 KiB; results are incomplete".into());
     }
     let fields = [
-        row.end
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_micros()
-            .to_string(),
+        precision.duration(row.end.duration_since(UNIX_EPOCH).unwrap_or_default()).to_string(),
         row.kind.into(),
         row.name.into(),
         row.transaction.unwrap_or("").into(),

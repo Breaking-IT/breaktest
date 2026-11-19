@@ -110,6 +110,7 @@
   let stopping = $state(false);
   let forceStopping = $state(false);
   let rawPoints = $state.raw(new Map<string, import("./lib/backend").RawPoint[]>());
+  let runPrecision = $state<import("./lib/backend").MetricsPrecision>();
   let firstResponse = $state.raw<FirstResponse | null>(null);
   let runErrors = $state.raw<import("./lib/backend").RunError[]>([]);
   function addTick(event:Tick) {
@@ -1234,7 +1235,7 @@
     } else {
       runScreen = true; runName = test ?? ""; closeValidation();
       dockMode = "run";
-      cancelAnimationFrame(pointFrame); pointFrame=0; pendingPoints=[]; runStartMs=Date.now(); rawPoints=new Map(); firstResponse=null; runErrors=[]; ticks = [];
+      cancelAnimationFrame(pointFrame); pointFrame=0; pendingPoints=[]; runStartMs=Date.now(); runPrecision=undefined; rawPoints=new Map(); firstResponse=null; runErrors=[]; ticks = [];
       summary = null;
       logs = [];
       exitCode = undefined;
@@ -1821,7 +1822,7 @@
       for (const line of eventLogLines(event)) appendRunLog(line);
       if (event.type === "engine") engineInfo = `${event.path} · PID ${event.pid}`;
       else if (runMode === "validate") queueValidation(event);
-      else if(event.type==="runClock") runStartMs=event.startMs;
+      else if(event.type==="runClock") { runStartMs=event.startMs; runPrecision=event.metricsPrecision; }
       else if(event.type==="rawPoints") {
         firstResponse ??= firstRawResponse(event.rows, runStartMs);
         collectPoints(event.rows);
@@ -1959,9 +1960,9 @@
         {#if !textView}<div class="pane"><TypeScriptInspector onRenameProfile={renameSelectedProfile} node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} onEdit={(next)=>void showEdit(next,null,selected,selected ? nodeKey(selected) : "")} readFile={(file)=>editorProject!.read(file)} api={api!} planPath={plan!} outline={checked.outline} validationSamples={validation.samples} validationStale={validation.stale} config={configText} folder={base} files={projectFileList} onOpenFile={(file) => void openProjectFile(file)} onFilesChanged={() => void refreshFiles()} /></div>{/if}
       {/snippet}
       {#snippet chat()}<Assistant path={plan!} {defaultAgent} preview={!isDesktop} sync={syncAgent} onClose={()=>assistantOpen=false} undoTurn={undoChatTurn} />{/snippet}
-      {#snippet results()}{#if !runScreen}<Results {api} {plan} onNavigate={navigateSample} onRequestEdit={editRequest} mode={dockMode} pending={NONE} phase="" running={running && runMode === "run"} samples={NONE} {runStartMs} {firstResponse} {rawPoints} {runErrors} {ticks} {summary} {logs} {exitCode} />{/if}{/snippet}
+      {#snippet results()}{#if !runScreen}<Results {api} {plan} onNavigate={navigateSample} onRequestEdit={editRequest} mode={dockMode} pending={NONE} phase="" running={running && runMode === "run"} samples={NONE} {runStartMs} {runPrecision} {firstResponse} {rawPoints} {runErrors} {ticks} {summary} {logs} {exitCode} />{/if}{/snippet}
     </Workspace></div>
-    {#if runScreen}<main class="run-screen" aria-label="Test results"><Results {api} {plan} onNavigate={navigateSample} onRequestEdit={editRequest} mode="run" pending={NONE} phase="" running={running && runMode === "run"} samples={NONE} {runStartMs} {firstResponse} {rawPoints} {runErrors} {ticks} {summary} {logs} {exitCode} /></main>{/if}
+    {#if runScreen}<main class="run-screen" aria-label="Test results"><Results {api} {plan} onNavigate={navigateSample} onRequestEdit={editRequest} mode="run" pending={NONE} phase="" running={running && runMode === "run"} samples={NONE} {runStartMs} {runPrecision} {firstResponse} {rawPoints} {runErrors} {ticks} {summary} {logs} {exitCode} /></main>{/if}
     <footer class="status">
       <button class="ghost" onclick={nextProblem} disabled={checked.diagnostics.length === 0}>
         {#if errors.length}<span class="bad">✕ {errors.length}</span>{/if}

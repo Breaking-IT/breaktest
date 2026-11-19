@@ -166,13 +166,17 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
     let run_started = started;
     let start_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
     if options.events && !options.validate && std::env::var_os("BT_STUDIO_RUN_DETAILS").is_some() {
-        println!("{}", serde_json::json!({"type":"runClock","startMs":start_ms}));
+        println!("{}", serde_json::json!({"type":"runClock","startMs":start_ms,"metricsPrecision":precision}));
     }
     let test_name = test_name.clone();
     let plans: Vec<Vec<Task>> = plans.into_iter().filter(|tasks| !tasks.is_empty()).collect();
     // Registering with the store first means a wrong URL or token stops the run before any load.
+    let timestamp_precision = match precision {
+        MetricsPrecision::Milliseconds => bt_writer_db::TimestampPrecision::Milliseconds,
+        MetricsPrecision::Microseconds => bt_writer_db::TimestampPrecision::Microseconds,
+    };
     let writer = match &options.writer {
-        Some(config) if !options.validate => Some((bt_writer_db::Writer::start(config.clone(), plans.len() + usize::from(!test.setup.is_empty() || !test.teardown.is_empty()), stop.clone())?, config.clone())),
+        Some(config) if !options.validate => Some((bt_writer_db::Writer::start_with_precision(config.clone(), plans.len() + usize::from(!test.setup.is_empty() || !test.teardown.is_empty()), stop.clone(), timestamp_precision)?, config.clone())),
         _ => None,
     };
     let csv_stdout = options.csv.as_deref() == Some(std::path::Path::new("-"));
@@ -194,7 +198,7 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
         recorder.borrow_mut().retry = program.retry;
         recorder.borrow_mut().json = options.events;
         recorder.borrow_mut().csv = csv.as_ref().map(|w| w.sender());
-        if let Some((_, config)) = &writer { recorder.borrow_mut().rows = Some(bt_writer_db::Rows::new(config)); }
+        if let Some((_, config)) = &writer { recorder.borrow_mut().rows = Some(bt_writer_db::Rows::with_precision(config, timestamp_precision)); }
         let scripts = checked.take().map(|engine| Rc::new(RefCell::new(engine)));
         let worker = Worker { script_stop: script_stop.clone(), run_stop: crate::exec::RunStop::new(stop.clone()), program: program.clone(), tls: tls.clone(), dns: Dns::default(), recorder: recorder.clone(), stop: stop.clone(), started, validate: options.validate, test: test_name.clone(), validation_test: validation_test.clone(), scripts, users: next_user.clone(), gates: None, alive: alive.clone() };
         let local = tokio::task::LocalSet::new();
@@ -209,7 +213,7 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
         .enumerate()
         .map(|(index, tasks)| {
             let csv_sink = csv.as_ref().map(|writer| writer.sender());
-            let sink = writer.as_ref().map(|(writer, config)| (writer.sender(), bt_writer_db::Rows::new(config)));
+            let sink = writer.as_ref().map(|(writer, config)| (writer.sender(), bt_writer_db::Rows::with_precision(config, timestamp_precision)));
             let script_stop = script_stop.clone();
             let (events, live_to) = (options.events, live_sender.clone());
             let (program, tls, progress, stop, test_name) = (program.clone(), tls.clone(), progress.clone(), stop.clone(), test_name.clone());
@@ -389,6 +393,7 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
                     "{}",
                     serde_json::json!({
                         "type": "tick",
+                        "metricsPrecision": precision,
                         "finished": finished,
                         "recentErrors": errors,
                         "seconds": run_started.elapsed().as_secs_f64(),
@@ -461,6 +466,7 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
     let written = writer.map(|(writer, _)| writer.finish());
     let csv_written = csv.map(|writer| writer.finish());
     Ok(Summary {
+        metrics_precision: precision,
         written,
         csv_written,
         entries: merged.entries,

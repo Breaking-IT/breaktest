@@ -12,7 +12,7 @@ pub struct LoadTest {
     /// Profile every flow of this test runs with. Defaults to the default profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
-    /// Precision of the stored load-run durations. Defaults to whole milliseconds.
+    /// Precision of load-run timestamps and duration metrics. Defaults to whole milliseconds.
     #[serde(default, skip_serializing_if = "MetricsPrecision::is_default")]
     pub metrics_precision: MetricsPrecision,
     /// `together` (default): every flow entry starts with the run. `sequence`: each starts

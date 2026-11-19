@@ -3,8 +3,8 @@
   import { untrack } from "svelte";
   import { niceStep, type Series, type Unit } from "./live-chart";
   import {dragTime,timeAxis,timeLabel,type TimeRange} from "./chart-time";
-  let {title,times,series,startMs,absolute,onTimeChange,zoom,anyZoom,onZoom,onZoomAll,onReset}:{
-    title:string; times:number[]; series:Series[]; startMs:number;absolute:boolean;onTimeChange:(v:boolean)=>void;
+  let {title,times,series,startMs,timingDecimals,absolute,onTimeChange,zoom,anyZoom,onZoom,onZoomAll,onReset}:{
+    title:string; times:number[]; series:Series[]; startMs:number;timingDecimals:number;absolute:boolean;onTimeChange:(v:boolean)=>void;
     zoom:TimeRange|null;anyZoom:boolean;onZoom:(r:TimeRange)=>void;onZoomAll:(r:TimeRange)=>void;onReset:()=>void;
   }=$props();
   const clip=$props.id();
@@ -84,14 +84,14 @@
     const result = new Map<Unit, number>();
     for (const u of units) {
       const max = rows.reduce((m,r) => r.unit === u && visible(r.name) ? Math.max(m,r.peak ?? 0) : m, 0);
-      result.set(u, Math.max((u === "VU" || u==="errors") ? 1 : 0, niceStep(max / 4)));
+      const minStep = u === "ms" ? 10 ** -timingDecimals : u === "VU" || u === "errors" ? 1 : 0;
+      result.set(u, Math.max(minStep, niceStep(max / 4)));
     }
     return result;
   });
   const x = (t:number) => left + (right-left)*(t-range[0])/(range[1]-range[0]);
   const y = (v:number,u:Unit) => bottom - (bottom-top)*v/(4*scales.get(u)!);
-  const metric = (value:number|null|undefined, unit:Unit) => value == null ? "—" : value.toLocaleString(undefined,{maximumFractionDigits:unit==="ms" ? 3 : 2});
-  const number = (v:number | null | undefined) => v == null ? "—" : v.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  const metric = (value:number|null|undefined, unit:Unit) => value == null ? "—" : value.toLocaleString(undefined,{maximumFractionDigits:unit==="ms" ? timingDecimals : 2});
   let pointer = $state<{x:number;y:number;cx:number;cy:number}|null>(null);
   function hover(event:PointerEvent) {
     const transform=(event.currentTarget as SVGSVGElement).getScreenCTM();
@@ -141,7 +141,7 @@
         {#each [0,1,2,3,4] as n}
           {@const value = n * scales.get(unit)!}
           {#if !i}<line x1={left} x2={right} y1={y(value,unit)} y2={y(value,unit)}/>{/if}
-          <text x={i ? right+5 : left-5} y={y(value,unit)+3} text-anchor={i ? "start" : "end"}>{number(value)}</text>
+          <text x={i ? right+5 : left-5} y={y(value,unit)+3} text-anchor={i ? "start" : "end"}>{metric(value,unit)}</text>
         {/each}
       {/each}
       {#each ticks as t}<text x={x(t.seconds)} y="177" text-anchor="middle">{t.label}</text>{/each}
@@ -168,7 +168,7 @@
       style:left={Math.max(4,Math.min(pointer.cx+12,innerWidth-tipWidth-6))+"px"}
       style:top={(pointer.cy+tipHeight+18<innerHeight ? pointer.cy+14 : Math.max(4,pointer.cy-tipHeight-12))+"px"}>
       <small>{timeLabel(hovered.at,startMs,absolute)}</small>
-      {#each hovered.shown as item}<div class:closest={item===hovered.closest}><span>{item.name}</span><span>{number(item.value)} {item.unit}</span></div>{/each}
+      {#each hovered.shown as item}<div class:closest={item===hovered.closest}><span>{item.name}</span><span>{metric(item.value,item.unit)} {item.unit}</span></div>{/each}
     </aside>{/if}</div>
     <div class="legend"><table><thead><tr><th>Series</th>{#if showMin}<th>Min{units.length===1 ? " ("+units[0]+")" : ""}</th>{/if}<th>Avg{units.length===1 ? " ("+units[0]+")" : ""}</th><th>Max{units.length===1 ? " ("+units[0]+")" : ""}</th></tr></thead><tbody>
       {#each rows as row (row.name)}

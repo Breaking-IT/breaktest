@@ -68,6 +68,15 @@ test("legend latency uses individual sample extrema and a count-weighted average
   }
 });
 
+test("millisecond charts round the weighted average after combining intervals", () => {
+  const ticks = [tick(1, 100, 1.49), tick(2, 10, 2.49)];
+  const millisecond = runSeries(ticks, 5, null, "milliseconds").charts[2].series[0];
+  assert.equal(millisecond.avg, 2);
+  assert.deepEqual(millisecond.values, [2]);
+  const microsecond = runSeries(ticks, 5, null, "microseconds").charts[2].series[0];
+  assert.ok(Math.abs(microsecond.avg! - (100 * 1.49 + 10 * 2.49) / 110) < 1e-9);
+});
+
 test("the first raw response previews latency until a request window replaces it", async () => {
   const { firstRawResponse } = await import("../src/lib/live-chart.ts");
   const preview = firstRawResponse([

@@ -1,7 +1,8 @@
-import type { RawRows, Tick } from "./backend.ts";
+import type { MetricsPrecision, RawRows, Tick } from "./backend.ts";
 
 export type Unit = "RPS" | "TPS" | "ms" | "VU" | "errors";
 export type Series = { name: string; unit: Unit; avg?: number | null; min?: number | null; max?: number | null; values: (number | null)[] };
+export const timingDigits = (precision: MetricsPrecision) => precision === "microseconds" ? 3 : 0;
 type Count = { count: number; totalMs: number; min: number; max: number };
 const empty = (): Count => ({count: 0, totalMs: 0, min: Infinity, max: 0});
 function include(stat: Count, row: Tick["rows"][number]) {
@@ -59,7 +60,8 @@ export function firstRawResponse(rows: RawRows, startMs: number): FirstResponse 
   return first;
 }
 
-export function runSeries(ticks: Tick[], granularity = 0, firstResponse: FirstResponse | null = null) {
+export function runSeries(ticks: Tick[], granularity = 0, firstResponse: FirstResponse | null = null, precision = ticks.at(-1)?.metricsPrecision) {
+  const timing = (ms: number) => precision === "milliseconds" ? Math.round(ms) : ms;
   const end = ticks.at(-1)?.seconds ?? 0;
   const metricNames = new Set<string>();
   if (!granularity) for (const tick of ticks) for (const row of tick.rows) metricNames.add(row.kind+"\0"+row.name);
@@ -109,13 +111,13 @@ export function runSeries(ticks: Tick[], granularity = 0, firstResponse: FirstRe
       total.max = Math.max(total.max, stat.max);
     }
     return {
-      min: Number.isFinite(total.min) ? total.min : null,
-      avg: total.count ? total.totalMs / total.count : null,
-      max: total.count ? total.max : null,
+      min: Number.isFinite(total.min) ? timing(total.min) : null,
+      avg: total.count ? timing(total.totalMs / total.count) : null,
+      max: total.count ? timing(total.max) : null,
       name: name ?? "Average response time", unit: "ms",
       values: buckets.map(b => {
         const s = name === undefined ? b : b[group].get(name);
-        return s?.count ? s.totalMs / s.count : null;
+        return s?.count ? timing(s.totalMs / s.count) : null;
       }),
     };
   };
@@ -125,9 +127,11 @@ export function runSeries(ticks: Tick[], granularity = 0, firstResponse: FirstRe
   // A worker can deliver an empty interval before its first response window is ready.
   const preview = requests.length === 0 ? firstResponse : null;
   const previewTimes = preview ? [preview.seconds] : undefined;
-  const response = (name?: string): Series => preview
-    ? { name: name ?? "Average response time", unit: "ms", min: preview.ms, avg: preview.ms, max: preview.ms, values: [preview.ms] }
-    : times(name);
+  const response = (name?: string): Series => {
+    if (!preview) return times(name);
+    const value = timing(preview.ms);
+    return { name: name ?? "Average response time", unit: "ms", min: value, avg: value, max: value, values: [value] };
+  };
   return { width, times: buckets.map(b => b.end), charts: [
     { title: "RPS vs response time", times: previewTimes, series: [preview ? { ...rates(), values: [null], avg: null } : rates(), response()] },
     { title: "Virtual users and errors", series: [users,{name:"Failed requests",unit:"errors" as Unit,values:buckets.map(b=>b.errors)}] },
