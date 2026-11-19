@@ -71,7 +71,6 @@
     visit(nodes); return result;
   });
   const selectedNode =$derived(flattened.find(node => key(node) === selected));
-  const outer = $derived(selectedNode && flattened.find(node => (node.file ?? "") === (selectedNode.file ?? "") && node.path.join("/") === selectedNode.path.slice(0, -1).join("/") && node.kind !== "flow"));
   let marked=$state<string[]>([]);
   let anchor="";
   const markedNodes=$derived(flattened.filter(node=>marked.includes(key(node))));
@@ -155,11 +154,6 @@
   /** Flag colours on elements in a list (and inside them): for a section or group heading. */
   const flagsIn = (items: OutlineNode[]) => [...new Set(items.flatMap((node) => [...(flags[key(node)]?.colors ?? []), ...(flags[key(node)]?.inside ?? [])]))];
   const isOpen = (node: OutlineNode, depth: number) => expanded[openKey(node)] ?? (depth === 0 && node.kind !== "folder");
-  function all(open: boolean) {
-    const next: Record<string, boolean> = {};
-    function visit(items: OutlineNode[]) { for (const node of items) { next[openKey(node)] = open; visit(node.children); } }
-    visit(displayed); for (const section of SECTIONS) next[`section:${section.id}`] = open; expanded = next;
-  }
   // Going to an element (palette, flags, search) reveals it, through collapsed ancestors, its
   // collapsed section and its group under Shared. Once per selection: collapsing the branch of
   // the selected element afterwards stays collapsed.
@@ -331,7 +325,6 @@
 
 <svelte:window onpointermove={movePointer} onpointerup={release} onpointercancel={cancel} onblur={cancel} onresize={() => menu = null} onkeydown={(event) => { if (event.key === "Escape") { cancel(); menu = null; } }} />
 
-<div class="tree-tools"><button class="ghost" onclick={(event) => context(event, selectedNode ?? null)}>Add…</button><button class="ghost" onclick={() => all(true)}>Expand all</button><button class="ghost" onclick={() => all(false)}>Collapse all</button><button class="ghost" disabled={!outer || !selectedNode || !current} title="Move out: move the selected step before its enclosing controller" aria-label="Move out of the enclosing controller" onclick={() => { if (selectedNode && outer) onMove(selectedNode, outer, "before"); }}>↑</button></div>
 <div class="outline-tree" role="tree" aria-multiselectable="true" tabindex="0" aria-label="Plan explorer" aria-activedescendant={rowAt.has(cursor) ? domId(cursor) : undefined} bind:this={treeElement} onkeydown={onTreeKey} onfocus={onTreeFocus} onfocusin={bounceFocus} oncontextmenu={(event) => context(event, null)}>
   {#each sections as section (section.id)}
     {@const open = expanded[`section:${section.id}`] ?? true}
@@ -428,7 +421,6 @@
   .add-menu button { justify-content: flex-start; border: 0; padding: 5px 8px; }
   .add-menu strong { padding: 4px 8px; }
   .add-menu :global(.dropdown) { max-width: 100%; }
-  .tree-tools { flex-wrap: wrap; }
   .outline-tree:focus { outline: none; }
   .outline-tree:focus-visible .item.selected, .outline-tree:focus-visible .section.cursor { outline: 1px solid var(--accent); outline-offset: -1px; }
   .section { display:flex; align-items:center; }
@@ -508,8 +500,6 @@
   .item { display: flex; align-items: center; min-height: 29px; }
   .disclosure, .spacer { width: 20px; flex: none; padding: 0; justify-content: center; }
   .disclosure { height: 24px; font-size: 16px; }
-  .tree-tools { display: flex; padding: 3px 8px 7px; gap: 4px; }
-  .tree-tools button { font-size: 11px; padding: 2px 5px; }
   .count { margin-left: auto; color: var(--dim); font-size: 10px; flex: none; }
   .section { display: flex; align-items: center; margin-top: 10px; border-top: 1px solid var(--line); padding-top: 4px; }
   .section-head { flex: 1; justify-content: flex-start; gap: 6px; padding: 4px 8px; font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); border-radius: 0; }
