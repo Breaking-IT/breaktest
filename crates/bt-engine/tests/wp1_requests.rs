@@ -44,7 +44,7 @@ fn h1_connection_limit_excludes_queue_from_timeout_and_timing() {
     let body="const branches=[];\nfor(let n=0;n<18;n++) branches.push(()=>vu.get('/',{name:`r${n}`,timeout:'150ms'}));\nawait vu.parallel(branches,{concurrency:18});";
     let result=run(&plan(&s.url,json!({"maxConnectionsPerHost":2}),body));assert_eq!(result.requests(),18);assert_eq!(result.errors(),0,"{result}");
     assert_eq!(s.peak.load(Ordering::Relaxed),2);assert_eq!(s.connections.load(Ordering::Relaxed),2);
-    assert!(result.entries.values().all(|stats| stats.times.max() < 150_000), "queue time leaked into request timing");
+    assert!(result.entries.values().all(|stats| stats.max_ms() < 150.0), "queue time leaked into request timing");
 }
 #[test]
 fn header_names_are_preserved_and_last_spelling_wins() {

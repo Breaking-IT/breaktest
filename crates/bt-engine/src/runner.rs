@@ -5,7 +5,7 @@ use crate::exec::{Abort, User};
 use crate::http::{Client, Dns, Tls, Versions};
 use crate::metrics::{Progress, Recorder, Summary};
 use crate::program::{LoadTest, OnError, Program, Shape, Workload};
-use bt_plan::model::HttpVersion;
+use bt_plan::model::{HttpVersion, MetricsPrecision};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -62,7 +62,7 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
     // Flow-only plans are useful while authoring. Validation needs no load model,
     // and must not mutate the plan or silently ignore an explicit test name.
     let validation_test = (options.validate && options.test.is_none()).then(|| Arc::new(LoadTest {
-        duration: Duration::ZERO, profile: None, setup: Vec::new(), teardown: Vec::new(), sequence: false,
+        duration: Duration::ZERO, profile: None, metrics_precision: MetricsPrecision::default(), setup: Vec::new(), teardown: Vec::new(), sequence: false,
         workloads: program.flows.keys().filter(|id| flow.is_none_or(|f| f == id.as_str())).map(|flow| Workload {
             name: flow.clone(), flow: flow.clone(),
             shape: Shape::Closed { users: Vec::new(), loops: Some(1), user_duration: None, pacing: None },
@@ -77,6 +77,8 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
         None if program.tests.is_empty() => return Err("the plan has no tests; add one under `tests`, or validate its flows".into()),
         None => return Err(format!("pass --test to say which test to run; this plan has: {}", known())),
     };
+    // Validation captures diagnostic timings, independent of a load test's storage precision.
+    let precision = if options.validate { MetricsPrecision::Microseconds } else { test.metrics_precision };
     // A test's profile is compiled in: a program compiled for another test, or without
     // knowing the test, may hold another profile than this test's (its own, or the default).
     if !options.validate && program.compiled_for.is_some() {
@@ -174,7 +176,11 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
         _ => None,
     };
     let csv_stdout = options.csv.as_deref() == Some(std::path::Path::new("-"));
-    let csv = options.csv.as_ref().map(|path| bt_writer_csv::Writer::start_with(path, stop.clone(), program.retry)).transpose()?;
+    let csv_precision = match precision {
+        MetricsPrecision::Milliseconds => bt_writer_csv::Precision::Milliseconds,
+        MetricsPrecision::Microseconds => bt_writer_csv::Precision::Microseconds,
+    };
+    let csv = options.csv.as_ref().map(|path| bt_writer_csv::Writer::start_with_precision(path, stop.clone(), program.retry, csv_precision)).transpose()?;
     crate::startup::phase("results store ready");
 
     let (live_sender, live_receiver) = std::sync::mpsc::channel::<(std::collections::HashMap<(crate::metrics::Kind, String, Option<String>), crate::metrics::Window>, std::collections::VecDeque<serde_json::Value>)>();
@@ -184,7 +190,7 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
     // allocated for this path when the test has no setup or teardown.
     let lifecycle = if test.setup.is_empty() && test.teardown.is_empty() { None } else {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
-        let recorder = Rc::new(RefCell::new(Recorder::new(progress.clone(), options.validate && !csv_stdout)));
+        let recorder = Rc::new(RefCell::new(Recorder::new(progress.clone(), options.validate && !csv_stdout, precision)));
         recorder.borrow_mut().retry = program.retry;
         recorder.borrow_mut().json = options.events;
         recorder.borrow_mut().csv = csv.as_ref().map(|w| w.sender());
@@ -213,7 +219,7 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
             std::thread::spawn(move || {
                 let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
                 let local = tokio::task::LocalSet::new();
-                let recorder = Rc::new(RefCell::new(Recorder::new(progress.clone(), validate && !csv_stdout)));
+                let recorder = Rc::new(RefCell::new(Recorder::new(progress.clone(), validate && !csv_stdout, precision)));
                 recorder.borrow_mut().csv = csv_sink;
                 recorder.borrow_mut().retry = program.retry;
                 let sender = sink.map(|(sender, rows)| {
@@ -430,7 +436,7 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
         Some((handle, stop))
     };
 
-    let mut merged = Recorder::new(progress.clone(), false);
+    let mut merged = Recorder::new(progress.clone(), false, precision);
     for handle in handles {
         let recorder = handle.join().map_err(|_| "a worker thread failed".to_owned())?;
         merged.merge(recorder);

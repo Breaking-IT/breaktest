@@ -282,7 +282,7 @@ fn a_transaction_around_a_retry_takes_the_last_attempt_and_all_the_time() {
     let s = run(&p);
     let pay = stats(&s, Kind::Transaction, "Pay").unwrap();
     assert_eq!((pay.count, pay.errors), (1, 0), "the last attempt passed");
-    assert!(pay.times.min() >= 80_000, "the wait between attempts is in its time: {} µs", pay.times.min());
+    assert!(pay.min_ms() >= 80.0, "the wait between attempts is in its time: {} ms", pay.min_ms());
     let never = stats(&s, Kind::Transaction, "Never").unwrap();
     assert_eq!((never.count, never.errors), (1, 1));
     // A transaction inside the retry is a result of each attempt.

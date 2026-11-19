@@ -84,6 +84,10 @@
             "null"
           ]
         },
+        "metricsPrecision": {
+          "description": "Precision of the stored load-run durations. Defaults to whole milliseconds.",
+          "$ref": "#/$defs/MetricsPrecision"
+        },
         "order": {
           "description": "`together` (default): every flow entry starts with the run. `sequence`: each starts\nwhen the one before it has finished (JMeter: \"Run Thread Groups consecutively\"), so\nevery entry but the last must end on its own: `loops`, a per-user `duration`, or\nstages that end on 0.",
           "anyOf": [
@@ -127,6 +131,13 @@
       "description": "A duration: 500ms, 10s, 1m, 2h, or combined as 1m30s.",
       "type": "string",
       "pattern": "^(0|([0-9]+(\\.[0-9]+)?(ms|s|m|min|h))+)$"
+    },
+    "MetricsPrecision": {
+      "type": "string",
+      "enum": [
+        "milliseconds",
+        "microseconds"
+      ]
     },
     "Order": {
       "type": "string",

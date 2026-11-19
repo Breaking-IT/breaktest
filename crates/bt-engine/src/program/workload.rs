@@ -9,6 +9,7 @@ pub struct LoadTest {
     pub duration: Duration,
     /// The profile the test names.
     pub profile: Option<String>,
+    pub metrics_precision: bt_plan::model::MetricsPrecision,
     pub setup: Vec<String>,
     pub teardown: Vec<String>,
     /// Each workload starts when the one before it has finished.

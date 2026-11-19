@@ -31,6 +31,8 @@ declare module "breaktest/native" {
         "duration": Duration;
         /** Profile every flow of this test runs with. Defaults to the default profile. */
         "profile"?: string | null;
+        /** Precision of the stored load-run durations. Defaults to whole milliseconds. */
+        "metricsPrecision"?: MetricsPrecision;
         /** `together` (default): every flow entry starts with the run. `sequence`: each starts when the one before it has finished (JMeter: "Run Thread Groups consecutively"), so every entry but the last must end on its own: `loops`, a per-user `duration`, or stages that end on 0. */
         "order"?: (Order) | (null);
         /** Flows run sequentially with one user before the load starts. */
@@ -41,6 +43,7 @@ declare module "breaktest/native" {
         "flows": ReadonlyArray<Workload>
     };
     export type Duration = string;
+    export type MetricsPrecision = "milliseconds" | "microseconds";
     export type Order = "together" | "sequence";
     export type Workload = {
         /** Id of the flow to run. */
