@@ -8,7 +8,7 @@ export default defineProject({
     local: {
       default: true,
       http: {
-        baseUrl: "http://localhost",
+        baseUrl: "http://127.0.0.1:8080",
         connectTimeout: "10s",
         responseTimeout: "60s",
       },

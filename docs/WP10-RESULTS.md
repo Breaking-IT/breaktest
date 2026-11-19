@@ -102,7 +102,7 @@ Normal exit removes only this Studio instance's token-owned discovery file.
 - Validation exposes current engine events; per-step extracted-variable snapshots require
   engine event support. Script probes do return resulting variables.
 - The full acceptance exercise passed on 2026-11-11. Claude Code and Codex each repaired an
-  imported `BenchMark_Rust` plan (one broken extractor, two untranslated scripts) to a clean
+  imported private demo plan (one broken extractor, two untranslated scripts) to a clean
   validation, both headless and through the Studio chat panel, with no YAML edited by hand.
   See [WP10-ACCEPTANCE.md](WP10-ACCEPTANCE.md). Still open from those runs: the engine renders
   a request before its `before` hooks run (a JMeter PreProcessor parity bug), `script_set` is

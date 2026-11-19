@@ -26,7 +26,7 @@ read-only sandbox reading its own skill files. No plan or script was changed exc
 
 ## Fixture
 
-- Source: `~/jmeter/Demo/BenchMark_Rust.jmx`, one of the five Demo acceptance plans.
+- The source was one of five private demo acceptance plans.
   `bt import-jmx --out import` gave 97 requests in 1 flow: 152 elements converted, 5 to
   review, 2 scripts to translate. `bt check` reported 0 errors and 0 warnings.
 - **Untranslated scripts (two, from the importer).** These are the JSR223 PreProcessors on
@@ -93,18 +93,12 @@ in a `before` hook sends `${creditCardNumber}`.
 With Studio open, the old `scripts/*.js` placeholders stay on disk but nothing references them.
 No agent marked a translation as reviewed.
 
-## Evidence (Studio)
+## Studio observations
 
-![Codex in the Studio chat panel](wp10-acceptance/codex-studio.png)
-
-*Codex:* the chat summary (97 requests, zero failures, changes listed), Results showing the
-agent's validation, the unsaved marker on `plan.yaml`, and "Updated by chat" in the status bar.
-
-![Claude Code in the Studio chat panel](wp10-acceptance/claude-studio.png)
-
-*Claude Code:* the chat summary, and the UI view of `/api/payments` with the inline
-translated script. The Results panel shows "Validation ended (exit unknown) / Nothing ran"
-because of finding 3, which is now fixed.
+Codex's chat summary and Results panel showed 97 successful requests. Claude Code's chat
+summary reported successful validation after moving the response logger, fixing extraction,
+and translating the payment hook. The Studio Results panel for that session displayed
+“Validation ended (exit unknown)”. The standalone CLI rerun confirmed 97 successful requests.
 
 ## Findings
 

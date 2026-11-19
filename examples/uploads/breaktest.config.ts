@@ -12,8 +12,9 @@ export const upload = flow({ name: "Upload" }, async (vu) => {
     check: { jsonpath: "$.parts[1].filename", equals: "people.csv" },
   });
   await vu.post("/echo", {
-    name: "Latin formmm",
+    name: "Latin form",
     encoding: "ISO-8859-1",
+    body: { form: { name: "Fixture Café" } },
     check: { contains: "charset=ISO-8859-1" },
     query: { name: "", name2: "" },
     headers: { "X-Header": "" },

@@ -7,8 +7,7 @@ integration is postponed. Scope: BreakTest Engine only, HTTP only.
 
 **Goal.** `bt import-jmx plan.jmx` turns a JMeter or BreakTest JMX into a native YAML plan
 that runs, plus a report of what needs review. The engine gains the features real plans
-need for that. The measure of progress is the corpus in `~/jmeter` (440 JMX files) and the
-runnable plans in `~/jmeter/Demo`.
+need for that. The measure of progress is the private corpus (440 JMX files) and five runnable demo plans.
 
 **AI support is part of the product** (WP10): coding agents can open a plan, see failures,
 edit and re-validate, through Studio or the command line.
@@ -117,9 +116,7 @@ the scoreboard before and after. The corpus itself stays outside the repository;
 recorded data and credentials. Tests in the repository use small hand-written JMX files in
 `crates/bt-import/tests/fixtures/`.
 
-Acceptance plans, run for real against the demo site: `~/jmeter/Demo/BenchMark_Rust.jmx`,
-`BenchMart.jmx`, `BenchMart2.jmx`, `BenchMart_Fast.jmx`, `BenchMart_NewSessions.jmx`. Each
-must import without hand edits, validate with zero failed requests, and send the same
+The five private acceptance plans were run against the demo site. Each must import without hand edits, validate with zero failed requests, and send the same
 requests in the same order as the fork does for the same JMX.
 
 ---
@@ -171,7 +168,7 @@ What differs from the text above, and what the first run showed:
   (`bt_plan::write::yaml`), so a package adds keys without touching an emitter. The HAR
   import still has its own text emitter; moving it over is open.
 - Variable names may hold `-` and `.` inside (`${token-1}`): 66 corpus files use such names.
-- `tools/convert_breaktest_jmx.py` is kept for the reviewed `stl_sample` fixture until WP7
+- `tools/convert_breaktest_jmx.py` is kept for the reviewed private fixture until WP7
   covers script translation.
 - For WP4: 93 files have regular expressions that Rust's `regex` rejects (Java syntax such as
   `[\w-.]`, look-around). The engine needs a second regex engine or a translation step.
@@ -458,8 +455,7 @@ Scripts stay placeholders until WP6/WP10. Scoreboards: [before](corpus-scoreboar
   pending 180 to 98 (ForkController, ParallelSampler, JSR223Assertion), plans passing
   `bt check` 376 to 378 of 440, plans with nothing left to review 93 to 114.
 - Demo plans: all five import without edits and pass `bt check`; `bt validate` against the demo
-  sites fails only on untranslated script placeholders, plus in BenchMart_NewSessions a
-  first-iteration 404 that comes from the plan (`categorySlug_${__jm__…__idx}` reads index 0;
+  sites fails only on untranslated script placeholders, plus a first-iteration 404 in one plan that comes from the plan (`categorySlug_${__jm__…__idx}` reads index 0;
   JMeter's index is 0-based, the matches 1-based). Not compared with the fork's request order.
 
 ## WP8 Correlation rules, curl import, recording proxy
@@ -494,7 +490,7 @@ FEATURES.md (removed with the YAML format; see git history). No plan-format chan
   matched by `BreakTest.recording.exchangeId`); raw, URL-encoded, URL-decoded and HTML-escaped
   uses; nearest source; no source and target in one parallel wave. Wizard review step, custom
   rule files (`--rules`, "Add rules file…"), `bt import-har --correlations/--skip/--include/
-  --no-correlate`. Verified on a real BenchMart recording: 0 failed requests correlated, three
+  --no-correlate`. Verified on a private demo recording: 0 failed requests correlated, three
   403s with `--no-correlate`.
 - Generic candidates: JSON values, form fields, redirect parameters, token response headers;
   off by default (`--correlate-generic`, wizard checkboxes).

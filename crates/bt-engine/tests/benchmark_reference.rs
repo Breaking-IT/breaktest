@@ -1,52 +1,87 @@
-//! Offline regression coverage for the TypeScript counterpart of the hand-translated
-//! BenchMark_Rust.jmx flow (`examples/benchmark-rust/breaktest.config.ts`).
+//! Offline regression coverage using an invented checkout flow and loopback traffic.
 mod common;
 
-use bt_engine::Program;
+use bt_plan::model::HttpVersion;
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-/// The example project, loaded and compiled as `bt` does, with the configuration inputs given.
-fn load(inputs: &[(&str, &str)]) -> Program {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/benchmark-rust/breaktest.config.ts");
-    let project = bt_plan::typescript::prepare(&path).unwrap_or_else(|e| panic!("{e:?}"));
+const CHECKOUT: &str = r#"
+import { defineProject, env, flow } from "breaktest";
+
+export const checkout = flow({ name: "Fixture checkout", state: () => ({ fixtureToken: "", fixtureOrder: "" }) }, async (vu) => {
+    await vu.transaction("Browse fixtures", async () => {
+        const [session] = await vu.parallel([
+            () => vu.request("GET", "/fixture/session", {
+                extract: { fixtureToken: { header: "x-fixture-token" } },
+                check: { status: 200 },
+            }),
+            () => vu.request("GET", "/fixture/items"),
+        ], { concurrency: 2 });
+        vu.state.fixtureToken = session.extracted.fixtureToken;
+    });
+    await vu.transaction("Submit fixture", async () => {
+        const [order] = await vu.parallel([
+            () => vu.request("POST", "/fixture/orders", {
+                headers: { "x-fixture-token": vu.state.fixtureToken },
+                extract: { fixtureOrder: { jsonpath: "$.id" } },
+                check: { status: 201 },
+            }),
+        ], { concurrency: 1 });
+        vu.state.fixtureOrder = order.extracted.fixtureOrder;
+        await vu.request("GET", `/fixture/orders/${vu.state.fixtureOrder}`);
+    });
+});
+export default defineProject({
+    profiles: { local: { default: true, http: {
+        baseUrl: "https://checkout.example.test",
+        version: env("HTTP_VERSION", "auto") as "auto" | "1.1" | "2" | "3",
+    } } },
+    tests: { checkout: { duration: "1m", flows: [{ flow: checkout, loops: 1 }] } },
+});
+"#;
+
+fn load(path: &Path, inputs: &[(&str, &str)]) -> bt_plan::Loaded {
+    let project = bt_plan::typescript::prepare(path).unwrap_or_else(|e| panic!("{e:?}"));
     let inputs: BTreeMap<String, String> = inputs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
     let json = bt_engine::script::evaluate_project(&project.evaluation_script_with_inputs(&inputs)).unwrap();
     let loaded = project.resolve(&json).unwrap_or_else(|e| panic!("{e:?}"));
     assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
-    bt_engine::compile(&loaded).unwrap_or_else(|e| panic!("{e:?}"))
+    loaded
 }
 
 #[test]
-fn reference_flow_retains_requests_groups_assertions_and_correlations() {
-    let program = load(&[]);
-    let flow = &program.flows.get("purchase.ts#default").unwrap_or_else(|| panic!("flows: {:?}", program.flows.keys().collect::<Vec<_>>())).steps;
-    // The flow is one script; its calls are counted in the code the engine runs.
-    // Independently inventoried from the supplied JMX, including static assets.
-    let code = &program.scripts[flow.script].code;
+fn fixture_flow_compiles_with_requests_groups_assertions_and_correlations() {
+    let dir = common::temp_dir("synthetic-checkout");
+    let path = dir.join("breaktest.config.ts");
+    std::fs::write(&path, CHECKOUT).unwrap();
+    let program = bt_engine::compile(&load(&path, &[])).unwrap();
+    let flow = program.flows.values().next().unwrap();
+    let code = &program.scripts[flow.steps.script].code;
     let count = |what: &str| code.matches(what).count();
     assert_eq!(
         [count("vu.request("), count("vu.transaction("), count("vu.parallel("), count("check:")],
-        [97, 11, 20, 11],
+        [4, 2, 2, 2],
         "requests, transactions, parallel groups, assertions"
     );
-    // Every parallel group keeps its original limit: 6 for the page's assets, 100 for the rest.
-    let limits: Vec<&str> = code.split("concurrency:").skip(1).map(|rest| rest.trim_start().split(|c: char| !c.is_ascii_digit()).next().unwrap()).collect();
-    assert_eq!(limits.len(), 20, "{limits:?}");
-    assert!(limits.iter().all(|l| ["6", "100"].contains(l)), "{limits:?}");
-    // The correlations: what is extracted, and kept for later requests.
-    let extracted = bt_plan::typescript::extractor_names("purchase.ts", code);
-    for name in ["sap_csrf_token", "sap_csrf_token_2", "sap_csrf_token_3", "sap_csrf_token_4", "json_token", "orderNumber"] {
+    let limits: Vec<_> = code.split("concurrency:").skip(1)
+        .map(|rest| rest.trim_start().split(|c: char| !c.is_ascii_digit()).next().unwrap())
+        .collect();
+    assert_eq!(limits, ["2", "1"]);
+    let extracted = bt_plan::typescript::extractor_names("breaktest.config.ts", code);
+    for name in ["fixtureToken", "fixtureOrder"] {
         assert!(extracted.iter().any(|(n, _)| n == name), "missing extractor {name}: {extracted:?}");
-        assert!(code.contains(&format!("vu.state[\"{name}\"] =")), "{name} is not kept");
+        assert!(code.contains(&format!("vu.state.{name} =")), "{name} is not kept");
     }
-    assert_eq!(extracted.len(), 6, "{extracted:?}");
-    // The protocol variants are the `HTTP_VERSION` input.
-    for (version, expected) in [("auto", bt_plan::model::HttpVersion::Auto), ("1.1", bt_plan::model::HttpVersion::Http11), ("2", bt_plan::model::HttpVersion::Http2), ("3", bt_plan::model::HttpVersion::Http3)] {
-        assert_eq!(load(&[("HTTP_VERSION", version)]).http_version, expected, "{version}");
+    assert_eq!(extracted.len(), 2, "{extracted:?}");
+
+    assert_eq!(program.http_version, HttpVersion::Auto);
+    for (version, expected) in [("1.1", HttpVersion::Http11), ("2", HttpVersion::Http2), ("3", HttpVersion::Http3)] {
+        let program = bt_engine::compile(&load(&path, &[("HTTP_VERSION", version)])).unwrap();
+        assert_eq!(program.http_version, expected, "{version}");
     }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A local server that answers every request `200 ok` and keeps the bodies it received.
@@ -91,23 +126,27 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
 }
 
 #[test]
-fn card_generator_puts_valid_luhn_numbers_in_the_wire_body() {
-    // The example's generator, called as the purchase flow calls it: before the payment
-    // request, whose body is built from the user's state.
+fn generated_fixture_numbers_reach_the_wire_body() {
     let (base, bodies) = server();
-    let dir = common::temp_dir("benchmark-card");
-    std::fs::create_dir_all(dir.join("typescript")).unwrap();
-    std::fs::write(dir.join("typescript/card.ts"), include_str!("../../../examples/benchmark-rust/typescript/card.ts")).unwrap();
+    let dir = common::temp_dir("fixture-numbers");
     let source = format!(
         r#"import {{ flow, defineProject }} from 'breaktest';
-import {{ generateCard }} from './typescript/card';
-export const purchase = flow<Record<string, string | undefined>>({{ name: 'purchase', state: () => ({{ creditCardNumber: '' }}) }}, async (vu) => {{
-  const before = vu.state['creditCardNumber'];
-  Object.assign(vu.state, generateCard());
-  if (vu.state['creditCardNumber'] === before) throw new Error('the card number did not change');
-  await vu.request('POST', '/api/payments', {{
+function generateFixtureNumber() {{
+  // These synthetic identifiers start with zero and include a Luhn check digit.
+  const digits = [0, ...Array.from({{ length: 14 }}, () => Math.floor(Math.random() * 10))];
+  const sum = digits.reduce((total, digit, index) => {{
+    const value = index % 2 === 0 ? digit * 2 : digit;
+    return total + (value > 9 ? value - 9 : value);
+  }}, 0);
+  return digits.join('') + ((10 - sum % 10) % 10);
+}}
+export const purchase = flow({{ name: 'fixture order', state: () => ({{ fixtureNumber: '' }}) }}, async (vu) => {{
+  const before = vu.state.fixtureNumber;
+  vu.state.fixtureNumber = generateFixtureNumber();
+  if (vu.state.fixtureNumber === before) throw new Error('fixture number did not change');
+  await vu.request('POST', '/fixture/orders', {{
     headers: {{ 'content-type': 'application/json' }},
-    body: '{{"cardName":"Perf Tester","cardNumber":"' + String(vu.state['creditCardNumber'] ?? '') + '","expiry":"12/30","cvc":"123"}}',
+    body: '{{"fixtureNumber":"' + vu.state.fixtureNumber + '","label":"Synthetic order"}}',
   }});
 }});
 export default defineProject({{ profiles: {{ local: {{ default: true, http: {{ baseUrl: {base} }} }} }}, tests: {{ test: {{ duration: '1m', flows: [{{ flow: purchase, stages: [{{ users: 4 }}], loops: 25 }}] }} }} }});
@@ -116,10 +155,7 @@ export default defineProject({{ profiles: {{ local: {{ default: true, http: {{ b
     );
     let path = dir.join("breaktest.config.ts");
     std::fs::write(&path, source).unwrap();
-    let project = bt_plan::typescript::prepare(&path).unwrap_or_else(|e| panic!("{e:?}"));
-    let json = bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
-    let loaded = project.resolve(&json).unwrap_or_else(|e| panic!("{e:?}"));
-    let summary = common::run(&loaded, "test");
+    let summary = common::run(&load(&path, &[]), "test");
     assert_eq!((summary.requests(), summary.errors()), (100, 0), "{summary}\n{:?}", common::reasons(&summary));
 
     let bodies = bodies.lock().unwrap();
@@ -127,9 +163,9 @@ export default defineProject({{ profiles: {{ local: {{ default: true, http: {{ b
     let mut numbers = std::collections::HashSet::new();
     for body in bodies.iter() {
         let body: serde_json::Value = serde_json::from_str(body).unwrap();
-        let number = body["cardNumber"].as_str().unwrap();
+        let number = body["fixtureNumber"].as_str().unwrap();
         assert_eq!(number.len(), 16);
-        assert!(number.starts_with('4'));
+        assert!(number.starts_with('0'));
         let checksum: u32 = number
             .bytes()
             .rev()
@@ -141,9 +177,7 @@ export default defineProject({{ profiles: {{ local: {{ default: true, http: {{ b
             })
             .sum();
         assert_eq!(checksum % 10, 0);
-        // The generated expiry and CVV are not sent: the reference sends the recorded ones.
-        assert_eq!(body["expiry"], "12/30");
-        assert_eq!(body["cvc"], "123");
+        assert_eq!(body["label"], "Synthetic order");
         numbers.insert(number.to_owned());
     }
     assert!(numbers.len() > 90, "the generator must generate new test data");

@@ -18,8 +18,8 @@ fn entry(second: u32, method: &str, url: &str, status: u16, request: serde_json:
     node
 }
 
-const VIEWSTATE: &str = "/wEPDwUKMTY3NzE5MjIzOWRk+abc=";
-const CODE: &str = "SplxlOBeZQQYbYS6WxSbIA";
+const VIEWSTATE: &str = "fixture/viewstate+0001=";
+const CODE: &str = "fixture-oauth-code-0001";
 
 fn recording() -> String {
     json!({"log": {"entries": [
@@ -82,7 +82,7 @@ fn rules_find_values_and_later_requests_use_the_variable() {
     assert_eq!(all[0]["extract"].as_object().unwrap().keys().next().unwrap(), "aspnet_viewstate");
     assert!(all[0]["extract"]["aspnet_viewstate"]["regex"].is_string(), "{plan:#}");
     assert_eq!(all[1]["body"]["form"]["__VIEWSTATE"], "${aspnet_viewstate}", "{plan:#}");
-    assert!(!plan.to_string().contains("MTY3NzE5MjIzOWRk"), "the recorded ViewState is gone: {plan:#}");
+    assert!(!plan.to_string().contains("fixture/viewstate+0001"), "the recorded ViewState is gone: {plan:#}");
     // A header extractor for the redirect, used decoded in the query table and in the form.
     assert_eq!(all[1]["extract"]["oauth_code"]["from"], "headers", "{plan:#}");
     assert!(all[2]["query"]["code"] == "${oauth_code}" && all[3]["body"]["form"]["code"] == "${oauth_code}", "{plan:#}");

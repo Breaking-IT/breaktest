@@ -179,5 +179,5 @@ no remote or CI runner for this repository yet).
   `h3_server`), as now.
 - Writer: against the real `breaktest-db` binary (`BREAKTEST_DB_BIN`), reading rows back.
 - Platform: a run from the platform UI on a local stack with two generators.
-- Parity: the reference plans (`examples/benchmark-rust`, the `stl_sample` fixture) replayed
+- Parity: the private reference plans replayed
   on each phase, request counts and names compared with the fork's run of the same JMX.

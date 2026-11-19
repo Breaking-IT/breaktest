@@ -15,7 +15,7 @@ const recordedHeaders1 = {
     "sec-fetch-mode": "cors",
     "sec-fetch-site": "same-origin",
     "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/153.0.0.0",
-    "x-csrf-token": "m38ECtZ0vHFibtDq-GD3bFg-9Srm84XG3zAvrqQl",
+    "x-csrf-token": "fixture-csrf-token-0001",
 };
 const recordedHeaders2 = {
     accept: "*/*",
@@ -185,7 +185,7 @@ export const recorded = flow({ name: "recording" }, async (vu) => {
             headers: {
                 ...recordedHeaders3,
                 "content-type": "application/json",
-                "if-none-match": "W/\"240-GBAX\"",
+                "if-none-match": "W/\"fixture-etag-1\"",
             },
         });
         await vu.get("/api/products/1", {
