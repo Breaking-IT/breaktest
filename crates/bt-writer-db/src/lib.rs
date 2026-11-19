@@ -936,7 +936,7 @@ mod tests {
 
     #[test]
     fn early_handover_keeps_the_completion_time_of_the_next_buffered_sample() {
-        let mut rows = Rows::new(&config());
+        let mut rows = Rows::with_precision(&config(), TimestampPrecision::Microseconds);
         let first_end = SystemTime::now() - Duration::from_secs(2);
         rows.transaction(first_end, "First", true, 0, 0, Duration::from_secs(1));
         let first = rows.take_pending();
