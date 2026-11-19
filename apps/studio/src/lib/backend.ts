@@ -115,6 +115,10 @@ export type TranslatedScript = TranslationReply & { agent: string; seconds: numb
 /** A JMX opened by converting it: `path` is the new breaktest.config.ts beside the JMX. */
 export type JmxImported = { path: string; summary: string; report: ImportReport };
 
+/** A project packed into a `.btz` archive (`bt pack`): `files` are its paths in the project
+ *  folder, `external` the data files left out, which a run reads from beside the archive. */
+export type PackExported = { output: string; files: string[]; total_size: number; archive_size: number; sha256: string; warnings: string[]; external?: string[] };
+
 /** What Studio asks of the desktop shell (or the browser stand-in). Opening and checking a
  * project is done here, in the front end, on top of `readFile` and `listFiles`
  * (typescript-backend.ts); the transports provide the rest (`Transport`). */
@@ -131,6 +135,11 @@ export interface Backend {
   /** Asks an agent, once and without tools, to translate an imported script; nothing is written. */
   translateScript(request: TranslateScriptRequest): Promise<TranslatedScript>;
   pickSavePlan(suggested: string): Promise<string | null>;
+  /** Where to write a packed project (`.btz`). */
+  pickSavePack(suggested: string): Promise<string | null>;
+  /** Packs the project of `plan` into `out` (`bt pack`); without `includeData` the CSV data
+   *  files are left out of the archive and read from beside it when it runs. */
+  exportPack(plan: string, out: string, includeData: boolean): Promise<PackExported>;
   harAnalyze(path: string): Promise<HarAnalysis>;
   harImport(path: string, out: string, options: HarOptions): Promise<HarImported>;
   /** Proposed correlations of a HAR recording, for the wizard's review step. */
@@ -228,6 +237,8 @@ async function tauriBackend(): Promise<Transport> {
     agents: () => invoke("agent_list"),
     translateScript: (request) => invoke("translate_script", { request }),
     pickSavePlan: (suggested) => dialog.save({ defaultPath: suggested, filters: [{ name: "Plans", extensions: ["ts"] }] }),
+    pickSavePack: (suggested) => dialog.save({ defaultPath: suggested, filters: [{ name: "Packed projects", extensions: ["btz"] }] }),
+    exportPack: (plan, out, includeData) => invoke("export_pack", { plan, out, includeData }),
     harAnalyze: (path) => invoke("har_analyze", { path }),
     harImport: (path, out, options) => invoke("har_import", { path, out, options }),
     curlImport: (text, out, name) => invoke("curl_import", { text, out, name }),
@@ -390,6 +401,8 @@ function previewBackend(): Transport {
     agents: async () => [],
     translateScript: async () => { throw new Error("Translating scripts needs the desktop app"); },
     pickSavePlan: async (suggested) => suggested,
+    pickSavePack: async (suggested) => suggested,
+    exportPack: async (_plan, out, includeData) => ({ output: out, files: ["breaktest.resolved.json", "breaktest.config.ts", "breaktest.config.ts.map", ...(includeData ? ["data/customers.csv"] : [])], total_size: 48_213, archive_size: 9_877, sha256: "0".repeat(64), warnings: [], ...(includeData ? {} : { external: ["data/customers.csv"] }) }),
     harAnalyze: async () => ({ requests: 42, hosts: [["shop.example.com", 31], ["api.example.com", 8], ["cdn.example.net", 3]], uploads: ["photo.png"], explicitTransactions: false }),
     harImport: async (_path, out, options) => ({ path: standIn(out), requests: 39, transactions: 4, notes: ["3 request(s) were answered from the browser cache or never sent, and are left out", ...previewThinkNotes(options)] }),
     harCorrelations: async (_path, options) => [

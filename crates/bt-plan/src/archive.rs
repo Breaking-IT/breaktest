@@ -59,6 +59,10 @@ pub struct Manifest {
     pub files: BTreeMap<String, FileEntry>,
     /// Sum of the file sizes, unpacked.
     pub total_size: u64,
+    /// Data files packed without their contents (`bt pack --no-data`), by their path in the
+    /// plan folder: they are read from beside the archive, at the same path.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -125,6 +129,9 @@ impl Archive {
         if !entries.contains_key(stored) {
             return Err(format!("the archive has no {stored}"));
         }
+        if let Some(bad) = manifest.external.iter().find(|name| !safe_name(name)) {
+            return Err(format!("manifest.json lists external data file `{bad}`, which is not a plain relative path"));
+        }
         if manifest.format == FORMAT && !manifest.entry.ends_with(".json") {
             return Err(format!("the archive's entry plan `{}` is not JSON; a format {FORMAT} archive holds a packed TypeScript project", manifest.entry));
         }
@@ -160,6 +167,12 @@ impl Archive {
     /// Paths in the plan folder of every packed file except the entry plan.
     pub fn files(&self) -> impl Iterator<Item = &str> {
         self.manifest.files.keys().filter_map(|name| name.strip_prefix("files/"))
+    }
+
+    /// Where an external data file (`relative` is in the manifest's `external`) is read
+    /// from: beside the archive. `None` for every other path.
+    pub fn external(&self, relative: &str) -> Option<PathBuf> {
+        self.manifest.external.iter().any(|e| e == relative).then(|| self.beside(relative))
     }
 
     /// Where a path inside the archive is outside it: the same path next to the archive.
@@ -226,11 +239,16 @@ fn slash(path: &Path) -> String {
 }
 
 /// Reads a file of a plan: from the archive it is in, or from disk.
+/// A data file packed as external (`bt pack --no-data`) is read from beside the archive.
 pub fn read(path: &Path) -> io::Result<Vec<u8>> {
     match find(path) {
-        Some((archive, relative)) => archive.get(&relative).map(|bytes| bytes.to_vec()).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotFound, format!("`{relative}` is not in the archive {}", archive.path.display()))
-        }),
+        Some((archive, relative)) => match (archive.get(&relative), archive.external(&relative)) {
+            (Some(bytes), _) => Ok(bytes.to_vec()),
+            (None, Some(beside)) => std::fs::read(&beside).map_err(|e| {
+                io::Error::new(e.kind(), format!("`{relative}` was packed without its data; it is read from beside the archive, {}: {e}", beside.display()))
+            }),
+            (None, None) => Err(io::Error::new(io::ErrorKind::NotFound, format!("`{relative}` is not in the archive {}", archive.path.display()))),
+        },
         None => std::fs::read(path),
     }
 }
@@ -238,6 +256,9 @@ pub fn read(path: &Path) -> io::Result<Vec<u8>> {
 /// A reader over a file of a plan, for files that may be large (CSV data).
 pub fn reader(path: &Path) -> io::Result<Box<dyn Read + Send>> {
     match find(path) {
+        Some((archive, relative)) if archive.get(&relative).is_none() && archive.external(&relative).is_some() => {
+            Ok(Box::new(std::fs::File::open(archive.external(&relative).unwrap())?))
+        }
         Some(_) => Ok(Box::new(io::Cursor::new(read(path)?))),
         None => Ok(Box::new(std::fs::File::open(path)?)),
     }
@@ -249,7 +270,7 @@ pub fn read_to_string(path: &Path) -> io::Result<String> {
 
 pub fn is_file(path: &Path) -> bool {
     match find(path) {
-        Some((archive, relative)) => archive.get(&relative).is_some(),
+        Some((archive, relative)) => archive.get(&relative).is_some() || archive.external(&relative).is_some_and(|beside| beside.is_file()),
         None => path.is_file(),
     }
 }
@@ -283,6 +304,12 @@ pub fn read_for_script(path: &Path) -> io::Result<Vec<u8>> {
 /// An entry plan named `*.json` (a packed TypeScript project) makes a format 2 archive; any
 /// other entry the format 1 archive older engines wrote (tests use it to make old archives).
 pub fn write(entry: &str, plan: &[u8], files: &BTreeMap<String, Vec<u8>>, params: Option<String>, engine: &str) -> Result<Vec<u8>, String> {
+    write_with_external(entry, plan, files, params, engine, Vec::new())
+}
+
+/// [`write`], listing `external` data files: paths in the plan folder the archive does not
+/// hold, read from beside it.
+pub fn write_with_external(entry: &str, plan: &[u8], files: &BTreeMap<String, Vec<u8>>, params: Option<String>, engine: &str, external: Vec<String>) -> Result<Vec<u8>, String> {
     let format = if entry.ends_with(".json") { FORMAT } else { LEGACY_FORMAT };
     let mut contents: BTreeMap<String, &[u8]> = files.iter().map(|(path, bytes)| (format!("files/{path}"), bytes.as_slice())).collect();
     contents.insert(entry_name(format).into(), plan);
@@ -293,6 +320,7 @@ pub fn write(entry: &str, plan: &[u8], files: &BTreeMap<String, Vec<u8>>, params
         params,
         files: contents.iter().map(|(name, bytes)| (name.clone(), FileEntry { size: bytes.len() as u64, sha256: sha256(bytes) })).collect(),
         total_size: contents.values().map(|b| b.len() as u64).sum(),
+        external,
     };
     if manifest.total_size > MAX_TOTAL {
         return Err(format!("the files add up to {} MiB; an archive holds at most {} MiB", manifest.total_size >> 20, MAX_TOTAL >> 20));
@@ -346,7 +374,7 @@ mod tests {
     #[test]
     fn a_format_2_archive_with_another_entry_is_refused() {
         let mut out = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
-        let manifest = Manifest { format: FORMAT, entry: "plan.yaml".into(), engine: "0".into(), params: None, files: BTreeMap::from([("plan.json".to_owned(), FileEntry { size: 2, sha256: sha256(b"{}") })]), total_size: 2 };
+        let manifest = Manifest { format: FORMAT, entry: "plan.yaml".into(), engine: "0".into(), params: None, files: BTreeMap::from([("plan.json".to_owned(), FileEntry { size: 2, sha256: sha256(b"{}") })]), total_size: 2, external: vec![] };
         for (name, body) in [("manifest.json", serde_json::to_vec(&manifest).unwrap()), ("plan.json", b"{}".to_vec())] {
             out.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
             out.write_all(&body).unwrap();

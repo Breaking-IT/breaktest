@@ -18,7 +18,7 @@ export async function httpBackend(): Promise<Transport | null> {
     input.addEventListener('cancel',()=>resolve(null));input.click();
   });
   const target:Record<string,unknown>={
-    initialPath:async()=>session.path,pickPlan:(defaultPath?:string)=>pick('Plan path',defaultPath||session.path||''),pickFolder:(defaultPath?:string)=>pick('Project folder',defaultPath||session.root),pickSavePlan:(suggested:string)=>pick('Save plan as',suggested),
+    initialPath:async()=>session.path,pickPlan:(defaultPath?:string)=>pick('Plan path',defaultPath||session.path||''),pickFolder:(defaultPath?:string)=>pick('Project folder',defaultPath||session.root),pickSavePlan:(suggested:string)=>pick('Save plan as',suggested),pickSavePack:(suggested:string)=>pick('Export pack as',suggested),exportPack:(plan:string,out:string,includeData:boolean)=>command('export_pack',{plan,out,includeData}),
     configurationCheck:(plan:string,buffers:Record<string,string>)=>command("configuration_check",{plan,buffers}),
     readFile,
     save:async(path:string,text:string)=>{await command('save_plan',{path,text,expected:revisions.get(path)??null});revisions.set(path,text);},

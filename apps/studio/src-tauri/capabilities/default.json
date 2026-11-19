@@ -12,7 +12,7 @@
     "allow-start", "allow-stop", "allow-note",
     "allow-har-analyze", "allow-har-import", "allow-curl-import", "allow-har-correlations",
     "allow-record-start", "allow-record-mark", "allow-record-status", "allow-record-stop", "allow-record-cancel",
-    "allow-jmx-import", "allow-translate-script", "allow-har-import-project",
+    "allow-jmx-import", "allow-export-pack", "allow-translate-script", "allow-har-import-project",
     "allow-recorded-read", "allow-recorded-status", "allow-recorded-clean",
     "allow-rules-load", "allow-rules-save", "allow-rules-test", "allow-rules-files",
     "allow-menu-recent", "allow-menu-state",
