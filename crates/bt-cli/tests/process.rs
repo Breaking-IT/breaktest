@@ -994,3 +994,21 @@ fn every_command_refuses_a_yaml_plan() {
     assert_eq!(before.len(), after.len(), "nothing was written: {after:?}");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn studio_load_run_details_show_a_failed_response_without_wire_capture_or_db() {
+    let (plan, _) = fixture();
+    write_flow(&plan, "  await vu.get('/', { name: 'Wrong status', check: { status: 201 } });");
+    edit_config(&plan, "{ flow: main, pacing: '10ms' }", "{ flow: main, loops: 1 }");
+    let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("run").arg(&plan)
+        .args(["--test", "load", "--events", "--workers", "1"])
+        .env("BT_STUDIO_RUN_DETAILS", "1").env_remove("BT_DB_URL").output().unwrap();
+    let events = events(output.stdout);
+    let error = events.iter().filter(|e| e["type"] == "tick")
+        .flat_map(|e| e["recentErrors"].as_array().cloned().unwrap_or_default())
+        .find(|e| e["name"] == "Wrong status").unwrap_or_else(|| panic!("no live error: {events:?}"));
+    assert_eq!(error["responseBody"], "ok", "{error}");
+    assert_eq!(error["protocol"], "HTTP/1.1", "{error}");
+    assert!(error["responseHeaders"].as_str().unwrap().starts_with("HTTP/1.1 200"), "{error}");
+    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
+}
