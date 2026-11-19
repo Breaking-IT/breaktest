@@ -349,7 +349,23 @@ fn main() {
         .manage(bridge::Bridge::default())
         .manage(menu::MenuState::default())
         .manage(validation_window::Closing::default())
-        .setup(|app| { app.state::<bridge::Bridge>().start(app.handle().clone()).map_err(std::io::Error::other)?; menu::install(app.handle())?; validation_window::install(app.handle()); Ok(()) })
+        .setup(|app| {
+            app.state::<bridge::Bridge>().start(app.handle().clone()).map_err(std::io::Error::other)?;
+            menu::install(app.handle())?;
+            validation_window::install(app.handle());
+            // A newly built bt can take over a second to launch on macOS. Pay that cost
+            // while Studio opens, without blocking the UI or loading a project.
+            #[cfg(target_os = "macos")]
+            let _ = tauri::async_runtime::spawn_blocking(|| {
+                let _ = Command::new(engine())
+                    .arg("--version")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            });
+            Ok(())
+        })
         .on_page_load(|webview, payload| eprintln!("[page] {:?} {}", payload.event(), webview.url().map(|u| u.to_string()).unwrap_or_default()))
         .invoke_handler(tauri::generate_handler![bridge::bridge_publish, bridge::chat::agent_list, bridge::chat::agent_send, bridge::chat::agent_undo, bridge::chat::agent_chat_state, bridge::chat::agent_new_chat, bridge::chat::agent_stop, configuration_check, read_file, list_files, enable_editor_support, delete_file, save_plan, initial_path, initial_editor, start, stop, open_recorder_store, note, har_analyze, har_import, curl_import, har_correlations, record::record_start, record::record_mark, record::record_status, record::record_stop, record::record_cancel, jmx_import, export_pack, translate::translate_script, har_project::har_import_project, recorded::recorded_read, recorded::recorded_status, recorded::recorded_clean, rules::rules_load, rules::rules_save, rules::rules_test, rules::rules_files, menu::menu_recent, menu::menu_state, validation_window::validation_window, validation_window::validation_window_title, validation_window::validation_window_close, validation_window::focus_main])
         .build(tauri::generate_context!())
