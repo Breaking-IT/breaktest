@@ -145,11 +145,13 @@ fn warm_http2_upgrades_parallel_requests_to_one_http3_session() {
             response_timeout: Duration::from_secs(3), queued: Default::default(),
         };
         let warm = client.send(&mut request(), BodyMode::Keep, false).await.unwrap();
+        assert!(warm.http2 && !warm.http3);
         assert_eq!(warm.wire.unwrap().protocol, "HTTP/2");
         let replies = futures_util::future::join_all((0..8).map(|_| async {
             client.send(&mut request(), BodyMode::Keep, false).await.unwrap()
         })).await;
-        assert!(replies.iter().all(|r| r.wire.as_ref().unwrap().protocol == "HTTP/3"));
+        // Error rows name the version from these flags when the wire was not kept.
+        assert!(replies.iter().all(|r| r.http3 && !r.http2 && r.wire.as_ref().unwrap().protocol == "HTTP/3"));
         assert_eq!(replies.iter().filter(|r| !r.stats.as_ref().unwrap().reused).count(), 1);
     });
 }

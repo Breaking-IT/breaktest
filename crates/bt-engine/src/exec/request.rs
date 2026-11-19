@@ -322,7 +322,7 @@ impl<'p> User<'p> {
             };
             let mut received_headers = wire.map(|w| w.response.clone()).unwrap_or_default();
             if wire.is_none() && let Some(r) = response.as_ref() {
-                received_headers = format!("{} {}\n", if r.http2 { "HTTP/2" } else { "HTTP/1.1" }, r.status);
+                received_headers = format!("{} {}\n", protocol_of(r), r.status);
                 for (header, value) in &r.headers {
                     received_headers.push_str(&format!("{header}: {}\n", value.to_str().unwrap_or("")));
                 }
@@ -347,7 +347,7 @@ impl<'p> User<'p> {
                 });
                 (body, sent_body)
             };
-            let protocol = wire.map(|w| w.protocol).unwrap_or("");
+            let protocol = wire.map(|w| w.protocol).or_else(|| response.as_ref().map(protocol_of)).unwrap_or("");
             Some((url, sent_headers, received_headers, body, sent_body, protocol))
         } else {
             None
@@ -422,4 +422,9 @@ mod tests {
         // Bytes that are not UTF-8 inside the cut still show as U+FFFD.
         assert_eq!(decode_text(b"a\xffb", encoding_rs::UTF_8, 64), "a\u{fffd}b");
     }
+}
+
+/// The HTTP version a response came over, as the error rows name it.
+fn protocol_of(response: &crate::http::Response) -> &'static str {
+    if response.http3 { "HTTP/3" } else if response.http2 { "HTTP/2" } else { "HTTP/1.1" }
 }
