@@ -23,6 +23,11 @@ fn collect(root: &Path, dir: &Path, entries: &mut Vec<String>) {
 fn main() {
     let root = Path::new("../../apps/studio/dist");
     println!("cargo:rerun-if-changed={}", root.display());
+    println!("cargo:rerun-if-changed={}", root.join("index.html").display());
+    println!("cargo:rerun-if-changed={}", root.join("assets").display());
+    if !root.join("index.html").is_file() {
+        println!("cargo:warning=apps/studio/dist has no index.html: `bt studio` will refuse to start; run `pnpm --dir apps/studio build` first");
+    }
     let mut entries = Vec::new();
     collect(root, root, &mut entries);
     let source = format!(
