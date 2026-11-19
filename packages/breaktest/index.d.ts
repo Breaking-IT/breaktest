@@ -326,6 +326,8 @@ declare module "breaktest" {
             duration: Duration;
             /** Select a named environment for this run. */
             profile?: string;
+            /** Precision of the stored load-run durations. Defaults to whole milliseconds. */
+            metricsPrecision?: Native.MetricsPrecision;
             /** Workloads and load models for this test. */
             flows: readonly Workload[];
             /** Run these flows before the workloads. */

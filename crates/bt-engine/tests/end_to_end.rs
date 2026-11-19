@@ -515,7 +515,7 @@ fn sleeps_around_a_transaction_are_not_part_of_its_sample() {
     assert_eq!(summary.errors(), 0, "{summary}");
     assert!(summary.elapsed.as_millis() >= 400);
     let tx = &summary.entries[&(Kind::Transaction, "Timed".into())];
-    assert!(tx.times.max() < summary.elapsed.as_micros() as u64 - 150_000);
+    assert!(tx.max_ms() < summary.elapsed.as_secs_f64() * 1000.0 - 150.0);
     let summary = run("transaction-timing-validation", &plan("1h"), Options { validate: true, ..options() });
     assert_eq!(summary.errors(), 0);
     assert!(summary.elapsed.as_secs() < 10);

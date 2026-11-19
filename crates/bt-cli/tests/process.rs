@@ -111,6 +111,30 @@ fn standalone_validate_streams_events_and_csv_and_refuses_overwrite() {
 }
 
 #[test]
+fn load_run_uses_the_selected_tests_metrics_precision() {
+    let (plan, _) = fixture_with_delay(Duration::from_micros(2500));
+    let dir = plan.parent().unwrap();
+    edit_config(&plan, "load: { duration: '30s', profile: 'local', flows: [{ flow: main, pacing: '10ms' }] }",
+        "coarse: { duration: '1s', flows: [{ flow: main, loops: 1 }] }, fine: { duration: '1s', metricsPrecision: 'microseconds', flows: [{ flow: main, loops: 1 }] }");
+    for (name, unit, ticks_per_ms) in [("coarse", "ms", 1.0), ("fine", "us", 1000.0)] {
+        let csv = dir.join(format!("{name}.csv"));
+        let output = Command::new(env!("CARGO_BIN_EXE_bt")).arg("run").arg(&plan)
+            .args(["--test", name, "--events", "--workers", "1"]).arg("--csv").arg(&csv).output().unwrap();
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let csv = std::fs::read_to_string(csv).unwrap();
+        let mut lines = csv.lines();
+        assert!(lines.next().unwrap().contains(&format!("elapsed_{unit},latency_{unit},connect_{unit}")));
+        let elapsed: f64 = lines.find(|row| row.contains(",request,")).unwrap().split(',').nth(6).unwrap().parse().unwrap();
+        let events = events(output.stdout);
+        let summary = events.iter().find(|event| event["type"] == "summary").unwrap();
+        let request = summary["rows"].as_array().unwrap().iter().find(|row| row["kind"] == "request").unwrap();
+        assert_eq!(request["count"], 1);
+        assert_eq!(request["avgMs"].as_f64().unwrap(), elapsed / ticks_per_ms);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn standalone_stop_flushes_csv_before_exit() {
     check_load_stop(false);
 }

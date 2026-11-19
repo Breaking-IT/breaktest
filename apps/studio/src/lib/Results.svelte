@@ -114,7 +114,7 @@
     });
   });
 
-  const metricValue = (value:number) => Number.isFinite(value) ? value.toLocaleString(undefined,{maximumFractionDigits:2}) : "…";
+  const metricValue = (value:number) => Number.isFinite(value) ? value.toLocaleString(undefined,{maximumFractionDigits:3}) : "…";
   const ms = (value: number) => !Number.isFinite(value) ? "…" : (value >= 1000 ? `${(value / 1000).toFixed(2)} s` : value >= 10 ? `${value.toFixed(0)} ms` : `${value.toFixed(1)} ms`);
 
   // Running totals per name while the run is going; the engine's own summary once it ends.

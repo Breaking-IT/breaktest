@@ -11,8 +11,25 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const HEADER: &str = "end_time_unix_us,kind,name,transaction,success,response_code,elapsed_us,latency_us,connect_us,sent_bytes,received_bytes,error\r\n";
 pub const HEADER_WITH_ATTEMPT: &str = "end_time_unix_us,kind,name,transaction,success,response_code,elapsed_us,latency_us,connect_us,sent_bytes,received_bytes,error,attempt\r\n";
+const HEADER_MS: &str = "end_time_unix_us,kind,name,transaction,success,response_code,elapsed_ms,latency_ms,connect_ms,sent_bytes,received_bytes,error\r\n";
+const HEADER_MS_WITH_ATTEMPT: &str = "end_time_unix_us,kind,name,transaction,success,response_code,elapsed_ms,latency_ms,connect_ms,sent_bytes,received_bytes,error,attempt\r\n";
 const MAX_ROW_BYTES: usize = 64 * 1024;
 const QUEUED_ROWS: usize = 1024;
+
+#[derive(Clone, Copy)]
+pub enum Precision {
+    Milliseconds,
+    Microseconds,
+}
+
+impl Precision {
+    fn duration(self, value: Duration) -> u128 {
+        match self {
+            Self::Milliseconds => value.as_millis(),
+            Self::Microseconds => value.as_micros(),
+        }
+    }
+}
 
 pub struct Row<'a> {
     pub end: SystemTime,
@@ -39,6 +56,7 @@ pub struct Sender {
     stop: Arc<AtomicBool>,
     /// Whether rows end with an `attempt` column (the plan has a `retry`).
     attempt: bool,
+    precision: Precision,
 }
 impl Sender {
     fn fail(&self, error: String) {
@@ -53,7 +71,7 @@ impl Sender {
         if self.failure.lock().unwrap().is_some() {
             return;
         }
-        match encode(row, self.attempt) {
+        match encode(row, self.attempt, self.precision) {
             Ok(bytes) => {
                 if let Err(error) = self.queue.try_send(bytes) {
                     self.fail(match error {
@@ -82,6 +100,10 @@ impl Writer {
     /// With `attempt`, rows end with an `attempt` column: the attempt of a `retry` a result
     /// belongs to, empty outside one. Plans without `retry` get no such column.
     pub fn start_with(path: &Path, stop: Arc<AtomicBool>, attempt: bool) -> Result<Self, String> {
+        Self::start_with_precision(path, stop, attempt, Precision::Microseconds)
+    }
+
+    pub fn start_with_precision(path: &Path, stop: Arc<AtomicBool>, attempt: bool, precision: Precision) -> Result<Self, String> {
         let stdout = path == Path::new("-");
         let output: Box<dyn Write + Send> = if stdout {
             Box::new(std::io::stdout())
@@ -90,8 +112,14 @@ impl Writer {
                 .map_err(|e| format!("cannot create CSV {}: {e}", path.display()))?)
         };
         let mut output = BufWriter::with_capacity(64 * 1024, output);
+        let header = match (precision, attempt) {
+            (Precision::Microseconds, false) => HEADER,
+            (Precision::Microseconds, true) => HEADER_WITH_ATTEMPT,
+            (Precision::Milliseconds, false) => HEADER_MS,
+            (Precision::Milliseconds, true) => HEADER_MS_WITH_ATTEMPT,
+        };
         output
-            .write_all(if attempt { HEADER_WITH_ATTEMPT } else { HEADER }.as_bytes())
+            .write_all(header.as_bytes())
             .and_then(|_| output.flush())
             .map_err(|e| format!("cannot write CSV header: {e}"))?;
         let (queue, receiver) = mpsc::sync_channel::<Vec<u8>>(QUEUED_ROWS);
@@ -101,6 +129,7 @@ impl Writer {
             failure: failure.clone(),
             stop: stop.clone(),
             attempt,
+            precision,
         };
         let handle = std::thread::Builder::new()
             .name("bt-csv-writer".into())
@@ -156,7 +185,7 @@ impl Writer {
     }
 }
 
-fn encode(row: &Row<'_>, attempt: bool) -> Result<Vec<u8>, String> {
+fn encode(row: &Row<'_>, attempt: bool, precision: Precision) -> Result<Vec<u8>, String> {
     let text_size: usize = [
         row.kind,
         row.name,
@@ -180,10 +209,10 @@ fn encode(row: &Row<'_>, attempt: bool) -> Result<Vec<u8>, String> {
         row.transaction.unwrap_or("").into(),
         row.success.to_string(),
         row.response_code.map(|s| s.to_string()).unwrap_or_default(),
-        row.elapsed.as_micros().to_string(),
-        row.latency.as_micros().to_string(),
+        precision.duration(row.elapsed).to_string(),
+        precision.duration(row.latency).to_string(),
         row.connect
-            .map(|d| d.as_micros().to_string())
+            .map(|d| precision.duration(d).to_string())
             .unwrap_or_default(),
         row.sent.to_string(),
         row.received.to_string(),
@@ -234,14 +263,14 @@ mod tests {
     #[test]
     fn quotes_csv_fields_and_preserves_units_and_missing_values() {
         assert_eq!(
-            String::from_utf8(encode(&row(), false).unwrap()).unwrap(),
+            String::from_utf8(encode(&row(), false, Precision::Microseconds).unwrap()).unwrap(),
             "123,request,\"A, \"\"quoted\"\"\",Buy,false,500,42,12,,5,6,\"line 1\nline 2\"\r\n"
         );
         assert_eq!(
-            String::from_utf8(encode(&Row { attempt: None, ..row() }, true).unwrap()).unwrap(),
+            String::from_utf8(encode(&Row { attempt: None, ..row() }, true, Precision::Microseconds).unwrap()).unwrap(),
             "123,request,\"A, \"\"quoted\"\"\",Buy,false,500,42,12,,5,6,\"line 1\nline 2\",\r\n"
         );
-        assert!(String::from_utf8(encode(&row(), true).unwrap()).unwrap().ends_with("\",2\r\n"));
+        assert!(String::from_utf8(encode(&row(), true, Precision::Microseconds).unwrap()).unwrap().ends_with("\",2\r\n"));
     }
     #[test]
     fn drains_all_producers_and_refuses_overwrite() {
@@ -286,6 +315,7 @@ mod tests {
             stop: stop.clone(),
             failure: failure.clone(),
             attempt: false,
+            precision: Precision::Microseconds,
         };
         sender.record(&row());
         sender.record(&row());

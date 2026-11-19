@@ -12,6 +12,9 @@ pub struct LoadTest {
     /// Profile every flow of this test runs with. Defaults to the default profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
+    /// Precision of the stored load-run durations. Defaults to whole milliseconds.
+    #[serde(default, skip_serializing_if = "MetricsPrecision::is_default")]
+    pub metrics_precision: MetricsPrecision,
     /// `together` (default): every flow entry starts with the run. `sequence`: each starts
     /// when the one before it has finished (JMeter: "Run Thread Groups consecutively"), so
     /// every entry but the last must end on its own: `loops`, a per-user `duration`, or
@@ -33,6 +36,20 @@ pub struct LoadTest {
 pub enum Order {
     Together,
     Sequence,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum MetricsPrecision {
+    #[default]
+    Milliseconds,
+    Microseconds,
+}
+
+impl MetricsPrecision {
+    fn is_default(precision: &Self) -> bool {
+        *precision == Self::default()
+    }
 }
 
 /// One flow of a test and its load. Closed model (default): a number of users, set by

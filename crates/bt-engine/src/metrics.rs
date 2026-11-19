@@ -1,6 +1,7 @@
 //! Results: every finished request and transaction is recorded on its worker thread and the
 //! per-worker results are merged when the run ends.
 
+use bt_plan::model::MetricsPrecision;
 use hdrhistogram::Histogram;
 use indexmap::IndexMap;
 use std::collections::BTreeMap;
@@ -76,9 +77,11 @@ struct KeptDetail {
 }
 
 pub struct Stats {
+    /// The histogram's values are in the selected load-run precision.
     pub times: Histogram<u64>,
-    /// Exact sum of sample microseconds, independent of histogram bucket rounding.
-    pub total_us: u128,
+    /// Sum of sample durations in the histogram's unit, independent of bucket rounding.
+    total_ticks: u128,
+    micros_per_tick: u64,
     pub count: u64,
     pub errors: u64,
     pub sent: u64,
@@ -87,10 +90,14 @@ pub struct Stats {
 }
 
 impl Stats {
-    pub fn mean_us(&self) -> f64 { self.total_us as f64 / self.count.max(1) as f64 }
+    fn ms(&self, ticks: f64) -> f64 { ticks * self.micros_per_tick as f64 / 1000.0 }
+    pub fn mean_us(&self) -> f64 { self.total_ticks as f64 / self.count.max(1) as f64 * self.micros_per_tick as f64 }
+    pub fn mean_ms(&self) -> f64 { self.mean_us() / 1000.0 }
+    pub fn min_ms(&self) -> f64 { self.ms(self.times.min() as f64) }
+    pub fn max_ms(&self) -> f64 { self.ms(self.times.max() as f64) }
 
-    fn new() -> Stats {
-        Stats { times: Histogram::new(3).expect("histogram"), total_us: 0, count: 0, errors: 0, sent: 0, received: 0, reasons: BTreeMap::new() }
+    fn new(precision: MetricsPrecision) -> Stats {
+        Stats { times: Histogram::new(3).expect("histogram"), total_ticks: 0, micros_per_tick: micros_per_tick(precision), count: 0, errors: 0, sent: 0, received: 0, reasons: BTreeMap::new() }
     }
 }
 
@@ -108,6 +115,7 @@ pub struct Progress {
 /// One worker thread's results.
 pub struct Recorder {
     origin: std::time::Instant,
+    precision: MetricsPrecision,
     pub entries: IndexMap<(Kind, String), Stats>,
     /// Script/lifecycle failures, separate from actual HTTP samples.
     pub script_errors: u64,
@@ -142,9 +150,16 @@ pub struct Window {
     pub max_us: u64,
 }
 
+fn micros_per_tick(precision: MetricsPrecision) -> u64 {
+    match precision {
+        MetricsPrecision::Milliseconds => 1000,
+        MetricsPrecision::Microseconds => 1,
+    }
+}
+
 impl Recorder {
-    pub fn new(progress: std::sync::Arc<Progress>, trace: bool) -> Recorder {
-        Recorder { origin: std::time::Instant::now(), entries: IndexMap::new(), script_errors: 0, interrupted: 0, progress, trace, rows: None, csv: None, json: false, studio_details: false, recent_errors: Default::default(), window: None, retry: false, inspect: Default::default() }
+    pub fn new(progress: std::sync::Arc<Progress>, trace: bool, precision: MetricsPrecision) -> Recorder {
+        Recorder { origin: std::time::Instant::now(), precision, entries: IndexMap::new(), script_errors: 0, interrupted: 0, progress, trace, rows: None, csv: None, json: false, studio_details: false, recent_errors: Default::default(), window: None, retry: false, inspect: Default::default() }
     }
 
     pub(crate) fn flush_studio_points(&mut self) {
@@ -251,6 +266,10 @@ impl Recorder {
     }
 
     fn event(&self, sample: &Sample, attempt: Option<u32>) -> serde_json::Value {
+        let ms = match self.precision {
+            MetricsPrecision::Milliseconds => sample.elapsed.as_millis() as f64,
+            MetricsPrecision::Microseconds => sample.elapsed.as_secs_f64() * 1000.0,
+        };
         let mut event = serde_json::json!({
                     "type": "sample",
                     "kind": if sample.kind == Kind::Transaction { "transaction" } else { "request" },
@@ -258,7 +277,7 @@ impl Recorder {
                     "sourcePath": sample.source_path,
                     "ok": sample.ok,
                     "status": sample.status,
-                    "ms": sample.elapsed.as_secs_f64() * 1000.0,
+                    "ms": ms,
                     "sent": sample.sent,
                     "received": sample.received,
                     "transaction": sample.parent,
@@ -293,6 +312,10 @@ impl Recorder {
     }
 
     fn write(&mut self, sample: &Sample, end: std::time::SystemTime, attempt: Option<u32>, event: Option<&str>) {
+        let ticks = match self.precision {
+            MetricsPrecision::Milliseconds => sample.elapsed.as_millis() as u64,
+            MetricsPrecision::Microseconds => sample.elapsed.as_micros() as u64,
+        };
         if let Some(csv) = &self.csv {
             csv.record(&bt_writer_csv::Row {
                 end,
@@ -321,7 +344,8 @@ impl Recorder {
         }
         if let Some(window) = &mut self.window {
             let entry = window.entry((sample.kind, sample.name.to_owned(), sample.parent.map(str::to_owned))).or_default();
-            let us = sample.elapsed.as_micros() as u64;
+            // The live event format carries microseconds for both precisions.
+            let us = ticks * micros_per_tick(self.precision);
             if self.studio_details {
                 if entry.points.len() == 128 { entry.points.pop_front(); }
                 entry.points.push_back((end_ms(), us, sample.ok));
@@ -359,13 +383,13 @@ impl Recorder {
         let key = (sample.kind, sample.name.to_owned());
         let stats = match self.entries.get_mut(&key) {
             Some(stats) => stats,
-            None => self.entries.entry(key).or_insert_with(Stats::new),
+            None => self.entries.entry(key).or_insert_with(|| Stats::new(self.precision)),
         };
         stats.count += 1;
         stats.sent += sample.sent;
         stats.received += sample.received;
-        stats.total_us += sample.elapsed.as_micros();
-        let _ = stats.times.record(sample.elapsed.as_micros() as u64);
+        stats.total_ticks += u128::from(ticks);
+        let _ = stats.times.record(ticks);
         if !sample.ok {
             stats.errors += 1;
             let reason = sample.error.unwrap_or("failed");
@@ -375,12 +399,13 @@ impl Recorder {
     }
 
     pub fn merge(&mut self, other: Recorder) {
+        debug_assert_eq!(self.precision, other.precision);
         self.script_errors += other.script_errors;
         self.interrupted += other.interrupted;
         for (key, stats) in other.entries {
             match self.entries.get_mut(&key) {
                 Some(mine) => {
-                    mine.total_us += stats.total_us;
+                    mine.total_ticks += stats.total_ticks;
                     mine.count += stats.count;
                     mine.errors += stats.errors;
                     mine.sent += stats.sent;
@@ -424,17 +449,17 @@ impl Summary {
             .entries
             .iter()
             .map(|((kind, name), stats)| {
-                let ms = |q: f64| stats.times.value_at_quantile(q) as f64 / 1000.0;
+                let ms = |q: f64| stats.ms(stats.times.value_at_quantile(q) as f64);
                 serde_json::json!({
                     "kind": if *kind == Kind::Transaction { "transaction" } else { "request" },
                     "name": name,
                     "count": stats.count,
                     "errors": stats.errors,
-                    "avgMs": stats.mean_us() / 1000.0,
+                    "avgMs": stats.mean_ms(),
                     "p50Ms": ms(0.50),
                     "p95Ms": ms(0.95),
                     "p99Ms": ms(0.99),
-                    "maxMs": stats.times.max() as f64 / 1000.0,
+                    "maxMs": stats.max_ms(),
                     "perSecond": stats.count as f64 / seconds,
                     "reasons": stats.reasons,
                 })
@@ -509,7 +534,7 @@ impl fmt::Display for Summary {
             let width = rows.iter().map(|((_, name), _)| name.chars().count()).max().unwrap_or(4).clamp(12, 48);
             writeln!(f, "\n{title:<width$} {:>9} {:>7} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}", "count", "errors", "avg", "p50", "p95", "p99", "max", "per s")?;
             for ((_, name), stats) in rows {
-                let at = |q: f64| human(Duration::from_micros(stats.times.value_at_quantile(q)));
+                let at = |q: f64| human(Duration::from_micros(stats.times.value_at_quantile(q) * stats.micros_per_tick));
                 let shown: String = name.chars().take(width).collect();
                 writeln!(
                     f,
@@ -520,7 +545,7 @@ impl fmt::Display for Summary {
                     at(0.50),
                     at(0.95),
                     at(0.99),
-                    human(Duration::from_micros(stats.times.max())),
+                    human(Duration::from_micros(stats.times.max() * stats.micros_per_tick)),
                     stats.count as f64 / seconds
                 )?;
             }
@@ -582,8 +607,14 @@ mod timing_tests {
 
     #[test]
     fn live_and_final_aggregates_use_network_samples_across_worker_merges() {
-        let mut first = Recorder::new(Default::default(), false);
-        let mut second = Recorder::new(Default::default(), false);
+        for precision in [MetricsPrecision::Milliseconds, MetricsPrecision::Microseconds] {
+            aggregated_network_samples(precision);
+        }
+    }
+
+    fn aggregated_network_samples(precision: MetricsPrecision) {
+        let mut first = Recorder::new(Default::default(), false, precision);
+        let mut second = Recorder::new(Default::default(), false, precision);
         first.window = Some(Default::default());
         second.window = Some(Default::default());
         let durations = [0, 1001, 2007, 65537];
@@ -604,12 +635,13 @@ mod timing_tests {
         let key = (Kind::Request, "network".to_owned());
         let live_key = (key.0, key.1.clone(), None);
         let live_sum = first.window.as_ref().unwrap()[&live_key].total_us + second.window.as_ref().unwrap()[&live_key].total_us;
-        assert_eq!(live_sum, durations.iter().sum::<u64>());
+        let scale = micros_per_tick(precision);
+        assert_eq!(live_sum, durations.iter().map(|us| us / scale * scale).sum::<u64>());
         first.merge(second);
         let stats = &first.entries[&key];
-        assert_eq!(stats.mean_us(), live_sum as f64 / 4.0);
+        assert_eq!(stats.mean_ms(), live_sum as f64 / 4.0 / 1000.0);
         assert_eq!(stats.times.min(), 0); // no network operation must remain zero
-        assert!(stats.times.value_at_quantile(0.99) < 66_000); // never includes the 1s overhead
+        assert!(stats.times.value_at_quantile(0.99) * scale < 66_000); // never includes the 1s overhead
         let summary = Summary { script_errors: 0, interrupted: 0, entries: first.entries, elapsed: Duration::from_secs(5), dropped_arrivals: 7,
             time_to_first_byte: None, startup_phases: vec![], written: None, csv_written: None };
         assert_eq!(summary.to_json()["droppedArrivals"], 7);
@@ -625,7 +657,7 @@ mod attempt_tests {
 
     #[test]
     fn sample_events_carry_the_attempt_only_inside_a_retry() {
-        let recorder = Recorder::new(Default::default(), true);
+        let recorder = Recorder::new(Default::default(), true, MetricsPrecision::Microseconds);
         let sample = Sample { recording_id: None, flow: None, transaction_id: None, transaction_started: None, response_stats: None, source_path: None, kind: Kind::Request,
             name: "pay", ok: false, elapsed: Duration::ZERO, latency: Duration::ZERO, connect: None, sent: 0, received: 0,
             status: 500, error: Some("500"), parent: None, detail: None };

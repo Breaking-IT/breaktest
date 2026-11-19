@@ -80,6 +80,13 @@
       ]} />
       <small class="dim">Every flow of this test runs with it.</small>
     </label>
+    <label><span>Metrics precision</span>
+      <Dropdown aria-label="Metrics precision" value={test.metricsPrecision ?? 'milliseconds'} onchange={v => act(() => setValue(data, [...path, 'metricsPrecision'], v === 'milliseconds' ? '' : v))} options={[
+        { value: 'milliseconds', label: 'Milliseconds (default)' },
+        { value: 'microseconds', label: 'Microseconds' },
+      ]} />
+      <small class="dim">Timing resolution for load-run metrics and CSV exports.</small>
+    </label>
     <label><span>Flow entries start</span>
       <Dropdown unset={test.order == null} value={show(test.order)} onchange={v => act(() => setValue(data, [...path, 'order'], v))} options={[{ value: '', label: 'Together (default)' }, { value: 'together', label: 'Together' }, { value: 'sequence', label: 'One after the other' }]} />
     </label>
