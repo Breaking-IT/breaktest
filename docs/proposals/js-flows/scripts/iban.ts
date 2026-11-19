@@ -1,27 +1,29 @@
-// SKETCH: examples/shop/scripts/iban.js as a normal exported function. Today it is a script
-// step that writes `vars.put("iban", ...)`; in a JS flow it just returns the value.
-// Pure computation, no host calls: this is the IBAN case from the script-engine benchmark
-// (about 0.5 µs per call on V8).
+// Generates an account-shaped fixture with a fictional prefix and issuer.
+const issuers = ["FAKA", "FAKB", "FAKC", "FAKD", "FAKE", "FAKF", "FAKG", "FAKH", "FAKI"];
 
-const bankCodes = ["NLOB", "INGB", "RABO", "ABNA", "ASNB", "BUNQ", "KNAB", "SNSB", "TRIO"];
-const digit = () => Math.floor(Math.random() * 10);
-
-function accountNumber(): string {
-    for (;;) {
-        const n = [0, Math.floor(Math.random() * 9) + 1, ...Array.from({ length: 7 }, digit)];
-        const sum = n.reduce((total, d, i) => total + d * (10 - i), 0);
-        const modulo = sum % 11;
-        if (modulo !== 1) return n.join("") + (modulo > 0 ? 11 - modulo : 0);
+function accountDigits() {
+  for (;;) {
+    let digits = "0";
+    let weightedSum = 0;
+    for (let weight = 9; weight >= 2; weight--) {
+      const digit = weight === 9 ? 1 + Math.floor(Math.random() * 9) : Math.floor(Math.random() * 10);
+      digits += digit;
+      weightedSum += digit * weight;
     }
+    const check = (11 - weightedSum % 11) % 11;
+    if (check < 10) return digits + check;
+  }
 }
 
 export function iban(): string {
-    const bic = bankCodes[Math.floor(Math.random() * bankCodes.length)];
-    const account = accountNumber();
-    const digits = [...bic].map((c) => c.charCodeAt(0) - 55).join("") + account + "232100";
-    let rest = 0;
-    for (const c of digits) rest = (rest * 10 + (c.charCodeAt(0) - 48)) % 97;
-    const check = String(98 - rest).padStart(2, "0");
-    const value = `NL${check}${bic}${account}`;
-    return [value.slice(0, 4), value.slice(4, 8), value.slice(8, 12), value.slice(12)].join("　");
+  const issuer = issuers[Math.floor(Math.random() * issuers.length)];
+  const account = accountDigits();
+  // Decimal encodings of the issuer letters, followed by the account and ZZ00.
+  let digits = "";
+  for (const letter of issuer) digits += letter.charCodeAt(0) - 55;
+  digits += account + "353500";
+  let remainder = 0;
+  for (const digit of digits) remainder = (remainder * 10 + Number(digit)) % 97;
+  const check = String(98 - remainder).padStart(2, "0");
+  return [`ZZ${check}`, issuer, account.slice(0, 4), account.slice(4)].join("　");
 }

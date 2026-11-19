@@ -1,66 +1,34 @@
--- Port of the Groovy IBAN generator. Check digits by folding the digits modulo 97.
-local function generateReknr()
+-- Generates an account-shaped fixture with a fictional prefix and issuer.
+local issuers = {"FAKA", "FAKB", "FAKC", "FAKD", "FAKE", "FAKF", "FAKG", "FAKH", "FAKI"}
+local issuer = issuers[math.random(1, #issuers)]
+
+local function accountDigits()
     while true do
-        local n1 = 0
-        local n2 = math.random(1, 9)
-        local n3 = math.random(0, 9)
-        local n4 = math.random(0, 9)
-        local n5 = math.random(0, 9)
-        local n6 = math.random(0, 9)
-        local n7 = math.random(0, 9)
-        local n8 = math.random(0, 9)
-        local n9 = math.random(0, 9)
-        local n10 = 0
-
-        local reknrpart1 = (n1 * 10) + (n2 * 9) + (n3 * 8) + (n4 * 7) + (n5 * 6) + (n6 * 5) + (n7 * 4) + (n8 * 3) + (n9 * 2)
-
-        local modulo = reknrpart1 % 11
-        if modulo ~= 1 then
-            if modulo > 0 then
-                n10 = 11 - modulo
-            end
-            return "" .. n1 .. n2 .. n3 .. n4 .. n5 .. n6 .. n7 .. n8 .. n9 .. n10
+        local digits = "0"
+        local weightedSum = 0
+        for weight = 9, 2, -1 do
+            local digit = math.random(weight == 9 and 1 or 0, 9)
+            digits = digits .. digit
+            weightedSum = weightedSum + digit * weight
+        end
+        local check = (11 - weightedSum % 11) % 11
+        if check < 10 then
+            return digits .. check
         end
     end
 end
 
-local bankCodes = {
-    "NLOB",
-    "INGB",
-    "RABO",
-    "ABNA",
-    "ASNB",
-    "BUNQ",
-    "KNAB",
-    "SNSB",
-    "TRIO",
-}
-local bic = bankCodes[math.random(1, #bankCodes)]
-
-local controlenr_prefix = ""
-for i = 1, #bic do
-    controlenr_prefix = controlenr_prefix .. (string.byte(bic, i) - 55)
+local account = accountDigits()
+local digits = ""
+for i = 1, #issuer do
+    digits = digits .. (string.byte(issuer, i) - 55)
 end
-
-local controlenr_postfix = "232100" -- NL
-local rekeningnr = generateReknr()
-local controlenr = controlenr_prefix .. rekeningnr .. controlenr_postfix
-local rest = 0
-for i = 1, #controlenr do
-    rest = (rest * 10 + (string.byte(controlenr, i) - 48)) % 97
+digits = digits .. account .. "353500"
+local remainder = 0
+for i = 1, #digits do
+    remainder = (remainder * 10 + string.byte(digits, i) - 48) % 97
 end
-local controlegetal = tostring(98 - rest)
-if #controlegetal < 2 then
-    controlegetal = "0" .. controlegetal
-end
-local iban = "NL" .. controlegetal .. bic .. rekeningnr
-
--- Insert spaces for desired format
-local formattedIban = string.sub(iban, 1, 4) .. "　" ..
-                      string.sub(iban, 5, 8) .. "　" ..
-                      string.sub(iban, 9, 12) .. "　" ..
-                      string.sub(iban, 13)
-
-log.info("iban = " .. formattedIban)
-
-vars.put("iban", formattedIban)
+local fixture = table.concat({string.format("ZZ%02d", 98 - remainder), issuer,
+    string.sub(account, 1, 4), string.sub(account, 5)}, "　")
+log.info("iban = " .. fixture)
+vars.put("iban", fixture)

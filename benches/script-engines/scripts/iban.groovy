@@ -1,64 +1,29 @@
-def generateReknr() {
-    while (true) {
-        def n1 = 0
-        def n2 = Math.abs(new Random().nextInt() % 9) + 1
-        def n3 = Math.abs(new Random().nextInt() % 10)
-        def n4 = Math.abs(new Random().nextInt() % 10)
-        def n5 = Math.abs(new Random().nextInt() % 10)
-        def n6 = Math.abs(new Random().nextInt() % 10)
-        def n7 = Math.abs(new Random().nextInt() % 10)
-        def n8 = Math.abs(new Random().nextInt() % 10)
-        def n9 = Math.abs(new Random().nextInt() % 10)
-        def n10 = 0;
-
-        def reknrpart1 = (n1 * 10) + (n2 * 9) + (n3 * 8) + (n4 * 7) + (n5 * 6) + (n6 * 5) + (n7 * 4) + (n8 * 3) + (n9 * 2)
-
-        def modulo = reknrpart1 % 11;
-        if (modulo != 1) {
-            if (modulo > 0) {
-                n10 = 11 - modulo;
-            }
-            return '' + n1 + n2 + n3 + n4 + n5 + n6 + n7 + n8 + n9 + n10;
-        }
+// Generates an account-shaped fixture with a fictional prefix and issuer.
+def issuers = ["FAKA", "FAKB", "FAKC", "FAKD", "FAKE", "FAKF", "FAKG", "FAKH", "FAKI"]
+def random = java.util.concurrent.ThreadLocalRandom.current()
+def issuer = issuers[random.nextInt(issuers.size())]
+String account
+while (true) {
+    def digits = new StringBuilder('0')
+    int weightedSum = 0
+    for (int weight = 9; weight >= 2; weight--) {
+        int digit = random.nextInt(weight == 9 ? 1 : 0, 10)
+        digits.append(digit)
+        weightedSum += digit * weight
+    }
+    int check = (11 - weightedSum % 11) % 11
+    if (check < 10) {
+        account = digits.append(check).toString()
+        break
     }
 }
 
-def bankCodes = [
-    "NLOB",
-    "INGB",
-    "RABO",
-    "ABNA",
-    "ASNB",
-    "BUNQ",
-    "KNAB",
-    "SNSB",
-    "TRIO"
-]
-def bic = bankCodes[java.util.concurrent.ThreadLocalRandom.current().nextInt(bankCodes.size())]
-
-StringBuilder controlenr_prefix = new StringBuilder();
-char[] letters = bic.toCharArray();
-
-for (char ch : letters) {
-    letterInt = new Integer((byte) ch);
-    controlenr_prefix.append(letterInt - 55);
+def prefix = new StringBuilder()
+for (int i = 0; i < issuer.length(); i++) {
+    prefix.append((int) issuer.charAt(i) - 55)
 }
-
-def controlenr_postfix = "232100" //NL
-def rekeningnr = generateReknr()
-def controlenr = new BigInteger(controlenr_prefix + rekeningnr + controlenr_postfix);
-def controlegetal = 98 - (controlenr % 97)
-if (controlegetal < 10) {
-    controlegetal = '0' + controlegetal
-}
-def iban = 'NL' + controlegetal + bic + rekeningnr
-
-// Insert spaces for desired format
-def formattedIban = iban.substring(0, 4) + '　' +
-                    iban.substring(4, 8) + '　' +
-                    iban.substring(8, 12) + '　' +
-                    iban.substring(12)
-
-log.info 'iban = ' + formattedIban
-
-vars.put("iban", formattedIban)
+def digits = new BigInteger(prefix.toString() + account + '353500')
+def check = (98 - digits.mod(BigInteger.valueOf(97)).intValue()).toString().padLeft(2, '0')
+def fixture = ["ZZ${check}", issuer, account.substring(0, 4), account.substring(4)].join('　')
+log.info('iban = ' + fixture)
+vars.put('iban', fixture)

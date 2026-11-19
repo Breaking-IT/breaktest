@@ -1,9 +1,8 @@
 {
-  "date": "2026-11-11",
-  "target": "https://benchmark-rust.breaktest.io",
+  "date": "2026-11-18",
+  "target": "loopback bench_target",
   "users": 1,
   "iterations": 1,
-  "ignoredStaticFailures": 0,
   "runs": [
     {
       "protocol": "auto",
@@ -11,47 +10,39 @@
       "failedRequests": 0,
       "transactions": 11,
       "failedTransactions": 0,
-      "seconds": 60.07,
       "observedProtocols": {
         "HTTP/2": 97
       }
     },
     {
-      "protocol": "HTTP/1.1",
+      "protocol": "1.1",
       "requests": 97,
       "failedRequests": 0,
       "transactions": 11,
       "failedTransactions": 0,
-      "seconds": 59.62,
       "observedProtocols": {
         "HTTP/1.1": 97
       }
     },
     {
-      "protocol": "HTTP/2",
+      "protocol": "2",
       "requests": 97,
       "failedRequests": 0,
       "transactions": 11,
       "failedTransactions": 0,
-      "seconds": 59.45,
       "observedProtocols": {
         "HTTP/2": 97
       }
     },
     {
-      "protocol": "HTTP/3",
+      "protocol": "3",
       "requests": 97,
       "failedRequests": 0,
       "transactions": 11,
       "failedTransactions": 0,
-      "seconds": 59.97,
       "observedProtocols": {
         "HTTP/3": 97
       }
     }
-  ],
-  "notes": [
-    "The first HTTP/1.1 attempt timed out during connection establishment before the first response; its standalone retry completed successfully.",
-    "These are functional validation results, not a throughput comparison with JMeter."
   ]
 }

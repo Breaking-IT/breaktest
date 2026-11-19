@@ -1,5 +1,5 @@
 // Kept-alive users, each pacing one request: the `keepalive` test of BreakTest's
-// extras/http-cpu-bench, with a script before every request that generates an IBAN and
+// extras/http-cpu-bench, with a script before every request that generates a fictional account reference and
 // sends it as a header. compare.sh sets URL, VERSION and PACING with --param, and the users
 // and duration with --users and --duration.
 import { flow, defineProject, env, type Duration } from "breaktest";

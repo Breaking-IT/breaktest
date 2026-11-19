@@ -25,7 +25,7 @@ fn archive() -> Vec<u8> {
 {}{}{}
 </hashTree></hashTree></hashTree></jmeterTestPlan>"#,
         sampler("Login page", "GET", "/login.aspx", "ex-1", ""),
-        sampler("Log in", "POST", "/login.aspx", "ex-2", &(argument("__VIEWSTATE", "dDwtMTA4MzE0MjEwNTs7Pg==") + &argument("user", "alice"))),
+        sampler("Log in", "POST", "/login.aspx", "ex-2", &(argument("__VIEWSTATE", "fixture-viewstate-0001==") + &argument("user", "alice"))),
         sampler("Orders", "GET", "/api/orders", "ex-3", ""),
     );
     let exchanges = serde_json::json!({"format": "breaktest-exchanges", "version": 1, "exchanges": [
@@ -42,7 +42,7 @@ fn archive() -> Vec<u8> {
         ("testplan.jmx", jmx.into_bytes()),
         ("recordings/manifests/r1.json", manifest.to_string().into_bytes()),
         ("recordings/captures/c1/exchanges.json", exchanges.to_string().into_bytes()),
-        ("recordings/bodies/page", br#"<form><input type="hidden" name="__VIEWSTATE" value="dDwtMTA4MzE0MjEwNTs7Pg==" /></form>"#.to_vec()),
+        ("recordings/bodies/page", br#"<form><input type="hidden" name="__VIEWSTATE" value="fixture-viewstate-0001==" /></form>"#.to_vec()),
     ] {
         zip.start_file(name, options).unwrap();
         zip.write_all(&bytes).unwrap();
@@ -59,7 +59,7 @@ fn recorded_responses_of_an_archive_drive_the_correlation_rules() {
     let plan = &imported.plan;
     let text = plan.to_string();
     assert!(text.contains(r#""aspnet_viewstate":{"#) && text.contains(r#""regex":"#), "{plan:#}");
-    assert!(text.contains("${aspnet_viewstate}") && !text.contains("dDwtMTA4MzE0MjEwNTs7Pg"), "{plan:#}");
+    assert!(text.contains("${aspnet_viewstate}") && !text.contains("fixture-viewstate-0001"), "{plan:#}");
     assert!(!text.contains("__breaktestExchange"), "{plan:#}");
     assert_eq!(imported.report.correlations.len(), 1, "{:?}", imported.report.correlations);
     assert!(imported.report.summary().ends_with("1 correlations applied"));

@@ -1,77 +1,29 @@
-// Generates the same Dutch IBAN value as the legacy before script.
-// Math.random follows JavaScript semantics and is not controlled by the plan seed.
-export function generateIban(): string {
-  function generateReknr() {
-    while (true) {
-      const n1 = 0;
-      const n2 = Math.floor(Math.random() * 9) + 1;
-      const n3 = Math.floor(Math.random() * 10);
-      const n4 = Math.floor(Math.random() * 10);
-      const n5 = Math.floor(Math.random() * 10);
-      const n6 = Math.floor(Math.random() * 10);
-      const n7 = Math.floor(Math.random() * 10);
-      const n8 = Math.floor(Math.random() * 10);
-      const n9 = Math.floor(Math.random() * 10);
-      let n10 = 0;
+// Generates an account-shaped fixture with a fictional prefix and issuer.
+const issuers = ["FAKA", "FAKB", "FAKC", "FAKD", "FAKE", "FAKF", "FAKG", "FAKH", "FAKI"];
 
-      const reknrpart1 =
-        n1 * 10 +
-        n2 * 9 +
-        n3 * 8 +
-        n4 * 7 +
-        n5 * 6 +
-        n6 * 5 +
-        n7 * 4 +
-        n8 * 3 +
-        n9 * 2;
-
-      const modulo = reknrpart1 % 11;
-      if (modulo !== 1) {
-        if (modulo > 0) {
-          n10 = 11 - modulo;
-        }
-        return "" + n1 + n2 + n3 + n4 + n5 + n6 + n7 + n8 + n9 + n10;
-      }
+function accountDigits() {
+  for (;;) {
+    let digits = "0";
+    let weightedSum = 0;
+    for (let weight = 9; weight >= 2; weight--) {
+      const digit = weight === 9 ? 1 + Math.floor(Math.random() * 9) : Math.floor(Math.random() * 10);
+      digits += digit;
+      weightedSum += digit * weight;
     }
+    const check = (11 - weightedSum % 11) % 11;
+    if (check < 10) return digits + check;
   }
+}
 
-  const bankCodes = [
-    "NLOB",
-    "INGB",
-    "RABO",
-    "ABNA",
-    "ASNB",
-    "BUNQ",
-    "KNAB",
-    "SNSB",
-    "TRIO",
-  ];
-  const bic = bankCodes[Math.floor(Math.random() * bankCodes.length)];
-
-  let controlenr_prefix = "";
-  for (let i = 0; i < bic.length; i++) {
-    controlenr_prefix += bic.charCodeAt(i) - 55;
-  }
-
-  const controlenr_postfix = "232100"; // NL
-  const rekeningnr = generateReknr();
-  const controlenr = controlenr_prefix + rekeningnr + controlenr_postfix;
-  let rest = 0;
-  for (let i = 0; i < controlenr.length; i++) {
-    rest = (rest * 10 + (controlenr.charCodeAt(i) - 48)) % 97;
-  }
-  const controlegetal = String(98 - rest).padStart(2, "0");
-  const iban = "NL" + controlegetal + bic + rekeningnr;
-
-  // Insert spaces for desired format
-  const formattedIban =
-    iban.substring(0, 4) +
-    "　" +
-    iban.substring(4, 8) +
-    "　" +
-    iban.substring(8, 12) +
-    "　" +
-    iban.substring(12);
-
-  return formattedIban;
+export function generateIban(): string {
+  const issuer = issuers[Math.floor(Math.random() * issuers.length)];
+  const account = accountDigits();
+  // Decimal encodings of the issuer letters, followed by the account and ZZ00.
+  let digits = "";
+  for (const letter of issuer) digits += letter.charCodeAt(0) - 55;
+  digits += account + "353500";
+  let remainder = 0;
+  for (const digit of digits) remainder = (remainder * 10 + Number(digit)) % 97;
+  const check = String(98 - remainder).padStart(2, "0");
+  return [`ZZ${check}`, issuer, account.slice(0, 4), account.slice(4)].join("　");
 }

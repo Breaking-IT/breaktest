@@ -2,7 +2,8 @@
 
 10 November 2026. Apple M4 Pro (14 cores), macOS 27 and Linux arm64 in Docker on the same
 machine. Full tables: [macOS](results/macos-arm64/summary.md), [Linux](results/linux-arm64/summary.md).
-How it was measured: [README](README.md).
+The timings are historical. Account-shaped output samples were removed from the published results.
+The current [README](README.md) describes the synthetic replacement workload.
 
 ## Recommendation
 

@@ -9,7 +9,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-const TOKEN: &str = "m38ECtZ0vHFibtDq-GD3bFg-9Srm84XG3zAvrqQl";
+const TOKEN: &str = "fixture-csrf-token-0001";
 type Seen = Arc<Mutex<Vec<(String, BTreeMap<String, String>)>>>;
 
 /// An HTTP/1.1 server on a local port: answers every request with `ok`, `/api/csrf` with the

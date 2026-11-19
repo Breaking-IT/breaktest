@@ -5,7 +5,7 @@ HTTP/2, HTTP/3), against a local target:
 
 | Suite | What runs | Numbers |
 |---|---|---|
-| `startup` | 1 user, 1 request, median of 9; with and without generating an IBAN header before the request | time from the first line of `main` to the first byte sent; whole process time |
+| `startup` | 1 user, 1 request, median of 9; with and without generating a fictional account reference header before the request | time from the first line of `main` to the first byte sent; whole process time |
 | `cpu` | 1,000 / 10,000 / 50,000 requests/s for 20 s; every user sends 10 requests/s on a kept-alive connection | CPU microseconds per request (user + system, whole process, start-up included), achieved rate, errors, peak memory |
 | `memory` | 1,000 / 10,000 / 50,000 mostly idle users (one request per 10 s each) | peak memory, and growth per extra user |
 
@@ -36,6 +36,9 @@ benches/rig/linux.sh /tmp/rig-check --check benches/rig/budgets.json
 ```
 
 ## Reading the numbers
+
+Archived runtime scripts use fictional account references. Their accompanying timing data
+records the original runs.
 
 - The target (`crates/bt-engine/examples/bench_target.rs`) is a separate process on
   `127.0.0.1`, 1 KB body. On Linux the target and the load generator are pinned to different

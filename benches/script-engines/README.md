@@ -18,13 +18,13 @@ The report with the results and the recommendation is [REPORT.md](REPORT.md).
 | `v8`         | V8 through the `v8` crate: JavaScript with the JIT tiers          |
 | `v8-jitless` | V8 with `--jitless`                                               |
 | `rust`       | the same scripts written in Rust: the floor, and the harness cost |
-| `groovy`     | the original Groovy on the JVM, compiled once as JSR223 does      |
+| `groovy`     | the synthetic Groovy workload on the JVM, compiled once as JSR223 does      |
 
 ## Scripts (`scripts/`)
 
-- `iban`: the Groovy IBAN generator, ported line by line. The check digits are computed by
-  folding the digits modulo 97. `iban-bigint` (JavaScript only) uses `BigInt`, as the Groovy
-  original uses `BigInteger`; Luau has no big integers.
+- `iban`: generate an account-shaped identifier with a fictional prefix and issuer. It uses
+  a weighted modulo-11 check digit and folds digits modulo 97. The JavaScript
+  `iban-bigint` and Groovy variants use big-integer modulo 97.
 - `glue`: parse a 20 KB JSON response, pick values, build a string, set a variable. This is
   what most scripts in a test plan do, and most of its time is spent in the engine's JSON
   parser rather than in script code.

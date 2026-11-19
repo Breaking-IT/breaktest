@@ -235,13 +235,17 @@ pub fn glue_body() -> Arc<str> {
     Arc::from(s)
 }
 
-/// Checks a formatted IBAN as the script produces it: `NLkk　BANK　0123　456789`.
+/// Checks the formatted fixture: `ZZkk　FAKA　0123　456789`.
 pub fn validate_iban(formatted: &str) -> Result<(), String> {
     let compact: String = formatted.chars().filter(|c| *c != '\u{3000}').collect();
     if formatted.chars().filter(|c| *c == '\u{3000}').count() != 3 {
         return Err(format!("expected three ideographic spaces: {formatted:?}"));
     }
-    if compact.len() != 18 || !compact.starts_with("NL") {
+    if compact.len() != 18 || !compact.starts_with("ZZ")
+        || compact.as_bytes().get(4..7) != Some(b"FAK")
+        || !matches!(compact.as_bytes()[7], b'A'..=b'I')
+        || !compact.is_ascii()
+    {
         return Err(format!("unexpected shape: {compact:?}"));
     }
     let account = &compact[8..];

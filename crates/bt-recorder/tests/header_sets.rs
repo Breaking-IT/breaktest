@@ -6,7 +6,7 @@ use bt_plan::model::{Plan, Request, Step};
 use bt_recorder::har::{self, Delay, Options};
 use std::collections::BTreeMap;
 
-const TOKEN: &str = "m38ECtZ0vHFibtDq-GD3bFg-9Srm84XG3zAvrqQl";
+const TOKEN: &str = "fixture-csrf-token-0001";
 
 fn fixture(name: &str) -> String {
     std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/header-sets").join(name)).unwrap()

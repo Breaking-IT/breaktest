@@ -142,7 +142,7 @@ public final class GroovyBench {
             return;
         }
         String compact = value.replace("　", "");
-        if (value.length() - compact.length() != 3 || compact.length() != 18 || !compact.startsWith("NL")) {
+        if (value.length() - compact.length() != 3 || !compact.matches("ZZ[0-9]{2}FAK[A-I][0-9]{10}")) {
             throw new IllegalStateException("unexpected shape: " + value);
         }
         String account = compact.substring(8);

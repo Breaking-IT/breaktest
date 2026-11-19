@@ -274,11 +274,9 @@ Phases 1–2 start right after the benchmark harness is running; 3 waits for you
   float in a movable, resizable in-app window. Dock position and panel sizes persist locally;
   Reset layout restores defaults. Separate OS pop-out windows remain future work.
 - Studio stops launching a run when saving the edited plan fails.
-- `examples/benchmark-rust` translates the supplied `BenchMark_Rust.jmx` purchase scenario
-  into native YAML with JavaScript hooks and four protocol entry points. The initial live
-  replay completed all 97 requests and 11 transactions without errors; forced HTTP/1.1,
-  HTTP/2 and HTTP/3 replays also passed. See its README for
-  the mapping, regression checks, and remaining parity boundaries.
+- The maintained `examples/benchmark-rust` project uses a synthetic TypeScript workload
+  with 97 requests and 11 transactions. Its README describes loopback validation for
+  automatic protocol negotiation and forced HTTP/1.1, HTTP/2, and HTTP/3.
 
 ### Studio editing follow-up
 
@@ -325,7 +323,7 @@ Phases 1–2 start right after the benchmark harness is running; 3 waits for you
 
 ### BreakTest JMX parity fixture
 
-- Added a reviewed conversion tool for the supplied `stl_sample.jmx` archive, with
+- Added a reviewed conversion tool for a private JMX archive, with
   executable-element rejection, per-flow inventory and source mapping. Generated
   plans and account/recording data remain outside the repository. See `tools/README.md`.
 - Current active fixture: 506 requests, 8 transactions, 47 parallel controllers,

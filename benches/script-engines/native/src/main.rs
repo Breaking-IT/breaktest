@@ -11,50 +11,44 @@ struct Native {
     scratch: String,
 }
 
-const BANK_CODES: [&str; 9] = ["NLOB", "INGB", "RABO", "ABNA", "ASNB", "BUNQ", "KNAB", "SNSB", "TRIO"];
+const ISSUERS: [&str; 9] = ["FAKA", "FAKB", "FAKC", "FAKD", "FAKE", "FAKF", "FAKG", "FAKH", "FAKI"];
 
 impl Native {
-    fn generate_reknr(&mut self) -> String {
+    fn account_digits(&mut self) -> String {
         loop {
-            let n1 = 0u32;
-            let n2 = self.rng.u32(1..=9);
-            let n: [u32; 7] = std::array::from_fn(|_| self.rng.u32(0..=9));
-            let mut n10 = 0;
-            let part = n1 * 10 + n2 * 9 + n[0] * 8 + n[1] * 7 + n[2] * 6 + n[3] * 5 + n[4] * 4 + n[5] * 3 + n[6] * 2;
-            let modulo = part % 11;
-            if modulo != 1 {
-                if modulo > 0 {
-                    n10 = 11 - modulo;
-                }
-                let mut s = String::with_capacity(10);
-                write!(s, "{n1}{n2}").unwrap();
-                for d in n {
-                    write!(s, "{d}").unwrap();
-                }
-                write!(s, "{n10}").unwrap();
-                return s;
+            let mut digits = String::with_capacity(10);
+            digits.push('0');
+            let mut weighted_sum = 0;
+            for weight in (2..=9).rev() {
+                let digit = self.rng.u32(u32::from(weight == 9)..=9);
+                write!(digits, "{digit}").unwrap();
+                weighted_sum += digit * weight;
+            }
+            let check = (11 - weighted_sum % 11) % 11;
+            if check < 10 {
+                write!(digits, "{check}").unwrap();
+                return digits;
             }
         }
     }
 
     fn iban(&mut self) {
-        let bic = BANK_CODES[self.rng.usize(0..BANK_CODES.len())];
-        let mut control = String::with_capacity(24);
-        for ch in bic.bytes() {
-            write!(control, "{}", ch as u32 - 55).unwrap();
+        let issuer = ISSUERS[self.rng.usize(0..ISSUERS.len())];
+        let account = self.account_digits();
+        let mut digits = String::with_capacity(24);
+        for letter in issuer.bytes() {
+            write!(digits, "{}", letter - 55).unwrap();
         }
-        let reknr = self.generate_reknr();
-        control.push_str(&reknr);
-        control.push_str("232100");
-        let rest = control.bytes().fold(0u32, |rest, b| (rest * 10 + (b - b'0') as u32) % 97);
-        let iban = format!("NL{:02}{bic}{reknr}", 98 - rest);
-        let formatted = format!("{}　{}　{}　{}", &iban[0..4], &iban[4..8], &iban[8..12], &iban[12..]);
+        digits.push_str(&account);
+        digits.push_str("353500");
+        let remainder = digits.bytes().fold(0u32, |rest, b| (rest * 10 + u32::from(b - b'0')) % 97);
+        let fixture = format!("ZZ{:02}　{issuer}　{}　{}", 98 - remainder, &account[..4], &account[4..]);
         let mut host = self.host.borrow_mut();
         self.scratch.clear();
         self.scratch.push_str("iban = ");
-        self.scratch.push_str(&formatted);
+        self.scratch.push_str(&fixture);
         host.log(&self.scratch);
-        host.put("iban", &formatted);
+        host.put("iban", &fixture);
     }
 
     fn glue(&mut self) {
