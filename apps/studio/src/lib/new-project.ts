@@ -1,13 +1,14 @@
-/** The `breaktest.config.ts` of a new project: a name and one default profile, and nothing
- * else. Flows come from an import or are written in the code; the first HAR import also gives
- * the profile its address. */
-export function newTypeScriptProject(name: string): string {
-  return `import { defineProject } from "breaktest";
+import starter from "../../../../packages/breaktest/templates/starter.json" with { type: "json" };
 
-export default defineProject({
-    name: ${JSON.stringify(name || "New test")},
-    profiles: { local: { default: true } },
-    tests: {},
-});
-`;
+export const starterFlow = starter.flow;
+export function newTypeScriptProject(name: string): string {
+  return starter.config.replace("__NAME__", () =>
+    JSON.stringify(name || "New test"),
+  );
+}
+export function newSingleFileProject(name: string): string {
+  return newTypeScriptProject(name).replace(
+    'import main from "./flows/main";',
+    starterFlow.replace("export default flow(", "const main = flow("),
+  );
 }

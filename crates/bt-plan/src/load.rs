@@ -41,6 +41,8 @@ pub struct FileInfo {
 
 /// A plan with its files and everything found wrong with it so far.
 pub struct Loaded {
+    /// Maps a TypeScript module and export to its configured flow ID.
+    pub flow_sources: std::collections::BTreeMap<String, String>,
     /// Required runtime-only secret binding names; never configuration values.
     pub required_secrets: Vec<String>,
     pub plan: Option<Plan>,
@@ -68,8 +70,8 @@ pub struct FileRef {
 }
 
 impl Loaded {
-    pub(crate) fn empty_for(path: &Path) -> Self {
-        Self { required_secrets: vec![], plan: None, files: vec![FileInfo { path: path.into() }], diagnostics: vec![], root: None, references: vec![] }
+    pub fn empty_for(path: &Path) -> Self {
+        Self { flow_sources: Default::default(), required_secrets: vec![], plan: None, files: vec![FileInfo { path: path.into() }], diagnostics: vec![], root: None, references: vec![] }
     }
 
     /// A plan that could not be opened: only `diagnostic`, about `path`.

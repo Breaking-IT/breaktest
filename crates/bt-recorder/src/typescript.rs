@@ -728,9 +728,31 @@ impl Emitter<'_> {
         let map = step.as_object().ok_or("Invalid step")?;
         let (kind, value) = map.iter().find(|(k, _)| k.as_str() != "enabled").ok_or("Empty step")?;
         if map.get("enabled") == Some(&Value::Bool(false)) {
-            let (element, what) = describe(kind, value);
+            let (mut element, mut what) = describe(kind, value);
+            let imported = kind == "group" && value["name"].as_str().is_some_and(|s| s.ends_with(", disabled"));
             let empty = kind == "group" && value["steps"].as_array().is_some_and(Vec::is_empty);
-            self.mark(out, depth, Status::LeftOut, &element, &if empty { what } else { format!("{what}, disabled") });
+            if imported {
+                what=value["name"].as_str().unwrap().to_string();
+                element=what.split_whitespace().next().unwrap_or("group").to_string();
+            }
+            self.mark(out, depth, Status::LeftOut, &element, &if empty || imported { what } else { format!("{what}, disabled") });
+            if empty {return Ok(());}
+            let mut code = String::new();
+            if imported {
+                let steps=value["steps"].as_array().unwrap();
+                if steps.len()>1 {line(&mut code,0,"{");}
+                for child in steps {self.step(child,&mut code,usize::from(steps.len()>1))?;}
+                if steps.len()>1 {line(&mut code,0,"}");}
+            } else {
+                let mut enabled=step.clone();
+                enabled.as_object_mut().unwrap().remove("enabled");
+                self.step(&enabled,&mut code,0)?;
+            }
+            if !code.trim().is_empty() {
+                line(out, depth, "{ // bt:off");
+                for part in code.lines() { line(out, depth, &format!("// {part}")); }
+                line(out, depth, "}");
+            }
             return Ok(());
         }
         match kind.as_str() {
@@ -746,7 +768,7 @@ impl Emitter<'_> {
                     let single = child.as_object().and_then(|m| m.get("request")).filter(|_| child.get("enabled").is_none());
                     let (notes, pending) = (self.notes.borrow().len(), self.pending.borrow().len());
                     match single.map(|request| self.request(request)).transpose()? {
-                        Some(request) if request.prelude.is_empty() => line(out, depth + 1, &format!("{},", request.call(depth + 1, 0))),
+                        Some(request) if request.prelude.is_empty() => line(out, depth + 1, &format!("{},", request.parallel_call(depth + 1))),
                         _ => {
                             // Written again below, as a callback: noted once.
                             self.notes.borrow_mut().truncate(notes);
@@ -805,21 +827,8 @@ impl Emitter<'_> {
                 let name = self.flat(&value["name"])?;
                 let status = value.get("status").and_then(Value::as_u64).unwrap_or(200);
                 let latency = millis(value.get("latency").unwrap_or(&Value::Null)).unwrap_or(0);
-                self.mark(out, depth, Status::Approximated, "dummy", &format!(
-                    "the Dummy Sampler {} (status {status}, {latency}ms) is a transaction that waits its response time{}; TypeScript has no synthetic samples, and its response body is not kept",
-                    value["name"].as_str().map(|n| format!("\"{n}\"")).unwrap_or_default(),
-                    if status >= 400 { " and fails" } else { "" }
-                ));
-                line(out, depth, &format!("await vu.transaction({name}, async () => {{"));
-                if latency > 0 {
-                    line(out, depth + 1, &format!("await vu.sleep(\"{latency}ms\");"));
-                }
-                if status >= 400 {
-                    line(out, depth + 1, &format!("throw new Error(\"status {status}\");"));
-                    line(out, depth, "}).catch((error: unknown) => vu.log.warn(String(error)));");
-                } else {
-                    line(out, depth, "});");
-                }
+                let body = self.flat(value.get("body").unwrap_or(&Value::String(String::new())))?;
+                line(out, depth, &format!("await vu.dummy({name}, {{ status: {status}, latency: \"{latency}ms\", body: {body} }});"));
             }
             "repeat" => {
                 line(out, depth, &format!("for (let repeatIndex = 0; repeatIndex < Number({}); repeatIndex++) {{", self.flat(&value["count"])?));
@@ -1200,6 +1209,14 @@ impl Request {
             None => format!("{})", self.head),
         }
     }
+    /// A direct parallel branch is easiest to scan as one request per line. Multiline
+    /// code (such as an after hook) still needs the ordinary structured layout.
+    fn parallel_call(&self, depth: usize) -> String {
+        if let Some(options) = self.options.as_ref().and_then(Code::flat) {
+            return format!("{}, {options})", self.head);
+        }
+        self.call(depth, 0)
+    }
     fn statement(&self, out: &mut String, depth: usize) {
         for pre in &self.prelude {
             match pre {
@@ -1539,10 +1556,7 @@ mod tests {
         let output = emit(&source).unwrap();
         let expected = r#"        await vu.parallel([
             vu.get("/api/config", { id: "api-config", headers: { "accept": "*/*" } }),
-            vu.get("/assets/photos/a-rather-long-name-of-a-photo.jpg", {
-                id: "photos-a-rather-long-name",
-                headers: { "accept": "image/avif,image/webp,*/*", "referer": "https://shop.example/category/electronics" },
-            }),
+            vu.get("/assets/photos/a-rather-long-name-of-a-photo.jpg", { id: "photos-a-rather-long-name", headers: { "accept": "image/avif,image/webp,*/*", "referer": "https://shop.example/category/electronics" } }),
             async () => {
                 await vu.transaction("Inner", async () => {
                     await vu.get("/inner");

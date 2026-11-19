@@ -838,3 +838,15 @@ test("a validation the user stopped reads as stopped, not passed", async () => {
   assert.equal(s.stopped, true);
   assert.match(statusText(s), /^Stopped/);
 });
+
+test('response difference reaches detached rows without sending their response text', () => {
+  const state = emptyValidation();
+  applyAction(state, {type:'reset', phase:'start', agent:false});
+  applyAction(state, {type:'events', events:[sample({responseBody:'private body'})]});
+  applyAction(state, {type:'responseDiff', run:state.run, values:[[0, 25]]});
+  const row = lightState(state).samples[0] as Sample;
+  assert.equal(row.responseDiff, 25);
+  assert.equal(row.responseBody, undefined);
+  applyAction(state, {type:'responseDiff', run:state.run-1, values:[[0, 100]]});
+  assert.equal((state.samples[0] as Sample).responseDiff, 25);
+});

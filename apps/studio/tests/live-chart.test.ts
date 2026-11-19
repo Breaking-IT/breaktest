@@ -1,65 +1,57 @@
-import test from 'node:test';
-import assert from 'node:assert/strict';
-import { shownTime, lineUntil, xDomain, yTarget, easeTop, polyline, moving, WINDOW_SECONDS } from '../src/lib/live-chart.ts';
-
-const reports = [{ t: 1, v: 10 }, { t: 2, v: 20 }, { t: 3, v: 40 }];
-
-test('the drawn time runs from the report before the newest to the newest over one interval', () => {
-  assert.equal(shownTime(reports, 1000, 1000), 2);
-  assert.equal(shownTime(reports, 1000, 1500), 2.5);
-  assert.equal(shownTime(reports, 1000, 2000), 3);
-  // A late report: the line waits at the newest one rather than running ahead.
-  assert.equal(shownTime(reports, 1000, 9000), 3);
-  assert.equal(shownTime([], 0, 500), 0);
-  assert.equal(shownTime([{ t: 1, v: 5 }], 0, 500), 0.5);
+import assert from "node:assert/strict";
+import test from "node:test";
+import type { Tick } from "../src/lib/backend.ts";
+import { runSeries } from "../src/lib/live-chart.ts";
+const tick = (seconds:number, count:number, avgMs:number):Tick => ({
+  type:"tick", seconds, users:4, requests:count, errors:0,
+  rows:[{kind:"request", name:"Cart", count, avgMs, maxMs:avgMs, errors:0}],
+});
+test("RPS uses elapsed time and latency gaps differ from zero throughput", () => {
+  const { times, charts } = runSeries([tick(2,4,100), tick(3,0,0)]);
+  assert.deepEqual(times,[2,3]);
+  assert.deepEqual(charts[0].series.map(s=>s.values),[[2,0],[100,null]]);
+  assert.deepEqual(charts[1].series[0].values,[4,4]);
+  assert.deepEqual(charts[2].series[0].values,[100,null]);
+  assert.deepEqual(charts[3].series[0].values,[2,0]);
+});
+test("a long run preserves its full range and weights latency by request count", () => {
+  const ticks = Array.from({length:1200},(_,i)=>tick(i+1,i%2?3:1,i%2?100:20));
+  const {times,charts} = runSeries(ticks);
+  assert.equal(times.length,600);
+  assert.equal(times.at(-1),1200);
+  assert.equal(charts[0].series[1].values[0],80);
+});
+test("transactions have their own throughput and weighted duration even with the same request name", () => {
+  const first=tick(2,4,10);
+  first.rows.push({kind:"transaction",name:"Cart",count:2,avgMs:75,maxMs:90,errors:0});
+  const {charts}=runSeries([first,tick(3,0,0)]);
+  assert.deepEqual(charts[0].series.map(s=>s.values),[[2,0],[10,null]]);
+  assert.deepEqual(charts[4].series,[{name:"Cart",unit:"ms",values:[75,null]}]);
+  assert.deepEqual(charts[5].series,[{name:"Cart",unit:"TPS",values:[1,0]}]);
+});
+test("a short final flush joins the preceding interval without a throughput spike",()=>{
+  const a=tick(1,80,50), b=tick(1.01,20,100);
+  a.rows[0].errors=2; b.rows[0].errors=3; b.finished=true;
+  const graph=runSeries([a,b],1);
+  assert.deepEqual(graph.times,[1.01]);
+  assert.deepEqual(graph.charts[0].series[0].values,[100/1.01]);
+  assert.deepEqual(graph.charts[0].series[1].values,[60]);
+  assert.deepEqual(graph.charts[1].series[1].values,[5]);
+});
+test("auto budgets points across many series and a manual interval overrides it",()=>{
+  const ticks=Array.from({length:180},(_,i)=>tick(i+1,1,5));
+  for(const t of ticks)t.rows=Array.from({length:80},(_,i)=>({...t.rows[0],name:String(i)}));
+  assert.equal(runSeries(ticks).width,5);
+  assert.equal(runSeries(ticks,60).times.length,3);
 });
 
-test('the line ends at the drawn time, its newest value eased in between two reports', () => {
-  assert.deepEqual(lineUntil(reports, 2), [{ t: 1, v: 10 }, { t: 2, v: 20 }]);
-  const half = lineUntil(reports, 2.5);
-  assert.equal(half.length, 3);
-  assert.equal(half[2].t, 2.5);
-  assert.ok(half[2].v > 30 && half[2].v < 40, 'eased: past the middle at half time');
-  assert.deepEqual(lineUntil(reports, 3), reports);
-  // Moving smoothly: small steps in time give small steps in value.
-  let previous = lineUntil(reports, 2).at(-1)!.v;
-  for (let t = 2.02; t <= 3; t += 0.02) {
-    const v = lineUntil(reports, t).at(-1)!.v;
-    assert.ok(v >= previous && v - previous < 2, `at ${t}: ${previous} → ${v}`);
-    previous = v;
-  }
-});
-
-test('the x axis is a window that scrolls with the run, and the whole run once it ended', () => {
-  assert.deepEqual(xDomain(30, true), [0, WINDOW_SECONDS]);
-  assert.deepEqual(xDomain(WINDOW_SECONDS + 10.5, true), [10.5, WINDOW_SECONDS + 10.5]);
-  assert.deepEqual(xDomain(300, false), [0, 300]);
-});
-
-test('the y axis follows the highest value in view, smoothly', () => {
-  const line = [{ t: 0, v: 500 }, { t: 5, v: 10 }, { t: 10, v: 20 }];
-  assert.equal(yTarget(line, 0), 500);
-  assert.equal(yTarget(line, 6), 20, 'values out of view do not count, except the one the line comes from');
-  assert.equal(yTarget(line, 4), 500);
-  assert.equal(easeTop(0, 80, 16), 80);
-  const next = easeTop(100, 200, 16);
-  assert.ok(next > 100 && next < 110);
-  assert.ok(Math.abs(easeTop(100, 200, 5000) - 200) < 0.01);
-});
-
-test('polyline draws what is in view in the box', () => {
-  assert.equal(polyline([{ t: 0, v: 0 }, { t: 10, v: 10 }], [0, 10], 10, 400, 70), '0.0,68.0 400.0,4.0');
-  const scrolled = polyline([{ t: 0, v: 1 }, { t: 1, v: 1 }, { t: 5, v: 1 }, { t: 9, v: 1 }], [4, 8], 2, 400, 70);
-  assert.equal(scrolled.split(' ').length, 3, 'the point before the window, the one in it, the one after');
-});
-
-test('the chart idles once the line reached the newest report and the axis settled', () => {
-  const points = [{ t: 1, v: 10 }, { t: 2, v: 20 }];
-  assert.equal(moving(points, 1.5, 22, 22), true, 'the line still grows toward the newest report');
-  assert.equal(moving(points, 2, 15, 22), true, 'the y axis still eases');
-  assert.equal(moving(points, 2, 22, 22), false, 'nothing changes on screen until the next report');
-  let top = 15, frames = 0;
-  while (moving(points, 2, top, 22) && frames < 1000) { top = easeTop(top, 22, 16); frames++; }
-  assert.ok(frames < 200, `settles after ${frames} frames`);
-  assert.equal(moving([], 0, 1, 1), false);
+test("elapsed and wall clock axes use readable intervals across minute boundaries",async()=>{
+  const {timeAxis,timeLabel}=await import("../src/lib/chart-time.ts");
+  const origin=new Date(2026,0,1,10,59,58,350).getTime();
+  const relative=timeAxis([0,62],origin,false);
+  assert.deepEqual(relative.map(t=>t.label),["0s","15s","30s","45s","1m"]);
+  const wall=timeAxis([0,6],origin,true);
+  assert.ok(wall.length>=5);
+  assert.ok(wall.every(t=>(origin+Math.round(t.seconds*1000))%1000===0));
+  assert.equal(timeLabel(60.5,origin,false,true),"1m 0.5s");
 });

@@ -16,21 +16,12 @@ pub const NATIVE: &str = include_str!("../../../packages/breaktest/native.d.ts")
 const GUIDE: &str = r#"# BreakTest agent guide: TypeScript project
 This is a BreakTest TypeScript project: `breaktest.config.ts` (`defineProject`: profiles, tests)
 imports flows from `flows/*.ts`. The .ts files are the test: read, search and edit them directly
-with your own file tools; this server has no edit tools for TypeScript. Call `guide` once for the
-full `breaktest` API declarations, the how-to and the repair loop.
-
-## Loop: check → validate → read the digest → inspect → edit the .ts files → validate again
-1. plan_open {path: "."} (the project's modules), plan_check (syntax, imports, and the evaluated
-   configuration: profiles, tests, duplicate request ids), plan_outline (flows, tests, profiles).
-2. validate (every flow once with one user; `test` runs that test's flows, `profile`, `params`)
-   runs the files as saved on disk; poll run_status until state is "finished". It is a short
-   digest: counts, firstFailure (status, error, url, the request's `id`, start of the body),
-   failures, summary, unfinishedRequest, log (engine messages, configuration errors).
-3. Inspect: run_events {failedOnly}, run_event {index} (request, response in windows, the user's
-   variables after the request), response_search {query} (where a value first appeared and where
-   it was sent back), recorded_compare (run vs recording), recorded_get {id}.
-4. Edit the .ts file, then plan_check and validate again, until the run passes or you need
-   something only the user knows.
+with your own file tools. Answer questions directly and make requested edits in place.
+Consult `guide` only if you need an API detail. Formatting and ordinary questions need no validation.
+For a validation request in Studio, the project is already open. Call validate with wait=true
+and the requested flow or test. It returns counts and failures directly for short runs.
+Use run_status only if it is still running. For failures, inspect the relevant run_event,
+response_search or recorded_compare result, edit the affected source, then verify the fix.
 CLI, same engine (use it when you have a shell): `{bt} check {config} --format json` and
 `{bt} validate {config} --format json [--test <test>] [--profile <profile>] [--param NAME=VALUE]`.
 
@@ -169,7 +160,7 @@ the iteration), `continue`, `stopUser`, `stopTest`. `csv(path)` from "breaktest"
    in expected values) and has no failures.
 
 ## Tools
-plan_open, plan_check, plan_outline, validate {test?, profile?, params?, timeoutSeconds?},
+plan_open, plan_check, plan_outline, validate {flow?, test?, parallel?, wait?, profile?, params?, timeoutSeconds?},
 run_status, run_events, run_event, run_stop, response_search, recorded_compare, recorded_get,
 correlation_suggest (rule matches with the extractor to add), script_api (the declarations
 again), guide.
@@ -248,28 +239,7 @@ impl Server {
     /// runs: the profiles, tests and flows the configuration produces, checked as a plan.
     fn ts_loaded(&self) -> Result<(bt_plan::Loaded, Option<bt_plan::Loaded>)> {
         let plan = self.plan.clone().ok_or("Call plan_open first")?;
-        let buffers = self.buffers()?;
-        let mut checked = bt_plan::check_buffers(&plan, buffers.clone());
-        if checked.has_errors() {
-            return Ok((checked, None));
-        }
-        let project = match bt_plan::typescript::prepare_buffers(&plan, buffers) {
-            Ok(project) => project,
-            Err(diagnostics) => {
-                checked.diagnostics.extend(diagnostics);
-                return Ok((checked, None));
-            }
-        };
-        let evaluated = bt_engine::script::evaluate_project(&project.evaluation_script()).map_err(|e| {
-            vec![bt_plan::Diagnostic { severity: bt_plan::Severity::Error, code: "ts-config", message: format!("configuration evaluation failed: {e}"), file: plan.clone(), line: 0, column: 0, path: String::new() }]
-        });
-        match evaluated.and_then(|json| project.resolve(&json)) {
-            Ok(resolved) => Ok((checked, Some(resolved))),
-            Err(diagnostics) => {
-                checked.diagnostics.extend(diagnostics);
-                Ok((checked, None))
-            }
-        }
+        Ok(crate::check::project(&plan,self.buffers()?,&Default::default()))
     }
     pub(crate) fn ts_check(&self, outline: bool) -> Result<Value> {
         let (checked, resolved) = self.ts_loaded()?;
@@ -330,6 +300,10 @@ impl Server {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .current_dir(&self.root);
+        if !load {
+            if let Some(flow) = args["flow"].as_str() { cmd.args(["--flow", flow]); }
+            if args["parallel"] == true { cmd.arg("--parallel"); }
+        }
         for flag in ["test", "profile"] {
             if let Some(v) = args[flag].as_str() {
                 cmd.arg(format!("--{flag}")).arg(v);

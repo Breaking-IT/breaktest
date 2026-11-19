@@ -81,7 +81,7 @@ fn a_recording_becomes_a_flow_module_the_configuration_imports_and_runs() {
     let expected = STARTER
         .replace("from \"breaktest\";\n", "from \"breaktest\";\nimport { recordedShop } from \"./flows/recorded-shop\";\n")
         .replace("http: { baseUrl: \"http://localhost\" } }", "http: { baseUrl: \"http://localhost\" }, variables: { thinkMin: \"5s\", thinkMax: \"25s\" } }")
-        .replace("loops: 1 }] } },", "loops: 1 }] }, \"recorded-shop\": { duration: \"1m\", flows: [{ flow: recordedShop, loops: 1 }] } },");
+        .replace("loops: 1 }] } },", "loops: 1 }] },\n        \"recorded-shop\": {\n            duration: \"1m\",\n            flows: [\n                {\n                    flow: recordedShop,\n                    loops: 1,\n                },\n            ],\n        },\n    },");
     assert_eq!(after, expected, "only the import, the variables and the test are added; comments stay");
     assert!(imported.notes.iter().any(|n| n.contains("`thinkMin`, `thinkMax` added") && n.contains("profile `local`")), "{:?}", imported.notes);
     assert!(imported.notes.iter().any(|n| n.contains("new test `recorded-shop`")), "{:?}", imported.notes);
@@ -135,7 +135,7 @@ fn requests_keep_their_address_when_the_project_goes_elsewhere() {
     assert!(module.contains("followRedirects: false"), "the project follows redirects, the recording did not: {module}");
     assert!(imported.notes.iter().any(|n| n.contains("base URL is not https://shop.recorded.example")), "{:?}", imported.notes);
     // A test of its own, in the layout of the tests around it.
-    assert!(std::fs::read_to_string(&config).unwrap().contains("        load: { duration: \"1m\", flows: [{ flow: main, loops: 1 }] },\n        shop: { duration: \"1m\", flows: [{ flow: shop, loops: 1 }] },\n    },"));
+    assert!(std::fs::read_to_string(&config).unwrap().contains("        load: { duration: \"1m\", flows: [{ flow: main, loops: 1 }] },\n        shop: {\n            duration: \"1m\",\n            flows: [\n                {\n                    flow: shop,\n                    loops: 1,\n                },\n            ],\n        },\n    },"));
     resolved(&config);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -197,8 +197,29 @@ fn the_first_import_into_an_empty_project_gives_its_profile_the_recorded_address
     assert!(module.contains("vu.get(\"/api/home\""), "requests keep their paths: {module}");
     let text = std::fs::read_to_string(&config).unwrap();
     assert!(text.contains("local: { default: true, http: { baseUrl: \"https://shop.recorded.example\" } }"), "{text}");
-    assert!(text.contains("tests: { shop: { duration: \"1m\", flows: [{ flow: shop, loops: 1 }] } }"), "{text}");
+    assert!(text.contains("tests: {\n        shop: {\n            duration: \"1m\",\n            flows: [\n                {\n                    flow: shop,\n                    loops: 1,\n                },\n            ],\n        },\n    }"), "{text}");
     assert!(imported.notes.iter().any(|n| n.contains("now sends to https://shop.recorded.example")), "{:?}", imported.notes);
     resolved(&config);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn only_an_untouched_studio_starter_is_replaced() {
+    let template:serde_json::Value=serde_json::from_str(include_str!("../../../packages/breaktest/templates/starter.json")).unwrap();
+    for touched in [false,true] {
+        let config=template["config"].as_str().unwrap().replace("__NAME__","\"Starter\"");
+        let dir=project(if touched {"kept-main"} else {"replace-main"},&config);
+        std::fs::create_dir(dir.join("flows")).unwrap();
+        let mut flow=template["flow"].as_str().unwrap().to_owned();
+        if touched {flow.push_str("// mine\n");}
+        std::fs::write(dir.join("flows/main.ts"),flow).unwrap();
+        let har=dir.join("recording.har");
+        std::fs::write(&har,recording("https://shop.example")).unwrap();
+        import(&har,&dir.join("breaktest.config.ts"),"recording",Default::default()).unwrap();
+        let plan=resolved(&dir.join("breaktest.config.ts")).plan.unwrap();
+        assert_eq!(plan.tests.contains_key("smoke"),touched);
+        assert_eq!(dir.join("flows/main.ts").exists(),touched);
+        assert_eq!(plan.profiles["local"].http.base_url.as_deref(),Some(if touched{"http://localhost"}else{"https://shop.example"}));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

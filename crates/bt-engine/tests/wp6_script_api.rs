@@ -216,6 +216,7 @@ threw = false; try { structuredClone({ f() {} }); } catch (e) { threw = e.name =
 check(threw, "functions cannot be cloned");
 console.log("console works", { a: 1 });
 console.warn("console.warn goes to the log");
+check(logs === log, "global logger aliases");
 log.info("log works", { a: 1 });
 vu.log.error("vu.log works too");"##,
     );

@@ -224,7 +224,11 @@ pub fn import(path: &Path, manifest: &Path, flow: &str, options: bt_recorder::ha
         return Err(format!("`{flow}` cannot be a flow id: use letters, digits, - and _"));
     }
     if bt_plan::typescript::is_typescript(manifest) {
-        return typescript::import(path, manifest, &flow, options);
+        let mut imported = typescript::import(path, manifest, &flow, options)?;
+        if let Err(error) = bt_plan::editor_support::enable_for_plan(manifest) {
+            imported.notes.push(format!("Editor support: {error}"));
+        }
+        return Ok(imported);
     }
     bt_plan::load::refuse_legacy(manifest)?;
     Err(format!("{} is not the {} of a TypeScript project", manifest.display(), bt_plan::typescript::MANIFEST))

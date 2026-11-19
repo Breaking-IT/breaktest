@@ -637,13 +637,16 @@ pub fn import(har_path: &std::path::Path, out: &std::path::Path, options: &Optio
     let store = crate::recorded::dir_for(out);
     let mut options = options.clone();
     options.used_ids.extend(crate::recorded::taken(&store));
-    let converted = convert(&from_root(&root)?, &options);
+    let mut converted = convert(&from_root(&root)?, &options);
     let source = har_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     // The recordings first: a plan is never left naming recordings that were not written.
     let added = crate::recorded::add(&store, &crate::recorded::from_har(&root, &converted.recorded, &source))?;
     if let Err(error) = write(out, &converted) {
         added.undo();
         return Err(error);
+    }
+    if let Err(error) = bt_plan::editor_support::enable_for_plan(out) {
+        converted.notes.push(format!("Editor support: {error}"));
     }
     Ok(converted)
 }

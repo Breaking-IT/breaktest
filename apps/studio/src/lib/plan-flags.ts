@@ -7,7 +7,7 @@ import type { OutlineNode } from "./backend";
 const nodeKey = (node: { file?: string; path: string[] }) => (node.file ? `${node.file}:` : "") + node.path.join("/");
 
 /** What a flag matches: element names, or the element's type. */
-export type FlagMode = "names" | "types";
+export type FlagMode = "names" | "types" | "urls" | "headers" | "bodies" | "all";
 export type FlagSet = { id: number; query: string; mode: FlagMode; caseSensitive: boolean; regex: boolean; wholeWord: boolean; color: string };
 export const FLAG_COLORS = ["amber", "green", "violet", "rose", "cyan"];
 export const flagColor = (name: string) => `var(--flag-${name})`;

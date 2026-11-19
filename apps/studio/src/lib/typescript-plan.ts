@@ -14,7 +14,21 @@ export function sourceRevision(text: string): string {
   for (let i = 0; i < text.length; i++) a = Math.imul(a ^ text.charCodeAt(i), 16777619);
   return `${text.length}:${(a >>> 0).toString(16)}`;
 }
-function parse(text: string, file: string) { return ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS); }
+// All Studio source files use the same TypeScript grammar. Keep the current and
+// immediately preceding trees for source edits and their syntax verification.
+const recent: ts.SourceFile[] = [];
+export function parseSource(text: string, file: string) {
+  const cached = recent.find(root => root.text === text);
+  if (cached) return cached;
+  const root = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  recent.unshift(root);
+  if (recent.length > 3) recent.pop();
+  return root;
+}
+const parse = parseSource;
+function invalid(text: string) {
+  return !!(parse(text, "flow.ts") as ts.SourceFile & {parseDiagnostics: ts.Diagnostic[]}).parseDiagnostics.length;
+}
 function name(node: ts.PropertyName | ts.Expression | undefined): string {
   return node && (ts.isIdentifier(node) || ts.isStringLiteralLike(node) || ts.isNumericLiteral(node)) ? node.text : "";
 }
@@ -36,7 +50,8 @@ function callOf(node: ts.Node): ts.CallExpression | undefined {
 /** The name of `const name = { "header": "text", … }`, at the top of a file. */
 export function headerSet(node: ts.Node): string | null {
   if (!ts.isVariableStatement(node) || node.declarationList.declarations.length !== 1) return null;
-  const { name: declared, initializer } = node.declarationList.declarations[0];
+  const { name: declared, initializer: init } = node.declarationList.declarations[0];
+  const initializer=init && ts.isAsExpression(init) && init.type.getText()==="const" ? init.expression : init;
   if (!ts.isIdentifier(declared) || !initializer || !ts.isObjectLiteralExpression(initializer) || !initializer.properties.length) return null;
   // Other sets it builds on are spread first: `{ ...browserHeaders, "accept": "*/*" }`.
   const own = initializer.properties.findIndex((p) => !(ts.isSpreadAssignment(p) && ts.isIdentifier(p.expression)));
@@ -55,7 +70,7 @@ function callback(node: ts.Node | undefined): ts.ConciseBody | undefined {
  *  branch written directly in its array. */
 function isRequestCall(node: ts.Node): node is ts.CallExpression {
   return ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression) && node.expression.expression.text === "vu"
-    && (node.expression.name.text === "request" || HTTP_METHODS.includes(node.expression.name.text));
+    && (node.expression.name.text === "dummy" || node.expression.name.text === "request" || HTTP_METHODS.includes(node.expression.name.text));
 }
 /** A pause as written in `vu.sleep(…)`: each bound is a duration text, a variable of the user
  *  (`vu.vars.x`) or something that is only known when the test runs. */
@@ -136,6 +151,31 @@ export function resolveSleeps(nodes: OutlineNode[], variables: Readonly<Record<s
     resolveSleeps(node.children, variables);
   }
 }
+// An inert block gives a commented statement a real, movable syntax span even when
+// it is the last statement in its parent. The line prefix protects nested comments.
+function disabledCode(block:string):string | null {
+  const lines=block.split("\n");
+  if(!/^\{ \/\/ bt:off\r?$/.test(lines[0]) || !/^\s*\}$/.test(lines.at(-1)!))return null;
+  const body=lines.slice(1,-1);
+  if(!body.length || body.some(line=>!/^\s*\/\/ /.test(line)))return null;
+  return body.map(line=>line.replace(/^[ \t]*\/\/ /,"")).join("\n");
+}
+export function toggleTypeScriptStep(current:string,expected:string,node:OutlineNode){
+  if(current!==expected)throw new Error(STALE);
+  assertStep(node,"disabled");
+  if(node.disabled==="child")throw new Error("Enable the enclosing step first.");
+  const root=parse(current,"flow.ts"), slot=slotOf(root,node), item=slot.list[slot.index];
+  if(slot.array || !ts.isStatement(item))throw new Error("An expression in this position cannot be commented out as a statement.");
+  const start=item.getStart(root), original=current.slice(start,item.end), restored=disabledCode(original);
+  if(restored===null) for(const binding of declared(item)) {
+    if(slot.list.slice(slot.index+1).some(later=>used(later).has(binding)))throw new Error(`A later step uses \`${binding}\` declared here.`);
+  }
+  const indent=lineIndent(current,start);
+  const code=restored ?? "{ // bt:off\n"+original.split("\n").map(line=>indent+"// "+line).join("\n")+"\n"+indent+"}";
+  const text=current.slice(0,start)+code+current.slice(item.end);
+  if(invalid(text))throw new Error("Toggling this statement would produce invalid TypeScript.");
+  return {text,at:start};
+}
 export function typescriptOutline(text: string, file = "flow.ts"): Checked {
   const root = parse(text, file), revision = sourceRevision(text);
   const make = (node: ts.Node, kind: string, label: string, children: OutlineNode[] = [], detail = ""): TypeScriptNode => {
@@ -147,6 +187,20 @@ export function typescriptOutline(text: string, file = "flow.ts"): Checked {
   const literal = (node: ts.Node | undefined): string => !node ? "" : ts.isStringLiteralLike(node) ? node.text : ts.isTemplateExpression(node) ? node.getText(root).slice(1, -1) : node.getText(root);
   const body = (node: ts.Node | undefined): OutlineNode[] => !node ? [] : ts.isBlock(node) ? node.statements.map(statement) : [statement(node)];
   function statement(node: ts.Node): TypeScriptNode {
+    if(ts.isBlock(node) && !node.statements.length){
+      const original=disabledCode(node.getText(root));
+      if(original!==null){
+        const prefix='export default flow({}, async vu => {\n';
+        const hidden=typescriptOutline(prefix+original+'\n});').outline[0]?.children;
+        if(hidden?.length===1){
+          const copy=(n:OutlineNode,child:boolean):TypeScriptNode=>({
+            ...make(node,n.kind,n.label,n.children.map(c=>copy(c,true)),n.detail),
+            disabled:child?"child":"step",
+          });
+          return copy(hidden[0],false);
+        }
+      }
+    }
     const call = callOf(node);
     if (call && ts.isPropertyAccessExpression(call.expression) && call.expression.expression.getText(root) === "vu") {
       const method = call.expression.name.text;
@@ -159,6 +213,7 @@ export function typescriptOutline(text: string, file = "flow.ts"): Checked {
         if (after) result.children.push(make(after, "code", "After response", [], "after"));
         return result;
       }
+      if (method === "dummy") return make(node, "dummy", name(call.arguments[0]) || "Dummy sampler");
       if (method === "transaction") return make(node, "transaction", name(call.arguments[0]) || "Transaction", body(callback(call.arguments[1])));
       if (method === "parallel") {
         const branches = call.arguments[0];
@@ -229,11 +284,7 @@ export function spanOf(node: OutlineNode): { start: number; end: number } {
 }
 function selected(text: string, node: OutlineNode): { root: ts.SourceFile; syntax: ts.Node } {
   const root = parse(text, "flow.ts"), { start, end } = spanOf(node);
-  let found: ts.Node | undefined;
-  const visit = (n: ts.Node) => { if (n.getStart(root) === start && n.end === end && !found) found = n; ts.forEachChild(n, visit); };
-  visit(root);
-  if (!found) throw new Error("The TypeScript outline changed. Select the item again.");
-  return { root, syntax: found };
+  return {root,syntax:nodeAt(root,start,end)};
 }
 export function editTypeScriptProperty(current: string, expected: string, node: OutlineNode, key: string, expression: string): string {
   if (current !== expected) throw new Error("The file changed since this form opened. Reload before editing.");
@@ -254,7 +305,7 @@ export function replaceTypeScriptNode(current: string, expected: string, node: O
   if (current !== expected) throw new Error("The file changed since this form opened. Reload before editing.");
   const { root, syntax } = selected(current, node);
   const result = current.slice(0, syntax.getStart(root)) + replacement + current.slice(syntax.end);
-  if (typescriptOutline(result).diagnostics.length) throw new Error("The edit would produce invalid TypeScript.");
+  if (invalid(result)) throw new Error("The edit would produce invalid TypeScript.");
   return result;
 }
 
@@ -263,7 +314,7 @@ const UNBRACED = "A branch of an `if` without braces cannot take steps. Add brac
 type Slot = { parent: ts.Node; list: ts.NodeArray<ts.Node>; index: number; array: boolean };
 function nodeAt(root: ts.SourceFile, start: number, end: number): ts.Node {
   let found: ts.Node | undefined;
-  const visit = (n: ts.Node) => { if (!found && n.getStart(root) === start && n.end === end) found = n; if (!found) ts.forEachChild(n, visit); };
+  const visit = (n: ts.Node) => { if (start < n.pos || end > n.end) return; if (!found && n !== root && n.getStart(root) === start && n.end === end) found = n; if (!found) ts.forEachChild(n, visit); };
   visit(root);
   if (!found) throw new Error("The TypeScript outline changed. Select the item again.");
   return found;
@@ -362,6 +413,7 @@ export function nodeFrom(outline: OutlineNode[], file: string, at: number, kind:
 /** As moveTypeScriptStatement, with where the step is in the new text. */
 export function moveTypeScriptStep(current: string, expected: string, source: OutlineNode, target: OutlineNode, placement: "before" | "after" | "inside"): { text: string; at: number } {
   if (current !== expected) throw new Error(STALE);
+  if(source.disabled==="child" || target.disabled==="child" || (target.disabled && placement==="inside"))throw new Error("Enable the enclosing step first.");
   const root = parse(current, "flow.ts"), from = slotOf(root, source);
   const to = placement === "inside" ? bodyOf(root, target) : slotOf(root, target);
   const item = from.list[from.index], same = from.list === to.list;
@@ -382,8 +434,8 @@ export function moveTypeScriptStep(current: string, expected: string, source: Ou
   const neighbour = to.list[Math.min(insertAt, to.list.length - 1)];
   const containerIndent = indentOf(current.slice(current.lastIndexOf("\n", to.parent.getStart(root)) + 1));
   const targetIndent = neighbour ? indentOf(current.slice(chunk(current, neighbour).start, neighbour.end)) : containerIndent + "    ";
-  const own = chunk(current, item);
-  let moved = from.array === to.array ? current.slice(own.start, own.end) : convert(root, current, item, to.array);
+  const moving = own(current, item);
+  let moved = from.array === to.array ? current.slice(moving.start, moving.end) : convert(root, current, item, to.array);
   if (!same) moved = reindent(moved, targetIndent, item);
   if (!/^\s*\n/.test(moved)) moved = `\n${targetIndent}${moved.trimStart()}`;
   // Put the copy in, then take the original out: both are edits at one point, so lists
@@ -396,19 +448,15 @@ export function moveTypeScriptStep(current: string, expected: string, source: Ou
     if (to.array && to.list.hasTrailingComma) { at = current.indexOf(",", last) + 1; inserted = moved + ","; }
     else { at = last; inserted = (to.array ? "," : "") + moved; }
   }
-  const withCopy = current.slice(0, at) + inserted + current.slice(at);
-  const shift = at <= item.getStart(root) ? inserted.length : 0;
-  const again = parse(withCopy, "flow.ts"), original = nodeAt(again, item.getStart(root) + shift, item.end + shift);
-  const list = (ts.isArrayLiteralExpression(original.parent) ? original.parent.elements : (original.parent as ts.Block).statements) as ts.NodeArray<ts.Node>;
-  const index = list.indexOf(original), gone = chunk(withCopy, original);
-  let start = gone.start, end = gone.end;
+  let { start, end } = own(current, item);
   if (from.array) {
-    if (index < list.length - 1) end = list[index + 1].getFullStart();
-    else if (list.hasTrailingComma) end = withCopy.indexOf(",", end) + 1;
-    else if (index > 0) start = list[index - 1].end;
+    start = item.getFullStart();
+    if (from.index < from.list.length - 1) end = from.list[from.index + 1].getFullStart();
+    else if (from.list.hasTrailingComma) end = current.indexOf(",", item.end) + 1;
+    else if (from.index > 0) start = from.list[from.index - 1].end;
   }
-  const result = withCopy.slice(0, start) + withCopy.slice(end);
-  if (typescriptOutline(result).diagnostics.length) throw new Error("The move would produce invalid TypeScript.");
+  const result = applyEdits(current, [{start, end, text: ""}, {start: at, end: at, text: inserted}]);
+  if (invalid(result)) throw new Error("The move would produce invalid TypeScript.");
   return { text: result, at: start < at ? at - (end - start) : at };
 }
 
@@ -475,6 +523,7 @@ export function dropRequestId(text: string, id: string, keepFirst: boolean): str
 }
 const NOT_STEPS = ["flow", "fragment", "profile", "test", "file", "headerProfile"];
 function assertStep(node: OutlineNode, what: string) {
+  if(node.disabled==="child")throw new Error("Enable the enclosing step first.");
   if (node.path[0] !== "@ts" || node.path.length < 3 || NOT_STEPS.includes(node.kind)) throw new Error(`Only steps of a flow can be ${what}.`);
 }
 /** Takes a step out, with the comments written for it. Refuses when a later step uses a
@@ -495,7 +544,7 @@ export function removeTypeScriptStep(current: string, expected: string, node: Ou
     else end = item.end;
   }
   const text = current.slice(0, start) + current.slice(end);
-  if (typescriptOutline(text).diagnostics.length) throw new Error("The removal would produce invalid TypeScript.");
+  if (invalid(text)) throw new Error("The removal would produce invalid TypeScript.");
   const next = from.list[from.index + 1], before = from.list[from.index - 1];
   let at: number;
   if (next) at = next.getStart(root) - (end - start);
@@ -521,14 +570,27 @@ export function duplicateTypeScriptStep(current: string, expected: string, node:
   const trailing = ts.getTrailingCommentRanges(current, at);
   if (trailing?.length) at = trailing[trailing.length - 1].end;
   const text = current.slice(0, at) + lead + code + tail + current.slice(at);
-  if (typescriptOutline(text).diagnostics.length) throw new Error("The copy would produce invalid TypeScript.");
+  if (invalid(text)) throw new Error("The copy would produce invalid TypeScript.");
   return { text, at: at + lead.length };
 }
 /** The steps that can be added, as they are written in a list of statements. */
-export const NEW_STEPS = ["request", "think", "transaction", "parallel"] as const;
+export const NEW_STEPS = ["request", "dummy", "think", "transaction", "parallel", "repeat", "while", "forEach", "if", "retry", "background", "scope", "try", "chance", "stop", "log", "set"] as const;
 export type NewStep = (typeof NEW_STEPS)[number];
 const NEW_STEP_CODE: Record<NewStep, string> = {
   request: `vu.get("/", { name: "New request" })`,
+  dummy: `vu.dummy("Dummy request", { status: 200, latency: "100ms", body: "OK" })`,
+  scope: `{}`,
+  try: `try {} catch (error) { logs.warn(String(error)); }`,
+  chance: `if (Math.random() < 0.5) {}`,
+  stop: `vu.stop("iteration");`,
+  repeat: `for (let i = 0; i < 3; i++) {}`,
+  while: `while (vu.vars.continueLoop === "true") { vu.vars.continueLoop = "false"; }`,
+  forEach: `for (const item of ["first", "second"]) { logs.info(item); }`,
+  if: `if (vu.vars.enabled === "true") {}`,
+  retry: `vu.retry({ times: 2, wait: "100ms" }, async () => {})`,
+  background: `vu.background({ key: "poll", onIterationEnd: "wait" }, async (vu) => {})`,
+  log: `logs.info("Iteration started");`,
+  set: `vu.vars.example = "value";`,
   think: `vu.sleep("1s")`,
   transaction: `vu.transaction("New transaction", async () => {})`,
   parallel: `vu.parallel([vu.get("/", { name: "New branch" })])`,
@@ -537,8 +599,9 @@ const NEW_STEP_CODE: Record<NewStep, string> = {
  *  of a container. In a parallel the step is a branch: a request as it is, `vu.get(…)`, and
  *  another step as a callback, `() => vu.sleep(…)`. `at` is where it
  *  starts in the new text; the node of `kind` there is the new step. */
-export function addTypeScriptStep(current: string, expected: string, target: OutlineNode, kind: string, placement: "before" | "after" | "inside"): { text: string; at: number; kind: NewStep } {
+export function addTypeScriptStep(current: string, expected: string, target: OutlineNode, kind: string, placement: "before" | "after" | "inside"): { text: string; at: number; kind: string } {
   if (current !== expected) throw new Error(STALE);
+  if(target.disabled)throw new Error("Enable the step first.");
   if (!(NEW_STEPS as readonly string[]).includes(kind)) throw new Error(`A ${kind} cannot be added to TypeScript. Write it in the code.`);
   if (target.path[0] !== "@ts") throw new Error("Select a TypeScript item.");
   const root = parse(current, "flow.ts");
@@ -546,7 +609,10 @@ export function addTypeScriptStep(current: string, expected: string, target: Out
   try { to = placement === "inside" ? bodyOf(root, target) : slotOf(root, target); }
   catch (error) { if (error instanceof Error && error.message === UNBRACED) throw error; throw new Error(placement === "inside" ? "Steps cannot be added inside this item. Add before or after a step instead." : "A step cannot be added here: this item is part of other code. Edit the code instead."); }
   const insertAt = placement === "inside" ? to.list.length : to.index + (placement === "after" ? 1 : 0);
-  const code = NEW_STEP_CODE[kind as NewStep], snippet = !to.array ? `await ${code};` : kind === "request" ? code : `() => ${code}`;
+  const code = NEW_STEP_CODE[kind as NewStep];
+  const statement = ["repeat", "while", "forEach", "if", "scope", "try", "chance", "stop", "log", "set"].includes(kind);
+  const snippet = statement ? (to.array ? `async () => { ${code} }` : code)
+    : !to.array ? `await ${code};` : (kind === "request" || kind === "dummy") ? code : `() => ${code}`;
   const container = lineIndent(current, to.parent.getStart(root)), neighbour = to.list[Math.min(insertAt, to.list.length - 1)];
   const sameLine = neighbour && current.slice(to.parent.getStart(root), neighbour.getStart(root)).indexOf("\n") < 0;
   const indent = neighbour && !sameLine ? lineIndent(current, neighbour.getStart(root)) : container + "    ";
@@ -559,8 +625,8 @@ export function addTypeScriptStep(current: string, expected: string, target: Out
     else { at = own(current, last).end; inserted = `${to.array ? "," : ""}\n${indent}${snippet}`; }
   }
   const text = current.slice(0, at) + inserted + current.slice(at);
-  if (typescriptOutline(text).diagnostics.length) throw new Error("The new step would produce invalid TypeScript.");
-  return { text, at: at + inserted.indexOf(snippet), kind: kind as NewStep };
+  if (invalid(text)) throw new Error("The new step would produce invalid TypeScript.");
+  return { text, at: at + inserted.indexOf(snippet), kind: ({ while: "repeat", forEach: "repeat", set: "code", log: "code", scope: "group", try: "group", chance: "if", stop: "code" } as Record<string,string>)[kind] ?? kind };
 }
 /** The profile property of `defineProject({ profiles: { name: { … } } })` that a node is. */
 function profileAt(current: string, node: OutlineNode): { root: ts.SourceFile; item: ts.PropertyAssignment; profiles: ts.ObjectLiteralExpression } {
@@ -596,7 +662,7 @@ export function setDefaultTypeScriptProfile(current: string, expected: string, n
   }
   if (!edits.length) return current;
   const text = applyEdits(current, edits);
-  if (typescriptOutline(text).diagnostics.length) throw new Error("The edit would produce invalid TypeScript.");
+  if (invalid(text)) throw new Error("The edit would produce invalid TypeScript.");
   return text;
 }
 /** Puts a copy of a profile after it as `name-copy` (`name-copy-2`, … when taken). The copy is
@@ -618,7 +684,7 @@ export function duplicateTypeScriptProfile(current: string, expected: string, no
   const end = propertyRange(current, profiles, index).end;
   const edits = hasComma ? [{ start: end, end, text: `${sep}${written},` }] : [{ start: item.end, end: item.end, text: "," }, { start: end, end, text: `${sep}${written}` }];
   const text = applyEdits(current, edits);
-  if (typescriptOutline(text).diagnostics.length) throw new Error("The copy would produce invalid TypeScript.");
+  if (invalid(text)) throw new Error("The copy would produce invalid TypeScript.");
   return { text, at: end + (hasComma ? 0 : 1) + sep.length };
 }
 
@@ -705,7 +771,7 @@ export function extractTypeScriptTransaction(current: string, expected: string, 
   const shift = edits.reduce((sum, edit) => edit.start <= start ? sum + edit.text.length : sum, 0);
   edits.push({ start, end: item.end, text: `await ${fn}(${receiver});` });
   const text = applyEdits(current, edits);
-  if (typescriptOutline(text).diagnostics.length) throw new Error("The extraction would produce invalid TypeScript.");
+  if (invalid(text)) throw new Error("The extraction would produce invalid TypeScript.");
   return { text, at: start + shift };
 }
 
@@ -738,15 +804,96 @@ export function addTypeScriptResponseRule(text:string, expected:string, node:Out
   if(!call||!ts.isPropertyAccessExpression(call.expression))throw new Error('Select a structured request.');
   const options=call.arguments[call.expression.name.text==='request'?2:1];
   const key=addition.kind==='assert'?'check':'extract',current=value(options,key);
-  let expression:string;
-  if(addition.kind==='assert'){
-    if(current&&!ts.isArrayLiteralExpression(current)&&!ts.isObjectLiteralExpression(current))throw new Error('Computed checks must be edited as code.');
-    expression=current ? ts.isArrayLiteralExpression(current) ? `${current.getText(root).slice(0,-1)}${current.elements.length&&!current.elements.hasTrailingComma?',':''} ${JSON.stringify(addition.value)}]` : `[${current.getText(root)}, ${JSON.stringify(addition.value)}]` : JSON.stringify([addition.value]);
-  }else{
-    if(current&&(!ts.isObjectLiteralExpression(current)||current.properties.some(ts.isSpreadAssignment)))throw new Error('Computed extractors must be edited as code.');
-    let chosen=addition.name;
-    if(current&&ts.isObjectLiteralExpression(current)){let n=2;while(property(current,chosen))chosen=`${addition.name}${n++}`;}
-    expression=current&&ts.isObjectLiteralExpression(current)?`${current.getText(root).slice(0,-1)}${current.properties.length&&!current.properties.hasTrailingComma?',':''} ${JSON.stringify(chosen)}: ${JSON.stringify(addition.value)} }`:JSON.stringify({[chosen]:addition.value});
+  if(options && !ts.isObjectLiteralExpression(options))throw new Error("Computed options must be edited as code.");
+  if(options && options.properties.some(p=>p.name && ts.isComputedPropertyName(p.name)))throw new Error("Computed option names must be edited as code.");
+  const quote=call.arguments[call.expression.name.text==="request"?1:0]?.getText(root).startsWith("'") ? "'" : '"';
+  const string=(s:string)=>quote==="'"?"'"+JSON.stringify(s).slice(1,-1).replace(/'/g,"\\'")+"'":JSON.stringify(s);
+  const field=(s:string)=>/^[A-Za-z_$][\w$]*$/.test(s)?s:string(s);
+  function literal(v:unknown):string {
+    if(typeof v==="string")return string(v);
+    if(Array.isArray(v))return "["+v.map(literal).join(", ")+"]";
+    if(v && typeof v==="object")return "{ "+Object.entries(v).map(([k,x])=>field(k)+": "+literal(x)).join(", ")+" }";
+    return JSON.stringify(v);
   }
-  return {text:editTypeScriptProperty(text,expected,node,key,expression),message:`Added ${addition.label}`};
+  function append(object:ts.ObjectLiteralExpression|ts.ArrayLiteralExpression,entry:string){
+    const items=ts.isObjectLiteralExpression(object)?object.properties:object.elements;
+    const last=items.at(-1),start=object.getStart(root);
+    const at=last?.end??start+1;
+    const sep=object.getText(root).includes("\n")?"\n"+lineIndent(text,last?.getStart(root)??start):" ";
+    return text.slice(start,at)+(last?",":"")+sep+entry+text.slice(at,object.end);
+  }
+  const p=options && property(options,key);
+  if(p && (!ts.isPropertyAssignment(p)||options!.properties.slice(options!.properties.indexOf(p)+1).some(ts.isSpreadAssignment)))throw new Error("This option may be overridden by code.");
+  let expression=literal(addition.value);
+  if(addition.kind==="assert"){
+    if(current && ts.isArrayLiteralExpression(current))expression=append(current,expression);
+    else if(current && ts.isObjectLiteralExpression(current))expression="["+current.getText(root)+", "+expression+"]";
+    else if(current)throw new Error("Computed checks must be edited as code.");
+  }else{
+    if(current && !ts.isObjectLiteralExpression(current))throw new Error("Computed extractors must be edited as code.");
+    let chosen=addition.name;
+    if(current){let i=2;while(property(current,chosen))chosen=addition.name+i++;}
+    const entry=field(chosen)+": "+expression;
+    expression=current?append(current,entry):"{ "+entry+" }";
+  }
+  let next:string;
+  if(current)next=text.slice(0,current.getStart(root))+expression+text.slice(current.end);
+  else if(options)next=text.slice(0,options.getStart(root))+append(options,key+": "+expression)+text.slice(options.end);
+  else{
+    const at=call.arguments.at(-1)?.end;
+    if(!at)throw new Error("The request needs a URL.");
+    next=text.slice(0,at)+", { "+key+": "+expression+" }"+text.slice(at);
+  }
+  if(invalid(next))throw new Error("This edit would produce invalid TypeScript.");
+  return {text:next,message:"Added "+addition.label};
+}
+
+type ControlField={name:string; value:string; from:number; to:number; type:"code"|"number"|"string"; choices?:string[]; add?:string};
+export function controlFields(text:string,node:OutlineNode):ControlField[]{
+  if(node.disabled || !["transaction","dummy","retry","background","if","repeat"].includes(node.kind))return [];
+  const {root,syntax}=selected(text,node);
+  if(ts.isIfStatement(syntax)||ts.isWhileStatement(syntax)||ts.isForStatement(syntax)||ts.isForOfStatement(syntax)||ts.isForInStatement(syntax)){
+    const tokens=syntax.getChildren(root),from=tokens.find(n=>n.kind===ts.SyntaxKind.OpenParenToken)!.end,to=tokens.find(n=>n.kind===ts.SyntaxKind.CloseParenToken)!.getStart(root);
+    const value=text.slice(from,to);
+    return value.includes("\n")?[]:[{name:ts.isIfStatement(syntax)||ts.isWhileStatement(syntax)?"Condition":"Loop header",value,from,to,type:"code"}];
+  }
+  const call=callOf(syntax), arg=call?.arguments[0];
+  if(!arg)return [];
+  if(node.kind==="transaction")return ts.isStringLiteralLike(arg)?[{name:"Name",value:arg.text,from:arg.getStart(root),to:arg.end,type:"string"}]:[];
+  const fields:ControlField[]=[];
+  if(node.kind==="dummy" && ts.isStringLiteralLike(arg)) fields.push({name:"Name",value:arg.text,from:arg.getStart(root),to:arg.end,type:"string"});
+  const options=node.kind==="dummy"?call?.arguments[1]:arg;
+  if(!options||!ts.isObjectLiteralExpression(options)||options.properties.some(p=>!ts.isPropertyAssignment(p)||ts.isComputedPropertyName(p.name)))return fields;
+  for(const key of node.kind==="dummy"?["status","latency","body"]:node.kind==="retry"?["times","wait","backoff"]:["key","ifRunning","onIterationEnd"]){
+    const val=value(options,key),type=["times","backoff","status"].includes(key)?"number":"string";
+    if(val && !(type==="number"?ts.isNumericLiteral(val):ts.isStringLiteralLike(val)))continue;
+    const last=options.properties.at(-1),at=last?.end??options.getStart(root)+1;
+    const choices=key==="ifRunning"?["skip","restart","wait"]:key==="onIterationEnd"?["stop","cancel","wait","keep"]:undefined;
+    fields.push({name:key,choices,type,value:val?(val as ts.StringLiteral|ts.NumericLiteral).text:"",from:val?.getStart(root)??at,to:val?.end??at,add:val?undefined:(last?", ":" ")+key+": "});
+  }
+  return fields;
+}
+export function editControlField(text:string,node:OutlineNode,name:string,input:string){
+  const f=controlFields(text,node).find(f=>f.name===name);
+  if(!f||/[\r\n]/.test(input))throw new Error("Select a one-line control field.");
+  if(f.choices&&!f.choices.includes(input))throw new Error("Choose "+f.choices.join(", ")+".");
+  if(f.type==="number" && (!input.trim()||!Number.isFinite(Number(input))||Number(input)<=0||(name==="times"&&!Number.isInteger(Number(input)))))throw new Error("Enter a positive "+(name==="times"?"integer":"number")+".");
+  if(name==="status" && (!Number.isInteger(Number(input)) || Number(input)<100 || Number(input)>599))throw new Error("Enter an HTTP status between 100 and 599.");
+  const quote=text[f.from]==="'"?"'":'"';
+  const code=f.type==="string"?quote==="'"?"'"+JSON.stringify(input).slice(1,-1).replace(/'/g,"\\'")+"'":JSON.stringify(input):input;
+  const next=text.slice(0,f.from)+(f.add??"")+code+text.slice(f.to);
+  if(invalid(next))throw new Error("Invalid TypeScript in "+name+".");
+  if(f.type==="code"){
+    const updated=typescriptOutline(next).outline;
+    function find(nodes:OutlineNode[]):OutlineNode|undefined{
+      for(const candidate of nodes){
+        if(candidate.path.join("/")===node.path.join("/"))return candidate;
+        const child=find(candidate.children);
+        if(child)return child;
+      }
+    }
+    const row=find(updated);
+    if(!row||!controlFields(next,row).some(field=>field.name===name && field.value===input))throw new Error("Enter only the condition or loop header.");
+  }
+  return next;
 }

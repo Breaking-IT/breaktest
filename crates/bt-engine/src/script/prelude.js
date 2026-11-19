@@ -21,6 +21,7 @@ globalThis.log = freeze({
     warn: (...m) => __log(2, line(m)),
     error: (...m) => __log(3, line(m)),
 });
+globalThis.logs = globalThis.log;
 globalThis.console = freeze({ log: log.info, info: log.info, debug: log.debug, trace: log.debug, warn: log.warn, error: log.error });
 globalThis.fail = (message) => __fail(text(message));
 
@@ -406,6 +407,12 @@ const FlowVu = freeze({
     patch(path, opts, site) { return this.request("PATCH", path, opts, site); },
     delete(path, opts, site) { return this.request("DELETE", path, opts, site); },
     head(path, opts, site) { return this.request("HEAD", path, opts, site); },
+    dummy(name, options = {}) {
+        const c = flowScope(this);
+        const sample = { ...options, name };
+        const status = sample.status ?? 200, body = sample.body ?? "";
+        return flowTrack(c, __dummy(JSON.stringify(sample), c.tx, retryId(c)).then(() => ({ status, body, ok: status < 400 })));
+    },
     sleep(duration) { const c=flowScope(this);return flowTrack(c,__sleep(JSON.stringify(duration),c.tx,retryId(c))); },
     async transaction(name, body) {
         const c = flowScope(this), t = __txBegin(text(name), c.tx, c.attempt ? c.attempt.id : -1);

@@ -31,6 +31,7 @@ pub enum Op {
         key: String,
         action: String,
     },
+    Dummy { resolver: Resolver, sample: bt_plan::model::Dummy, tx: i32, retry: i32 },
     Sleep {
         resolver: Resolver,
         delay: crate::program::Delay,
@@ -562,6 +563,20 @@ fn decode_sleep(source:&str)->Result<crate::program::Delay,String> {
     let maximum=match delay{Delay::Fixed(duration)=>duration,Delay::Random(_,maximum)|Delay::Gaussian(_,maximum)=>maximum};
     if Instant::now().checked_add(maximum).is_none(){return Err("sleep duration exceeds the platform deadline range".into());}
     Ok(delay)
+}
+pub(super) fn dummy_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+    let Some(ops) = ops(scope) else { return host::throw(scope, "dummy requires an active flow"); };
+    let sample = match serde_json::from_str::<bt_plan::model::Dummy>(&host::arg(scope, &args, 0)) {
+        Ok(s) if !s.name.trim().is_empty() && (100..600).contains(&s.status.unwrap_or(200))
+            && s.latency.is_none_or(|d| Instant::now().checked_add(d.0).is_some()) => s,
+        Ok(_) => return host::throw_type(scope, "Invalid dummy sampler name, status or latency"),
+        Err(e) => return host::throw_type(scope, &format!("Invalid dummy sampler: {e}")),
+    };
+    let tx = index_arg(&args, 1);
+    let retry = index_arg(&args, 2);
+    if let Some(resolver) = promise(scope, &mut rv, ops, tx, retry) {
+        ops.ops.borrow_mut().push(Op::Dummy { resolver, sample, tx, retry });
+    }
 }
 pub(super) fn sleep_callback(
     scope: &mut v8::PinScope,

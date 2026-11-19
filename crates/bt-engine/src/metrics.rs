@@ -15,6 +15,8 @@ pub enum Kind {
 }
 
 pub struct Sample<'a> {
+    pub recording_id: Option<&'a str>,
+    pub flow: Option<(&'a str, &'a str)>,
     pub transaction_id: Option<&'a str>,
     pub transaction_started: Option<std::time::Instant>,
     pub response_stats: Option<&'a crate::http::ResponseStats>,
@@ -40,6 +42,7 @@ pub struct Sample<'a> {
 
 /// A result held until its attempt is known to count (`retry` with `report: last`).
 pub struct Kept {
+    recording_id: Option<String>,
     transaction_id: Option<String>,
     transaction_started: Option<std::time::Instant>,
     source_path: Option<Vec<String>>,
@@ -119,7 +122,9 @@ pub struct Recorder {
     /// Print events as JSON lines instead of text, for the Studio.
     pub json: bool,
     /// What happened since the last hand-over, per name, for the live view.
-    pub window: Option<std::collections::HashMap<(Kind, String), Window>>,
+    pub studio_details: bool,
+    pub recent_errors: std::collections::VecDeque<serde_json::Value>,
+    pub window: Option<std::collections::HashMap<(Kind, String, Option<String>), Window>>,
     /// The plan has a `retry`: results carry their attempt, and `report: last` holds them.
     pub retry: bool,
     /// Variables per request, for a validation run that prints events; empty otherwise.
@@ -127,8 +132,9 @@ pub struct Recorder {
 }
 
 /// A short stretch of results for one name.
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone)]
 pub struct Window {
+    pub points: std::collections::VecDeque<(u64, u64, bool)>,
     pub count: u64,
     pub errors: u64,
     pub total_us: u64,
@@ -137,7 +143,17 @@ pub struct Window {
 
 impl Recorder {
     pub fn new(progress: std::sync::Arc<Progress>, trace: bool) -> Recorder {
-        Recorder { origin: std::time::Instant::now(), entries: IndexMap::new(), script_errors: 0, interrupted: 0, progress, trace, rows: None, csv: None, json: false, window: None, retry: false, inspect: Default::default() }
+        Recorder { origin: std::time::Instant::now(), entries: IndexMap::new(), script_errors: 0, interrupted: 0, progress, trace, rows: None, csv: None, json: false, studio_details: false, recent_errors: Default::default(), window: None, retry: false, inspect: Default::default() }
+    }
+
+    pub(crate) fn flush_studio_points(&mut self) {
+        let Some(window) = self.window.as_mut() else { return };
+        let rows: Vec<_> = window.iter_mut().filter(|(_, w)| !w.points.is_empty())
+            .map(|((kind,name,parent),w)| serde_json::json!({
+                "kind": if *kind == Kind::Request { "request" } else { "transaction" },
+                "name": name, "parent": parent, "points": std::mem::take(&mut w.points),
+            })).collect();
+        if !rows.is_empty() { println!("{}", serde_json::json!({"type":"rawPoints","rows":rows})); }
     }
 
     pub fn diagnostic(&mut self, name: &str, message: &str, source_path: Option<&[String]>) {
@@ -167,6 +183,7 @@ impl Recorder {
     /// An owned copy of a result whose attempt may still be dropped (`report: last`).
     fn keep(&self, sample: &Sample, attempt: u32) -> Kept {
         Kept {
+            recording_id: sample.recording_id.map(str::to_owned),
             transaction_id: sample.transaction_id.map(str::to_owned),
             transaction_started: sample.transaction_started,
             source_path: sample.source_path.map(<[String]>::to_vec),
@@ -210,6 +227,8 @@ impl Recorder {
             protocol: &d.protocol,
         });
         let sample = Sample {
+            recording_id: kept.recording_id.as_deref(),
+            flow: None, // The retained event already carries the flow identity.
             transaction_id: kept.transaction_id.as_deref(),
             transaction_started: kept.transaction_started,
             response_stats: None,
@@ -257,6 +276,7 @@ impl Recorder {
                     "protocol": sample.detail.map(|d| d.protocol),
                     "responseStats": sample.response_stats,
                 });
+        if let Some((id, name)) = sample.flow { event["flowId"] = id.into(); event["flowName"] = name.into(); }
         if let Some(attempt) = attempt {
             event["attempt"] = attempt.into();
         }
@@ -289,9 +309,22 @@ impl Recorder {
                 self.progress.errors.fetch_add(1, Ordering::Relaxed);
             }
         }
+        let end_ms = || end.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+        if self.studio_details && sample.kind == Kind::Request && !sample.ok {
+            let mut error = self.event(sample, attempt);
+            error["rec"] = sample.recording_id.into();
+            error["connectMs"] = sample.connect.map(|d| d.as_secs_f64()*1000.).into();
+            error["endMs"] = end_ms().into();
+            if self.recent_errors.len() == 20 { self.recent_errors.pop_front(); }
+            self.recent_errors.push_back(error);
+        }
         if let Some(window) = &mut self.window {
-            let entry = window.entry((sample.kind, sample.name.to_owned())).or_default();
+            let entry = window.entry((sample.kind, sample.name.to_owned(), sample.parent.map(str::to_owned))).or_default();
             let us = sample.elapsed.as_micros() as u64;
+            if self.studio_details {
+                if entry.points.len() == 128 { entry.points.pop_front(); }
+                entry.points.push_back((end_ms(), us, sample.ok));
+            }
             entry.count += 1;
             entry.errors += u64::from(!sample.ok);
             entry.total_us += us;
@@ -559,7 +592,7 @@ mod timing_tests {
                 ..Default::default()
             };
             let recorder = if index < 2 { &mut first } else { &mut second };
-            recorder.record(&Sample { transaction_id: None, transaction_started: None,
+            recorder.record(&Sample { recording_id: None, flow: None, transaction_id: None, transaction_started: None,
                 response_stats: Some(&stats), source_path: None, kind: Kind::Request,
                 name: "network", ok: true, elapsed: Duration::from_micros(us),
                 latency: Duration::ZERO, connect: None, sent: 0, received: 0,
@@ -567,7 +600,8 @@ mod timing_tests {
             });
         }
         let key = (Kind::Request, "network".to_owned());
-        let live_sum = first.window.as_ref().unwrap()[&key].total_us + second.window.as_ref().unwrap()[&key].total_us;
+        let live_key = (key.0, key.1.clone(), None);
+        let live_sum = first.window.as_ref().unwrap()[&live_key].total_us + second.window.as_ref().unwrap()[&live_key].total_us;
         assert_eq!(live_sum, durations.iter().sum::<u64>());
         first.merge(second);
         let stats = &first.entries[&key];
@@ -590,7 +624,7 @@ mod attempt_tests {
     #[test]
     fn sample_events_carry_the_attempt_only_inside_a_retry() {
         let recorder = Recorder::new(Default::default(), true);
-        let sample = Sample { transaction_id: None, transaction_started: None, response_stats: None, source_path: None, kind: Kind::Request,
+        let sample = Sample { recording_id: None, flow: None, transaction_id: None, transaction_started: None, response_stats: None, source_path: None, kind: Kind::Request,
             name: "pay", ok: false, elapsed: Duration::ZERO, latency: Duration::ZERO, connect: None, sent: 0, received: 0,
             status: 500, error: Some("500"), parent: None, detail: None };
         assert_eq!(recorder.event(&sample, Some(2))["attempt"], 2);

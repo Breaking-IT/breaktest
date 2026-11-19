@@ -62,7 +62,8 @@ fn script_elements_and_other_jmeter_controls_become_typescript_that_checks_clean
     // Disabled elements are left out, with a comment where they stood.
     assert!(source.contains("    // REVIEW(bt import): left out: HTTPSamplerProxy \"Old page\", disabled\n"), "{source}");
     assert!(source.contains("    // REVIEW(bt import): left out: ConstantTimer \"Old think\", disabled\n"), "{source}");
-    assert!(!source.contains("/old") && !source.contains("5000"), "{source}");
+    assert!(source.lines().any(|l|l.trim_start().starts_with("// await vu.get(") && l.contains("/old")), "{source}");
+    assert!(source.contains("{ // bt:off"), "{source}");
 
     // The report lists every marked place, and so does import-report.json.
     let manual: Vec<(&str, Status)> = imported.report.manual.iter().map(|m| (m.element.as_str(), m.status)).collect();
@@ -162,7 +163,7 @@ fn plan_steps_without_a_typescript_call_are_written_or_marked() {
         "if (Math.random() * 100 < 25) {",
         "if (vu.state[\"once 3\"] === undefined) {",
         "if (wait > 0) await vu.sleep(`${Math.ceil(wait)}ms`);",
-        "throw new Error(\"status 500\");",
+        "await vu.dummy(\"Fake\", { status: 500, latency: \"20ms\", body: \"\" });",
         "await vu.background({ key: \"Poll\", onIterationEnd: \"cancel\" }, async (vu) => {",
         "await vu.retry({ times: 2, wait: \"1s\" }, async () => {",
         "const rest = 3000 - (Date.now() - started);",
@@ -181,11 +182,11 @@ fn plan_steps_without_a_typescript_call_are_written_or_marked() {
     assert_eq!(marked("stop", Status::Todo), 1, "a break cannot leave the transaction's callback");
     assert_eq!(marked("timeBox", Status::Approximated), 1);
     assert_eq!(marked("throttle", Status::LeftOut), 1, "a shared rate");
-    assert_eq!(marked("dummy", Status::Approximated), 1);
+    assert_eq!(marked("dummy", Status::Approximated), 0);
     assert_eq!(marked("endIfFailed", Status::Todo), 1);
     assert_eq!(marked("if", Status::Todo), 1);
     assert_eq!(marked("function", Status::Todo), 1);
     assert_eq!(marked("call", Status::LeftOut), 1, "b calls back to a");
-    assert_eq!(emitted.manual.len(), 10, "{:#?}", emitted.manual);
+    assert_eq!(emitted.manual.len(), 9, "{:#?}", emitted.manual);
     assert!(source.contains("// TODO(bt import): translate `${nope(1)}`"), "the place that uses it says so: {source}");
 }

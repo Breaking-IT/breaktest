@@ -21,12 +21,20 @@ my-test/
   shared/headers.ts       any module: header sets, helpers, shared transactions
   data/customers.csv      data files, relative to the project folder
   recorded/api-login.json what was recorded for the request with id "api-login"
-  tsconfig.json, *.d.ts   written by `bt init-types`, for the editor
+  tsconfig.json, *.d.ts   TypeScript editor support
 ```
+
+Studio sets up editor support when it creates a project or imports HAR or JMX.
+For an existing project, choose **Tools → Enable editor support** in desktop Studio,
+use the same action in the command palette, or run `bt init-types` in the project folder.
+Each uses the declarations bundled with BreakTest. If you supply a custom
+`tsconfig.json`, the action preserves it and writes a local type entry in
+`node_modules/breaktest`. Run the action again if a package manager removes that entry.
+
 
 Only the `breaktest` module and relative imports (`"./shared/headers"`, no extension) work: no
 npm packages, no Node APIs, no cyclic or dynamic imports, no top-level `await`. The engine strips
-the types itself. `bt check` reads the project without running it; `bt check --typecheck` also
+the types itself. `bt check` evaluates the configuration and reports problems before any flow runs. Supply configuration inputs with `--param NAME=VALUE` or `--params file.json`. Calls to `env()` use their fallback when no input is supplied; `bt check --typecheck` also
 runs the project's `tsc`. `bt validate <project>` runs every flow once and shows each request;
 `bt run <project> --test load` runs a test.
 
@@ -244,7 +252,7 @@ export default flow({ name: "Orders" }, async (vu) => {
     },
   });
   const ids: string[] = list.extracted.ids;
-  log.info(`${ids.length} orders, first ${list.extracted.first}`);
+  logs.info(`${ids.length} orders, first ${list.extracted.first}`);
   for (const id of ids) {
     await vu.get(`/api/orders/${id}`);
   }
@@ -313,6 +321,22 @@ export default flow({ name: "After" }, async (vu) => {
 });
 ```
 
+### Dummy sampler
+
+Use a dummy sampler to exercise a workload, validation, and the live charts locally.
+It records a request sample, waits for the configured latency and returns a simulated
+response without opening a network connection. Status codes of 400 and above count
+as failures. No bytes are sent or received.
+
+```ts
+import { flow } from "breaktest";
+
+export default flow({ name: "Offline checkout" }, async vu => {
+  const cart = await vu.dummy("Read cart", { status: 200, latency: "80ms", body: "Cart ready" });
+  logs.info(cart.body);
+});
+```
+
 ## Variables: `vu.vars`
 
 `vu.vars` holds the user's variables as text: the profile's `variables` and files, the current
@@ -355,7 +379,7 @@ export default flow({ name: "Control" }, async (vu) => {
     vu.get("/api/home"),
     vu.get("/api/cart"),
   ], { concurrency: 6 });
-  log.info(`home ${home.status}, cart ${cart.status}, products ${total}`);
+  logs.info(`home ${home.status}, cart ${cart.status}, products ${total}`);
 
   // A branch with several steps is a callback.
   await vu.parallel([
@@ -370,7 +394,7 @@ export default flow({ name: "Control" }, async (vu) => {
   const result = await vu.retry({ times: 2, wait: "1s", backoff: 2 }, async () => {
     return vu.get("/api/flaky", { check: { status: 200 } });
   });
-  if (!result.ok) log.warn(result.error.message);
+  if (!result.ok) logs.warn(result.error.message);
 
   if (total === 0) vu.stop("iteration");
 });
@@ -386,7 +410,7 @@ export default flow({ name: "Control" }, async (vu) => {
 - The flow's `onError` is `"stop"` (default: a failed check or a transport error ends the iteration),
   `"continue"`, `"stopUser"` or `"stopTest"`; `bt run --on-error` overrides it for one run.
 - Plain `if`, `for`, `while`, `try` and helper functions work. `Promise.all()` is ordinary
-  JavaScript composition: use `vu.parallel` for concurrency the engine owns. `log.info(...)`, `log.warn(...)`, and `log.error(...)`
+  JavaScript composition: use `vu.parallel` for concurrency the engine owns. `logs.info(...)`, `logs.warn(...)`, and `logs.error(...)`
   write to the engine log from a flow.
 
 ### Background work

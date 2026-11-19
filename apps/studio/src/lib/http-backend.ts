@@ -8,7 +8,8 @@ export async function httpBackend(): Promise<Transport | null> {
   const readFile=async(path:string)=>{const text=await command('read_file',{path});revisions.set(path,text);return text;};
   const handlers=new Map<string,Set<(payload:any)=>void>>();let cursor=0,polling=false;
   function listen(event:string,handler:(payload:any)=>void){if(!handlers.has(event))handlers.set(event,new Set());handlers.get(event)!.add(handler);if(!polling){polling=true;void poll();}}
-  async function poll(){while(polling){try{const r=await fetch(`/api/events?after=${cursor}`);if(r.ok){const batch=await r.json();cursor=batch.cursor;for(const e of batch.events??[])for(const handler of handlers.get(e.event)??[])handler(e.payload);}}catch{} await new Promise(resolve=>setTimeout(resolve,250));}}
+  let fastUntil=0;
+  async function poll(){while(polling){try{const r=await fetch(`/api/events?after=${cursor}`);if(r.ok){const batch=await r.json();cursor=batch.cursor;for(const e of batch.events??[]){if(e.payload?.type==="rawPoints" || e.payload?.type==="runClock") fastUntil=Date.now()+1500;for(const handler of handlers.get(e.event)??[])handler(e.payload); }}}catch{} await new Promise(resolve=>setTimeout(resolve,Date.now()<fastUntil?40:250));}}
   const pick=(label:string,suggested='')=>Promise.resolve(window.prompt(label,suggested));
   // A data file comes from the browser's file picker: the server reads only the project's files.
   const chooseDataFile=()=>new Promise<{name:string;text:string}|null>((resolve)=>{
@@ -17,11 +18,13 @@ export async function httpBackend(): Promise<Transport | null> {
     input.addEventListener('cancel',()=>resolve(null));input.click();
   });
   const target:Record<string,unknown>={
-    initialPath:async()=>session.path,pickPlan:()=>pick('Plan path',session.path??''),pickFolder:()=>pick('Project folder',session.root),pickSavePlan:(suggested:string)=>pick('Save plan as',suggested),
+    initialPath:async()=>session.path,pickPlan:(defaultPath?:string)=>pick('Plan path',defaultPath||session.path||''),pickFolder:(defaultPath?:string)=>pick('Project folder',defaultPath||session.root),pickSavePlan:(suggested:string)=>pick('Save plan as',suggested),
+    configurationCheck:(plan:string,buffers:Record<string,string>)=>command("configuration_check",{plan,buffers}),
     readFile,
     save:async(path:string,text:string)=>{await command('save_plan',{path,text,expected:revisions.get(path)??null});revisions.set(path,text);},
-    listFiles:(dir:string)=>command('list_files',{dir}),deleteFile:(path:string)=>command('delete_file',{path}),confirm:async(message:string)=>window.confirm(message),
-    start:(path:string,test:string|null,validate:boolean,csv:string|null,onError:string|null,thinkTime=false)=>command('start',{path,test,validate,csv,onError,thinkTime,insecure:false}),stop:()=>command('stop'),
+    enableEditorSupport:(dir:string)=>command("enable_editor_support",{dir}),
+    listFiles:(dir:string)=>command('list_files',{dir}),deleteFile:async(path:string)=>{await command('delete_file',{path});revisions.delete(path);},confirm:async(message:string)=>window.confirm(message),
+    start:(path:string,test:string|null,validate:boolean,csv:string|null,onError:string|null,thinkTime=false,flow:string|null=null,parallel=false)=>command('start',{proxy:localStorage.getItem('bt-proxy')||null,flow,parallel,path,test,validate,csv,onError,thinkTime,insecure:false}),stop:()=>command('stop'),
     onEvent:(handler:(event:EngineEvent)=>void)=>listen('bt-event',handler),onLog:(handler:(line:string)=>void)=>listen('bt-log',handler),onExit:(handler:(code:number|null)=>void)=>listen('bt-exit',handler),
     pickCsv:()=>pick('CSV file path'),chooseDataFile,pickHar:()=>pick('HAR file path'),pickJmx:()=>pick('JMX file path'),pickRules:()=>pick('Rules file path'),
     jmxImport:(path:string)=>command('jmx_import',{path}),agents:()=>command('agent_list'),translateScript:(request:unknown)=>command('translate_script',{request}),harAnalyze:(path:string)=>command('har_analyze',{path}),harImport:(path:string,out:string,options:unknown)=>command('har_import',{path,out,options}),curlImport:(text:string,out:string,name:string)=>command('curl_import',{text,out,name}),

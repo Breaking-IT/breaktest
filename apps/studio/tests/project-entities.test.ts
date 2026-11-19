@@ -1,0 +1,64 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createEntity, deleteEntity, planFlowDeletion } from "../src/lib/project-entities.ts";
+import { newTypeScriptProject, starterFlow } from "../src/lib/new-project.ts";
+import { typescriptOutline } from "../src/lib/typescript-plan.ts";
+test("add project entities, refuse deleting a used flow and remove only the selected profile", () => {
+  const config = newTypeScriptProject("Shop"),
+    sources = { "": config, "flows/main.ts": starterFlow };
+  const flow = {
+    ...typescriptOutline(starterFlow).outline[0],
+    file: "flows/main.ts",
+    detail: "flows/main.ts#default",
+  };
+  for (const section of ["flows", "headers", "transactions"] as const) {
+    const patches = createEntity(sources, [flow], section, "Checkout");
+    assert.equal(patches.length, 2);
+    assert.match(patches[0].after!, /checkout/i);
+  }
+  assert.throws(
+    () => deleteEntity(sources, flow),
+    /Still used at breaktest.config.ts/,
+  );
+  const added = createEntity(sources, [flow], "tests", "load")[0].after!;
+  assert.match(added, /\n        load: \{\n            duration: "1m",\n            flows: \[\n                \{\n                    flow: main,/);
+  const next = createEntity(sources, [flow], "profiles", "staging")[0].after!;
+  const profile = typescriptOutline(next).outline.find(
+    (n) => n.label === "staging",
+  )!;
+  const result = deleteEntity({ ...sources, "": next }, profile)[0].after!;
+  assert.ok(result.includes("default: true") && !result.includes("staging"));
+});
+
+test("deleting a generated flow cleans up its module and permits recreating it", () => {
+  const config = newTypeScriptProject("Shop");
+  const [module, manifest] = createEntity({"":config}, [], "flows", "Checkout");
+  const sources = {"":manifest.after!, [module.file]:module.after!};
+  const node = {...typescriptOutline(module.after!,module.file).outline[0], file:module.file};
+  const patches = deleteEntity(sources,node);
+  assert.deepEqual(patches.map(p => [p.file,p.after]), [["",config],[module.file,null]]);
+  assert.deepEqual(createEntity({"":patches[0].after!}, [], "flows", "Checkout"),[module,manifest]);
+});
+
+test("deleting Main unlinks its alias and removes only workloads that use it", () => {
+  const config = `import primary from "./flows/main";
+import "./flows/main";
+import other from "./flows/other";
+export default defineProject({ tests: {
+  smoke: {flows:[{flow:primary}]},
+  both: {flows:[{flow:primary}, {flow:other}, {flow:primary}]},
+  untouched: {flows:[{flow:other}]}
+} });`;
+  const sources = {"":config,"flows/main.ts":starterFlow};
+  const flow = {...typescriptOutline(starterFlow).outline[0],file:"flows/main.ts",detail:"flows/main.ts#default"};
+  const result = planFlowDeletion(sources,flow);
+  assert.deepEqual(result.removedTests,["smoke"]);
+  assert.deepEqual(result.updatedTests,["both"]);
+  const manifest = result.patches.find(p=>p.file==="")!;
+  assert.equal(manifest.before,config);
+  assert.doesNotMatch(manifest.after!,/primary|flows\/main|smoke/);
+  assert.match(manifest.after!,/untouched/);
+  assert.equal(manifest.after!.match(/flow:other/g)?.length,2);
+  assert.equal(result.patches.find(p=>p.file===flow.file)?.after,null);
+  assert.throws(()=>planFlowDeletion({...sources,"":config+"\nconsume(primary);"},flow),/custom reference to primary/);
+});

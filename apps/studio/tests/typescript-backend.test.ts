@@ -54,3 +54,38 @@ test("a project opens by its breaktest.config.ts or a .ts file; a YAML plan gets
   await assert.rejects(api.open("/empty"), /not a TypeScript project/);
   await assert.rejects(api.open("/nowhere"), /not a TypeScript project/);
 });
+
+test("preview equals the checked tree across edits and stamped unchanged files are read once",async()=>{
+ const file="/p/main.ts", dep="/p/dep.ts", base="import './dep'; export default flow({},async vu=>{await vu.get('";
+ let reads=0;
+ const api=withTypeScript({listFiles:async()=>[{name:"dep.ts",path:"dep.ts",dir:false,modified:1,size:4,children:[]}],readFile:async(f:string)=>{assert.equal(f,dep);reads++;return "export const headers={Accept:'*/*'}";}} as unknown as Transport);
+ const code=(i:number)=>base+i+"');});";
+ await api.check(file,{[file]:code(0)});
+ let seed=97531;
+ for(let i=0;i<30;i++){
+   seed=(seed*16807)%2147483647;
+   const text=code(seed);
+   assert.deepEqual(api.preview!(file,file,text),(await api.check(file,{[file]:text})).outline);
+ }
+ assert.equal(reads,1);
+});
+
+test("optimistic and fresh outlines agree across seeded structural edits",async()=>{
+ const {addTypeScriptStep,removeTypeScriptStep,moveTypeScriptStep,duplicateTypeScriptStep,toggleTypeScriptStep}=await import("../src/lib/typescript-plan.ts");
+ const file="/p/flow.ts", transport={readFile:async()=>{throw new Error("missing")},listFiles:async()=>[]} as unknown as Transport;
+ const api=withTypeScript(transport);
+ let code="export default flow({},async vu=>{\n  await vu.get('/a');\n  await vu.get('/b');\n  await vu.get('/c');\n});", seed=247;
+ let tree=(await api.check(file,{[file]:code})).outline;
+ for(let i=0;i<60;i++){
+   seed=(seed*48271)%2147483647;
+   const flow=tree[0], steps=flow.children, j=seed%steps.length, node=steps[j];
+   const action=seed%5;
+   if(!node || action===0)code=addTypeScriptStep(code,code,flow,"request","inside").text;
+   else if(action===1 && steps.length>1)code=removeTypeScriptStep(code,code,node).text;
+   else if(action===2 && !node.disabled)code=duplicateTypeScriptStep(code,code,node).text;
+   else if(action===3 && steps.length>1)code=moveTypeScriptStep(code,code,node,steps[(j+1)%steps.length],"after").text;
+   else code=toggleTypeScriptStep(code,code,node).text;
+   tree=api.preview!(file,file,code)!;
+   assert.deepEqual(tree,(await withTypeScript(transport).check(file,{[file]:code})).outline);
+ }
+});

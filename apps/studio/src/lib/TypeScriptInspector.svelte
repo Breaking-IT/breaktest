@@ -4,6 +4,7 @@
   import type { Backend, OutlineNode } from "./backend";
   import Inspector from "./Inspector.svelte";
   import { replaceTypeScriptNode, sourceRevision, spanOf, typescriptOutline, type TypeScriptNode } from "./typescript-plan";
+  import { controlFields, editControlField } from "./typescript-plan";
   import { applyForm, csvColumns, formModel, profileCsvFiles, projectFlows, testFlowChoices, type FormModel, type FormProject, type ProjectFlow } from "./typescript-forms";
   import { fieldVariables } from "./input-complete";
   import type { Json } from "./form-value";
@@ -54,6 +55,7 @@
 
   /** The outline's positions are of the text it was made from; edits wait for the next outline. */
   const current = $derived(!!node && (node as TypeScriptNode).source?.revision === sourceRevision(text));
+  const controls=$derived(current && node ? controlFields(text,node):[]);
   const variables = $derived(node && current ? fieldVariables(config, text, spanOf(node).start, columns) : { names: columns, secrets: [] });
   const key = $derived(node ? `${node.file ?? ""}:${node.path.join("/")}` : "");
   // The form keeps showing an edit until the outline of the new text arrives.
@@ -112,8 +114,17 @@
 <div class="typescript-inspector">
   {#if !node}
     <p class="dim pad">Select an item in the outline to edit it.</p>
+  {:else if node.disabled}
+    <p class="dim pad">This step is disabled. Enable it in the explorer to edit it.</p>
+  {:else if controls.length}
+    <div class="pad"><header>{node.label}</header>
+      {#each controls as field}
+        <label>{field.name}<input value={field.value} onchange={(e)=>{try{onEdit(editControlField(text,node!,field.name,e.currentTarget.value));error="";}catch(ex){error=String(ex);}}}/></label>
+      {/each}
+      {#if error}<p role="alert">{error}</p>{/if}
+    </div>
   {:else if formNode && shown}
-    <div class="form"><Inspector node={formNode} data={shown.model.data} onEdit={formEdit} onError={(message) => (error = message)} {api} {planPath} {outline} plan={shown.model.plan ?? null} {validationSample} {validationStale} {literals} {flowChoices} {variables} {folder} {files} {onOpenFile} {onFilesChanged} /></div>
+    <div class="form"><Inspector node={formNode} data={shown.model.data} requestDefaults={shown.model.requestDefaults} onEdit={formEdit} onError={(message) => (error = message)} {api} {planPath} {outline} plan={shown.model.plan ?? null} {validationSample} {validationStale} {literals} {flowChoices} {variables} {folder} {files} {onOpenFile} {onFilesChanged} /></div>
     {#if error}<p class="warning pad" role="alert">{error}</p>{/if}
     {#if shown.model.notes.length}<ul class="notes dim">{#each shown.model.notes as note}<li>{note}</li>{/each}</ul>{/if}
     <details class="code" bind:open={showCode}>

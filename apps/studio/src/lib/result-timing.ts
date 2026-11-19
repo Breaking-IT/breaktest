@@ -17,7 +17,7 @@ export function phases(sample: Sample): Phase[] {
 
 /** The requests of one transaction (or the requests outside any) on a shared time axis.
  * `flowStart` marks the first group of a flow. */
-export type WaterfallGroup = { id: string; flow: string; flowStart?: boolean; name: string; requests: Sample[]; transaction?: Sample; start: number; span: number; timed: boolean };
+export type WaterfallGroup = { id: string; flow: string; flowOrder?:number; flowStart?: boolean; name: string; requests: Sample[]; transaction?: Sample; start: number; span: number; timed: boolean };
 
 /** Orders a group's requests and works out its time axis. */
 function settle(group: WaterfallGroup) {
@@ -43,29 +43,31 @@ export class WaterfallBuilder {
   private count = 0;
   private flow = '';
   private flowIndex = 0;
-  private flowStart = true;
+  private order = new Map<string, number>();
+  private ordered: WaterfallGroup[] = [];
   private active = new Map<string, number>();
   private groups: WaterfallGroup[] = [];
 
   sync(samples: (Sample | { flow: string })[]): WaterfallGroup[] {
     // Another list, or one that lost items, is another run.
     if (samples !== this.source || samples.length < this.count) {
-      this.source = samples; this.count = 0; this.flow = ''; this.flowIndex = 0; this.flowStart = true;
+      this.source = samples; this.count = 0; this.flow = ''; this.flowIndex = 0; this.order.clear(); this.ordered = [];
       this.active.clear(); this.groups = [];
     }
     const length = samples.length;
-    if (length === this.count) return this.groups;
+    if (length === this.count) return this.ordered;
     const groups = this.groups.slice();
     const touched = new Set<number>();
     for (let i = this.count; i < length; i++) {
       const item = samples[i];
-      if ('flow' in item) { this.flow = item.flow; this.flowIndex++; this.flowStart = true; this.active.clear(); continue; }
-      const key = `${this.flowIndex}:${item.transactionId ?? item.transaction ?? (item.kind === 'transaction' ? item.name : 'ungrouped')}`;
+      if ('flow' in item) { this.flow = item.flow; this.flowIndex++; continue; }
+      const flowKey = item.flowId ?? String(this.flowIndex);
+      const key = `${flowKey}:${item.transactionId ?? item.transaction ?? (item.kind === 'transaction' ? item.name : 'ungrouped')}`;
       let index = this.active.get(key);
       if (index === undefined) {
         index = groups.length;
-        groups.push({ id: `${key}:${index}`, flow: this.flow, flowStart: this.flowStart, name: item.kind === 'transaction' ? item.name : item.transaction ?? 'Requests', requests: [], start: 0, span: 1, timed: true });
-        this.flowStart = false;
+        groups.push({ id: `${key}:${index}`, flow: item.flowName ?? this.flow, flowStart: !this.order.has(flowKey), flowOrder: this.order.get(flowKey) ?? this.order.size, name: item.kind === 'transaction' ? item.name : item.transaction ?? 'Requests', requests: [], start: 0, span: 1, timed: true });
+        if (!this.order.has(flowKey)) this.order.set(flowKey,this.order.size);
         this.active.set(key, index);
         touched.add(index);
       } else if (!touched.has(index)) {
@@ -78,7 +80,8 @@ export class WaterfallBuilder {
     }
     this.count = length;
     for (const index of touched) settle(groups[index]);
-    return (this.groups = groups);
+    this.groups = groups;
+    return this.ordered = groups.slice().sort((a,b)=>(a.flowOrder ?? 0)-(b.flowOrder ?? 0));
   }
 }
 

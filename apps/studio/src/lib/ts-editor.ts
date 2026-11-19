@@ -3,7 +3,7 @@
 // the project's files; this keeps it told about them (the open file by changes, the others by
 // reading them), drops answers that arrive for an older text, and turns answers into editor UI.
 import { idDisplay, scannedIds } from "./id-display.ts";
-import { Decoration, keymap, EditorView, ViewPlugin, hoverTooltip, showTooltip, type Tooltip, type ViewUpdate } from "@codemirror/view";
+import { Decoration, keymap, EditorView, ViewPlugin, closeHoverTooltips, hoverTooltip, showTooltip, type Tooltip, type ViewUpdate } from "@codemirror/view";
 import { StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
 import { snippetCompletion, autocompletion, startCompletion, type Completion, type CompletionContext, type CompletionResult, type CompletionSource } from "@codemirror/autocomplete";
 import { syntaxTree } from "@codemirror/language";
@@ -198,8 +198,23 @@ function hoverSource(client: TsClient, host: TsHost, ready: () => Promise<void>)
     await ready();
     let hover: Hover | null;
     try { hover = await client.hover(host.name(), pos); } catch { return null; }
-    if (!hover || view.state.field(docVersion) !== version) return null;
-    return { pos: hover.start, end: hover.start + hover.length, above: true, create: () => ({ dom: docElement(hover.display, hover.documentation, hover.tags) }) };
+    if (!hover || view.state.field(definitionTip, false) || view.state.field(docVersion) !== version) return null;
+    const file = host.name();
+    return { pos: hover.start, end: hover.start + hover.length, above: true, create() {
+      const dom = docElement(hover.display, hover.targets?.length ? "" : hover.documentation, hover.tags);
+      for (const target of hover.targets ?? []) {
+        const button = element("button", "cm-ts-origin", target.label);
+        button.onmousedown = e => e.preventDefault();
+        button.onclick = () => {
+          if (view.state.field(docVersion) !== version || host.name() !== file) return;
+          view.dispatch({effects:closeHoverTooltips});
+          if (target.file !== file) void host.project()?.open?.(target.file.slice(PROJECT.length + 1), target.pos);
+          else { view.dispatch({selection:{anchor:target.pos},scrollIntoView:true}); view.focus(); }
+        };
+        dom.append(button);
+      }
+      return {dom};
+    } };
   }, { hoverTime: 350 });
 }
 
@@ -230,6 +245,7 @@ function signatureDom(help: Signature): HTMLElement {
   const active = item.parameters[help.activeParameter];
   if (active?.documentation) root.append(element("div", "cm-ts-text", active.documentation));
   else if (item.documentation) root.append(element("div", "cm-ts-text", item.documentation));
+  for (const example of item.examples ?? []) root.append(element("pre", "cm-ts-example", example));
   return root;
 }
 
@@ -403,10 +419,11 @@ function definitionNavigation(client: TsClient, host: TsHost, ready: () => Promi
     }
     if (targets.length === 1) { choose(targets[0]); return; }
     if (!targets.length && !hover) return;
-    view.dispatch({ effects: showDefinition.of({ pos, above: true, create() {
+    view.dispatch({ effects: [closeHoverTooltips, showDefinition.of({ pos, above: true, create() {
       const dom = hover ? docElement(hover.display, hover.documentation, hover.tags) : element("div", "cm-ts-doc");
       for (const target of targets) {
         const button = element("button", "cm-ts-origin", target.label);
+        button.onmousedown = event => event.preventDefault();
         button.onclick = () => choose(target);
         dom.append(button);
       }
@@ -418,7 +435,7 @@ function definitionNavigation(client: TsClient, host: TsHost, ready: () => Promi
         }
       };
       return { dom, mount() { dom.querySelector("button")?.focus({preventScroll:true}); } };
-    } }) });
+    } })] });
   }
   const run = (v: EditorView, pos: number) => { void jump(v,pos).catch(() => {}); return true; };
   const modifier = (e: MouseEvent | KeyboardEvent) => /Mac|iPhone|iPad/.test(navigator.platform) ? e.metaKey : e.ctrlKey;

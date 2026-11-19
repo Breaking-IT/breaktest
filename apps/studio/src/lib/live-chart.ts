@@ -1,87 +1,99 @@
-// The live charts of a load run, drawn frame by frame: the engine reports once a second, and
-// the chart shows time running smoothly in between. What is drawn runs one report behind real
-// time, so the newest stretch of line grows from the previous report to the newest one over
-// the second until the next report comes; the chart scrolls along with it.
+import type { Tick } from "./backend.ts";
 
-export type Point = { t: number; v: number };
+export type Unit = "RPS" | "TPS" | "ms" | "VU" | "errors";
+export type Series = { name: string; unit: Unit; values: (number | null)[] };
+type Count = { count: number; totalMs: number };
+type Bucket = Count & { errors:number; end: number; start: number; users: number; requests: Map<string, Count>; transactions: Map<string, Count> };
 
-/** Seconds of run shown at a time while the run goes on; a finished run shows all of it. */
-export const WINDOW_SECONDS = 120;
-
-/** The run time drawn at `now` (ms, as `performance.now()`): from the report before the last
- * one at the moment the last one arrived (`arrived`), to the last one a report interval later. */
-export function shownTime(points: Point[], arrived: number, now: number): number {
-  const last = points.at(-1);
-  if (!last) return 0;
-  const before = points.at(-2)?.t ?? Math.max(0, last.t - 1);
-  const interval = Math.max(0.001, last.t - before);
-  const progress = Math.min(1, Math.max(0, (now - arrived) / (interval * 1000)));
-  return before + (last.t - before) * progress;
+export function niceStep(value: number) {
+  if (value <= 0) return 1;
+  const magnitude = 10 ** Math.floor(Math.log10(value));
+  return ([1, 2, 5, 10].find(n => n * magnitude >= value) ?? 10) * magnitude;
 }
 
-const ease = (p: number) => 1 - (1 - p) ** 3;
+export function timeStep(end: number) {
+  return [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 21600, 43200, 86400].find(s => end <= 6 * s) ?? niceStep(end / 6);
+}
 
-/** The line up to run time `time`: the reports before it, and a point at `time` itself
- * between the two reports around it (its value eased in from the earlier one). */
-export function lineUntil(points: Point[], time: number): Point[] {
-  const out: Point[] = [];
-  for (let i = 0; i < points.length; i++) {
-    const point = points[i];
-    if (point.t <= time) { out.push(point); continue; }
-    const previous = points[i - 1] ?? { t: Math.max(0, point.t - 1), v: point.v };
-    if (time > previous.t) {
-      const progress = (time - previous.t) / (point.t - previous.t);
-      out.push({ t: time, v: previous.v + (point.v - previous.v) * ease(progress) });
+export const granularities = [1,2,3,5,10,20,30,60,120,300,600];
+export const intervalLabel = (s:number) => s < 60 ? s+"s" : s/60+"m";
+function shortFinal(tick:Tick, previous:number) {
+  return tick.finished && tick.seconds - previous < 1;
+}
+
+export function latestRequestValues(ticks:Tick[]) {
+  const last=ticks.at(-1);
+  if(!last) return {rate:0,avgMs:0};
+  const previous=ticks.at(-2);
+  const merge=previous && shortFinal(last,previous.seconds);
+  const start=ticks.at(merge ? -3 : -2)?.seconds ?? 0;
+  let count=0,totalMs=0;
+  for(const tick of merge ? [previous,last] : [last]) {
+    for(const row of tick.rows) if(row.kind==="request") {
+      count+=row.count;
+      totalMs+=row.count*row.avgMs;
     }
-    break;
   }
-  return out;
+  return {rate:count/Math.max(1,last.seconds-start),avgMs:count ? totalMs/count : 0};
 }
 
-/** The span of run time on the x axis: a window ending at `time` while running (starting at 0
- * until the run is longer than the window), the whole run once it ended. */
-export function xDomain(time: number, running: boolean): [number, number] {
-  if (!running) return [0, Math.max(time, 1)];
-  return time <= WINDOW_SECONDS ? [0, WINDOW_SECONDS] : [time - WINDOW_SECONDS, time];
-}
-
-/** The highest value in view, for the y axis (at least 1). */
-export function yTarget(line: Point[], from: number): number {
-  let max = 1;
-  for (let i = 0; i < line.length; i++) {
-    // The point just left of the window still draws the line into view.
-    if (line[i].t >= from || line[i + 1]?.t >= from) max = Math.max(max, line[i].v);
+export function runSeries(ticks: Tick[], granularity = 0) {
+  const end = ticks.at(-1)?.seconds ?? 0;
+  const metricNames = new Set<string>();
+  if (!granularity) for (const tick of ticks) for (const row of tick.rows) metricNames.add(row.kind+"\0"+row.name);
+  const metrics=metricNames.size;
+  const target = Math.min(600,Math.max(30,Math.floor(3600 / Math.max(1,metrics))));
+  const width = granularity || granularities.find(s=>end/s<=target) || granularities.at(-1)!;
+  const buckets: Bucket[] = [];
+  const names = {requests:new Set<string>(), transactions:new Set<string>()};
+  let previous = 0, lastIndex = -1;
+  for (const tick of ticks) {
+    if (tick.seconds <= previous) continue;
+    const index = Math.floor(previous / width);
+    let b = buckets.at(-1);
+    if (!b || (index !== lastIndex && !shortFinal(tick,previous))) {
+      b = { errors:0, start: previous, end: tick.seconds, users: tick.users, requests: new Map(), transactions:new Map(), count: 0, totalMs: 0 };
+      buckets.push(b);
+      lastIndex = index;
+    }
+    previous = b.end = tick.seconds;
+    b.users = tick.users;
+    for (const row of tick.rows) {
+      if (row.kind !== "request" && row.kind !== "transaction") continue;
+      const group = row.kind === "request" ? "requests" : "transactions";
+      names[group].add(row.name);
+      const stat = b[group].get(row.name) ?? { count: 0, totalMs: 0 };
+      const time = row.avgMs * row.count;
+      stat.count += row.count;
+      stat.totalMs += time;
+      b[group].set(row.name, stat);
+      if (group === "transactions") continue;
+      b.errors += row.errors;
+      b.count += row.count;
+      b.totalMs += time;
+    }
   }
-  return max;
-}
-
-/** Moves the y axis top toward `target` over about a quarter second, frame by frame. */
-export function easeTop(current: number, target: number, elapsedMs: number): number {
-  if (!(current > 0)) return target;
-  return current + (target - current) * (1 - Math.exp(-elapsedMs / 250));
-}
-
-/** Whether the next frame would draw anything new: the line has not reached the newest report,
- * or the y axis is still easing toward its top. Otherwise the chart waits for the next report
- * instead of drawing the same line every frame. */
-export function moving(points: Point[], time: number, top: number, target: number): boolean {
-  const last = points.at(-1);
-  if (last && time < last.t) return true;
-  return Math.abs(top - target) > Math.max(target, 1) * 0.002;
-}
-
-/** The SVG polyline points of `line` in a `width` × `height` box. */
-export function polyline(line: Point[], [from, to]: [number, number], top: number, width: number, height: number): string {
-  const span = Math.max(to - from, 0.001);
-  let out = "";
-  for (let i = 0; i < line.length; i++) {
-    const point = line[i];
-    // Only what is in view, and the one point on each side that the line comes from or goes to.
-    if (point.t < from && line[i + 1] && line[i + 1].t < from) continue;
-    const x = ((point.t - from) / span) * width;
-    const y = height - 2 - (point.v / top) * (height - 6);
-    out += `${x.toFixed(1)},${y.toFixed(1)} `;
-    if (point.t > to) break;
-  }
-  return out.trimEnd();
+  type Group = keyof typeof names;
+  const rates = (name?: string, group:Group="requests"): Series => ({
+    name: name ?? "Requests per second", unit: group==="requests" ? "RPS" : "TPS",
+    values: buckets.map(b => (name === undefined ? b.count : b[group].get(name)?.count ?? 0) / Math.max(1,b.end - b.start)),
+  });
+  const times = (name?: string, group:Group="requests"): Series => ({
+    name: name ?? "Average response time", unit: "ms",
+    values: buckets.map(b => {
+      const s = name === undefined ? b : b[group].get(name);
+      return s?.count ? s.totalMs / s.count : null;
+    }),
+  });
+  const requests = [...names.requests].sort();
+  const transactions = [...names.transactions].sort();
+  const users: Series = { name: "Active virtual users", unit: "VU", values: buckets.map(b => b.users) };
+  return { width, times: buckets.map(b => b.end), charts: [
+    { title: "RPS vs response time", series: [rates(), times()] },
+    { title: "Virtual users and errors", series: [users,{name:"Failed requests",unit:"errors" as Unit,values:buckets.map(b=>b.errors)}] },
+    { title: "Response time per request", series: requests.map(n=>times(n)) },
+    { title: "RPS per request", series: requests.map(n=>rates(n)) },
+    { title: "Duration per transaction", series: transactions.map(n=>times(n,"transactions")) },
+    { title: "TPS per transaction", series: transactions.map(n=>rates(n,"transactions")) },
+  ] };
 }
