@@ -335,7 +335,7 @@
           {#if transactions.length}<p class="dim small">Transactions: {transactions.join(" → ")}</p>{:else}<p class="dim small">Without transactions, a new one starts after an idle gap.</p>{/if}
         {/if}
       {:else if step === 1 && source === "jmx"}
-        <p>Convert a JMeter plan into a new BreakTest project beside the JMX file.</p>
+        <p>{project ? "Add the JMeter plan to the open project." : "Convert a JMeter plan into a BreakTest project."}</p>
       {:else if step === 1 && source === "curl"}
         <p>Paste one or more curl commands, for example from the browser's network tab (Copy → Copy as cURL, or Copy all as cURL).</p>
         <textarea class="mono curl" rows="10" spellcheck="false" placeholder={"curl 'https://shop.example.com/api/cart' \\\n  -H 'accept: application/json' \\\n  --data-raw '{\"item\":7}'"} bind:value={curlText}></textarea>

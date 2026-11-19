@@ -116,7 +116,7 @@ export type TranslateScriptRequest = TranslationJob & { project: string; agent: 
 /** The agent's validated reply (translate.rs): code to apply, and `raw`, the whole reply. */
 export type TranslatedScript = TranslationReply & { agent: string; seconds: number; raw: string };
 /** A JMX opened by converting it: `path` is the new breaktest.config.ts beside the JMX. */
-export type JmxImported = { path: string; summary: string; report: ImportReport };
+export type JmxImported = { path: string; module?: string; summary: string; report: ImportReport };
 
 /** A project packed into a `.btz` archive (`bt pack`): `files` are its paths in the project
  *  folder, `external` the data files left out, which a run reads from beside the archive. */
@@ -132,7 +132,7 @@ export interface Backend {
   chooseDataFile(): Promise<{ name: string; text: string } | null>;
   pickHar(): Promise<string | null>;
   pickJmx(): Promise<string | null>;
-  jmxImport(path: string): Promise<JmxImported>;
+  jmxImport(path: string, manifest?: string): Promise<JmxImported>;
   /** Coding-agent CLIs on PATH that can translate scripts; none in the browser. */
   agents(): Promise<string[]>;
   /** Asks an agent, once and without tools, to translate an imported script; nothing is written. */
@@ -236,7 +236,7 @@ async function tauriBackend(): Promise<Transport> {
       const picked = await dialog.open({ multiple: false, filters: [{ name: "JMeter test plans", extensions: ["jmx"] }] });
       return typeof picked === "string" ? picked : null;
     },
-    jmxImport: (path) => invoke("jmx_import", { path }),
+    jmxImport: (path, manifest) => invoke("jmx_import", { path, manifest }),
     agents: () => invoke("agent_list"),
     translateScript: (request) => invoke("translate_script", { request }),
     pickSavePlan: (suggested) => dialog.save({ defaultPath: suggested, filters: [{ name: "Plans", extensions: ["ts"] }] }),
@@ -393,7 +393,19 @@ function previewBackend(): Transport {
     pickFolder: async () => PREVIEW,
     pickHar: async () => "recording.har",
     pickJmx: async () => "shop.jmx",
-    jmxImport: async () => { const path = "shop-plan/breaktest.config.ts"; if (!files.has(path)) files.set(path, newSingleFileProject("Shop")); return { path, summary: "3 requests in 2 flows; 1 to review, 1 script", report: { requests: 3, flows: 2, review: [
+    jmxImport: async (_source, manifest) => {
+      const path = manifest ?? "shop-plan/breaktest.config.ts";
+      let module: string | undefined;
+      if (manifest) {
+        const config = files.get(manifest)!;
+        let n = 1;
+        const folder = manifest.replace(/[^/]*$/, "");
+        while (files.has(`${folder}flows/jmx-shop-${n}.ts`)) n++;
+        module = `${folder}flows/jmx-shop-${n}.ts`;
+        files.set(module, 'import { flow } from "breaktest";\nexport default flow({ name: "JMX Shop" }, async vu => { await vu.get("/products"); });\n');
+        files.set(manifest, `import jmxShop${n} from "./flows/jmx-shop-${n}";\n` + config.replace(/tests:\s*\{/, `tests: { jmxShop${n}: { duration: "1m", flows: [{ flow: jmxShop${n}, loops: 1 }] },`));
+      } else if (!files.has(path)) files.set(path, newSingleFileProject("Shop"));
+      return { path, module, summary: "3 requests in 2 flows; 1 to review, 1 script", report: { requests: 3, flows: 2, review: [
       { path: "Test Plan / Browse / Products", element: "ResponseAssertion", reason: "checks on `response_message` are not converted" },
       { path: "Test Plan / Purchase / Pay / Sign", element: "JSR223PreProcessor", reason: "the script is not translated: the original is in scripts/sign-1a2b3c4d.groovy, and a TODO(bt import) comment marks where it ran" },
     ], unsupported: [{ path: "Test Plan / Browse / Socket", element: "OpenWebSocketSampler", reason: "outside what the engine does (HTTP only)" }], scripts: [{ file: "scripts/sign-1a2b3c4d.groovy", language: "groovy", lines: 12, uses: 1, status: "untranslated", element: "JSR223PreProcessor", name: "Sign" }], manual: [

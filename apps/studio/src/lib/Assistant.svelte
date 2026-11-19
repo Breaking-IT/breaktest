@@ -1,20 +1,28 @@
 <script lang="ts">
   import catalog from "./agents.json";
   const label = (id:string) => catalog.find(a => a.id === id)?.label ?? id;
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
   import ChatMarkdown from './ChatMarkdown.svelte';
   import Dropdown from './Dropdown.svelte';
   import {emptyChat, type ChatState} from './agent-chat';
-  let {path, preview=false, sync, onClose, undoTurn}: {path:string; preview?:boolean; sync:()=>Promise<void>; onClose:()=>void; undoTurn:(agent:string,id:string,files:string[])=>Promise<ChatState>}=$props();
-  let agent=$state(localStorage.getItem('bt-agent') ?? 'codex');
+  let {path, defaultAgent, preview=false, sync, onClose, undoTurn}: {path:string; defaultAgent:string; preview?:boolean; sync:()=>Promise<void>; onClose:()=>void; undoTurn:(agent:string,id:string,files:string[])=>Promise<ChatState>}=$props();
+  let agent=$state(untrack(() => defaultAgent));
+  let appliedDefault=untrack(() => defaultAgent);
   let agents=$state<string[]>([]), draft=$state(''), error=$state(''), sending=$state(false), fresh=$state(false);
   let chat=$state<ChatState>(emptyChat('',''));
   let transcript:HTMLDivElement;
   let follow=$state(true);
   let generation=0;
   let loading=$state(false);
+  $effect(()=>{
+    const preferred=defaultAgent;
+    // A preference change can wait for a turn or a draft in the current chat.
+    if(preferred===appliedDefault || chat.running || sending || draft.trim())return;
+    appliedDefault=preferred;
+    agent=agents.length && !agents.includes(preferred) ? agents[0] : preferred;
+  });
   $effect(()=>{
     const currentPath=path,currentAgent=agent,round=++generation;
     chat=emptyChat(currentPath,currentAgent);fresh=false;error='';draft='';loading=!preview;
@@ -35,7 +43,6 @@
     try{
       await sync();
       if(round!==generation)return;
-      localStorage.setItem('bt-agent',currentAgent);
       const state=await invoke<ChatState>('agent_send',{path:currentPath,agent:currentAgent,prompt:message,newChat:fresh});
       if(round===generation){if(chat.turns.at(-1)?.id!==state.turns.at(-1)?.id)chat=state;draft='';fresh=false;}
     }catch(e){if(round===generation)error=String(e);}finally{sending=false;}

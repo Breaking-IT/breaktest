@@ -545,11 +545,13 @@
   let directory = $state("");
   let proxy = $state("");
   let appearance = $state<Theme>("system");
+  let defaultAgent = $state(localStorage.getItem("bt-default-agent") ?? localStorage.getItem("bt-agent") ?? "codex");
+  let agentPreference = $state("");
   let settingsError = $state("");
   const defaultDirectory = () => localStorage.getItem("bt-directory") || undefined;
   function openSettings() {
     directory = defaultDirectory() ?? ""; proxy = localStorage.getItem("bt-proxy") ?? "";
-    appearance = theme; settingsError = ""; settingsOpen = true;
+    appearance = theme; agentPreference = defaultAgent; settingsError = ""; settingsOpen = true;
   }
   function saveSettings() {
     if (proxy.trim()) {
@@ -560,6 +562,8 @@
     }
     localStorage.setItem("bt-directory", directory.trim());
     localStorage.setItem("bt-proxy", proxy.trim());
+    defaultAgent = agentPreference;
+    localStorage.setItem("bt-default-agent", defaultAgent);
     theme = appearance; settingsOpen = false;
   }
   let runScreen = $state(false);
@@ -941,18 +945,32 @@
     if (picked) await openPath(picked);
   }
 
-  /** Opens a JMeter test plan by converting it into a new plan folder beside it; the JMX is
-   * not written. While it converts the Studio says so; then the project opens with the report
-   * of what needs review, or the error shows. */
+  /** Import into the open project, or open a converted project from the start screen. */
   async function openJmx(source: string) {
     if (!api || opening || jmxImport?.phase === "converting") return;
+    const manifest = plan ?? undefined;
     const converted = await importJmxFile(source, {
       convert: async (file) => {
         opening = true;
-        try { return await api!.jmxImport(file); } finally { opening = false; }
+        try {
+          if (manifest && dirty && !(await save())) throw new Error(message || "The project could not be saved");
+          if (manifest && plan !== manifest) throw new Error("The open project changed");
+          return await api!.jmxImport(file, manifest);
+        } finally { opening = false; }
       },
       open: async (project) => {
         message = "";
+        if (manifest) {
+          if (plan !== manifest) throw new Error("The open project changed");
+          const fresh = await api!.readFile(manifest);
+          if (path === manifest) { changed(fresh); savedText = fresh; }
+          else if (others[manifest]) others[manifest] = { text: fresh, saved: fresh };
+          searchDisk.clear();
+          clearTimeout(checkTimer);
+          await recheck();
+          await refreshFiles();
+          return;
+        }
         await openPath(project);
         // openPath shows its own failures in the status line; here they are the import's.
         if (plan !== project) throw new Error(message || "it could not be read");
@@ -1035,7 +1053,9 @@
       const note = report.manual[i], script = scriptOfNote(note.reason)!;
       const earlier = report.manual.slice(0, i).filter((n, j) => n.status === "todo" && j !== i && scriptOfNote(n.reason) === script).length;
       try {
-        const done = await translateMarker("", script, (markers) => markers[earlier] ?? markers[0], agent);
+        const file = jmx?.module ? fileOf(jmx.module) : "";
+        if (file === null) throw new Error("The imported flow is outside the open project");
+        const done = await translateMarker(file, script, (markers) => markers[earlier] ?? markers[0], agent);
         note.status = "translated";
         translations[i] = { status: "done", message: `Translated by ${done.agent} in ${done.seconds} s — review it in the editor, then save`, notes: done.notes };
       } catch (error) {
@@ -1738,7 +1758,7 @@
     { id: "new-project", title: "New project…", hint: "a folder with breaktest.config.ts", run: newPlan },
     { id: "new-single-file", title: "New single-file plan (.ts)…", run: newSingleFilePlan },
     { id: "import-har", title: "Import…", hint: "HAR, JMX, curl, or proxy recording", keys: `${mod}I`, run: () => (importing = true) },
-    { id: "import-jmx", title: "Import JMX…", hint: "convert it to a plan beside the JMX", keys: `${mod}⇧I`, run: importJmx },
+    { id: "import-jmx", title: "Import JMX…", hint: plan ? "add it to the open project" : "convert it to a plan beside the JMX", keys: `${mod}⇧I`, run: importJmx },
     { id: "correlation-rules", title: "Correlation rules…", hint: "built-in, your own and the project's", run: () => (rulesOpen = true) },
     ...(path ? [{ id: "recordings", title: "Recordings…", hint: "what was recorded per request, and what is left over", run: () => (recordingsOpen = true) }, { id: "clean-recordings", title: "Remove orphaned recordings", hint: "recordings no request uses", run: cleanRecordings }] : []),
     ...(path ? [{ id: "save-all", title: "Save all", keys: `${mod}⌥S`, run: async () => { await save(); } }, { id: "close-project", title: "Close project", run: closeProject }, { id: "export-pack", title: "Export pack…", hint: "the project as one .btz archive, with or without its data files", run: () => (exportOpen = true) }] : []),
@@ -1796,7 +1816,7 @@
     api = await backend;
     ready = true;
     // The translator starts as the chat's agent (Assistant.svelte keeps it), else the first found.
-    api.agents().then((found) => { agents = found.filter(id => catalog.some(a => a.id === id && a.translation)); const chat = localStorage.getItem("bt-agent") ?? ""; translator = agents.includes(chat) ? chat : (agents[0] ?? ""); }).catch(() => {});
+    api.agents().then((found) => { agents = found.filter(id => catalog.some(a => a.id === id && a.translation)); translator = agents.includes(defaultAgent) ? defaultAgent : (agents[0] ?? ""); }).catch(() => {});
     api.onEvent((event) => {
       for (const line of eventLogLines(event)) appendRunLog(line);
       if (event.type === "engine") engineInfo = `${event.path} · PID ${event.pid}`;
@@ -1938,7 +1958,7 @@
         </div>
         {#if !textView}<div class="pane"><TypeScriptInspector onRenameProfile={renameSelectedProfile} node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} onEdit={(next)=>void showEdit(next,null,selected,selected ? nodeKey(selected) : "")} readFile={(file)=>editorProject!.read(file)} api={api!} planPath={plan!} outline={checked.outline} validationSamples={validation.samples} validationStale={validation.stale} config={configText} folder={base} files={projectFileList} onOpenFile={(file) => void openProjectFile(file)} onFilesChanged={() => void refreshFiles()} /></div>{/if}
       {/snippet}
-      {#snippet chat()}<Assistant path={plan!} preview={!isDesktop} sync={syncAgent} onClose={()=>assistantOpen=false} undoTurn={undoChatTurn} />{/snippet}
+      {#snippet chat()}<Assistant path={plan!} {defaultAgent} preview={!isDesktop} sync={syncAgent} onClose={()=>assistantOpen=false} undoTurn={undoChatTurn} />{/snippet}
       {#snippet results()}{#if !runScreen}<Results {api} {plan} onNavigate={navigateSample} onRequestEdit={editRequest} mode={dockMode} pending={NONE} phase="" running={running && runMode === "run"} samples={NONE} {runStartMs} {firstResponse} {rawPoints} {runErrors} {ticks} {summary} {logs} {exitCode} />{/if}{/snippet}
     </Workspace></div>
     {#if runScreen}<main class="run-screen" aria-label="Test results"><Results {api} {plan} onNavigate={navigateSample} onRequestEdit={editRequest} mode="run" pending={NONE} phase="" running={running && runMode === "run"} samples={NONE} {runStartMs} {firstResponse} {rawPoints} {runErrors} {ticks} {summary} {logs} {exitCode} /></main>{/if}
@@ -1962,6 +1982,7 @@
     <label>Default project directory <input bind:value={directory} placeholder="System default" /></label>
     <button onclick={async()=>{const folder=await api?.pickFolder(directory || undefined); if(folder)directory=folder;}}>Browse…</button>
     <label>Appearance <select bind:value={appearance}><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+    <label>Default AI CLI <select bind:value={agentPreference}>{#each catalog as agent (agent.id)}<option value={agent.id}>{agent.label}</option>{/each}</select></label>
     <label>Default HTTP proxy <input bind:value={proxy} placeholder="http://localhost:8080" /></label>
     {#if settingsError}<p role="alert">{settingsError}</p>{/if}
     {#if path}<fieldset><legend>Current run options</legend>      <label class="run-error">Run on error <Dropdown aria-label="On error during a load run" bind:value={onError} disabled={running} unset={onError === "plan"} title="What a user does after a failed request in a load run" options={[{ value: "plan", label: "as each flow says" }, { value: "continue", label: "continue" }, { value: "stop", label: "end the iteration" }, { value: "stopUser", label: "stop the user" }, { value: "stopTest", label: "stop the test" }]} /></label>
@@ -2046,7 +2067,7 @@
     <div class="sheet jmx-report" role={jmxImport.phase === "failed" ? "alertdialog" : "dialog"} tabindex="-1" aria-labelledby="jmx-import-title" aria-busy={jmxImport.phase === "converting"} onclick={(event) => event.stopPropagation()}>
       {#if jmxImport.phase === "converting"}
         <h3 id="jmx-import-title">Converting {name}…</h3>
-        <p class="dim">It becomes a TypeScript project in a new folder beside the JMX, which is not changed. The project opens when it is done.</p>
+        <p class="dim">{plan ? "Its flows and tests are added to the open project." : "The converted project opens when it is ready."}</p>
       {:else}
         <h3 id="jmx-import-title">Could not open {name}</h3>
         <pre class="jmx-error">{jmxImport.error}</pre>

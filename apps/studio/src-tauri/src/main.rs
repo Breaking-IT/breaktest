@@ -152,27 +152,33 @@ fn curl_import(text: String, out: String, name: String) -> Result<Imported, Stri
 
 #[derive(Serialize)]
 struct JmxImported {
-    /// The converted project, `breaktest.config.ts` in a new folder beside the JMX.
     path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    module: Option<PathBuf>,
     /// One line: requests, flows, and what needs review.
     summary: String,
     report: bt_import::Report,
 }
 
-/// Opens a JMeter test plan by converting it to a TypeScript project: the config, its
-/// data files and the import report go to a new folder beside the JMX (`<name>-plan`); the JMX
-/// is never written to.
+/// Adds a JMeter plan to the supplied project or converts it beside the JMX from the start screen.
 ///
 /// A command that is not `async` runs on the main thread, where the window waits for it and
 /// cannot show that the conversion runs: the conversion runs on a thread of its own.
 #[tauri::command]
-async fn jmx_import(path: String) -> Result<JmxImported, String> {
-    tauri::async_runtime::spawn_blocking(move || convert_jmx(&path)).await.map_err(|e| format!("the conversion stopped: {e}"))?
+async fn jmx_import(path: String, manifest: Option<String>) -> Result<JmxImported, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(manifest) = manifest {
+            let (module, report) = bt_import::import_typescript_into(Path::new(&path), Path::new(&manifest))?;
+            Ok(JmxImported { path: manifest, module: Some(module), summary: report.summary(), report })
+        } else {
+            convert_jmx(&path)
+        }
+    }).await.map_err(|e| format!("the conversion stopped: {e}"))?
 }
 
 fn convert_jmx(path: &str) -> Result<JmxImported, String> {
     let (config, imported) = bt_import::import_typescript_beside(Path::new(path))?;
-    Ok(JmxImported { path: config.to_string_lossy().into_owned(), summary: imported.report.summary(), report: imported.report })
+    Ok(JmxImported { path: config.to_string_lossy().into_owned(), module: None, summary: imported.report.summary(), report: imported.report })
 }
 
 /// Packs the project of `plan` into the archive `out` with the engine (`bt pack`); without
@@ -422,13 +428,13 @@ mod jmx_tests {
         let classic = dir.join("classic.jmx");
         std::fs::copy(fixtures.join("classic.jmx"), &classic).unwrap();
         std::fs::copy(fixtures.join("customers.csv"), dir.join("customers.csv")).unwrap();
-        let imported = tauri::async_runtime::block_on(jmx_import(classic.to_string_lossy().into_owned())).unwrap();
+        let imported = tauri::async_runtime::block_on(jmx_import(classic.to_string_lossy().into_owned(), None)).unwrap();
         assert!(read_file(imported.path.clone()).unwrap().contains("TODO(bt import)"));
         assert!(!imported.report.manual.is_empty());
         // A JMX it cannot convert gives the error the window shows, and no folder.
         let included = dir.join("included.jmx");
         std::fs::copy(fixtures.join("included.jmx"), &included).unwrap();
-        let error = tauri::async_runtime::block_on(jmx_import(included.to_string_lossy().into_owned())).err().unwrap();
+        let error = tauri::async_runtime::block_on(jmx_import(included.to_string_lossy().into_owned(), None)).err().unwrap();
         assert!(error.contains("has no enabled thread group"), "{error}");
         assert!(!dir.join("included-plan").exists());
         std::fs::remove_dir_all(dir).unwrap();

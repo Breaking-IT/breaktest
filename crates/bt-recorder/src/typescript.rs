@@ -229,6 +229,7 @@ pub struct Manual {
 pub struct Emitted {
     pub source: String,
     pub manual: Vec<Manual>,
+    pub flow_names: BTreeMap<String, String>,
 }
 
 struct Emitter<'a> {
@@ -1362,7 +1363,7 @@ fn emit_with(plan: &Value, module: Option<&str>, hints: &Hints) -> Result<Emitte
     out.push_str(&body);
     let manual = hints.comments.iter().cloned().chain(emitter.notes.take()).collect();
     if module.is_some() {
-        return Ok(Emitted { source: out, manual });
+        return Ok(Emitted { source: out, manual, flow_names: names });
     }
     let mut project = root.as_object().cloned().unwrap();
     for key in ["version", "flows", "shared", "include"] {
@@ -1375,7 +1376,7 @@ fn emit_with(plan: &Value, module: Option<&str>, hints: &Hints) -> Result<Emitte
     }
     ordered.extend(project);
     out.push_str(&format!("\nexport default defineProject({});\n", config(&Value::Object(ordered), &names).print(0, 29)));
-    Ok(Emitted { source: out, manual })
+    Ok(Emitted { source: out, manual, flow_names: names })
 }
 
 /// Configuration as data; a `flow:` field names the flow's constant.
@@ -1387,6 +1388,10 @@ fn config(value: &Value, flows: &BTreeMap<String, String>) -> Code {
                 .iter()
                 .map(|(key, value)| {
                     let flow = (key == "flow").then(|| value.as_str().and_then(|id| flows.get(id))).flatten();
+                    if matches!(key.as_str(), "setup" | "teardown") && let Some(ids) = value.as_array() {
+                        let refs = ids.iter().map(|id| id.as_str().and_then(|id| flows.get(id)).map(|name| Code::Text(name.clone())).unwrap_or_else(|| config(id, flows))).collect();
+                        return (Some(key.clone()), Code::List(refs));
+                    }
                     (Some(key.clone()), flow.map(|symbol| Code::Text(symbol.clone())).unwrap_or_else(|| config(value, flows)))
                 })
                 .collect(),
