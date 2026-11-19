@@ -495,6 +495,11 @@ fn dispatch(state: &Arc<State>, command: &str, args: &Value) -> Result<Value, St
         }
         "jmx_import" => {
             let path = state.path(arg(args, "path")?, false)?;
+            if let Some(manifest) = args["manifest"].as_str() {
+                let manifest = state.path(manifest, false)?;
+                let (module, report) = bt_import::import_typescript_into(&path, &manifest)?;
+                return Ok(json!({"path":manifest,"module":module,"summary":report.summary(),"report":report}));
+            }
             let (config, imported) = bt_import::import_typescript_beside(&path)?;
             Ok(json!({"path":config,"summary":imported.report.summary(),"report":imported.report}))
         }
@@ -807,6 +812,33 @@ mod tests {
         assert!(fs::read_to_string(&config).unwrap().contains("import { shop } from \"./flows/shop\";"));
         assert_eq!(accepted(&config), 2);
         assert!(dispatch(&state, "har_import_project", &json!({"path": "shop.har", "manifest": "open/breaktest.config.ts", "flow": "shop", "options": {}})).is_err());
+        let source = root.join("scripts.jmx");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../bt-import/tests/fixtures/untranslated.jmx");
+        fs::copy(&fixture, &source).unwrap();
+        fs::copy(fixture.with_file_name("customers.csv"), root.join("customers.csv")).unwrap();
+        let old_main = fs::read_to_string(&config).unwrap();
+        fs::write(&config, old_main.replacen("default: true, ", "", 1)).unwrap();
+        let into = || dispatch(&state, "jmx_import", &json!({"path": "scripts.jmx", "manifest": "open/breaktest.config.ts"})).unwrap();
+        let first = into();
+        assert_eq!(first["path"], json!(config));
+        assert_eq!(first["module"], json!(root.join("open/flows/jmx-scripts.ts")));
+        let script = first["report"]["scripts"][0]["file"].as_str().unwrap();
+        assert!(script.starts_with("scripts/jmx-scripts/"));
+        assert!(root.join("open").join(script).is_file());
+        assert!(fs::read_to_string(root.join("open/flows/jmx-scripts.ts")).unwrap().contains(script));
+        let after = fs::read_to_string(&config).unwrap();
+        assert!(after.contains("name: \"Open\"") && after.contains("flow: main") && after.contains("flow: shop"), "{old_main}\n{after}");
+        assert!(root.join("open/data/jmx-scripts/customers.csv").is_file());
+        assert_eq!(into()["module"], json!(root.join("open/flows/jmx-scripts-2.ts")));
+        assert_eq!(accepted(&config), 2);
+        let (_, resolved) = bt_agent::check::project(&config, Default::default(), &Default::default());
+        let loaded = resolved.expect("merged project runs its TypeScript configuration");
+        assert!(!loaded.diagnostics.iter().any(|issue| issue.severity == bt_plan::Severity::Error), "{:?}", loaded.diagnostics);
+        let plan = loaded.plan.expect("merged plan");
+        assert_eq!(plan.tests.len(), 4);
+        assert!(plan.profiles["local"].default);
+        assert!(!root.join("scripts-plan").exists());
+        assert_eq!(fs::read(source).unwrap(), fs::read(fixture).unwrap());
         for project in ["har", "open", "shop-plan"] {
             for file in ["tsconfig.json", "breaktest.d.ts", "vars.d.ts", "native.d.ts"] {
                 assert!(root.join(project).join(file).is_file(), "{project}/{file}");

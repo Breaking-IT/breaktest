@@ -19,6 +19,8 @@ use oxc_span::{GetSpan, SourceType};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+pub(super) mod jmx;
+
 /// Where a member can be added to an object literal, and the members it has.
 struct Object {
     /// Just after `{`.
@@ -118,6 +120,8 @@ struct Config {
     imports_end: Option<usize>,
     /// The `tests` of `defineProject({...})`, or why they cannot be changed.
     tests: Result<Object, String>,
+    project: Result<Object, String>,
+    profiles: Result<Option<Object>, String>,
     /// The default profile: its name, how many profiles there are, and its object literal.
     profile: Result<(String, usize, Object), String>,
 }
@@ -167,6 +171,11 @@ impl Config {
             _ => Err("its default export is not `defineProject({...})`".to_owned()),
         };
         let tests = project.clone().and_then(|p| member(p, "tests").and_then(object).ok_or("`tests` of `defineProject` is not an object literal".to_owned())).and_then(|o| Object::read(o, text, "`tests`"));
+        let fields = project.clone().and_then(|o| Object::read(o, text, "`defineProject`"));
+        let profiles = project.clone().and_then(|p| member(p, "profiles").map(|value| {
+            let profiles = object(value).ok_or("`profiles` of `defineProject` is not an object literal")?;
+            Object::read(profiles, text, "`profiles`")
+        }).transpose());
         let profile = project.and_then(|p| {
             let profiles = member(p, "profiles").and_then(object).ok_or("`profiles` of `defineProject` is not an object literal")?;
             let list = Object::read(profiles, text, "`profiles`")?;
@@ -181,7 +190,7 @@ impl Config {
             let at = default.or((bodies.len() == 1).then_some(0)).ok_or("the project has no default profile")?;
             Ok((list.members[at].0.clone(), bodies.len(), Object::read(bodies[at], text, "the default profile")?))
         });
-        Ok(Config { names: names.0, imports_end, tests, profile })
+        Ok(Config { names: names.0, imports_end, tests, project: fields, profiles, profile })
     }
 }
 

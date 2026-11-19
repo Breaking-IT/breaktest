@@ -9,6 +9,7 @@ use serde_json::{Map, Value};
 use std::path::{Path, PathBuf};
 
 mod typescript;
+pub use typescript::jmx::import_typescript_into;
 
 #[derive(Debug, serde::Serialize)]
 pub struct ProjectImported {
