@@ -32,7 +32,7 @@ pub fn unsupported(path: &str) -> Option<String> {
     }
     let extension = Path::new(path).extension().and_then(|x| x.to_str()).unwrap_or_default().to_ascii_lowercase();
     Some(if matches!(extension.as_str(), "yaml" | "yml") {
-        format!("profile file `{path}` is a YAML file; YAML is no longer supported: write the values as JSON (`.json`)")
+        format!("for a YAML dataset use {{records: \"{path}\"}} in profile.files")
     } else {
         format!("profile file `{path}` is not a `.json`, `.xml` or `.csv` file; for a CSV file with another extension write `{{file: {path}}}`")
     })
@@ -94,6 +94,80 @@ fn elements(parent: roxmltree::Node, prefix: &str, out: &mut Vec<(String, String
     Ok(())
 }
 
+/// Load structured records once, with a stable set of columns across ragged rows.
+pub fn records(path: &Path) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
+    let text = crate::archive::read_to_string(path).map_err(|e| e.to_string())?;
+    let extension = path.extension().and_then(|v| v.to_str()).unwrap_or("").to_ascii_lowercase();
+    let records = match extension.as_str() {
+        "json" => match serde_json::from_str(&text).map_err(|e| format!("invalid JSON dataset: {e}"))? {
+            Value::Array(rows) => rows, single => vec![single],
+        },
+        "yaml" | "yml" => {
+            use serde::Deserialize;
+            let mut rows = Vec::new();
+            for doc in serde_yaml::Deserializer::from_str(&text) {
+                match Value::deserialize(doc).map_err(|e| format!("invalid YAML dataset: {e}"))? {
+                    Value::Array(records) => rows.extend(records), single => rows.push(single),
+                }
+            }
+            rows
+        }
+        "xml" => {
+            let doc = roxmltree::Document::parse(&text).map_err(|e| format!("invalid XML dataset: {e}"))?;
+            doc.root_element().children().filter(|n| n.is_element()).map(|n| xml_record(n, 0)).collect::<Result<_,_>>()?
+        }
+        _ => return Err("structured datasets must be JSON, YAML or XML files".into()),
+    };
+    let mut columns = indexmap::IndexSet::new();
+    let mut rows = Vec::new();
+    for value in records {
+        let map = value.as_object().ok_or("each dataset record must be a mapping")?;
+        let mut row = std::collections::HashMap::new();
+        for (name, value) in map { flatten_record(name, value, &mut row, &mut columns)?; }
+        rows.push(row);
+    }
+    if rows.is_empty() || columns.is_empty() { return Err("dataset has no records with named fields".into()); }
+    let rows = rows.into_iter().map(|mut row| columns.iter().map(|name| row.remove(name)
+        .unwrap_or_else(|| if name.ends_with("_matchNr") { "0".into() } else { String::new() })).collect()).collect();
+    Ok((columns.into_iter().collect(), rows))
+}
+
+fn flatten_record(name: &str, value: &Value, row: &mut std::collections::HashMap<String,String>, columns: &mut indexmap::IndexSet<String>) -> Result<(), String> {
+    let text = match value { Value::Null => String::new(), Value::String(s) => s.clone(), v => v.to_string() };
+    if row.insert(name.into(),text).is_some() { return Err(format!("duplicate dataset variable {name}")); }
+    columns.insert(name.into());
+    match value {
+        Value::Object(map) => for (child,v) in map { flatten_record(&format!("{name}.{child}"),v,row,columns)?; },
+        Value::Array(items) => {
+            flatten_record(&format!("{name}_matchNr"), &Value::from(items.len()), row, columns)?;
+            for (i,v) in items.iter().enumerate() { flatten_record(&format!("{name}_{}", i+1),v,row,columns)?; }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn xml_record(node: roxmltree::Node, depth: usize) -> Result<Value,String> {
+    if depth > 100 { return Err("XML dataset nesting exceeds 100 levels".into()); }
+    let mut fields = serde_json::Map::new();
+    for attr in node.attributes() { fields.insert(format!("@{}", attr.name()), Value::from(attr.value())); }
+    for child in node.children().filter(|n| n.is_element()) {
+        let key = child.tag_name().name();
+        let value = xml_record(child, depth + 1)?;
+        match fields.get_mut(key) {
+            Some(Value::Array(items)) => items.push(value),
+            Some(first) => *first = Value::Array(vec![first.take(),value]),
+            None => { fields.insert(key.into(),value); }
+        }
+    }
+    if !node.children().any(|c| c.is_element()) {
+        let text = Value::from(node.text().unwrap_or(""));
+        if depth != 0 && fields.is_empty() { return Ok(text); }
+        fields.insert("#text".into(), text);
+    }
+    Ok(Value::Object(fields))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,10 +192,10 @@ mod tests {
     }
 
     #[test]
-    fn yaml_value_files_are_refused() {
+    fn yaml_paths_explain_the_record_source_syntax() {
         assert_eq!(kind("env/acc.yaml"), None);
         assert_eq!(kind("env/acc.YML"), None);
-        assert!(unsupported("env/acc.yaml").unwrap().contains("YAML is no longer supported"));
+        assert!(unsupported("env/acc.yaml").unwrap().contains("for a YAML dataset"));
         assert!(unsupported("env/acc.txt").unwrap().contains("not a `.json`, `.xml` or `.csv` file"));
         assert_eq!(unsupported("env/acc.json"), None);
     }

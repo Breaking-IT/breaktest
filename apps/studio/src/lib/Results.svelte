@@ -10,7 +10,7 @@
   import LiveChart from "./LiveChart.svelte";
   import RawScatter from "./RawScatter.svelte";
   import RunErrors from "./RunErrors.svelte";
-  import { runSeries,granularities,intervalLabel,latestRequestValues } from "./live-chart";
+  import { type FirstResponse, runSeries,granularities,intervalLabel,latestRequestValues } from "./live-chart";
   import MessageBody from "./MessageBody.svelte";
   import { phases } from "./result-timing";
   import RecordedView from "./RecordedView.svelte";
@@ -26,7 +26,7 @@
     mode,
     running,
     samples,
-    ticks, runStartMs=0, rawPoints=new Map(), runErrors=[],
+    ticks, firstResponse=null, runStartMs=0, rawPoints=new Map(), runErrors=[],
     summary,
     logs,
     exitCode,
@@ -40,7 +40,7 @@
     initialPick = -1,
     onRequestEdit,
     details,
-  }: { runStartMs?:number; rawPoints?:Map<string,import("./backend").RawPoint[]>; runErrors?:import("./backend").RunError[]; onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
+  }: { firstResponse?:FirstResponse|null; runStartMs?:number; rawPoints?:Map<string,import("./backend").RawPoint[]>; runErrors?:import("./backend").RunError[]; onRequestEdit?: (edit: RequestEdit) => Promise<RequestEditResult>; api?: Backend | null; plan?: string | null; onNavigate:(sample:Sample)=>void; pending: string[]; phase: string; mode: "validate" | "run" | null; running: boolean; samples: (Sample | { flow: string })[]; ticks: Tick[]; summary: Summary | null; logs: string[]; exitCode: number | null | undefined } & {
     /** Validation: the list beside the details, or above them. */
     layout?: "side" | "stacked";
     /** Validation: the list's share of the room, in percent. */
@@ -170,7 +170,7 @@
 
 
   const latestValues = $derived(latestRequestValues(ticks));
-  const graphs = $derived(runSeries(ticks,granularity));
+  const graphs = $derived(runSeries(ticks,granularity,firstResponse));
 
   // The validation window moves between the Studio window and a window of its own: the
   // selection goes with it, as the request's place in `samples`.
@@ -246,6 +246,7 @@
                 <TimingBar segments={phases(detail)} total={detail.ms} />
                 <div class="timing-legend">{#each phases(detail) as part}<span title={`${part.label}: ${part.ms.toFixed(3)} ms`}><i style:background={part.color}></i>{part.label} <b>{ms(part.ms)}</b></span>{/each}</div>
                 <p class="timing-note dim">{detail.kind === 'transaction' ? 'Transaction wall time; requests below share their own time axis.' : 'Network phases are shown sequentially. Client overhead is excluded. Setup gaps and earlier exchanges are aggregated when present.'}</p>
+                {#if detail.kind === "request"}<table class="response-stats"><tbody><tr><th scope="row">Transfer size</th><td>{bytes(detail.sent + detail.received)} · request {bytes(detail.sent)} + response {bytes(detail.received)}</td></tr></tbody></table>{/if}
                 {#if detail.responseStats}
                   {@const stats = detail.responseStats}
               <table class="response-stats" title="Network timing phases add up to total response time (subject to rounding). Client overhead and connection-pool queue time are excluded."><tbody>
@@ -293,7 +294,7 @@
 
       <div class="charts">
         {#each graphs.charts as chart (chart.title)}
-          <LiveChart startMs={runStartMs} {absolute} onTimeChange={changeClock} {anyZoom} zoom={zooms[chart.title] ?? sharedZoom} onZoom={r=>zooms[chart.title]=r} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} title={chart.title} times={graphs.times} series={chart.series} />
+          <LiveChart startMs={runStartMs} {absolute} onTimeChange={changeClock} {anyZoom} zoom={zooms[chart.title] ?? sharedZoom} onZoom={r=>zooms[chart.title]=r} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} title={chart.title} times={chart.times ?? graphs.times} series={chart.series} />
         {/each}
       </div>
       <table>

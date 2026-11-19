@@ -100,16 +100,20 @@ pub struct Auth {
     pub username: String,
     /// Password sent for matching URLs.
     pub password: String,
-    /// `basic` (default) sends the credentials with every request; `digest` answers the server's challenge.
+    /// Windows domain for NTLM. Alternatively, use DOMAIN\username in the username field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    /// Basic (default), Digest, or connection-bound NTLMv2 over HTTP/1.1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mechanism: Option<AuthMechanism>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum AuthMechanism {
     Basic,
     Digest,
+    Ntlm,
 }
 
 /// Certificate chain and private key in PEM form, relative to the plan file.

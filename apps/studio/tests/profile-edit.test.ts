@@ -9,7 +9,7 @@ const files = (data: any) => data.profiles.local.files;
 
 test('files are added once and the list goes when its last file does', () => {
   const added = addProfileFile(plan, local, 'data/values.json');
-  assert.deepEqual(files(added), ['data/users.csv', 'data/values.json']);
+  assert.deepEqual(files(added), ['data/users.csv', { records:'data/values.json' }]);
   assert.equal(addProfileFile(added, local, 'data/values.json'), added);
   // The engine reads a plain path by its extension: a CSV file named otherwise is `{ file }`.
   assert.deepEqual(files(addProfileFile(plan, local, 'data/rows.tsv')), ['data/users.csv', { file: 'data/rows.tsv' }]);
@@ -52,11 +52,11 @@ test('helpers: free names, value files and a CSV preview', () => {
 
 test('a project offers its data files and creates new ones in data/', () => {
   const project = ['breaktest.config.ts', 'flows/a.ts', 'data/users.csv', 'data/rows.tsv', 'env/acc.json', 'env/acc.yaml', 'recorded/r1.json', 'tsconfig.json', 'package.json', 'node_modules/x/data.csv', '.vscode/settings.json', 'notes.txt'];
-  assert.deepEqual(dataFiles(project), ['data/users.csv', 'data/rows.tsv', 'env/acc.json', 'notes.txt']);
+  assert.deepEqual(dataFiles(project), ['data/users.csv', 'data/rows.tsv', 'env/acc.json', 'env/acc.yaml', 'notes.txt']);
   assert.deepEqual(newDataFile('orders.csv', []), { name: 'data/orders.csv', body: 'username,password\n' });
   assert.equal(newDataFile('data/orders', []).name, 'data/orders.csv');
-  assert.equal(newDataFile('env/acc.json', []).body, '{}\n');
-  assert.throws(() => newDataFile('values.yaml', []), /\.csv/);
+  assert.equal(newDataFile('env/acc.json', []).body, '[{"username":"example"}]\n');
+  assert.equal(newDataFile('values.yaml', []).body, '- username: example\n');
   assert.throws(() => newDataFile('', []), /Enter a file name/);
   assert.throws(() => newDataFile('../x.csv', []), /inside the project/);
   assert.throws(() => newDataFile('data/users.csv', ['data/users.csv']), /already exists/);

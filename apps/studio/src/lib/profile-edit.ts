@@ -15,7 +15,7 @@ const plainPath = (file: string) => /\.(csv|json|xml)$/i.test(file);
 /** Files of a project a profile can use: CSV, text, JSON and XML data, not the project's own
  *  files (code, recordings, settings). */
 export function dataFiles(files: readonly string[]): string[] {
-  return files.filter((f) => /\.(csv|tsv|txt|json|xml)$/i.test(f) && !/(^|\/)(node_modules|recorded|\.[^/]*)\//.test(f) && !/(^|\/)\./.test(f)
+  return files.filter((f) => /\.(csv|tsv|txt|json|xml|ya?ml)$/i.test(f) && !/(^|\/)(node_modules|recorded|\.[^/]*)\//.test(f) && !/(^|\/)\./.test(f)
     && !/^(tsconfig|package|package-lock|jsconfig|correlation-rules)\.json$/i.test(f.split("/").pop() ?? ""));
 }
 /** A new data file in the project: a CSV file with a header row (or an empty JSON or XML value
@@ -26,16 +26,16 @@ export function newDataFile(typed: string, taken: readonly string[]): { name: st
   if (name.split("/").includes("..")) throw new Error("A data file is inside the project folder.");
   if (!name.includes("/")) name = `data/${name}`;
   if (!/\.[^/.]+$/.test(name)) name += ".csv";
-  if (!/\.(csv|json|xml)$/i.test(name)) throw new Error("A data file is .csv (a row per iteration), or .json or .xml (values).");
+  if (!/\.(csv|json|xml|ya?ml)$/i.test(name)) throw new Error("A data file is .csv (a row per iteration), or .json, .yaml or .xml (records).");
   if (taken.includes(name)) throw new Error(`${name} already exists; add it from the list instead.`);
-  return { name, body: /\.csv$/i.test(name) ? "username,password\n" : /\.json$/i.test(name) ? "{}\n" : "<values/>\n" };
+  return { name, body: /\.csv$/i.test(name) ? "username,password\n" : /\.json$/i.test(name) ? '[{"username":"example"}]\n' : /\.ya?ml$/i.test(name) ? '- username: example\n' : '<records><row><username>example</username></row></records>\n' };
 }
-export const fileOf = (entry: unknown): string => entry && typeof entry === "object" ? String((entry as { file?: unknown }).file ?? "") : entry == null ? "" : String(entry);
+export const fileOf = (entry: unknown): string => entry && typeof entry === "object" ? String((entry as { records?: unknown }).records ?? (entry as { file?: unknown }).file ?? "") : entry == null ? "" : String(entry);
 
 /** Adds a file to a profile's `files`, once. */
 export function addProfileFile(data: Json, profile: Path, file: string): Json {
   const list = getIn(data, [...profile, "files"]);
-  const entry = plainPath(file) ? file : { file };
+  const entry = /\.(json|xml|ya?ml)$/i.test(file) ? { records: file } : plainPath(file) ? file : { file };
   if (Array.isArray(list)) {
     if (list.some((item) => fileOf(item) === file)) return data;
     return setIn(data, [...profile, "files", list.length], entry);
@@ -74,7 +74,8 @@ export function setCsvOption(data: Json, profile: Path, index: number, key: CsvK
 /** Renames the path of a profile file, keeping its options. */
 export function setFilePath(data: Json, profile: Path, index: number, file: string): Json {
   const path = [...profile, "files", index];
-  return isObject(getIn(data, path)) ? setIn(data, [...path, "file"], file) : setIn(data, path, file);
+  const entry = getIn(data, path);
+  return isObject(entry) ? setIn(data, [...path, "records" in entry ? "records" : "file"], file) : setIn(data, path, file);
 }
 
 /** A free name for a file in a folder: `data/users.csv`, then `data/users-2.csv`. */

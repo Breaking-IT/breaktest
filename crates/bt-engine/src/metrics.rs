@@ -138,6 +138,7 @@ pub struct Window {
     pub count: u64,
     pub errors: u64,
     pub total_us: u64,
+    pub min_us: u64,
     pub max_us: u64,
 }
 
@@ -325,6 +326,7 @@ impl Recorder {
                 if entry.points.len() == 128 { entry.points.pop_front(); }
                 entry.points.push_back((end_ms(), us, sample.ok));
             }
+            entry.min_us = if entry.count == 0 { us } else { entry.min_us.min(us) };
             entry.count += 1;
             entry.errors += u64::from(!sample.ok);
             entry.total_us += us;

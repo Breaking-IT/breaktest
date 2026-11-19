@@ -178,3 +178,33 @@ fn profile_files_are_packed_and_run_from_the_archive() {
     run_loaded(&loaded, None);
     assert_eq!(seen.lock().unwrap().len(), WITH_FILES.len());
 }
+
+#[test]
+fn structured_records_share_iteration_cursors_and_pack_custom_files() {
+    for (ext, records) in [
+        ("yaml", "name: ann\n---\n- name: bob\n"),
+        ("json", r#"[{"name":"ann"},{"name":"bob"}]"#),
+        ("xml", "<users><row><name>ann</name></row><row><name>bob</name></row></users>"),
+    ] {
+        let (base, seen) = server();
+        let dir = plan(&base);
+        let path = format!("data/users.{ext}");
+        write(&dir, &path, records);
+        write(&dir, "payload.bin", [0xff,0,0x80]);
+        let manifest = MANIFEST.replace("BASE", &base)
+            .replace("'data/users.csv'", &format!("{{ records: '{path}', sharing: 'all' }}"))
+            .replace("default: true,", "default: true, assets: ['payload.bin'],");
+        write(&dir, "breaktest.config.ts", manifest);
+        let project = bt_plan::typescript::prepare(&dir).unwrap();
+        let json = bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+        let archive = folder("packed-rows").join("test.btz");
+        let packed = project.pack(&json, &archive).unwrap();
+        assert!(packed.files.contains(&path) && packed.files.iter().any(|p| p == "payload.bin"));
+        std::fs::remove_dir_all(dir).unwrap();
+        run_loaded(&bt_plan::check(&archive), None);
+        let paths = seen.lock().unwrap();
+        assert_eq!(paths[0], "/prepare/ann/o1 ");
+        assert_eq!(paths[1], "/login/bob/o1 ");
+        assert!(paths[3].contains("/ann/o2/"), "{paths:?}");
+    }
+}

@@ -62,3 +62,15 @@ export default defineProject({ tests: {
   assert.equal(result.patches.find(p=>p.file===flow.file)?.after,null);
   assert.throws(()=>planFlowDeletion({...sources,"":config+"\nconsume(primary);"},flow),/custom reference to primary/);
 });
+
+test('renaming a profile updates test and flow references without changing request data', async () => {
+  const {renameProfile} = await import('../src/lib/project-entities.ts');
+  const edits = renameProfile({
+    '': 'export default defineProject({profiles:{local:{}},tests:{demo:{profile:"local"}}});',
+    'flows/a.ts': 'export default flow({profile:"local"},async vu=>{await vu.post("/",{json:{profile:"local"}})});',
+  }, 'local', 'staging');
+  assert.match(edits[0].after!, /profiles:\{staging:\{\}\}/);
+  assert.match(edits[0].after!, /profile:"staging"/);
+  assert.match(edits[1].after!, /flow\(\{profile:"staging"/);
+  assert.match(edits[1].after!, /json:\{profile:"local"/);
+});

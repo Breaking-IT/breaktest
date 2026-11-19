@@ -188,7 +188,7 @@ export function withTypeScript(api: Transport): Backend {
       }
       imports.set(rel, names);
     }
-    resolveSleeps(outline, variables);
+    resolveSleeps(outline, variables, id => projectVariables(cache.get(path)?.text ?? "", path, id));
     diagnostics.push(...duplicateIds(outline, path, rootDir));
     const fragments = outline.filter((n) => n.kind === "fragment");
     const expand = (

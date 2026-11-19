@@ -297,9 +297,26 @@ fn start(app: AppHandle, running: State<Running>, path: String, test: Option<Str
 }
 
 #[tauri::command]
-fn stop(app: AppHandle, running: State<Running>) -> Result<(), String> {
+fn open_recorder_store(store: String) -> Result<(), String> {
+    let stores: std::collections::HashMap<String, String> =
+        serde_json::from_str(include_str!("../../src/lib/recorder-stores.json")).map_err(|e| e.to_string())?;
+    let url = stores.get(&store).ok_or("Unknown recorder store")?;
+    #[cfg(target_os = "macos")]
+    let mut command = Command::new("open");
+    #[cfg(target_os = "windows")]
+    let mut command = { let mut c = Command::new("rundll32"); c.arg("url.dll,FileProtocolHandler"); c };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut command = Command::new("xdg-open");
+    let mut child = command.arg(url).spawn().map_err(|e| e.to_string())?;
+    std::thread::spawn(move || { let _ = child.wait(); });
+    Ok(())
+}
+
+#[tauri::command]
+fn stop(app: AppHandle, running: State<Running>, force: Option<bool>) -> Result<(), String> {
     if let Some(active) = running.0.lock().unwrap().as_mut() {
         let child = &mut active.child;
+        if force == Some(true) { return child.kill().map_err(|e| format!("cannot force stop engine: {e}")); }
         let stdin = child.stdin.as_mut().ok_or("engine control pipe is unavailable")?;
         stdin.write_all(b"stop\n").and_then(|_| stdin.flush()).map_err(|e| format!("cannot stop engine: {e}"))?;
         if active.validate {
@@ -328,7 +345,7 @@ fn main() {
         .manage(validation_window::Closing::default())
         .setup(|app| { app.state::<bridge::Bridge>().start(app.handle().clone()).map_err(std::io::Error::other)?; menu::install(app.handle())?; validation_window::install(app.handle()); Ok(()) })
         .on_page_load(|webview, payload| eprintln!("[page] {:?} {}", payload.event(), webview.url().map(|u| u.to_string()).unwrap_or_default()))
-        .invoke_handler(tauri::generate_handler![bridge::bridge_publish, bridge::chat::agent_list, bridge::chat::agent_send, bridge::chat::agent_undo, bridge::chat::agent_chat_state, bridge::chat::agent_new_chat, bridge::chat::agent_stop, configuration_check, read_file, list_files, enable_editor_support, delete_file, save_plan, initial_path, initial_editor, start, stop, note, har_analyze, har_import, curl_import, har_correlations, record::record_start, record::record_mark, record::record_status, record::record_stop, record::record_cancel, jmx_import, export_pack, translate::translate_script, har_project::har_import_project, recorded::recorded_read, recorded::recorded_status, recorded::recorded_clean, rules::rules_load, rules::rules_save, rules::rules_test, rules::rules_files, menu::menu_recent, menu::menu_state, validation_window::validation_window, validation_window::validation_window_title, validation_window::validation_window_close, validation_window::focus_main])
+        .invoke_handler(tauri::generate_handler![bridge::bridge_publish, bridge::chat::agent_list, bridge::chat::agent_send, bridge::chat::agent_undo, bridge::chat::agent_chat_state, bridge::chat::agent_new_chat, bridge::chat::agent_stop, configuration_check, read_file, list_files, enable_editor_support, delete_file, save_plan, initial_path, initial_editor, start, stop, open_recorder_store, note, har_analyze, har_import, curl_import, har_correlations, record::record_start, record::record_mark, record::record_status, record::record_stop, record::record_cancel, jmx_import, export_pack, translate::translate_script, har_project::har_import_project, recorded::recorded_read, recorded::recorded_status, recorded::recorded_clean, rules::rules_load, rules::rules_save, rules::rules_test, rules::rules_files, menu::menu_recent, menu::menu_state, validation_window::validation_window, validation_window::validation_window_title, validation_window::validation_window_close, validation_window::focus_main])
         .build(tauri::generate_context!())
         .expect("the Studio could not start")
         .run(|app, event| {

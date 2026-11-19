@@ -48,3 +48,9 @@ test("durations are read as the engine reads them and written compactly", () => 
   for (const bad of ["", "5", "abc", "5x", "s", "1s2"]) assert.equal(durationSeconds(bad), null, bad);
   assert.deepEqual([0.75, 15, 90, 5400, 1.25, 0.0005].map(formatSeconds), ["750 ms", "15 s", "1.5 min", "1.5 h", "1.3 s", "0.5 ms"]);
 });
+
+test("sleep bounds use the configured env fallbacks without executing the project", () => {
+  const text = flowOf(["{ random: { min: vu.vars.thinkMin, max: vu.vars.thinkMax } }"],
+    profile('thinkMin: env("THINK_MIN", "2s"), thinkMax: env("THINK_MAX", "4s")'));
+  assert.equal(pauses(text)[0][1], "~3 s");
+});

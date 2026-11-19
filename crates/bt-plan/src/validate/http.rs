@@ -7,9 +7,6 @@ impl Checker<'_> {
         let plan = self.plan;
         for (name, profile) in &plan.profiles {
             let base = at(&[], &["profiles", name]);
-            if profile.scripts.timeout.is_some_and(|t| t.0.is_zero()) {
-                self.error(0, &at(&base, &["scripts", "timeout"]), "script-timeout", "a script time limit must be more than 0s; leave it out for the default of 5s");
-            }
             self.http(&at(&base, &["http"]), &profile.http);
             if let Some(certificate) = &profile.http.client_certificate {
                 self.file_exists(0, &at(&base, &["http", "clientCertificate", "cert"]), &certificate.cert, "certificate file");

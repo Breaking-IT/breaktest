@@ -1,8 +1,16 @@
-import type { Tick } from "./backend.ts";
+import type { RawRows, Tick } from "./backend.ts";
 
 export type Unit = "RPS" | "TPS" | "ms" | "VU" | "errors";
-export type Series = { name: string; unit: Unit; values: (number | null)[] };
-type Count = { count: number; totalMs: number };
+export type Series = { name: string; unit: Unit; avg?: number | null; min?: number | null; max?: number | null; values: (number | null)[] };
+type Count = { count: number; totalMs: number; min: number; max: number };
+const empty = (): Count => ({count: 0, totalMs: 0, min: Infinity, max: 0});
+function include(stat: Count, row: Tick["rows"][number]) {
+  if (!row.count) return;
+  stat.count += row.count;
+  stat.totalMs += row.count * row.avgMs;
+  stat.min = Math.min(stat.min, row.minMs ?? NaN);
+  stat.max = Math.max(stat.max, row.maxMs);
+}
 type Bucket = Count & { errors:number; end: number; start: number; users: number; requests: Map<string, Count>; transactions: Map<string, Count> };
 
 export function niceStep(value: number) {
@@ -37,7 +45,21 @@ export function latestRequestValues(ticks:Tick[]) {
   return {rate:count/Math.max(1,last.seconds-start),avgMs:count ? totalMs/count : 0};
 }
 
-export function runSeries(ticks: Tick[], granularity = 0) {
+export type FirstResponse = { name: string; seconds: number; ms: number };
+
+export function firstRawResponse(rows: RawRows, startMs: number): FirstResponse | null {
+  let first: FirstResponse | null = null;
+  for (const row of rows) {
+    if (row.kind !== "request") continue;
+    for (const [endMs, durationUs] of row.points ?? []) {
+      const seconds = Math.max(0, (endMs - startMs) / 1000);
+      if (!first || seconds < first.seconds) first = { name: row.name, seconds, ms: durationUs / 1000 };
+    }
+  }
+  return first;
+}
+
+export function runSeries(ticks: Tick[], granularity = 0, firstResponse: FirstResponse | null = null) {
   const end = ticks.at(-1)?.seconds ?? 0;
   const metricNames = new Set<string>();
   if (!granularity) for (const tick of ticks) for (const row of tick.rows) metricNames.add(row.kind+"\0"+row.name);
@@ -52,7 +74,7 @@ export function runSeries(ticks: Tick[], granularity = 0) {
     const index = Math.floor(previous / width);
     let b = buckets.at(-1);
     if (!b || (index !== lastIndex && !shortFinal(tick,previous))) {
-      b = { errors:0, start: previous, end: tick.seconds, users: tick.users, requests: new Map(), transactions:new Map(), count: 0, totalMs: 0 };
+      b = { errors:0, start: previous, end: tick.seconds, users: tick.users, requests: new Map(), transactions:new Map(), ...empty() };
       buckets.push(b);
       lastIndex = index;
     }
@@ -62,36 +84,54 @@ export function runSeries(ticks: Tick[], granularity = 0) {
       if (row.kind !== "request" && row.kind !== "transaction") continue;
       const group = row.kind === "request" ? "requests" : "transactions";
       names[group].add(row.name);
-      const stat = b[group].get(row.name) ?? { count: 0, totalMs: 0 };
-      const time = row.avgMs * row.count;
-      stat.count += row.count;
-      stat.totalMs += time;
+      const stat = b[group].get(row.name) ?? empty();
+      include(stat, row);
       b[group].set(row.name, stat);
       if (group === "transactions") continue;
       b.errors += row.errors;
-      b.count += row.count;
-      b.totalMs += time;
+      include(b, row);
     }
   }
   type Group = keyof typeof names;
   const rates = (name?: string, group:Group="requests"): Series => ({
     name: name ?? "Requests per second", unit: group==="requests" ? "RPS" : "TPS",
+    avg: end ? buckets.reduce((sum,b) => sum + (name === undefined ? b.count : b[group].get(name)?.count ?? 0),0) / Math.max(1,end) : null,
     values: buckets.map(b => (name === undefined ? b.count : b[group].get(name)?.count ?? 0) / Math.max(1,b.end - b.start)),
   });
-  const times = (name?: string, group:Group="requests"): Series => ({
-    name: name ?? "Average response time", unit: "ms",
-    values: buckets.map(b => {
-      const s = name === undefined ? b : b[group].get(name);
-      return s?.count ? s.totalMs / s.count : null;
-    }),
-  });
+  const times = (name?: string, group:Group="requests"): Series => {
+    const total = empty();
+    for (const b of buckets) {
+      const stat = name === undefined ? b : b[group].get(name);
+      if (!stat?.count) continue;
+      total.count += stat.count;
+      total.totalMs += stat.totalMs;
+      total.min = Math.min(total.min, stat.min);
+      total.max = Math.max(total.max, stat.max);
+    }
+    return {
+      min: Number.isFinite(total.min) ? total.min : null,
+      avg: total.count ? total.totalMs / total.count : null,
+      max: total.count ? total.max : null,
+      name: name ?? "Average response time", unit: "ms",
+      values: buckets.map(b => {
+        const s = name === undefined ? b : b[group].get(name);
+        return s?.count ? s.totalMs / s.count : null;
+      }),
+    };
+  };
   const requests = [...names.requests].sort();
   const transactions = [...names.transactions].sort();
   const users: Series = { name: "Active virtual users", unit: "VU", values: buckets.map(b => b.users) };
+  // A worker can deliver an empty interval before its first response window is ready.
+  const preview = requests.length === 0 ? firstResponse : null;
+  const previewTimes = preview ? [preview.seconds] : undefined;
+  const response = (name?: string): Series => preview
+    ? { name: name ?? "Average response time", unit: "ms", min: preview.ms, avg: preview.ms, max: preview.ms, values: [preview.ms] }
+    : times(name);
   return { width, times: buckets.map(b => b.end), charts: [
-    { title: "RPS vs response time", series: [rates(), times()] },
+    { title: "RPS vs response time", times: previewTimes, series: [preview ? { ...rates(), values: [null], avg: null } : rates(), response()] },
     { title: "Virtual users and errors", series: [users,{name:"Failed requests",unit:"errors" as Unit,values:buckets.map(b=>b.errors)}] },
-    { title: "Response time per request", series: requests.map(n=>times(n)) },
+    { title: "Response time per request", times: previewTimes, series: preview ? [response(preview.name)] : requests.map(n=>times(n)) },
     { title: "RPS per request", series: requests.map(n=>rates(n)) },
     { title: "Duration per transaction", series: transactions.map(n=>times(n,"transactions")) },
     { title: "TPS per transaction", series: transactions.map(n=>rates(n,"transactions")) },

@@ -107,14 +107,14 @@ declare module "breaktest/native" {
     };
         /** Give every user a cookie jar. Default true. */
         "cookies"?: boolean | null;
-        /** Execution limits for scripts in this environment. */
-        "scripts"?: ScriptDefaults;
         /** Variables of this environment. They are set after the values of `files` and win from them. */
         "variables"?: {
         [key: string]: Scalar
     };
         /** Files of this environment, relative to the plan file. A `.json` or `.xml` file holds values that become variables when a user starts; a `.csv` file is a data source that gives every iteration its next row. */
-        "files"?: ReadonlyArray<ProfileFile>
+        "files"?: ReadonlyArray<ProfileFile>;
+        /** Additional project files to include in packed projects without loading them as variables. */
+        "assets"?: ReadonlyArray<string>
     };
     export type HttpSettings = {
         /** HTTP/1.1 connections per user and origin during parallel requests (default 6). Time waiting for a slot is excluded from response timing and response timeout. */
@@ -165,22 +165,20 @@ declare module "breaktest/native" {
         "username": string;
         /** Password sent for matching URLs. */
         "password": string;
-        /** `basic` (default) sends the credentials with every request; `digest` answers the server's challenge. */
+        /** Windows domain for NTLM. Alternatively, use DOMAIN\username in the username field. */
+        "domain"?: string | null;
+        /** Basic (default), Digest, or connection-bound NTLMv2 over HTTP/1.1. */
         "mechanism"?: (AuthMechanism) | (null)
     };
-    export type AuthMechanism = "basic" | "digest";
+    export type AuthMechanism = "basic" | "digest" | "ntlm";
     export type ClientCertificate = {
         /** Project-relative PEM certificate chain file. */
         "cert": string;
         /** Project-relative PEM private key file. */
         "key": string
     };
-    export type ScriptDefaults = {
-        /** Longest one script call may run (default 5s). A script that runs longer is stopped and counted as a failed step; the user carries on as the flow's `onError` says. */
-        "timeout"?: (Duration) | (null)
-    };
     export type Scalar = (boolean) | (number) | (string);
-    export type ProfileFile = (string) | (Csv);
+    export type ProfileFile = (string) | (Csv) | (RecordFile);
     export type Csv = {
         /** Path relative to the plan file. */
         "file": string;
@@ -204,6 +202,13 @@ declare module "breaktest/native" {
     export type CsvOrder = "sequential" | "random";
     export type CsvSharing = "all" | "shared" | "workload" | "user" | "perUser";
     export type CsvEnd = "recycle" | "stopUser" | "stopTest";
+    export type RecordFile = {
+        "records": string;
+        "sharing"?: (CsvSharing) | (null);
+        "order"?: (CsvOrder) | (null);
+        "seed"?: number | null;
+        "onEnd"?: (CsvEnd) | (null)
+    };
     export type Shared = {
         /** Named sets of headers a request pulls in with `useHeaders`. */
         "headers"?: {

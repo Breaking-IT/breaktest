@@ -426,3 +426,48 @@ export function deleteEntity(sources: Sources, node: OutlineNode): Patch[] {
   }
   return [valid(file, source, remaining)];
 }
+
+/** Rename the profile key and literal profile references on tests and flows in one undoable edit. */
+export function renameProfile(sources: Sources, from: string, to: string): Patch[] {
+  to = to.trim();
+  if (!to) throw new Error("Enter a profile name.");
+  const config = parseSource(sources[""], "breaktest.config.ts");
+  const profiles = collection(config, "profiles");
+  const key = (p: ts.ObjectLiteralElementLike) =>
+    p.name && (ts.isIdentifier(p.name) || ts.isStringLiteralLike(p.name)) ? p.name.text : null;
+  const target = profiles.properties.find(p => key(p) === from);
+  if (!target?.name || profiles.properties.some(p => !key(p))) throw new Error("Cannot rename a computed profile.");
+  if (profiles.properties.some(p => key(p) === to)) throw new Error("That profile name already exists.");
+  const patches: Patch[] = [];
+  for (const [file, before] of Object.entries(sources)) {
+    if (file.endsWith(".d.ts") || file === "breaktest.config.ts") continue;
+    const root = file ? parseSource(before, file) : config;
+    const spans: ts.Node[] = file ? [] : [target.name];
+    function refs(options: ts.Expression | undefined) {
+      if (!options || !ts.isObjectLiteralExpression(options)) return;
+      for (const prop of options.properties) {
+        if (ts.isPropertyAssignment(prop) && key(prop) === "profile" && ts.isStringLiteralLike(prop.initializer) && prop.initializer.text === from)
+          spans.push(prop.initializer);
+      }
+    }
+    function visit(n: ts.Node) {
+      if (ts.isCallExpression(n) && ts.isIdentifier(n.expression)) {
+        if (n.expression.text === "flow") refs(n.arguments[0]);
+        if (n.expression.text === "defineProject" && n.arguments[0] && ts.isObjectLiteralExpression(n.arguments[0])) {
+          const tests = n.arguments[0].properties.find(p => key(p) === "tests");
+          if (tests && ts.isPropertyAssignment(tests) && ts.isObjectLiteralExpression(tests.initializer))
+            for (const p of tests.initializer.properties) if (ts.isPropertyAssignment(p)) refs(p.initializer);
+        }
+      }
+      ts.forEachChild(n, visit);
+    }
+    visit(root);
+    let after = before;
+    for (const n of spans.sort((a,b) => b.pos-a.pos)) {
+      const replacement = n === target.name && /^[A-Za-z_$][\w$]*$/.test(to) ? to : quoted(to, root);
+      after = after.slice(0,n.getStart(root)) + replacement + after.slice(n.end);
+    }
+    if (after !== before) patches.push(valid(file,before,after));
+  }
+  return patches;
+}

@@ -92,12 +92,6 @@ pub struct ScriptDefaults {
     pub timeout: Option<Dur>,
 }
 
-impl ScriptDefaults {
-    fn is_empty(&self) -> bool {
-        self.timeout.is_none()
-    }
-}
-
 fn yes() -> bool {
     true
 }
@@ -123,8 +117,9 @@ pub struct Profile {
     /// Give every user a cookie jar. Default true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cookies: Option<bool>,
-    /// Execution limits for scripts in this environment.
-    #[serde(default, skip_serializing_if = "ScriptDefaults::is_empty")]
+    /// Accepted when reading older projects.
+    #[schemars(skip)]
+    #[serde(default, skip_serializing)]
     pub scripts: ScriptDefaults,
     /// Variables of this environment. They are set after the values of `files` and win
     /// from them.
@@ -135,6 +130,9 @@ pub struct Profile {
     /// data source that gives every iteration its next row.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<ProfileFile>,
+    /// Additional project files to include in packed projects without loading them as variables.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assets: Vec<String>,
 }
 
 /// A file of a profile: its path, or a CSV file with the options of the `csv` step.
@@ -147,6 +145,18 @@ pub enum ProfileFile {
     /// A CSV file (whatever its extension) with `sharing`, `onEnd`, `order` and the other
     /// options of the `csv` step.
     Csv(Csv),
+    /// JSON, YAML or XML records that advance once per iteration.
+    Records(RecordFile),
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecordFile {
+    pub records: String,
+    pub sharing: Option<CsvSharing>,
+    pub order: Option<CsvOrder>,
+    pub seed: Option<u64>,
+    pub on_end: Option<CsvEnd>,
 }
 
 impl ProfileFile {
@@ -155,6 +165,7 @@ impl ProfileFile {
         match self {
             ProfileFile::Path(path) => path,
             ProfileFile::Csv(csv) => &csv.file,
+            ProfileFile::Records(file) => &file.records,
         }
     }
 
@@ -173,7 +184,7 @@ impl ProfileFile {
                 sharing: None,
                 on_end: None,
             }),
-            ProfileFile::Path(_) => None,
+            ProfileFile::Path(_) | ProfileFile::Records(_) => None,
         }
     }
 }

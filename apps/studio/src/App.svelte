@@ -3,6 +3,7 @@
   import { onDestroy, onMount, tick, untrack } from "svelte";
   import { timed, measure } from "./lib/perf";
   import { reconcile, outlineMemory } from "./lib/outline-edit";
+  import { firstRawResponse, type FirstResponse } from "./lib/live-chart";
   import { backend, isPreview, isDesktop, nodeKey, fileNodes, type FileEntry, type Backend, type Checked, type EngineEvent, type ImportNote, type JmxImported, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
   import { groupNotes, noteTarget } from "./lib/jmx-report";
   import { importJmxFile, errorText, type JmxImportState } from "./lib/jmx-import";
@@ -10,7 +11,7 @@
   import { newTypeScriptProject, newSingleFileProject, starterFlow } from "./lib/new-project";
   import { tsContainer, type Placement } from "./lib/outline-rules";
   import Recordings from "./lib/Recordings.svelte";
-  import { createEntity, deleteEntity, planFlowDeletion, type Entity, type Patch } from "./lib/project-entities";
+  import { createEntity, deleteEntity, renameProfile, planFlowDeletion, type Entity, type Patch } from "./lib/project-entities";
   import { typescriptOutline } from "./lib/typescript-plan";
   import type { TypeScriptNode } from "./lib/typescript-plan";
   import ProjectSearch from "./lib/ProjectSearch.svelte";
@@ -107,7 +108,9 @@
   let csv = $state<string | null>(null);
   let engineInfo = $state("");
   let stopping = $state(false);
+  let forceStopping = $state(false);
   let rawPoints = $state.raw(new Map<string, import("./lib/backend").RawPoint[]>());
+  let firstResponse = $state.raw<FirstResponse | null>(null);
   let runErrors = $state.raw<import("./lib/backend").RunError[]>([]);
   function addTick(event:Tick) {
     const {recentErrors,rows,...tick}=event;
@@ -492,6 +495,7 @@
       const result = payload.result;
       // The chat's validation shows in the validation window, which is not opened for it:
       // The command palette can reopen the validation window.
+      if (!agentRun || !running) { stopping = false; forceStopping = false; }
       runMode = "validate"; agentRun = true;
       running = result.state === "running" || result.state === "draining";
       dispatch({
@@ -834,6 +838,15 @@
     explorerEdits.push({ file, key, after:"", beforeText:"", afterText:"", patches });
     explorerRedos.length=0;
   }
+  function renameSelectedProfile(from: string, to: string) {
+    return queued(async () => {
+      try {
+        await editEntities(renameProfile(await projectSources(), from, to));
+        const renamed = checked.outline.find(n => n.kind === "profile" && n.label === to.trim());
+        if (renamed) await select(renamed, "scroll");
+      } catch (error) { message = String(error); }
+    });
+  }
   let creatingEntity = $state(false);
   function submitEntity(){
     const section=entitySection, name=entityName;
@@ -850,7 +863,7 @@
       finally{creatingEntity=false;}
     });
   }
-  function undoFromExplorer(redo = false) {
+  function undoFromExplorer(redo = false, focusExplorer = true) {
     return queued(async () => {
       undoOffer = null;
       try {
@@ -877,7 +890,7 @@
         const node = key ? findNode(checked.outline, key) : null;
         if (node) await select(node, "none");
         await tick();
-        outlineView?.focusSelection();
+        if (focusExplorer) outlineView?.focusSelection();
       } catch (error) { message = String(error); }
     });
   }
@@ -1186,6 +1199,7 @@
       runMode = validate ? "validate" : "run";
       running = true;
       stopping = false;
+      forceStopping = false;
       engineInfo = "";
     } finally { starting = false; }
     if (validate) {
@@ -1194,7 +1208,7 @@
     } else {
       runScreen = true; runName = test ?? ""; closeValidation();
       dockMode = "run";
-      cancelAnimationFrame(pointFrame); pointFrame=0; pendingPoints=[]; runStartMs=Date.now(); rawPoints=new Map(); runErrors=[]; ticks = [];
+      cancelAnimationFrame(pointFrame); pointFrame=0; pendingPoints=[]; runStartMs=Date.now(); rawPoints=new Map(); firstResponse=null; runErrors=[]; ticks = [];
       summary = null;
       logs = [];
       exitCode = undefined;
@@ -1213,16 +1227,22 @@
   }
 
   async function stop() {
+    if (!running || forceStopping) return;
+    const force = stopping && runMode === "run";
+    if (stopping && !force) return;
+    if (force) forceStopping = true;
+    stopping = true;
     try {
       if (agentRun && path) {
         await Promise.all(catalog.map(({id: agent}) => invoke("agent_stop", {path: plan, agent})));
         running = false;
         dispatch({ type: "patch", fields: { running: false, phase: "Validation stopped with chat" } });
-      } else await api?.stop();
-      stopping = true;
+      } else await api?.stop(force);
       if (validation.running) dispatch({ type: "patch", fields: { stopping: true } });
     }
     catch (error) {
+      forceStopping = false;
+      stopping = force;
       appendRunLog(`[error] ${error}`);
     }
   }
@@ -1711,8 +1731,8 @@
     ...(plan ? [{ id: "enable-editor-support", title: "Enable editor support", hint: "TypeScript declarations for Cursor and other editors", run: enableEditorSupport }] : []),
     { id: "new-project", title: "New project…", hint: "a folder with breaktest.config.ts", run: newPlan },
     { id: "new-single-file", title: "New single-file plan (.ts)…", run: newSingleFilePlan },
-    { id: "import-har", title: "Import HAR…", hint: "create a plan from a recording", keys: `${mod}I`, run: () => (importing = true) },
-    { id: "import-jmx", title: "Open JMeter plan (JMX)…", hint: "convert it to a plan beside the JMX", keys: `${mod}⇧I`, run: importJmx },
+    { id: "import-har", title: "Import…", hint: "HAR, JMX, curl, or proxy recording", keys: `${mod}I`, run: () => (importing = true) },
+    { id: "import-jmx", title: "Import JMX…", hint: "convert it to a plan beside the JMX", keys: `${mod}⇧I`, run: importJmx },
     { id: "correlation-rules", title: "Correlation rules…", hint: "built-in, your own and the project's", run: () => (rulesOpen = true) },
     ...(path ? [{ id: "recordings", title: "Recordings…", hint: "what was recorded per request, and what is left over", run: () => (recordingsOpen = true) }, { id: "clean-recordings", title: "Remove orphaned recordings", hint: "recordings no request uses", run: cleanRecordings }] : []),
     ...(path ? [{ id: "save-all", title: "Save all", keys: `${mod}⌥S`, run: async () => { await save(); } }, { id: "close-project", title: "Close project", run: closeProject }, { id: "export-pack", title: "Export pack…", hint: "the project as one .btz archive, with or without its data files", run: () => (exportOpen = true) }] : []),
@@ -1736,6 +1756,13 @@
     if (origin?.closest(".agent-chat, dialog")) return;
     const command = event.metaKey || event.ctrlKey;
     const typing = !!origin?.closest("input, select, textarea, .cm-editor, .dropdown");
+    if (command && !textView && !event.defaultPrevented && (origin?.closest(".typescript-inspector") || origin === document.body) && (event.key.toLowerCase()==="z" || (event.ctrlKey && event.key.toLowerCase()==="y"))) {
+      const field = origin instanceof HTMLInputElement || origin instanceof HTMLTextAreaElement ? origin : null;
+      if (field && field.value !== field.defaultValue && document.activeElement===field) return;
+      event.preventDefault();
+      void undoFromExplorer(event.shiftKey || event.key.toLowerCase()==="y",false);
+      return;
+    }
     if (command) {
       // The same ids as the application menu, which shows these shortcuts.
       if (event.shiftKey && event.key.toLowerCase() === "f") { event.preventDefault(); runMenu("find-replace", "keyboard"); return; }
@@ -1769,16 +1796,19 @@
       if (event.type === "engine") engineInfo = `${event.path} · PID ${event.pid}`;
       else if (runMode === "validate") queueValidation(event);
       else if(event.type==="runClock") runStartMs=event.startMs;
-      else if(event.type==="rawPoints") collectPoints(event.rows);
+      else if(event.type==="rawPoints") {
+        firstResponse ??= firstRawResponse(event.rows, runStartMs);
+        collectPoints(event.rows);
+      }
       else if (event.type === "tick") addTick(event);
       else if (event.type === "summary") summary = event;
     });
     api.onLog(appendRunLog);
     api.onExit((code) => {
-      appendRunLog(code === 0 ? "[info] Engine finished" : `[error] Engine ended (exit ${code ?? "unknown"})`);
+      appendRunLog(forceStopping ? "[info] Test force stopped" : code === 0 ? "[info] Engine finished" : `[error] Engine ended (exit ${code ?? "unknown"})`);
       running = false;
       if (runMode === "validate") { flushValidation(); dispatch({ type: "exit", code }); }
-      else exitCode = code;
+      else exitCode = forceStopping ? undefined : code;
     });
     // The detached validation window: what it asks for, and that it was closed. One that is
     // still there from before this window loaded gets the state as it is now.
@@ -1822,7 +1852,7 @@
     <span class="spacer"></span>
     {#if path && runScreen}
       <strong>{running ? "Running" : "Run results"} · {runName}</strong>
-      {#if running}<button onclick={stop} disabled={stopping}>{stopping ? "Finishing active requests…" : "Stop"}</button>{/if}
+      {#if running}<button onclick={stop} disabled={forceStopping}>{stopping ? "Force Stop" : "Stop"}</button>{/if}
       <button onclick={()=>runScreen=false}>Back to plan</button>
     {:else if path}
       {#if runName}<button onclick={()=>runScreen=true}>Run results</button>{/if}
@@ -1836,7 +1866,7 @@
         <button onclick={() => start(true)} title="Start validation with the last selected target">Validate <kbd>{mod}↵</kbd></button>
       </div>
       {#if running}
-        <button onclick={stop} disabled={stopping}>{stopping ? "Finishing…" : "Stop"} <kbd>{mod}.</kbd></button>
+        <button onclick={stop} disabled={forceStopping || (stopping && runMode === "validate")}>{stopping ? (runMode === "run" ? "Force Stop" : "Stopping…") : "Stop"} <kbd>{mod}.</kbd></button>
       {:else}
         <div class="run-picker">
           <button class="primary" bind:this={runButton} onclick={runPressed} aria-haspopup={checked.tests.length > 1 ? "menu" : undefined} aria-expanded={checked.tests.length > 1 ? runMenuOpen : undefined} title={checked.tests.length === 1 ? `Run test ${checked.tests[0][0]}` : checked.tests.length ? "Choose the test to run" : "The plan has no test yet"}>Run{checked.tests.length > 1 ? " ▾" : ""} <kbd>{mod}R</kbd></button>
@@ -1863,8 +1893,8 @@
         <button onclick={newPlan}>New project…</button>
         <button class="primary" onclick={open}>Open plan… <kbd>{mod}O</kbd></button>
         <button onclick={openFolder}>Open folder…</button>
-        <button onclick={() => (importing = true)}>Import HAR… <kbd>{mod}I</kbd></button>
-        <button onclick={importJmx} disabled={opening || jmxImport?.phase === "converting"}>{jmxImport?.phase === "converting" ? "Converting…" : "Open JMX…"} <kbd>{mod}⇧I</kbd></button>
+        <button onclick={() => (importing = true)}>Import… <kbd>{mod}I</kbd></button>
+        <button onclick={importJmx} disabled={opening || jmxImport?.phase === "converting"}>{jmxImport?.phase === "converting" ? "Converting…" : "Import JMX…"} <kbd>{mod}⇧I</kbd></button>
       </div>
       <section class="recent" aria-labelledby="recent-heading">
         <div class="recent-heading">
@@ -1900,12 +1930,12 @@
         <div class="pane" class:hidden={!textView}>
           <Editor bind:this={codeEditor} {text} file={path ?? ""} diagnostics={activeDiagnostics} onPointerEdit={()=>{pendingLine=null;}} onChange={(next) => { pendingLine = null; changed(next); }} project={editorProject} />
         </div>
-        {#if !textView}<div class="pane"><TypeScriptInspector node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} onEdit={changed} api={api!} planPath={plan!} outline={checked.outline} validationSamples={validation.samples} validationStale={validation.stale} config={configText} folder={base} files={projectFileList} onOpenFile={(file) => void openProjectFile(file)} onFilesChanged={() => void refreshFiles()} /></div>{/if}
+        {#if !textView}<div class="pane"><TypeScriptInspector onRenameProfile={renameSelectedProfile} node={selected && (selected.file ?? "") === activeFile ? selected : null} {text} onEdit={(next)=>void showEdit(next,null,selected,selected ? nodeKey(selected) : "")} readFile={(file)=>editorProject!.read(file)} api={api!} planPath={plan!} outline={checked.outline} validationSamples={validation.samples} validationStale={validation.stale} config={configText} folder={base} files={projectFileList} onOpenFile={(file) => void openProjectFile(file)} onFilesChanged={() => void refreshFiles()} /></div>{/if}
       {/snippet}
       {#snippet chat()}<Assistant path={plan!} preview={!isDesktop} sync={syncAgent} onClose={()=>assistantOpen=false} undoTurn={undoChatTurn} />{/snippet}
-      {#snippet results()}{#if !runScreen}<Results {api} {plan} onNavigate={navigateSample} onRequestEdit={editRequest} mode={dockMode} pending={NONE} phase="" running={running && runMode === "run"} samples={NONE} {runStartMs} {rawPoints} {runErrors} {ticks} {summary} {logs} {exitCode} />{/if}{/snippet}
+      {#snippet results()}{#if !runScreen}<Results {api} {plan} onNavigate={navigateSample} onRequestEdit={editRequest} mode={dockMode} pending={NONE} phase="" running={running && runMode === "run"} samples={NONE} {runStartMs} {firstResponse} {rawPoints} {runErrors} {ticks} {summary} {logs} {exitCode} />{/if}{/snippet}
     </Workspace></div>
-    {#if runScreen}<main class="run-screen" aria-label="Test results"><Results {api} {plan} onNavigate={navigateSample} onRequestEdit={editRequest} mode="run" pending={NONE} phase="" running={running && runMode === "run"} samples={NONE} {runStartMs} {rawPoints} {runErrors} {ticks} {summary} {logs} {exitCode} /></main>{/if}
+    {#if runScreen}<main class="run-screen" aria-label="Test results"><Results {api} {plan} onNavigate={navigateSample} onRequestEdit={editRequest} mode="run" pending={NONE} phase="" running={running && runMode === "run"} samples={NONE} {runStartMs} {firstResponse} {rawPoints} {runErrors} {ticks} {summary} {logs} {exitCode} /></main>{/if}
     <footer class="status">
       <button class="ghost" onclick={nextProblem} disabled={checked.diagnostics.length === 0}>
         {#if errors.length}<span class="bad">✕ {errors.length}</span>{/if}
@@ -1977,6 +2007,7 @@
 {#if importing && ready && api}
   <HarWizard
     {api}
+    onJmx={openJmx}
     initial={importFrom}
     project={root ? plan : null}
     flows={checked.outline.filter((n) => n.kind === "flow").map((n) => n.detail)}
@@ -2143,7 +2174,7 @@
     <div class="sheet">
       <h3>Keyboard shortcuts</h3>
       <dl>
-        {#each [["Command palette, go to any step", `${mod}K`], ["Validate", `${mod}↵`], ["Run", `${mod}R`], ["Stop", `${mod}.`], ["Switch UI / Code", `${mod}E`], ["Save", `${mod}S`], ["Save all", `${mod}⌥S`], ["Open plan", `${mod}O`], ["Import HAR", `${mod}I`], ["Open JMX", `${mod}⇧I`], ["Go to Definition", "F12"], ["Find in code", `${mod}F`], ["This list", "?"]] as [what, keys]}
+        {#each [["Command palette, go to any step", `${mod}K`], ["Validate", `${mod}↵`], ["Run", `${mod}R`], ["Stop", `${mod}.`], ["Switch UI / Code", `${mod}E`], ["Save", `${mod}S`], ["Save all", `${mod}⌥S`], ["Open plan", `${mod}O`], ["Import", `${mod}I`], ["Import JMX", `${mod}⇧I`], ["Go to Definition", "F12"], ["Find in code", `${mod}F`], ["This list", "?"]] as [what, keys]}
           <dt>{what}</dt>
           <dd><kbd>{keys}</kbd></dd>
         {/each}

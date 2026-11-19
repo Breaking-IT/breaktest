@@ -26,8 +26,8 @@ test("transactions have their own throughput and weighted duration even with the
   first.rows.push({kind:"transaction",name:"Cart",count:2,avgMs:75,maxMs:90,errors:0});
   const {charts}=runSeries([first,tick(3,0,0)]);
   assert.deepEqual(charts[0].series.map(s=>s.values),[[2,0],[10,null]]);
-  assert.deepEqual(charts[4].series,[{name:"Cart",unit:"ms",values:[75,null]}]);
-  assert.deepEqual(charts[5].series,[{name:"Cart",unit:"TPS",values:[1,0]}]);
+  assert.deepEqual(charts[4].series,[{name:"Cart",unit:"ms",avg:75,min:null,max:90,values:[75,null]}]);
+  assert.deepEqual(charts[5].series,[{name:"Cart",unit:"TPS",avg:2/3,values:[1,0]}]);
 });
 test("a short final flush joins the preceding interval without a throughput spike",()=>{
   const a=tick(1,80,50), b=tick(1.01,20,100);
@@ -54,4 +54,35 @@ test("elapsed and wall clock axes use readable intervals across minute boundarie
   assert.ok(wall.length>=5);
   assert.ok(wall.every(t=>(origin+Math.round(t.seconds*1000))%1000===0));
   assert.equal(timeLabel(60.5,origin,false,true),"1m 0.5s");
+});
+
+test("legend latency uses individual sample extrema and a count-weighted average", () => {
+  const first = tick(1, 3, 1.234), second = tick(3, 1, 8);
+  Object.assign(first.rows[0], {minMs: 0.112, maxMs: 2.59});
+  second.rows[0].minMs = 8;
+  for (const width of [1, 10]) {
+    const {charts} = runSeries([first, second], width);
+    const latency = charts[2].series[0];
+    assert.deepEqual([latency.min, latency.avg, latency.max], [0.112, (3*1.234+8)/4, 8]);
+    assert.equal(charts[3].series[0].avg, 4/3);
+  }
+});
+
+test("the first raw response previews latency until a request window replaces it", async () => {
+  const { firstRawResponse } = await import("../src/lib/live-chart.ts");
+  const preview = firstRawResponse([
+    { kind: "transaction", name: "Group", points: [[1010, 9000]] },
+    { kind: "request", name: "Later", points: [[1090, 60000]] },
+    { kind: "request", name: "Cart", points: [[1050, 48001, false]] },
+  ], 1000);
+  assert.deepEqual(preview, { name: "Cart", seconds: 0.05, ms: 48.001 });
+  for (const ticks of [[], [{ ...tick(1, 0, 0), rows: [] }]]) {
+    const { charts } = runSeries(ticks, 1, preview);
+    assert.deepEqual(charts[2].times, [0.05]);
+    assert.deepEqual(charts[2].series[0].values, [48.001]);
+    assert.deepEqual(charts[0].series.map(s => s.values), [[null], [48.001]]);
+    assert.deepEqual(charts[3].series, []);
+  }
+  const ticks = [tick(1, 4, 25)];
+  assert.deepEqual(runSeries(ticks, 1, preview), runSeries(ticks, 1));
 });

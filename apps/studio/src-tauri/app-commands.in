@@ -5,7 +5,7 @@
     "bridge_publish",
     "agent_list", "agent_send", "agent_chat_state", "agent_new_chat", "agent_stop", "agent_undo",
     "configuration_check", "read_file", "list_files", "enable_editor_support", "delete_file", "save_plan", "initial_path", "initial_editor",
-    "start", "stop", "note",
+    "start", "stop", "open_recorder_store", "note",
     "har_analyze", "har_import", "curl_import", "har_correlations",
     "record_start", "record_mark", "record_status", "record_stop", "record_cancel",
     "jmx_import", "export_pack", "translate_script", "har_import_project",

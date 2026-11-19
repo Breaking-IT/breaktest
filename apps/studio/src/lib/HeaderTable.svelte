@@ -2,20 +2,44 @@
   import { getIn, isObject, type Json } from './form-value';
   import { editHeader, type HeaderEdit } from './header-edit';
   let {data, path, title = 'Headers', onEdit}: {data:Json; path:(string|number)[]; title?:string; onEdit:(data:Json)=>void} = $props();
+  const headerNamesId = $props.id();
+  const commonHeaders = [
+    'Accept', 'Accept-Encoding', 'Accept-Language', 'Authorization', 'Cache-Control',
+    'Connection', 'Content-Length', 'Content-Type', 'Cookie', 'Host', 'If-Match',
+    'If-Modified-Since', 'If-None-Match', 'Origin', 'Pragma', 'Range', 'Referer',
+    'Sec-Fetch-Dest', 'Sec-Fetch-Mode', 'Sec-Fetch-Site', 'Traceparent', 'User-Agent',
+    'X-API-Key', 'X-CSRF-Token', 'X-Forwarded-For', 'X-Request-ID', 'X-Requested-With',
+  ];
   const rows = $derived.by(() => {
     const map = getIn(data, path);
     return isObject(map) ? Object.entries(map).map(([name, value]) => [name, String(value)]) : [];
   });
   let error = $state('');
+  let focusNewName = false;
+  function addHeader() {
+    focusNewName = true;
+    change({type: 'add'});
+    if (error) focusNewName = false;
+  }
+  function focusAddedHeader(input: HTMLInputElement) {
+    if (focusNewName) {
+      focusNewName = false;
+      input.focus();
+      input.select();
+    }
+  }
   function change(action: HeaderEdit) { try { onEdit(editHeader(data,path,action)); error=''; } catch(e) { error=String(e); } }
 </script>
 <section class="headers">
-  <div class="heading"><strong>{title}</strong><button class="ghost" onclick={() => change({type:'add'})}>+ Add header</button></div>
+  <div class="heading"><strong>{title}</strong></div>
   {#if error}<p role="alert">{error}</p>{/if}
+  <datalist id={headerNamesId}>
+    {#each commonHeaders as header}<option value={header}></option>{/each}
+  </datalist>
   <table aria-label={title}>
-    <thead><tr><th scope="col">Name</th><th scope="col">Value</th><th scope="col"><span class="dim">Remove</span></th></tr></thead>
+    <thead><tr><th scope="col">Name</th><th scope="col">Value</th><th scope="col"><button class="ghost" aria-label="Add header" title="Add header" onclick={addHeader}>+</button></th></tr></thead>
     <tbody>{#each rows as [name,value] (name)}<tr>
-      <td><input aria-label={`${title} ${name} name`} value={name} onchange={e=>change({type:'name',name,value:e.currentTarget.value})} /></td>
+      <td><input use:focusAddedHeader list={headerNamesId} aria-label={`${title} ${name} name`} value={name} onchange={e=>change({type:'name',name,value:e.currentTarget.value})} /></td>
       <td><input aria-label={`${title} ${name} value`} {value} placeholder="Header value" onchange={e=>change({type:'value',name,value:e.currentTarget.value})} /></td>
       <td><button class="ghost" aria-label={`Remove ${name}`} onclick={()=>change({type:'remove',name})}>×</button></td>
     </tr>{/each}</tbody>

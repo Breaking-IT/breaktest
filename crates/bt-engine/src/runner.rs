@@ -131,7 +131,8 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
         _ => Versions::Auto,
     };
     // What the script engines of this run share; V8 starts only when the plan has a script.
-    let script_runtime = (!program.scripts.is_empty()).then(|| crate::script::Runtime::new(&program.script_dir, program.script_timeout));
+    let stop = options.stop.clone().unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+    let script_runtime = (!program.scripts.is_empty()).then(|| crate::script::Runtime::for_run(&program.script_dir, stop.clone()));
     // Compile every script up front, so a mistake is reported before any load starts. This
     // engine runs setup and teardown; the worker threads start from its compiled code.
     let mut checked = match &script_runtime {
@@ -158,7 +159,7 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
     let tls = Arc::new(Tls::new(versions, options.insecure, client_certificate)?);
     let progress = Arc::new(Progress::default());
     let script_stop = Arc::new(AtomicBool::new(false));
-    let stop = options.stop.clone().unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+
     let mut started = Instant::now();
     let run_started = started;
     let start_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
@@ -351,6 +352,7 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
                     for (key, value) in window {
                         let entry = joined.entry(key).or_default();
                         entry.points.extend(value.points);
+                        entry.min_us = if entry.count == 0 { value.min_us } else { entry.min_us.min(value.min_us) };
                         entry.count += value.count;
                         entry.errors += value.errors;
                         entry.total_us += value.total_us;
@@ -372,6 +374,7 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
                             "count": w.count,
                             "errors": w.errors,
                             "avgMs": w.total_us as f64 / w.count.max(1) as f64 / 1000.0,
+                            "minMs": w.min_us as f64 / 1000.0,
                             "maxMs": w.max_us as f64 / 1000.0,
                         })
                     })

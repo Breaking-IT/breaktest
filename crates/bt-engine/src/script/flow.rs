@@ -930,9 +930,8 @@ impl Engine {
             .call
             .set(call as *const Call<'_> as *const Call<'static>);
         self.host.flow.set(ops);
-        let now=Instant::now();
-        let deadline=now.checked_add(self.host.runtime.timeout);
-        self.watch.start(deadline.unwrap_or(now));
+        let deadline = self.host.runtime.stop.is_none().then(|| Instant::now() + self.host.runtime.timeout);
+        self.watch.start(deadline);
         let result = {
             let this: *const Self = self;
             v8::scope!(let scope,&mut self.isolate);
@@ -941,7 +940,7 @@ impl Engine {
             v8::scope!(let scope,&mut cs);
             body(scope, unsafe { &*this })
         };
-        let timeout = self.watch.end() || deadline.is_none();
+        let timeout = self.watch.end();
         self.host.call.set(std::ptr::null());
         self.host.flow.set(std::ptr::null());
         if timeout {

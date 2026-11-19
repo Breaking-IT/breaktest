@@ -13,6 +13,7 @@ pub struct Runtime {
     pub dir: PathBuf,
     /// Longest one script call may run.
     pub timeout: Duration,
+    pub(super) stop: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// `shared.get` / `shared.set`: one map for every user of the run.
     pub(super) shared: Mutex<HashMap<String, String>>,
     pub(super) flow_csv: Mutex<HashMap<String, super::flow::CsvData>>,
@@ -28,7 +29,15 @@ pub struct Runtime {
 
 impl Runtime {
     pub fn new(dir: impl Into<PathBuf>, timeout: Duration) -> Arc<Runtime> {
-        Arc::new(Runtime { dir: dir.into(), timeout, shared: Mutex::default(), flow_csv: Mutex::default(), csv_warned: Mutex::default(), appender: OnceLock::new(), watched: Arc::default(), watchdog: OnceLock::new(), code: OnceLock::new() })
+        Self::create(dir, timeout, None)
+    }
+
+    pub fn for_run(dir: impl Into<PathBuf>, stop: Arc<std::sync::atomic::AtomicBool>) -> Arc<Runtime> {
+        Self::create(dir, Duration::from_secs(5), Some(stop))
+    }
+
+    fn create(dir: impl Into<PathBuf>, timeout: Duration, stop: Option<Arc<std::sync::atomic::AtomicBool>>) -> Arc<Runtime> {
+        Arc::new(Runtime { dir: dir.into(), timeout, stop, shared: Mutex::default(), flow_csv: Mutex::default(), csv_warned: Mutex::default(), appender: OnceLock::new(), watched: Arc::default(), watchdog: OnceLock::new(), code: OnceLock::new() })
     }
 
     pub(super) fn path(&self, relative: &str) -> PathBuf {
@@ -54,9 +63,10 @@ impl Runtime {
 
     /// Puts an isolate under the time limit; one thread for the run checks every watch.
     pub(super) fn watch(&self, handle: v8::IsolateHandle) -> Arc<Watch> {
-        let watch = Arc::new(Watch { handle, state: Mutex::new(WatchState { deadline: None, fired: false }) });
+        let watch = Arc::new(Watch { handle, state: Mutex::new(WatchState { deadline: None, active: false, fired: false }) });
         self.watched.lock().unwrap().push(Arc::downgrade(&watch));
         self.watchdog.get_or_init(|| {
+            let cancel = self.stop.clone();
             let watched = Arc::downgrade(&self.watched);
             let tick = (self.timeout / 20).clamp(Duration::from_millis(1), Duration::from_millis(50));
             std::thread::Builder::new()
@@ -66,7 +76,7 @@ impl Runtime {
                         let now = Instant::now();
                         watched.lock().unwrap().retain(|watch| match watch.upgrade() {
                             Some(watch) => {
-                                watch.check(now);
+                                watch.check(now, cancel.as_ref().is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Relaxed)));
                                 true
                             }
                             None => false,
@@ -89,22 +99,25 @@ pub(super) struct Watch {
 
 struct WatchState {
     deadline: Option<Instant>,
+    active: bool,
     fired: bool,
 }
 
 impl Watch {
-    fn check(&self, now: Instant) {
+    fn check(&self, now: Instant, cancelled: bool) {
         let mut state = self.state.lock().unwrap();
-        if state.deadline.is_some_and(|deadline| now >= deadline) {
+        if state.active && state.deadline.map_or(cancelled, |deadline| now >= deadline) {
+            state.active = false;
             state.deadline = None;
             state.fired = true;
             self.handle.terminate_execution();
         }
     }
 
-    pub(super) fn start(&self, deadline: Instant) {
+    pub(super) fn start(&self, deadline: impl Into<Option<Instant>>) {
         let mut state = self.state.lock().unwrap();
-        state.deadline = Some(deadline);
+        state.deadline = deadline.into();
+        state.active = true;
         state.fired = false;
     }
 
@@ -113,6 +126,7 @@ impl Watch {
     pub(super) fn end(&self) -> bool {
         let mut state = self.state.lock().unwrap();
         state.deadline = None;
+        state.active = false;
         std::mem::take(&mut state.fired)
     }
 }
