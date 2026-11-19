@@ -308,7 +308,7 @@ fn browser_bridge_confines_files_and_rejects_stale_saves() {
     let authority = line
         .trim()
         .strip_prefix("BreakTest Studio: http://")
-        .unwrap();
+        .unwrap_or_else(|| panic!("bt studio did not start ({line:?}); its assets are built by `pnpm --dir apps/studio build`"));
     let call = |route: &str, host: &str, value: serde_json::Value| {
         let mut socket = std::net::TcpStream::connect(authority).unwrap();
         socket
