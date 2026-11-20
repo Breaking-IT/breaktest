@@ -10,7 +10,7 @@
   import LiveChart from "./LiveChart.svelte";
   import RawScatter from "./RawScatter.svelte";
   import RunErrors from "./RunErrors.svelte";
-  import { type FirstResponse, formatChartMetric,runSeries,granularities,intervalLabel,latestRequestValues,timingDigits } from "./live-chart";
+  import { type FirstResponse, formatChartMetric,runSeries,granularities,intervalLabel,latestRequestValues,rangePercentiles,selectTicks,timingDigits } from "./live-chart";
   import MessageBody from "./MessageBody.svelte";
   import { phases } from "./result-timing";
   import RecordedView from "./RecordedView.svelte";
@@ -117,28 +117,46 @@
 
   const precision = $derived(summary?.metricsPrecision ?? ticks.at(-1)?.metricsPrecision ?? runPrecision ?? "milliseconds");
   const timingDecimals = $derived(timingDigits(precision));
-  const metricValue = (value:number) => Number.isFinite(value) ? formatChartMetric(value, "ms", timingDecimals) : "…";
+  const metricValue = (value:number) => Number.isFinite(value) ? formatChartMetric(value, "ms", timingDecimals) : "—";
+  const failurePercent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 2 });
   const ms = (value: number) => !Number.isFinite(value) ? "…" : (value >= 1000 ? `${(value / 1000).toFixed(2)} s` : value >= 10 ? `${value.toFixed(0)} ms` : `${value.toFixed(1)} ms`);
 
   // Running totals per name while the run is going; the engine's own summary once it ends.
   type MetricRow = Omit<import("./backend").SummaryRow,"reasons"|"perSecond"> & {parent:string|null};
   const table = $derived.by(():MetricRow[] => {
+    if (!sharedZoom && summary?.rows.length && summary.rows.every(row => row.parent !== undefined)) {
+      return summary.rows.map(row => ({ ...row, parent: row.parent ?? null }));
+    }
 
-    const totals = new Map<string, { parent:string|null; kind: string; name: string; count: number; errors: number; time: number; maxMs: number }>();
-    for (const tick of ticks) {
+    const totals = new Map<string, Omit<MetricRow, "avgMs"> & { time: number }>();
+    const histogram = new Map<string, Map<number, number>>();
+    for (const tick of sharedZoom ? selectTicks(ticks, sharedZoom).ticks : ticks) {
       for (const row of tick.rows) {
         const key = JSON.stringify([row.parent ?? null,row.kind,row.name]);
-        const entry = totals.get(key) ?? { parent:row.parent ?? null, kind: row.kind, name: row.name, count: 0, errors: 0, time: 0, maxMs: 0 };
+        const entry = totals.get(key) ?? { parent:row.parent ?? null, kind: row.kind, name: row.name, count: 0, errors: 0, time: 0, maxMs: 0, p50Ms: NaN, p95Ms: NaN, p99Ms: NaN };
         entry.count += row.count;
         entry.errors += row.errors;
         entry.time += row.avgMs * row.count;
         entry.maxMs = Math.max(entry.maxMs, row.maxMs);
+        entry.p50Ms = row.p50Ms ?? entry.p50Ms;
+        entry.p95Ms = row.p95Ms ?? entry.p95Ms;
+        entry.p99Ms = row.p99Ms ?? entry.p99Ms;
         totals.set(key, entry);
+        if (sharedZoom && row.latencyBins) {
+          const bins = histogram.get(key) ?? new Map<number, number>();
+          for (const [ms, count] of row.latencyBins) bins.set(ms, (bins.get(ms) ?? 0) + count);
+          histogram.set(key, bins);
+        }
       }
     }
-    const live = [...totals.values()].map(t => ({...t,avgMs:t.count ? t.time/t.count : 0,p50Ms:NaN,p95Ms:NaN,p99Ms:NaN}));
-    if (!summary?.rows.length) return live;
+    const live = [...totals].map(([key, t]) => ({
+      ...t, avgMs: t.count ? t.time / t.count : 0,
+      ...(sharedZoom ? rangePercentiles(histogram.get(key) ?? new Map(), t.count) : {}),
+    }));
+    if (sharedZoom || !summary?.rows.length) return live;
     return summary.rows.flatMap<MetricRow>(row => {
+      if (row.parent !== undefined) return [{...row, parent: row.parent}];
+      // Older engines report one summary per name, so only use it when the name is unambiguous.
       const parts = live.filter(t=>t.kind===row.kind && t.name===row.name);
       return parts.length > 1 ? parts : [{...row,parent:parts[0]?.parent ?? null}];
     });
@@ -174,6 +192,11 @@
 
   const latestValues = $derived(latestRequestValues(ticks));
   const graphs = $derived(runSeries(ticks,granularity,firstResponse,precision));
+  function graphsInRange(range: TimeRange) {
+    const selected = selectTicks(ticks, range);
+    return runSeries(selected.ticks, graphs.width, null, precision, selected.start).charts;
+  }
+  const sharedLegends = $derived(sharedZoom ? graphsInRange(sharedZoom) : null);
 
   // The validation window moves between the Studio window and a window of its own: the
   // selection goes with it, as the request's place in `samples`.
@@ -215,7 +238,7 @@
 
 <div class="results">
   <div class="run-toolbar"><RunLog lines={logs} />
-    {#if mode==="run"}      <label class="granularity">Granularity <select bind:value={granularity}><option value={0}>Auto ({intervalLabel(graphs.width)})</option>{#each granularities as seconds}<option value={seconds}>{intervalLabel(seconds)}</option>{/each}</select></label>
+    {#if mode==="run"}      <label class="granularity">Granularity <select bind:value={granularity}><option value={0}>Auto ({intervalLabel(graphs.autoWidth)})</option>{#each granularities as seconds}<option value={seconds}>{intervalLabel(seconds)}</option>{/each}</select></label>
     <ChartClock {absolute} onChange={changeClock}/>{/if}
   </div>
   {#if mode === null}
@@ -296,24 +319,27 @@
       </div>
 
       <div class="charts">
-        {#each graphs.charts as chart (chart.title)}
-          <LiveChart startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} {anyZoom} zoom={zooms[chart.title] ?? sharedZoom} onZoom={r=>zooms[chart.title]=r} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} title={chart.title} times={chart.times ?? graphs.times} series={chart.series} />
+        {#each graphs.charts as chart, i (chart.title)}
+          {@const localZoom = zooms[chart.title]}
+          {@const legend = localZoom ? graphsInRange(localZoom)[i] : sharedLegends?.[i]}
+          <LiveChart startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} {anyZoom} zoom={localZoom ?? sharedZoom} onZoom={r=>zooms[chart.title]=r} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} title={chart.title} times={chart.times ?? graphs.times} series={chart.series} legendSeries={legend?.series} />
         {/each}
       </div>
-      <table>
+      <table class="metrics-table">
+        {#if sharedZoom}<caption>Zoomed time range · Includes reporting intervals that overlap the selection</caption>{/if}
         <thead>
-          <tr><th>Name</th><th class="num">Count</th><th class="num">Failed</th><th class="num">Average (ms)</th><th class="num">p50 (ms)</th><th class="num">p95 (ms)</th><th class="num">p99 (ms)</th><th class="num">Max (ms)</th></tr>
+          <tr><th>Name</th><th class="num">Passed</th><th class="num failure-count">Failed (%)</th><th class="num">Average (ms)</th><th class="num">p50 (ms)</th><th class="num">p95 (ms)</th><th class="num">p99 (ms)</th><th class="num">Max (ms)</th></tr>
         </thead>
         <tbody>
           {#each tableRows as row (JSON.stringify([row.kind,row.name,row.parent]))}
             <!-- svelte-ignore a11y_click_events_have_key_events (the metric name is a keyboard-accessible button) -->
             <tr class="metric-row" onclick={()=>rawKey=metricKey(row)}>
               <td class:child-row={row.kind==="request" && row.parent!=null}>
-                {#if row.kind==="transaction"}<button class="ghost" aria-label={"Toggle requests in "+row.name} aria-expanded={expanded.includes(row.name)} onclick={e=>{e.stopPropagation();expanded=expanded.includes(row.name)?expanded.filter(n=>n!==row.name):[...expanded,row.name];}}>{expanded.includes(row.name)?"▾":"▸"}</button>{/if}
+                {#if row.kind==="transaction"}<button class="ghost metric-toggle" aria-label={"Toggle requests in "+row.name} aria-expanded={expanded.includes(row.name)} onclick={e=>{e.stopPropagation();expanded=expanded.includes(row.name)?expanded.filter(n=>n!==row.name):[...expanded,row.name];}}>{expanded.includes(row.name)?"▾":"▸"}</button>{/if}
                 <button class="metric-name" title="Show individual response times">{row.name}</button>
               </td>
-              <td class="num">{row.count.toLocaleString()}</td>
-              <td class="num" class:bad={row.errors > 0}>{row.errors.toLocaleString()}</td>
+              <td class="num">{(row.count - row.errors).toLocaleString()}</td>
+              <td class="num failure-count" class:bad={row.errors > 0}>{row.errors.toLocaleString()} ({row.count > 0 ? failurePercent.format(row.errors / row.count) : "—"})</td>
               <td class="num">{metricValue(row.avgMs)}</td>
               <td class="num">{metricValue(row.p50Ms)}</td>
               <td class="num">{metricValue(row.p95Ms)}</td>
@@ -489,7 +515,11 @@
   }
 
   .run-toolbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-right:8px}.run-toolbar label{display:flex;align-items:center;gap:5px;font-size:12px}
-  .metric-row{cursor:pointer}.metric-name{background:transparent;border:none;color:inherit;padding:2px 0;font:inherit;text-align:left}.metric-row:hover{background:var(--select)}
+  .metric-row{cursor:pointer}.metric-name{background:transparent;border:none;color:inherit;padding:0;font:inherit;text-align:left}.metric-row:hover{background:var(--select)}
+  .metrics-table td { padding-block: 3px; }
+  .metrics-table caption { color: var(--dim); text-align: left; padding: 4px 8px; }
+  .failure-count { white-space: nowrap; }
+  .metrics-table .metric-toggle { padding: 0 5px; margin-right: 3px; }
   .tile b {
     text-align:right;
     font-size: 18px;

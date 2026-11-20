@@ -12,6 +12,7 @@ export type Patch = {
   file: string;
   before: string | null;
   after: string | null;
+  cursor?: number;
 };
 export type Entity =
   | "flows"
@@ -208,6 +209,7 @@ export function createEntity(
       /import\s+(?:type\s+)?\{[^}]*\bVU\b[^}]*\}\s+from\s+["']breaktest["']/.test(
         before,
       );
+    const body = nl + " ".repeat(indentWidth(before || config));
     const content =
       section === "flows"
         ? "import { flow } from " +
@@ -218,6 +220,7 @@ export function createEntity(
           "export default flow({ name: " +
           q(label) +
           " }, async (vu) => {" +
+          body +
           nl +
           "});"
         : section === "headers"
@@ -227,10 +230,11 @@ export function createEntity(
               : "import type { VU } from " + q("breaktest") + ";" + nl + nl) +
             "export async function " +
             id +
-            "(vu: VU) {}";
-    changes.push(
-      valid(file, before, (before ? before + nl : "") + content + nl),
-    );
+            "(vu: VU) {" + body + nl + "}";
+    const prefix = before ? before + nl : "";
+    const patch = valid(file, before, prefix + content + nl);
+    if (section !== "headers") patch.cursor = prefix.length + content.lastIndexOf(body) + body.length;
+    changes.push(patch);
     link("./" + file.replace(/\.ts$/, ""));
   }
   if (config !== next) changes.push(valid("", config, next));

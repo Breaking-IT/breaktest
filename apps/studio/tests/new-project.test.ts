@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { newTypeScriptProject, starterFlow } from "../src/lib/new-project.ts";
-import { typescriptOutline, isTypeScript } from "../src/lib/typescript-plan.ts";
+import { typescriptOutline, isTypeScript, typeScriptProjectName } from "../src/lib/typescript-plan.ts";
+import { projectLabel } from "../src/lib/recent-plans.ts";
 
 test("a new project is one TypeScript config with a default profile and smoke workload", () => {
   const text = newTypeScriptProject("shop");
@@ -27,4 +28,12 @@ test("the project name is quoted, and a blank name gets a default", () => {
   assert.ok(newTypeScriptProject('my "shop"\\x').includes('name: "my \\"shop\\"\\\\x",'));
   assert.ok(newTypeScriptProject("").includes('name: "New test",'));
   assert.deepEqual(typescriptOutline(newTypeScriptProject('a "b"'), "breaktest.config.ts").diagnostics, []);
+});
+
+test("recent projects use the declared name or the folder when the name is unavailable", () => {
+  const path = "/projects/benchmart/breaktest.config.ts";
+  assert.equal(projectLabel(path, typeScriptProjectName(newTypeScriptProject("BenchMart Shop"), path)), "BenchMart Shop");
+  assert.equal(projectLabel(path, typeScriptProjectName("export default defineProject({ name: title })", path)), "benchmart");
+  assert.equal(projectLabel("C:\\projects\\benchmart\\breaktest.config.ts", "breaktest.config.ts"), "benchmart");
+  assert.equal(projectLabel("/projects/smoke.ts"), "smoke.ts");
 });

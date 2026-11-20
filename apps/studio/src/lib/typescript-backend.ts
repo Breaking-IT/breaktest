@@ -1,9 +1,11 @@
 import type { Backend, Checked, OutlineNode, Transport } from "./backend.ts";
+import { projectLabel } from "./recent-plans.ts";
 import {
   isTypeScript,
   parseSource,
   projectVariables,
   resolveSleeps,
+  typeScriptProjectName,
   typescriptOutline,
   type TypeScriptNode,
 } from "./typescript-plan.ts";
@@ -135,6 +137,7 @@ export function withTypeScript(api: Transport): Backend {
     return {
       text,
       checked,
+      projectName: typeScriptProjectName(text, file),
       dependencies,
       variables: projectVariables(text, file),
     };
@@ -222,7 +225,7 @@ export function withTypeScript(api: Transport): Backend {
         return { ...node, children: expand(node.children, ancestors) };
       });
     return {
-      name: path.split("/").at(-1) ?? null,
+      name: projectLabel(path, cache.get(path)?.projectName),
       diagnostics,
       outline: expand(outline, new Set()),
       tests,

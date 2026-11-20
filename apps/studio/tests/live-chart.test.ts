@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Tick } from "../src/lib/backend.ts";
-import { formatChartMetric, runSeries, timingDigits } from "../src/lib/live-chart.ts";
+import { formatChartMetric, rangePercentiles, runSeries, selectTicks, timingDigits } from "../src/lib/live-chart.ts";
 const tick = (seconds:number, count:number, avgMs:number):Tick => ({
   type:"tick", seconds, users:4, requests:count, errors:0,
   rows:[{kind:"request", name:"Cart", count, avgMs, maxMs:avgMs, errors:0}],
@@ -42,7 +42,10 @@ test("auto budgets points across many series and a manual interval overrides it"
   const ticks=Array.from({length:180},(_,i)=>tick(i+1,1,5));
   for(const t of ticks)t.rows=Array.from({length:80},(_,i)=>({...t.rows[0],name:String(i)}));
   assert.equal(runSeries(ticks).width,5);
-  assert.equal(runSeries(ticks,60).times.length,3);
+  const manual = runSeries(ticks,60);
+  assert.equal(manual.width,60);
+  assert.equal(manual.autoWidth,5);
+  assert.equal(manual.times.length,3);
 });
 
 test("elapsed and wall clock axes use readable intervals across minute boundaries",async()=>{
@@ -85,6 +88,22 @@ test("chart labels use the selected latency precision and one fixed RPS decimal"
   assert.equal(formatChartMetric(2.035, "ms", microseconds), `${digit(2)}${decimal}${digit(0)}${digit(3)}${digit(5)}`);
   assert.equal(formatChartMetric(2, "RPS", milliseconds), `${digit(2)}${decimal}${digit(0)}`);
   assert.equal(formatChartMetric(2.16, "RPS", microseconds), `${digit(2)}${decimal}${digit(2)}`);
+});
+
+test("zoom uses overlapping reporting intervals and recalculates weighted chart stats", () => {
+  const samples = [tick(10, 10, 990), tick(11, 2, 20), tick(12, 8, 100), tick(13, 100, 500)];
+  assert.equal(selectTicks(samples, [11.1, 11.9]).ticks.length, 1);
+  const selected = selectTicks(samples, [10, 11.9]);
+  assert.deepEqual(selected, { start: 10, ticks: samples.slice(1, 3) });
+  const chart = runSeries(selected.ticks, 1, null, "milliseconds", selected.start).charts[0];
+  assert.deepEqual(chart.series.map(s => s.avg), [5, 84]);
+  assert.equal(selectTicks(samples, [14, 15]).ticks.length, 0);
+});
+
+test("zoom percentiles use the combined bucket counts and reject incomplete histograms", () => {
+  const bins = new Map([[99, 1], [5, 10], [50, 9]]);
+  assert.deepEqual(rangePercentiles(bins, 20), { p50Ms: 5, p95Ms: 50, p99Ms: 99 });
+  assert.ok(Number.isNaN(rangePercentiles(bins, 21).p50Ms));
 });
 
 test("the first raw response previews latency until a request window replaces it", async () => {

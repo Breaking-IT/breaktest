@@ -8,7 +8,7 @@
   import { groupNotes, noteTarget } from "./lib/jmx-report";
   import { importJmxFile, errorText, type JmxImportState } from "./lib/jmx-import";
   import { applyTranslation, findMarkers, scriptOfNote, translationJob, type Marker } from "./lib/script-translate";
-  import { newTypeScriptProject, newSingleFileProject, starterFlow } from "./lib/new-project";
+  import { newSingleFileProject } from "./lib/new-project";
   import { tsContainer, type Placement } from "./lib/outline-rules";
   import Recordings from "./lib/Recordings.svelte";
   import { createEntity, deleteEntity, renameProfile, planFlowDeletion, type Entity, type Patch } from "./lib/project-entities";
@@ -33,8 +33,7 @@
   import { applyForm, formModel } from "./lib/typescript-forms";
   import { addProfileFile, freeName } from "./lib/profile-edit";
   import TypeScriptInspector from "./lib/TypeScriptInspector.svelte";
-  import { YAML_UNSUPPORTED } from "./lib/typescript-backend";
-  import { isTypeScript, toggleTypeScriptStep, moveTypeScriptStep, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, setDefaultTypeScriptProfile, duplicateTypeScriptProfile, extractTypeScriptTransaction, nodeFrom, nodeNear, locateTypeScriptCall, addTypeScriptResponseRule } from "./lib/typescript-plan";
+  import { isTypeScript, typeScriptProjectName, toggleTypeScriptStep, moveTypeScriptStep, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, setDefaultTypeScriptProfile, duplicateTypeScriptProfile, extractTypeScriptTransaction, nodeFrom, nodeNear, locateTypeScriptCall, addTypeScriptResponseRule } from "./lib/typescript-plan";
   import Results from "./lib/Results.svelte";
   import ValidationPanel from "./lib/ValidationPanel.svelte";
   import { ValidationDiffs } from "./lib/validation-diffs";
@@ -49,7 +48,7 @@
   import ExportPack from "./lib/ExportPack.svelte";
   import { menuDispatcher, recentTarget } from "./lib/app-menu";
   import Backdrop from "./lib/Backdrop.svelte";
-  import { readRecentPlans, storeRecentPlans, type RecentPlan } from "./lib/recent-plans";
+  import { projectLabel, readRecentPlans, storeRecentPlans, type RecentPlan } from "./lib/recent-plans";
   import type { EditorProject } from "./lib/ts-editor";
   import { PLAN_CHANGED, type RequestEdit, type RequestEditResult } from "./lib/response-actions";
   import { showRequestTab } from "./lib/inspector-tab";
@@ -59,6 +58,26 @@
   function forgetRecent(target: string) {
     recentPlans = recentPlans.filter((item) => item.path !== target);
     storeRecentPlans(recentPlans);
+  }
+
+  async function refreshRecentNames(transport: Backend) {
+    const names = await Promise.all(recentPlans.map(async ({ path, name }) => {
+      const source = await transport.readFile(path, false).catch(() => null);
+      const title = source && typeScriptProjectName(source, path);
+      return [path, { previous: name, title }] as const;
+    }));
+    const byPath = new Map(names);
+    let changed = false;
+    const updated = recentPlans.map(item => {
+      const found = byPath.get(item.path);
+      if (!found?.title || found.previous !== item.name || found.title === item.name) return item;
+      changed = true;
+      return { path: item.path, name: found.title };
+    });
+    if (changed) {
+      recentPlans = updated;
+      storeRecentPlans(recentPlans);
+    }
   }
 
   let api = $state.raw<Backend | undefined>();
@@ -774,12 +793,20 @@
     await tick();
     measure("render-text", start);
   }
-  async function showStep(edit:{text:string;at:number}, original:OutlineNode, kind?:string) {
-    const outline=api?.preview?.(plan!,path!,edit.text);
+  async function showStep(edit:{text:string;at:number;cursor?:number}, original:OutlineNode, kind?:string) {
+    const editedFile = path;
+    const outline=api?.preview?.(plan!,editedFile!,edit.text);
     if(!outline) throw new Error("The project changed. Refresh the outline before editing.");
     const file=original.file ?? "";
     const target=kind ? nodeFrom(outline,file,edit.at,kind) : nodeNear(outline,file,edit.at);
+    if (edit.cursor !== undefined) pendingLine = null;
     await showEdit(edit.text,outline,target,nodeKey(original));
+    if (edit.cursor !== undefined) focusInsertion(editedFile, edit.text, edit.cursor);
+  }
+  function focusInsertion(file: string | null, source: string | null, cursor: number) {
+    if (view !== "code" || file !== path || source !== text) return;
+    // CodeMirror counts each line ending as one character.
+    codeEditor?.goToPosition(source.slice(0, cursor).replaceAll("\r\n", "\n").length);
   }
   /** The explorer's selection while an edit is shown in the tree before the text follows. */
   let outlineSelected = $state<string | null>(null);
@@ -865,10 +892,18 @@
     creatingEntity=true;
     return queued(async()=>{
       try {
-        await editEntities(createEntity(await projectSources(),checked.outline,section,name));
+        const patches = createEntity(await projectSources(),checked.outline,section,name);
+        await editEntities(patches);
         entitySection=null; entityError=""; message="Added "+name.trim();
         const node=checked.outline.find(n=>n.section===section && n.label===name.trim());
-        if(node) await select(node,"scroll");
+        const block = patches.find(patch => patch.cursor !== undefined);
+        if (view === "code" && block) {
+          pendingLine = null;
+          if (node) await select(node, "none");
+          else await switchFile(block.file);
+          await tick();
+          focusInsertion(absOf(block.file), block.after, block.cursor!);
+        } else if (node) await select(node, "scroll");
       }
       catch(error){entityError=String(error);message=entityError;}
       finally{creatingEntity=false;}
@@ -925,7 +960,7 @@
       pendingLine = null;
       outlineText = opened.text;
       if (!isPreview) {
-        const item = { path: opened.path, name: opened.checked.name?.trim() || opened.path.split(/[\\/]/).pop() || opened.path };
+        const item = { path: opened.path, name: projectLabel(opened.path, opened.checked.name) };
         recentPlans = [item, ...recentPlans.filter((previous) => previous.path !== item.path)].slice(0, 10);
         storeRecentPlans(recentPlans);
       }
@@ -1278,29 +1313,42 @@
     catch (error) { message = String(error); }
   }
 
-  /** A new project: a folder with a breaktest.config.ts. A folder that already is a project is
-   * opened instead, as it is; one with a YAML plan is left alone. */
-  async function newPlan() {
-    if (!api) return;
-    if (dirty && !(await save())) return;
+  let newProjectOpen = $state(false);
+  let newProjectName = $state("");
+  let newProjectParent = $state("");
+  let newProjectError = $state("");
+  let creatingProject = $state(false);
+
+  function newPlan() {
+    if (!api || opening || newProjectOpen) return;
+    newProjectName = "";
+    newProjectParent = defaultDirectory() ?? "";
+    newProjectError = "";
+    newProjectOpen = true;
+  }
+
+  async function chooseProjectParent() {
     try {
-      const folder = await api.pickFolder(defaultDirectory());
-      if (!folder) return;
-      const manifest = `${folder}/breaktest.config.ts`;
-      let exists = false;
-      try { await api.readFile(manifest); exists = true; } catch { /* not there */ }
-      if (!exists) {
-        const names = (await api.listFiles(folder).catch(() => [])).map((entry) => entry.name);
-        if (names.some((name) => /^breaktest\.ya?ml$/i.test(name))) { message = YAML_UNSUPPORTED; return; }
-        const main = folder + "/flows/main.ts";
-        if ((await api.listFiles(folder)).some(e => e.path === "flows" && e.children.some(f => f.name === "main.ts"))) throw new Error("flows/main.ts already exists.");
-        await api.save(main,starterFlow);
-        try { await api.save(manifest, newTypeScriptProject(folder.split(/[\\/]/).pop() || "New test")); }
-        catch(error){ if(await api.readFile(main)===starterFlow)await api.deleteFile(main); throw error; }
+      const picked = await api?.pickFolder(newProjectParent || defaultDirectory(), "Choose a parent folder");
+      if (picked) {
+        newProjectParent = picked;
+        newProjectError = "";
       }
+    } catch (error) { newProjectError = errorText(error); }
+  }
+
+  async function createProject() {
+    if (!api || creatingProject || !newProjectName.trim() || !newProjectParent) return;
+    creatingProject = true;
+    newProjectError = "";
+    try {
+      if (dirty && !(await save())) { newProjectError = message || "Could not save the current project."; return; }
+      const manifest = (await api.createProject(newProjectParent, newProjectName.trim())).replaceAll("\\", "/");
+      newProjectOpen = false;
       await openPath(manifest);
-      if (!exists) await enableEditorSupport(folder);
-    } catch (error) { message = String(error); }
+      if (plan === manifest) await enableEditorSupport();
+    } catch (error) { newProjectError = errorText(error); }
+    finally { creatingProject = false; }
   }
 
   async function enableEditorSupport(directory = base) {
@@ -1816,6 +1864,7 @@
   onMount(async () => {
     api = await backend;
     ready = true;
+    if (!isPreview) void refreshRecentNames(api);
     // The translator starts as the chat's agent (Assistant.svelte keeps it), else the first found.
     api.agents().then((found) => { agents = found.filter(id => catalog.some(a => a.id === id && a.translation)); translator = agents.includes(defaultAgent) ? defaultAgent : (agents[0] ?? ""); }).catch(() => {});
     api.onEvent((event) => {
@@ -1977,6 +2026,21 @@
   {/if}
 </div>
 
+{#if newProjectOpen}
+  <dialog class="preferences" aria-labelledby="new-project-title" use:openDialog oncancel={event => { if (creatingProject) event.preventDefault(); else newProjectOpen = false; }}>
+    <h2 id="new-project-title">New project</h2>
+    <form onsubmit={event => { event.preventDefault(); void createProject(); }}>
+      <label>Project name <input bind:value={newProjectName} required disabled={creatingProject} /></label>
+      <label>Parent folder <input readonly value={newProjectParent} placeholder="Choose where to create the project folder" /></label>
+      <button type="button" onclick={chooseProjectParent} disabled={creatingProject}>Choose folder…</button>
+      {#if newProjectError}<p class="bad" role="alert">{newProjectError}</p>{/if}
+      <div class="actions">
+        <button type="button" onclick={() => newProjectOpen = false} disabled={creatingProject}>Cancel</button>
+        <button type="submit" class="primary" disabled={creatingProject || !newProjectName.trim() || !newProjectParent}>{creatingProject ? "Creating…" : "Create project"}</button>
+      </div>
+    </form>
+  </dialog>
+{/if}
 {#if settingsOpen}
   <dialog class="preferences" aria-label="Studio settings" use:openDialog oncancel={()=>settingsOpen=false}>
     <h2>Studio settings</h2>

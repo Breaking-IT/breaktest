@@ -95,9 +95,58 @@ impl Stats {
     pub fn mean_ms(&self) -> f64 { self.mean_us() / 1000.0 }
     pub fn min_ms(&self) -> f64 { self.ms(self.times.min() as f64) }
     pub fn max_ms(&self) -> f64 { self.ms(self.times.max() as f64) }
+    pub(crate) fn percentile_ms(&self, q: f64) -> f64 {
+        self.ms(self.times.value_at_quantile(q) as f64)
+    }
+    pub(crate) fn latency_bins(&self) -> Vec<(f64, u64)> {
+        self.times.iter_recorded()
+            .map(|bin| (self.ms(bin.value_iterated_to() as f64), bin.count_at_value()))
+            .collect()
+    }
 
     fn new(precision: MetricsPrecision) -> Stats {
         Stats { times: Histogram::new(3).expect("histogram"), total_ticks: 0, micros_per_tick: micros_per_tick(precision), count: 0, errors: 0, sent: 0, received: 0, reasons: BTreeMap::new() }
+    }
+
+    fn merge(&mut self, other: Stats) {
+        self.total_ticks += other.total_ticks;
+        self.count += other.count;
+        self.errors += other.errors;
+        self.sent += other.sent;
+        self.received += other.received;
+        let _ = self.times.add(&other.times);
+        for (reason, count) in other.reasons {
+            *self.reasons.entry(reason).or_insert(0) += count;
+        }
+    }
+
+    fn json(&self, kind: Kind, name: &str, seconds: f64) -> serde_json::Value {
+        serde_json::json!({
+            "kind": if kind == Kind::Transaction { "transaction" } else { "request" },
+            "name": name,
+            "count": self.count,
+            "errors": self.errors,
+            "avgMs": self.mean_ms(),
+            "p50Ms": self.percentile_ms(0.50),
+            "p95Ms": self.percentile_ms(0.95),
+            "p99Ms": self.percentile_ms(0.99),
+            "maxMs": self.max_ms(),
+            "perSecond": self.count as f64 / seconds,
+            "reasons": self.reasons,
+        })
+    }
+}
+
+pub(crate) type SeriesKey = (Kind, String, Option<String>);
+pub(crate) type SeriesEntries = IndexMap<SeriesKey, Stats>;
+type Entries = IndexMap<(Kind, String), Stats>;
+
+pub(crate) fn merge_series(target: &mut SeriesEntries, source: SeriesEntries) {
+    for (key, stats) in source {
+        match target.entry(key) {
+            indexmap::map::Entry::Occupied(mut entry) => entry.get_mut().merge(stats),
+            indexmap::map::Entry::Vacant(entry) => { entry.insert(stats); }
+        }
     }
 }
 
@@ -117,7 +166,7 @@ pub struct Recorder {
     origin: std::time::Instant,
     precision: MetricsPrecision,
     pub(crate) retain_summary: bool,
-    pub entries: IndexMap<(Kind, String), Stats>,
+    pub(crate) entries: SeriesEntries,
     pub(crate) request_bytes: (u64, u64),
     /// Script/lifecycle failures, separate from actual HTTP samples.
     pub script_errors: u64,
@@ -390,22 +439,22 @@ impl Recorder {
                 }
             }
         }
-        if !self.retain_summary { return; }
-        let key = (sample.kind, sample.name.to_owned());
-        let stats = match self.entries.get_mut(&key) {
-            Some(stats) => stats,
-            None => self.entries.entry(key).or_insert_with(|| Stats::new(self.precision)),
-        };
-        stats.count += 1;
-        stats.sent += sample.sent;
-        stats.received += sample.received;
-        stats.total_ticks += u128::from(ticks);
-        let _ = stats.times.record(ticks);
-        if !sample.ok {
-            stats.errors += 1;
-            let reason = sample.error.unwrap_or("failed");
-            let reason = reason.split('\n').next().unwrap_or(reason);
-            *stats.reasons.entry(reason.to_owned()).or_insert(0) += 1;
+        if self.retain_summary {
+            // Studio identifies each live series by parent as well as name.
+            let parent = self.window.as_ref().and(sample.parent).map(str::to_owned);
+            let key = (sample.kind, sample.name.to_owned(), parent);
+            let stats = self.entries.entry(key).or_insert_with(|| Stats::new(self.precision));
+            stats.count += 1;
+            stats.sent += sample.sent;
+            stats.received += sample.received;
+            stats.total_ticks += u128::from(ticks);
+            let _ = stats.times.record(ticks);
+            if !sample.ok {
+                stats.errors += 1;
+                let reason = sample.error.unwrap_or("failed");
+                let reason = reason.split('\n').next().unwrap_or(reason);
+                *stats.reasons.entry(reason.to_owned()).or_insert(0) += 1;
+            }
         }
         if first_request && let Some(publish) = self.on_first_request.take() {
             publish(self);
@@ -418,24 +467,27 @@ impl Recorder {
         self.interrupted += other.interrupted;
         self.request_bytes.0 += other.request_bytes.0;
         self.request_bytes.1 += other.request_bytes.1;
-        for (key, stats) in other.entries {
-            match self.entries.get_mut(&key) {
-                Some(mine) => {
-                    mine.total_ticks += stats.total_ticks;
-                    mine.count += stats.count;
-                    mine.errors += stats.errors;
-                    mine.sent += stats.sent;
-                    mine.received += stats.received;
-                    let _ = mine.times.add(&stats.times);
-                    for (reason, count) in stats.reasons {
-                        *mine.reasons.entry(reason).or_insert(0) += count;
-                    }
-                }
-                None => {
-                    self.entries.insert(key, stats);
-                }
+        merge_series(&mut self.entries, other.entries);
+    }
+
+    pub(crate) fn finish_entries(&mut self, elapsed: Duration, events: bool) -> (Entries, Option<Vec<serde_json::Value>>) {
+        let seconds = elapsed.as_secs_f64().max(0.001);
+        let mut event_rows = events.then(|| Vec::with_capacity(self.entries.len()));
+        let mut entries = Entries::new();
+        for ((kind, name, parent), stats) in std::mem::take(&mut self.entries) {
+            if let Some(rows) = &mut event_rows {
+                let mut row = stats.json(kind, &name, seconds);
+                row["parent"] = parent.into();
+                rows.push(row);
+            }
+            let key = (kind, name);
+            if let Some(previous) = entries.get_mut(&key) {
+                previous.merge(stats);
+            } else {
+                entries.insert(key, stats);
             }
         }
+        (entries, event_rows)
     }
 }
 
@@ -444,6 +496,7 @@ pub struct Summary {
     pub metrics_precision: MetricsPrecision,
     /// Per-series statistics. Empty when the database is the only metrics destination.
     pub entries: IndexMap<(Kind, String), Stats>,
+    pub(crate) event_rows: Option<Vec<serde_json::Value>>,
     pub(crate) requests: u64,
     pub(crate) errors: u64,
     pub(crate) request_bytes: (u64, u64),
@@ -466,26 +519,9 @@ impl Summary {
     /// The results as JSON, for tools and the Studio.
     pub fn to_json(&self) -> serde_json::Value {
         let seconds = self.elapsed.as_secs_f64().max(0.001);
-        let rows: Vec<serde_json::Value> = self
-            .entries
-            .iter()
-            .map(|((kind, name), stats)| {
-                let ms = |q: f64| stats.ms(stats.times.value_at_quantile(q) as f64);
-                serde_json::json!({
-                    "kind": if *kind == Kind::Transaction { "transaction" } else { "request" },
-                    "name": name,
-                    "count": stats.count,
-                    "errors": stats.errors,
-                    "avgMs": stats.mean_ms(),
-                    "p50Ms": ms(0.50),
-                    "p95Ms": ms(0.95),
-                    "p99Ms": ms(0.99),
-                    "maxMs": stats.max_ms(),
-                    "perSecond": stats.count as f64 / seconds,
-                    "reasons": stats.reasons,
-                })
-            })
-            .collect();
+        let rows = self.event_rows.clone().unwrap_or_else(|| self.entries.iter()
+            .map(|((kind, name), stats)| stats.json(*kind, name, seconds))
+            .collect());
         serde_json::json!({
             "type": "summary",
             "metricsPrecision": self.metrics_precision,
@@ -660,11 +696,13 @@ mod timing_tests {
         let scale = micros_per_tick(precision);
         assert_eq!(live_sum, durations.iter().map(|us| us / scale * scale).sum::<u64>());
         first.merge(second);
-        let stats = &first.entries[&key];
+        let elapsed = Duration::from_secs(5);
+        let (entries, event_rows) = first.finish_entries(elapsed, true);
+        let stats = &entries[&key];
         assert_eq!(stats.mean_ms(), live_sum as f64 / 4.0 / 1000.0);
         assert_eq!(stats.times.min(), 0); // no network operation must remain zero
         assert!(stats.times.value_at_quantile(0.99) * scale < 66_000); // never includes the 1s overhead
-        let summary = Summary { metrics_precision: precision, script_errors: 0, interrupted: 0, entries: first.entries, requests: 4, errors: 0, request_bytes: first.request_bytes, elapsed: Duration::from_secs(5), dropped_arrivals: 7,
+        let summary = Summary { metrics_precision: precision, script_errors: 0, interrupted: 0, entries, event_rows, requests: 4, errors: 0, request_bytes: first.request_bytes, elapsed, dropped_arrivals: 7,
             time_to_first_byte: None, startup_phases: vec![], written: None, csv_written: None };
         assert_eq!(summary.to_json()["droppedArrivals"], 7);
         let row = &summary.to_json()["rows"][0];

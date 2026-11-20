@@ -1,7 +1,8 @@
 import type { MetricsPrecision, RawRows, Tick } from "./backend.ts";
+import type { TimeRange } from "./chart-time.ts";
 
 export type Unit = "RPS" | "TPS" | "ms" | "VU" | "errors";
-export type Series = { name: string; unit: Unit; avg?: number | null; min?: number | null; max?: number | null; values: (number | null)[] };
+export type Series = { name: string; unit: Unit; color?: string; avg?: number | null; min?: number | null; max?: number | null; values: (number | null)[] };
 export const timingDigits = (precision: MetricsPrecision) => precision === "microseconds" ? 3 : 0;
 
 export function formatChartMetric(value: number | null | undefined, unit: Unit, timingDecimals: number) {
@@ -39,6 +40,29 @@ function shortFinal(tick:Tick, previous:number) {
   return tick.finished && tick.seconds - previous < 1;
 }
 
+/** Select the reporting intervals that overlap the visible range. */
+export function selectTicks(ticks: Tick[], [from, to]: TimeRange) {
+  const first = ticks.findIndex(tick => tick.seconds > from);
+  if (first < 0 || to <= from) return { start: from, ticks: [] };
+  const last = ticks.findIndex((tick, i) => i >= first && tick.seconds >= to);
+  return { start: ticks[first - 1]?.seconds ?? 0, ticks: ticks.slice(first, last < 0 ? undefined : last + 1) };
+}
+
+export function rangePercentiles(bins: Map<number, number>, count: number) {
+  const ordered = [...bins].sort(([a], [b]) => a - b);
+  if (!count || ordered.reduce((sum, [, n]) => sum + n, 0) !== count) return { p50Ms: NaN, p95Ms: NaN, p99Ms: NaN };
+  const ranks = [0.5, 0.95, 0.99].map(q => Math.ceil(q * count));
+  const values: number[] = [];
+  let seen = 0;
+  for (const [ms, n] of ordered) {
+    seen += n;
+    while (values.length < ranks.length && seen >= ranks[values.length]) values.push(ms);
+    if (values.length === ranks.length) break;
+  }
+  const [p50Ms, p95Ms, p99Ms] = values;
+  return { p50Ms, p95Ms, p99Ms };
+}
+
 export function latestRequestValues(ticks:Tick[]) {
   const last=ticks.at(-1);
   if(!last) return {rate:0,avgMs:0};
@@ -69,17 +93,18 @@ export function firstRawResponse(rows: RawRows, startMs: number): FirstResponse 
   return first;
 }
 
-export function runSeries(ticks: Tick[], granularity = 0, firstResponse: FirstResponse | null = null, precision = ticks.at(-1)?.metricsPrecision) {
+export function runSeries(ticks: Tick[], granularity = 0, firstResponse: FirstResponse | null = null, precision = ticks.at(-1)?.metricsPrecision, start = 0) {
   const timing = (ms: number) => precision === "milliseconds" ? Math.round(ms) : ms;
   const end = ticks.at(-1)?.seconds ?? 0;
   const metricNames = new Set<string>();
-  if (!granularity) for (const tick of ticks) for (const row of tick.rows) metricNames.add(row.kind+"\0"+row.name);
+  for (const tick of ticks) for (const row of tick.rows) metricNames.add(row.kind+"\0"+row.name);
   const metrics=metricNames.size;
   const target = Math.min(600,Math.max(30,Math.floor(3600 / Math.max(1,metrics))));
-  const width = granularity || granularities.find(s=>end/s<=target) || granularities.at(-1)!;
+  const autoWidth = granularities.find(s=>(end-start)/s<=target) ?? granularities.at(-1)!;
+  const width = granularity || autoWidth;
   const buckets: Bucket[] = [];
   const names = {requests:new Set<string>(), transactions:new Set<string>()};
-  let previous = 0, lastIndex = -1;
+  let previous = start, lastIndex = -1;
   for (const tick of ticks) {
     if (tick.seconds <= previous) continue;
     const index = Math.floor(previous / width);
@@ -106,7 +131,7 @@ export function runSeries(ticks: Tick[], granularity = 0, firstResponse: FirstRe
   type Group = keyof typeof names;
   const rates = (name?: string, group:Group="requests"): Series => ({
     name: name ?? "Requests per second", unit: group==="requests" ? "RPS" : "TPS",
-    avg: end ? buckets.reduce((sum,b) => sum + (name === undefined ? b.count : b[group].get(name)?.count ?? 0),0) / Math.max(1,end) : null,
+    avg: end > start ? buckets.reduce((sum,b) => sum + (name === undefined ? b.count : b[group].get(name)?.count ?? 0),0) / Math.max(1,end-start) : null,
     values: buckets.map(b => (name === undefined ? b.count : b[group].get(name)?.count ?? 0) / Math.max(1,b.end - b.start)),
   });
   const times = (name?: string, group:Group="requests"): Series => {
@@ -141,8 +166,9 @@ export function runSeries(ticks: Tick[], granularity = 0, firstResponse: FirstRe
     const value = timing(preview.ms);
     return { name: name ?? "Average response time", unit: "ms", min: value, avg: value, max: value, values: [value] };
   };
-  return { width, times: buckets.map(b => b.end), charts: [
-    { title: "RPS vs response time", times: previewTimes, series: [preview ? { ...rates(), values: [null], avg: null } : rates(), response()] },
+  const overviewRate = { ...rates(), color: "#41ae86" };
+  return { width, autoWidth, times: buckets.map(b => b.end), charts: [
+    { title: "RPS vs response time", times: previewTimes, series: [preview ? { ...overviewRate, values: [null], avg: null } : overviewRate, response()] },
     { title: "Virtual users and errors", series: [users,{name:"Failed requests",unit:"errors" as Unit,values:buckets.map(b=>b.errors)}] },
     { title: "Response time per request", times: previewTimes, series: preview ? [response(preview.name)] : requests.map(n=>times(n)) },
     { title: "RPS per request", series: requests.map(n=>rates(n)) },

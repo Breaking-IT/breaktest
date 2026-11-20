@@ -22,7 +22,7 @@
   import { undo as undoCommand, redo as redoCommand, isolateHistory } from "@codemirror/commands";
   import { Transaction } from "@codemirror/state";
   import { showRequestIds } from "./id-display";
-  import { tabIndent } from "./tab-indent";
+  import { newlineIndent, tabIndent } from "./tab-indent";
   import { switchFile } from "./editor-files";
 
   // `project` (optional) lets the language service see the other files of a project.
@@ -109,6 +109,7 @@
           assist.of(assistFor()),
           indentUnit.of("  "), idPreference.of(showRequestIds.of(idsShown)),
           Prec.lowest(keymap.of([tabIndent])),
+          Prec.high(keymap.of([newlineIndent])),
           theme,
           syntaxHighlighting(colours),
           readOnly.of(EditorState.readOnly.of(false)),

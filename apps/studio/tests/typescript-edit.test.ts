@@ -336,10 +336,26 @@ test("controller fields preserve code outside the header, validation rules use t
 
 test("explorer sampler and controller actions insert selectable steps in flows and parallel branches", () => {
   for (const container of ["Shop", "Parallel"]) {
-    for (const kind of ["dummy", "repeat", "while", "forEach", "if", "retry", "background", "log", "set", "chance", "try", "scope", "stop"]) {
+    for (const kind of ["dummy", "repeat", "while", "forEach", "if", "retry", "background", "log", "set", "chance", "try", "stop"]) {
       const edit = addTypeScriptStep(source, source, pick(source, container), kind, "inside");
       clean(edit.text);
       assert.ok(nodeFrom(typescriptOutline(edit.text).outline, "", edit.at, edit.kind), container + ": " + kind);
+    }
+  }
+});
+
+test("controllers put the cursor on an indented line in their body", () => {
+  for (const [container, start] of [["Shop", "await "], ["Parallel", "() => "]]) {
+    const edit = addTypeScriptStep(source, source, pick(source, container), "background", "inside");
+    const indent = edit.text.slice(edit.text.lastIndexOf("\n", edit.at) + 1, edit.at);
+    assert.match(indent, /^ +$/);
+    assert.equal(edit.text.slice(edit.at, edit.cursor), `${start}vu.background({ key: "poll", onIterationEnd: "stop" }, async (vu) => {\n${indent}    `);
+    assert.ok(edit.text.slice(edit.cursor).startsWith(`\n${indent}})`));
+    clean(edit.text);
+    for (const kind of ["transaction", "repeat", "while", "forEach", "if", "chance", "parallel", "retry", "try"]) {
+      const controller = addTypeScriptStep(source, source, pick(source, container), kind, "inside");
+      assert.match(controller.text.slice(controller.text.lastIndexOf("\n", controller.cursor - 1) + 1, controller.cursor), /^ +$/, kind);
+      assert.equal(controller.text[controller.cursor], "\n", kind);
     }
   }
 });

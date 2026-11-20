@@ -9,7 +9,7 @@ import { replaceAll, search, SearchQuery, getSearchQuery, setSearchQuery } from 
 import * as cmd from "@codemirror/commands";
 import { idDisplay, scannedIds } from "../src/lib/id-display.ts";
 import { requestIds } from "../src/lib/request-ids.ts";
-import { tabIndent } from "../src/lib/tab-indent.ts";
+import { newlineIndent, tabIndent } from "../src/lib/tab-indent.ts";
 
 const fixture = [
   "async function run(vu, bg) {",
@@ -97,6 +97,18 @@ test("only standalone literal request ids are hidden, atomic and excluded from f
   view.dispatch({ selection: { anchor: at } });
   assert.ok(!hidden(view).some(([a, b]) => a <= at && at < b));
   assert.ok(!getSearchQuery(view.state).getCursor(view.state).next().done);
+});
+
+test("editing keeps untouched request ID lines hidden until the next scan", () => {
+  const view = editor(true);
+  refresh(view);
+  const before = hidden(view);
+  view.dispatch({ changes: { from: 0, insert: "// typing\n" } });
+  assert.deepEqual(hidden(view), before.map(([a, b]) => [a + 10, b + 10]));
+
+  const request = view.state.doc.toString().indexOf('"/b"');
+  view.dispatch({ changes: { from: request + 2, to: request + 3, insert: "renamed" } });
+  assert.deepEqual(hidden(view).map(([a, b]) => view.state.sliceDoc(a, b).trim()), ['id: "a",', 'id: "c"']);
 });
 
 test("seeded edit sequences preserve request identity, parse and match plain CodeMirror", () => {
@@ -227,6 +239,21 @@ test("Tab inserts two spaces at the caret, indents selections and Shift-Tab outd
   assert.equal(v.state.doc.toString(), "  a  b\n  cd");
   tabIndent.shift!(v);
   assert.equal(v.state.doc.toString(), "a  b\ncd");
+});
+
+test("Enter keeps the current line's indent and indents further inside an opening block", () => {
+  const source = "async function run() {\n    await work();\n}";
+  const view = editor(false, source);
+  view.dispatch({ selection: { anchor: source.indexOf(";") + 1 } });
+  newlineIndent.run!(view);
+  assert.equal(view.state.doc.toString(), "async function run() {\n    await work();\n    \n}");
+  assert.equal(view.state.doc.line(3).to, view.state.selection.main.head);
+
+  const empty = editor(false, "if (ready) {}");
+  empty.dispatch({ selection: { anchor: 12 } });
+  assert.ok(forceParsing(empty, empty.state.doc.length, Infinity));
+  newlineIndent.run!(empty);
+  assert.equal(empty.state.doc.toString(), "if (ready) {\n  \n}");
 });
 
 test("replace all changes visible matches only", () => {
