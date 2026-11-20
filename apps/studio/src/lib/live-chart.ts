@@ -21,7 +21,7 @@ function include(stat: Count, row: Tick["rows"][number]) {
   stat.min = Math.min(stat.min, row.minMs ?? NaN);
   stat.max = Math.max(stat.max, row.maxMs);
 }
-type Bucket = Count & { errors:number; end: number; start: number; users: number; requests: Map<string, Count>; transactions: Map<string, Count> };
+type Bucket = Count & { errors:number; end: number; start: number; users: number; requests: Map<string, Count>; transactions: Map<string, Count>; custom: Map<string, Count> };
 
 export function niceStep(value: number) {
   if (value <= 0) return 1;
@@ -78,28 +78,28 @@ export function runSeries(ticks: Tick[], granularity = 0, firstResponse: FirstRe
   const target = Math.min(600,Math.max(30,Math.floor(3600 / Math.max(1,metrics))));
   const width = granularity || granularities.find(s=>end/s<=target) || granularities.at(-1)!;
   const buckets: Bucket[] = [];
-  const names = {requests:new Set<string>(), transactions:new Set<string>()};
+  const names = {requests:new Set<string>(), transactions:new Set<string>(), custom:new Set<string>()};
   let previous = 0, lastIndex = -1;
   for (const tick of ticks) {
     if (tick.seconds <= previous) continue;
     const index = Math.floor(previous / width);
     let b = buckets.at(-1);
     if (!b || (index !== lastIndex && !shortFinal(tick,previous))) {
-      b = { errors:0, start: previous, end: tick.seconds, users: tick.users, requests: new Map(), transactions:new Map(), ...empty() };
+      b = { errors:0, start: previous, end: tick.seconds, users: tick.users, requests: new Map(), transactions:new Map(), custom:new Map(), ...empty() };
       buckets.push(b);
       lastIndex = index;
     }
     previous = b.end = tick.seconds;
     b.users = tick.users;
     for (const row of tick.rows) {
-      if (row.kind !== "request" && row.kind !== "transaction") continue;
-      const group = row.kind === "request" ? "requests" : "transactions";
+      if (row.kind !== "request" && row.kind !== "transaction" && row.kind !== "custom") continue;
+      const group = row.kind === "request" ? "requests" : row.kind === "custom" ? "custom" : "transactions";
       names[group].add(row.name);
       const stat = b[group].get(row.name) ?? empty();
       include(stat, row);
       b[group].set(row.name, stat);
-      if (group === "transactions") continue;
-      b.errors += row.errors;
+      if (group !== "transactions") b.errors += row.errors;
+      if (group !== "requests") continue;
       include(b, row);
     }
   }
@@ -143,10 +143,11 @@ export function runSeries(ticks: Tick[], granularity = 0, firstResponse: FirstRe
   };
   return { width, times: buckets.map(b => b.end), charts: [
     { title: "RPS vs response time", times: previewTimes, series: [preview ? { ...rates(), values: [null], avg: null } : rates(), response()] },
-    { title: "Virtual users and errors", series: [users,{name:"Failed requests",unit:"errors" as Unit,values:buckets.map(b=>b.errors)}] },
+    { title: "Virtual users and errors", series: [users,{name:"Failed samples",unit:"errors" as Unit,values:buckets.map(b=>b.errors)}] },
     { title: "Response time per request", times: previewTimes, series: preview ? [response(preview.name)] : requests.map(n=>times(n)) },
     { title: "RPS per request", series: requests.map(n=>rates(n)) },
     { title: "Duration per transaction", series: transactions.map(n=>times(n,"transactions")) },
     { title: "TPS per transaction", series: transactions.map(n=>rates(n,"transactions")) },
+    ...(names.custom.size ? [{ title: "Custom sample response time", series: [...names.custom].sort().map(n => times(n, "custom")) }] : []),
   ] };
 }

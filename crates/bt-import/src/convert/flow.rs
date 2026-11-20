@@ -902,18 +902,14 @@ impl Converter<'_> {
             .unwrap_or("200")
             .parse::<u16>();
         let millis = element.given("RESPONSE_TIME").unwrap_or("0").parse::<u64>();
-        match (status, millis) {
-            (Ok(status), Ok(ms)) => {
-                self.record(element,Outcome::Review("dummy body/status/elapsed time converted; verify plugin success flag and latency/request-data semantics".into()));
-                vec![
-                    json!({"dummy":{"name":text(&element.name),"status":status,"body":text(element.text("RESPONSE_DATA")),"latency":format!("{ms}ms")}}),
-                ]
+        let successful = element.given("SUCCESFULL").or_else(|| element.given("SUCCESSFUL")).map(str::parse::<bool>).transpose();
+        match (status, millis, successful) {
+            (Ok(status), Ok(ms), Ok(flag)) if (100..=599).contains(&status) && ms <= i32::MAX as u64 => {
+                self.record(element, Outcome::Review("Recorded the configured response time and status with vu.sample(). Add vu.sleep() explicitly if pacing is needed. Simulated response data is omitted.".into()));
+                vec![json!({"recordSample":{"name":text(&element.name),"status":status,"successful":flag.unwrap_or(status < 400),"responseTimeMs":ms}})]
             }
             _ => {
-                self.record(
-                    element,
-                    Outcome::Review("computed dummy status/time is not converted".into()),
-                );
+                self.record(element, Outcome::Review("computed or invalid sample status, success or response time needs manual translation".into()));
                 vec![self.not_converted(element)]
             }
         }

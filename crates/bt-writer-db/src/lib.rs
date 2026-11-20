@@ -196,6 +196,15 @@ impl Rows {
     /// request_size, response_size, response_code, connect, latency, response_time.
     pub fn request(&mut self, row: &RequestRow, error: Option<&ErrorDetail>) {
         let time = self.time(row.end);
+        self.request_at(time, row, error);
+    }
+
+    /// A script may report its sample after later HTTP requests have completed.
+    pub fn custom_metric(&mut self, row: &RequestRow, error: Option<&ErrorDetail>) {
+        self.request_at(self.precision.time(row.end), row, error);
+    }
+
+    fn request_at(&mut self, time: i64, row: &RequestRow, error: Option<&ErrorDetail>) {
         let out = &mut self.requests;
         out.extend_from_slice(&12i16.to_be_bytes());
         int64(out, time);
@@ -656,6 +665,12 @@ impl Writer {
     }
 
     pub fn start_with_precision(config: Config, workers: usize, stop: Arc<AtomicBool>, precision: TimestampPrecision) -> Result<Writer, String> {
+        Self::start_for_run(config, workers, stop, precision, false)
+    }
+
+    /// Backdated samples can arrive until the last worker finishes. Send batches as usual,
+    /// but only promise a complete time range once all workers have handed over their rows.
+    pub fn start_for_run(config: Config, workers: usize, stop: Arc<AtomicBool>, precision: TimestampPrecision, backdated_samples: bool) -> Result<Writer, String> {
         let state = Arc::new(State::new(stop, config.queue_bytes));
         let mut lanes = Vec::new();
         for token in lane_tokens(&config.token)? {
@@ -669,7 +684,7 @@ impl Writer {
         let handle = std::thread::Builder::new()
             .name("bt-db-writer".into())
             .spawn(move || {
-                let result = pump(&mut lanes, receiver, workers, &state);
+                let result = pump(&mut lanes, receiver, workers, &state, backdated_samples);
                 if let Err(message) = &result {
                     state.fail(message);
                 }
@@ -719,7 +734,7 @@ fn flush(lanes: &mut [Lane], next: &mut usize, parts: Vec<Part>, watermark: Opti
     })
 }
 
-fn pump(lanes: &mut [Lane], receiver: Receiver<Message>, workers: usize, state: &State) -> Result<Totals, String> {
+fn pump(lanes: &mut [Lane], receiver: Receiver<Message>, workers: usize, state: &State, backdated_samples: bool) -> Result<Totals, String> {
     let mut next_lane = 0;
     let mut buffered = 0;
     let mut request_rows = 0;
@@ -779,7 +794,7 @@ fn pump(lanes: &mut [Lane], receiver: Receiver<Message>, workers: usize, state: 
         // Complete up to the earliest promise of the workers still running. At the very end
         // everything is complete up to now.
         let running: Vec<Option<i64>> = promised.iter().zip(&finished).filter(|(_, done)| !**done).map(|(p, _)| *p).collect();
-        let watermark = if !open || running.is_empty() { Some(lanes[0].precision.time(SystemTime::now())) } else { running.into_iter().min().flatten() };
+        let watermark = if !open || running.is_empty() { Some(lanes[0].precision.time(SystemTime::now())) } else if backdated_samples { None } else { running.into_iter().min().flatten() };
         let mut runtime = Vec::new();
         if last_runtime_sample.is_none_or(|t: Instant| t.elapsed() >= Duration::from_secs(1)) {
             let time = lanes[0].precision.time(SystemTime::now()).max(lanes[0].watermark);
@@ -993,7 +1008,7 @@ mod tests {
         sender.send(users()).unwrap();
         assert!(sender.send(users()).is_err());
         assert!(stop.load(Ordering::Relaxed));
-        assert!(pump(&mut [], receiver, 0, &state).is_err());
+        assert!(pump(&mut [], receiver, 0, &state, false).is_err());
     }
 
     #[test]

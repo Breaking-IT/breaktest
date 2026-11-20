@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { toggleTypeScriptStep, typescriptOutline, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, moveTypeScriptStep, extractTypeScriptTransaction, nodeFrom, nodeNear } from "../src/lib/typescript-plan.ts";
+import { controlFields, editControlField, toggleTypeScriptStep, typescriptOutline, removeTypeScriptStep, duplicateTypeScriptStep, addTypeScriptStep, moveTypeScriptStep, extractTypeScriptTransaction, nodeFrom, nodeNear } from "../src/lib/typescript-plan.ts";
 import { accepts, canRemove, canDuplicate, canInsert, movable } from "../src/lib/outline-rules.ts";
 
 const source = `import { flow } from "breaktest";
@@ -336,10 +336,80 @@ test("controller fields preserve code outside the header, validation rules use t
 
 test("explorer sampler and controller actions insert selectable steps in flows and parallel branches", () => {
   for (const container of ["Shop", "Parallel"]) {
-    for (const kind of ["dummy", "repeat", "while", "forEach", "if", "retry", "background", "log", "set", "chance", "try", "scope", "stop"]) {
+    for (const kind of ["custom", "repeat", "while", "forEach", "if", "retry", "background", "log", "set", "chance", "try", "scope", "stop"]) {
       const edit = addTypeScriptStep(source, source, pick(source, container), kind, "inside");
       clean(edit.text);
       assert.ok(nodeFrom(typescriptOutline(edit.text).outline, "", edit.at, edit.kind), container + ": " + kind);
     }
   }
+});
+
+test("a custom metric supports a zero duration and an optional completion timestamp", () => {
+  let {text} = addTypeScriptStep(source, source, pick(source, "Checkout"), "custom", "inside");
+  const edit = (name:string, value:string) => { text = editControlField(text, pick(text, "Custom sampler"), name, value); };
+  edit("Response time (ms)", "2.75");
+  edit("Timestamp (Unix ms)", "0");
+  assert.ok(text.includes('vu.sample("Custom sampler", 2.75, { timestamp: 0 })'));
+  edit("Timestamp (Unix ms)", "");
+  edit("Response time (ms)", "0");
+  edit("Name", "Parse cart");
+  assert.ok(text.includes('vu.sample("Parse cart", 0, { timestamp: undefined })'));
+  clean(text);
+});
+
+test("custom metric fields preserve options when setting and clearing positional success", () => {
+  let {text} = addTypeScriptStep(source, source, pick(source, "Checkout"), "custom", "inside");
+  const edit = (key:string, value:string) => { text = editControlField(text, pick(text, "Custom sampler"), key, value); };
+  edit("Timestamp (Unix ms)", "100");
+  edit("Successful", "false");
+  edit("Status code", "503");
+  edit("Error message", "Unavailable");
+  assert.match(text, /0, false, \{ timestamp: 100, status: 503, error: "Unavailable"/);
+  edit("Successful", "");
+  assert.match(text, /0, undefined, \{ timestamp: 100/);
+  assert.throws(() => edit("Sent bytes", "0.5"));
+  clean(text);
+});
+
+test("counted loops edit the bound and rename only references to their index", () => {
+  let code = `export default flow({}, async vu => {
+    for (let i = 0; i < 100; i++) {
+      const entry = {i}; await vu.get(String(i) + entry.i);
+      { const i = 9; log.info(i); }
+    }
+  });`;
+  const loop = () => nodes(code).find(n => n.kind === "repeat");
+  const edit = (field:string, value:string) => { code = editControlField(code,loop(),field,value); };
+  assert.deepEqual(controlFields(code,loop()).map(f=>f.name), ["Repetition","Loop count","Index variable"]);
+  edit("Loop count","0");
+  assert.throws(() => edit("Loop count","2.5"));
+  assert.throws(() => edit("Index variable","entry"));
+  edit("Index variable","index");
+  assert.match(code,/let index = 0; index < 0; index\+\+/);
+  assert.match(code,/\{i: index\}/);
+  assert.match(code,/String\(index\) \+ entry\.i/);
+  assert.ok(code.includes("{ const i = 9; log.info(i); }"));
+  edit("Repetition","Unlimited");
+  assert.ok(!controlFields(code,loop()).some(f=>f.name==="Loop count"));
+  assert.match(code,/let index = 0;\s*; index\+\+/);
+  edit("Repetition","Counted");
+  edit("Loop count","15");
+  assert.match(code,/index < 15/);
+  clean(code);
+});
+
+test("custom for loops stay in the code editor", () => {
+  for (const header of ["let i=1;i<3;i++","let i=0;i<limit;i++","let i=0;i<3;i+=2","let i=0,j=0;i<3;i++","const item of items"]) {
+    const code = `export default flow({},async vu=>{for (${header}) { await vu.get("/"); }});`;
+    assert.deepEqual(controlFields(code,nodes(code).find(n=>n.kind==="repeat")),[]);
+  }
+});
+
+test("background lifecycle fields edit their own arguments", () => {
+  let code = 'export default flow({},async vu=>{await vu.background({key:"poll"},async vu=>{});});';
+  const row = (kind:string) => nodes(code).find(n=>n.kind===kind);
+  code = editControlField(code,row("background"),"onTestEnd","cancel");
+  code = editControlField(code,row("background"),"onError","stop");
+  assert.ok(code.includes('{key:"poll", onTestEnd: "cancel", onError: "stop"}'));
+  clean(code);
 });

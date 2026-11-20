@@ -1147,7 +1147,7 @@
   const runMenu = menuDispatcher({
     "enable-editor-support": enableEditorSupport, "new-project": newPlan, "new-single-file": newSingleFilePlan, "open-project": openFolder, "open-plan": open, "close-project": closeProject,
     "import-har": () => (importing = true), "import-jmx": importJmx, save: saveCurrent, "save-all": save, "export-pack": () => { if (plan) exportOpen = true; },
-    "find-replace": findInCode, palette: () => (palette = true),
+    "studio-settings": openSettings, "find-replace": findInCode, palette: () => (palette = true),
     "toggle-mode": () => (view = view === "code" ? "ui" : "code"), "toggle-chat": () => (assistantOpen = !assistantOpen), "next-problem": nextProblem,
     "theme-system": () => (theme = "system"), "theme-light": () => (theme = "light"), "theme-dark": () => (theme = "dark"),
     validate: () => start(true), run: runPressed, stop, "csv-results": chooseCsv,
@@ -1753,6 +1753,7 @@
     { id: "run", title: "Run", hint: "start the load of a test", keys: `${mod}R`, run: runPressed },
     { id: "stop", title: "Stop", keys: `${mod}.`, run: stop },
     { id: "save", title: "Save", hint: "the file in the editor", keys: `${mod}S`, run: saveCurrent },
+    { id: "studio-settings", title: "Studio settings…", run: openSettings },
     { id: "open", title: "Open plan…", keys: `${mod}O`, run: open },
     { id: "open-folder", title: "Open project folder…", hint: "a folder with breaktest.config.ts", run: openFolder },
     ...(plan ? [{ id: "enable-editor-support", title: "Enable editor support", hint: "TypeScript declarations for Cursor and other editors", run: enableEditorSupport }] : []),
@@ -1907,7 +1908,6 @@
         </div>
       {/if}
     {/if}
-    <button class="ghost" onclick={openSettings}>Settings</button>
     <button class="ghost" onclick={() => (palette = true)} title="Command palette"><kbd>{mod}K</kbd></button>
   </header>
 

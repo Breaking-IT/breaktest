@@ -75,7 +75,14 @@ fn a_run_arrives_complete_in_breaktest_db() {
     let main = common::flow_on_error(
         "continue",
         r#"
+        if (vu.vars.firstTimestamp === undefined) vu.vars.firstTimestamp = Date.now();
         await vu.transaction('Visit', async () => {
+            if (!vu.vars.reportedFailure) {
+                vu.sample("Rejected item", 21, false, {status:422, error:"Missing ID",
+                    latencyMs:8, connectMs:2, sentBytes:4, receivedBytes:7});
+                vu.vars.reportedFailure = "yes";
+            }
+            vu.sample("Script timing", 12.5, Number(vu.vars.firstTimestamp));
             await vu.get('/api/home', {name: 'Home'});
             await vu.get('/api/categories', {name: 'Categories'});
             await vu.get('/api/products', {name: 'Products'});
@@ -99,13 +106,16 @@ fn a_run_arrives_complete_in_breaktest_db() {
     let summary = bt_engine::run(program, &Options { test: Some("test".into()), workers: Some(3), insecure: false, validate: false, quiet: true, writer: Some(writer), events: false, csv: None, stop: None }).unwrap();
 
     let totals = summary.written.clone().expect("writer was on").expect("everything was written");
-    assert_eq!(totals.request_rows, summary.requests(), "{summary}");
+    let custom = summary.entries[&(Kind::Custom, "Script timing".to_owned())].count;
+    let rejected = summary.entries[&(Kind::Custom, "Rejected item".into())].errors;
+    assert_eq!(rejected, 20);
+    assert_eq!(totals.request_rows, summary.requests() + custom + rejected, "{summary}");
     assert!(summary.requests() > 1000, "{summary}");
     // The deadline can interrupt a VU partway through its five-request iteration.
     let expected_errors: u64 = ["Missing", "Wrong"].iter()
         .map(|name| summary.entries[&(Kind::Request, (*name).to_owned())].count)
         .sum();
-    assert_eq!(summary.errors(), expected_errors, "{summary}");
+    assert_eq!(summary.errors(), expected_errors + rejected, "{summary}");
 
     // Read it back: every second complete, the source finished, the same counts.
     let snapshot = post(&format!("{url}/runs/{run_id}/snapshot"), &admin, "{}");
@@ -116,16 +126,30 @@ fn a_run_arrives_complete_in_breaktest_db() {
     assert!(snapshot["buckets"].as_array().unwrap().iter().all(|b| b["complete"] == true));
     let rows = snapshot["rows"].as_array().unwrap();
     let sum = |kind: u64, field: &str| rows.iter().filter(|r| r["kind"] == kind).map(|r| r[field].as_u64().unwrap_or(0)).sum::<u64>();
-    assert_eq!(sum(0, "count"), summary.requests(), "requests in the store");
+    assert_eq!(sum(0, "count"), summary.requests() + custom + rejected, "requests in the store");
     assert_eq!(sum(0, "errors"), summary.errors(), "failed requests in the store");
     let visits = summary.entries.get(&(Kind::Transaction, "Visit".to_owned())).unwrap().count;
     let window = format!(r#""start_us":0,"end_us":{},"limit":100000"#, i64::MAX / 2);
     let transactions = post(&format!("{url}/runs/{run_id}/query"), &admin, &format!(r#"{{"table":"transactions",{window}}}"#));
+
+    let requests = post(&format!("{url}/runs/{run_id}/query"), &admin, &format!(r#"{{"table":"requests_raw",{window}}}"#));
+    let rejected_row = requests["rows"].as_array().unwrap().iter().find(|r| r[4] == "Rejected item").unwrap();
+    assert_eq!(rejected_row[3], "Visit");
+    assert_eq!(&rejected_row.as_array().unwrap()[5..12], serde_json::json!([false,4,7,"422",2,8,21]).as_array().unwrap());
+    assert_eq!(summary.entries[&(Kind::Transaction, "Visit".into())].errors, rejected);
+    let custom_rows: Vec<_> = requests["rows"].as_array().unwrap().iter().filter(|r| r[4] == "Script timing").collect();
+    assert!(custom > 20, "each VU reports its original timestamp over multiple iterations");
+    assert_eq!(custom_rows.len() as u64, custom);
+    let timestamps: std::collections::HashSet<_> = custom_rows.iter().map(|row| row[0].to_string()).collect();
+    assert!(timestamps.len() <= 20, "stored completion times must match each VU's first observation");
+    assert!(custom_rows.iter().all(|row| row[3] == "Visit" && row[8] == "CUSTOM" && row[11] == 12));
     assert_eq!(transactions["rows"].as_array().map(Vec::len), Some(visits as usize), "transactions in the store: {}", transactions.to_string().chars().take(400).collect::<String>());
     // A failed request is stored with what was sent and received.
     let errors = post(&format!("{url}/runs/{run_id}/query"), &admin, &format!(r#"{{"table":"requests_error",{window}}}"#));
     let rows = errors["rows"].as_array().unwrap();
     assert_eq!(rows.len() as u64, summary.errors());
+    let rejected_detail = rows.iter().find(|r| r[5] == "Rejected item").unwrap();
+    assert_eq!(rejected_detail[11], "Missing ID");
     let missing = rows.iter().find(|r| r[5] == "Missing").unwrap();
     assert!(missing[12].as_str().unwrap().to_ascii_lowercase().contains("host:"));
     assert!(missing[14].as_str().unwrap().contains("not found"), "status-only failure captures its body");

@@ -38,7 +38,7 @@
     return { ...section, nodes: items, count: section.id === "shared" ? items.reduce((n, g) => n + g.children.length, 0) : items.length };
   }).filter(section => section.count || (nodes.length && section.id !== "files")));
   const stepGroups = [
-    { title: "Samplers", items: [["request", "HTTP request"], ["dummy", "Dummy sampler"]] },
+    { title: "Samplers", items: [["request", "HTTP request"], ["custom", "Custom sampler"]] },
     { title: "Controllers", items: [["transaction", "Transaction"], ["repeat", "Loop"], ["while", "While loop"], ["forEach", "For each"], ["if", "If condition"], ["chance", "Random condition"], ["parallel", "Parallel"], ["retry", "Retry"], ["background", "Background task"], ["scope", "Scope"], ["try", "Try / catch"]] },
     { title: "Actions", items: [["think", "Sleep"], ["set", "Set variable"], ["log", "Log message"], ["stop", "Stop iteration"]] },
   ];
@@ -307,7 +307,7 @@
     file: "▫",
     folder: "▸",
     profile: "●",
-    request: "→", dummy: "◇",
+    request: "→", custom: "◇",
     transaction: "▣",
     parallel: "⇉",
     background: "⇢",

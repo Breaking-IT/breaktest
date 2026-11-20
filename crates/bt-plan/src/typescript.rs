@@ -802,7 +802,7 @@ impl<'a> Visit<'a> for Scan<'_> {
                                 let Some(oxc_ast::ast::Expression::CallExpression(request)) = element.as_expression() else { continue };
                                 let oxc_ast::ast::Expression::StaticMemberExpression(callee) = &request.callee else { continue };
                                 if self.receivers.is_vu(&callee.object)
-                                    && (callee.property.name == "dummy" || REQUEST_METHODS.contains(&callee.property.name.as_str()))
+                                    && REQUEST_METHODS.contains(&callee.property.name.as_str())
                                 {
                                     self.edits.push((request.span.start as usize, "() => ".into()));
                                 }

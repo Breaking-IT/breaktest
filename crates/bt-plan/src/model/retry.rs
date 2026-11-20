@@ -3,7 +3,7 @@
 use super::*;
 
 /// Run the steps again when one of them fails, up to `times` more attempts. An attempt ends at
-/// its first failure: a request, sample, dummy or script step that fails, whatever the
+/// its first failure: a request, sample or script step that fails, whatever the
 /// workload's `onError` says. After the last failed attempt the workload's `onError` applies.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

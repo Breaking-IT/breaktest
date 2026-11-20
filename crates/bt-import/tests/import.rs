@@ -476,3 +476,16 @@ fn walk(dir: &Path) -> Vec<std::path::PathBuf> {
     }
     out
 }
+
+#[test]
+fn imported_dummy_records_the_configured_measurement_without_sleeping() {
+    let xml = r#"<jmeterTestPlan><hashTree><TestPlan testclass="TestPlan" testname="Offline"/><hashTree>
+<ThreadGroup testclass="ThreadGroup" testname="Users"/><hashTree>
+<kg.apc.jmeter.samplers.DummySampler testclass="kg.apc.jmeter.samplers.DummySampler" testname="Synthetic">
+<boolProp name="SUCCESFULL">false</boolProp><stringProp name="RESPONSE_CODE">200</stringProp><stringProp name="RESPONSE_TIME">250</stringProp>
+</kg.apc.jmeter.samplers.DummySampler><hashTree/></hashTree></hashTree></hashTree></jmeterTestPlan>"#;
+    let imported = bt_import::convert(&bt_import::jmx::read_bytes(xml.as_bytes()).unwrap(), None, "Offline");
+    let source = bt_recorder::typescript::emit_project(&imported.plan, &Default::default()).unwrap().source;
+    assert!(source.contains(r#"vu.sample("Synthetic", 250, false, { status: 200 });"#), "{source}");
+    assert!(!source.contains("vu.sleep("));
+}

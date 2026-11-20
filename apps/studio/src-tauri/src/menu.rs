@@ -82,7 +82,9 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     let import = items(app, IMPORT, &mut all)?;
     let save = items(app, SAVE, &mut all)?;
     let export = items(app, EXPORT, &mut all)?;
-    let mut file = SubmenuBuilder::new(app, "File").items(&refs(&file_items)).item(&recent).items(&refs(&close)).item(&separator()?).items(&refs(&import)).item(&separator()?).items(&refs(&save)).item(&separator()?).items(&refs(&export));
+    let settings = items(app, &[("studio-settings", "Studio Settings…", None)], &mut all)?;
+    let mut file = SubmenuBuilder::new(app, "File").items(&refs(&file_items)).item(&recent).items(&refs(&close)).item(&separator()?).items(&refs(&import)).item(&separator()?).items(&refs(&save)).item(&separator()?).items(&refs(&export))
+        .item(&separator()?).items(&refs(&settings));
     if !cfg!(target_os = "macos") {
         file = file.item(&separator()?).item(&PredefinedMenuItem::quit(app, Some("Exit"))?);
     }
