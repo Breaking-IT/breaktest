@@ -480,3 +480,53 @@ fn vars_declaration_of_the_shared_project_matches_studio() {
     let expected = std::fs::read_to_string(root.join("expected-vars.d.ts")).unwrap();
     assert_eq!(bt_plan::typescript::vars_declaration_of(&root), expected);
 }
+
+#[test]
+fn only_unobserved_udp_bodies_get_the_discard_hint() {
+    let f = Fixture::new();
+    f.write("breaktest.config.ts", r#"import {flow} from 'breaktest';
+export default flow({}, async vu => {
+  await vu.udpSend({payload:"unused"});
+  const size = (await vu.udpReceive({socketId:"meta"})).size;
+  const local = await vu.udpReceive({socketId:"local"});
+  if (local.ok) console.log(local.size);
+  const body = (await vu.udpReceive({socketId:"read"})).takeBytes();
+  const escaped = await vu.udpReceive({socketId:"escaped"});
+  const keyed = await vu.udpReceive({socketId:"keyed"});
+  return [size,body,escaped,keyed["size"]];
+});
+export const probe = flow({}, async vu => {
+  const dynamic = await vu.udpReceive({socketId:"eval"});
+  return eval("dynamic.bytes()");
+});"#);
+    let project = typescript::prepare(&f.0).unwrap();
+    let code = &project.files[0].code;
+    assert_eq!(code.matches("}, \"metadata\")").count(), 3, "{code}");
+    assert!(code.contains("\"read\" })") && code.contains("\"escaped\" })"), "{code}");
+}
+
+#[test]
+fn udp_transfers_only_a_proven_one_time_bytes_read() {
+    let f = Fixture::new();
+    f.write("breaktest.config.ts", r#"import {flow} from 'breaktest';
+export default flow({}, async vu => {
+  const once = await vu.udpSend({payload:"one"});
+  const unique = once.bytes();
+  console.log(once.size, unique);
+  const twice = await vu.udpReceive({socketId:"two"});
+  const a = twice.bytes(), b = twice.bytes();
+  const looped = await vu.udpReceive({socketId:"loop"});
+  for (let i=0;i<2;i++) { const c = looped.bytes(); }
+  const alias = await vu.udpReceive({socketId:"alias"});
+  const d = alias.bytes(); useElsewhere(alias);
+  const callback = await vu.udpReceive({socketId:"callback"});
+  const read = () => { const e = callback.bytes(); return e; };
+  const ordinary = {udpSend: async () => ({bytes: () => 1})};
+  const mock = await ordinary.udpSend(); const custom = mock.bytes();
+});"#);
+    let project = typescript::prepare(&f.0).unwrap();
+    let code = &project.files[0].code;
+    assert!(code.contains("\"one\" }, \"readOnce\")"), "{code}");
+    assert_eq!(code.matches("\"readOnce\"").count(), 1, "{code}");
+    assert_eq!(code.matches(".bytes()").count(), 7, "{code}");
+}

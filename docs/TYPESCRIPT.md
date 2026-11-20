@@ -348,6 +348,30 @@ export default flow({ name: "After" }, async (vu) => {
 });
 ```
 
+### UDP Send and UDP Receive
+
+Both samplers record request samples under the current transaction. Add them from **Samplers** in Studio or call them directly in a flow.
+
+```ts
+await vu.udpSend({
+  name: "Subscribe", host: "127.0.0.1", port: 9000, socketId: "feed",
+  payload: "subscribe", waitForResponse: false, bindAddress: "127.0.0.1",
+});
+// The peer can send this at any time after the subscription.
+const update = await vu.udpReceive({
+  name: "First update", socketId: "feed", match: new Uint8Array([0xab, 0x01]),
+  timeout: "5s", failOnTimeout: true, closeSocket: true,
+});
+const packet = update.takeBytes();
+```
+
+- **Sending** accepts a hostname or IP and port. A hostname with several addresses starts at the first. While that address refuses datagrams and has never answered, the next operation with exclusive use of the socket tries the next address. This includes a send-only operation on an idle socket. A send that retries on the new address counts the bytes written to both addresses. If switching addresses fails, an ephemeral-port socket keeps its original endpoint. A fixed-port socket must release its port before rebinding. If that rebind fails or is cancelled, supply the host and port again on the next send to reopen the ID. Datagrams sent before the move are lost, so prefer an IP address when only one address family is served. Strings encode as UTF-8. An `ArrayBuffer`, typed array, or `DataView` supplies the exact bytes of the buffer or view. Hex byte literals work directly, as in the matcher above.
+- **Sockets** belong to one VU across setup, iterations and teardown. Later sends can reuse just the ID. Repeating endpoint or bind settings checks them against the open socket. Each socket serves one receive at a time. A send with `waitForResponse: false` can write to an already-open socket while a receiver waits. Unnamed sends use a fresh socket. Set `bindAddress` to a local IP and optionally `bindPort` to choose the source port. The default bind uses a wildcard address and an ephemeral port. A VU can have up to 64 named sockets open or opening at once. Closing a socket, or cancelling or failing an open, releases its slot.
+- **Waiting** defaults to one reply within 60 seconds. One deadline covers waiting for the socket, opening or switching addresses, writing the datagram, and receiving the reply. Set `waitForResponse: false` to return after the send. Use `udpReceive` on an open ID to time a later response separately. Either sampler accepts `match` as text or bytes. Each nonmatching datagram is discarded and the same deadline continues. The returned body contains the entire matching datagram, readable with `.bytes()` or `.text()`.
+- **Response bodies** default to `response: "keep"`. Use `response: "discard"` when you need only the match, size, status or duration. Both UDP samplers still match the full datagram and record its byte count. Studio and the CLI also skip retaining an unused body when the compiler can prove a direct call or local constant only uses metadata. An explicit `"keep"` overrides that optimization. For a local result with a single `const bytes = reply.bytes()` read in the same block, the compiler can transfer the buffer automatically when all other uses are metadata. To parse a kept packet once, use `const bytes = reply.takeBytes()`. This moves its storage into a mutable `Uint8Array` and releases the response body. Use `bytes()` for repeatable, independent copies.
+- **Results** use status 200 for a received datagram, including an empty datagram. A send-only operation or optional receive timeout returns 204. A send awaiting a reply or a receiver with `failOnTimeout: true` records a timeout as a failed sample with status 408. A port, bind address or timeout that cannot be used fails the sample with the offending value. A send that waits for a reply fails at once when the peer refuses its datagram. A receive ignores the refusal of an earlier datagram and waits out its timeout. Failed samples follow the flow's retry and error policies. `closeSocket: true` releases the socket when the operation finishes, including on timeout. Remaining sockets close with the VU.
+- **Fragmentation** is handled by IP. Each send produces one UDP datagram, up to 65,507 payload bytes over IPv4 or 65,527 over IPv6. Receiving preserves datagram boundaries and returns the reassembled payload. If a fragment is lost, the wait can time out.
+
 ### Custom sampler
 
 Choose **Samplers → Custom sampler** in Studio, or call `vu.sample` in a flow.

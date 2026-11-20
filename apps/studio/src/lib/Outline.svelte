@@ -38,7 +38,7 @@
     return { ...section, nodes: items, count: section.id === "shared" ? items.reduce((n, g) => n + g.children.length, 0) : items.length };
   }).filter(section => section.count || (nodes.length && section.id !== "files")));
   const stepGroups = [
-    { title: "Samplers", items: [["request", "HTTP request"], ["custom", "Custom sampler"]] },
+    { title: "Samplers", items: [["request", "HTTP request"], ["udpSend", "UDP Send"], ["udpReceive", "UDP Receive"], ["custom", "Custom sampler"]] },
     { title: "Controllers", items: [["transaction", "Transaction"], ["repeat", "Loop"], ["while", "While loop"], ["forEach", "For each"], ["if", "If condition"], ["chance", "Random condition"], ["parallel", "Parallel"], ["retry", "Retry"], ["background", "Background task"], ["try", "Try / catch"]] },
     { title: "Actions", items: [["think", "Sleep"], ["set", "Set variable"], ["log", "Log message"], ["stop", "Stop iteration"]] },
   ];
@@ -114,8 +114,8 @@
     if (!element || !node || !current) { drop = null; return; }
     const rect = element.getBoundingClientRect();
     const fraction = (event.clientY - rect.top) / rect.height;
-    let placement: Placement = fraction < .3 ? "before" : fraction > .7 ? "after" : "inside";
-    if (!accepts(dragging, node, placement) && placement === "inside") placement = fraction < .5 ? "before" : "after";
+    const inside = fraction >= .18 && fraction <= .82 && accepts(dragging, node, "inside");
+    const placement: Placement = inside ? "inside" : fraction < .5 ? "before" : "after";
     // Let the move handler explain a cross-file drop.
     drop = ((dragging.file ?? "") !== (node.file ?? "") && node.kind === "flow") || accepts(dragging, node, placement) ? { key: key(node), placement } : null;
     const scroller = element.closest<HTMLElement>(".tree");
@@ -307,7 +307,7 @@
     file: "▫",
     folder: "▸",
     profile: "●",
-    request: "→", custom: "◇",
+    request: "→", udpSend: "→", udpReceive: "←", custom: "◇",
     transaction: "▣",
     parallel: "⇉",
     background: "⇢",

@@ -386,17 +386,22 @@ const FlowVu = freeze({
     request(method, path, opts, site) {
         const c = flowScope(this);
         if (path === undefined) throw new TypeError("request path is undefined");
-        let o = opts || undefined, after;
+        let o = opts || undefined, after, binary = false;
         if (o !== undefined) {
             after = o.after;
             if (after !== undefined) {
                 if (typeof after !== "function") throw new TypeError("after must be a synchronous function");
                 if (after.constructor.name === "AsyncFunction") throw new TypeError("after must be synchronous");
             }
-            if (o.body instanceof Uint8Array) o = {...o, body: Array.from(o.body)};
+            const body = o.body;
+            if (body instanceof Uint8Array) {
+                // Capture the view as a top-level option even for inherited body properties.
+                o = {...o, body};
+                binary = true;
+            }
         }
         const native = site !== undefined && typeof site.id === "number"
-            ? __send(text(method), text(path), o, after, c.tx, c.attempt ? c.attempt.id : -1, site.id, site.mode, site)
+            ? __send(text(method), text(path), o, after, c.tx, c.attempt ? c.attempt.id : -1, site.id, binary ? 0 : site.mode, site)
             : __send(text(method), text(path), o, after, c.tx, c.attempt ? c.attempt.id : -1, 0, 0, undefined);
         // Track the original promise; no forwarding promise is needed for native-only requests.
         return flowTrack(c,native);
@@ -430,6 +435,23 @@ const FlowVu = freeze({
             fields = JSON.stringify(metadata);
         }
         __sample(name, responseTimeMs, timestamp instanceof Date ? timestamp.getTime() : timestamp, c.tx, retryId(c), fields, successful);
+    },
+    udpSend({payload, match, ...options}, bodyUse) {
+        const c = flowScope(this);
+        if (payload === undefined) throw new TypeError("udpSend requires a payload");
+        // JSON turns NaN into null, which reads as "not given". Keep such a value visible so
+        // the sample fails with it.
+        if (options.port !== undefined && !Number.isFinite(options.port)) options.port = String(options.port);
+        if (options.bindPort !== undefined && !Number.isFinite(options.bindPort)) options.bindPort = String(options.bindPort);
+        if (bodyUse === "metadata" && options.response === undefined) options.response = "discard";
+        return flowTrack(c, __udp(JSON.stringify(options), payload, match, c.tx, retryId(c), bodyUse === "readOnce"));
+    },
+    udpReceive({socketId, match, name, timeout, failOnTimeout, closeSocket, response}, bodyUse) {
+        const c = flowScope(this);
+        if (!socketId) throw new TypeError("udpReceive requires a socketId");
+        if (bodyUse === "metadata" && response === undefined) response = "discard";
+        return flowTrack(c, __udp(JSON.stringify({socketId, name, timeout, failOnTimeout, closeSocket, response}),
+            undefined, match, c.tx, retryId(c), bodyUse === "readOnce"));
     },
     sleep(duration) { const c=flowScope(this);return flowTrack(c,__sleep(JSON.stringify(duration),c.tx,retryId(c))); },
     async transaction(name, body) {
@@ -622,6 +644,12 @@ const extractedHandler=freeze({
     get(target,key){return typeof key==="string"?__flowRead(responseData(target.owner).id,7,key):undefined;},
     set(){throw new TypeError("response values are readonly");},
 });
+function consumeBody(receiver,field){
+    const data=responseData(receiver), result=__flowRead(data.id,field);
+    data.cachedText=data.cachedJson=undefined;
+    data.hasText=data.hasJson=false;
+    return result;
+}
 const FlowResponse=freeze({
     get ok(){return __flowRead(responseData(this).id,1);},
     get latency(){return __flowRead(responseData(this).id,2);},
@@ -633,10 +661,12 @@ const FlowResponse=freeze({
         if(!data.extracted){const target=Object.create(null);Object.defineProperty(target,"owner",{value:this,configurable:true});data.extracted=new Proxy(target,extractedHandler);}
         return data.extracted;
     },
+    bytes(){return __flowRead(responseData(this).id,10);},
     header(name){return __flowRead(responseData(this).id,8,text(name));},
     text(){const data=cacheData(this);if(!data.hasText){data.cachedText=__flowRead(data.id,9);data.hasText=true;}return data.cachedText;},
     json(){const data=cacheData(this);if(!data.hasJson){data.cachedJson=JSON.parse(data.hasText?data.cachedText:__flowRead(data.id,9));data.hasJson=true;}return data.cachedJson;},
-    releaseBody(){const data=responseData(this);__flowRead(data.id,6);data.cachedText=data.cachedJson=undefined;data.hasText=data.hasJson=false;},
+    releaseBody(){consumeBody(this,6);},
+    takeBytes(){return consumeBody(this,11);},
 });
 globalThis.__flowResponse = (id,vu) => freeze(responseHandle(Object.create(FlowResponse),{id,root:vu.__scope}));
 globalThis.__flowAfter = (callback, response, failures, vu) => {

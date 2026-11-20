@@ -2,11 +2,13 @@
   // UI-mode for a TypeScript file. A step written as data gets the same form as in a plan; a
   // form edit changes only that option in the source. Anything else is edited as code.
   import type { Backend, OutlineNode } from "./backend";
+  import UdpFieldEditor from "./UdpField.svelte";
+  import { udpFields, editUdpField, type UdpField, type Mode } from "./udp-form";
   import Inspector from "./Inspector.svelte";
   import { replaceTypeScriptNode, sourceRevision, spanOf, typescriptOutline, type TypeScriptNode } from "./typescript-plan";
   import { controlFields, editControlField } from "./typescript-plan";
   import { applyForm, inheritedHeaders, csvColumns, formModel, profileCsvFiles, projectFlows, testFlowChoices, type FormModel, type FormProject, type ProjectFlow } from "./typescript-forms";
-  import { fieldVariables } from "./input-complete";
+  import { fieldVariables, inputCompletions } from "./input-complete";
   import { getIn, type Json } from "./form-value";
   import { lastSampleFor } from "./rule-preview";
   import { literalAccess, tsLiteralUses, tsUseVariable } from "./literal-use";
@@ -56,6 +58,23 @@
 
   /** The outline's positions are of the text it was made from; edits wait for the next outline. */
   const current = $derived(!!node && (node as TypeScriptNode).source?.revision === sourceRevision(text));
+  const isUdp = $derived(node?.kind === "udpSend" || node?.kind === "udpReceive");
+  const udpGroups = $derived.by(() => {
+    const groups = new Map<string, UdpField[]>();
+    if (isUdp && current && node) for (const field of udpFields(text, node)) {
+      if (!groups.has(field.section)) groups.set(field.section, []);
+      groups.get(field.section)!.push(field);
+    }
+    return [...groups];
+  });
+  function changeUdp(field: UdpField, mode: Mode, input?: string) {
+    if (!current || !node) return;
+    try {
+      const next = editUdpField(text, node, field, mode, input);
+      if (next !== text) onEdit(next);
+      error = "";
+    } catch (e) { error = e instanceof Error ? e.message : String(e); }
+  }
   const controls=$derived(current && node ? controlFields(text,node):[]);
   const controllerTitles: Record<string,string> = {background:"Background task", retry:"Retry", repeat:"Loop", custom:"Custom sampler", if:"If condition", transaction:"Transaction"};
   const labels: Record<string,string> = {key:"Task key", ifRunning:"When already running", onIterationEnd:"At iteration end", onTestEnd:"At test end", onError:"On failure", times:"Additional attempts", wait:"Delay between attempts", backoff:"Backoff multiplier", report:"Attempts to record"};
@@ -154,6 +173,22 @@
     <p class="dim pad">Select an item in the outline to edit it.</p>
   {:else if node.disabled}
     <p class="dim pad">This step is disabled. Enable it in the explorer to edit it.</p>
+  {:else if isUdp}
+    <div class="controller pad" use:inputCompletions={variables}>
+      <header><h3>{node.kind === "udpSend" ? "UDP Send" : "UDP Receive"}</h3></header>
+      {#key key}
+        {#each udpGroups as [section, fields] (section)}
+          <fieldset><legend>{section}</legend>
+            <div class="field-grid">
+              {#each fields as field (field.key)}
+                <UdpFieldEditor {field} change={(mode, value) => changeUdp(field, mode, value)} />
+              {/each}
+            </div>
+          </fieldset>
+        {/each}
+      {/key}
+      {#if error}<p class="warning" role="alert">{error}</p>{/if}
+    </div>
   {:else if controls.length}
     <div class="controller pad">
       <header><h3>{controllerTitles[node.kind] ?? node.label}</h3></header>

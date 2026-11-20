@@ -24,6 +24,7 @@ httparse = "1"
 hyper = { version = "1", features = ["client", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 indexmap = "2"
+memchr = "2"
 md-5 = "0.10"
 sha2 = "0.10"
 regex = "1"
@@ -48,6 +49,12 @@ chrono = "0.4"
 html-escape = "0.2"
 sha1 = "0.10"
 csv = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(any(target_vendor = "apple", windows))'.dependencies]
+socket2 = "0.6"
 
 [dev-dependencies]
 rcgen = "0.14"

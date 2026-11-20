@@ -21,6 +21,7 @@ pub enum Op {
         path: String,
         /// None for a call site the worker has already prepared.
         options: Option<serde_json::Value>,
+        binary_body: Option<Bytes>,
         after: Option<v8::Global<v8::Function>>,
         tx: i32,
         retry: i32,
@@ -32,6 +33,7 @@ pub enum Op {
         /// With the full options of a mode 2 site: the names of its changing options.
         keys: Vec<String>,
     },
+    Udp { resolver: Resolver, operation: crate::udp::Operation, tx: i32, retry: i32 },
     Background {
         resolver: Resolver,
         options: serde_json::Value,
@@ -143,6 +145,7 @@ pub struct NativeResponse {
     pub size: u64,
     pub headers: FlatHeaders,
     pub body: Option<Bytes>,
+    pub read_once: bool,
     /// Each extracted name that has a value.
     pub extracted: HashMap<String, Extracted>,
 }
@@ -159,6 +162,7 @@ impl NativeResponse {
     }
 }
 /// Response headers copied for a handle into one buffer: one allocation, not one per value.
+#[derive(Default)]
 pub struct FlatHeaders {
     bytes: Vec<u8>,
     /// Per header, in the map's order: where its name ends and where its value ends.
@@ -345,6 +349,31 @@ pub(super) fn drain_callback(
         }
     }
 }
+pub(super) fn udp_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let Some(ops) = ops(scope) else { return host::throw(scope, "UDP requires an active flow") };
+    let mut operation: crate::udp::Operation = match serde_json::from_str(&host::arg(scope, &args, 0)) {
+        Ok(options) => options,
+        Err(error) => return host::throw_type(scope, &format!("invalid UDP options: {error}")),
+    };
+    operation.read_once = args.get(5).is_true();
+    for (index, field) in [(1, &mut operation.payload), (2, &mut operation.matcher)] {
+        let value = args.get(index);
+        if value.is_undefined() { continue; }
+        if !value.is_string() && !value.is_array_buffer() && !value.is_array_buffer_view() {
+            return host::throw_type(scope, "UDP payload and match must be text or binary");
+        }
+        *field = Some(host::bytes_arg(scope, value));
+    }
+    let tx = index_arg(&args, 3);
+    let retry = index_arg(&args, 4);
+    if let Some(resolver) = promise(scope, &mut rv, ops, tx, retry) {
+        ops.ops.borrow_mut().push(Op::Udp { resolver, operation, tx, retry });
+    }
+}
 pub(super) fn send_callback(
     scope: &mut v8::PinScope,
     args: v8::FunctionCallbackArguments,
@@ -361,6 +390,7 @@ pub(super) fn send_callback(
     let site = args.get(6).int32_value(scope).unwrap_or(0).max(0) as u32;
     let mode = if site == 0 { 0 } else { args.get(7).int32_value(scope).unwrap_or(0).clamp(0, 2) as u8 };
     let known = if mode == 0 { None } else { crate::exec::site_known(site) };
+    let mut binary_body = None;
     let mut changing = Vec::new();
     let mut keys = Vec::new();
     let options = if let Some(names) = known {
@@ -372,7 +402,7 @@ pub(super) fn send_callback(
             for name in names.iter() {
                 let key = v8::String::new(scope, name).unwrap();
                 let read = object.get(scope, key.into()).ok_or_else(|| "cannot read request options".to_owned())
-                    .and_then(|value| request_json(scope, value, name, &mut Vec::new(), 1));
+                    .and_then(|value| request_json(scope, value, name, &mut Vec::new(), 1, &mut binary_body));
                 match read {
                     Ok(value) => changing.push(value),
                     Err(error) => {
@@ -392,7 +422,7 @@ pub(super) fn send_callback(
         let converted = if input.is_null_or_undefined() {
             Ok(Some(serde_json::Value::Object(Default::default())))
         } else {
-            request_json(scope, input, "", &mut Vec::new(), 0)
+            request_json(scope, input, "", &mut Vec::new(), 0, &mut binary_body)
         };
         let mut value = match converted {
             Ok(Some(serde_json::Value::Object(fields))) => fields,
@@ -440,6 +470,7 @@ pub(super) fn send_callback(
         method,
         path,
         options,
+        binary_body,
         after,
         tx,
         retry,
@@ -458,8 +489,15 @@ fn request_json<'s>(
     key: &str,
     stack: &mut Vec<v8::Local<'s, v8::Object>>,
     depth: u8,
+    binary_body: &mut Option<Bytes>,
 ) -> Result<Option<serde_json::Value>, String> {
     use serde_json::Value as J;
+    // Only the HTTP body has byte semantics. Nested typed arrays in JSON keep their
+    // normal serialization. Snapshot the view before the async request can yield.
+    if depth == 1 && key == "body" && value.is_uint8_array() {
+        *binary_body = Some(Bytes::from(host::bytes_arg(scope, value)));
+        return Ok(None);
+    }
     if stack.len() >= 128 { return Err("request options exceed JSON nesting limit".into()); }
     if value.is_object() || value.is_big_int() {
         let object = value.to_object(scope).ok_or("cannot read request options")?;
@@ -517,7 +555,7 @@ fn request_json<'s>(
         let mut items = Vec::with_capacity(array.length() as usize);
         for index in 0..array.length() {
             let value = array.get_index(scope, index).ok_or("cannot read request array")?;
-            items.push(request_json(scope, value, &index.to_string(), stack, 2)?.unwrap_or(J::Null));
+            items.push(request_json(scope, value, &index.to_string(), stack, 2, binary_body)?.unwrap_or(J::Null));
         }
         J::Array(items)
     } else {
@@ -538,7 +576,7 @@ fn request_json<'s>(
             if strict && child.is_undefined() {
                 return Err(format!("{} \"{key}\" is undefined", if field == "headers" { "header" } else { "query parameter" }));
             }
-            if let Some(value) = request_json(scope, child, &key, stack, (depth + 1).min(2))? { fields.insert(key, value); }
+            if let Some(value) = request_json(scope, child, &key, stack, (depth + 1).min(2), binary_body)? { fields.insert(key, value); }
         }
         J::Object(fields)
     };
@@ -832,6 +870,8 @@ pub(super) fn read_callback(
     let Some(response) = payload.as_mut() else {
         return response_error(scope, "ResponseExpiredError: response was collected");
     };
+    // A proven one-time bytes() read may take ownership just like takeBytes().
+    let field = if field == 10 && response.read_once { 11 } else { field };
     match field {
         0 => rv.set(v8::Boolean::new(scope, true).into()),
         1 => rv.set(v8::Boolean::new(scope, response.ok).into()),
@@ -839,12 +879,19 @@ pub(super) fn read_callback(
         3 => rv.set(v8::Number::new(scope, response.size as f64).into()),
         4 => rv.set(v8::Integer::new(scope, response.status.into()).into()),
         5 => rv.set(v8::Number::new(scope, response.duration).into()),
-        6 => {
+        6 | 11 => {
             if let Some(body) = response.body.take() {
                 ops.retained_bytes
                     .set(ops.retained_bytes.get().saturating_sub(body.len()));
                 // A response with a body is always weak and reported.
                 scope.adjust_amount_of_external_allocated_memory(-(body.len() as i64));
+                if field == 11 {
+                    // Bytes hands its allocation to Vec when uniquely owned (UDP).
+                    // Shared HTTP bodies are copied before exposing mutable JS memory.
+                    rv.set(host::bytes_value(scope, body.into()));
+                }
+            } else if field == 11 {
+                response_error(scope, "BodyUnavailableError: response body is unavailable");
             }
         }
         7 => {
@@ -871,6 +918,10 @@ pub(super) fn read_callback(
                 scope,
                 "BodyUnavailableError: request response: keep before reading its body",
             ),
+        },
+        10 => match &response.body {
+            Some(body) => rv.set(host::bytes_value(scope, body.to_vec())),
+            None => response_error(scope, "BodyUnavailableError: response body is unavailable"),
         },
         _ => host::throw(scope, "unknown response field"),
     }

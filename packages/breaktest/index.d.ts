@@ -77,15 +77,15 @@ declare module "breaktest" {
         fail(message: string): void;
     }
     export interface Response<E extends Extraction = {}> {
-        /** HTTP response status code. */
+        /** HTTP status code or UDP sampler status. */
         readonly status: number;
         /** Final verdict after native checks and after(). */
         readonly ok: boolean;
-        /** Time to first byte in milliseconds. */
+        /** Time to first byte for HTTP or elapsed sampler time for UDP, in milliseconds. */
         readonly latency: number;
         /** Number of response bytes received. */
         readonly size: number;
-        /** Native HTTP duration in milliseconds, excluding after(). */
+        /** Native sampler duration in milliseconds, excluding after(). */
         readonly duration: number;
         /** The values this response's extractors gave, by name: text, or `string[]` for an
          *  extractor with `which: "all"`: its matches in order, `[default]` or `[]` when nothing
@@ -93,8 +93,13 @@ declare module "breaktest" {
         readonly extracted: { readonly [K in keyof E]: ExtractedValue<E[K]> };
         /** Read a response header by name. Missing headers return undefined. */
         header(name: string): string | undefined;
-        /** Read the retained response body as text. Set response to "keep". */
+        /** Read the retained response body as text. HTTP requests require response: "keep". */
         text(): string;
+        /** Copy the retained response body as raw bytes. */
+        bytes(): Uint8Array;
+        /** Consume the retained body and return its bytes. Further body reads fail.
+         * UDP transfers the datagram storage to the returned array. */
+        takeBytes(): Uint8Array;
         /** Parse the retained body as JSON. Set response to "keep". The type parameter describes the expected shape. */
         json<T = unknown>(): T;
         /** Release body bytes and cached body representations early. Idempotent. */
@@ -129,6 +134,50 @@ declare module "breaktest" {
         response?: "discard" | "keep";
         /** Runs synchronously after extraction and checks. Call sample.fail(message) to fail this response. */
         after?: (response: Response<E>, sample: SampleContext) => undefined;
+    }
+    /** Strings encode as UTF-8. Binary views send only the bytes inside the view. */
+    export type UdpData = string | ArrayBuffer | ArrayBufferView;
+    interface UdpOptions {
+        /** Keep the matched datagram (default) or discard its body after matching and counting it. */
+        response?: "keep" | "discard";
+        /** Label used for this request sample. */
+        name?: string;
+        /** Time limit for the whole operation, including the wait for a socket in use. Defaults to 60s. */
+        timeout?: Duration;
+        /** Accept the first datagram containing this contiguous byte sequence. */
+        match?: UdpData;
+        /** Close the socket when the operation finishes, including on timeout. */
+        closeSocket?: boolean;
+    }
+    export type UdpSendOptions = UdpOptions & {
+        /** One datagram, including a possible empty payload. */
+        payload: UdpData;
+        /** Receive a reply after sending. Defaults to true. */
+        waitForResponse?: boolean;
+        /** Local IPv4 or IPv6 address. Defaults to a wildcard of the peer's family. */
+        bindAddress?: string;
+        /** Local UDP port. Defaults to an ephemeral port. */
+        bindPort?: number;
+    } & ({
+        /** Remote hostname or IP address. */
+        host: string;
+        /** Destination port, from 1 to 65535. */
+        port: number;
+        /** Keep the connected socket under this ID for the lifetime of this VU. */
+        socketId?: string;
+    } | {
+        /** Reuse a socket previously opened by this VU. */
+        socketId: string;
+        /** Supply both host and port when opening a socket. */
+        host?: never;
+        /** Supply both host and port when opening a socket. */
+        port?: never;
+    });
+    export interface UdpReceiveOptions extends UdpOptions {
+        /** ID of a socket opened by this VU. */
+        socketId: string;
+        /** Record a failed sample on timeout. Defaults to false (successful no-content sample). */
+        failOnTimeout?: boolean;
     }
     export interface ParallelOptions {
         /** Maximum branches started by this block at once. Defaults to starting all branches. */
@@ -228,6 +277,10 @@ declare module "breaktest" {
          * @example await vu.request("HEAD", "/health");
          */
         request<const E extends Extraction = {}>(method: string, url: string, options?: RequestOptions<E>): Promise<Response<E>>;
+        /** Send one UDP datagram and optionally wait for a matching response. */
+        udpSend(options: UdpSendOptions): Promise<Response>;
+        /** Wait for a matching datagram on a named socket and record the wait as a request. */
+        udpReceive(options: UdpReceiveOptions): Promise<Response>;
         /** Record a response time in milliseconds under the current transaction, if any.
          * Millisecond storage truncates fractional milliseconds. Completion time defaults to now.
          * Success defaults to true, regardless of the supplied status or error. */

@@ -1,5 +1,7 @@
 /** Structural TypeScript editing. Never evaluates the file or rewrites unsupported code. */
 import ts from "typescript";
+import { tsContainer } from "./outline-rules.ts";
+import { checkMoveScope } from "./move-scope.ts";
 import { countedLoop, renameLoopVariable } from "./counted-loop.ts";
 import type { Checked, OutlineNode } from "./backend.ts";
 import { indentWidth } from "./editor-files.ts";
@@ -82,7 +84,7 @@ function callback(node: ts.Node | undefined): ts.ConciseBody | undefined {
  *  branch written directly in its array. */
 function isRequestCall(node: ts.Node): node is ts.CallExpression {
   return ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && ts.isIdentifier(node.expression.expression) && node.expression.expression.text === "vu"
-    && (node.expression.name.text === "request" || HTTP_METHODS.includes(node.expression.name.text));
+    && (["request", "udpSend", "udpReceive"].includes(node.expression.name.text) || HTTP_METHODS.includes(node.expression.name.text));
 }
 /** A pause as written in `vu.sleep(…)`: each bound is a duration text, a variable of the user
  *  (`vu.vars.x`) or something that is only known when the test runs. */
@@ -201,7 +203,8 @@ export function typescriptOutline(text: string, file = "flow.ts"): Checked {
   const make = (node: ts.Node, kind: string, label: string, children: OutlineNode[] = [], detail = ""): TypeScriptNode => {
     const start = node.getStart(root), end = node.end;
     return { kind, label, detail, path: [], line: root.getLineAndCharacterOfPosition(start).line + 1,
-      source: { start, end, revision }, children };
+      source: { start, end, revision }, children,
+      ...(tsContainer({ kind, path: [] }) && !controllerBody(node, kind) ? { canDropInside: false } : {}) };
   };
   /** A string as written, without its quotes; other expressions as their source. */
   const literal = (node: ts.Node | undefined): string => !node ? "" : ts.isStringLiteralLike(node) ? node.text : ts.isTemplateExpression(node) ? node.getText(root).slice(1, -1) : node.getText(root);
@@ -232,6 +235,9 @@ export function typescriptOutline(text: string, file = "flow.ts"): Checked {
         const after = property(options, "after");
         if (after) result.children.push(make(after, "code", "After response", [], "after"));
         return result;
+      }
+      if (method === "udpSend" || method === "udpReceive") {
+        return make(node, method, name(value(call.arguments[0], "name")) || (method === "udpSend" ? "UDP Send" : "UDP Receive"));
       }
       if (method === "sample") return make(node, "custom", name(call.arguments[0]) || "Custom sampler");
       if (method === "transaction") return make(node, "transaction", name(call.arguments[0]) || "Transaction", body(callback(call.arguments[1])));
@@ -358,10 +364,16 @@ function slotOf(root: ts.SourceFile, node: OutlineNode): Slot {
 /** The list a container's steps are in: the callback of a transaction, the branches of a parallel. */
 function bodyOf(root: ts.SourceFile, node: OutlineNode): Slot {
   const syntax = nodeAt(root, spanOf(node).start, spanOf(node).end);
+  const slot = controllerBody(syntax, node.kind);
+  if (slot) return slot;
+  if (ts.isIfStatement(syntax)) throw new Error(UNBRACED);
+  throw new Error("Steps cannot be moved into this item. Drop before or after a step instead.");
+}
+function controllerBody(syntax: ts.Node, kind: string): Slot | null {
   const block = (found: ts.Node | undefined): Slot | null => found && ts.isBlock(found) ? { parent: found, list: found.statements, index: found.statements.length, array: false } : null;
   const fn = (found: ts.Node | undefined): Slot | null => found && (ts.isArrowFunction(found) || ts.isFunctionExpression(found) || ts.isFunctionDeclaration(found)) ? block(found.body) : null;
   // The `if` takes steps in its then-block; an `else if` (the Else group) has no block of its own.
-  if (ts.isIfStatement(syntax)) { if (node.kind === "group" || !ts.isBlock(syntax.thenStatement)) throw new Error(UNBRACED); return block(syntax.thenStatement)!; }
+  if (ts.isIfStatement(syntax)) return kind === "group" ? null : block(syntax.thenStatement);
   const call = callOf(ts.isExportAssignment(syntax) ? syntax.expression : syntax);
   let slot = block(syntax) ?? fn(syntax);
   if (!slot && call) {
@@ -369,8 +381,10 @@ function bodyOf(root: ts.SourceFile, node: OutlineNode): Slot {
     if (ts.isPropertyAccessExpression(call.expression) && call.expression.name.text === "parallel" && first && ts.isArrayLiteralExpression(first)) slot = { parent: first, list: first.elements, index: first.elements.length, array: true };
     else for (const argument of [...call.arguments].reverse()) if ((slot = fn(argument))) break;
   }
+  if (!slot && ts.isTryStatement(syntax)) slot = block(syntax.tryBlock);
+  if (!slot && ts.isCatchClause(syntax)) slot = block(syntax.block);
+  if (!slot && ts.isCaseOrDefaultClause(syntax)) slot = { parent: syntax, list: syntax.statements, index: syntax.statements.length, array: false };
   if (!slot && (ts.isForStatement(syntax) || ts.isForOfStatement(syntax) || ts.isForInStatement(syntax) || ts.isWhileStatement(syntax) || ts.isDoStatement(syntax))) slot = block(syntax.statement);
-  if (!slot) throw new Error("Steps cannot be moved into this item. Drop before or after a step instead.");
   return slot;
 }
 function bound(n: ts.BindingName, names: string[]) { if (ts.isIdentifier(n)) names.push(n.text); else for (const e of n.elements) if (!ts.isOmittedExpression(e)) bound(e.name, names); }
@@ -448,10 +462,6 @@ export function moveTypeScriptStep(current: string, expected: string, source: Ou
     const crossed = insertAt > from.index ? from.list.slice(from.index + 1, insertAt) : from.list.slice(insertAt, from.index);
     if (insertAt > from.index) { const hit = names.find((n) => crossed.some((c) => used(c).has(n))); if (hit) throw new Error(`This step declares \`${hit}\`, which a step it would move below uses.`); }
     else { const needs = used(item), hit = crossed.flatMap(declared).find((n) => needs.has(n)); if (hit) throw new Error(`This step uses \`${hit}\`, which is declared by a step it would move above.`); }
-  } else {
-    if (names.length) throw new Error(`This step declares \`${names[0]}\`. Move it in the code, with the steps that use it.`);
-    const needs = used(item), hit = from.list.flatMap(declared).find((n) => needs.has(n));
-    if (hit) throw new Error(`This step uses \`${hit}\`, which is declared next to it. Move it in the code.`);
   }
   const neighbour = to.list[Math.min(insertAt, to.list.length - 1)];
   const containerIndent = indentOf(current.slice(current.lastIndexOf("\n", to.parent.getStart(root)) + 1));
@@ -479,7 +489,9 @@ export function moveTypeScriptStep(current: string, expected: string, source: Ou
   }
   const result = applyEdits(current, [{start, end, text: ""}, {start: at, end: at, text: inserted}]);
   if (invalid(result)) throw new Error("The move would produce invalid TypeScript.");
-  return { text: result, at: start < at ? at - (end - start) : at };
+  const movedAt = start < at ? at - (end - start) : at;
+  if (!same) checkMoveScope(current, { start, end }, result, { start: movedAt, end: movedAt + inserted.length });
+  return { text: result, at: movedAt };
 }
 
 /** A step with the comments written for it, but not the comment at the end of the previous
@@ -596,10 +608,12 @@ export function duplicateTypeScriptStep(current: string, expected: string, node:
   return { text, at: at + lead.length };
 }
 /** The steps that can be added, as they are written in a list of statements. */
-export const NEW_STEPS = ["request", "custom", "think", "transaction", "parallel", "repeat", "while", "forEach", "if", "retry", "background", "try", "chance", "stop", "log", "set"] as const;
+export const NEW_STEPS = ["request", "udpSend", "udpReceive", "custom", "think", "transaction", "parallel", "repeat", "while", "forEach", "if", "retry", "background", "try", "chance", "stop", "log", "set"] as const;
 export type NewStep = (typeof NEW_STEPS)[number];
 const NEW_STEP_CODE: Record<NewStep, string> = {
   request: `vu.get("/", { name: "New request" })`,
+  udpSend: `vu.udpSend({ host: "127.0.0.1", port: 9000, socketId: "session", payload: "hello", waitForResponse: false })`,
+  udpReceive: `vu.udpReceive({ socketId: "session", timeout: "60s" })`,
   custom: `vu.sample("Custom sampler", 0);`,
   try: `try {\n\t\n} catch (error) {\n\tlogs.warn(String(error));\n}`,
   chance: `if (Math.random() < 0.5) {\n\t\n}`,
@@ -637,7 +651,7 @@ export function addTypeScriptStep(current: string, expected: string, target: Out
   const indent = neighbour && !sameLine ? lineIndent(current, neighbour.getStart(root)) : container + "    ";
   const wrapped = statement && to.array;
   const template = statement ? (wrapped ? `async () => {\n\t${code.replaceAll("\n", "\n\t")}\n}` : code)
-    : !to.array ? `await ${code};` : kind === "request" ? code : `() => ${code}`;
+    : !to.array ? `await ${code};` : ["request", "udpSend", "udpReceive"].includes(kind) ? code : `() => ${code}`;
   const unit = indent.includes("\t") ? "\t" : " ".repeat(indentWidth(current));
   // An indented blank line marks the first place to type inside a new block.
   const lines = template.split("\n");

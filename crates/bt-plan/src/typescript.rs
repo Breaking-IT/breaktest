@@ -500,14 +500,17 @@ fn transpile(
         result.column = prefix.rsplit('\n').next().unwrap_or("").chars().count() + 1;
         return Err(result);
     }
-    let original_semantic = SemanticBuilder::new().build(&parsed.program);
+    let has_udp = source.contains("udpSend") || source.contains("udpReceive");
+    let original_semantic = SemanticBuilder::new().with_build_nodes(has_udp).build(&parsed.program);
     let receivers =
         bindings::Bindings::discover(&parsed.program, original_semantic.semantic.scoping());
+    let udp_bodies = if has_udp { udp_body_uses(&original_semantic.semantic) } else { Default::default() };
     let mut scanner = Scan {
         constants: module_constants(&parsed.program),
         sites: vec![],
         receivers,
         discarded_calls: std::collections::HashSet::new(),
+        udp_bodies,
         source,
         module,
         edits: vec![],
@@ -714,10 +717,105 @@ fn module_constants(program: &oxc_ast::ast::Program) -> std::collections::HashSe
 /// The methods of a VU that send a request.
 const REQUEST_METHODS: [&str; 8] = ["get", "post", "put", "patch", "delete", "head", "options", "request"];
 
+fn udp_metadata_field(name: &str) -> bool {
+    matches!(name, "ok" | "status" | "size" | "duration" | "latency")
+}
+
+#[derive(Clone, Copy)]
+enum UdpBodyUse { Metadata, ReadOnce }
+
+/// Classify local UDP results by following their references. Metadata needs no
+/// body, and a single same-block byte read may consume it. Keep normal reads
+/// when the response escapes or a use might execute more than once.
+fn udp_body_uses(semantic: &oxc_semantic::Semantic<'_>) -> std::collections::HashMap<(u32, u32), UdpBodyUse> {
+    let mut uses = std::collections::HashMap::new();
+    use oxc_ast::ast::{BindingPattern, Expression};
+    let nodes = semantic.nodes();
+    let scope = semantic.scoping();
+    for node in nodes.iter() {
+        let AstKind::VariableDeclarator(decl) = node.kind() else {
+            continue;
+        };
+        let Some(Expression::AwaitExpression(awaited)) =
+            decl.init.as_ref().map(Expression::get_inner_expression)
+        else {
+            continue;
+        };
+        let Expression::CallExpression(call) = awaited.argument.get_inner_expression() else {
+            continue;
+        };
+        let Expression::StaticMemberExpression(method) = &call.callee else {
+            continue;
+        };
+        if !matches!(method.property.name.as_str(), "udpSend" | "udpReceive")
+        {
+            continue;
+        }
+        let BindingPattern::BindingIdentifier(binding) = &decl.id else {
+            continue;
+        };
+        let Some(symbol) = binding.symbol_id.get() else {
+            continue;
+        };
+        if !matches!(nodes.parent_kind(node.id()), AstKind::VariableDeclaration(d) if d.kind.is_const())
+            || scope
+                .scope_flags(scope.symbol_scope_id(symbol))
+                .contains_direct_eval()
+        {
+            continue;
+        }
+        let declaration_block = nodes.parent_id(nodes.parent_id(node.id()));
+        let mut reads_bytes = false;
+        let accounted_for = semantic.symbol_references(symbol).all(|reference| {
+            let member = nodes.parent_node(reference.node_id());
+            let AstKind::StaticMemberExpression(field) = member.kind() else {
+                return false;
+            };
+            if udp_metadata_field(field.property.name.as_str()) {
+                return true;
+            }
+            if field.property.name != "bytes" || reads_bytes {
+                return false;
+            }
+            let invoke = nodes.parent_node(member.id());
+            let AstKind::CallExpression(invocation) = invoke.kind() else {
+                return false;
+            };
+            if invocation.callee.span() != field.span || !invocation.arguments.is_empty() {
+                return false;
+            }
+            // Limit the transfer to a direct initializer in the very same block:
+            // a loop, callback or later re-entry could evaluate a single AST read twice.
+            let init = nodes.parent_node(invoke.id());
+            let AstKind::VariableDeclarator(bytes) = init.kind() else {
+                return false;
+            };
+            if bytes.init.as_ref().map(GetSpan::span) != Some(invocation.span)
+                || !matches!(
+                    nodes.parent_kind(init.id()),
+                    AstKind::VariableDeclaration(_)
+                )
+                || nodes.parent_id(nodes.parent_id(init.id())) != declaration_block
+                || !matches!(nodes.kind(declaration_block), AstKind::BlockStatement(_) | AstKind::FunctionBody(_))
+            {
+                return false;
+            }
+            reads_bytes = true;
+            true
+        });
+        if accounted_for {
+            let usage = if reads_bytes { UdpBodyUse::ReadOnce } else { UdpBodyUse::Metadata };
+            uses.insert((call.span.start, call.span.end), usage);
+        }
+    }
+    uses
+}
+
 struct Scan<'s> {
     constants: std::collections::HashSet<String>,
     sites: Vec<String>,
     discarded_calls: std::collections::HashSet<(u32, u32)>,
+    udp_bodies: std::collections::HashMap<(u32, u32), UdpBodyUse>,
     receivers: bindings::Bindings<'s>,
     source: &'s str,
     module: &'s str,
@@ -729,6 +827,11 @@ struct Scan<'s> {
     assets: Vec<String>,
     error: Option<String>,
 }
+impl Scan<'_> {
+    fn insert(&mut self, offset: usize, text: String) {
+        self.edits.push((offset, text));
+    }
+}
 impl<'a> Visit<'a> for Scan<'_> {
     fn enter_node(&mut self, kind: AstKind<'a>) {
         match kind {
@@ -737,6 +840,18 @@ impl<'a> Visit<'a> for Scan<'_> {
                     if let oxc_ast::ast::Expression::CallExpression(call) = &awaited.argument {
                         self.discarded_calls.insert((call.span.start, call.span.end));
                     }
+                }
+            }
+            // A direct metadata read cannot expose the UDP body. Keep the regular
+            // response object for its status/size, but skip retaining the datagram.
+            AstKind::StaticMemberExpression(member)
+                if udp_metadata_field(member.property.name.as_str()) =>
+            {
+                use oxc_ast::ast::Expression;
+                if let Expression::AwaitExpression(awaited) = member.object.get_inner_expression()
+                    && let Expression::CallExpression(call) = awaited.argument.get_inner_expression()
+                {
+                    self.udp_bodies.insert((call.span.start, call.span.end), UdpBodyUse::Metadata);
                 }
             }
             AstKind::Function(_) | AstKind::ArrowFunctionExpression(_) => self.depth += 1,
@@ -802,11 +917,23 @@ impl<'a> Visit<'a> for Scan<'_> {
                                 let Some(oxc_ast::ast::Expression::CallExpression(request)) = element.as_expression() else { continue };
                                 let oxc_ast::ast::Expression::StaticMemberExpression(callee) = &request.callee else { continue };
                                 if self.receivers.is_vu(&callee.object)
-                                    && REQUEST_METHODS.contains(&callee.property.name.as_str())
+                                    && (REQUEST_METHODS.contains(&callee.property.name.as_str())
+                                        || matches!(callee.property.name.as_str(), "udpSend" | "udpReceive"))
                                 {
-                                    self.edits.push((request.span.start as usize, "() => ".into()));
+                                    self.insert(request.span.start as usize, "() => ".into());
                                 }
                             }
+                        }
+                    }
+                    if matches!(method, "udpSend" | "udpReceive") && self.receivers.is_vu(&member.object)
+                        && let [arg] = call.arguments.as_slice()
+                        && arg.as_expression().is_some()
+                    {
+                        let key = (span.start, span.end);
+                        let usage = if self.discarded_calls.contains(&key) { Some(&UdpBodyUse::Metadata) } else { self.udp_bodies.get(&key) };
+                        if let Some(usage) = usage {
+                            let hint = match usage { UdpBodyUse::Metadata => "metadata", UdpBodyUse::ReadOnce => "readOnce" };
+                            self.insert(arg.span().end as usize, format!(", \"{hint}\""));
                         }
                     }
                     if self.receivers.is_vu(&member.object) && REQUEST_METHODS.contains(&method) {
@@ -832,12 +959,12 @@ impl<'a> Visit<'a> for Scan<'_> {
                         if let Some(argument) = call.arguments.get(index) {
                             if let Some(options) = argument.as_expression() {
                                 let changing = if invariant(options, &self.constants, true) { Some(vec![]) } else { changing_options(options, &self.constants) };
-                                self.edits.push((argument.span().end as usize, format!(", {table}[{}]", self.sites.len())));
+                                self.insert(argument.span().end as usize, format!(", {table}[{}]", self.sites.len()));
                                 self.sites.push(site(changing));
                             }
                         } else if let Some(argument) = call.arguments.get(index - 1) {
                             if !matches!(argument, oxc_ast::ast::Argument::SpreadElement(_)) {
-                                self.edits.push((argument.span().end as usize, format!(", undefined, {table}[{}]", self.sites.len())));
+                                self.insert(argument.span().end as usize, format!(", undefined, {table}[{}]", self.sites.len()));
                                 self.sites.push(site(Some(vec![])));
                             }
                         }
