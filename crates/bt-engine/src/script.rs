@@ -191,6 +191,7 @@ impl Engine {
             native!("__flowCsv", flow::csv_callback);
             native!("__flowRead", flow::read_callback);
             native!("__flowStop", flow::stop_callback);
+            native!("__udp", flow::udp_callback);
             native!("__send", flow::send_callback);
             native!("__flowAfterPromise", host::after_promise_callback);
             native!("__sample", flow::custom_metric_callback);
