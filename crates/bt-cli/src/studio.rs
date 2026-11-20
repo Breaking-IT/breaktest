@@ -314,7 +314,7 @@ fn arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
 }
 fn dispatch(state: &Arc<State>, command: &str, args: &Value) -> Result<Value, String> {
     // Serialize browser read/compare/write sequences across tabs.
-    let _files = if matches!(command, "save_plan" | "delete_file") {
+    let _files = if matches!(command, "create_project" | "save_plan" | "delete_file") {
         Some(state.files.lock().unwrap())
     } else {
         None
@@ -324,6 +324,10 @@ fn dispatch(state: &Arc<State>, command: &str, args: &Value) -> Result<Value, St
         "read_file" => Ok(json!(
             fs::read_to_string(state.path(arg(args, "path")?, false)?).map_err(|e| e.to_string())?
         )),
+        "create_project" => {
+            let parent = state.path(arg(args, "parent")?, false)?;
+            Ok(json!(bt_plan::starter_project::create(&parent, arg(args, "name")?)?))
+        }
         "save_plan" => {
             let path = state.path(arg(args, "path")?, true)?;
             if let Some(expected) = args["expected"].as_str() {

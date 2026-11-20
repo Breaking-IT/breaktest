@@ -2,6 +2,13 @@
 export type RecentPlan = { path: string; name: string };
 const key = "bt-recent-plans";
 
+export function projectLabel(path: string, title?: string | null): string {
+  if (title?.trim() && title !== "breaktest.config.ts") return title.trim();
+  const parts = path.split(/[\\/]/).filter(Boolean);
+  const file = parts.pop();
+  return (file === "breaktest.config.ts" ? parts.pop() ?? file : file) ?? path;
+}
+
 export function readRecentPlans(): RecentPlan[] {
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(key) ?? "[]");
@@ -11,7 +18,7 @@ export function readRecentPlans(): RecentPlan[] {
       if (!item || typeof item.path !== "string" || !item.path.trim() || typeof item.name !== "string" || seen.has(item.path)) return false;
       seen.add(item.path);
       return true;
-    }).slice(0, 10);
+    }).slice(0, 10).map(({ path, name }) => ({ path, name: projectLabel(path, name) }));
   } catch { return []; }
 }
 

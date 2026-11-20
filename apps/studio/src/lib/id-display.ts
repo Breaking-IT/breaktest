@@ -9,8 +9,15 @@ const ranges = StateField.define<HiddenId[]>({
   create: () => [],
   update(ids, tr) {
     for (const effect of tr.effects) if (effect.is(scannedIds)) return effect.value;
-    // Drop stale syntax immediately. The worker refreshes the ranges after typing settles.
-    return tr.docChanged ? [] : ids;
+    if (!tr.docChanged) return ids;
+    // Keep untouched rows collapsed while the worker rescans. Revealing every ID
+    // during typing changes the document height and moves the editor viewport.
+    return ids.flatMap(id => tr.changes.touchesRange(id.requestFrom, id.requestTo) ? [] : [{
+      from: tr.changes.mapPos(id.from, 1),
+      to: tr.changes.mapPos(id.to, -1),
+      requestFrom: tr.changes.mapPos(id.requestFrom, 1),
+      requestTo: tr.changes.mapPos(id.requestTo, -1),
+    }]);
   },
 });
 

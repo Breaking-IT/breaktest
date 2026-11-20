@@ -146,6 +146,53 @@ fn load_run_uses_the_selected_tests_metrics_precision() {
 }
 
 #[test]
+fn live_and_final_percentiles_accumulate_separately_for_each_transaction() {
+    let (plan, _) = fixture();
+    edit_config(&plan, "{ flow: main, pacing: '10ms' }", "{ flow: main, loops: 1 }");
+    write_flow(&plan, r#"
+      await vu.transaction("First", async () => {
+        await vu.dummy("Shared", { latency: "12ms" });
+        await vu.sleep("1100ms");
+        await vu.dummy("Shared", { latency: "60ms" });
+      });
+      await vu.transaction("Second", async () => {
+        await vu.dummy("Shared", { latency: "120ms" });
+      });
+      await vu.dummy("Shared", { latency: "150ms" });
+    "#);
+    let output = Command::new(env!("CARGO_BIN_EXE_bt"))
+        .env("BT_STUDIO_RUN_DETAILS", "1")
+        .arg("run").arg(&plan).args(["--test", "load", "--events", "--workers", "2"])
+        .output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let events = events(output.stdout);
+    let summary = events.last().unwrap();
+    let first_tick = events.iter().find(|event| event["type"] == "tick").unwrap();
+    assert_eq!(first_tick["finished"], false);
+    assert!(first_tick["rows"].as_array().unwrap().iter().any(|row| row["parent"] == "First" && row["p50Ms"].is_number()));
+    let rows = summary["rows"].as_array().unwrap();
+    assert_eq!(rows.iter().filter(|row| row["name"] == "Shared").count(), 3);
+    for parent in [Some("First"), Some("Second"), None] {
+        let matches = |row: &&serde_json::Value| row["name"] == "Shared" && row["parent"].as_str() == parent;
+        let row = rows.iter().find(matches).unwrap();
+        let ticks: Vec<_> = events.iter().filter(|event| event["type"] == "tick")
+            .flat_map(|event| event["rows"].as_array().unwrap()).filter(matches).collect();
+        let count = if parent == Some("First") { 2 } else { 1 };
+        assert_eq!(ticks.len(), count);
+        assert_eq!(row["count"], count);
+        for tick in &ticks {
+            assert_eq!(tick["latencyBins"], serde_json::json!([[tick["maxMs"], 1]]));
+        }
+        assert_eq!(row["p50Ms"], ticks[0]["maxMs"], "{row}");
+        assert_eq!(row["p95Ms"], ticks[count - 1]["maxMs"], "{row}");
+        for percentile in ["p50Ms", "p95Ms", "p99Ms"] {
+            assert_eq!(row[percentile], ticks[count - 1][percentile], "{row}");
+        }
+    }
+    std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
+}
+
+#[test]
 fn standalone_stop_flushes_csv_before_exit() {
     check_load_stop(false);
 }

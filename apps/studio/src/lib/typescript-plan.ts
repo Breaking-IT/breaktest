@@ -1,6 +1,7 @@
 /** Structural TypeScript editing. Never evaluates the file or rewrites unsupported code. */
 import ts from "typescript";
 import type { Checked, OutlineNode } from "./backend.ts";
+import { indentWidth } from "./editor-files.ts";
 
 export type SourceSpan = { start: number; end: number; revision: string };
 /** `unit` is what moves with the node when it is not the node itself: the branch around a
@@ -37,6 +38,16 @@ function property(object: ts.Node | undefined, key: string): ts.ObjectLiteralEle
 }
 function value(object: ts.Node | undefined, key: string): ts.Expression | undefined {
   const p = property(object, key); return p && ts.isPropertyAssignment(p) ? p.initializer : undefined;
+}
+
+export function typeScriptProjectName(text: string, file: string): string | null {
+  for (const statement of parse(text, file).statements) {
+    const expression = ts.isExportAssignment(statement) ? statement.expression : callOf(statement);
+    if (!expression || !ts.isCallExpression(expression) || name(expression.expression) !== "defineProject") continue;
+    const title = value(expression.arguments[0], "name");
+    if (title && ts.isStringLiteralLike(title) && title.text.trim()) return title.text.trim();
+  }
+  return null;
 }
 function callOf(node: ts.Node): ts.CallExpression | undefined {
   if (ts.isCallExpression(node)) return node;
@@ -584,32 +595,31 @@ export function duplicateTypeScriptStep(current: string, expected: string, node:
   return { text, at: at + lead.length };
 }
 /** The steps that can be added, as they are written in a list of statements. */
-export const NEW_STEPS = ["request", "dummy", "think", "transaction", "parallel", "repeat", "while", "forEach", "if", "retry", "background", "scope", "try", "chance", "stop", "log", "set"] as const;
+export const NEW_STEPS = ["request", "dummy", "think", "transaction", "parallel", "repeat", "while", "forEach", "if", "retry", "background", "try", "chance", "stop", "log", "set"] as const;
 export type NewStep = (typeof NEW_STEPS)[number];
 const NEW_STEP_CODE: Record<NewStep, string> = {
   request: `vu.get("/", { name: "New request" })`,
   dummy: `vu.dummy("Dummy request", { status: 200, latency: "100ms", body: "OK" })`,
-  scope: `{}`,
-  try: `try {} catch (error) { logs.warn(String(error)); }`,
-  chance: `if (Math.random() < 0.5) {}`,
+  try: `try {\n\t\n} catch (error) {\n\tlogs.warn(String(error));\n}`,
+  chance: `if (Math.random() < 0.5) {\n\t\n}`,
   stop: `vu.stop("iteration");`,
-  repeat: `for (let i = 0; i < 3; i++) {}`,
-  while: `while (vu.vars.continueLoop === "true") { vu.vars.continueLoop = "false"; }`,
-  forEach: `for (const item of ["first", "second"]) { logs.info(item); }`,
-  if: `if (vu.vars.enabled === "true") {}`,
-  retry: `vu.retry({ times: 2, wait: "100ms" }, async () => {})`,
-  background: `vu.background({ key: "poll", onIterationEnd: "wait" }, async (vu) => {})`,
+  repeat: `for (let i = 0; i < 3; i++) {\n\t\n}`,
+  while: `while (vu.vars.continueLoop === "true") {\n\t\n\tvu.vars.continueLoop = "false";\n}`,
+  forEach: `for (const item of ["first", "second"]) {\n\t\n\tlogs.info(item);\n}`,
+  if: `if (vu.vars.enabled === "true") {\n\t\n}`,
+  retry: `vu.retry({ times: 2, wait: "100ms" }, async () => {\n\t\n})`,
+  background: `vu.background({ key: "poll", onIterationEnd: "stop" }, async (vu) => {\n\t\n})`,
   log: `logs.info("Iteration started");`,
   set: `vu.vars.example = "value";`,
   think: `vu.sleep("1s")`,
-  transaction: `vu.transaction("New transaction", async () => {})`,
-  parallel: `vu.parallel([vu.get("/", { name: "New branch" })])`,
+  transaction: `vu.transaction("New transaction", async () => {\n\t\n})`,
+  parallel: `vu.parallel([\n\tvu.get("/", { name: "New branch" }),\n\t\n])`,
 };
 /** Adds a request, pause, transaction or parallel step before or after a step, or at the end
  *  of a container. In a parallel the step is a branch: a request as it is, `vu.get(…)`, and
  *  another step as a callback, `() => vu.sleep(…)`. `at` is where it
  *  starts in the new text; the node of `kind` there is the new step. */
-export function addTypeScriptStep(current: string, expected: string, target: OutlineNode, kind: string, placement: "before" | "after" | "inside"): { text: string; at: number; kind: string } {
+export function addTypeScriptStep(current: string, expected: string, target: OutlineNode, kind: string, placement: "before" | "after" | "inside"): { text: string; at: number; cursor: number; kind: string } {
   if (current !== expected) throw new Error(STALE);
   if(target.disabled)throw new Error("Enable the step first.");
   if (!(NEW_STEPS as readonly string[]).includes(kind)) throw new Error(`A ${kind} cannot be added to TypeScript. Write it in the code.`);
@@ -620,12 +630,19 @@ export function addTypeScriptStep(current: string, expected: string, target: Out
   catch (error) { if (error instanceof Error && error.message === UNBRACED) throw error; throw new Error(placement === "inside" ? "Steps cannot be added inside this item. Add before or after a step instead." : "A step cannot be added here: this item is part of other code. Edit the code instead."); }
   const insertAt = placement === "inside" ? to.list.length : to.index + (placement === "after" ? 1 : 0);
   const code = NEW_STEP_CODE[kind as NewStep];
-  const statement = ["repeat", "while", "forEach", "if", "scope", "try", "chance", "stop", "log", "set"].includes(kind);
-  const snippet = statement ? (to.array ? `async () => { ${code} }` : code)
-    : !to.array ? `await ${code};` : (kind === "request" || kind === "dummy") ? code : `() => ${code}`;
+  const statement = ["repeat", "while", "forEach", "if", "try", "chance", "stop", "log", "set"].includes(kind);
   const container = lineIndent(current, to.parent.getStart(root)), neighbour = to.list[Math.min(insertAt, to.list.length - 1)];
   const sameLine = neighbour && current.slice(to.parent.getStart(root), neighbour.getStart(root)).indexOf("\n") < 0;
   const indent = neighbour && !sameLine ? lineIndent(current, neighbour.getStart(root)) : container + "    ";
+  const wrapped = statement && to.array;
+  const template = statement ? (wrapped ? `async () => {\n\t${code.replaceAll("\n", "\n\t")}\n}` : code)
+    : !to.array ? `await ${code};` : (kind === "request" || kind === "dummy") ? code : `() => ${code}`;
+  const unit = indent.includes("\t") ? "\t" : " ".repeat(indentWidth(current));
+  // An indented blank line marks the first place to type inside a new block.
+  const lines = template.split("\n");
+  const bodyLine = lines.findIndex(line => /^\t+$/.test(line));
+  const formatted = lines.map((line, i) => i ? indent + line.replace(/^\t+/, tabs => unit.repeat(tabs.length)) : line);
+  const snippet = formatted.join("\n");
   let at: number, inserted: string;
   if (insertAt < to.list.length) { at = own(current, to.list[insertAt]).start; inserted = `\n${indent}${snippet}${to.array ? "," : ""}`; }
   else if (!to.list.length) { at = to.list.pos; inserted = `\n${indent}${snippet}\n${container}`; }
@@ -636,7 +653,9 @@ export function addTypeScriptStep(current: string, expected: string, target: Out
   }
   const text = current.slice(0, at) + inserted + current.slice(at);
   if (invalid(text)) throw new Error("The new step would produce invalid TypeScript.");
-  return { text, at: at + inserted.indexOf(snippet), kind: ({ while: "repeat", forEach: "repeat", set: "code", log: "code", scope: "group", try: "group", chance: "if", stop: "code" } as Record<string,string>)[kind] ?? kind };
+  const start = at + inserted.indexOf(snippet);
+  const cursor = start + (bodyLine < 0 ? snippet.length : formatted.slice(0, bodyLine + 1).join("\n").length);
+  return { text, at: start, cursor, kind: ({ while: "repeat", forEach: "repeat", set: "code", log: "code", try: "group", chance: "if", stop: "code" } as Record<string,string>)[kind] ?? kind };
 }
 /** The profile property of `defineProject({ profiles: { name: { … } } })` that a node is. */
 function profileAt(current: string, node: OutlineNode): { root: ts.SourceFile; item: ts.PropertyAssignment; profiles: ts.ObjectLiteralExpression } {

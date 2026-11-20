@@ -5,7 +5,7 @@ export async function httpBackend(): Promise<Transport | null> {
   try { const r=await fetch('/api/session'); if(!r.ok)return null; session=await r.json(); if(!('root' in session))return null; }catch{return null;}
   const revisions=new Map<string,string>();
   const command=async(name:string,args:unknown={})=>{const r=await fetch(`/api/${name}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(args)});const result=await r.json();if(!r.ok)throw new Error(result.error??`Command ${name} failed`);return result;};
-  const readFile=async(path:string)=>{const text=await command('read_file',{path});revisions.set(path,text);return text;};
+  const readFile=async(path:string,trackRevision=true)=>{const text=await command('read_file',{path});if(trackRevision)revisions.set(path,text);return text;};
   const handlers=new Map<string,Set<(payload:any)=>void>>();let cursor=0,polling=false;
   function listen(event:string,handler:(payload:any)=>void){if(!handlers.has(event))handlers.set(event,new Set());handlers.get(event)!.add(handler);if(!polling){polling=true;void poll();}}
   let fastUntil=0;
@@ -18,7 +18,8 @@ export async function httpBackend(): Promise<Transport | null> {
     input.addEventListener('cancel',()=>resolve(null));input.click();
   });
   const target:Record<string,unknown>={
-    initialPath:async()=>session.path,pickPlan:(defaultPath?:string)=>pick('Plan path',defaultPath||session.path||''),pickFolder:(defaultPath?:string)=>pick('Project folder',defaultPath||session.root),pickSavePlan:(suggested:string)=>pick('Save plan as',suggested),pickSavePack:(suggested:string)=>pick('Export pack as',suggested),exportPack:(plan:string,out:string,includeData:boolean)=>command('export_pack',{plan,out,includeData}),
+    initialPath:async()=>session.path,pickPlan:(defaultPath?:string)=>pick('Plan path',defaultPath||session.path||''),pickFolder:(defaultPath?:string,title='Project folder')=>pick(title,defaultPath||session.root),pickSavePlan:(suggested:string)=>pick('Save plan as',suggested),pickSavePack:(suggested:string)=>pick('Export pack as',suggested),exportPack:(plan:string,out:string,includeData:boolean)=>command('export_pack',{plan,out,includeData}),
+    createProject:(parent:string,name:string)=>command("create_project",{parent,name}),
     configurationCheck:(plan:string,buffers:Record<string,string>)=>command("configuration_check",{plan,buffers}),
     readFile,
     save:async(path:string,text:string)=>{await command('save_plan',{path,text,expected:revisions.get(path)??null});revisions.set(path,text);},

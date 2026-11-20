@@ -8,7 +8,7 @@ import type { TranslationJob, TranslationReply } from "./script-translate.ts";
 import { requestIds } from "./typescript-plan.ts";
 import { streamValidation } from "./mock-validation.ts";
 import { projectFlowFile } from "./app-menu.ts";
-import { newSingleFileProject } from "./new-project.ts";
+import { newSingleFileProject, newTypeScriptProject, starterFlow } from "./new-project.ts";
 
 export type Diagnostic = { severity: "error" | "warning" | "info"; code: string; message: string; file: string; line: number; column: number; path: string };
 /** `path` is the place inside `file`: relative to the project folder, empty for the plan file.
@@ -78,10 +78,17 @@ export type Sample = {
 };
 export type RawPoint = [endMs:number, durationUs:number, ok?:boolean];
 export type RunError = Sample & {endMs:number;connectMs?:number|null};
-export type TickRow = { points?:RawPoint[]; parent?:string|null; kind: string; name: string; count: number; errors: number; avgMs: number; minMs?: number; maxMs: number };
+export type TickRow = {
+  points?: RawPoint[]; parent?: string | null; kind: string; name: string;
+  count: number; errors: number; avgMs: number; minMs?: number; maxMs: number;
+  /** Cumulative percentiles through this tick. Count and timing stats above describe the interval. */
+  p50Ms?: number | null; p95Ms?: number | null; p99Ms?: number | null;
+  /** Histogram bucket upper bound in milliseconds and sample count for this interval. */
+  latencyBins?: [number, number][];
+};
 export type MetricsPrecision = "milliseconds" | "microseconds";
 export type Tick = { metricsPrecision?:MetricsPrecision; finished?:boolean; recentErrors?:RunError[]; droppedArrivals?: number; type: "tick"; seconds: number; users: number; requests: number; errors: number; rows: TickRow[] };
-export type SummaryRow = { kind: string; name: string; count: number; errors: number; avgMs: number; p50Ms: number; p95Ms: number; p99Ms: number; maxMs: number; perSecond: number; reasons: Record<string, number> };
+export type SummaryRow = { kind: string; name: string; parent?: string | null; count: number; errors: number; avgMs: number; p50Ms: number; p95Ms: number; p99Ms: number; maxMs: number; perSecond: number; reasons: Record<string, number> };
 export type Summary = { metricsPrecision?: MetricsPrecision; droppedArrivals?: number; scriptErrors?: number; /** Requests cut off because the test ended: neither samples nor failures. */ interrupted?: number; type: "summary"; seconds: number; requests: number; errors: number; rows: SummaryRow[]; startupMs: number | null; csv?: { rows?: number; error?: string } | null };
 export type RawRows = Pick<TickRow,"kind"|"name"|"parent"|"points">[];
 export type EngineEvent = {type:"rawPoints";rows:RawRows} | {type:"runClock";startMs:number;metricsPrecision?:MetricsPrecision} | { type: "diagnostic"; severity: "error"; name: string; message: string; sourcePath?: string[] | null } | { type: "phase"; message: string } | { type: "requestStart"; name: string } | Sample | Tick | Summary | { type: "engine"; path: string; pid: number } | { type: "flow"; name: string };
@@ -180,14 +187,15 @@ export interface Backend {
   initialPath(): Promise<string | null>;
   pickPlan(defaultPath?:string): Promise<string | null>;
   /** A project folder (one with a breaktest.config.ts). */
-  pickFolder(defaultPath?:string): Promise<string | null>;
+  pickFolder(defaultPath?:string, title?:string): Promise<string | null>;
+  createProject(parent: string, name: string): Promise<string>;
   /** Opens a TypeScript project: a `.ts` file as it is, a folder by its `breaktest.config.ts`. */
   open(path: string): Promise<Opened>;
   /** Checks `plan` (a project's `breaktest.config.ts` or a single `.ts` plan) and the files it
    * imports, reading `buffers` (unsaved text by absolute file path) instead of those files on disk. */
   preview?(plan:string,file:string,text:string): OutlineNode[] | null;
   check(plan: string, buffers: Record<string, string>): Promise<Checked>;
-  readFile(path: string): Promise<string>;
+  readFile(path: string, trackRevision?: boolean): Promise<string>;
   /** Files and folders under a folder, folders first. */
   enableEditorSupport(dir: string): Promise<string>;
   listFiles(dir: string): Promise<FileEntry[]>;
@@ -213,7 +221,7 @@ async function tauriBackend(): Promise<Transport> {
   // The text each file had when it was last read or saved here: a save over a file that no
   // longer has it (the chat agent changed it on disk) is refused, as in the browser transport.
   const revisions = new Map<string, string>();
-  const readFile = async (path: string) => { const text = await invoke<string>("read_file", { path }); revisions.set(path, text); return text; };
+  const readFile = async (path: string, trackRevision = true) => { const text = await invoke<string>("read_file", { path }); if (trackRevision) revisions.set(path, text); return text; };
   return {
     pickCsv: () => dialog.save({ defaultPath: `results-${Date.now()}.csv`, filters: [{ name: "CSV results", extensions: ["csv"] }] }),
     chooseDataFile: async () => {
@@ -225,10 +233,11 @@ async function tauriBackend(): Promise<Transport> {
       const picked = await dialog.open({ defaultPath, multiple: false, filters: [{ name: "Plans", extensions: ["ts", "js", "jmx"] }] });
       return typeof picked === "string" ? picked : null;
     },
-    pickFolder: async (defaultPath) => {
-      const picked = await dialog.open({ defaultPath, multiple: false, directory: true });
+    pickFolder: async (defaultPath, title) => {
+      const picked = await dialog.open({ defaultPath, title, multiple: false, directory: true });
       return typeof picked === "string" ? picked : null;
     },
+    createProject: (parent, name) => invoke("create_project", { parent, name }),
     pickHar: async () => {
       const picked = await dialog.open({ multiple: false, filters: [{ name: "HAR files", extensions: ["har"] }] });
       return typeof picked === "string" ? picked : null;
@@ -392,6 +401,14 @@ function previewBackend(): Transport {
     initialPath: async () => PREVIEW_CONFIG,
     pickPlan: async () => PREVIEW_CONFIG,
     pickFolder: async () => PREVIEW,
+    createProject: async (parent, name) => {
+      const folder = `${parent}/${name}`;
+      const manifest = `${folder}/breaktest.config.ts`;
+      if ([...files.keys()].some(path => path === folder || path.startsWith(folder + "/"))) throw new Error(`${folder} already exists. Choose a different name or location.`);
+      files.set(manifest, newTypeScriptProject(name));
+      files.set(`${folder}/flows/main.ts`, starterFlow);
+      return manifest;
+    },
     pickHar: async () => "recording.har",
     pickJmx: async () => "shop.jmx",
     jmxImport: async (_source, manifest) => {

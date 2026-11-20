@@ -39,7 +39,7 @@
   }).filter(section => section.count || (nodes.length && section.id !== "files")));
   const stepGroups = [
     { title: "Samplers", items: [["request", "HTTP request"], ["dummy", "Dummy sampler"]] },
-    { title: "Controllers", items: [["transaction", "Transaction"], ["repeat", "Loop"], ["while", "While loop"], ["forEach", "For each"], ["if", "If condition"], ["chance", "Random condition"], ["parallel", "Parallel"], ["retry", "Retry"], ["background", "Background task"], ["scope", "Scope"], ["try", "Try / catch"]] },
+    { title: "Controllers", items: [["transaction", "Transaction"], ["repeat", "Loop"], ["while", "While loop"], ["forEach", "For each"], ["if", "If condition"], ["chance", "Random condition"], ["parallel", "Parallel"], ["retry", "Retry"], ["background", "Background task"], ["try", "Try / catch"]] },
     { title: "Actions", items: [["think", "Sleep"], ["set", "Set variable"], ["log", "Log message"], ["stop", "Stop iteration"]] },
   ];
   let menu = $state<{x: number; y: number; node: OutlineNode | null} | null>(null);

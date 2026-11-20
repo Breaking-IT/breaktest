@@ -3,7 +3,7 @@
 
 use crate::exec::{Abort, User};
 use crate::http::{Client, Dns, Tls, Versions};
-use crate::metrics::{Progress, Recorder, Summary};
+use crate::metrics::{Progress, Recorder, SeriesEntries, SeriesKey, Summary, Window, merge_series};
 use crate::program::{LoadTest, OnError, Program, Shape, Workload};
 use bt_plan::model::{HttpVersion, MetricsPrecision};
 use std::cell::RefCell;
@@ -44,9 +44,20 @@ enum Task {
 }
 
 type LiveWindow = (
-    std::collections::HashMap<(crate::metrics::Kind, String, Option<String>), crate::metrics::Window>,
+    std::collections::HashMap<SeriesKey, Window>,
     std::collections::VecDeque<serde_json::Value>,
+    SeriesEntries,
 );
+
+fn publish_live(recorder: &mut Recorder, live: &std::sync::mpsc::Sender<LiveWindow>) {
+    if let Some(window) = &mut recorder.window {
+        let _ = live.send((
+            std::mem::take(window),
+            std::mem::take(&mut recorder.recent_errors),
+            std::mem::take(&mut recorder.entries),
+        ));
+    }
+}
 
 enum Report {
     FirstRequest,
@@ -65,8 +76,8 @@ fn first_request_handover(
         if let (Some(db), Some(rows)) = (db, &mut recorder.rows) {
             let _ = db.send(bt_writer_db::Message::Rows { worker, chunk: rows.take_pending(), last: false });
         }
-        if let (Some(live), Some(window)) = (live, &mut recorder.window) {
-            let _ = live.send((std::mem::take(window), std::mem::take(&mut recorder.recent_errors)));
+        if let Some(live) = live {
+            publish_live(recorder, &live);
             let _ = report.send(Report::FirstRequest);
         }
     }));
@@ -225,6 +236,7 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
     let print = !(options.quiet || options.validate || options.events || csv_stdout);
     let events = options.events;
     let final_tick = events && !options.validate;
+    let range_details = final_tick && std::env::var_os("BT_STUDIO_RUN_DETAILS").is_some();
     let users_to = writer.as_ref().map(|(writer, _)| writer.sender());
     let reporter = if !print && users_to.is_none() && !events {
         None
@@ -244,11 +256,15 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
                     let _ = sender.send(message);
                 }
             };
-            let report_tick = |finished: bool, first_request: bool| {
+            // The same accumulated histograms serve live percentiles and the final summary.
+            let mut cumulative = SeriesEntries::new();
+            let mut report_tick = |finished: bool, first_request: bool| {
                 // Join what every worker saw in the last second.
-                let mut joined: std::collections::HashMap<(crate::metrics::Kind, String, Option<String>), crate::metrics::Window> = Default::default();
+                let mut joined: std::collections::HashMap<SeriesKey, Window> = Default::default();
+                let mut interval = SeriesEntries::new();
                 let mut errors = Vec::new();
-                while let Ok((window, failures)) = live_receiver.try_recv() {
+                while let Ok((window, failures, entries)) = live_receiver.try_recv() {
+                    merge_series(if range_details { &mut interval } else { &mut cumulative }, entries);
                     errors.extend(failures);
                     for (key, value) in window {
                         let entry = joined.entry(key).or_default();
@@ -260,17 +276,23 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
                         entry.max_us = entry.max_us.max(value.max_us);
                     }
                 }
+                // Studio can merge these sparse interval histograms for an arbitrary zoom.
+                let mut bins: std::collections::HashMap<_, _> =
+                    interval.iter().map(|(key, stats)| (key.clone(), stats.latency_bins())).collect();
+                merge_series(&mut cumulative, interval);
                 if first_request && joined.is_empty() { return; }
                 errors.sort_by_key(|e| std::cmp::Reverse(e["endMs"].as_u64()));
                 errors.truncate(20);
                 let rows: Vec<serde_json::Value> = joined
                     .into_iter()
-                    .map(|((kind, name, parent), mut w)| {
+                    .map(|(key, mut w)| {
+                        let (kind, name, parent) = &key;
+                        let stats = cumulative.get(&key);
                         let points = w.points.make_contiguous();
                         points.sort_by_key(|p| p.0);
-                        serde_json::json!({
+                        let mut row = serde_json::json!({
                             "points": &points[points.len().saturating_sub(128)..],
-                            "kind": if kind == crate::metrics::Kind::Transaction { "transaction" } else { "request" },
+                            "kind": if *kind == crate::metrics::Kind::Transaction { "transaction" } else { "request" },
                             "name": name,
                             "parent": parent,
                             "count": w.count,
@@ -278,7 +300,14 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
                             "avgMs": w.total_us as f64 / w.count.max(1) as f64 / 1000.0,
                             "minMs": w.min_us as f64 / 1000.0,
                             "maxMs": w.max_us as f64 / 1000.0,
-                        })
+                            "p50Ms": stats.map(|s| s.percentile_ms(0.50)),
+                            "p95Ms": stats.map(|s| s.percentile_ms(0.95)),
+                            "p99Ms": stats.map(|s| s.percentile_ms(0.99)),
+                        });
+                        if let Some(values) = bins.remove(&key) {
+                            row["latencyBins"] = serde_json::json!(values);
+                        }
+                        row
                     })
                     .collect();
                 println!(
@@ -335,6 +364,7 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
             if final_tick { report_tick(true, false); }
             // One last count, so the store sees the users end.
             report_users(&progress);
+            cumulative
         });
         Some(handle)
     };
@@ -397,7 +427,7 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
                     let mut recorder = recorder.borrow_mut();
                     recorder.json = true;
                     recorder.studio_details = !validate && std::env::var_os("BT_STUDIO_RUN_DETAILS").is_some();
-                    recorder.window = Some(Default::default());
+                    if !validate { recorder.window = Some(Default::default()); }
                 }
                 if !validate {
                     first_request_handover(&mut recorder.borrow_mut(), index, sender.clone(), live_to.clone(), report);
@@ -421,9 +451,7 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
                                 let mut recorder = recorder.borrow_mut();
                                 // Keep raw points on the faster stream before handing off the aggregates.
                                 if recorder.studio_details { recorder.flush_studio_points(); }
-                                if let Some(window) = recorder.window.as_mut().map(std::mem::take) {
-                                    let _ = live_to.send((window, std::mem::take(&mut recorder.recent_errors)));
-                                }
+                                publish_live(&mut recorder, &live_to);
                             }
                         })
                     });
@@ -473,9 +501,8 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
                     if let Some(points) = points { points.abort(); recorder.borrow_mut().flush_studio_points(); }
                     if let Some(live) = live {
                         live.abort();
-                        let mut recorder = recorder.borrow_mut();
-                        if let (Some(sender), Some(window)) = (live_to, recorder.window.take()) {
-                            let _ = sender.send((window, std::mem::take(&mut recorder.recent_errors)));
+                        if let Some(sender) = live_to {
+                            publish_live(&mut recorder.borrow_mut(), &sender);
                         }
                     }
                     if let Some(sender) = sender {
@@ -502,8 +529,8 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
     }
     if let Some((runtime, local, worker, recorder, index)) = lifecycle {
         local.block_on(&runtime, worker.lifecycle(&test.teardown, true));
-        if let (Some(live), Some(window)) = (&live_sender, recorder.borrow_mut().window.take()) {
-            let _ = live.send((window, Default::default()));
+        if let Some(live) = &live_sender {
+            publish_live(&mut recorder.borrow_mut(), live);
         }
         if let Some((writer, _)) = &writer {
             if let Some(rows) = recorder.borrow_mut().rows.as_mut() {
@@ -515,17 +542,22 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
         merged.merge(Rc::try_unwrap(recorder).ok().expect("lifecycle recorder still in use").into_inner());
     }
     let elapsed = run_started.elapsed();
-    if let Some(handle) = reporter {
+    let live_entries = reporter.map(|handle| {
         let _ = report.send(Report::Finished);
-        let _ = handle.join();
-    }
+        handle.join().map_err(|_| "the metrics reporter failed".to_owned())
+    });
     let written = writer.map(|(writer, _)| writer.finish());
     let csv_written = csv.map(|writer| writer.finish());
+    if let Some(entries) = live_entries {
+        merge_series(&mut merged.entries, entries?);
+    }
+    let (entries, event_rows) = merged.finish_entries(elapsed, final_tick);
     Ok(Summary {
         metrics_precision: precision,
         written,
         csv_written,
-        entries: merged.entries,
+        entries,
+        event_rows,
         requests: progress.requests.load(Ordering::Relaxed),
         errors: progress.errors.load(Ordering::Relaxed),
         request_bytes: merged.request_bytes,

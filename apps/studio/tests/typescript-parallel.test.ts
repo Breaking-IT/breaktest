@@ -110,7 +110,7 @@ test("adding in a parallel writes a request in the array and other steps as call
   // A new parallel step starts with a request written in its array.
   const block = addTypeScriptStep(source, source, pick(source, "End"), "parallel", "before");
   clean(block.text);
-  assert.ok(block.text.includes('await vu.parallel([vu.get("/", { name: "New branch" })]);'), block.text);
+  assert.match(block.text, /await vu\.parallel\(\[\n +vu\.get\("\/", \{ name: "New branch" \}\),\n +\n +\]\);/);
   assert.equal(nodes(block.text).find((n) => n.label === "New branch")?.kind, "request");
 });
 
