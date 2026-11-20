@@ -116,7 +116,9 @@ pub struct Progress {
 pub struct Recorder {
     origin: std::time::Instant,
     precision: MetricsPrecision,
+    pub(crate) retain_summary: bool,
     pub entries: IndexMap<(Kind, String), Stats>,
+    pub(crate) request_bytes: (u64, u64),
     /// Script/lifecycle failures, separate from actual HTTP samples.
     pub script_errors: u64,
     /// Requests sent but cut off because the test was ending; not samples, not failures.
@@ -160,7 +162,7 @@ fn micros_per_tick(precision: MetricsPrecision) -> u64 {
 
 impl Recorder {
     pub fn new(progress: std::sync::Arc<Progress>, trace: bool, precision: MetricsPrecision) -> Recorder {
-        Recorder { origin: std::time::Instant::now(), precision, entries: IndexMap::new(), script_errors: 0, interrupted: 0, progress, trace, rows: None, csv: None, json: false, studio_details: false, recent_errors: Default::default(), on_first_request: None, window: None, retry: false, inspect: Default::default() }
+        Recorder { origin: std::time::Instant::now(), precision, retain_summary: true, entries: IndexMap::new(), request_bytes: (0, 0), script_errors: 0, interrupted: 0, progress, trace, rows: None, csv: None, json: false, studio_details: false, recent_errors: Default::default(), on_first_request: None, window: None, retry: false, inspect: Default::default() }
     }
 
     pub(crate) fn flush_studio_points(&mut self) {
@@ -334,6 +336,8 @@ impl Recorder {
             if !sample.ok {
                 self.progress.errors.fetch_add(1, Ordering::Relaxed);
             }
+            self.request_bytes.0 += sample.sent;
+            self.request_bytes.1 += sample.received;
             previous == 0
         } else {
             false
@@ -386,6 +390,7 @@ impl Recorder {
                 }
             }
         }
+        if !self.retain_summary { return; }
         let key = (sample.kind, sample.name.to_owned());
         let stats = match self.entries.get_mut(&key) {
             Some(stats) => stats,
@@ -411,6 +416,8 @@ impl Recorder {
         debug_assert_eq!(self.precision, other.precision);
         self.script_errors += other.script_errors;
         self.interrupted += other.interrupted;
+        self.request_bytes.0 += other.request_bytes.0;
+        self.request_bytes.1 += other.request_bytes.1;
         for (key, stats) in other.entries {
             match self.entries.get_mut(&key) {
                 Some(mine) => {
@@ -435,7 +442,11 @@ impl Recorder {
 /// The merged results of a run.
 pub struct Summary {
     pub metrics_precision: MetricsPrecision,
+    /// Per-series statistics. Empty when the database is the only metrics destination.
     pub entries: IndexMap<(Kind, String), Stats>,
+    pub(crate) requests: u64,
+    pub(crate) errors: u64,
+    pub(crate) request_bytes: (u64, u64),
     /// Script/lifecycle failures, separate from actual HTTP samples.
     pub script_errors: u64,
     pub elapsed: Duration,
@@ -500,11 +511,11 @@ impl Summary {
     }
 
     pub fn requests(&self) -> u64 {
-        self.entries.iter().filter(|((kind, _), _)| *kind == Kind::Request).map(|(_, s)| s.count).sum()
+        self.requests
     }
 
     pub fn errors(&self) -> u64 {
-        self.entries.iter().filter(|((kind, _), _)| *kind == Kind::Request).map(|(_, s)| s.errors).sum()
+        self.errors
     }
 }
 
@@ -577,7 +588,7 @@ impl fmt::Display for Summary {
                 writeln!(f, "{count:>9}  {reason}")?;
             }
         }
-        let (sent, received): (u64, u64) = self.entries.iter().filter(|((k, _), _)| *k == Kind::Request).fold((0, 0), |acc, (_, s)| (acc.0 + s.sent, acc.1 + s.received));
+        let (sent, received) = self.request_bytes;
         writeln!(
             f,
             "\n{} requests in {:.1} s ({:.1}/s), {} failed, {:.1} MB received, {:.1} MB sent",
@@ -653,7 +664,7 @@ mod timing_tests {
         assert_eq!(stats.mean_ms(), live_sum as f64 / 4.0 / 1000.0);
         assert_eq!(stats.times.min(), 0); // no network operation must remain zero
         assert!(stats.times.value_at_quantile(0.99) * scale < 66_000); // never includes the 1s overhead
-        let summary = Summary { metrics_precision: precision, script_errors: 0, interrupted: 0, entries: first.entries, elapsed: Duration::from_secs(5), dropped_arrivals: 7,
+        let summary = Summary { metrics_precision: precision, script_errors: 0, interrupted: 0, entries: first.entries, requests: 4, errors: 0, request_bytes: first.request_bytes, elapsed: Duration::from_secs(5), dropped_arrivals: 7,
             time_to_first_byte: None, startup_phases: vec![], written: None, csv_written: None };
         assert_eq!(summary.to_json()["droppedArrivals"], 7);
         let row = &summary.to_json()["rows"][0];

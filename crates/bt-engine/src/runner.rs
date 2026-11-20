@@ -214,6 +214,8 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
         MetricsPrecision::Microseconds => bt_writer_csv::Precision::Microseconds,
     };
     let csv = options.csv.as_ref().map(|path| bt_writer_csv::Writer::start_with_precision(path, stop.clone(), program.retry, csv_precision)).transpose()?;
+    // A database-only run leaves per-series history and percentiles to the store.
+    let retain_summary = writer.is_none() || options.events || csv.is_some();
     crate::startup::phase("results store ready");
 
     let (live_sender, live_receiver) = std::sync::mpsc::channel::<LiveWindow>();
@@ -342,6 +344,7 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
     let lifecycle = if test.setup.is_empty() && test.teardown.is_empty() { None } else {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
         let recorder = Rc::new(RefCell::new(Recorder::new(progress.clone(), options.validate && !csv_stdout, precision)));
+        recorder.borrow_mut().retain_summary = retain_summary;
         recorder.borrow_mut().retry = program.retry;
         recorder.borrow_mut().json = options.events;
         recorder.borrow_mut().csv = csv.as_ref().map(|w| w.sender());
@@ -380,6 +383,7 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
                 let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
                 let local = tokio::task::LocalSet::new();
                 let recorder = Rc::new(RefCell::new(Recorder::new(progress.clone(), validate && !csv_stdout, precision)));
+                recorder.borrow_mut().retain_summary = retain_summary;
                 recorder.borrow_mut().csv = csv_sink;
                 recorder.borrow_mut().retry = program.retry;
                 let sender = sink.map(|(sender, rows)| {
@@ -522,6 +526,9 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
         written,
         csv_written,
         entries: merged.entries,
+        requests: progress.requests.load(Ordering::Relaxed),
+        errors: progress.errors.load(Ordering::Relaxed),
+        request_bytes: merged.request_bytes,
         script_errors: merged.script_errors,
         interrupted: merged.interrupted,
         elapsed,
