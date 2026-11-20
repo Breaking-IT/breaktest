@@ -32,8 +32,10 @@ test("the DNS sampler exposes all send settings and preserves computed fields wh
   assert.equal(form(form(timed).set("timeout", "text")).field("timeout").code, undefined);
   assert.throws(() => f.set("port", "number", "65536"), /port/);
   assert.throws(() => f.set("timeout", "text", "later"), /duration/);
-  assert.throws(() => f.set("bindAddress", "text", "localhost"), /IPv4 or IPv6/);
-  for (const ip of ["192.0.2.10", "::1", "fe80::1"]) assert.equal(form(f.set("bindAddress", "text", ip)).field("bindAddress").input, ip);
+  for (const bad of ["localhost", "999.999.999.999", "01.2.3.4", ":::::", "1::2::3", "::ffff:300.1.2.3"])
+    assert.throws(() => f.set("bindAddress", "text", bad), /IPv4 or IPv6/);
+  for (const ip of ["192.0.2.10", "::1", "fe80::1", "::ffff:192.0.2.10"])
+    assert.equal(form(f.set("bindAddress", "text", " " + ip + " ")).field("bindAddress").input, ip);
 });
 
 test("receiver supports binary and text matching, timeout failure, and reset", () => {
