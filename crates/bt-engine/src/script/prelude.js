@@ -439,6 +439,10 @@ const FlowVu = freeze({
     udpSend({payload, match, ...options}, bodyUse) {
         const c = flowScope(this);
         if (payload === undefined) throw new TypeError("udpSend requires a payload");
+        // JSON turns NaN into null, which reads as "not given". Keep such a value visible so
+        // the sample fails with it.
+        if (options.port !== undefined && !Number.isFinite(options.port)) options.port = String(options.port);
+        if (options.bindPort !== undefined && !Number.isFinite(options.bindPort)) options.bindPort = String(options.bindPort);
         if (bodyUse === "metadata" && options.response === undefined) options.response = "discard";
         return flowTrack(c, __udp(JSON.stringify(options), payload, match, c.tx, retryId(c), bodyUse === "readOnce"));
     },
