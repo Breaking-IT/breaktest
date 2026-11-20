@@ -1292,3 +1292,216 @@ fn required_all_match_without_match_fails_and_gives_an_empty_array() {
     assert!(reasons(&s).iter().any(|r| r.contains("found nothing")), "{:#?}", reasons(&s));
     assert!(paths(&f).contains(&"/done?n=0&array=true".to_owned()), "{:?}", paths(&f));
 }
+
+#[test]
+fn udp_named_sockets_are_per_vu_and_keep_datagrams_across_steps() {
+    use bt_engine::metrics::Kind;
+    use std::net::UdpSocket;
+    use std::time::Duration;
+
+    let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    server.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    #[cfg(target_vendor = "apple")]
+    socket2::SockRef::from(&server).set_send_buffer_size(65535).unwrap();
+    let echo = std::thread::spawn(move || {
+        let mut peers = std::collections::HashSet::new();
+        let mut packet = vec![0; 65535];
+        for _ in 0..6 {
+            let (count, peer) = server.recv_from(&mut packet).unwrap();
+            peers.insert(peer);
+            server.send_to(b"ping", peer).unwrap();
+            server.send_to(&packet[..count], peer).unwrap();
+        }
+        peers
+    });
+    let mut f = js("");
+    let source = r#"
+        import { flow, defineProject } from "breaktest";
+        export const main = flow({
+            name: "UDP",
+            setup: async vu => {
+                const payload = "héllo " + vu.id;
+                const sent = await vu.udpSend({host:"localhost", port:PORT, bindAddress:"127.0.0.1",
+                    socketId:"same", payload, waitForResponse:false});
+                if (!sent.ok || sent.status !== 204) throw Error("send");
+                const reply = await vu.udpReceive({socketId:"same", match:"éll", timeout:"1s"});
+                if (reply.text() !== payload) throw Error("text reply belongs to another VU");
+            }
+        }, async vu => {
+            const data = new Uint8Array(32770).fill(vu.id);
+            data.set([0, 255, 254], 1);
+            const view = new DataView(data.buffer, 1, 32768);
+            await vu.transaction("Datagram", async () => {
+                const reply = await vu.udpSend({socketId:"same", payload:view, name:"Echo", timeout:"1s",
+                    match:new Uint8Array([99, 255, 254]).subarray(1)});
+                if (!reply.ok || reply.size !== 32768 || reply.bytes()[32767] !== (vu.id & 255)
+                    || reply.bytes()[0] !== 0 || reply.bytes()[1] !== 255) throw Error("damaged datagram");
+            });
+        });
+        export default defineProject({tests:{test:{duration:"8s",flows:[{flow:main,stages:[{users:2}],loops:2}]}}});
+    "#.replace("PORT", &port.to_string());
+    let path = f.dir.join("breaktest.config.ts");
+    std::fs::write(&path, source).unwrap();
+    let project = bt_plan::typescript::prepare(&path).unwrap();
+    let json = bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    f.loaded = project.resolve(&json).unwrap();
+    let s = run(&f);
+    assert_clean(&s);
+    assert_eq!(echo.join().unwrap().len(), 2);
+    for (kind, name) in [(Kind::Request, "Echo"), (Kind::Transaction, "Datagram")] {
+        let stats = &s.entries[&(kind, name.into())];
+        assert_eq!((stats.count, stats.sent, stats.received), (4, 4 * 32768, 4 * 32768));
+    }
+}
+
+#[test]
+fn udp_timeout_close_reuse_and_empty_datagrams() {
+    use bt_engine::metrics::Kind;
+    use std::net::UdpSocket;
+    use std::time::Duration;
+
+    let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    server.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let echo = std::thread::spawn(move || {
+        let mut packet = [0; 32];
+        let (count, _) = server.recv_from(&mut packet).unwrap();
+        assert_eq!(&packet[..count], b"silent");
+        let (count, peer) = server.recv_from(&mut packet).unwrap();
+        assert_eq!(count, 0);
+        server.send_to(&[], peer).unwrap();
+    });
+    let code = r#"
+        const endpoint = {host:"127.0.0.1", port:PORT, socketId:"one"};
+        await vu.udpSend({...endpoint, payload:"silent", waitForResponse:false});
+        const idle = await vu.udpReceive({socketId:"one", timeout:"5ms"});
+        if (!idle.ok || idle.status !== 204) throw Error("optional timeout");
+        const conflict = await vu.udpSend({...endpoint, port:PORT === 1 ? 2 : 1, payload:"bad", name:"Conflict", closeSocket:true});
+        if (conflict.ok) throw Error("changed destination");
+        const oversized = await vu.udpSend({socketId:"one", payload:new Uint8Array(65508), name:"Oversized"});
+        if (oversized.ok) throw Error("oversized payload");
+        const required = await vu.udpReceive({socketId:"one", name:"Required", failOnTimeout:true, timeout:"5ms", closeSocket:true});
+        if (required.ok || required.status !== 408) throw Error("required timeout");
+        const closed = await vu.udpReceive({socketId:"one", name:"Closed"});
+        if (closed.ok) throw Error("closed socket survived");
+        const empty = await vu.udpSend({...endpoint, payload:new ArrayBuffer(0), closeSocket:true, timeout:"1s"});
+        if (!empty.ok || empty.status !== 200 || empty.bytes().length !== 0) throw Error("empty packet lost");
+    "#.replace("PORT", &port.to_string());
+    let s = run(&js(&code));
+    assert_eq!(s.script_errors, 0, "{:?}", reasons(&s));
+    assert_eq!(s.errors(), 4, "{:?}", reasons(&s));
+    for name in ["Conflict", "Oversized", "Required", "Closed"] {
+        assert_eq!(s.entries[&(Kind::Request, name.into())].errors, 1);
+    }
+    echo.join().unwrap();
+}
+
+#[test]
+fn udp_receive_can_start_before_send_and_noise_does_not_extend_its_deadline() {
+    use std::net::UdpSocket;
+    use std::time::Duration;
+    let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    server.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let echo = std::thread::spawn(move || {
+        let mut packet = [0; 16];
+        for expected in [b"open".as_slice(), b"trigger"] {
+            let (count, peer) = server.recv_from(&mut packet).unwrap();
+            assert_eq!(&packet[..count], expected);
+            if expected == b"trigger" {
+                server.send_to(b"ready!", peer).unwrap();
+                for _ in 0..60 {
+                    server.send_to(b"ping", peer).unwrap();
+                    std::thread::sleep(Duration::from_millis(3));
+                }
+                server.send_to(b"late", peer).unwrap();
+            }
+        }
+    });
+    let code = r#"
+        const options = {socketId:"one", waitForResponse:false};
+        await vu.udpSend({...options, host:"127.0.0.1", port:PORT, payload:"open"});
+        const reading = vu.udpReceive({socketId:"one", match:"ready", timeout:"1s"});
+        await vu.udpSend({...options, payload:"trigger"});
+        if ((await reading).text() !== "ready!") throw Error("receiver blocked send");
+        const early = await vu.udpReceive({socketId:"one", match:"late", timeout:"30ms"});
+        if (early.status !== 204) throw Error("noise extended timeout");
+        const late = await vu.udpReceive({socketId:"one", match:"late", timeout:"1s", closeSocket:true});
+        if (late.text() !== "late") throw Error("later datagram lost");
+    "#.replace("PORT", &port.to_string());
+    let s = run(&js(&code));
+    assert_clean(&s);
+    assert_eq!(s.requests(), 5);
+    echo.join().unwrap();
+}
+
+#[test]
+fn http_binary_upload_snapshots_views_and_preserves_other_body_encodings() {
+    let f = js(r#"
+        const upload = body => vu.post('/echo',{body,response:'keep'});
+        const data = new Uint8Array([12,0,255,4,13]);
+        const view = data.subarray(1,4);
+        const first = upload(view);
+        view.set([9,8,7]);
+        const second = upload(view);
+        const a = await first, b = await second;
+        if (a.bytes().join()!=="0,255,4" || b.bytes().join()!=="9,8,7") throw Error("aliased upload");
+        const snapshot = a.bytes(); snapshot.fill(11);
+        if (a.takeBytes().join()!=="0,255,4" || a.status!==200) throw Error("snapshot mutated body");
+        let failed=false;
+        try { a.bytes(); } catch(e) { failed=e instanceof __btErrors.BodyUnavailableError; }
+        if(!failed) throw Error("consumed body available");
+        if ((await upload(new Uint8Array(0))).bytes().length !== 0) throw Error("empty upload");
+        if ((await upload("plain")).text()!=="plain") throw Error("mixed body site");
+        const json = await vu.post('/echo',{json:{v:new Uint8Array([3])},body:data,response:'keep'});
+        if(json.json().v[0]!==3 || Array.isArray(json.json().v)) throw Error("nested JSON or precedence");
+    "#);
+    let s = run(&f);
+    assert_clean(&s);
+    assert_eq!(s.requests(),5);
+}
+
+#[test]
+fn udp_body_retention_preserves_match_metrics_and_transfers_once() {
+    let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = peer.local_addr().unwrap().port();
+    peer.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+    let server = std::thread::spawn(move || {
+        let mut buffer = [0;64];
+        for _ in 0..4 {
+            let (n, addr) = peer.recv_from(&mut buffer).unwrap();
+            peer.send_to(b"ping", addr).unwrap();
+            peer.send_to(&buffer[..n], addr).unwrap();
+        }
+    });
+    let code = r#"
+        const endpoint = {socketId:"s",host:"127.0.0.1",port:PORT,timeout:"1s"};
+        const body='{"n":7}', options={...endpoint,payload:body,match:'"n"'};
+        function unavailable(fn) {
+            try { fn(); } catch(e) { if(e instanceof __btErrors.BodyUnavailableError) return; throw e; }
+            throw Error("body still available");
+        }
+        const first=await vu.udpSend({...options,name:"Discard send",response:"discard"});
+        if(first.status!==200 || first.size!==body.length)throw Error("discard lost metadata");
+        unavailable(()=>first.bytes());
+        await vu.udpSend({...options,waitForResponse:false});
+        const second=await vu.udpReceive({socketId:"s",name:"Discard receive",match:'"n"',response:"discard",timeout:"1s"});
+        if(second.status!==200 || second.size!==body.length)throw Error("discard lost receive");
+        unavailable(()=>second.takeBytes());
+        const kept=await vu.udpSend(options);
+        if(kept.text()!==body || kept.json().n!==7) throw Error("cache seed");
+        const detached=kept.takeBytes();
+        kept.releaseBody();
+        for(const fn of [()=>kept.text(),()=>kept.json(),()=>kept.takeBytes()]) unavailable(fn);
+        const later=await vu.udpSend({...options,closeSocket:true});
+        detached[0]=0;
+        if(later.bytes()[0]!==123 || detached[1]!==34 || kept.size!==body.length)throw Error("wrong ownership");
+    "#.replace("PORT",&port.to_string());
+    let s = run(&js(&code));
+    server.join().unwrap();
+    assert_clean(&s);
+    for name in ["Discard send","Discard receive"] {
+        assert_eq!(s.entries[&(bt_engine::metrics::Kind::Request,name.into())].received,7);
+    }
+}

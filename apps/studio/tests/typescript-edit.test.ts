@@ -336,7 +336,7 @@ test("controller fields preserve code outside the header, validation rules use t
 
 test("explorer sampler and controller actions insert selectable steps in flows and parallel branches", () => {
   for (const container of ["Shop", "Parallel"]) {
-    for (const kind of ["custom", "repeat", "while", "forEach", "if", "retry", "background", "log", "set", "chance", "try", "stop"]) {
+    for (const kind of ["udpSend", "udpReceive", "custom", "repeat", "while", "forEach", "if", "retry", "background", "log", "set", "chance", "try", "stop"]) {
       const edit = addTypeScriptStep(source, source, pick(source, container), kind, "inside");
       clean(edit.text);
       assert.ok(nodeFrom(typescriptOutline(edit.text).outline, "", edit.at, edit.kind), container + ": " + kind);
@@ -428,4 +428,25 @@ test("background lifecycle fields edit their own arguments", () => {
   code = editControlField(code,row("background"),"onError","stop");
   assert.ok(code.includes('{key:"poll", onTestEnd: "cancel", onError: "stop"}'));
   clean(code);
+});
+
+test("drops into for and while bodies preserve local bindings and the moved step's comments", () => {
+  const flow = `export default flow({}, async vu => {
+    const host = vu.vars.server;
+    // DNS lookup
+    const reply = await vu.udpSend({ name: "Lookup", host, payload: "" });
+    for (let i = 0; i < 3; i++) {}
+    while (vu.vars.active) {}
+});`;
+  const move = (src: string, to: string) => moveTypeScriptStep(src, src, pick(src, "Lookup"), pick(src, to), "inside").text;
+  const inside = move(flow, "For");
+  assert.deepEqual(pick(inside, "For").children.map((n: any) => n.label), ["Lookup"]);
+  assert.match(inside, /for [^\n]+\{\n\s+\/\/ DNS lookup\n\s+const reply/);
+  assert.equal(pick(move(inside, "While"), "While").children[0].label, "Lookup");
+  const shadow = flow.replace("i = 0; i < 3; i++", "host = 0; host < 3; host++");
+  assert.throws(() => move(shadow, "For"), /host/);
+  const used = flow.replace("    while", "    vu.log.info(reply);\n    while");
+  assert.throws(() => move(used, "For"), /reply/);
+  const bare = flow.replace("while (vu.vars.active) {}", 'while (vu.vars.active) await vu.sleep("1s");');
+  assert.equal(accepts(pick(bare, "Lookup"), pick(bare, "While"), "inside"), false);
 });

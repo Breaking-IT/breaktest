@@ -1,7 +1,7 @@
 # BreakTest Engine
 
 A performance testing tool built for low memory and low CPU per request: a headless Rust
-engine (HTTP/1.1, HTTP/2, HTTP/3) that runs TypeScript projects with native requests, checks and
+engine (HTTP/1.1, HTTP/2, HTTP/3 and UDP) that runs TypeScript projects with native requests, checks and
 extraction, results written to BreakTest DB and CSV, a Studio editor and a chat agent that
 works on a project beside you.
 
