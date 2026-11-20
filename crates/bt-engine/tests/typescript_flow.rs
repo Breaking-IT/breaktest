@@ -1505,3 +1505,22 @@ fn udp_body_retention_preserves_match_metrics_and_transfers_once() {
         assert_eq!(s.entries[&(bt_engine::metrics::Kind::Request,name.into())].received,7);
     }
 }
+
+#[test]
+fn udp_option_values_from_test_data_fail_the_sample_not_the_script() {
+    use bt_engine::metrics::Kind;
+    let code = r#"
+        const endpoint = {host:"127.0.0.1", payload:"x", waitForResponse:false};
+        const nan = await vu.udpSend({...endpoint, port:Number(vu.vars.missing), name:"No port"});
+        const bind = await vu.udpSend({...endpoint, port:9, bindAddress:"localhost", name:"Bad bind"});
+        const wait = await vu.udpSend({...endpoint, port:9, timeout:"later", name:"Bad timeout"});
+        if (nan.ok || bind.ok || wait.ok) throw Error("unusable option accepted");
+    "#;
+    let s = run(&js(code));
+    assert_eq!(s.script_errors, 0, "{:?}", reasons(&s));
+    assert_eq!(s.errors(), 3, "{:?}", reasons(&s));
+    for name in ["No port", "Bad bind", "Bad timeout"] {
+        assert_eq!(s.entries[&(Kind::Request, name.into())].errors, 1);
+    }
+    assert!(reasons(&s).iter().any(|r| r.contains("port must be an integer") && r.contains("NaN")), "{:?}", reasons(&s));
+}

@@ -142,7 +142,7 @@ declare module "breaktest" {
         response?: "keep" | "discard";
         /** Label used for this request sample. */
         name?: string;
-        /** Maximum response wait. Defaults to 60s. */
+        /** Time limit for the whole operation, including the wait for a socket in use. Defaults to 60s. */
         timeout?: Duration;
         /** Accept the first datagram containing this contiguous byte sequence. */
         match?: UdpData;

@@ -118,6 +118,7 @@ function serialize(field: UdpField, mode: Mode, input: string): string | undefin
   if (field.key === "timeout" && durationSeconds(input) === null) throw new Error("Enter a duration such as 500ms or 60s.");
   if (field.key === "response" && input !== "keep" && input !== "discard") throw new Error("Choose Keep or Discard.");
   if (field.key === "socketId" && !input.trim()) throw new Error("Enter a socket ID.");
+  if (field.key === "bindAddress" && !/^(?:\d{1,3}(?:\.\d{1,3}){3}|[\da-f.]*:[\da-f:.]*)$/i.test(input.trim())) throw new Error("Enter a local IPv4 or IPv6 address, such as 192.0.2.10 or ::1.");
   return JSON.stringify(input);
 }
 
