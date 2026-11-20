@@ -5,7 +5,8 @@
 //
 // The module does not import the declaration texts: the worker reads them with Vite's `?raw`
 // (ts-declarations.ts), the tests read them from disk, and both hand them to `createTsService`.
-import { tokenAt, variableAt, headersAt, headerObjects } from "./ts-navigation.ts";
+import { tokenAt, variableAt, headersAt, headerObjects, headerProperty, headerCompletionAt } from "./ts-navigation.ts";
+import { commonHeaders, headerHint } from "./http-headers.ts";
 import { requestIds } from "./request-ids.ts";
 import { csvPreview } from "./csv-preview.ts";
 import ts from "typescript";
@@ -69,6 +70,7 @@ class Snapshot implements ts.IScriptSnapshot {
 
 export type CompletionItem = {
   name: string; kind: string; kindModifiers?: string; sortText: string;
+  documentation?: string;
   insertText?: string; replacementSpan?: { start: number; length: number };
   source?: string; data?: unknown; hasAction?: boolean; isRecommended?: boolean;
 };
@@ -202,6 +204,18 @@ export function createTsService(decl: Declarations) {
     return targets.sort((a,b) => distance(a) - distance(b));
   }
   let headerCache: { program: ts.Program; objects: ReturnType<typeof headerObjects> } | undefined;
+  function usedHeaderObjects(program: ts.Program) {
+    if (headerCache?.program !== program) headerCache = { program, objects: headerObjects(program, sources) };
+    return headerCache.objects;
+  }
+  function isHeaderObject(program: ts.Program, object: ts.ObjectLiteralExpression) {
+    const parent = object.parent;
+    if (ts.isPropertyAssignment(parent) && (ts.isIdentifier(parent.name) || ts.isStringLiteral(parent.name)) && parent.name.text === "headers") return true;
+    let declaration = parent;
+    while (ts.isAsExpression(declaration) || ts.isSatisfiesExpression(declaration) || ts.isParenthesizedExpression(declaration)) declaration = declaration.parent;
+    return ts.isVariableDeclaration(declaration) &&
+      (object.getSourceFile().fileName.endsWith("/shared/headers.ts") || usedHeaderObjects(program).has(object));
+  }
   function token(file: string, pos: number) {
     const source = service.getProgram()?.getSourceFile(file);
     return source && tokenAt(source, pos);
@@ -239,6 +253,25 @@ export function createTsService(decl: Declarations) {
       // Automatic suggestions can reuse the last variable declaration while the author
       // is typing. Diagnostics refresh it after idle; an explicit query always refreshes.
       if (explicit || !scanned.has(file) || Date.now() >= deferVariableScanUntil) syncVars();
+      const program = service.getProgram();
+      const source = program?.getSourceFile(file);
+      const header = source && headerCompletionAt(source, pos, object => isHeaderObject(program!, object));
+      if (header) {
+        const present = new Set(header.object.properties.flatMap(property => {
+          if (property === header.property || !property.name) return [];
+          const field = headerProperty(property.name);
+          return field ? [field.name.toLowerCase()] : [];
+        }));
+        return {
+          entries: commonHeaders.filter(([name]) => !present.has(name.toLowerCase())).map(([name, documentation]) => ({
+            name, documentation, kind: "header", sortText: "11",
+            insertText: JSON.stringify(name) + (header.hasColon ? "" : ": "),
+            replacementSpan: { start: header.start, length: header.end - header.start },
+          })),
+          replacement: { start: header.from, length: pos - header.from },
+          isMemberCompletion: true, isNewIdentifierLocation: true,
+        };
+      }
       const options: ts.GetCompletionsAtPositionOptions = {
         includeCompletionsForModuleExports: true,
         includeCompletionsWithInsertText: true,
@@ -303,13 +336,15 @@ export function createTsService(decl: Declarations) {
         return { start: node.getStart(), length: node.getWidth(), display: q ? flatten(q.displayParts) : variable,
           targets:found, documentation: found.length ? found.map(t => t.label).join("\n") : "not set anywhere in this project", tags: [] };
       }
+      const header = node && headerProperty(node);
+      const hint = header && headerHint(header.name);
+      if (node && header && hint && isHeaderObject(service.getProgram()!, header.object)) {
+        return { start: node.getStart(), length: node.getWidth(), display: header.name, documentation: hint, tags: [] };
+      }
       if (!q) return null;
       if (node && ts.isIdentifier(node) && (q.kind === ts.ScriptElementKind.constElement || q.kind === ts.ScriptElementKind.alias || ts.isShorthandPropertyAssignment(node.parent))) {
         const program = service.getProgram()!;
-        const documentation = headersAt(program, node, () => {
-          if (headerCache?.program !== program) headerCache = { program, objects: headerObjects(program, sources) };
-          return headerCache.objects;
-        });
+        const documentation = headersAt(program, node, () => usedHeaderObjects(program));
         if (documentation) return { start: q.textSpan.start, length: q.textSpan.length, display: node.getText(), documentation, tags: [] };
       }
       return { start: q.textSpan.start, length: q.textSpan.length, display: flatten(q.displayParts), documentation: flatten(q.documentation), tags: tagsOf(q.tags) };

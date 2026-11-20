@@ -34,6 +34,44 @@ export function variableAt(node: ts.Node) {
     return node.text;
 }
 
+export function headerProperty(node: ts.Node) {
+  const property = node.parent;
+  if ((ts.isIdentifier(node) || ts.isStringLiteral(node)) &&
+    (ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property)) &&
+    property.name === node && ts.isObjectLiteralExpression(property.parent)) {
+    return { name: node.text, object: property.parent, property };
+  }
+}
+
+export function headerCompletionAt(source: ts.SourceFile, pos: number, isHeaderObject: (object: ts.ObjectLiteralExpression) => boolean) {
+  for (const at of [pos, Math.max(0, pos - 1)]) {
+    const node = tokenAt(source, at);
+    const header = headerProperty(node);
+    if (header) {
+      const start = node.getStart(source), quoted = ts.isStringLiteral(node), end = node.end;
+      const from = start + Number(quoted);
+      const closed = quoted && end > from && source.text[end - 1] === source.text[start];
+      if (pos < from || pos > end - Number(closed) || !isHeaderObject(header.object)) continue;
+      if (quoted && !closed && !/^[\w-]*$/.test(source.text.slice(from, pos))) continue;
+      const hasColon = ts.isPropertyAssignment(header.property) &&
+        header.property.getChildren(source).some(child => child.kind === ts.SyntaxKind.ColonToken);
+      return { object: header.object, property: header.property, from, start, end: quoted && !closed ? pos : end, hasColon };
+    }
+    let object = node;
+    while (object.parent && !ts.isObjectLiteralExpression(object)) object = object.parent;
+    if (!ts.isObjectLiteralExpression(object) || pos <= object.getStart(source) || pos >= object.end) continue;
+    let previous: ts.ObjectLiteralElementLike | undefined;
+    for (const property of object.properties) {
+      if (property.getStart(source) > pos) break;
+      previous = property;
+    }
+    if (previous && previous.end >= pos) continue;
+    const gap = source.text.slice(previous?.end ?? object.getStart(source) + 1, pos);
+    if (!(previous ? /^\s*,\s*$/.test(gap) : /^\s*$/.test(gap)) || !isHeaderObject(object)) continue;
+    return { object, from: pos, start: pos, end: pos, hasColon: false };
+  }
+}
+
 function headerObject(checker: ts.TypeChecker, node: ts.Identifier) {
   let symbol = ts.isShorthandPropertyAssignment(node.parent) ? checker.getShorthandAssignmentValueSymbol(node.parent) : checker.getSymbolAtLocation(node);
   if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);

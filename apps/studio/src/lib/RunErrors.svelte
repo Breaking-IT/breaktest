@@ -20,11 +20,12 @@
     api.recordedRead(plan,id).then(read=>{if(active)baseline=read;},err=>{if(active)recordingError=String(err);});
     return ()=>{active=false;};
   });
-  const diff=$derived(current && baseline && showDiff && (view==="request" || view==="response") ? compareDocuments(baseline,current,view) : null);
-  const format=$derived(current?.responseBody ? responseViewFormat(current.responseBody,headerValue((current.responseHeaders ?? "").split(/\r?\n/),"content-type")) : null);
-  const json=$derived.by(()=>{if(format!=="json")return null;try{return prettyJson(current!.responseBody!).text;}catch{return null;}});
+  const rawSide=$derived(view==="request" || view==="response" ? view : null);
+  const diff=$derived(current && baseline && showDiff && rawSide ? compareDocuments(baseline,current,rawSide) : null);
+  const format=$derived(current?.responseBody && !current.responseImage ? responseViewFormat(current.responseBody,headerValue((current.responseHeaders ?? "").split(/\r?\n/),"content-type")) : null);
+  const json=$derived.by(()=>{if(format!=="json" || current?.responseBodyTruncated)return null;try{return prettyJson(current!.responseBody!).text;}catch{return null;}});
   function modal(el:HTMLDialogElement){el.showModal();}
-  const html=$derived(format==="html" && current?.responseBody ? htmlPreview(current.responseBody) : "");
+  const html=$derived(view==="html" && format==="html" && current?.responseBody ? htmlPreview(current.responseBody) : "");
 
   const clock=(at:number)=>new Date(at).toLocaleTimeString(undefined,{hour12:false,hour:"2-digit",minute:"2-digit",second:"2-digit",fractionalSecondDigits:3});
 </script>
@@ -41,13 +42,20 @@
   {#if current}<dialog use:modal aria-label="Error details" oncancel={()=>picked=undefined}>
     <header><h3>{current.name}</h3><button onclick={()=>picked=undefined}>Close</button></header>
     <div class="panes">
-      <article><label>View <select bind:value={view}><option value="request">Request</option><option value="response">Response</option>{#if html}<option value="html">HTML</option>{/if}{#if json!==null}<option value="json">JSON</option>{/if}</select></label>
+      <article>
+        <div class="toolbar">
+          <div class="views" role="group" aria-label="Message view">
+            <button type="button" aria-pressed={view==="request"} onclick={() => view="request"}>Request</button>
+            <button type="button" aria-pressed={view==="response"} onclick={() => view="response"}>Response</button>
+            {#if format==="html"}<button type="button" aria-pressed={view==="html"} onclick={() => view="html"}>HTML View</button>{/if}
+            {#if json!==null}<button type="button" aria-pressed={view==="json"} onclick={() => view="json"}>JSON View</button>{/if}
+          </div>
+          {#if rawSide && current.rec}<label><input type="checkbox" bind:checked={showDiff}/>Compare with recording</label>{/if}
+        </div>
         {#if view==="html"}<iframe title="HTML response" sandbox="" srcdoc={html}></iframe>
         {:else if view==="json"}<pre>{json}</pre>
         {:else}
-          {#if current.rec}<label><input type="checkbox" bind:checked={showDiff}/>Compare with recording</label>
-            {#if recordingError}<p>{recordingError}</p>{/if}
-          {/if}
+          {#if current.rec && recordingError}<p>{recordingError}</p>{/if}
           {#if diff}<DiffView lines={diff.lines} layout="unified" label={view+" compared with recording"} dim={line=>diff!.volatile.has(line)}/>
           {:else}<h5>Headers</h5><pre>{(view==="request"?current.requestHeaders:current.responseHeaders) || "No headers captured"}</pre><h5>Body</h5><pre>{(view==="request"?current.requestBody:current.responseBody) || "No body captured"}</pre>{/if}
         {/if}
@@ -59,6 +67,10 @@
   </dialog>{/if}
 </section>
 <style>
-  dialog{width:min(1160px,92vw);max-height:88vh;overflow:auto;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--text);padding:16px}dialog::backdrop{background:#0007}dialog header{display:flex;justify-content:space-between;gap:12px}dialog button{border:1px solid var(--line);padding:3px 8px;border-radius:4px}article label{display:inline-flex;align-items:center;gap:5px;margin:0 12px 6px 0}aside{min-width:0}iframe{width:100%;height:32vh;background:white;border:0}dialog pre{max-height:44vh}
+  dialog{width:min(1160px,92vw);max-height:88vh;overflow:auto;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--text);padding:16px}dialog::backdrop{background:#0007}dialog header{display:flex;justify-content:space-between;gap:12px}dialog button{border:1px solid var(--line);padding:3px 8px;border-radius:4px}article label{display:inline-flex;align-items:center;gap:5px}aside{min-width:0}iframe{width:100%;height:32vh;background:white;border:0}dialog pre{max-height:44vh}
+  .toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-bottom:8px}
+  .views{display:flex;flex-wrap:wrap;gap:2px;padding:2px;border:1px solid var(--line);border-radius:6px;background:var(--bg)}
+  .views button{border:0;white-space:nowrap}
+  .views button[aria-pressed="true"]{background:var(--select);font-weight:600}
   section{margin-top:16px;font-size:12px}h3,h4,h5{margin:6px 0}h5,dt,p{color:var(--dim)}.history{max-height:190px;overflow:auto}table{width:100%;border-collapse:collapse;text-align:left}th{background:var(--panel);position:sticky;top:0}td,th{padding:3px 6px;border-bottom:1px solid var(--line)}.chosen{background:var(--select)}button{border:0;padding:0;background:transparent;color:inherit;font:inherit}.panes{display:grid;grid-template-columns:minmax(0,3fr) minmax(160px,1fr);gap:8px;margin-top:8px}article{overflow:auto;padding:8px;border:1px solid var(--line);border-radius:5px;min-width:0}pre{max-height:165px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:11px var(--mono);user-select:text}dd{margin:2px 0 8px;overflow-wrap:anywhere;user-select:text}tr{cursor:pointer}
 </style>

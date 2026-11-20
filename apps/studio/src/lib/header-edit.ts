@@ -1,5 +1,5 @@
 import { deleteIn, getIn, isObject, renameIn, setIn, type Json } from "./form-value.ts";
-export type HeaderEdit = {type:'add'} | {type:'remove'; name:string} | {type:'name'; name:string; value:string} | {type:'value'; name:string; value:string};
+export type HeaderEdit = {type:'add'} | {type:'remove'; name:string} | {type:'name'; name:string; value:string} | {type:'value'; name:string; value:string} | {type:'move'; name:string; by:-1 | 1};
 /** The form model with one edit of the headers at `path`: names keep their place and stay unique
  * regardless of case. */
 export function editHeader(data: unknown, path: (string | number)[], action: HeaderEdit): Json {
@@ -17,6 +17,13 @@ export function editHeader(data: unknown, path: (string | number)[], action: Hea
     if (keys.some(k => k !== action.name && k.toLowerCase() === value.toLowerCase())) throw new Error('That header already exists (names are case-insensitive).');
     if (!keys.includes(action.name)) throw new Error('The header changed. Select it again.');
     next = renameIn(next, path, action.name, value);
+  } else if (action.type === 'move') {
+    const index = keys.indexOf(action.name);
+    if (index < 0) throw new Error('The header changed. Select it again.');
+    const target = index + action.by;
+    if (target < 0 || target >= keys.length) return next;
+    [keys[index], keys[target]] = [keys[target], keys[index]];
+    next = setIn(next, path, Object.fromEntries(keys.map(key => [key, map[key]])));
   } else if (action.type === 'remove') next = deleteIn(next, [...path, action.name]);
   else next = setIn(next, [...path, action.name], action.value);
   return next;

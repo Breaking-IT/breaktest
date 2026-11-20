@@ -4,7 +4,7 @@
   import { timed, measure } from "./lib/perf";
   import { reconcile, outlineMemory } from "./lib/outline-edit";
   import { firstRawResponse, type FirstResponse } from "./lib/live-chart";
-  import { backend, isPreview, isDesktop, nodeKey, fileNodes, type FileEntry, type Backend, type Checked, type EngineEvent, type ImportNote, type JmxImported, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
+  import { backend, isPreview, isDesktop, nodeKey, fileNodes, type FileEntry, type Backend, type Checked, type Diagnostic, type EngineEvent, type ImportNote, type JmxImported, type OutlineNode, type Sample, type Summary, type Tick } from "./lib/backend";
   import { groupNotes, noteTarget } from "./lib/jmx-report";
   import { importJmxFile, errorText, type JmxImportState } from "./lib/jmx-import";
   import { applyTranslation, findMarkers, scriptOfNote, translationJob, type Marker } from "./lib/script-translate";
@@ -48,6 +48,8 @@
   import ExportPack from "./lib/ExportPack.svelte";
   import { menuDispatcher, recentTarget } from "./lib/app-menu";
   import Backdrop from "./lib/Backdrop.svelte";
+  import Problems from "./lib/Problems.svelte";
+  import { problemKey, readIgnoredProblems, storeIgnoredProblems } from "./lib/problems";
   import { projectLabel, readRecentPlans, storeRecentPlans, type RecentPlan } from "./lib/recent-plans";
   import type { EditorProject } from "./lib/ts-editor";
   import { PLAN_CHANGED, type RequestEdit, type RequestEditResult } from "./lib/response-actions";
@@ -676,9 +678,22 @@
   }
   // A file picked in the file tree shows as text in either mode.
   const textView = $derived(view === "code" || selected?.kind === "file");
-  const activeDiagnostics = $derived(checked.diagnostics.filter((d) => d.file === path));
+  let problemsOpen = $state(false);
+  let lastProblem = $state<string | null>(null);
+  let ignoredKeys = $state<string[]>([]);
+  $effect(() => {
+    ignoredKeys = plan ? readIgnoredProblems(plan) : [];
+    lastProblem = null;
+    problemsOpen = false;
+  });
+  const ignoredSet = $derived(new Set(ignoredKeys));
+  const projectProblems = $derived([...new Map(checked.diagnostics.map(problem => [problemKey(problem), problem])).values()]);
+  const visibleProblems = $derived(projectProblems.filter(problem => !ignoredSet.has(problemKey(problem))));
+  const ignoredProblems = $derived(projectProblems.filter(problem => ignoredSet.has(problemKey(problem))));
+  const activeDiagnostics = $derived(visibleProblems.filter(d => d.file === path));
   const errors = $derived(checked.diagnostics.filter((d) => d.severity === "error"));
-  const warnings = $derived(checked.diagnostics.filter((d) => d.severity === "warning"));
+  const visibleErrors = $derived(visibleProblems.filter(d => d.severity === "error").length);
+  const visibleWarnings = $derived(visibleProblems.filter(d => d.severity === "warning").length);
   const fileName = $derived(activeFile || (plan?.split(/[\\/]/).pop() ?? ""));
   const mod = navigator.platform.includes("Mac") ? "⌘" : "Ctrl+";
 
@@ -1778,21 +1793,46 @@
     await showEdit(after,null);
   }
 
-  async function nextProblem() {
-    const all = checked.diagnostics;
-    if (!all.length) return;
-    // The next problem after the cursor's file, wrapping round.
-    const first = all.find((d) => d.file === path) ?? all[0];
-    const file = fileOf(first.file);
-    if (file !== null && file !== activeFile) {
-      try { await switchFile(file); } catch (error) { message = String(error); return; }
+  function ignoreProblem(problem: Diagnostic, ignore: boolean) {
+    if (!plan) return;
+    const key = problemKey(problem);
+    const keys = new Set(ignoredKeys);
+    if (ignore) keys.add(key);
+    else keys.delete(key);
+    ignoredKeys = [...keys];
+    storeIgnoredProblems(plan, ignoredKeys);
+  }
+
+  async function goToProblem(problem: Diagnostic) {
+    const file = fileOf(problem.file || plan || "");
+    if (file === null) {
+      message = `Problem is outside the open project: ${problem.file}`;
+      problemsOpen = false;
+      return;
     }
+    try { await switchFile(file); } catch (error) { message = String(error); problemsOpen = false; return; }
+    if (file !== activeFile) return;
+    lastProblem = problemKey(problem);
+    problemsOpen = false;
+    pendingLine = null;
+    runScreen = false;
     view = "code";
-    queueMicrotask(() => codeEditor?.goToLine(first.line));
+    await tick();
+    codeEditor?.goToLine(problem.line || 1, true, problem.column);
+  }
+
+  function nextProblem() {
+    if (!visibleProblems.length) return;
+    const index = visibleProblems.findIndex(problem => problemKey(problem) === lastProblem);
+    const next = index < 0
+      ? visibleProblems.find(problem => problem.file === path) ?? visibleProblems[0]
+      : visibleProblems[(index + 1) % visibleProblems.length];
+    return goToProblem(next);
   }
 
   const commands = $derived<Command[]>([
     { id: "ask-ai", title: "Open agent chat", run: () => (assistantOpen = true) },
+    ...(plan ? [{ id: "problems", title: "Problems…", run: () => (problemsOpen = true) }] : []),
     ...(path ? [{ id: "find-replace", title: "Find / Replace", hint: "across the project", keys: `${mod}⇧F`, run: findInCode }] : []),
     ...(path && isTypeScript(path) && textView ? [{ id: "definition", title: "Go to Definition", keys: "F12", run: () => codeEditor?.goToDefinition() }] : []),
     { id: "flag-plan", title: "Flag elements", hint: "highlight what matches a pattern in the plan explorer", run: openFlags },
@@ -2013,10 +2053,12 @@
     </Workspace></div>
     {#if runScreen}<main class="run-screen" aria-label="Test results"><Results {api} {plan} onNavigate={navigateSample} onRequestEdit={editRequest} mode="run" pending={NONE} phase="" running={running && runMode === "run"} samples={NONE} {runStartMs} {runPrecision} {firstResponse} {rawPoints} {runErrors} {ticks} {summary} {logs} {exitCode} /></main>{/if}
     <footer class="status">
-      <button class="ghost" onclick={nextProblem} disabled={checked.diagnostics.length === 0}>
-        {#if errors.length}<span class="bad">✕ {errors.length}</span>{/if}
-        {#if warnings.length}<span class="warn">▲ {warnings.length}</span>{/if}
-        {#if checked.diagnostics.length === 0}<span class="ok">✓ No problems</span>{:else}<span class="first">{checked.diagnostics[0].message}</span>{/if}
+      <button class="ghost" onclick={() => problemsOpen = true} aria-label="Show problems" aria-haspopup="dialog">
+        {#if visibleErrors}<span class="bad">✕ {visibleErrors}</span>{/if}
+        {#if visibleWarnings}<span class="warn">▲ {visibleWarnings}</span>{/if}
+        {#if visibleProblems.length}<span class="first">{visibleProblems[0].message}</span>
+        {:else if !ignoredProblems.length}<span class="ok">✓ No problems</span>{/if}
+        {#if ignoredProblems.length}<span class="dim">{ignoredProblems.length} ignored</span>{/if}
       </button>
       <span class="spacer"></span>
       {#if message}<span class="dim">{#if undoOffer?.message === message}{undoOffer.head}{" — "}<button class="ghost undo" onclick={() => void undoFromExplorer()}>Undo</button>{message.slice(undoOffer.head.length)}{:else}{message}{/if}</span>{/if}
@@ -2025,6 +2067,11 @@
     </footer>
   {/if}
 </div>
+
+{#if problemsOpen && plan}
+  <Problems active={visibleProblems} ignored={ignoredProblems} last={lastProblem} fileLabel={file => fileOf(file) || file.split(/[\\/]/).at(-1) || fileName}
+    onGo={goToProblem} onIgnore={problem => ignoreProblem(problem, true)} onRestore={problem => ignoreProblem(problem, false)} onClose={() => problemsOpen = false} />
+{/if}
 
 {#if newProjectOpen}
   <dialog class="preferences" aria-labelledby="new-project-title" use:openDialog oncancel={event => { if (creatingProject) event.preventDefault(); else newProjectOpen = false; }}>

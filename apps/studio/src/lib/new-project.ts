@@ -9,6 +9,6 @@ export function newTypeScriptProject(name: string): string {
 export function newSingleFileProject(name: string): string {
   return newTypeScriptProject(name).replace(
     'import main from "./flows/main";',
-    starterFlow.replace("export default flow(", "const main = flow("),
+    starterFlow.replace("export default flow(", "export const main = flow("),
   );
 }

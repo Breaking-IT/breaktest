@@ -312,6 +312,22 @@ function headersText(sets: string[], own: { [key: string]: Value }, indent: stri
   return !items.length ? "{}" : line.length <= 100 && !line.includes("\n") ? line : `{\n${items.map((i) => indent + "    " + i).join(",\n")},\n${indent}}`;
 }
 
+/** A pure reorder moves the original header properties and their leading comments. */
+function headerOrderEdits(root: ts.SourceFile, object: ts.Expression, before: Fields, after: Fields): Edit[] | undefined {
+  if (!ts.isObjectLiteralExpression(object)) return;
+  const keys = Object.keys(after);
+  if (keys.length !== Object.keys(before).length || keys.some(key => !Object.hasOwn(before, key) || !same(before[key], after[key]))) return;
+  const members = object.properties.filter(p => ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p));
+  if (members.length !== keys.length) return;
+  const byName = new Map(members.map(p => [keyOf(p.name), p]));
+  if (keys.some(key => !byName.has(key))) return;
+  return members.flatMap((member, i) => {
+    const replacement = byName.get(keys[i])!;
+    if (member === replacement) return [];
+    return [{ start: member.getFullStart(), end: member.end, text: replacement.getFullText(root) }];
+  });
+}
+
 /** A flow, test or profile written as data: the object of `flow({ … }, body)`, or of a test or
  *  profile of `defineProject({ tests: { id: { … } } })`. */
 type Named = { kind: "flow" | "test" | "profile"; id: string; collection: string; object: ts.ObjectLiteralExpression; root: ts.SourceFile };
@@ -546,13 +562,22 @@ function diffInto(ctx: Ctx, node: ts.Expression, was: Value, now: Value) {
   ctx.edits.push({ start: node.getStart(ctx.root), end: node.end, text: expression(now, lineIndent(ctx.current, node.getStart(ctx.root)), ctx.codes) });
 }
 /** The members of an object that differ; members the form does not know (code) are not touched. */
-function diffMembers(ctx: Ctx, object: ts.ObjectLiteralExpression, was: { [key: string]: Value }, now: { [key: string]: Value }) {
+function diffMembers(ctx: Ctx, object: ts.ObjectLiteralExpression, was: Fields, now: Fields, quoteNames = false) {
   for (const key of new Set([...Object.keys(was), ...Object.keys(now)])) {
     if (same(was[key], now[key])) continue;
     const existing = object.properties.find((p) => p.name && keyOf(p.name) === key);
-    if (existing && ts.isPropertyAssignment(existing) && was[key] !== undefined && now[key] !== undefined) diffInto(ctx, existing.initializer, was[key], now[key]);
-    else if (existing && ts.isShorthandPropertyAssignment(existing) && now[key] !== undefined) ctx.edits.push({ start: existing.getStart(ctx.root), end: existing.end, text: `${identifier(key) ? key : JSON.stringify(key)}: ${expression(now[key], ctx.indent, ctx.codes)}` });
-    else putOption(ctx, object, key, now[key]);
+    const headers = object === ctx.headerOwner && key === "headers";
+    const write = (_key: string, value: Value, indent: string) =>
+      headers && isObject(value) ? headersText([], value, indent, ctx.codes) : expression(value, indent, ctx.codes);
+    if (headers && existing && ts.isPropertyAssignment(existing) && ts.isObjectLiteralExpression(existing.initializer) && isObject(was[key]) && isObject(now[key])) {
+      const order = headerOrderEdits(ctx.root, existing.initializer, was[key], now[key]);
+      if (order) ctx.edits.push(...order);
+      else diffMembers(ctx, existing.initializer, was[key], now[key], true);
+      continue;
+    }
+    if (!headers && existing && ts.isPropertyAssignment(existing) && was[key] !== undefined && now[key] !== undefined) diffInto(ctx, existing.initializer, was[key], now[key]);
+    else if (existing && ts.isShorthandPropertyAssignment(existing) && now[key] !== undefined) ctx.edits.push({ start: existing.getStart(ctx.root), end: existing.end, text: `${!quoteNames && identifier(key) ? key : JSON.stringify(key)}: ${write(key, now[key], ctx.indent)}` });
+    else putOption(ctx, object, key, now[key], write, false, quoteNames);
   }
 }
 
@@ -607,9 +632,9 @@ const lineIndent = (text: string, at: number) => /^[ \t]*/.exec(text.slice(text.
  *  after these and before `after`. */
 const OPTION_ORDER = [["name"], ["id", "rec"], ["query"], ["headers"], ["body", "json", "form"], ["extract"], ["check", "assert"], [], ["after"]];
 const optionRank = (key: string | null): number | undefined => { const rank = OPTION_ORDER.findIndex((keys) => key !== null && keys.includes(key)); return rank < 0 ? undefined : rank; };
-type Ctx = { current: string; root: ts.SourceFile; edits: Edit[]; codes: Map<string, string>; indent: string };
+type Ctx = { current: string; root: ts.SourceFile; edits: Edit[]; codes: Map<string, string>; indent: string; headerOwner?: ts.ObjectLiteralExpression };
 /** Sets, adds or removes one property of an object in the source. */
-function putOption(ctx: Ctx, options: ts.ObjectLiteralExpression, key: string, value: Value | undefined, write: (key: string, value: Value, inner: string) => string = (_k, v, inner) => expression(v, inner, ctx.codes), ordered = false) {
+function putOption(ctx: Ctx, options: ts.ObjectLiteralExpression, key: string, value: Value | undefined, write: (key: string, value: Value, inner: string) => string = (_k, v, inner) => expression(v, inner, ctx.codes), ordered = false, quoteName = false) {
   const { current, root, edits, indent } = ctx;
   const existing = options.properties.find((p) => p.name && keyOf(p.name) === key);
   const multiline = options.getText(root).includes("\n"), inner = multiline && options.properties.length ? lineIndent(current, options.properties[0].getStart(root)) : indent + "    ";
@@ -628,7 +653,7 @@ function putOption(ctx: Ctx, options: ts.ObjectLiteralExpression, key: string, v
   const rank = optionRank(key) ?? 7;
   const code = ordered ? options.properties.find((p) => (optionRank(p.name ? keyOf(p.name) : null) ?? -1) > rank)
     : options.properties.find((p) => !ts.isPropertyAssignment(p) && !ts.isShorthandPropertyAssignment(p) && !ts.isSpreadAssignment(p));
-  const written = `${identifier(key) ? key : JSON.stringify(key)}: ${write(key, value, multiline ? inner : indent)}`;
+  const written = `${!quoteName && identifier(key) ? key : JSON.stringify(key)}: ${write(key, value, multiline ? inner : indent)}`;
   if (code && ordered) {
     // Before the comments written for that option, when it is on a line of its own.
     const lineStart = ts.getTrailingCommentRanges(current, code.getFullStart())?.at(-1)?.end ?? code.getFullStart();
@@ -656,6 +681,11 @@ export function applyForm(current: string, expected: string, node: OutlineNode, 
     const next = { ...item } as Fields;
     if (named.kind === "flow" && (next.name === undefined || next.name === "")) throw new Error("A flow needs a name in TypeScript: `flow({ name: … }, …)`.");
     const edits: Edit[] = [], ctx: Ctx = { current, root: named.root, edits, codes: read.codes, indent: lineIndent(current, named.object.getStart(named.root)) };
+    if (named.kind === "profile") ctx.headerOwner = named.object;
+    if (named.kind === "flow") {
+      const overrides = named.object.properties.find(p => p.name && keyOf(p.name) === "overrides");
+      if (overrides && ts.isPropertyAssignment(overrides) && ts.isObjectLiteralExpression(overrides.initializer)) ctx.headerOwner = overrides.initializer;
+    }
     if (named.kind === "test" && next.flows !== undefined) {
       const taken = topNames(named.root), imported = new Map<string, string>();
       next.flows = withFlowReferences(next.flows, read.codes, (chosen) => {
@@ -682,6 +712,12 @@ export function applyForm(current: string, expected: string, node: OutlineNode, 
     const headers = (form as { shared?: { headers?: Record<string, Value> } })?.shared?.headers?.[set.name];
     if (!headers || typeof headers !== "object" || Array.isArray(headers)) throw new Error("The form produced no headers.");
     if (same(headers, set.own)) return current;
+    const order = headerOrderEdits(set.root, set.object, set.own, headers);
+    if (order) {
+      let result = current;
+      for (const edit of order.reverse()) result = result.slice(0, edit.start) + edit.text + result.slice(edit.end);
+      return result;
+    }
     const result = current.slice(0, set.object.getStart(set.root)) + headersText(set.sets, Object.fromEntries(Object.entries(headers).map(([k, v]) => [k, String(v ?? "")])), "", new Map()) + current.slice(set.object.end);
     if (typescriptOutline(result).diagnostics.length) throw new Error("The edit would produce invalid TypeScript.");
     return result;
@@ -750,7 +786,16 @@ export function applyForm(current: string, expected: string, node: OutlineNode, 
     if (changed.length && !options) {
       const inner = indent + "    ";
       edits.push({ start: call.arguments[at].end, end: call.arguments[at].end, text: `, {\n${changed.filter((k) => now[k] !== undefined).sort((a, b) => (optionRank(a) ?? 7) - (optionRank(b) ?? 7)).map((k) => `${inner}${k}: ${text(k, now[k], inner)},`).join("\n")}\n${indent}}` });
-    } else for (const key of [...changed].sort((a, b) => (optionRank(b) ?? 7) - (optionRank(a) ?? 7))) setOption(options!, key, now[key], text, true);
+    } else for (const key of [...changed].sort((a, b) => (optionRank(b) ?? 7) - (optionRank(a) ?? 7))) {
+      if (key === "headers" && isObject(before.headers) && isObject(next.headers) && same(before.useHeaders, next.useHeaders)) {
+        const property = options!.properties.find(p => p.name && keyOf(p.name) === "headers");
+        if (property && ts.isPropertyAssignment(property)) {
+          const order = headerOrderEdits(root, property.initializer, before.headers, next.headers);
+          if (order) { edits.push(...order); continue; }
+        }
+      }
+      setOption(options!, key, now[key], text, true);
+    }
   }
 
   if (!edits.length) return current;
