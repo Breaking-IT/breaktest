@@ -193,7 +193,7 @@ impl Engine {
             native!("__flowStop", flow::stop_callback);
             native!("__send", flow::send_callback);
             native!("__flowAfterPromise", host::after_promise_callback);
-            native!("__dummy", flow::dummy_callback);
+            native!("__sample", flow::custom_metric_callback);
             native!("__sleep", flow::sleep_callback);
             native!("__txBegin", flow::tx_begin_callback);
             native!("__txEnd", flow::tx_end_callback);

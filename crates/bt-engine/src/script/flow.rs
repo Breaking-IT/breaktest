@@ -3,6 +3,17 @@ use super::*;
 use bytes::Bytes;
 use std::time::Duration;
 
+#[derive(Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct CustomMetricFields {
+    pub status: Option<u16>,
+    pub error: Option<String>,
+    pub latency_ms: f64,
+    pub connect_ms: Option<f64>,
+    pub sent_bytes: u32,
+    pub received_bytes: u32,
+}
+
 pub enum Op {
     Send {
         resolver: Resolver,
@@ -31,7 +42,7 @@ pub enum Op {
         key: String,
         action: String,
     },
-    Dummy { resolver: Resolver, sample: bt_plan::model::Dummy, tx: i32, retry: i32 },
+    CustomMetric { successful: bool, fields: CustomMetricFields, name: String, elapsed: Duration, end: std::time::SystemTime, tx: i32, retry: i32 },
     Sleep {
         resolver: Resolver,
         delay: crate::program::Delay,
@@ -564,20 +575,46 @@ fn decode_sleep(source:&str)->Result<crate::program::Delay,String> {
     if Instant::now().checked_add(maximum).is_none(){return Err("sleep duration exceeds the platform deadline range".into());}
     Ok(delay)
 }
-pub(super) fn dummy_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
-    let Some(ops) = ops(scope) else { return host::throw(scope, "dummy requires an active flow"); };
-    let sample = match serde_json::from_str::<bt_plan::model::Dummy>(&host::arg(scope, &args, 0)) {
-        Ok(s) if !s.name.trim().is_empty() && (100..600).contains(&s.status.unwrap_or(200))
-            && s.latency.is_none_or(|d| Instant::now().checked_add(d.0).is_some()) => s,
-        Ok(_) => return host::throw_type(scope, "Invalid dummy sampler name, status or latency"),
-        Err(e) => return host::throw_type(scope, &format!("Invalid dummy sampler: {e}")),
+pub(super) fn custom_metric_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _: v8::ReturnValue) {
+    let Some(ops) = ops(scope) else { return host::throw(scope, "sample requires an active flow"); };
+    let name = host::arg(scope, &args, 0);
+    if name.trim().is_empty() { return host::throw(scope, "sample requires a nonempty name"); }
+    let number = |i| v8::Local::<v8::Number>::try_from(args.get(i)).ok().map(|n| n.value());
+    let Some(ms) = number(1).filter(|ms| (0.0..=i32::MAX as f64).contains(ms)) else {
+        return host::throw(scope, "sample response time must be a nonnegative number within the database millisecond range");
     };
-    let tx = index_arg(&args, 1);
-    let retry = index_arg(&args, 2);
-    if let Some(resolver) = promise(scope, &mut rv, ops, tx, retry) {
-        ops.ops.borrow_mut().push(Op::Dummy { resolver, sample, tx, retry });
+    let end = if args.get(2).is_undefined() {
+        std::time::SystemTime::now()
+    } else {
+        let Some(ms) = number(2).filter(|ms| ms.fract() == 0.0 && (0.0..=8_640_000_000_000_000.0).contains(ms)) else {
+            return host::throw(scope, "sample timestamp must be a valid nonnegative Unix timestamp in milliseconds");
+        };
+        let Some(time) = std::time::UNIX_EPOCH.checked_add(Duration::from_millis(ms as u64)) else {
+            return host::throw(scope, "sample timestamp exceeds the platform range");
+        };
+        time
+    };
+    let fields = match host::optional_arg(scope, &args, 5) {
+        Some(json) => match serde_json::from_str::<CustomMetricFields>(&json) {
+            Ok(fields) => fields,
+            Err(e) => return host::throw(scope, &format!("Invalid sample options: {e}")),
+        },
+        None => CustomMetricFields::default(),
+    };
+    if fields.status.is_some_and(|s| !(100..=599).contains(&s)) {
+        return host::throw(scope, "sample status must be between 100 and 599");
     }
+    if [Some(fields.latency_ms), fields.connect_ms].into_iter().flatten().any(|ms| !(0.0..=i32::MAX as f64).contains(&ms)) {
+        return host::throw(scope, "sample timings must be nonnegative milliseconds within the database range");
+    }
+    if fields.sent_bytes > i32::MAX as u32 || fields.received_bytes > i32::MAX as u32 {
+        return host::throw(scope, "sample byte counts exceed the database range");
+    }
+    ops.ops.borrow_mut().push(Op::CustomMetric {
+        successful: args.get(6).boolean_value(scope), fields, name, elapsed: Duration::from_secs_f64(ms / 1000.0), end, tx: index_arg(&args, 3), retry: index_arg(&args, 4),
+    });
 }
+
 pub(super) fn sleep_callback(
     scope: &mut v8::PinScope,
     args: v8::FunctionCallbackArguments,

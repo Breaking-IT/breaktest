@@ -287,19 +287,16 @@ pub struct ScriptSample {
     /// JavaScript executed by this operation.
     pub script: ScriptRef,
 }
-/// A synthetic sample; does not send an HTTP request.
+/// A measurement imported from a recording. Its duration is reported immediately.
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Dummy {
-    /// Name of the simulated sample.
+pub struct RecordedSample {
+    /// Name shown in sampler results.
     pub name: String,
-    /// Response status (default 200); statuses 400 and above fail the sample.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<u16>,
-    /// Body returned by the simulated response.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub body: Option<String>,
-    /// Simulated response delay, included in elapsed time (default zero).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub latency: Option<Dur>,
+    /// Reported elapsed time in whole milliseconds.
+    pub response_time_ms: u32,
+    /// Outcome of the recorded sample.
+    pub successful: bool,
+    /// Recorded response status.
+    pub status: u16,
 }

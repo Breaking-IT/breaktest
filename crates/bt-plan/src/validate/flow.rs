@@ -186,16 +186,13 @@ impl Checker<'_> {
                     self.text(file, &at(&here, &["name"]), &s.name);
                     self.script(file, &at(&here, &["script"]), &s.script);
                 }
-                Step::Dummy(d) => {
-                    if d.name.trim().is_empty() {
-                        self.error(file, &here, "empty-name", "dummy needs a name");
+                Step::RecordSample(sample) => {
+                    if sample.name.trim().is_empty() {
+                        self.error(file, &here, "empty-name", "sample needs a name");
                     }
-                    self.text(file, &at(&here, &["name"]), &d.name);
-                    if let Some(body) = &d.body {
-                        self.text(file, &at(&here, &["body"]), body);
-                    }
-                    if d.status.is_some_and(|s| !(100..=599).contains(&s)) {
-                        self.error(file, &here, "dummy-status", "dummy status must be 100..599");
+                    self.text(file, &at(&here, &["name"]), &sample.name);
+                    if !(100..=599).contains(&sample.status) || sample.response_time_ms > i32::MAX as u32 {
+                        self.error(file, &here, "invalid-sample", "invalid sample status or response time");
                     }
                 }
                 Step::Request(request) => self.request(file, &here, request),

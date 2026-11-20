@@ -1,6 +1,48 @@
 {
   "version": "0.0.1",
   "configurations": [
-    { "name": "studio", "runtimeExecutable": "pnpm", "runtimeArgs": ["--dir", "apps/studio", "dev"], "port": 1420 }
+    {
+      "name": "studio",
+      "runtimeExecutable": "pnpm",
+      "runtimeArgs": [
+        "--dir",
+        "apps/studio",
+        "dev"
+      ],
+      "port": 1420
+    },
+    {
+      "name": "ts-gate-api",
+      "runtimeExecutable": "/Users/jvangaalen/git/breakingit/typescript-steering-safety-20261116/binaries/bt-candidate-isolated",
+      "runtimeArgs": [
+        "studio",
+        "/private/tmp/claude-501/-Users-jvangaalen-git-breakingit-breaktest-rs/09ccef03-6725-4ce6-8d01-f7996419e621/scratchpad/gate2/breaktest.config.ts",
+        "--port",
+        "4317",
+        "--no-open"
+      ],
+      "port": 4317
+    },
+    {
+      "name": "ts-gate-studio",
+      "runtimeExecutable": "bash",
+      "runtimeArgs": [
+        "-c",
+        "cd /Users/jvangaalen/git/breakingit/breaktest-rs-studio-gate/apps/studio && BT_STUDIO_API=http://127.0.0.1:4317 pnpm exec vite --port 1431 --strictPort"
+      ],
+      "port": 1431
+    },
+    {
+      "name": "ts-benchmart",
+      "runtimeExecutable": "/Users/jvangaalen/git/breakingit/breaktest-rs-studio-gate/target/release/bt",
+      "runtimeArgs": [
+        "studio",
+        "/private/tmp/claude-501/-Users-jvangaalen-git-breakingit-breaktest-rs/09ccef03-6725-4ce6-8d01-f7996419e621/scratchpad/benchmart/breaktest.config.ts",
+        "--port",
+        "4318",
+        "--no-open"
+      ],
+      "port": 4318
+    }
   ]
 }

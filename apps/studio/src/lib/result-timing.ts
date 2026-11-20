@@ -62,11 +62,11 @@ export class WaterfallBuilder {
       const item = samples[i];
       if ('flow' in item) { this.flow = item.flow; this.flowIndex++; continue; }
       const flowKey = item.flowId ?? String(this.flowIndex);
-      const key = `${flowKey}:${item.transactionId ?? item.transaction ?? (item.kind === 'transaction' ? item.name : 'ungrouped')}`;
+      const key = `${flowKey}:${item.transactionId ?? item.transaction ?? (item.kind === 'transaction' ? item.name : item.kind === 'custom' ? 'ungrouped-custom' : 'ungrouped')}`;
       let index = this.active.get(key);
       if (index === undefined) {
         index = groups.length;
-        groups.push({ id: `${key}:${index}`, flow: item.flowName ?? this.flow, flowStart: !this.order.has(flowKey), flowOrder: this.order.get(flowKey) ?? this.order.size, name: item.kind === 'transaction' ? item.name : item.transaction ?? 'Requests', requests: [], start: 0, span: 1, timed: true });
+        groups.push({ id: `${key}:${index}`, flow: item.flowName ?? this.flow, flowStart: !this.order.has(flowKey), flowOrder: this.order.get(flowKey) ?? this.order.size, name: item.kind === 'transaction' ? item.name : item.transaction ?? (item.kind === 'custom' ? 'Custom samples' : 'Requests'), requests: [], start: 0, span: 1, timed: true });
         if (!this.order.has(flowKey)) this.order.set(flowKey,this.order.size);
         this.active.set(key, index);
         touched.add(index);

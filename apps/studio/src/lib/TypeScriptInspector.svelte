@@ -57,6 +57,28 @@
   /** The outline's positions are of the text it was made from; edits wait for the next outline. */
   const current = $derived(!!node && (node as TypeScriptNode).source?.revision === sourceRevision(text));
   const controls=$derived(current && node ? controlFields(text,node):[]);
+  const controllerTitles: Record<string,string> = {background:"Background task", retry:"Retry", repeat:"Loop", custom:"Custom sampler", if:"If condition", transaction:"Transaction"};
+  const labels: Record<string,string> = {key:"Task key", ifRunning:"When already running", onIterationEnd:"At iteration end", onTestEnd:"At test end", onError:"On failure", times:"Additional attempts", wait:"Delay between attempts", backoff:"Backoff multiplier", report:"Attempts to record"};
+  const choiceLabels: Record<string,string> = {skip:"Skip", restart:"Restart", wait:"Wait", stop:"Stop", cancel:"Cancel", keep:"Keep running", continue:"Continue", endIteration:"End iteration", endIterationNow:"End iteration immediately", all:"All attempts", last:"Final attempt"};
+  const defaults: Record<string,string> = {wait:"0 ms", backoff:"1", ifRunning:"skip", onIterationEnd:"stop", onTestEnd:"stop", onError:"continue", report:"all"};
+  const sections = $derived.by(() => {
+    if (!node) return [];
+    const layout: Record<string,[string,string[]][]> = {
+      background:[["Task",["key"]],["Execution",["ifRunning","onError"]],["Lifecycle",["onIterationEnd","onTestEnd"]]],
+      retry:[["Retry policy",["times","wait","backoff"]],["Results",["report"]]],
+      custom:[["Sample",["Name","Response time (ms)","Successful","Timestamp (Unix ms)"]],["Response",["Status code","Error message","Latency (ms)","Connect time (ms)"]],["Transfer",["Sent bytes","Received bytes"]]],
+    };
+    const groups = layout[node.kind] ?? [["",controls.map(f=>f.name)]];
+    return groups.map(([title,names]) => ({title,fields:controls.filter(f=>names.includes(f.name))})).filter(g=>g.fields.length);
+  });
+  function changeControl(name:string, value:string) {
+    if (!node || !current) return;
+    try {
+      const next = editControlField(text,node,name,value);
+      if (next !== text) onEdit(next);
+      error = "";
+    } catch (e) { error = e instanceof Error ? e.message : String(e); }
+  }
   const variables = $derived(node && current ? fieldVariables(config, text, spanOf(node).start, columns) : { names: columns, secrets: [] });
   const key = $derived(node ? `${node.file ?? ""}:${node.path.join("/")}` : "");
   // The form keeps showing an edit until the outline of the new text arrives.
@@ -133,11 +155,29 @@
   {:else if node.disabled}
     <p class="dim pad">This step is disabled. Enable it in the explorer to edit it.</p>
   {:else if controls.length}
-    <div class="pad"><header>{node.label}</header>
-      {#each controls as field}
-        <label>{field.name}<input value={field.value} onchange={(e)=>{try{onEdit(editControlField(text,node!,field.name,e.currentTarget.value));error="";}catch(ex){error=String(ex);}}}/></label>
+    <div class="controller pad">
+      <header><h3>{controllerTitles[node.kind] ?? node.label}</h3></header>
+      {#each sections as section}
+        <fieldset>
+          {#if section.title}<legend>{section.title}</legend>{/if}
+          <div class="field-grid">
+            {#each section.fields as field}
+              <label class:wide={field.type === "code"}>
+                <span>{labels[field.name] ?? field.name}</span>
+                {#if field.choices}
+                  <select value={field.value} onchange={e=>changeControl(field.name,e.currentTarget.value)}>
+                    {#if !field.value && !field.choices.includes("")}<option value="" disabled>Default ({choiceLabels[defaults[field.name]] ?? defaults[field.name] ?? "unset"})</option>{/if}
+                    {#each field.choices as choice}<option value={choice}>{field.type === "boolean" ? (choice === "" ? "Successful (default)" : choice === "true" ? "Successful" : "Failed") : choiceLabels[choice] ?? choice}</option>{/each}
+                  </select>
+                {:else}
+                  <input type={field.type === "number" ? "number" : "text"} step="any" value={field.value} placeholder={defaults[field.name] ?? ""} onchange={e=>changeControl(field.name,e.currentTarget.value)} />
+                {/if}
+              </label>
+            {/each}
+          </div>
+        </fieldset>
       {/each}
-      {#if error}<p role="alert">{error}</p>{/if}
+      {#if error}<p class="warning" role="alert">{error}</p>{/if}
     </div>
   {:else if formNode && shown}
     <div class="form"><Inspector {onRenameProfile} {inherited} node={formNode} data={shown.model.data} requestDefaults={shown.model.requestDefaults} textJson={shown.model.textJson} onEdit={formEdit} onError={(message) => (error = message)} {api} {planPath} {outline} plan={shown.model.plan ?? null} {validationSample} {validationStale} {literals} {flowChoices} {variables} {folder} {files} {onOpenFile} {onFilesChanged} /></div>
@@ -165,6 +205,16 @@
   .form :global(.inspector) { height: auto; overflow: visible; }
   .pad { padding: 12px 16px; }
   header { display: flex; align-items: baseline; gap: 8px; margin-bottom: 12px; }
+  .controller { max-width: 780px; container-type: inline-size; }
+  .controller h3 { margin: 2px 0 4px; font-size: 16px; }
+  .controller fieldset { margin: 0 0 18px; padding: 0; border: 0; min-width: 0; }
+  .controller legend { width: 100%; padding: 0 0 6px; margin: 0 0 10px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--dim); }
+  .field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }
+  .field-grid label { display: grid; align-content: start; gap: 5px; min-width: 0; }
+  .field-grid label span { font-size: 12px; }
+  .field-grid input, .field-grid select { width: 100%; min-width: 0; box-sizing: border-box; margin: 0; }
+  .field-grid .wide { grid-column: 1 / -1; }
+  @container (max-width: 400px) { .field-grid { grid-template-columns: minmax(0, 1fr); } }
   .kind { text-transform: uppercase; font-size: 11px; color: var(--dim); }
   .title { font-weight: 600; overflow-wrap: anywhere; }
   .dim { color: var(--dim); }

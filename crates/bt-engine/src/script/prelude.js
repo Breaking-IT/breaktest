@@ -407,11 +407,29 @@ const FlowVu = freeze({
     patch(path, opts, site) { return this.request("PATCH", path, opts, site); },
     delete(path, opts, site) { return this.request("DELETE", path, opts, site); },
     head(path, opts, site) { return this.request("HEAD", path, opts, site); },
-    dummy(name, options = {}) {
+    sample(name, responseTimeMs, successful = true, options) {
         const c = flowScope(this);
-        const sample = { ...options, name };
-        const status = sample.status ?? 200, body = sample.body ?? "";
-        return flowTrack(c, __dummy(JSON.stringify(sample), c.tx, retryId(c)).then(() => ({ status, body, ok: status < 400 })));
+        if (typeof name !== "string") throw new TypeError("sample name must be a string");
+        let timestamp, fields;
+        if (typeof successful !== "boolean") {
+            if (options !== undefined) throw new TypeError("sample success must be a boolean");
+            if (successful instanceof Date || typeof successful === "number") timestamp = successful;
+            else options = successful;
+            successful = true;
+        }
+        if (options !== undefined) {
+            if (options === null || typeof options !== "object" ||
+                (Object.getPrototypeOf(options) !== Object.prototype && Object.getPrototypeOf(options) !== null))
+                throw new TypeError("sample expects an options object");
+            const {timestamp: end, ...metadata} = options;
+            timestamp = end;
+            for (const [key, value] of Object.entries(metadata)) {
+                if (value === undefined || typeof value === "boolean" || typeof value === "string" || Number.isFinite(value)) continue;
+                throw new TypeError("Invalid sample option: " + key);
+            }
+            fields = JSON.stringify(metadata);
+        }
+        __sample(name, responseTimeMs, timestamp instanceof Date ? timestamp.getTime() : timestamp, c.tx, retryId(c), fields, successful);
     },
     sleep(duration) { const c=flowScope(this);return flowTrack(c,__sleep(JSON.stringify(duration),c.tx,retryId(c))); },
     async transaction(name, body) {

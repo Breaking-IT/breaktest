@@ -824,12 +824,12 @@ impl Emitter<'_> {
                 line(out, depth + 1, &format!("throw new Error({});", quote(&format!("not translated: {what}"))));
                 line(out, depth, "}).catch((error: unknown) => vu.log.warn(String(error)));");
             }
-            "dummy" => {
+            "recordSample" => {
                 let name = self.flat(&value["name"])?;
-                let status = value.get("status").and_then(Value::as_u64).unwrap_or(200);
-                let latency = millis(value.get("latency").unwrap_or(&Value::Null)).unwrap_or(0);
-                let body = self.flat(value.get("body").unwrap_or(&Value::String(String::new())))?;
-                line(out, depth, &format!("await vu.dummy({name}, {{ status: {status}, latency: \"{latency}ms\", body: {body} }});"));
+                let elapsed = value["responseTimeMs"].as_u64().ok_or("Invalid sample duration")?;
+                let status = value["status"].as_u64().ok_or("Invalid sample status")?;
+                let ok = value["successful"].as_bool().ok_or("Invalid sample outcome")?;
+                line(out, depth, &format!("vu.sample({name}, {elapsed}, {ok}, {{ status: {status} }});"));
             }
             "repeat" => {
                 line(out, depth, &format!("for (let repeatIndex = 0; repeatIndex < Number({}); repeatIndex++) {{", self.flat(&value["count"])?));

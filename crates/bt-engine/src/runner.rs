@@ -216,7 +216,11 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
         MetricsPrecision::Microseconds => bt_writer_db::TimestampPrecision::Microseconds,
     };
     let writer = match &options.writer {
-        Some(config) if !options.validate => Some((bt_writer_db::Writer::start_with_precision(config.clone(), plans.len() + usize::from(!test.setup.is_empty() || !test.teardown.is_empty()), stop.clone(), timestamp_precision)?, config.clone())),
+        Some(config) if !options.validate => {
+            let workers = plans.len() + usize::from(!test.setup.is_empty() || !test.teardown.is_empty());
+            let backdated_samples = program.scripts.iter().any(|script| script.code.contains("sample"));
+            Some((bt_writer_db::Writer::start_for_run(config.clone(), workers, stop.clone(), timestamp_precision, backdated_samples)?, config.clone()))
+        }
         _ => None,
     };
     let csv_stdout = options.csv.as_deref() == Some(std::path::Path::new("-"));
@@ -292,7 +296,7 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
                         points.sort_by_key(|p| p.0);
                         let mut row = serde_json::json!({
                             "points": &points[points.len().saturating_sub(128)..],
-                            "kind": if *kind == crate::metrics::Kind::Transaction { "transaction" } else { "request" },
+                            "kind": kind.as_str(),
                             "name": name,
                             "parent": parent,
                             "count": w.count,
