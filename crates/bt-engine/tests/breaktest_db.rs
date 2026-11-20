@@ -9,7 +9,6 @@
 mod shop_server;
 mod common;
 
-use bt_engine::metrics::Kind;
 use bt_engine::Options;
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -99,14 +98,9 @@ fn a_run_arrives_complete_in_breaktest_db() {
     let summary = bt_engine::run(program, &Options { test: Some("test".into()), workers: Some(3), insecure: false, validate: false, quiet: true, writer: Some(writer), events: false, csv: None, stop: None }).unwrap();
 
     let totals = summary.written.clone().expect("writer was on").expect("everything was written");
+    assert!(summary.entries.is_empty(), "database-only runs leave per-series summaries to the store");
     assert_eq!(totals.request_rows, summary.requests(), "{summary}");
     assert!(summary.requests() > 1000, "{summary}");
-    // The deadline can interrupt a VU partway through its five-request iteration.
-    let expected_errors: u64 = ["Missing", "Wrong"].iter()
-        .map(|name| summary.entries[&(Kind::Request, (*name).to_owned())].count)
-        .sum();
-    assert_eq!(summary.errors(), expected_errors, "{summary}");
-
     // Read it back: every second complete, the source finished, the same counts.
     let snapshot = post(&format!("{url}/runs/{run_id}/snapshot"), &admin, "{}");
     let sources = snapshot["sources"].as_array().unwrap();
@@ -118,14 +112,20 @@ fn a_run_arrives_complete_in_breaktest_db() {
     let sum = |kind: u64, field: &str| rows.iter().filter(|r| r["kind"] == kind).map(|r| r[field].as_u64().unwrap_or(0)).sum::<u64>();
     assert_eq!(sum(0, "count"), summary.requests(), "requests in the store");
     assert_eq!(sum(0, "errors"), summary.errors(), "failed requests in the store");
-    let visits = summary.entries.get(&(Kind::Transaction, "Visit".to_owned())).unwrap().count;
+    // Two of the five pages always fail. The deadline can interrupt a VU partway through its
+    // iteration, so the exact counts come from the store's rows rather than a fixed ratio.
+    assert!(summary.errors() > 0 && summary.errors() < summary.requests(), "{summary}");
     let window = format!(r#""start_us":0,"end_us":{},"limit":100000"#, i64::MAX / 2);
     let transactions = post(&format!("{url}/runs/{run_id}/query"), &admin, &format!(r#"{{"table":"transactions",{window}}}"#));
-    assert_eq!(transactions["rows"].as_array().map(Vec::len), Some(visits as usize), "transactions in the store: {}", transactions.to_string().chars().take(400).collect::<String>());
+    // One Visit per five-request iteration. The deadline can cut each of the 20 users off in one,
+    // with or without its Visit recorded, so allow 20 either way.
+    let visits = transactions["rows"].as_array().map_or(0, Vec::len) as u64;
+    assert!(visits.abs_diff(summary.requests() / 5) <= 20, "{visits} visits in the store for {} requests: {}", summary.requests(), transactions.to_string().chars().take(400).collect::<String>());
     // A failed request is stored with what was sent and received.
     let errors = post(&format!("{url}/runs/{run_id}/query"), &admin, &format!(r#"{{"table":"requests_error",{window}}}"#));
     let rows = errors["rows"].as_array().unwrap();
     assert_eq!(rows.len() as u64, summary.errors());
+    assert!(rows.iter().all(|r| r[5] == "Missing" || r[5] == "Wrong"), "only the broken pages fail");
     let missing = rows.iter().find(|r| r[5] == "Missing").unwrap();
     assert!(missing[12].as_str().unwrap().to_ascii_lowercase().contains("host:"));
     assert!(missing[14].as_str().unwrap().contains("not found"), "status-only failure captures its body");
