@@ -348,21 +348,39 @@ export default flow({ name: "After" }, async (vu) => {
 });
 ```
 
-### Dummy sampler
+### Custom sampler
 
-Use a dummy sampler to exercise a workload, validation, and the live charts locally.
-It records a request sample, waits for the configured latency and returns a simulated
-response without opening a network connection. Status codes of 400 and above count
-as failures. No bytes are sent or received.
+Choose **Samplers → Custom sampler** in Studio, or call `vu.sample` in a flow.
+Supply a name and a nonnegative response time in milliseconds. The call records one sample
+immediately. Use `await vu.sleep("100ms")` separately when the flow needs a delay.
+The optional third argument is a success flag that defaults to `true`.
+Pass an options object after the flag, or directly after the response time when omitting
+the flag. Completion time defaults to now.
 
 ```ts
-import { flow } from "breaktest";
-
-export default flow({ name: "Offline checkout" }, async vu => {
-  const cart = await vu.dummy("Read cart", { status: 200, latency: "80ms", body: "Cart ready" });
-  logs.info(cart.body);
+await vu.transaction("Checkout", async () => {
+  vu.sample("Decode payload", 12.5, false, {
+    error: "Missing order ID",
+    status: 422,
+    receivedBytes: 128,
+  });
 });
 ```
+
+Only an explicit `false` marks the sample failed, regardless of status or error text. A failure counts once
+and marks its enclosing transaction failed. Recording the sample returns normally.
+`latencyMs`, `sentBytes`, and `receivedBytes` default to zero. `connectMs` and `status`
+default to unset. Use `timestamp` in the object to set the completion time.
+
+Samples appear under **Custom samples** in the CLI summary and as `custom` rows in CSV.
+BreakTest DB writes a sampler row to `requests_raw` with the supplied status, or `CUSTOM` by default. Its
+`transaction_name` is the innermost active transaction, or null outside a transaction.
+These rows contribute to the database’s sampler totals. The CLI counts them separately.
+At millisecond precision, 12.5 ms becomes 12 ms. At microsecond precision, summaries
+and CSV retain 12,500 µs. The database response-time column stores whole milliseconds
+in both modes. DB timestamps must fall within the run.
+For scripts referencing `sample`, the writer streams rows during the run and marks
+time ranges complete at the end, so measurements can arrive out of order.
 
 ## Variables: `vu.vars`
 

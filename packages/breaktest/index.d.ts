@@ -31,6 +31,22 @@ declare module "breaktest" {
         /** Sample a Gaussian pause within the bounds. */
         gaussian: DelayRange;
     };
+    export interface SampleOptions {
+        /** Completion time as a Date or whole Unix milliseconds. Defaults to now. */
+        timestamp?: Date | number;
+        /** Optional HTTP-style status code from 100 to 599. */
+        status?: number;
+        /** Failure reason for summaries and stored error details. */
+        error?: string;
+        /** Latency in milliseconds. Defaults to zero. */
+        latencyMs?: number;
+        /** Connection time in milliseconds. Omit if no connection was measured. */
+        connectMs?: number;
+        /** Number of bytes sent. Defaults to zero. */
+        sentBytes?: number;
+        /** Number of bytes received. Defaults to zero. */
+        receivedBytes?: number;
+    }
     export type OnError = "continue" | "stop" | "stopUser" | "stopTest";
     export type Extractor = Native.Extract & {
         /** Alias for which. Select a one-based match, a random match, or all matches. */
@@ -122,7 +138,7 @@ declare module "breaktest" {
      *  or a request written directly in the array literal, such as `vu.get(…)`, which the block
      *  starts as it starts a callback. A request made before and passed in has already started:
      *  it is awaited with the block, outside its concurrency limit. */
-    export type Branch = (() => unknown) | Promise<Response<{}> | DummyResponse>;
+    export type Branch = (() => unknown) | Promise<Response<{}>>;
     export type BranchResults<T extends readonly Branch[]> = {
         -readonly [K in keyof T]: T[K] extends () => infer R ? Awaited<R> : Awaited<T[K]>;
     };
@@ -160,22 +176,6 @@ declare module "breaktest" {
         onError?: "continue" | "stop" | "endIteration" | "endIterationNow";
         /** Drain or cancel background work at test end. Defaults to "stop". */
         onTestEnd?: "stop" | "cancel";
-    }
-    export interface DummyOptions {
-        /** HTTP status to simulate. Defaults to 200. */
-        status?: number;
-        /** Local response delay, including during validation. */
-        latency?: Duration;
-        /** Text to return in the response and validation results. */
-        body?: string;
-    }
-    export interface DummyResponse {
-        /** Simulated HTTP status. */
-        readonly status: number;
-        /** Simulated response text. */
-        readonly body: string;
-        /** True for statuses below 400. */
-        readonly ok: boolean;
     }
     export interface BackgroundHandle {
         /** Stop the background branch, draining in-flight work or cancelling it.
@@ -228,10 +228,12 @@ declare module "breaktest" {
          * @example await vu.request("HEAD", "/health");
          */
         request<const E extends Extraction = {}>(method: string, url: string, options?: RequestOptions<E>): Promise<Response<E>>;
-        /** Simulate a timed HTTP sample locally. Status codes of 400 and above fail the sample.
-         * @example const result = await vu.dummy("Cart preview", { status: 200, latency: "120ms", body: "Cart ready" });
-         */
-        dummy(name: string, options?: DummyOptions): Promise<DummyResponse>;
+        /** Record a response time in milliseconds under the current transaction, if any.
+         * Millisecond storage truncates fractional milliseconds. Completion time defaults to now.
+         * Success defaults to true, regardless of the supplied status or error. */
+        sample(name: string, responseTimeMs: number, successful?: boolean, options?: SampleOptions): void;
+        /** Omit the success flag to record a successful sample with options or a completion time. */
+        sample(name: string, responseTimeMs: number, timestampOrOptions?: Date | number | SampleOptions): void;
         /** Pause for a fixed or sampled duration. Validation skips pauses unless think time is enabled.
          * @example await vu.sleep({ random: { min: "1s", max: "3s" } });
          */

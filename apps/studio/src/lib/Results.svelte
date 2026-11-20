@@ -164,7 +164,7 @@
   let expanded = $state<string[]>([]);
   const children = $derived.by(()=>{
     const groups = new Map<string,typeof table>();
-    for(const row of table) if(row.kind==="request" && row.parent!=null){
+    for(const row of table) if(row.kind!=="transaction" && row.parent!=null){
       const rows=groups.get(row.parent) ?? []; rows.push(row); groups.set(row.parent, rows);
     }
     return groups;
@@ -253,6 +253,17 @@
         {#if picked && !detail}
           <h4>{picked.name}</h4>
           <p class="dim pad">Loading what was sent and received…</p>
+        {:else if detail?.kind === "custom"}
+          <h4>{detail.name}</h4>
+          <table class="response-stats"><tbody>
+            <tr><th scope="row">Result</th><td>{detail.ok ? "Successful" : "Failed"}{detail.status ? " · " + detail.status : ""}</td></tr>
+            {#if detail.error}<tr><th scope="row">Error</th><td>{detail.error}</td></tr>{/if}
+            <tr><th scope="row">Response time</th><td>{ms(detail.ms)}</td></tr>
+            {#if detail.latencyMs != null}<tr><th scope="row">Latency</th><td>{ms(detail.latencyMs)}</td></tr>{/if}
+            {#if detail.connectMs != null}<tr><th scope="row">Connect time</th><td>{ms(detail.connectMs)}</td></tr>{/if}
+            {#if detail.sent || detail.received}<tr><th scope="row">Transfer size</th><td>{bytes(detail.sent)} sent · {bytes(detail.received)} received</td></tr>{/if}
+            {#if detail.endMs != null}<tr><th scope="row">Completion time</th><td>{new Date(detail.endMs).toISOString()}</td></tr>{/if}
+          </tbody></table>
         {:else if detail}
           <h4>{detail.name} <span class="dim">{detail.url ?? ""}</span></h4>
           {#if detail.error}<pre class="error">{detail.error}</pre>{/if}
@@ -334,7 +345,7 @@
           {#each tableRows as row (JSON.stringify([row.kind,row.name,row.parent]))}
             <!-- svelte-ignore a11y_click_events_have_key_events (the metric name is a keyboard-accessible button) -->
             <tr class="metric-row" onclick={()=>rawKey=metricKey(row)}>
-              <td class:child-row={row.kind==="request" && row.parent!=null}>
+              <td class:child-row={row.kind!=="transaction" && row.parent!=null}>
                 {#if row.kind==="transaction"}<button class="ghost metric-toggle" aria-label={"Toggle requests in "+row.name} aria-expanded={expanded.includes(row.name)} onclick={e=>{e.stopPropagation();expanded=expanded.includes(row.name)?expanded.filter(n=>n!==row.name):[...expanded,row.name];}}>{expanded.includes(row.name)?"▾":"▸"}</button>{/if}
                 <button class="metric-name" title="Show individual response times">{row.name}</button>
               </td>

@@ -124,3 +124,11 @@ test("the first raw response previews latency until a request window replaces it
   const ticks = [tick(1, 4, 25)];
   assert.deepEqual(runSeries(ticks, 1, preview), runSeries(ticks, 1));
 });
+
+test("custom timings have their own series even with the same request name", () => {
+  const first = tick(1, 1, 10);
+  first.rows.push({kind:"custom", name:"Cart", count:2, avgMs:42, maxMs:50, errors:0});
+  const {charts} = runSeries([first]);
+  assert.deepEqual(charts[0].series.map(s => s.values), [[1], [10]]);
+  assert.deepEqual(charts.find(c => c.title === "Custom sample response time")?.series[0].values, [42]);
+});

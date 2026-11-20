@@ -132,7 +132,7 @@ fn plan_steps_without_a_typescript_call_are_written_or_marked() {
             {"once": [{"request": {"path": "/first"}}]},
             {"throttle": {"rate": "30/min", "scope": "user"}},
             {"throttle": "120/min"},
-            {"dummy": {"name": "Fake", "status": 500, "latency": "20ms"}},
+            {"recordSample": {"name": "Fake", "status": 500, "responseTimeMs": 20, "successful": false}},
             {"background": {"name": "Poll", "onIterationEnd": "cancel", "steps": [{"request": {"path": "/poll"}}]}},
             {"retry": {"times": 2, "wait": "1s", "steps": [{"request": {"path": "/flaky"}}]}},
             {"transaction": {"name": "Paced", "pacing": "3s", "steps": [{"request": {"path": "/paced"}}]}},
@@ -163,7 +163,7 @@ fn plan_steps_without_a_typescript_call_are_written_or_marked() {
         "if (Math.random() * 100 < 25) {",
         "if (vu.state[\"once 3\"] === undefined) {",
         "if (wait > 0) await vu.sleep(`${Math.ceil(wait)}ms`);",
-        "await vu.dummy(\"Fake\", { status: 500, latency: \"20ms\", body: \"\" });",
+        "vu.sample(\"Fake\", 20, false, { status: 500 });",
         "await vu.background({ key: \"Poll\", onIterationEnd: \"cancel\" }, async (vu) => {",
         "await vu.retry({ times: 2, wait: \"1s\" }, async () => {",
         "const rest = 3000 - (Date.now() - started);",
@@ -182,7 +182,7 @@ fn plan_steps_without_a_typescript_call_are_written_or_marked() {
     assert_eq!(marked("stop", Status::Todo), 1, "a break cannot leave the transaction's callback");
     assert_eq!(marked("timeBox", Status::Approximated), 1);
     assert_eq!(marked("throttle", Status::LeftOut), 1, "a shared rate");
-    assert_eq!(marked("dummy", Status::Approximated), 0);
+    assert_eq!(marked("recordSample", Status::Approximated), 0);
     assert_eq!(marked("endIfFailed", Status::Todo), 1);
     assert_eq!(marked("if", Status::Todo), 1);
     assert_eq!(marked("function", Status::Todo), 1);

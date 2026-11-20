@@ -101,7 +101,7 @@
 <div class="vlist">
   {#if groups.length}
     <div class="tools">
-      <span class="dim">{groups.length} {groups.length === 1 ? "group" : "groups"} · {completed} {completed === 1 ? "request" : "requests"}</span>
+      <span class="dim">{groups.length} {groups.length === 1 ? "group" : "groups"} · {completed} {completed === 1 ? "sample" : "samples"}</span>
       <span class="spacer"></span>
       <button class="ghost" onclick={() => setAll(false)} title="Show the requests of every transaction">Expand all</button>
       <button class="ghost" onclick={() => setAll(true)} title="Show every transaction as one row">Collapse all</button>
@@ -119,7 +119,7 @@
           <button class="ghost group-name" disabled={!group.transaction} title={group.transaction ? "Show the transaction's timing" : undefined} onclick={() => { if (group.transaction) onPick(group.transaction, true); }} ondblclick={() => manual.set(group.id, !collapsed)}>
             <span class="mark" class:bad={status === "failed"} class:live={status === "running"} aria-label={status === "failed" ? "Failed" : status === "running" ? "Running" : "Passed"}>{status === "failed" ? "✕" : status === "running" ? "◌" : "✓"}</span>
             <strong class:bad={status === "failed"}>{group.name}</strong>
-            <span class="dim summary">{group.requests.length} {group.requests.length === 1 ? "request" : "requests"}{#if failed(group)} · <span class="bad">{group.requests.filter((r) => !r.ok).length} failed</span>{/if} · {ms(group.transaction?.ms ?? group.span)}{group.timed ? "" : " · not on a shared time axis"}</span>
+            <span class="dim summary">{group.requests.length} {group.requests.length === 1 ? "sample" : "samples"}{#if failed(group)} · <span class="bad">{group.requests.filter((r) => !r.ok).length} failed</span>{/if} · {ms(group.transaction?.ms ?? group.span)}{group.timed ? "" : " · not on a shared time axis"}</span>
           </button>
         </div>
         {#if !collapsed}

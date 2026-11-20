@@ -492,8 +492,7 @@ test("nested extractor and check key completions show the generated schema docum
   }
 });
 
-test("direct dummy branches retain their result type", () => {
-  const { service } = open(body(`const [sample] = await vu.parallel([vu.dummy("OK", { status: 200 })]);
-    const status: number = sample.status;`));
+test("sample accepts an explicit result and optional metadata", () => {
+  const { service } = open(body(`vu.sample("Decode", 12.5, false, {status: 422, error: "Missing ID"});`));
   assert.deepEqual(service.diagnostics(FLOW), []);
 });

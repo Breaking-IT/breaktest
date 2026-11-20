@@ -151,14 +151,15 @@ fn live_and_final_percentiles_accumulate_separately_for_each_transaction() {
     edit_config(&plan, "{ flow: main, pacing: '10ms' }", "{ flow: main, loops: 1 }");
     write_flow(&plan, r#"
       await vu.transaction("First", async () => {
-        await vu.dummy("Shared", { latency: "12ms" });
+        vu.sample("Shared", 12);
+        await vu.get("/", { name: "HTTP smoke" });
         await vu.sleep("1100ms");
-        await vu.dummy("Shared", { latency: "60ms" });
+        vu.sample("Shared", 60);
       });
       await vu.transaction("Second", async () => {
-        await vu.dummy("Shared", { latency: "120ms" });
+        vu.sample("Shared", 120);
       });
-      await vu.dummy("Shared", { latency: "150ms" });
+      vu.sample("Shared", 150);
     "#);
     let output = Command::new(env!("CARGO_BIN_EXE_bt"))
         .env("BT_STUDIO_RUN_DETAILS", "1")

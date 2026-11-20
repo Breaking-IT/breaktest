@@ -13,6 +13,17 @@ use std::time::Duration;
 pub enum Kind {
     Request,
     Transaction,
+    Custom,
+}
+
+impl Kind {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Request => "request",
+            Self::Transaction => "transaction",
+            Self::Custom => "custom",
+        }
+    }
 }
 
 pub struct Sample<'a> {
@@ -122,7 +133,7 @@ impl Stats {
 
     fn json(&self, kind: Kind, name: &str, seconds: f64) -> serde_json::Value {
         serde_json::json!({
-            "kind": if kind == Kind::Transaction { "transaction" } else { "request" },
+            "kind": kind.as_str(),
             "name": name,
             "count": self.count,
             "errors": self.errors,
@@ -218,7 +229,7 @@ impl Recorder {
         let Some(window) = self.window.as_mut() else { return };
         let rows: Vec<_> = window.iter_mut().filter(|(_, w)| !w.points.is_empty())
             .map(|((kind,name,parent),w)| serde_json::json!({
-                "kind": if *kind == Kind::Request { "request" } else { "transaction" },
+                "kind": kind.as_str(),
                 "name": name, "parent": parent, "points": std::mem::take(&mut w.points),
             })).collect();
         if !rows.is_empty() { println!("{}", serde_json::json!({"type":"rawPoints","rows":rows})); }
@@ -234,7 +245,10 @@ impl Recorder {
     }
 
     pub fn record(&mut self, sample: &Sample) {
-        let end = std::time::SystemTime::now();
+        self.record_at(sample, std::time::SystemTime::now());
+    }
+
+    pub(crate) fn record_at(&mut self, sample: &Sample, end: std::time::SystemTime) {
         let mut attempt = None;
         // Only plans with a `retry` look for the attempt a result belongs to.
         if self.retry
@@ -279,7 +293,7 @@ impl Recorder {
             }),
             end,
             attempt,
-            event: (self.trace && self.json).then(|| self.event(sample, Some(attempt)).to_string()),
+            event: (self.trace && self.json).then(|| self.event(sample, Some(attempt), end).to_string()),
         }
     }
 
@@ -318,14 +332,14 @@ impl Recorder {
         self.write(&sample, kept.end, Some(kept.attempt), kept.event.as_deref());
     }
 
-    fn event(&self, sample: &Sample, attempt: Option<u32>) -> serde_json::Value {
+    fn event(&self, sample: &Sample, attempt: Option<u32>, end: std::time::SystemTime) -> serde_json::Value {
         let ms = match self.precision {
             MetricsPrecision::Milliseconds => sample.elapsed.as_millis() as f64,
             MetricsPrecision::Microseconds => sample.elapsed.as_secs_f64() * 1000.0,
         };
         let mut event = serde_json::json!({
                     "type": "sample",
-                    "kind": if sample.kind == Kind::Transaction { "transaction" } else { "request" },
+                    "kind": sample.kind.as_str(),
                     "name": sample.name,
                     "sourcePath": sample.source_path,
                     "ok": sample.ok,
@@ -349,13 +363,20 @@ impl Recorder {
                     "protocol": sample.detail.map(|d| d.protocol),
                     "responseStats": sample.response_stats,
                 });
+        if sample.kind == Kind::Custom {
+            event["latencyMs"] = (sample.latency.as_secs_f64() * 1000.0).into();
+            event["connectMs"] = sample.connect.map(|d| d.as_secs_f64() * 1000.0).into();
+            event["endMs"] = (end.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64).into();
+            let origin = std::time::SystemTime::now() - self.origin.elapsed();
+            event["startMs"] = (end.duration_since(origin).unwrap_or_default().as_secs_f64() * 1000.0 - ms).max(0.0).into();
+        }
         if let Some((id, name)) = sample.flow { event["flowId"] = id.into(); event["flowName"] = name.into(); }
         if let Some(attempt) = attempt {
             event["attempt"] = attempt.into();
         }
         // The variables and `id` of the request that just finished.
-        if let Some(shown) = self.inspect.take()
-            && sample.kind == Kind::Request
+        if sample.kind == Kind::Request
+            && let Some(shown) = self.inspect.take()
             && sample.detail.is_some()
             && let Some(fields) = event.as_object_mut()
         {
@@ -372,19 +393,17 @@ impl Recorder {
         if let Some(csv) = &self.csv {
             csv.record(&bt_writer_csv::Row {
                 end,
-                kind: if sample.kind == Kind::Request { "request" } else { "transaction" },
+                kind: sample.kind.as_str(),
                 name: sample.name, transaction: sample.parent, success: sample.ok,
-                response_code: (sample.kind == Kind::Request).then_some(sample.status),
+                response_code: (sample.kind == Kind::Request || (sample.kind == Kind::Custom && sample.status != 0)).then_some(sample.status),
                 elapsed: sample.elapsed, latency: sample.latency, connect: sample.connect,
                 sent: sample.sent, received: sample.received, error: sample.error,
                 attempt,
             });
         }
+        if sample.kind != Kind::Transaction && !sample.ok { self.progress.errors.fetch_add(1, Ordering::Relaxed); }
         let first_request = if sample.kind == Kind::Request {
             let previous = self.progress.requests.fetch_add(1, Ordering::Relaxed);
-            if !sample.ok {
-                self.progress.errors.fetch_add(1, Ordering::Relaxed);
-            }
             self.request_bytes.0 += sample.sent;
             self.request_bytes.1 += sample.received;
             previous == 0
@@ -392,8 +411,8 @@ impl Recorder {
             false
         };
         let end_ms = || end.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
-        if self.studio_details && sample.kind == Kind::Request && !sample.ok {
-            let mut error = self.event(sample, attempt);
+        if self.studio_details && sample.kind != Kind::Transaction && !sample.ok {
+            let mut error = self.event(sample, attempt, end);
             error["rec"] = sample.recording_id.into();
             error["connectMs"] = sample.connect.map(|d| d.as_secs_f64()*1000.).into();
             error["endMs"] = end_ms().into();
@@ -418,10 +437,10 @@ impl Recorder {
         if self.trace && self.json {
             match event {
                 Some(line) => println!("{line}"),
-                None => println!("{}", self.event(sample, attempt)),
+                None => println!("{}", self.event(sample, attempt, end)),
             }
         } else if self.trace {
-            let label = if sample.kind == Kind::Transaction { "transaction".to_owned() } else if sample.status == 0 { "---".to_owned() } else { sample.status.to_string() };
+            let label = if sample.kind != Kind::Request { sample.kind.as_str().to_owned() } else if sample.status == 0 { "---".to_owned() } else { sample.status.to_string() };
             let mark = if sample.ok { "ok  " } else { "FAIL" };
             println!("  {mark} {label:>11} {:>9}  {}", human(sample.elapsed), sample.name);
             if let Some(error) = sample.error {
@@ -431,11 +450,11 @@ impl Recorder {
         if let Some(rows) = &mut self.rows {
             match sample.kind {
                 Kind::Transaction => rows.transaction(end, sample.name, sample.ok, sample.sent, sample.received, sample.elapsed),
-                Kind::Request => {
+                Kind::Request | Kind::Custom => {
                     let mut digits = [0u8; 5];
-                    let code = if sample.status == 0 { "error" } else { status_text(sample.status, &mut digits) };
+                    let code = if sample.kind == Kind::Custom && sample.status == 0 { "CUSTOM" } else if sample.status == 0 { "error" } else { status_text(sample.status, &mut digits) };
                     let row = bt_writer_db::RequestRow { end, transaction: sample.parent, name: sample.name, ok: sample.ok, sent: sample.sent, received: sample.received, code, connect: sample.connect, latency: sample.latency, elapsed: sample.elapsed };
-                    rows.request(&row, sample.detail);
+                    if sample.kind == Kind::Custom { rows.custom_metric(&row, sample.detail); } else { rows.request(&row, sample.detail); }
                 }
             }
         }
@@ -584,7 +603,7 @@ pub fn human(duration: Duration) -> String {
 impl fmt::Display for Summary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let seconds = self.elapsed.as_secs_f64().max(0.001);
-        for (kind, title) in [(Kind::Transaction, "Transactions"), (Kind::Request, "Requests")] {
+        for (kind, title) in [(Kind::Transaction, "Transactions"), (Kind::Request, "Requests"), (Kind::Custom, "Custom samples")] {
             let rows: Vec<_> = self.entries.iter().filter(|((k, _), _)| *k == kind).collect();
             if rows.is_empty() {
                 continue;
@@ -610,7 +629,7 @@ impl fmt::Display for Summary {
         }
         let mut reasons: BTreeMap<&str, u64> = BTreeMap::new();
         for ((kind, _), stats) in &self.entries {
-            if *kind == Kind::Request {
+            if *kind != Kind::Transaction {
                 for (reason, count) in &stats.reasons {
                     *reasons.entry(reason).or_insert(0) += count;
                 }
@@ -627,7 +646,7 @@ impl fmt::Display for Summary {
         let (sent, received) = self.request_bytes;
         writeln!(
             f,
-            "\n{} requests in {:.1} s ({:.1}/s), {} failed, {:.1} MB received, {:.1} MB sent",
+            "\n{} requests in {:.1} s ({:.1}/s), {} failed samples, {:.1} MB received, {:.1} MB sent",
             self.requests(),
             seconds,
             self.requests() as f64 / seconds,
@@ -740,7 +759,7 @@ mod attempt_tests {
         let sample = Sample { recording_id: None, flow: None, transaction_id: None, transaction_started: None, response_stats: None, source_path: None, kind: Kind::Request,
             name: "pay", ok: false, elapsed: Duration::ZERO, latency: Duration::ZERO, connect: None, sent: 0, received: 0,
             status: 500, error: Some("500"), parent: None, detail: None };
-        assert_eq!(recorder.event(&sample, Some(2))["attempt"], 2);
-        assert!(recorder.event(&sample, None).get("attempt").is_none());
+        assert_eq!(recorder.event(&sample, Some(2), std::time::SystemTime::now())["attempt"], 2);
+        assert!(recorder.event(&sample, None, std::time::SystemTime::now()).get("attempt").is_none());
     }
 }
