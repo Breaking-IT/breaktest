@@ -5,6 +5,17 @@ use futures_util::stream::FuturesUnordered;
 use serde_json::Value;
 type Waiting<'a> =
     Pin<Box<dyn Future<Output = (Resolver, Settle, Option<Abort>)> + 'a>>;
+fn flow_error_abort(flow: &JsFlow, ops: &FlowOps, fallback: Option<Abort>) -> Option<Abort> {
+    if flow.phase == "setup" { return Some(Abort::StopUser); }
+    match ops.policy.get() {
+        Some(0) => None,
+        Some(1) => Some(Abort::NextIteration),
+        Some(2) => Some(Abort::StopUser),
+        Some(3) => Some(Abort::StopTest),
+        _ => fallback,
+    }
+}
+
 struct FlowCleanup<'a, 'p> {
     user: &'a User<'p>,
     engine: Rc<RefCell<crate::script::Engine>>,
@@ -285,11 +296,41 @@ impl<'p> User<'p> {
                             (resolver, Settle::Undefined, None)
                         }));
                     }
+                    Op::Udp { resolver, operation, tx, retry } => {
+                        if stop.is_some() {
+                            engine.borrow_mut().flow_resume(resolver, Settle::Reject("ScopeClosedError: flow stopped".into()), &self.script_call(), &ops);
+                            continue;
+                        }
+                        let tx = txs.get(tx as usize).and_then(Clone::clone);
+                        let attempt = attempts.get(&retry).map(|a| a.0.clone());
+                        let engine = engine.clone();
+                        let ops = &ops;
+                        waiting.push(Box::pin(async move {
+                            let sample = self.udp_sample(&operation, tx.as_deref().or(outer));
+                            let result = match &attempt {
+                                Some(attempt) => attempt.clone().scope(sample).await,
+                                None => sample.await,
+                            };
+                            let Some((response, error)) = result else { return (resolver, Settle::Undefined, None) };
+                            if let Some(error) = error {
+                                if attempt.is_some() {
+                                    return (resolver, Settle::Reject(format!("AttemptFailed: {error}")), None);
+                                }
+                                if let Some(abort) = flow_error_abort(flow, ops, self.error_abort().err()) {
+                                    return (resolver, Settle::Reject(error), Some(abort));
+                                }
+                            }
+                            let value = engine.borrow_mut().flow_response(response, None, &self.script_call(), ops, &mut Vec::new())
+                                .unwrap_or_else(Settle::Reject);
+                            (resolver, value, None)
+                        }));
+                    }
                     Op::Send {
                         resolver,
                         method,
                         path,
                         options,
+                        binary_body,
                         after,
                         tx,
                         retry,
@@ -309,7 +350,14 @@ impl<'p> User<'p> {
                         }
                         let prepared = self.site_shape(flow, site, mode, &method, &path, options, keys, changing);
                         let discard = prepared.as_ref().is_ok_and(|p| p.1) && after.is_none();
-                        let shape = prepared.map(|p| p.0);
+                        let shape = prepared.map(|(mut shape, _)| {
+                            // Explicit JSON wins over body, as it does for text and files.
+                            // The payload belongs to this call, never to a cached template.
+                            if let Some(bytes) = binary_body && matches!(shape.request.body, Body::None) {
+                                Rc::make_mut(&mut shape).request.body = Body::File(bytes);
+                            }
+                            shape
+                        });
                         let attempt = attempts.get(&retry).map(|a| a.0.clone());
                         let tx = (tx >= 0)
                             .then(|| txs.get(tx as usize).and_then(Clone::clone))
@@ -353,7 +401,7 @@ impl<'p> User<'p> {
                                 let extracted=values.into_iter().collect();
                                 let keep=shape.request.response==Some(bt_plan::model::ResponsePolicy::Keep);
                                 if keep&&response.body.len()>16*1024*1024{problems.push("retained response exceeds 16 MiB limit".into());}
-                                let native=NativeResponse{ok:problems.is_empty(),latency:response.latency.as_secs_f64()*1000.0,size:response.received,status:response.status,duration:response.elapsed.as_secs_f64()*1000.0,headers:crate::script::FlatHeaders::new(&response.headers),body:(keep&&response.body.len()<=16*1024*1024).then(||response.body.clone()),extracted};
+                                let native=NativeResponse{read_once:false,ok:problems.is_empty(),latency:response.latency.as_secs_f64()*1000.0,size:response.received,status:response.status,duration:response.elapsed.as_secs_f64()*1000.0,headers:crate::script::FlatHeaders::new(&response.headers),body:(keep&&response.body.len()<=16*1024*1024).then(||response.body.clone()),extracted};
                                 match engine.borrow_mut().flow_response(native,after.as_ref(),&self.script_call(),ops,problems){Ok(h)=>handle=Some(h),Err(e)=>problems.push(e)}
                                 sample_failed=!problems.is_empty();
                                 after.as_ref().map(|_|hook_started.elapsed())
@@ -367,7 +415,7 @@ impl<'p> User<'p> {
                             let result=match attempt.as_ref(){Some(a)=>a.clone().scope(request).await,None=>request.await};
                             let failed=sample_failed||!responded||result.is_err();
                             let abort=if attempt.is_some(){None}else if failed {
-                                if flow.phase=="setup"{Some(Abort::StopUser)}else{match ops.policy.get(){Some(0)=>None,Some(1)=>Some(Abort::NextIteration),Some(2)=>Some(Abort::StopUser),Some(3)=>Some(Abort::StopTest),_=>result.err()}}
+                                flow_error_abort(flow, ops, result.err())
                             }else{None};
                             let value=if attempt.is_some()&&failed{Settle::Reject("AttemptFailed: request failed in retry".into())}else if discard&&responded&&abort.is_none(){Settle::Undefined}else{match (handle,abort){(Some(h),None)=>h,(_,Some(_))=>Settle::Reject("request failed; flow error policy closed the scope".into()),(None,None)=>Settle::Reject("TransportError: HTTP request failed before a usable response".into())}};
                             (resolver,value,abort)

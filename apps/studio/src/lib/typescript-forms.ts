@@ -36,7 +36,7 @@ function callOf(node: ts.Node): ts.CallExpression | undefined {
   if (ts.isVariableStatement(node) && node.declarationList.declarations.length === 1) { const init = node.declarationList.declarations[0].initializer; return init ? callOf(init) : undefined; }
   if (ts.isReturnStatement(node) && node.expression) return callOf(node.expression);
 }
-function stepCall(root: ts.SourceFile, node: OutlineNode): { call: ts.CallExpression; method: string } | null {
+export function stepCall(root: ts.SourceFile, node: OutlineNode): { call: ts.CallExpression; method: string } | null {
   const { start, end } = spanOf(node);
   let found: ts.Node | undefined;
   const visit = (n: ts.Node) => { if (!found && n.getStart(root) === start && n.end === end) found = n; if (!found) ts.forEachChild(n, visit); };
@@ -99,7 +99,9 @@ function toValue(root: ts.SourceFile, node: ts.Expression, codes: Map<string, st
 }
 
 /** Text of the source as a form shows it: a `${` of the text is written `$${`. */
-const literalText = (text: string) => text.replace(/\$\{/g, "$$${");
+export const literalText = (text: string) => text.replace(/\$\{/g, "$$${");
+/** Turn inspector text (including variable substitutions) into a TypeScript string expression. */
+export const fieldTextExpression = (text: string) => expression(text, "", new Map());
 const identifier = (key: string) => /^[A-Za-z_$][\w$]*$/.test(key);
 function expression(value: Value, indent: string, codes: Map<string, string>): string {
   if (typeof value === "string") {
@@ -638,8 +640,8 @@ function putOption(ctx: Ctx, options: ts.ObjectLiteralExpression, key: string, v
   const { current, root, edits, indent } = ctx;
   const existing = options.properties.find((p) => p.name && keyOf(p.name) === key);
   const multiline = options.getText(root).includes("\n"), inner = multiline && options.properties.length ? lineIndent(current, options.properties[0].getStart(root)) : indent + "    ";
-  if (existing && !ts.isPropertyAssignment(existing)) throw new Error(`\`${key}\` is written as code in the source.`);
-  if (existing && value !== undefined) { edits.push({ start: existing.initializer.getStart(root), end: existing.initializer.end, text: write(key, value, multiline ? inner : indent) }); return; }
+  if (existing && !ts.isPropertyAssignment(existing) && !(value === undefined && ts.isShorthandPropertyAssignment(existing))) throw new Error(`\`${key}\` is written as code in the source.`);
+  if (existing && ts.isPropertyAssignment(existing) && value !== undefined) { edits.push({ start: existing.initializer.getStart(root), end: existing.initializer.end, text: write(key, value, multiline ? inner : indent) }); return; }
   if (existing) {
     // Remove the option with its comma; the last one takes the comma before it.
     const index = options.properties.indexOf(existing), last = index === options.properties.length - 1;
@@ -667,6 +669,14 @@ function putOption(ctx: Ctx, options: ts.ObjectLiteralExpression, key: string, v
   edits.push({ start: at, end: at, text: `${options.properties.hasTrailingComma ? "" : ","}${multiline ? `\n${inner}` : " "}${written}${multiline && options.properties.hasTrailingComma ? "," : ""}` });
 }
 
+
+/** Write a single already-serialized expression using the form editor's object layout. */
+export function editOptionExpression(root: ts.SourceFile, options: ts.ObjectLiteralExpression, key: string, code: string | undefined): string {
+  const current = root.text;
+  const edits: Edit[] = [];
+  putOption({ current, root, edits, codes: new Map(), indent: lineIndent(current, options.getStart(root)) }, options, key, code, () => code!);
+  return edits.reduce((text, edit) => text.slice(0, edit.start) + edit.text + text.slice(edit.end), current);
+}
 
 /** Writes a form edit (the form model as the inspector edited it) back into the source. A test's
  *  flow chosen as `file#export` (testFlowChoices) is imported into the file first. */

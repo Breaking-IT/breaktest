@@ -100,6 +100,7 @@ export function inputCompletions(host: HTMLElement, options: FieldVariables) {
   function suggest(event: Event) {
     const field = event.target;
     if (!(field instanceof HTMLTextAreaElement) && !(field instanceof HTMLInputElement && ['text', 'url', 'search'].includes(field.type))) return;
+    if (field.dataset.variableHints === 'off') { close(); return; }
     let next: Suggestion[]; try { next = variableInputSuggestions(current, field.value, field.selectionStart ?? field.value.length); } catch { close(); return; }
     close(); if (!next.length) return; input = field; items = next; active = 0; render();
   }

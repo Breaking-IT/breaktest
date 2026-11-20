@@ -3,19 +3,19 @@
 // made in the source (typescript-plan.ts).
 
 export type Placement = "before" | "inside" | "after";
-export type TreeNode = { kind: string; path: string[] };
+export type TreeNode = { kind: string; path: string[]; disabled?: "step" | "child"; canDropInside?: boolean };
 
 /** The containers of a TypeScript flow that steps can be added to. */
 const TS_CONTAINERS = ["flow", "fragment", "transaction", "parallel", "group", "repeat", "retry", "background", "if"];
 /** Whether steps can be added inside a node. */
-export const tsContainer = (node: TreeNode) => TS_CONTAINERS.includes(node.kind);
+export const tsContainer = (node: TreeNode) => TS_CONTAINERS.includes(node.kind) && node.canDropInside !== false && !node.disabled;
 /** Kinds that are no step of a flow: they stay where they are written. */
 const FIXED = ["flow", "fragment", "profile", "test", "file"];
 
 /** Whether a node is a step of a flow, which can be moved, removed and copied. What is part of
  *  other code says so when it is dropped. */
 export function movable(node: TreeNode): boolean {
-  return node.path[0] === "@ts" && !FIXED.includes(node.kind) && node.path.length > 2;
+  return node.path[0] === "@ts" && !FIXED.includes(node.kind) && node.path.length > 2 && !node.path.includes("@caller") && node.disabled !== "child";
 }
 /** Whether `source` can be dropped `placement` `target`: inside a container, or before or after a step. */
 export function accepts(source: TreeNode, target: TreeNode, placement: Placement): boolean {
