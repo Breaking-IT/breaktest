@@ -233,8 +233,10 @@ impl Connected {
 
     /// Whether to give up this address for the host's next one: it refused a datagram
     /// and has never answered.
-    fn should_move(&self) -> bool {
-        self.refused.get() && !self.answered.get() && !self.rest.is_empty()
+    fn can_replace(self: &Rc<Self>) -> bool {
+        // Only the slot and this operation may still own the socket. A shared write
+        // finishing after its receiver must release the old port before a rebind.
+        self.refused.get() && !self.answered.get() && !self.rest.is_empty() && Rc::strong_count(self) == 2
     }
 
     /// Clear a delivery failure reported for an earlier datagram, so that it is not
@@ -244,6 +246,20 @@ impl Connected {
             && refusal(&error)
         {
             self.refused.set(true);
+        }
+        // Winsock can surface a pending UDP refusal on a receive instead of SO_ERROR.
+        // Peek without consuming a reply that a later sampler needs.
+        #[cfg(windows)]
+        if !self.rest.is_empty() && !self.answered.get() {
+            let mut buffer = [std::mem::MaybeUninit::uninit(); MAX_V6];
+            match socket2::SockRef::from(&self.socket).peek(&mut buffer) {
+                Ok(_) => {
+                    self.answered.set(true);
+                    self.refused.set(false);
+                }
+                Err(error) if refusal(&error) => self.refused.set(true),
+                Err(_) => {}
+            }
         }
     }
 
@@ -268,7 +284,9 @@ impl Connected {
     async fn run(&self, op: &Operation, transfer: &mut Transfer, end: Instant, keep_body: bool) -> io::Result<Option<Datagram>> {
         let result = async {
             if let Some(payload) = &op.payload {
-                transfer.sent = self.send(payload).await?;
+                transfer.sent += timeout_at(end, self.send(payload))
+                    .await
+                    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "UDP send timed out"))??;
                 crate::startup::byte_sent();
                 if op.wait_for_response == Some(false) {
                     return Ok(None);
@@ -394,12 +412,18 @@ struct Lease<'a> {
     id: Option<&'a str>,
     slot: Rc<Slot>,
     close: bool,
+    // During an ephemeral-port switch, keep the previous socket out of reach of
+    // shared senders. Restore it if opening the replacement fails or is cancelled.
+    previous: Option<Rc<Connected>>,
 }
 
 impl Drop for Lease<'_> {
     fn drop(&mut self) {
         if self.close {
             self.slot.connected.borrow_mut().take();
+        } else if let Some(previous) = self.previous.take() {
+            previous.refused.set(false);
+            self.slot.connected.replace(Some(previous));
         }
         if let Some(id) = self.id
             && Rc::strong_count(&self.slot) == 2
@@ -431,12 +455,28 @@ impl Sockets {
             return Err(io::Error::other("UDP socketId must not be blank"));
         }
         let slot = match id {
-            Some(id) => self
-                .0
-                .borrow_mut()
-                .entry(id.to_owned())
-                .or_default()
-                .clone(),
+            Some(id) => {
+                // Inserting the slot reserves capacity before DNS or socket creation can yield.
+                // Lease removes the reservation on a failed or cancelled open.
+                let mut slots = self.0.borrow_mut();
+                if let Some(slot) = slots.get(id) {
+                    slot.clone()
+                } else {
+                    if op.host.is_none() || op.port.is_none() {
+                        return Err(io::Error::other(format!(
+                            "UDP socket {id:?} is not open; supply host and port to open it"
+                        )));
+                    }
+                    if slots.len() >= MAX_OPEN {
+                        return Err(io::Error::other(format!(
+                            "this VU already holds {MAX_OPEN} open or opening UDP sockets; set closeSocket: true on the last operation of each socket it no longer needs"
+                        )));
+                    }
+                    let slot = Rc::new(Slot::default());
+                    slots.insert(id.to_owned(), slot.clone());
+                    slot
+                }
+            }
             None => Rc::default(),
         };
         let mut lease = Lease {
@@ -444,6 +484,7 @@ impl Sockets {
             id,
             slot,
             close: false,
+            previous: None,
         };
         // One deadline for the whole operation: waiting for the socket, opening it and
         // the response. A busy socket cannot hold an operation beyond its own timeout.
@@ -453,8 +494,10 @@ impl Sockets {
         let late = |what| io::Error::new(io::ErrorKind::TimedOut, what);
         let can_share =
             op.send_only() && !op.close_socket && lease.slot.connected.borrow().is_some();
-        let _exclusive = if can_share {
-            None
+        let exclusive = if can_share {
+            // An idle sender owns the socket and may advance past a refused peer.
+            // While a receiver holds it, a send-only sampler can still wake that receiver.
+            lease.slot.operation.try_lock().ok()
         } else {
             Some(
                 timeout_at(end, lease.slot.operation.lock())
@@ -469,11 +512,6 @@ impl Sockets {
                 connection
             }
             None => {
-                if id.is_some() && self.open_count() >= MAX_OPEN {
-                    return Err(io::Error::other(format!(
-                        "this VU already holds {MAX_OPEN} open UDP sockets; set closeSocket: true on the last operation of each socket it no longer needs"
-                    )));
-                }
                 let opened = timeout_at(end, Connected::open(op))
                     .await
                     .map_err(|_| late("UDP socket could not be opened before the timeout"))??;
@@ -486,26 +524,31 @@ impl Sockets {
         loop {
             connection.clear_stale_error();
             // Only an exclusive operation replaces the socket other operations share.
-            if !can_share && connection.should_move() {
-                lease.slot.connected.take();
+            if exclusive.is_some() && connection.can_replace() {
                 let (host, bind, rest) = (connection.host.clone(), connection.bind, connection.rest.clone());
-                // Release the local port before binding it again.
+                // Only a fixed local port has to be released before rebinding.
+                lease.previous = lease.slot.connected.take().filter(|_| bind.port() == 0);
                 drop(connection);
                 let ip = (!bind.ip().is_unspecified()).then_some(bind.ip());
-                connection = Rc::new(Connected::connect(host, ip, bind.port(), rest).await?);
+                let next = timeout_at(end, Connected::connect(host, ip, bind.port(), rest))
+                    .await
+                    .map_err(|_| late("UDP fallback socket could not be opened before the timeout"))??;
+                connection = Rc::new(next);
                 lease.slot.connected.replace(Some(connection.clone()));
+                lease.previous = None;
             }
             transfer.peer = Some(connection.peer);
             match connection.run(op, transfer, end, op.keep_body() || inspect_body).await {
                 // The refused payload is still at hand: send it to the next address.
-                Err(error) if refusal(&error) && op.payload.is_some() && !can_share && connection.should_move() => {}
+                Err(error) if refusal(&error) && op.payload.is_some() && exclusive.is_some()
+                    && connection.can_replace() => {
+                    if Instant::now() >= end {
+                        return Err(connection.timed_out());
+                    }
+                }
                 result => return result,
             }
         }
-    }
-
-    fn open_count(&self) -> usize {
-        self.0.borrow().values().filter(|slot| slot.connected.borrow().is_some()).count()
     }
 }
 
@@ -590,9 +633,123 @@ mod tests {
         let sockets = with_socket("s", connected);
         let op = operation(serde_json::json!({"socketId": "s", "timeout": "2s"}), Some("hello"));
         let mut transfer = Transfer::default();
-        let (reply, ()) = tokio::join!(sockets.exchange(&op, &mut transfer, false), echo);
+        let (reply, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(sockets.exchange(&op, &mut transfer, false), echo)
+        }).await.expect("fallback peer did not receive a datagram");
         assert_eq!(reply.unwrap().unwrap().body.unwrap(), "hello");
         assert_eq!(transfer.peer, Some(live));
+        assert_eq!(transfer.sent, 2 * "hello".len());
+    }
+
+    #[tokio::test]
+    async fn send_only_on_an_idle_socket_advances_after_a_refusal() {
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let live = server.local_addr().unwrap();
+        let connected = Connected::connect("host".into(), None, 0, vec![closed_port().await, live]).await.unwrap();
+        let sockets = with_socket("s", connected);
+        let op = operation(serde_json::json!({"socketId":"s", "waitForResponse":false}), Some("hello"));
+        let send = || async {
+            let mut transfer = Transfer::default();
+            sockets.exchange(&op, &mut transfer, false).await.unwrap();
+            assert_eq!(transfer.sent, 5);
+            transfer.peer.unwrap()
+        };
+        assert_ne!(send().await, live);
+        // Give the OS time to deliver the asynchronous refusal. The next sends exercise
+        // the same error probe as a real send-only script, even on systems where
+        // a refusal alone does not signal readable().
+        let fallback = async {
+            loop {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                if send().await == live { break; }
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(2), fallback).await.expect("idle sender never tried the next address");
+        let mut buffer = [0; 5];
+        let received = tokio::time::timeout(Duration::from_secs(2), server.recv(&mut buffer)).await.unwrap().unwrap();
+        assert_eq!(&buffer[..received], b"hello");
+    }
+
+    #[tokio::test]
+    async fn failed_ephemeral_fallback_preserves_the_named_socket_and_its_port() {
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let peer = server.local_addr().unwrap();
+        // The explicit IPv4 bind cannot connect to this synthetic IPv6 alternative.
+        let connected = Connected::connect("host".into(), Some(peer.ip()), 0, vec![peer, "[::1]:9".parse().unwrap()]).await.unwrap();
+        let original_port = connected.socket.local_addr().unwrap().port();
+        connected.refused.set(true);
+        let sockets = with_socket("s", connected);
+        let op = operation(serde_json::json!({"socketId":"s", "waitForResponse":false}), Some("hello"));
+        assert!(sockets.exchange(&op, &mut Transfer::default(), false).await.is_err());
+        sockets.exchange(&op, &mut Transfer::default(), false).await.unwrap();
+        let mut packet = [0; 5];
+        let (_, from) = tokio::time::timeout(Duration::from_secs(1), server.recv_from(&mut packet)).await.unwrap().unwrap();
+        assert_eq!(&packet, b"hello");
+        assert_eq!(from.port(), original_port);
+    }
+
+    #[tokio::test]
+    async fn a_shared_sender_leaves_the_fixed_port_with_its_receiver() {
+        let first = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let next = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let first_peer = first.local_addr().unwrap();
+        let next_peer = next.local_addr().unwrap();
+        let local_port = UdpSocket::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
+        let connected = Connected::connect("host".into(), Some(first_peer.ip()), local_port, vec![first_peer, next_peer]).await.unwrap();
+        let sockets = with_socket("s", connected);
+        let receive = operation(serde_json::json!({"socketId":"s", "timeout":"100ms"}), None);
+        let send = operation(serde_json::json!({"socketId":"s", "waitForResponse":false, "timeout":"1s"}), Some("x"));
+        let mut transfer = Transfer::default();
+        {
+            let mut waiting = std::pin::pin!(sockets.exchange(&receive, &mut transfer, false));
+            assert!(futures_util::poll!(&mut waiting).is_pending());
+            // Model a refusal delivered while the receive owns the socket.
+            sockets.0.borrow()["s"].connected.borrow().as_ref().unwrap().refused.set(true);
+            let mut shared = Transfer::default();
+            sockets.exchange(&send, &mut shared, false).await.unwrap();
+            assert_eq!(shared.peer, Some(first_peer));
+        }
+        let mut idle = Transfer::default();
+        sockets.exchange(&send, &mut idle, false).await.unwrap();
+        assert_eq!(idle.peer, Some(next_peer));
+        for server in [first, next] {
+            let mut packet = [0];
+            let (_, from) = tokio::time::timeout(Duration::from_secs(1), server.recv_from(&mut packet)).await.unwrap().unwrap();
+            assert_eq!(from.port(), local_port);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn send_only_times_out_when_the_socket_stays_unwritable() {
+        use std::os::fd::OwnedFd;
+        use std::io::Write;
+        use std::os::unix::net::UnixStream;
+        // Force write readiness to stay pending. A full Unix stream reliably returns
+        // WouldBlock here, whereas a full UDP queue can report ENOBUFS or drop packets.
+        let (mut writer, _reader) = UnixStream::pair().unwrap();
+        writer.set_nonblocking(true).unwrap();
+        let payload = [0; 256];
+        let error = loop {
+            match writer.write(&payload) {
+                Ok(n) => assert!(n > 0),
+                Err(error) => break error,
+            }
+        };
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        let peer: SocketAddr = "127.0.0.1:9".parse().unwrap();
+        let socket = UdpSocket::from_std(OwnedFd::from(writer).into()).unwrap();
+        let sockets = with_socket("s", Connected {
+            socket, host: "host".into(), peer, bind: peer, rest: vec![],
+            answered: Cell::new(false), refused: Cell::new(false),
+        });
+        let mut op = operation(serde_json::json!({"socketId":"s", "waitForResponse":false, "timeout":"20ms"}), None);
+        op.payload = Some(payload.to_vec());
+        let mut transfer = Transfer::default();
+        let error = tokio::time::timeout(Duration::from_secs(2), sockets.exchange(&op, &mut transfer, false))
+            .await.expect("write exceeded the sampler deadline").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(transfer.sent, 0);
     }
 
     #[tokio::test]
@@ -647,13 +804,51 @@ mod tests {
             operation(serde_json::json!({"host": "127.0.0.1", "port": port, "socketId": id.to_string(),
                 "waitForResponse": false, "closeSocket": close}), Some("x"))
         };
-        for id in 0..MAX_OPEN {
-            sockets.exchange(&open(id, false), &mut transfer, false).await.unwrap();
-        }
+        // Hostname lookup yields, so opens for different IDs overlap on the same VU.
+        let opens = (0..MAX_OPEN + 8).map(|id| {
+            let mut op = open(id, false);
+            op.host = Some("localhost".into());
+            op.bind_address = Some(Ipv4Addr::LOCALHOST.into());
+            let sockets = &sockets;
+            async move { sockets.exchange(&op, &mut Transfer::default(), false).await }
+        });
+        let results = futures_util::future::join_all(opens).await;
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), MAX_OPEN);
+        assert!(results.iter().filter_map(|r| r.as_ref().err()).all(|e| e.to_string().contains("closeSocket")));
+        let missing = operation(serde_json::json!({"socketId":"unknown"}), None);
+        assert!(sockets.exchange(&missing, &mut transfer, false).await.unwrap_err().to_string().contains("not open"));
         let error = sockets.exchange(&open(MAX_OPEN, false), &mut transfer, false).await.unwrap_err();
         assert!(error.to_string().contains("closeSocket"), "{error}");
-        sockets.exchange(&open(0, true), &mut transfer, false).await.unwrap();
+        let close = operation(serde_json::json!({"socketId":"0", "waitForResponse":false, "closeSocket":true}), Some("x"));
+        sockets.exchange(&close, &mut transfer, false).await.unwrap();
         sockets.exchange(&open(MAX_OPEN, false), &mut transfer, false).await.unwrap();
+    }
+
+    #[test]
+    fn cancelling_a_pending_lookup_releases_the_named_slot() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all().max_blocking_threads(1).build().unwrap();
+        runtime.block_on(async {
+            // Hold the DNS worker so the exchange is cancelled at a known point.
+            let (release, hold) = std::sync::mpsc::channel::<()>();
+            let (started, running) = tokio::sync::oneshot::channel();
+            let worker = tokio::task::spawn_blocking(move || {
+                let _ = started.send(());
+                let _ = hold.recv();
+            });
+            running.await.unwrap();
+            let sockets = Sockets::default();
+            let op = operation(serde_json::json!({"host":"localhost", "port":9, "socketId":"s"}), Some("x"));
+            let mut transfer = Transfer::default();
+            {
+                let mut opening = std::pin::pin!(sockets.exchange(&op, &mut transfer, false));
+                assert!(futures_util::poll!(&mut opening).is_pending());
+                assert!(sockets.0.borrow().contains_key("s"));
+            }
+            assert!(sockets.0.borrow().is_empty());
+            drop(release);
+            worker.await.unwrap();
+        });
     }
 
     #[tokio::test]

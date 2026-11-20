@@ -79,6 +79,17 @@ export function udpFields(text: string, node: OutlineNode): UdpField[] {
   });
 }
 
+// The browser URL parser validates bracketed IPv6, including embedded IPv4.
+function isBindAddress(ip: string): boolean {
+  if (ip.includes(":")) {
+    if (!/^[0-9a-f:.]+$/i.test(ip)) return false;
+    try { return new URL(`http://[${ip}]/`).hostname.length > 0; }
+    catch { return false; }
+  }
+  const octets = ip.split(".");
+  return octets.length === 4 && octets.every(o => /^(0|[1-9]\d{0,2})$/.test(o) && Number(o) <= 255);
+}
+
 function serialize(field: UdpField, mode: Mode, input: string): string | undefined {
   if (!input && field.type !== "data" && !field.required) return undefined;
   // The same `${…}` entry works in literal fields and on its own in an expression field.
@@ -118,7 +129,11 @@ function serialize(field: UdpField, mode: Mode, input: string): string | undefin
   if (field.key === "timeout" && durationSeconds(input) === null) throw new Error("Enter a duration such as 500ms or 60s.");
   if (field.key === "response" && input !== "keep" && input !== "discard") throw new Error("Choose Keep or Discard.");
   if (field.key === "socketId" && !input.trim()) throw new Error("Enter a socket ID.");
-  if (field.key === "bindAddress" && !/^(?:\d{1,3}(?:\.\d{1,3}){3}|[\da-f.]*:[\da-f:.]*)$/i.test(input.trim())) throw new Error("Enter a local IPv4 or IPv6 address, such as 192.0.2.10 or ::1.");
+  if (field.key === "bindAddress") {
+    const ip = input.trim();
+    if (!isBindAddress(ip)) throw new Error("Enter a local IPv4 or IPv6 address, such as 192.0.2.10 or ::1.");
+    return JSON.stringify(ip);
+  }
   return JSON.stringify(input);
 }
 
