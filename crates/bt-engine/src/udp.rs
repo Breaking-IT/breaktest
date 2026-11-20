@@ -694,8 +694,10 @@ mod tests {
         let next = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let first_peer = first.local_addr().unwrap();
         let next_peer = next.local_addr().unwrap();
-        let local_port = UdpSocket::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap().port();
-        let connected = Connected::connect("host".into(), Some(first_peer.ip()), local_port, vec![first_peer, next_peer]).await.unwrap();
+        // Pin the port the OS assigned to this socket for subsequent binds.
+        let mut connected = Connected::connect("host".into(), Some(first_peer.ip()), 0, vec![first_peer, next_peer]).await.unwrap();
+        connected.bind = connected.socket.local_addr().unwrap();
+        let local_port = connected.bind.port();
         let sockets = with_socket("s", connected);
         let receive = operation(serde_json::json!({"socketId":"s", "timeout":"100ms"}), None);
         let send = operation(serde_json::json!({"socketId":"s", "waitForResponse":false, "timeout":"1s"}), Some("x"));
@@ -817,11 +819,13 @@ mod tests {
         assert!(results.iter().filter_map(|r| r.as_ref().err()).all(|e| e.to_string().contains("closeSocket")));
         let missing = operation(serde_json::json!({"socketId":"unknown"}), None);
         assert!(sockets.exchange(&missing, &mut transfer, false).await.unwrap_err().to_string().contains("not open"));
-        let error = sockets.exchange(&open(MAX_OPEN, false), &mut transfer, false).await.unwrap_err();
+        let refused = results.iter().position(Result::is_err).unwrap();
+        let admitted = results.iter().position(Result::is_ok).unwrap();
+        let error = sockets.exchange(&open(refused, false), &mut transfer, false).await.unwrap_err();
         assert!(error.to_string().contains("closeSocket"), "{error}");
-        let close = operation(serde_json::json!({"socketId":"0", "waitForResponse":false, "closeSocket":true}), Some("x"));
+        let close = operation(serde_json::json!({"socketId":admitted.to_string(), "waitForResponse":false, "closeSocket":true}), Some("x"));
         sockets.exchange(&close, &mut transfer, false).await.unwrap();
-        sockets.exchange(&open(MAX_OPEN, false), &mut transfer, false).await.unwrap();
+        sockets.exchange(&open(refused, false), &mut transfer, false).await.unwrap();
     }
 
     #[test]
