@@ -275,7 +275,11 @@ export default defineProject({
 });
 "#;
     let pretty = template["config"].as_str().unwrap();
-    let starter_name = [pretty, COMPACT_STARTER].iter().find_map(|source| {
+    // Also recognize the previous multiline starter with its original header defaults.
+    let previous_pretty = pretty
+        .replacen("\"Accept\":", "Accept:", 1)
+        .replacen("gzip, deflate, br, zstd", "gzip, deflate, br", 1);
+    let starter_name = [pretty, previous_pretty.as_str(), COMPACT_STARTER].iter().find_map(|source| {
         let (prefix, suffix) = source.split_once("__NAME__")?;
         let quoted = original.strip_prefix(prefix)?.strip_suffix(suffix)?;
         serde_json::from_str::<String>(quoted).ok().map(|_| quoted)

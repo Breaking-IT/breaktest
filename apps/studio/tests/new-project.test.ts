@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { newTypeScriptProject, starterFlow } from "../src/lib/new-project.ts";
+import { newSingleFileProject, newTypeScriptProject, starterFlow } from "../src/lib/new-project.ts";
 import { typescriptOutline, isTypeScript, typeScriptProjectName } from "../src/lib/typescript-plan.ts";
 import { projectLabel } from "../src/lib/recent-plans.ts";
 
@@ -22,6 +22,16 @@ test("a new project is written the way the recorder writes one", () => {
   assert.match(text,/import main from "\.\/flows\/main"/);
   assert.match(starterFlow,/await vu.get\("\/"\)/);
   assert.ok(!/\t/.test(text));
+});
+
+test("a single-file project exports the inline flow used by its smoke test", () => {
+  const text = newSingleFileProject("shop");
+  assert.doesNotMatch(text, /from "\.\/flows\/main"/);
+  assert.match(text, /export const main = flow\(/);
+  assert.match(text, /flow: main,/);
+  assert.match(text, /"Accept": "\*\/\*"/);
+  assert.match(text, /"Accept-Encoding": "gzip, deflate, br, zstd"/);
+  assert.deepEqual(typescriptOutline(text, "untitled.ts").diagnostics, []);
 });
 
 test("the project name is quoted, and a blank name gets a default", () => {

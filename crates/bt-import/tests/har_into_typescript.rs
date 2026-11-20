@@ -206,9 +206,14 @@ fn the_first_import_into_an_empty_project_gives_its_profile_the_recorded_address
 #[test]
 fn only_an_untouched_studio_starter_is_replaced() {
     let template:serde_json::Value=serde_json::from_str(include_str!("../../../packages/breaktest/templates/starter.json")).unwrap();
-    for touched in [false,true] {
-        let config=template["config"].as_str().unwrap().replace("__NAME__","\"Starter\"");
-        let dir=project(if touched {"kept-main"} else {"replace-main"},&config);
+    let current = template["config"].as_str().unwrap().replace("__NAME__", "\"Starter\"");
+    let previous = current.replace("\"Accept\":", "Accept:").replace("gzip, deflate, br, zstd", "gzip, deflate, br");
+    for (name, config, touched) in [
+        ("replace-main", current.as_str(), false),
+        ("kept-main", current.as_str(), true),
+        ("replace-previous-main", previous.as_str(), false),
+    ] {
+        let dir=project(name,config);
         std::fs::create_dir(dir.join("flows")).unwrap();
         let mut flow=template["flow"].as_str().unwrap().to_owned();
         if touched {flow.push_str("// mine\n");}

@@ -116,7 +116,10 @@ test("a profile is read and written back as plan data, keeping code values and c
   assert.equal(edit(source, "profile", "dev", (p) => { p.http.baseUrl = "https://dev2.example"; }), source.replace("https://dev.example", "https://dev2.example"));
   const headed = edit(source, "profile", "dev", (p) => { p.headers.accept = "text/html"; });
   clean(headed);
-  assert.ok(headed.includes('"x-env": "dev"') && headed.includes('accept: "text/html"') && headed.includes('secret("USER")') && headed.includes("// the shop under test"));
+  assert.ok(headed.includes('"x-env": "dev"') && headed.includes('"accept": "text/html"') && headed.includes('secret("USER")') && headed.includes("// the shop under test"));
+  const withHeaders = edit(source, "profile", "staging", (p) => { p.headers = { Accept: "*/*" }; });
+  clean(withHeaders);
+  assert.ok(withHeaders.includes('headers: { "Accept": "*/*" }'), withHeaders);
   const added = edit(source, "profile", "staging", (p) => { p.variables = { who: "me" }; p.http.responseTimeout = "10s"; });
   clean(added);
   assert.ok(added.includes('who: "me"') && added.includes('responseTimeout: "10s"'), added);

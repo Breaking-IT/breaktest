@@ -1,0 +1,32 @@
+export const commonHeaders = [
+  ["Accept", "Media types the client can receive, such as application/json."],
+  ["Accept-Encoding", "Response compression formats the client supports, such as gzip, deflate, br, zstd."],
+  ["Accept-Language", "Preferred languages for the response, such as en-US,en;q=0.9."],
+  ["Authorization", "Credentials for the request, such as a bearer token."],
+  ["Cache-Control", "Caching directives, such as no-cache or max-age=0."],
+  ["Connection", "Connection options for HTTP/1.x. Omit this header in HTTP/2 and HTTP/3."],
+  ["Content-Length", "Size of the message body in bytes. Usually calculated automatically."],
+  ["Content-Type", "Media type of the request body, such as application/json."],
+  ["Cookie", "Cookies sent with the request."],
+  ["Host", "Target host and optional port. Usually set from the request URL."],
+  ["If-Match", "Proceed only if the resource matches one of the supplied entity tags."],
+  ["If-Modified-Since", "Return the resource only if it changed after the supplied HTTP date."],
+  ["If-None-Match", "Proceed only if the resource does not match the supplied entity tags."],
+  ["Origin", "Origin of the request, including scheme, hostname, and any non-default port."],
+  ["Pragma", "Legacy HTTP/1.0 request directive, often set to no-cache."],
+  ["Range", "Request part of a resource, such as bytes=0-499."],
+  ["Referer", "URL of the page that initiated the request."],
+  ["Sec-Fetch-Dest", "Browser fetch destination, such as document, image, or empty."],
+  ["Sec-Fetch-Mode", "Browser fetch mode, such as navigate, cors, or no-cors."],
+  ["Sec-Fetch-Site", "Relationship between the initiating and target sites, such as same-origin or cross-site."],
+  ["Traceparent", "W3C distributed tracing context for the request."],
+  ["User-Agent", "Identifies the client making the request."],
+  ["X-API-Key", "API key, when the server expects credentials in this header."],
+  ["X-CSRF-Token", "Anti-CSRF token, when the server expects it in this header."],
+  ["X-Forwarded-For", "Client and proxy IP addresses supplied by a forwarding proxy."],
+  ["X-Request-ID", "Request identifier used to correlate logs."],
+  ["X-Requested-With", "Conventional AJAX request identifier, often XMLHttpRequest."],
+] as const;
+
+const descriptions = new Map<string, string>(commonHeaders.map(([name, hint]) => [name.toLowerCase(), hint]));
+export const headerHint = (name: string) => descriptions.get(name.toLowerCase());

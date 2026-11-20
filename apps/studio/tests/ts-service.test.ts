@@ -446,6 +446,30 @@ test("header hover resolves imported spreads and preserves the winning expressio
   }
 });
 
+test("code mode suggests quoted HTTP header names and describes them on hover", () => {
+  for (const [marked, file, key, insert] of [
+    [body('await vu.get("/", { headers: { "Accept": "*/*", | } });'), FLOW, "Accept-Encoding", '"Accept-Encoding": '],
+    [body('await vu.get("/", { headers: { "Accept-Enc|": "zstd" } });'), FLOW, "Accept-Encoding", '"Accept-Encoding"'],
+    [body('await vu.get("/", { headers: { Auth| } });'), FLOW, "Authorization", '"Authorization": '],
+    [body('await vu.get("/", { headers: { "| } });'), FLOW, "Accept", '"Accept": '],
+    ['export const browser = { "User-Ag|": "BreakTest" };', virtualName("shared/headers.ts"), "User-Agent", '"User-Agent"'],
+  ] as const) {
+    const { service, at, text } = open(marked, file);
+    const hints = service.complete(file, at, true)!;
+    const hint = hints.entries.find(entry => entry.name === key);
+    assert.equal(hint?.insertText, insert, marked);
+    assert.ok(hint?.documentation);
+    assert.ok(!hints.entries.some(entry => entry.name === "Accept") || !marked.includes('"Accept": "*/*"'));
+    if (marked.includes('"Accept-Enc|":')) {
+      assert.equal(text.slice(hint.replacementSpan!.start, hint.replacementSpan!.start + hint.replacementSpan!.length), '"Accept-Enc"');
+    }
+  }
+  const { service, text } = open(body('await vu.get("/", { headers: { "accept-encoding": "zstd" }, query: { "accept-encoding": "zstd" } });'));
+  assert.match(service.hover(FLOW, text.indexOf('accept-encoding'))!.documentation, /compression.*zstd/);
+  assert.doesNotMatch(service.hover(FLOW, text.lastIndexOf('accept-encoding'))?.documentation ?? "", /compression/);
+  assert.ok(!names(service, FLOW, text.indexOf("zstd") + 2).includes("Accept"));
+});
+
 test("the five authoring snippets insert type-correct TypeScript", async () => {
   const { flowSnippets } = await import("../src/lib/ts-editor.ts");
   const { snippet } = await import("@codemirror/autocomplete");

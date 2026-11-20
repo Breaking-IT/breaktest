@@ -12,6 +12,9 @@ test('header table preserves string values, order and case-insensitive uniquenes
   const value:any=editHeader(renamed,['headers'],{type:'value',name:'X-Count',value:'false'});
   assert.equal(value.headers['X-Count'],'false');
   assert.deepEqual(Object.keys(value.headers),['accept','X-Count']);
+  const moved:any=editHeader(value,['headers'],{type:'move',name:'X-Count',by:-1});
+  assert.deepEqual(Object.keys(moved.headers),['X-Count','accept']);
+  assert.equal(moved.headers['X-Count'],'false');
   assert.throws(()=>editHeader(input,['headers'],{type:'name',name:'Accept',value:'Bad Header'}),/valid HTTP/);
   assert.throws(()=>editHeader(input,['headers'],{type:'name',name:'Gone',value:'x-gone'}),/changed/);
   // Added headers get a free name; headers are made where there are none; one goes on removal.
@@ -21,6 +24,36 @@ test('header table preserves string values, order and case-insensitive uniquenes
   assert.deepEqual(editHeader(renamed,['headers'],{type:'remove',name:'accept'}),{headers:{'X-Count':'001'}});
   assert.throws(()=>editHeader({headers:'none'},['headers'],{type:'add'}),/name\/value mapping/);
   assert.deepEqual(input,{headers:{Accept:'text/plain','X-Count':'001'}},'the model edited is not changed');
+});
+
+test('the header table order is written back for every kind of header editor', async () => {
+  const {editHeader} = await import('../src/lib/header-edit.ts');
+  const {formModel, applyForm} = await import('../src/lib/typescript-forms.ts');
+  const {typescriptOutline} = await import('../src/lib/typescript-plan.ts');
+  const {getIn} = await import('../src/lib/form-value.ts');
+  const headers = '{\n    "Accept": "text/plain",\n    // Correlate requests\n    "X-Request-ID": "123",\n}';
+  const flow = `import { flow } from "breaktest";
+  export default flow({ name: "F", overrides: { headers: ${headers} } }, async vu => {
+    await vu.get("/", { headers: ${headers} });
+  });`;
+  const cases = [
+    [`export default defineProject({ profiles: { local: { headers: ${headers} } } });`, 'profile', ['headers']],
+    [flow, 'flow', ['overrides', 'headers']],
+    [flow, 'request', ['headers']],
+    [`export const shared = ${headers};`, 'headerProfile', []],
+  ] as const;
+  for (const [source, kind, path] of cases) {
+    function nodeOf(text: string) {
+      const rows = typescriptOutline(text).outline;
+      return [...rows, ...rows.flatMap(row => row.children ?? [])].find(row => row.kind === kind)!;
+    }
+    const node = nodeOf(source), form = formModel(source, node)!;
+    const next = applyForm(source, source, node, editHeader(form.data, [...form.path, ...path], {type:'move',name:'X-Request-ID',by:-1}));
+    assert.match(next, /\/\/ Correlate requests\n    "X-Request-ID": "123",\n    "Accept": "text\/plain"/);
+    assert.deepEqual(typescriptOutline(next).diagnostics, []);
+    const reopened = formModel(next, nodeOf(next))!;
+    assert.deepEqual(Object.keys(getIn(reopened.data, [...reopened.path, ...path])!), ['X-Request-ID','Accept']);
+  }
 });
 
 test('variables of a field: the config, CSV columns, the flow and earlier requests of its file', async () => {

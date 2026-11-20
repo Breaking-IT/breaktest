@@ -15,7 +15,9 @@ test("add project entities, refuse deleting a used flow and remove only the sele
     const patches = createEntity(sources, [flow], section, "Checkout");
     assert.equal(patches.length, 2);
     assert.match(patches[0].after!, /checkout/i);
-    if (section !== "headers") {
+    if (section === "headers") {
+      assert.match(patches[0].after!, /"Accept": "\*\/\*"/);
+    } else {
       const { after, cursor } = patches[0];
       assert.match(after!.slice(0, cursor), /\{\n {4}$/);
       assert.equal(after![cursor!], "\n");

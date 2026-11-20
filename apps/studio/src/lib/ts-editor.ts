@@ -55,7 +55,7 @@ export function iconOf(kind: string): string {
   switch (kind) {
     case "method": case "construct": case "call": case "index": return "method";
     case "function": case "local function": return "function";
-    case "property": case "getter": case "setter": case "accessor": return "property";
+    case "header": case "property": case "getter": case "setter": case "accessor": return "property";
     case "const": case "enum member": return "constant";
     case "var": case "let": case "local var": case "parameter": case "using": return "variable";
     case "class": case "local class": return "class";
@@ -144,7 +144,7 @@ function completionSource(client: TsClient, host: TsHost, ready: () => Promise<v
     try { result = await client.complete(name, context.pos, context.explicit, trigger); } catch { return null; }
     if (!result || context.aborted || context.state.field(docVersion) !== version) return null;
     const from = result.replacement ? result.replacement.start : from0;
-    const inString = result.entries.length > 0 && result.entries.every((e) => e.kind === "string");
+    const inString = result.entries.length > 0 && result.entries.every((e) => e.kind === "string" || e.kind === "header");
     return {
       from,
       options: result.entries.flatMap((entry) => {
@@ -166,6 +166,7 @@ function completionOf(entry: CompletionItem, client: TsClient, host: TsHost, fil
     boost: boostOf(entry),
     detail: imported ? `from ${imported}` : undefined,
     info: async () => {
+      if (entry.documentation) return docElement(entry.name, entry.documentation, []);
       let details;
       try { details = await client.details(file, pos, entry.name, entry.source, entry.data); } catch { return null; }
       return details && (details.display || details.documentation) ? docElement(details.display, details.documentation, details.tags) : null;

@@ -214,10 +214,11 @@
 
   /** Puts the cursor on `line` and scrolls to it; `focus` false leaves the keyboard where it is
    * (stepping through matches from a panel, where Enter goes to the next one). */
-  export function goToLine(line: number, focus = true) {
+  export function goToLine(line: number, focus = true, column = 1) {
     if (!view || line < 1) return;
     const target = view.state.doc.line(Math.min(line, view.state.doc.lines));
-    view.dispatch({ selection: {anchor:target.from}, effects: EditorView.scrollIntoView(target.from, { y: "center" }) });
+    const anchor = Math.min(target.to, target.from + Math.max(0, column - 1));
+    view.dispatch({ selection: {anchor}, effects: EditorView.scrollIntoView(anchor, { y: "center" }) });
     if (focus) view.focus();
   }
 

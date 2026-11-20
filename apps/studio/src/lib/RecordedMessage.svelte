@@ -19,9 +19,9 @@
     : [`${recorded.response.httpVersion && /^HTTP\//i.test(recorded.response.httpVersion) ? recorded.response.httpVersion.toUpperCase() : "HTTP/1.1"} ${recorded.response.status}${recorded.response.statusText ? ` ${recorded.response.statusText}` : ""}`, ...recorded.response.headers].join("\n"));
 </script>
 
-<dl class="facts">
+<dl class="facts" class:request={side === "request"}>
   {#if side === "request"}
-    <div class="wide"><dt>Request</dt><dd>{recorded.request.method} {recorded.request.url}</dd></div>
+    <div><dt>Request</dt><dd>{recorded.request.method} {recorded.request.url}</dd></div>
   {:else}
     <div><dt>Status</dt><dd>{recorded.response.status} {recorded.response.statusText ?? ""}</dd></div>
   {/if}
@@ -36,6 +36,8 @@
   .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px 16px; margin: 0 0 10px; padding: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
   .facts dt { color: var(--dim); font-size: 11px; text-transform: capitalize; }
   .facts dd { margin: 2px 0 0; font: 12px/1.5 var(--mono); overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
-  .facts .wide { grid-column: 1 / -1; }
+  .facts.request { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .facts.request > div { display: grid; grid-template-columns: 4rem minmax(0, 1fr); gap: 8px; align-items: baseline; }
+  .facts.request dd { margin: 0; }
   .note { margin: 0 0 6px; padding: 6px 10px; border-radius: 6px; background: color-mix(in srgb, var(--warn) 12%, transparent); font-size: 12px; }
 </style>

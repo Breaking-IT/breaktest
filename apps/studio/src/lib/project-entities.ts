@@ -224,7 +224,7 @@ export function createEntity(
           nl +
           "});"
         : section === "headers"
-          ? "export const " + id + " = { Accept: " + q("*/*") + " };"
+          ? `export const ${id} = { "Accept": "*/*" };`
           : (typed
               ? ""
               : "import type { VU } from " + q("breaktest") + ";" + nl + nl) +
