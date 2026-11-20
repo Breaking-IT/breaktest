@@ -265,7 +265,7 @@ declare module "breaktest/native" {
     }) | ({
         "script": ScriptRef
     }) | ({
-        "dummy": Dummy
+        "recordSample": RecordedSample
     }) | ({
         "sample": ScriptSample
     }) | ({
@@ -628,15 +628,15 @@ declare module "breaktest/native" {
         /** Zero-padding pattern, for example `000`. */
         "format"?: string | null
     };
-    export type Dummy = {
-        /** Name of the simulated sample. */
+    export type RecordedSample = {
+        /** Name shown in sampler results. */
         "name": string;
-        /** Response status (default 200); statuses 400 and above fail the sample. */
-        "status"?: number | null;
-        /** Body returned by the simulated response. */
-        "body"?: string | null;
-        /** Simulated response delay, included in elapsed time (default zero). */
-        "latency"?: (Duration) | (null)
+        /** Reported elapsed time in whole milliseconds. */
+        "responseTimeMs": number;
+        /** Outcome of the recorded sample. */
+        "successful": boolean;
+        /** Recorded response status. */
+        "status": number
     };
     export type ScriptSample = {
         /** Name of the sample reported by this script. */

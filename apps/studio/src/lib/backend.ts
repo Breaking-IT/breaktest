@@ -45,7 +45,10 @@ export type Sample = {
   responseStats?: ResponseStats | null;
   type: "sample";
   sourcePath?: string[] | null;
-  kind: "request" | "transaction";
+  kind: "request" | "transaction" | "custom";
+  endMs?: number;
+  latencyMs?: number;
+  connectMs?: number | null;
   name: string;
   ok: boolean;
   status: number;

@@ -1168,12 +1168,12 @@
         {
           "type": "object",
           "properties": {
-            "dummy": {
-              "$ref": "#/$defs/Dummy"
+            "recordSample": {
+              "$ref": "#/$defs/RecordedSample"
             }
           },
           "required": [
-            "dummy"
+            "recordSample"
           ]
         },
         {
@@ -2497,7 +2497,7 @@
       ]
     },
     "Retry": {
-      "description": "Run the steps again when one of them fails, up to `times` more attempts. An attempt ends at\nits first failure: a request, sample, dummy or script step that fails, whatever the\nworkload's `onError` says. After the last failed attempt the workload's `onError` applies.",
+      "description": "Run the steps again when one of them fails, up to `times` more attempts. An attempt ends at\nits first failure: a request, sample or script step that fails, whatever the\nworkload's `onError` says. After the last failed attempt the workload's `onError` applies.",
       "type": "object",
       "properties": {
         "times": {
@@ -2830,46 +2830,38 @@
         "max"
       ]
     },
-    "Dummy": {
-      "description": "A synthetic sample; does not send an HTTP request.",
+    "RecordedSample": {
+      "description": "A measurement imported from a recording. Its duration is reported immediately.",
       "type": "object",
       "properties": {
         "name": {
-          "description": "Name of the simulated sample.",
+          "description": "Name shown in sampler results.",
           "type": "string"
         },
+        "responseTimeMs": {
+          "description": "Reported elapsed time in whole milliseconds.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "successful": {
+          "description": "Outcome of the recorded sample.",
+          "type": "boolean"
+        },
         "status": {
-          "description": "Response status (default 200); statuses 400 and above fail the sample.",
-          "type": [
-            "integer",
-            "null"
-          ],
+          "description": "Recorded response status.",
+          "type": "integer",
           "format": "uint16",
           "minimum": 0,
           "maximum": 65535
-        },
-        "body": {
-          "description": "Body returned by the simulated response.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "latency": {
-          "description": "Simulated response delay, included in elapsed time (default zero).",
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Duration"
-            },
-            {
-              "type": "null"
-            }
-          ]
         }
       },
       "additionalProperties": false,
       "required": [
-        "name"
+        "name",
+        "responseTimeMs",
+        "successful",
+        "status"
       ]
     },
     "ScriptSample": {

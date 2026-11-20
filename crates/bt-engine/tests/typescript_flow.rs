@@ -154,6 +154,10 @@ fn fixture_of(load: impl FnOnce(&std::path::Path, std::net::SocketAddr) -> bt_pl
 }
 
 fn run(f: &Fixture) -> Summary {
+    run_with_csv(f, None)
+}
+
+fn run_with_csv(f: &Fixture, csv: Option<PathBuf>) -> Summary {
     let options = Options {
         test: Some("test".into()),
         workers: Some(1),
@@ -162,7 +166,7 @@ fn run(f: &Fixture) -> Summary {
         quiet: true,
         writer: None,
         events: false,
-        csv: None,
+        csv,
         stop: None,
     };
     bt_engine::run(Arc::new(bt_engine::compile(&f.loaded).unwrap()), &options).unwrap()
@@ -194,6 +198,90 @@ fn paths(f: &Fixture) -> Vec<String> {
 fn js(code: &str) -> Fixture {
     flow_fixture(&bt_plan::json::flow_script(code), serde_json::json!({"flow": "main", "loops": 1}))
 }
+#[test]
+fn custom_metrics_keep_the_supplied_time_and_obey_retry_reporting() {
+    let f = js(r#"
+        let tries = 0;
+        await vu.transaction("decode", async () => {
+            await vu.retry({times: 2, report: "last"}, async () => {
+                vu.sample("decode", 12 + tries, new Date(123456789));
+                if (++tries === 1) throw new Error("again");
+            });
+        });
+        vu.sample("zero", 0);
+        for (const args of [["", 0], ["bad", -1], ["bad", NaN], ["bad", 1, null], ["bad", 1, new Date(NaN)]]) {
+            let threw = false;
+            try { vu.sample(...args); } catch { threw = true; }
+            if (!threw) throw new Error("invalid metric accepted");
+        }
+    "#);
+    let csv = f.dir.join("metrics.csv");
+    let now_ms = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis();
+    let before = now_ms();
+    let summary = run_with_csv(&f, Some(csv.clone()));
+    assert_clean(&summary);
+    assert_eq!(summary.requests(), 0);
+    let rows = std::fs::read_to_string(csv).unwrap();
+    let mut lines = rows.lines();
+    let scale = if lines.next().unwrap().starts_with("end_time_unix_us") { 1000 } else { 1 };
+    let metrics: Vec<_> = lines.map(|line| line.split(',').collect::<Vec<_>>())
+        .filter(|row| row[1] == "custom").collect();
+    assert_eq!(metrics.len(), 2, "{rows}");
+    assert_eq!(metrics[0][0], (123456789 * scale).to_string());
+    assert_eq!(&metrics[0][2..4], &["decode", "decode"]);
+    assert_eq!(metrics[0][6], (13 * scale).to_string());
+    assert_eq!(metrics[1][6], "0");
+    let recorded = metrics[1][0].parse::<u128>().unwrap() / scale;
+    assert!((before..=now_ms()).contains(&recorded));
+    assert!(summary.to_json()["rows"].as_array().unwrap().iter().any(|row|
+        row["kind"] == "custom" && row["name"] == "decode" && row["avgMs"] == 13.0));
+}
+
+#[test]
+fn custom_fractional_milliseconds_follow_run_precision() {
+    use bt_plan::model::MetricsPrecision::{Milliseconds, Microseconds};
+    let mut f = js(r#"vu.sample("decode", 12.5);"#);
+    for (precision, expected_ms, csv_value) in [(Milliseconds, 12.0, "12"), (Microseconds, 12.5, "12500")] {
+        f.loaded.plan.as_mut().unwrap().tests.get_mut("test").unwrap().metrics_precision = precision;
+        let csv = f.dir.join(format!("{precision:?}.csv"));
+        let summary = run_with_csv(&f, Some(csv.clone()));
+        assert_clean(&summary);
+        assert_eq!(summary.to_json()["rows"][0]["avgMs"], expected_ms);
+        let contents = std::fs::read_to_string(csv).unwrap();
+        let row: Vec<_> = contents.lines().nth(1).unwrap().split(',').collect();
+        assert_eq!(row[3], "");
+        assert_eq!(row[6], csv_value);
+    }
+}
+
+#[test]
+fn custom_metric_outcomes_and_optional_fields() {
+    use bt_engine::metrics::Kind;
+    let f = js(r#"
+        vu.sample("reported failure", 12, false, {error: "bad input", timestamp: new Date(1234)});
+        vu.sample("override", 12, true, {status: 404});
+        vu.sample("status only", 12, {status: 504});
+        vu.sample("explicit failure", 12, false);
+        vu.sample("omitted flag", 12, undefined, {error:"metadata only"});
+        for (const options of [{successful:false}, {error:null}, {status:99}, {latencyMs:NaN},
+                               {connectMs:-1}, {sentBytes:0.5}, {receivedBytes:-1}, {unknown:true}]) {
+            let threw = false;
+            try { vu.sample("invalid", 0, options); } catch { threw = true; }
+            if (!threw) throw new Error("accepted " + JSON.stringify(options));
+        }
+    "#);
+    let csv = f.dir.join("fields.csv");
+    let summary = run_with_csv(&f, Some(csv.clone()));
+    assert_eq!(summary.script_errors, 0);
+    assert_eq!(summary.requests(), 0);
+    assert_eq!(summary.errors(), 2);
+    assert_eq!(summary.entries[&(Kind::Custom, "status only".into())].errors, 0);
+    assert_eq!(summary.entries[&(Kind::Custom, "override".into())].errors, 0);
+    let rows = std::fs::read_to_string(csv).unwrap();
+    assert!(rows.contains("1234,custom,reported failure,,false,,12,0,,0,0,bad input"));
+    assert!(rows.contains("custom,override,,true,404,12"));
+}
+
 #[test]
 fn native_requests_parallel_extraction_and_after() {
     let f = js(r#"

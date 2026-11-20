@@ -78,8 +78,8 @@ function clearResults(state: ValidationState) {
 function count(state: ValidationState) {
   state.requests = 0; state.failed = 0;
   for (const item of state.samples) {
-    if ("flow" in item || item.kind !== "request") continue;
-    state.requests++;
+    if ("flow" in item || item.kind === "transaction") continue;
+    if (item.kind === "request") state.requests++;
     if (!item.ok) state.failed++;
   }
 }
@@ -91,9 +91,9 @@ function applyEvent(state: ValidationState, event: EngineEvent | LogEvent) {
     case "flow": state.samples.push({ flow: event.name }); break;
     case "sample":
       state.samples.push(event);
+      if (event.kind !== "transaction" && !event.ok) state.failed++;
       if (event.kind === "request") {
         state.requests++;
-        if (!event.ok) state.failed++;
         const index = state.pending.indexOf(event.name);
         if (index >= 0) state.pending.splice(index, 1);
       }
