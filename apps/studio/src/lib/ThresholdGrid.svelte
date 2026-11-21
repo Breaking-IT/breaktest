@@ -9,7 +9,9 @@
   } = $props();
   let dialog: HTMLDialogElement;
   onMount(() => dialog.showModal());
-  let runIndex = $state(0);
+  let selectedRun = $state("");
+  const runKey = (run: RecentRun) => run.id ?? String(run.at);
+  const reference = $derived(runs.find(run => runKey(run) === selectedRun) ?? runs[0]);
   let margin = $state<number | undefined>(25);
   const validMargin = $derived(margin !== undefined && Number.isFinite(margin) && margin >= 0 && margin <= 100);
   const scopes: Scope[] = ["transaction", "request"];
@@ -18,7 +20,7 @@
   let drafts = $state<Record<string, Draft>>({});
   const count = $derived(Object.keys(drafts).length);
   const groups = $derived.by(() => scopes.map(scope => {
-    const observations = suggestionSamples(runs[runIndex]?.observations ?? [], scope);
+    const observations = suggestionSamples(reference?.observations ?? [], scope);
     const rows = [
       { name: null, individual: false, label: "All Combined" },
       { name: null, individual: true, label: "All Individual" },
@@ -56,9 +58,9 @@
       <button type="button" aria-label="Close threshold grid" onclick={close}>×</button>
     </header>
     <div class="controls">
-      <label>Reference run <select bind:value={runIndex} disabled={!runs.length}>
-        {#if !runs.length}<option value={0}>{loading ? "Loading runs…" : "No reference run"}</option>{/if}
-        {#each runs as run, i}<option value={i}>{run.name ?? test} · {new Date(run.at).toLocaleString()}</option>{/each}
+      <label>Reference run <select value={reference ? runKey(reference) : ""} onchange={e => selectedRun = e.currentTarget.value} disabled={!runs.length}>
+        {#if !runs.length}<option value="">{loading ? "Loading runs…" : "No reference run"}</option>{/if}
+        {#each runs as run}<option value={runKey(run)}>{run.name ?? test} · {new Date(run.at).toLocaleString()}</option>{/each}
       </select></label>
       <label>Headroom (%) <input type="number" min="0" max="100" step="any" required bind:value={margin} /></label>
       <button type="button" disabled={loading} onclick={retry}>Refresh runs</button>
