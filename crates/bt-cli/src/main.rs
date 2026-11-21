@@ -1,6 +1,7 @@
 //! `bt`: the command line of the engine.
 mod parameters;
 mod project;
+mod results;
 mod studio;
 
 use bt_plan::Severity;
@@ -20,6 +21,37 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// List stored runs, or read one sealed run's final request and transaction statistics (JSON).
+    Results {
+        #[arg(default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        results_dir: Option<PathBuf>,
+        #[arg(long)]
+        run_id: Option<String>,
+        /// Export one saved run to a portable .btresult file.
+        #[arg(long, requires="run_id", conflicts_with_all=["dashboard","studio_dashboard","scatter","window"])]
+        export: Option<PathBuf>,
+        /// Import a portable .btresult file into the results catalog.
+        #[arg(long, conflicts_with_all=["run_id","edit"])]
+        import: Option<PathBuf>,
+        /// Apply a Studio run edit supplied as JSON on standard input.
+        #[arg(long, hide = true, conflicts_with = "run_id")]
+        edit: bool,
+        /// Read the time series used by Studio's run dashboard.
+        #[arg(long, requires="run_id")]
+        dashboard: bool,
+        #[arg(long, hide = true, requires = "run_id", conflicts_with_all = ["scatter", "window", "dashboard"])]
+        studio_dashboard: bool,
+        /// Read raw points for one [kind, name, parent] series.
+        #[arg(long, requires="run_id", conflicts_with="dashboard")]
+        scatter: Option<String>,
+        /// Show statistics for a selected [start, end] window in seconds from run start.
+        #[arg(long,requires="run_id",conflicts_with="dashboard")]
+        window: Option<String>,
+        #[arg(long, requires="window", conflicts_with="scatter")]
+        chart_width: Option<f64>,
+    },
     /// Write editor declarations and a TypeScript configuration for a project.
     InitTypes {
         /// The project folder.
@@ -294,6 +326,18 @@ enum Command {
 /// Where results go besides the screen.
 #[derive(clap::Args)]
 struct Store {
+    /// Local results root. Defaults to results/ beside the project.
+    #[arg(long, conflicts_with_all = ["url", "no_db"])]
+    results_dir: Option<PathBuf>,
+    /// Disable the local result database.
+    #[arg(long, conflicts_with = "url")]
+    no_db: bool,
+    /// Display name for the stored run. Defaults to the selected test.
+    #[arg(long)]
+    run_name: Option<String>,
+    /// Notes about this execution.
+    #[arg(long, default_value = "")]
+    description: String,
     /// Write results to this BreakTest DB, for example http://localhost:8099.
     #[arg(long = "db-url", env = "BT_DB_URL")]
     url: Option<String>,
@@ -468,6 +512,33 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let format = cli.format;
     match cli.command {
+        Command::Results { project, results_dir, run_id, dashboard, studio_dashboard, scatter, window, chart_width, edit, export, import } => {
+            let root = results_dir.unwrap_or_else(|| results::directory(&project));
+            if studio_dashboard {
+                return match results::studio_dashboard(&root, run_id.as_deref().unwrap()) {
+                    Ok(json) => { println!("{json}"); ExitCode::SUCCESS }
+                    Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
+                };
+            }
+            let result = (|| {
+                if let Some(file) = import { return results::archive::import(&root, std::fs::File::open(file).map_err(|e|e.to_string())?); }
+                if let Some(file) = export { return results::archive::export_file(&root,run_id.as_deref().unwrap(),&file); }
+                if edit {
+                    let change = serde_json::from_reader(std::io::stdin().lock()).map_err(|e|e.to_string())?;
+                    return results::edit_history(&root, change);
+                }
+                let series=scatter.as_deref().map(serde_json::from_str).transpose().map_err(|e| e.to_string())?;
+                let range=window.as_deref().map(serde_json::from_str).transpose().map_err(|e|e.to_string())?;
+                if let (Some(id),Some(range),Some(width))=(run_id.as_deref(),range,chart_width) { return results::chart_window(&root,id,range,width); }
+                if let Some(id)=run_id.as_deref() && (dashboard || series.is_some() || range.is_some()) {
+                    results::dashboard(&root,id,series.as_ref(),range)
+                } else { results::history(&root,run_id.as_deref()) }
+            })();
+            match result {
+                Ok(data) => { println!("{data}"); ExitCode::SUCCESS }
+                Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
+            }
+        }
         Command::InitTypes { directory } => match bt_plan::editor_support::enable(&directory) {
             Ok(status) => { println!("{status}"); ExitCode::SUCCESS },
             Err(error) => { eprintln!("{error}"); ExitCode::FAILURE }
@@ -865,15 +936,48 @@ fn check(plan: &std::path::Path, format: Format, strict: bool, inputs:&std::coll
     if errors > 0 || (strict && warnings > 0) { ExitCode::FAILURE } else { ExitCode::SUCCESS }
 }
 
-/// Works out where to write, creating the run when an admin token was given.
-fn writer(store: Store) -> Result<Option<bt_writer_db::Config>, String> {
-    let Some(url) = store.url else {
-        if store.run_id.is_some() || store.token.is_some() {
-            return Err("a DB run ID or producer token requires --db-url or BT_DB_URL".into());
+#[cfg(windows)]
+fn handle_console_stop(flag: std::sync::Arc<std::sync::atomic::AtomicBool>) -> std::io::Result<()> {
+    use std::sync::{Arc, OnceLock, atomic::{AtomicBool, Ordering}};
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, SetConsoleCtrlHandler};
+
+    static STOP: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+    unsafe extern "system" fn stop(event: u32) -> i32 {
+        if !matches!(event, CTRL_C_EVENT | CTRL_BREAK_EVENT) { return 0; }
+        if let Some(flag) = STOP.get() && flag.swap(true, Ordering::Relaxed) {
+            std::process::exit(130);
         }
-        return Ok(None);
-    };
+        1
+    }
+    let _ = STOP.set(flag);
+    if unsafe { SetConsoleCtrlHandler(Some(stop), 1) } == 0 { return Err(std::io::Error::last_os_error()); }
+    Ok(())
+}
+
+/// Works out where to write, creating the run when an admin token was given.
+fn writer(store: Store, project: &std::path::Path, test: Option<&str>) -> Result<(Option<bt_writer_db::Config>, Option<results::Run>), String> {
+    if store.url.is_none() && (store.run_id.is_some() || store.token.is_some()) {
+        return Err("a DB run ID or producer token requires --db-url or BT_DB_URL".into());
+    }
+    if (store.url.is_some() || store.no_db) && (store.run_name.is_some() || !store.description.is_empty()) {
+        return Err("--run-name and --description require local result storage".into());
+    }
+    if store.no_db {
+        return Ok((None, None));
+    }
     let node_name = store.node_name.unwrap_or_else(|| std::process::Command::new("hostname").output().ok().and_then(|o| String::from_utf8(o.stdout).ok()).map(|h| h.trim().to_owned()).filter(|h| !h.is_empty()).unwrap_or_else(|| "bt".into()));
+    let mut config = bt_writer_db::Config {
+        local: None, url: store.url.clone().unwrap_or_default(), run_id: String::new(), token: String::new(),
+        location: store.location, node_name, error_details: store.error_details, response_bodies: store.response_bodies,
+        queue_bytes: (store.queue_mb as usize).saturating_mul(1024 * 1024),
+    };
+    let Some(url) = store.url else {
+        let Some(test) = test else { return Ok((None, None)); };
+        let root = store.results_dir.unwrap_or_else(|| results::directory(project));
+        let name = store.run_name.as_deref().map(str::trim).filter(|name| !name.is_empty()).unwrap_or(test);
+        let run = results::Run::start(root, test, name, &store.description, &mut config)?;
+        return Ok((Some(config), Some(run)));
+    };
     let (run_id, token) = match (store.run_id, store.token, store.admin_token) {
         (Some(run_id), Some(token), _) => (run_id, token),
         (run_id, None, Some(admin)) => {
@@ -894,7 +998,9 @@ fn writer(store: Store) -> Result<Option<bt_writer_db::Config>, String> {
         }
         _ => return Err("--db-url needs --db-run-id and --db-token, or --db-admin-token to create a run".into()),
     };
-    Ok(Some(bt_writer_db::Config { url, run_id, token, location: store.location, node_name, error_details: store.error_details, response_bodies: store.response_bodies, queue_bytes: (store.queue_mb as usize).saturating_mul(1024 * 1024) }))
+    config.run_id = run_id;
+    config.token = token;
+    Ok((Some(config), None))
 }
 
 fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, validate: bool, quiet: bool, store: Option<Store>, overrides: bt_engine::program::Overrides, think_time: bool, flow: Option<String>, parallel: bool) -> ExitCode {
@@ -975,15 +1081,34 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
             return ExitCode::FAILURE;
         }
     };
-    let writer = match store.map(writer).transpose() {
-        Ok(writer) => writer.flatten(),
+    let (writer, local_run) = match store.map(|store| writer(store, plan, target.test.as_deref())).transpose() {
+        Ok(writer) => writer.unwrap_or_default(),
         Err(message) => {
             eprintln!("error: {message}");
             return ExitCode::FAILURE;
         }
     };
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    #[cfg(unix)]
+    if local_run.is_some() {
+        let flag = stop.clone();
+        // This process executes one CLI command. The handler only touches an atomic.
+        let interrupt = unsafe { signal_hook_registry::register(libc::SIGINT, move || {
+            if flag.swap(true, std::sync::atomic::Ordering::Relaxed) { libc::_exit(130); }
+        }) };
+        if let Err(error) = interrupt {
+            eprintln!("Cannot handle terminal stop: {error}");
+            return ExitCode::FAILURE;
+        }
+    }
+    #[cfg(windows)]
+    if local_run.is_some() && !target.control && let Err(error) = handle_console_stop(stop.clone()) {
+        eprintln!("Cannot handle terminal stop: {error}");
+        return ExitCode::FAILURE;
+    }
+    let (scatter, subscription) = bt_engine::runner::scatter_channel();
     if target.control {
+        let history = local_run.as_ref().map(results::Run::scatter_history);
         let flag = stop.clone();
         std::thread::spawn(move || {
             use std::io::BufRead;
@@ -992,13 +1117,32 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
                     flag.store(true, std::sync::atomic::Ordering::Relaxed);
                     break;
                 }
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&line)
+                    && let Some(series) = value.get("scatter")
+                    && let Ok(selected) = serde_json::from_value::<Option<bt_engine::runner::ScatterSeries>>(series.clone())
+                {
+                    scatter.send_replace(selected.clone());
+                    if let Some(history) = &history { let _ = history.send(selected); }
+                }
             }
         });
     }
     let events = target.events;
-    let options = bt_engine::Options { test: target.test, workers, insecure: target.insecure, validate, quiet, writer, events, csv: target.csv, stop: Some(stop) };
+    let options = bt_engine::Options { test: target.test, workers, insecure: target.insecure, validate, quiet, writer, events, csv: target.csv, stop: Some(stop.clone()) };
     let flow = flow.map(|id| if program.flows.contains_key(&id) { id } else { loaded.flow_sources.get(&id).cloned().unwrap_or(id) });
-    match bt_engine::run_selected(program, &options, flow.as_deref(), parallel) {
+    let outcome = bt_engine::runner::run_controlled(program, &options, flow.as_deref(), parallel, target.control.then_some(subscription));
+    let mut unfinalized = false;
+    if let Some(run) = local_run {
+        let saved = events.then(||run.saved_event());
+        if let Err(message) = run.finish(&outcome, stop.load(std::sync::atomic::Ordering::Relaxed)) {
+            unfinalized = true;
+            // The catalog records an engine failure too; it is reported once, below.
+            if outcome.as_ref().err() != Some(&message) {
+                eprintln!("Cannot finalize local results: {message}");
+            }
+        } else if let Some(event)=saved { println!("{event}"); }
+    }
+    let status = match outcome {
         Ok(summary) => {
             if events {
                 println!("{}", summary.to_json());
@@ -1014,5 +1158,6 @@ fn execute(plan: &std::path::Path, target: Target, workers: Option<usize>, valid
             eprintln!("error: {message}");
             ExitCode::FAILURE
         }
-    }
+    };
+    if unfinalized { ExitCode::FAILURE } else { status }
 }

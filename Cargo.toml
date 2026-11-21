@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/bt-plan",
     "crates/bt-cli",
+    "crates/bt-local-db",
     "crates/bt-agent",
     "crates/bt-engine",
     "crates/bt-writer-db",
@@ -26,7 +27,8 @@ publish = false
 opt-level = 3
 lto = "thin"
 codegen-units = 1
-panic = "abort"
+# The embedded Enterprise service catches decoding and storage failures at its request boundary.
+panic = "unwind"
 
 # Keep debug builds small: every worktree gets its own target/, and full
 # debug info for all dependencies was most of its size.

@@ -1,11 +1,13 @@
 <script lang="ts">
-  import ChartClock from "./ChartClock.svelte";
   import { untrack } from "svelte";
+  import { prefersReducedMotion, Tween } from "svelte/motion";
+  import { ChartScale } from "./chart-scale";
+  import ChartClock from "./ChartClock.svelte";
   import { formatChartMetric, niceStep, type Series, type Unit } from "./live-chart";
-  import {dragTime,timeAxis,timeLabel,type TimeRange} from "./chart-time";
-  let {title,times,series,legendSeries,startMs,timingDecimals,absolute,onTimeChange,zoom,anyZoom,onZoom,onZoomAll,onReset}:{
-    title:string; times:number[]; series:Series[]; startMs:number;timingDecimals:number;absolute:boolean;onTimeChange:(v:boolean)=>void;
-    legendSeries?: Series[];
+  import {dragTime,liveTickEnd,timeAxis,timeLabel,type TimeRange} from "./chart-time";
+  let {title,resolution,times,series,legendSeries,running,starts,reportedEnd,liveSeconds,startMs,timingDecimals,absolute,onTimeChange,loading=false,zoom,anyZoom,onZoom,onZoomAll,onReset}:{
+    title:string; resolution?:string; times:number[]; series:Series[]; startMs:number;timingDecimals:number;absolute:boolean;onTimeChange:(v:boolean)=>void;
+    running: boolean; starts:number[]; reportedEnd:number; liveSeconds?:number; legendSeries?: Series[]; loading?: boolean;
     zoom:TimeRange|null;anyZoom:boolean;onZoom:(r:TimeRange)=>void;onZoomAll:(r:TimeRange)=>void;onReset:()=>void;
   }=$props();
   const clip=$props.id();
@@ -25,8 +27,8 @@
   let expanded = $state(false);
   let card:HTMLElement;
   let expandButton:HTMLButtonElement;
-  function openLarge(el:HTMLDialogElement) { el.showModal(); }
-  function closeLarge() { expanded=false; requestAnimationFrame(()=>expandButton?.focus()); }
+  function openLarge(el:HTMLDialogElement) { pointer=null; el.showModal(); }
+  function closeLarge() { pointer=null; expanded=false; requestAnimationFrame(()=>expandButton?.focus()); }
   function shortcut(event:KeyboardEvent) {
     if(event.key.toLowerCase()!=="v" || event.repeat || event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.target instanceof Element && event.target.closest("input,textarea,[contenteditable=true]")) return;
@@ -43,42 +45,39 @@
   const axisMidpoint = $derived((top + bottom) / 2);
   // SVG units match CSS pixels. Tick text, marker size and spacing stay fixed when enlarged.
   const labelWidth = (label: string) => [...label].length * 7;
-  let progress = $state(1);
+  // Only the moving endpoint is interpolated. History, legend and tooltip use measured data.
   const latest = $derived(times.at(-1) ?? 0);
-  let origin = $state(0);
-  let initialValues = $state.raw(new Map<string,number | null | undefined>());
-  let previousSample: { time:number; values:Map<string,number | null | undefined> } | undefined;
-  $effect(() => {
-    const sample = { time: latest, values: new Map(series.map(s => [s.name,s.values.at(-1)])) };
-    const prior = previousSample;
-    previousSample = sample;
-    if (!prior || prior.time >= sample.time || !prior.time || times.length < 2 || matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      progress = 1; origin = latest; return;
-    }
-    const fraction = untrack(()=>progress);
-    const oldValues = untrack(()=>initialValues);
-    initialValues = new Map([...prior.values].map(([key,last])=>{
-      const first=oldValues.get(key);
-      return [key, last==null || first==null ? last : first+(last-first)*fraction];
-    }));
-    origin = untrack(()=>origin)+(prior.time-untrack(()=>origin))*fraction;
-    const start = performance.now();
-    let frame = 0;
-    progress = 0;
-    function animate(now: number) {
-      progress = Math.min(1, (now - start) / 1000);
-      if (progress < 1) frame = requestAnimationFrame(animate);
-    }
-    frame = requestAnimationFrame(animate);
-    return () => cancelAnimationFrame(frame);
+  type Endpoint = { time: number; values: Map<string, number | null | undefined> };
+  const endpoint = new Tween<Endpoint>({time: 0, values: new Map()}, {
+    interpolate(from, to) {
+      return fraction => {
+        const values: Endpoint["values"] = new Map();
+        for (const [name, last] of to.values) {
+          const first = from.values.get(name);
+          values.set(name, first == null || last == null ? last : first + (last-first)*fraction);
+        }
+        return {time: from.time + (to.time-from.time)*fraction, values};
+      };
+    },
   });
-  const end = $derived((origin + (latest - origin) * progress) || 1);
-  function endpoint(s: Series) {
-    const last = s.values.at(-1), before = initialValues.get(s.name);
-    return last == null || before == null ? last : before + (last - before) * progress;
-  }
-  const range=$derived<TimeRange>(zoom ?? [0,end]);
-  const ticks=$derived(timeAxis(range,startMs,absolute));
+  let previous: {time:number; end:number; hasSample:boolean; startMs:number; live:boolean} | undefined;
+  $effect.pre(() => {
+    const live = running && !zoom && !prefersReducedMotion.current;
+    const duration = live && previous?.live && previous.startMs === startMs && previous.hasSample
+      && reportedEnd > previous.end && latest >= previous.time && (times.at(-2) ?? 0) <= previous.time
+      ? Math.min(1000, (reportedEnd-previous.end)*1000) : 0;
+    previous = {time:latest, end:reportedEnd, hasSample:times.length > 0 && series.some(s => s.values.at(-1) != null), startMs, live};
+    const values = new Map(series.map(s => [s.name, s.values.at(-1)]));
+    void endpoint.set({time:latest, values}, {duration});
+  });
+  // Normalize saved paths against the measured domain once per report. Only their
+  // transform and the live edge move between reports.
+  const measuredEnd = $derived(running ? Math.max(0.1,reportedEnd) : reportedEnd || 1);
+  const range=$derived<TimeRange>(zoom ?? [0, liveSeconds === undefined ? measuredEnd : Math.max(0.025,liveSeconds)]);
+  const measuredRange=$derived<TimeRange>(zoom ?? [0,measuredEnd]);
+  // Only label positions move per frame. Choose labels on a coarser clock.
+  const tickEnd = $derived(liveSeconds === undefined || zoom ? measuredEnd : liveTickEnd(range[1]));
+  const ticks=$derived(timeAxis(zoom ?? [0,tickEnd],startMs,absolute));
   const units = $derived([...new Set(series.map(s => s.unit))]);
   const showMin = $derived(units.includes("ms"));
   const showAvg = $derived(!units.includes("VU"));
@@ -99,30 +98,33 @@
     };
   }));
   const plotRows=$derived([...rows.filter(r=>r.unit==="errors"),...rows.filter(r=>r.unit!=="errors")]);
-  const scales = $derived.by(() => {
-    const result = new Map<Unit, number>();
-    for (const u of units) {
-      const max = rows.reduce((m,r) => r.unit === u && visible(r.name) ? Math.max(m,r.peak ?? 0) : m, 0);
-      const minStep = u === "ms" ? 10 ** -timingDecimals : u === "RPS" ? 0.1 : u === "VU" || u === "errors" ? 1 : 0;
-      result.set(u, Math.max(minStep, niceStep(max / 4)));
-    }
-    return result;
-  });
   const metric = (value:number|null|undefined, unit:Unit) => formatChartMetric(value, unit, timingDecimals);
+  const scales = new Map<Unit, ChartScale>();
   const axes = $derived(units.map(unit => {
-    const values = [0, 1, 2, 3, 4].map(n => {
-      const value = n * scales.get(unit)!;
-      return { value, label: metric(value, unit) };
-    });
-    const gutter = 2 * labelInset + 2 * tickGap + Math.max(...values.map(tick => labelWidth(tick.label)));
-    return { unit, values, gutter };
+    let scale = scales.get(unit);
+    if (!scale) { scale = new ChartScale(); scales.set(unit,scale); }
+    const measured = rows.filter(r => r.unit === unit && r.peak !== null);
+    const max = measured.reduce((m,r) => visible(r.name) ? Math.max(m,r.peak ?? 0) : m, 0);
+    const minStep = unit === "ms" ? 10 ** -timingDecimals : unit === "RPS" ? 0.1 : unit === "VU" || unit === "errors" ? 1 : 0;
+    const step = Math.max(minStep, niceStep(max/4));
+    const labels = [0,1,2,3,4].map(i => labelWidth(metric(i*step,unit)));
+    const gutter = 2*labelInset + 2*tickGap + Math.max(...labels);
+    return {unit,scale,step,gutter,measured:measured.length > 0};
   }));
-  const left = $derived(axes[0]?.gutter ?? labelInset);
-  const right = $derived(width - (axes[1]?.gutter ?? labelInset));
+  $effect.pre(() => {
+    for (const axis of axes) axis.scale.update(axis.step,axis.gutter,axis.measured);
+  });
+  const left = $derived(axes[0]?.scale.current.gutter ?? labelInset);
+  const right = $derived(width - (axes[1]?.scale.current.gutter ?? labelInset));
+  const measuredWidth = $derived(Math.max(1,width - (axes[0]?.gutter ?? labelInset) - (axes[1]?.gutter ?? labelInset)));
   const x = (t:number) => left + (right-left)*(t-range[0])/(range[1]-range[0]);
-  const y = (v:number,u:Unit) => bottom - (bottom-top)*v/(4*scales.get(u)!);
+  const measuredX = (t:number) => measuredWidth*(t-measuredRange[0])/(measuredRange[1]-measuredRange[0]);
+  const historyScale = $derived((right-left)/measuredWidth*(measuredRange[1]-measuredRange[0])/(range[1]-range[0]));
+  const pixelsPerUnit = (unit:Unit) => (bottom-top)/(4*scales.get(unit)!.current.step);
+  const y = (v:number,u:Unit) => bottom - v*pixelsPerUnit(u);
   let pointer = $state<{x:number;y:number;cx:number;cy:number}|null>(null);
   function hover(event:PointerEvent) {
+    if (event.buttons || event.pointerType === "touch") { pointer=null; return; }
     const transform=(event.currentTarget as SVGSVGElement).getScreenCTM();
     if(!transform) return;
     const p=new DOMPoint(event.clientX,event.clientY).matrixTransform(transform.inverse());
@@ -131,27 +133,53 @@
   const hovered = $derived.by(()=>{
     if(!pointer || !times.length) return null;
     const px=pointer.x, py=pointer.y;
-    const timeAt=(i:number)=>i===times.length-1 ? end : times[i];
+    const [from,to] = untrack(() => range);
+    const at = untrack(() => from + (px-left)*(to-from)/(right-left));
+    const lastTime = untrack(() => endpoint.current.time);
+    const sampleTime = (i:number) => i === times.length-1 ? lastTime : times[i];
     let lo=0,hi=times.length-1;
-    while(lo<hi){const mid=(lo+hi)>>1;if(x(timeAt(mid))<px)lo=mid+1;else hi=mid;}
-    const i=lo && px-x(timeAt(lo-1))<x(timeAt(lo))-px ? lo-1 : lo;
+    while(lo<hi){const mid=(lo+hi)>>1;if(sampleTime(mid)<at)lo=mid+1;else hi=mid;}
+    const bucketIndex=lo && at-sampleTime(lo-1)<sampleTime(lo)-at ? lo-1 : lo;
     const ranked=rows.filter(r=>visible(r.name)).flatMap(r=>{
-      const value=i===times.length-1 ? endpoint(r) : r.values[i];
-      return value==null ? [] : [{name:r.name, value, unit:r.unit, color:r.color, distance:Math.abs(y(value,r.unit)-py)}];
+      let i=bucketIndex;
+      if(r.times?.length) {
+        let left=0,right=r.times.length-1;
+        while(left<right) {const mid=(left+right)>>1;if(r.times[mid]<at)left=mid+1;else right=mid;}
+        i=left && at-r.times[left-1]<r.times[left]-at ? left-1 : left;
+      }
+      const time=r.times?.[i] ?? times[i];
+      const value=r.values[i];
+      return value==null ? [] : [{name:r.name, time, value, unit:r.unit, color:r.color, distance:Math.abs(untrack(() => y(value,r.unit))-py)}];
     }).sort((a,b)=>b.value-a.value);
     if(!ranked.length) return null;
     const closest=ranked.reduce((a,b)=>a.distance<=b.distance?a:b);
     const shown=ranked.slice(0,10);
     if(!shown.includes(closest)) shown.push(closest);
-    return {shown,closest,at:timeAt(i),left:px>(left+right)/2};
+    return {shown,closest,at:closest.time,last:closest.time===times.at(-1)};
   });
   let tipWidth=$state(0),tipHeight=$state(0);
-  function showTip(el:HTMLElement){el.showPopover();}
+  function showTip(el: HTMLElement) {
+    const svg = el.parentElement?.querySelector("svg");
+    const clear = () => { pointer = null; };
+    const checkTarget = (e: PointerEvent) => { if (!svg?.contains(e.target as Node)) clear(); };
+    el.showPopover();
+    // Also dismiss on scrolling, loss of focus, or a move delivered outside the SVG.
+    window.addEventListener("pointermove", checkTarget, true);
+    window.addEventListener("scroll", clear, true);
+    window.addEventListener("blur", clear);
+    return { destroy() {
+      window.removeEventListener("pointermove", checkTarget, true);
+      window.removeEventListener("scroll", clear, true);
+      window.removeEventListener("blur", clear);
+      el.hidePopover();
+    }};
+  }
   function path(s:Series) {
     let start = true, d = "";
     s.values.forEach((v,i) => {
+      if (!s.times && i === s.values.length-1) return;
       if (v === null) { start = true; return; }
-      d += (start ? "M" : "L") + x(i === times.length-1 ? end : times[i]).toFixed(2) + " " + y(i === times.length-1 ? endpoint(s) ?? v : v,s.unit).toFixed(2);
+      d += (start ? "M" : "L") + measuredX(s.times?.[i] ?? times[i]).toFixed(2) + " " + v;
       if (start) d += "h0";
       start = false;
     });
@@ -162,38 +190,62 @@
 <svelte:window onkeydown={shortcut} />
 {#snippet chart()}
   <!-- svelte-ignore a11y_figcaption_parent (both render sites are figure elements) -->
-  <figcaption><span>{title}</span>{#if expanded}<ChartClock {absolute} onChange={onTimeChange}/>{/if}{#if zoom}<button class="zoom-all" onclick={()=>onZoomAll(zoom!)} title="Apply this time range to all graphs">Zoom All</button>{/if}<button class="expand" bind:this={expandButton} aria-label={(expanded?"Close ":"Enlarge ")+title} title="Double-click or press V" onclick={()=>expanded ? closeLarge() : expanded=true}>{expanded?"Close":"⛶"}</button></figcaption>
+  <figcaption><span>{title}{resolution ? " · "+resolution : ""}</span>{#if expanded}<ChartClock {absolute} onChange={onTimeChange}/>{/if}{#if zoom}<button class="zoom-all" onclick={()=>onZoomAll(zoom!)} title="Apply this time range to all graphs">Zoom All</button>{/if}<button class="expand" bind:this={expandButton} aria-label={(expanded?"Close ":"Enlarge ")+title} title="Double-click or press V" onclick={()=>expanded ? closeLarge() : expanded=true}>{expanded?"Close":"⛶"}</button></figcaption>
   {#if times.length && rows.length}
-    <div class="plot" bind:clientWidth={plotWidth} bind:clientHeight={plotHeight}><svg use:dragTime={{left,right,top,bottom,range,select:onZoom}} onpointermove={hover} onpointerleave={()=>pointer=null} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={title + " by elapsed time"}>
-      {#each axes as {unit, values},i}
+    <div class="plot" bind:clientWidth={plotWidth} bind:clientHeight={plotHeight}><svg use:dragTime={{left,right,top,bottom,range,select:onZoom}} onpointermove={hover} onpointerdown={()=>pointer=null} onpointercancel={()=>pointer=null} onpointerleave={()=>pointer=null} viewBox={`0 0 ${width} ${height}`} role="img" aria-label={title + " by elapsed time"}>
+      {#each axes as {unit, scale},i}
         {@const labelX = i ? width - labelInset : labelInset}
         <text x={labelX} y={axisMidpoint} transform={`rotate(${i ? 90 : -90} ${labelX} ${axisMidpoint})`} text-anchor="middle" dominant-baseline="central">{unit}</text>
-        {#each values as {value, label}}
-          {#if !i}<line x1={left} x2={right} y1={y(value,unit)} y2={y(value,unit)}/>{/if}
-          <text x={i ? right + tickGap : left - tickGap} y={y(value,unit)+3} text-anchor={i ? "start" : "end"}>{label}</text>
+        <g clip-path={"url(#"+clip+"-axis)"}>
+        {#each scale.current.ticks as {value, opacity} (value)}
+          {#if !i}<line x1={left} x2={right} y1={y(value,unit)} y2={y(value,unit)} {opacity}/>{/if}
+          <text x={i ? right + tickGap : left - tickGap} y={y(value,unit)+3} text-anchor={i ? "start" : "end"} {opacity}>{metric(value,unit)}</text>
         {/each}
+        </g>
       {/each}
       {#each ticks as t}
         {@const half = labelWidth(t.label) / 2}
-        <text x={Math.max(half, Math.min(width - half, x(t.seconds)))} y={bottom + 17} text-anchor="middle">{t.label}</text>
+        {#if t.seconds <= range[1]}<text x={Math.max(half, Math.min(width - half, x(t.seconds)))} y={bottom + 17} text-anchor="middle">{t.label}</text>{/if}
       {/each}
-      <defs><clipPath id={clip}><rect x={left} y={top-2} width={right-left} height={bottom-top+4}/></clipPath></defs>
+      <defs><clipPath id={clip+"-axis"}><rect x="0" y={top-9} {width} height={bottom-top+18}/></clipPath><clipPath id={clip}><rect x={left} y={top-2} width={right-left} height={bottom-top+4}/></clipPath></defs>
       <g clip-path={"url(#"+clip+")"}>
+      <g transform={`translate(${left} 0) scale(${historyScale} 1)`}>
       {#each plotRows as row (row.name)}
         {#if visible(row.name)}
+          <g transform={`translate(0 ${bottom}) scale(1 ${-pixelsPerUnit(row.unit)})`}>
           {#if row.unit==="errors"}
             {#each row.values as value,i}
-              {@const to=x(i===times.length-1 ? end : times[i])}
-              {@const from=x(i ? times[i-1] : 0)}
-              {#if value!=null && value>0}<rect x={from+0.5} y={y(value,row.unit)} width={Math.max(.6,to-from-1)} height={bottom-y(value,row.unit)} fill={row.color}/>{/if}
+              {@const to=measuredX(starts[i+1] ?? reportedEnd)}
+              {@const from=measuredX(starts[i])}
+              {#if value!=null && value>0 && i < times.length-1}<rect x={from+0.5} y="0" width={Math.max(.6,to-from-1)} height={value} fill={row.color}/>{/if}
             {/each}
           {:else}
           <path d={path(row)} fill="none" stroke={row.color} stroke-width="1.6" vector-effect="non-scaling-stroke" stroke-linecap="round"/>
-          {#if row.last != null}<circle cx={x(end)} cy={y(endpoint(row)!,row.unit)} r="2.8" fill={row.color}/>{/if}
+          {/if}
+          </g>
+        {/if}
+      {/each}
+      </g>
+      {#each plotRows as row (row.name)}
+        {@const last = endpoint.current.values.get(row.name)}
+        {@const prior = row.values.at(-2)}
+        {@const before = times.at(-2)}
+        {@const cx = x(endpoint.current.time)}
+        {#if visible(row.name) && !row.times && last != null}
+          {#if row.unit === "errors"}
+            {@const from = x(starts.at(-1) ?? 0)}
+            {#if row.last && row.last > 0}<rect x={from+.5} y={y(row.last,row.unit)} width={Math.max(.6,x(reportedEnd)-from-1)} height={bottom-y(row.last,row.unit)} fill={row.color}/>{/if}
+          {:else}
+            {#if before != null && prior != null}
+              <line x1={x(before)} y1={y(prior,row.unit)} x2={cx} y2={y(last,row.unit)} style:stroke={row.color} stroke-width="1.6"/>
+            {/if}
+            <circle cx={cx} cy={y(last,row.unit)} r="2.8" fill={row.color}/>
           {/if}
         {/if}
       {/each}
-      {#if hovered}<line x1={x(hovered.at)} x2={x(hovered.at)} y1={top} y2={bottom} stroke-dasharray="3 3"/>{/if}
+      {#if hovered}
+        {@const cx = x(hovered.last ? endpoint.current.time : hovered.at)}
+        <line x1={cx} x2={cx} y1={top} y2={bottom} stroke-dasharray="3 3"/>{/if}
       </g>
     </svg>
     {#if hovered && pointer}<aside popover="manual" use:showTip bind:offsetWidth={tipWidth} bind:offsetHeight={tipHeight}
@@ -216,7 +268,7 @@
         </tr>
       {/each}
     </tbody></table></div>
-  {:else}<p class="dim">Waiting for samples…</p>{/if}
+  {:else}<div class="plot empty-plot"><span class="dim">{loading ? "Loading chart…" : "Waiting for samples…"}</span></div>{/if}
 {/snippet}
 <figure bind:this={card} ondblclick={doubleClick}>
   {#if !expanded}{@render chart()}{/if}
@@ -226,6 +278,7 @@
 {/if}
 <style>
   .plot{position:relative;aspect-ratio:580/184;min-height:126px}
+  .empty-plot{display:grid;place-items:center}
   aside{position:fixed;inset:auto;margin:0;pointer-events:none;max-width:min(480px,85vw);padding:6px 9px;background:color-mix(in srgb,var(--panel) 88%,transparent);color:var(--text);border:1px solid var(--line);border-radius:5px;font-size:11px}
   aside div{display:flex;justify-content:space-between;gap:12px}aside div span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}aside div span:last-child{white-space:nowrap;font-variant-numeric:tabular-nums}aside .closest{font-weight:750;color:var(--accent)}
   figcaption{display:flex;justify-content:space-between;align-items:center}

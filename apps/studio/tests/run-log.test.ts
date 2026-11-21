@@ -8,9 +8,9 @@ test("script output, CLI warnings and structured diagnostics keep their severity
     ["Info", "Info", "Warning", "Warning", "Error", "Error"]);
 });
 
-test("the final summary logs dropped work and incomplete CSV output", () => {
-  const lines = eventLogLines({ type: "summary", seconds: 1, requests: 2, errors: 0, droppedArrivals: 3, rows: [], startupMs: null, csv: { error: "disk full" } });
-  assert.deepEqual(lines.map(logLevel), ["Info", "Warning", "Error"]);
+test("the final summary logs dropped work", () => {
+  const lines = eventLogLines({ type: "summary", seconds: 1, requests: 2, errors: 0, droppedArrivals: 3, rows: [], startupMs: null });
+  assert.deepEqual(lines.map(logLevel), ["Info", "Warning"]);
   assert.match(lines[1], /3 arrivals/);
 });
 

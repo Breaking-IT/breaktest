@@ -1904,7 +1904,7 @@ pub fn vars_declaration_of(root: &Path) -> String {
             if path.is_symlink() { continue; }
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if path.is_dir() {
-                if name != "node_modules" && !name.starts_with('.') {
+                if name != "node_modules" && !crate::stored_result_entry(root,&path) && !name.starts_with('.') {
                     walk(root, &path, out);
                 }
             } else if [".ts", ".mts", ".cts", ".js", ".mjs", ".cjs"].iter().any(|e| name.ends_with(e)) && !name.contains(".d.") {

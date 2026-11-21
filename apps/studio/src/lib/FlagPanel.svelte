@@ -49,9 +49,7 @@
     {@const at = selectedKey ? found.indexOf(selectedKey) : -1}
     <div class="set" style:--flag={flagColor(set.color)}>
       <div class="line">
-        <select aria-label="Flag colour" style:color={flagColor(set.color)} value={set.color} onchange={e=>update(set.id,{color:e.currentTarget.value})}>
-          {#each FLAG_COLORS as color}<option value={color}>{color}</option>{/each}
-        </select>
+        <Dropdown aria-label="Flag colour" value={set.color} onchange={color=>update(set.id,{color})} options={FLAG_COLORS.map(color=>({value:color,label:color}))} />
         {#if set.mode === "types"}
           <fieldset><legend>Element types</legend>
             {#each kinds as kind}

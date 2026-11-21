@@ -55,4 +55,14 @@ pub mod condition;
 
 pub mod editor_support;
 pub mod starter_project;
+
+/// Database-owned entries directly inside a project's results directory.
+pub fn stored_result_entry(root: &std::path::Path, path: &std::path::Path) -> bool {
+    let results = root.join("results");
+    path.parent() == Some(results.as_path()) && (
+        (path.file_name().is_some_and(|n| n == "index.json") && results.join(".index.lock").is_file())
+        || path.join("bundle.json").is_file() || path.join("data/bundle.json").is_file()
+        || (path.join("run.json").is_file() && path.join("data/writer.lock").is_file())
+    )
+}
 pub mod typescript;

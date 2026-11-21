@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-result-history"
+description = "Enables the result_history command without any pre-configured scope."
+commands.allow = ["result_history"]
+
+[[permission]]
+identifier = "deny-result-history"
+description = "Denies the result_history command without any pre-configured scope."
+commands.deny = ["result_history"]
