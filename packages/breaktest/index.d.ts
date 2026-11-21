@@ -135,7 +135,111 @@ declare module "breaktest" {
         /** Runs synchronously after extraction and checks. Call sample.fail(message) to fail this response. */
         after?: (response: Response<E>, sample: SampleContext) => undefined;
     }
-    /** Strings encode as UTF-8. Binary views send only the bytes inside the view. */
+    /** Match a complete incoming message by its text or binary content. */
+    export type WsMatch = string | Uint8Array | {
+        /** Match the entire text message. */
+        exact: string;
+    } | {
+        /** Search a text message with a Rust regular expression. */
+        regex: string;
+    };
+    export type SseMatch = string | {
+        /** Exact event type, defaulting to "message" on an unnamed event. */
+        eventName?: string;
+        /** Exact EventSource ID, inherited until the stream changes it. */
+        eventId?: string;
+        /** Substring of the assembled event data. */
+        contains?: string;
+        /** Exact event data. */
+        exact?: string;
+        /** Rust regular expression applied to the event data. */
+        regex?: string;
+    };
+    export interface SseConnectOptions extends WsOptions {
+        /** Absolute HTTP or HTTPS event-stream URL. */
+        url: string;
+        /** HTTP method, defaults to GET. */
+        method?: string;
+        /** UTF-8 text or raw HTTP request bytes. */
+        body?: string | ArrayBuffer | ArrayBufferView;
+        /** Additional request headers. */
+        headers?: Readonly<Record<string,string>>;
+        /** Policy for an existing stream with this ID. Defaults to reconnect. */
+        existingSessionAction?: "reconnect" | "reuse" | "fail";
+        /** Independent queues populated from the instant the stream opens. */
+        listeners?: Readonly<Record<string,SseMatch>>;
+        /** Record an arrival sampler for each event. Defaults to true. */
+        countIncoming?: boolean;
+        /** Group all incoming event metrics under this name. */
+        incomingSampleName?: string;
+        /** Maximum size of an event during parsing. Defaults to one MiB. */
+        maxEventBytes?: number;
+        /** Recording containing this stream's handshake and event trail. */
+        id?: string;
+    }
+    export interface SseReceiveOptions extends WsOptions {
+        /** Match data, event type, or ID before consuming an event. */
+        match?: SseMatch;
+        /** Receive from this named listener. */
+        listener?: string;
+        /** Record a timeout as a failure. Defaults to true. */
+        failOnTimeout?: boolean;
+    }
+    export interface SseResponse extends Response {
+        /** Metadata for a consumed event. */
+        readonly extracted: {
+            /** Effective event name. */
+            readonly eventName?: string;
+            /** Last event ID, including an empty ID. */
+            readonly eventId?: string;
+        };
+    }
+    export interface WsOptions {
+        /** Connection identifier within this virtual user. */
+        socketId: string;
+        /** Name in sample results. */
+        name?: string;
+        /** Maximum operation duration, default 10 seconds. */
+        timeout?: Duration;
+    }
+    export interface WsMatchHandler<S extends object = Record<string, unknown>> {
+        /** Label in the Studio outline. */
+        name?: string;
+        /** Select incoming text or binary messages. */
+        match: WsMatch;
+        /** Run for each matching message with the same VU state and a separate flow scope. */
+        handle: (vu: VU<S>, message: Response) => void | Promise<void>;
+    }
+    export interface WsConnectOptions<S extends object = Record<string, unknown>> extends WsOptions {
+        /** Absolute ws:// or wss:// URL. */
+        url: string;
+        /** Reconnect (default), reuse an open socket, or fail when the ID is in use. */
+        existingSessionAction?: "reconnect" | "reuse" | "fail";
+        /** Offer permessage-deflate when negotiating the connection. */
+        compression?: boolean;
+        /** Additional HTTP upgrade headers. */
+        headers?: Readonly<Record<string,string>>;
+        /** Record an arrival sample for every incoming data message. Defaults to true. */
+        countIncoming?: boolean;
+        /** Name of incoming samples. Defaults to the connect name followed by " / message". */
+        incomingSampleName?: string;
+        /** Run handlers on matching messages for the life of this connection. */
+        on?: readonly WsMatchHandler<S>[];
+        /** Link to the recorded handshake and message trail. */
+        id?: string;
+    }
+    export interface WsSendOptions extends WsOptions {
+        /** Text or binary message to send. */
+        payload: UdpData;
+        /** Wait for a reply. Defaults to true when a matcher is supplied. */
+        waitForResponse?: boolean;
+        /** Incoming data that completes this send. */
+        match?: WsMatch;
+    }
+    export interface WsReceiveOptions extends WsOptions {
+        /** Consume the first data message satisfying this matcher. */
+        match?: WsMatch;
+    }
     export type UdpData = string | ArrayBuffer | ArrayBufferView;
     interface UdpOptions {
         /** Keep the matched datagram (default) or discard its body after matching and counting it. */
@@ -277,6 +381,20 @@ declare module "breaktest" {
          * @example await vu.request("HEAD", "/health");
          */
         request<const E extends Extraction = {}>(method: string, url: string, options?: RequestOptions<E>): Promise<Response<E>>;
+        /** Open an SSE session and return once its response headers arrive. */
+        sseConnect(options: SseConnectOptions): Promise<Response>;
+        /** Receive a queued or future matching event from this stream. */
+        sseReceive(options: SseReceiveOptions): Promise<SseResponse>;
+        /** Close the named stream and cancel pending receivers. */
+        sseClose(options: WsOptions): Promise<Response>;
+        /** Open a named WebSocket owned by this virtual user. */
+        wsConnect(options: WsConnectOptions<S>): Promise<Response>;
+        /** Send text or binary data and optionally wait for a matching reply. */
+        wsSend(options: WsSendOptions): Promise<Response>;
+        /** Consume a queued or future matching message from this socket. */
+        wsReceive(options: WsReceiveOptions): Promise<Response>;
+        /** Complete the close handshake and release this socket ID. */
+        wsClose(options: WsOptions): Promise<Response>;
         /** Send one UDP datagram and optionally wait for a matching response. */
         udpSend(options: UdpSendOptions): Promise<Response>;
         /** Wait for a matching datagram on a named socket and record the wait as a request. */

@@ -4,13 +4,14 @@
   import ResponseMenu from './ResponseMenu.svelte';
   import { bodySelection, menuHeadSelection, type ResponseActions, type ResponseSelection } from './response-actions';
   import { headerValue } from './recorded';
-  let { headers, body, label, actions, bodyTruncated = false, response = false, image }: {
+  let { headers, body, label, actions, bodyTruncated = false, response = false, image, showHeaders = true }: {
     headers: string | null; body: string | null | undefined; label: string;
     /** For a response: what right-clicking selected text offers (assertions, extractors). */
     actions?: ResponseActions;
     /** The body shown is only the start of the body. */
     bodyTruncated?: boolean;
     response?: boolean;
+    showHeaders?: boolean;
     image?: ResponseImage | null;
   } = $props();
   let formatted = $state<{ text: string; laid: Laid | null } | null>(null), pretty = $state(false), busy = $state(false), error = $state('');
@@ -86,8 +87,10 @@
   }
 </script>
 <section aria-label={label} oncontextmenu={contextMenu}>
-  <h5>Headers</h5>
-  <pre bind:this={headPre}>{headText || 'No headers captured.'}</pre>
+  {#if showHeaders}
+    <h5>Headers</h5>
+    <pre bind:this={headPre}>{headText || 'No headers captured.'}</pre>
+  {/if}
   <div class="heading">
     <h5>Body</h5>
     {#if viewOption}

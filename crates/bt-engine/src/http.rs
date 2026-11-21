@@ -25,6 +25,7 @@ use tokio::net::TcpStream;
 use url::Url;
 
 mod content_encoding;
+mod event_stream;
 mod ntlm_auth;
 pub(crate) use content_encoding::BODY_LIMIT;
 
@@ -404,6 +405,9 @@ fn fields(pseudo: &[(&str, &str)], headers: &HeaderMap) -> String {
 }
 
 impl Client {
+    pub(crate) fn websocket_tls(&self) -> tokio_rustls::TlsConnector {
+        self.tls.http11.clone().into()
+    }
     pub fn new(tls: Arc<Tls>, dns: Dns, settings: Arc<HttpSettings>, use_cookies: bool, connect_timeout: Duration) -> Client {
         Client { tls, net: dns, idle: RefCell::new(HashMap::new()), dedicated: RefCell::new(HashSet::new()), cookies: RefCell::new(Vec::new()), use_cookies, connect_timeout, settings, challenges: RefCell::new(HashMap::new()), capture: std::cell::Cell::new(false) }
     }
@@ -1298,12 +1302,21 @@ impl Client {
         Ok(headers)
     }
 
+    pub(crate) fn websocket_cookie(&self, url: &url::Url) -> Option<String> {
+        if !self.use_cookies { return None; }
+        self.cookies_for(url.host_str()?, url.path(), url.scheme() == "wss")
+    }
+
     fn cookie_header(&self, origin: &Origin, path: &str) -> Option<String> {
+        self.cookies_for(&origin.host, path, origin.https)
+    }
+
+    fn cookies_for(&self, host: &str, path: &str, secure: bool) -> Option<String> {
         let cookies = self.cookies.borrow();
         let mut out = String::new();
         for cookie in cookies.iter() {
-            let domain_ok = if cookie.host_only { *origin.host == *cookie.domain } else { *origin.host == *cookie.domain || origin.host.ends_with(&format!(".{}", cookie.domain)) };
-            if domain_ok && path.starts_with(&cookie.path) && (!cookie.secure || origin.https) {
+            let domain_ok = if cookie.host_only { host == cookie.domain.as_str() } else { host == cookie.domain.as_str() || host.ends_with(&format!(".{}", cookie.domain)) };
+            if domain_ok && path.starts_with(&cookie.path) && (!cookie.secure || secure) {
                 if !out.is_empty() {
                     out.push_str("; ");
                 }

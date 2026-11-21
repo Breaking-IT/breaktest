@@ -22,6 +22,7 @@ pub struct Param {
 pub struct Post {
     pub mime: String,
     pub text: Option<String>,
+    pub base64_encoded: bool,
     pub params: Vec<Param>,
 }
 
@@ -42,8 +43,12 @@ pub struct Entry {
     pub has_timing: bool,
     pub transaction_id: String,
     pub transaction_name: String,
-    /// WebSocket and server-sent-event exchanges, which a plan cannot replay yet.
+    /// Streaming exchanges need protocol-specific replay.
     pub streaming: bool,
+    pub websocket: Option<std::sync::Arc<Vec<Value>>>,
+    pub websocket_truncated: bool,
+    pub sse: Option<std::sync::Arc<Vec<Value>>>,
+    pub sse_truncated: bool,
     /// Response headers as recorded, for correlation.
     pub response_headers: Vec<(String, String)>,
     /// Response body as text, when the recording has it and it is not binary.
@@ -163,6 +168,7 @@ pub fn from_root(root: &Value) -> Result<Har, String> {
         let post = request.get("postData").filter(|p| p.is_object()).map(|p| Post {
             mime: text(&p["mimeType"]),
             text: p["text"].as_str().map(str::to_owned),
+            base64_encoded: p["_encoding"] == "base64",
             params: p["params"]
                 .as_array()
                 .map(|params| {
@@ -178,6 +184,14 @@ pub fn from_root(root: &Value) -> Result<Har, String> {
             start_ms,
             end_ms: start_ms + duration,
             method: text(&request["method"]).to_ascii_uppercase(),
+            sse: (response["status"] == 200 && (resource == "eventsource" || node["_serverSentEvents"].is_array()
+                || bt_plan::sse::is_event_stream(response["content"]["mimeType"].as_str().unwrap_or(""))
+                || response["headers"].as_array().into_iter().flatten().any(|h| h["name"].as_str().is_some_and(|s| s.eq_ignore_ascii_case("content-type")) && bt_plan::sse::is_event_stream(h["value"].as_str().unwrap_or("")))))
+                .then(||std::sync::Arc::new(node["_serverSentEvents"].as_array().cloned().unwrap_or_default())),
+            sse_truncated: node["_serverSentEventsTruncated"] == true,
+            websocket_truncated: node["_webSocketMessagesTruncated"] == true,
+            websocket: (response["status"].as_u64()==Some(101) && (resource=="websocket" || url.starts_with("ws://") || url.starts_with("wss://") || node["_webSocketMessages"].is_array()))
+                .then(||std::sync::Arc::new(node["_webSocketMessages"].as_array().cloned().unwrap_or_default())),
             streaming: resource == "websocket" || resource == "eventsource" || node.get("_webSocketMessages").is_some() || node.get("_serverSentEvents").is_some() || url.starts_with("ws://") || url.starts_with("wss://"),
             host: host_of(&url),
             url,
@@ -485,6 +499,173 @@ fn redirect_target(entry: &Entry) -> Option<String> {
     }
 }
 
+fn stream_events(har: &Har, kept: &[&Entry], notes: &mut Vec<String>) -> (HashMap<usize, Value>, Vec<Entry>) {
+    // Interleave recorded SSE arrivals and outgoing WebSocket messages with HTTP exchanges.
+    let mut socket_steps = HashMap::new();
+    let mut events = Vec::new();
+    let mut next_index = har.entries.iter().map(|e| e.index).max().unwrap_or(0) + 1;
+    let mut socket_number = 0;
+    let mut sse_number = 0;
+    for e in kept {
+        if let Some(messages) = &e.sse {
+            sse_number += 1;
+            let id = format!("sse-{sse_number}");
+            let mut connect = json!({"socketId":id, "url":e.url});
+            if e.method != "GET" {
+                connect["method"] = json!(e.method);
+            }
+            if let Some(post) = &e.post
+                && let Some(body) = &post.text
+            {
+                if post.base64_encoded {
+                    if let Some(bytes) = base64_decode(body) {
+                        connect["body"] = json!(bytes);
+                    } else {
+                        notes.push(format!("Invalid base64 request body for {id}"));
+                    }
+                } else {
+                    connect["body"] = json!(body);
+                }
+            }
+            let headers: Map<String, Value> = e
+                .headers
+                .iter()
+                .filter(|(k, _)| {
+                    exportable(k)
+                        && !matches!(
+                            k.to_ascii_lowercase().as_str(),
+                            "transfer-encoding"
+                                | "connection"
+                                | "accept-encoding"
+                                | "proxy-authorization"
+                                | "proxy-connection"
+                        )
+                })
+                .map(|(k, v)| (k.clone(), json!(v)))
+                .collect();
+            if !headers.is_empty() {
+                connect["headers"] = Value::Object(headers);
+            }
+            socket_steps.insert(e.index, json!({"sseConnect":connect}));
+            if e.sse_truncated {
+                notes.push(format!("{id} has an incomplete recorded event trail."));
+            }
+            let mut previous = e.start_ms;
+            // Only scheduling and transaction metadata are needed for generated receive steps.
+            // In particular, a binary subscription body can be larger than the entire event trail.
+            let mut receive_template = (*e).clone();
+            receive_template.post = None;
+            receive_template.headers.clear();
+            receive_template.response_headers.clear();
+            receive_template.response_body = None;
+            for m in messages.iter() {
+                let mut event = receive_template.clone();
+                event.index = next_index;
+                next_index += 1;
+                event.start_ms = m["time"].as_f64().map_or(previous, |t| t * 1000.0).max(previous);
+                event.end_ms = event.start_ms;
+                let timeout = (event.start_ms - previous).ceil() as u64;
+                previous = event.start_ms;
+                if let Some(marker) = m.get("_breaktest") {
+                    event.transaction_id = text(&marker["transactionId"]);
+                    event.transaction_name = text(&marker["transactionName"]);
+                }
+                let name = m["event"].as_str().unwrap_or("message");
+                socket_steps.insert(event.index,json!({"sseReceive":{"socketId":id,"match":{"eventName":name},"timeout":format!("{}ms",timeout.saturating_add(10000))}}));
+                events.push(event);
+            }
+            continue;
+        }
+        let Some(messages) = &e.websocket else { continue };
+        socket_number += 1;
+        let id = format!("websocket-{socket_number}");
+        if e.websocket_truncated {
+            notes.push(format!(
+                "{id} has an incomplete recorded message trail. Review the generated flow before replay."
+            ));
+        }
+        let mut headers = Map::new();
+        for (k, v) in &e.headers {
+            if exportable(k)
+                && !matches!(
+                    k.to_ascii_lowercase().as_str(),
+                    "connection"
+                        | "upgrade"
+                        | "sec-websocket-key"
+                        | "sec-websocket-version"
+                        | "sec-websocket-extensions"
+                        | "proxy-authorization"
+                        | "proxy-connection"
+                        | "content-length"
+                )
+            {
+                headers.insert(k.clone(), json!(v));
+            }
+        }
+        let url = e
+            .url
+            .strip_prefix("https://")
+            .map_or_else(|| e.url.clone(), |rest| format!("wss://{rest}"));
+        let url = if let Some(rest) = url.strip_prefix("http://") {
+            format!("ws://{rest}")
+        } else {
+            url
+        };
+        let mut connect = json!({"socketId":id,"url":url});
+        if !headers.is_empty() {
+            connect["headers"] = Value::Object(headers);
+        }
+        if e.response_headers
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("sec-websocket-extensions") && v.contains("permessage-deflate"))
+        {
+            connect["compression"] = json!(true);
+        }
+        socket_steps.insert(e.index, json!({"wsConnect":connect}));
+        for m in messages.iter().filter(|m| m["type"] == "send") {
+            let action = match m["opcode"].as_u64() {
+                Some(1) | Some(2) => "wsSend",
+                Some(8) => "wsClose",
+                _ => continue,
+            };
+            let timestamp = m["time"].as_f64().unwrap_or(e.start_ms / 1000.0) * 1000.0;
+            let mut opt = json!({"socketId":id});
+            if action == "wsSend" {
+                let data = m["data"].as_str().unwrap_or("");
+                if m["opcode"] == 2 || m["_encoding"] == "base64" {
+                    let Some(bytes) = base64_decode(data) else {
+                        let offset = (timestamp - e.start_ms).max(0.0);
+                        notes.push(format!("Invalid base64 in {id} at {offset:.0}ms"));
+                        continue;
+                    };
+                    if m["opcode"] != 1 {
+                        opt["payload"] = json!(bytes);
+                    } else {
+                        opt["payload"] = json!(String::from_utf8_lossy(&bytes));
+                    }
+                } else {
+                    opt["payload"] = json!(data);
+                }
+            }
+            let mut event = (*e).clone();
+            event.index = next_index;
+            next_index += 1;
+            event.start_ms = timestamp.max(e.start_ms);
+            event.end_ms = event.start_ms;
+            if let Some(marker) = m.get("_breaktest") {
+                event.transaction_id = text(&marker["transactionId"]);
+                event.transaction_name = text(&marker["transactionName"]);
+            } else if let Some(last) = kept.iter().rev().find(|other| other.start_ms <= event.start_ms) {
+                event.transaction_id = last.transaction_id.clone();
+                event.transaction_name = last.transaction_name.clone();
+            }
+            socket_steps.insert(event.index, json!({action:opt}));
+            events.push(event);
+        }
+    }
+    (socket_steps, events)
+}
+
 /// Requests that were in flight together form a wave; a wave ends at the earliest completion
 /// in it, and the target of a redirect always starts a new one.
 fn waves<'a>(entries: &[&'a Entry], correlated: &Correlated) -> Vec<Vec<&'a Entry>> {
@@ -493,6 +674,10 @@ fn waves<'a>(entries: &[&'a Entry], correlated: &Correlated) -> Vec<Vec<&'a Entr
     let mut boundary = f64::INFINITY;
     let mut pending: HashMap<String, usize> = HashMap::new();
     for &entry in entries {
+        if entry.websocket.is_some() || entry.sse.is_some() {
+            if !current.is_empty() { groups.push(std::mem::take(&mut current)); }
+            groups.push(vec![entry]); boundary=f64::INFINITY; continue;
+        }
         let follows_redirect = match pending.get_mut(&entry.url) {
             Some(count) => {
                 *count -= 1;
@@ -680,6 +865,7 @@ fn kept<'a>(har: &'a Har, options: &Options) -> (Vec<&'a Entry>, Vec<String>) {
         .iter()
         .filter(|e| selected(e))
         .filter(|e| {
+            if e.websocket.is_some() || e.sse.is_some() { return true; }
             if e.streaming {
                 streaming += 1;
                 return false;
@@ -694,7 +880,7 @@ fn kept<'a>(har: &'a Har, options: &Options) -> (Vec<&'a Entry>, Vec<String>) {
         notes.push(format!("{cached} request(s) were answered from the browser cache or never sent, and are left out"));
     }
     if streaming > 0 {
-        notes.push(format!("{streaming} WebSocket or server-sent-event exchange(s) are left out; plans cannot replay them yet"));
+        notes.push(format!("{streaming} unsupported streaming exchange(s) are left out"));
     }
     (kept, notes)
 }
@@ -956,13 +1142,16 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
         }
     }
 
+    let (mut socket_steps, events) = stream_events(har, &kept, &mut notes);
+    let mut timeline=kept.clone();timeline.extend(events.iter());
+    timeline.sort_by(|a,b|a.start_ms.total_cmp(&b.start_ms));
     // Transactions: the recorder's markers when present, otherwise a new one after an idle gap.
-    let explicit = kept.iter().any(|e| !e.transaction_id.trim().is_empty());
+    let explicit = timeline.iter().any(|e| !e.transaction_id.trim().is_empty());
     let idle_ms = options.idle_seconds as f64 * 1000.0;
     let mut transactions: Vec<Transaction> = Vec::new();
     let mut previous_end: Option<f64> = None;
     let mut current_id: Option<String> = None;
-    for &entry in &kept {
+    for &entry in &timeline {
         let new_one = if explicit {
             let id = if entry.transaction_id.trim().is_empty() { current_id.clone().unwrap_or_else(|| "unassigned-1".into()) } else { entry.transaction_id.clone() };
             let changed = current_id.as_deref() != Some(&id);
@@ -985,7 +1174,7 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
 
     // The origin most requests go to becomes the base URL; the others keep their full URL.
     let mut origins: HashMap<&str, usize> = HashMap::new();
-    for entry in &kept {
+    for entry in kept.iter().filter(|e|e.websocket.is_none() && e.sse.is_none()) {
         *origins.entry(split_url(&entry.url).0).or_default() += 1;
     }
     let base = origins.iter().max_by_key(|(origin, count)| (**count, std::cmp::Reverse(**origin))).map(|(origin, _)| (*origin).to_owned()).unwrap_or_default();
@@ -997,7 +1186,7 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
     plan.insert("name".into(), literal(&options.name));
     plan.insert("tests".into(), json!({ "recorded": { "duration": "1h", "flows": [{ "flow": "recorded", "loops": 1 }] } }));
     let mut http = Map::new();
-    http.insert("baseUrl".into(), literal(&base));
+    if !base.is_empty(){http.insert("baseUrl".into(), literal(&base));}
     // Redirects are not followed unless asked: the recording holds each hop as a request.
     if connection.follow_redirects {
         http.insert("followRedirects".into(), Value::Bool(true));
@@ -1030,7 +1219,9 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
     let mut taken = options.used_ids.clone();
 
     let mut steps = Vec::new();
+    let mut open_sockets = Vec::new();
     let mut counter = 0;
+    let mut previous_wave_end = None::<f64>;
     for (number, transaction) in transactions.iter().enumerate() {
         let mut transaction_delay = None;
         if number > 0 {
@@ -1054,14 +1245,50 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
             transaction_delay = pause;
         }
         let mut inner = Vec::new();
-        for wave in waves(&transaction.entries, &correlated) {
+        for (wave_number, wave) in waves(&transaction.entries, &correlated).into_iter().enumerate() {
             let mut requests = Vec::new();
             for entry in &wave {
                 counter += 1;
+                if let Some(mut step)=socket_steps.remove(&entry.index) {
+                    let connect_kind=if step.get("sseConnect").is_some(){"sseConnect"}else{"wsConnect"};
+                    if let Some(connect)=step.get_mut(connect_kind) && options.record_ids {
+                        let rec=record_id(entry,&mut taken);connect["id"]=json!(rec);recorded.push((rec,entry.index));
+                    }
+                    let (method, options) = step.as_object().unwrap().iter().next().unwrap();
+                    // WebSocket frames are singleton waves. Keep the recorded idle time
+                    // after the preceding work, unless the transaction already has a pause.
+                    if matches!(method.as_str(), "wsSend" | "wsClose")
+                        && (wave_number > 0 || transaction_delay.is_none())
+                        && let Some(end) = previous_wave_end
+                    {
+                        let gap = (entry.start_ms - end).max(0.0).round() as u64;
+                        if gap > 0 {
+                            inner.push(json!({"think":format!("{gap}ms")}));
+                        }
+                    }
+                    match method.as_str() {
+                        "wsConnect" => open_sockets.push(("wsClose", options["socketId"].clone())),
+                        "sseConnect" => open_sockets.push(("sseClose", options["socketId"].clone())),
+                        "wsClose" => open_sockets.retain(|(_,id)| id != &options["socketId"]),
+                        _ => {}
+                    }
+                    let fields = options.as_object().unwrap().iter().map(|(key, value)| {
+                        if matches!(key.as_str(), "payload" | "body") && value.is_array() {
+                            format!("{key}: new Uint8Array({value})")
+                        } else {
+                            format!("{key}: {value}")
+                        }
+                    }).collect::<Vec<_>>().join(", ");
+                    requests.push(json!({"script":{"inline":format!("await vu.{method}({{ {fields} }});")}}));
+                    continue;
+                }
                 let rec = options.record_ids.then(|| record_id(entry, &mut taken));
                 let sets: Vec<&(String, Vec<(String, String)>)> = chains.get(&entry.index).into_iter().flatten().map(|&set| &groups[set]).collect();
                 requests.push(json!({ "request": request(entry, counter, options, connection, &correlated, &base, &sets, rec.as_deref(), &mut files, &mut notes) }));
                 recorded.extend(rec.map(|id| (id, entry.index)));
+            }
+            for entry in &wave {
+                previous_wave_end = Some(previous_wave_end.map_or(entry.end_ms, |end| end.max(entry.end_ms)));
             }
             if wave.len() > 1 {
                 inner.push(json!({ "parallel": { "steps": requests } }));
@@ -1076,6 +1303,11 @@ pub fn convert(har: &Har, options: &Options) -> Converted {
         }
         step.insert("steps".into(), Value::Array(inner));
         steps.push(json!({ "transaction": step }));
+    }
+    // A browser often still has live connections when the operator stops capture.
+    // Finish their close handshakes before the next iteration or the VU tears down.
+    for (close, socket_id) in open_sockets {
+        steps.push(json!({"script":{"inline":format!("await vu.{close}({{ socketId: {socket_id} }});")}}));
     }
     plan.insert("flows".into(), json!({ "recorded": { "name": literal(&options.name), "steps": steps } }));
     let plan = Value::Object(plan);

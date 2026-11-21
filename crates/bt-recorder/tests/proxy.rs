@@ -164,3 +164,119 @@ fn pem_der(pem: &str) -> Vec<u8> {
     }
     out
 }
+
+#[test]
+fn websocket_upgrade_retains_wire_opcodes_and_assembles_fragmented_data() {
+    use std::io::{BufRead, BufReader};
+    use std::net::{TcpListener, TcpStream};
+    use std::time::Duration;
+
+    fn read_headers(socket: &mut BufReader<TcpStream>) -> String {
+        let mut head = String::new();
+        while !head.ends_with("\r\n\r\n") {
+            assert_ne!(socket.read_line(&mut head).unwrap(), 0);
+        }
+        head
+    }
+
+    let upstream = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = upstream.local_addr().unwrap();
+    // Two masked fragments of the text "ab", followed by a ping and a close.
+    let outgoing = [
+        0x01, 0x81, 0, 0, 0, 0, b'a', 0x80, 0x81, 0, 0, 0, 0, b'b', 0x89, 0x81, 0, 0, 0, 0, 0xff, 0x88, 0x80, 0, 0, 0,
+        0,
+    ];
+    let incoming = [0x82, 2, 0, 0xff, 0x8a, 1, 0xff, 0x88, 0];
+    let peer = std::thread::spawn(move || {
+        let mut stream = BufReader::new(upstream.accept().unwrap().0);
+        stream.get_ref().set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        assert!(read_headers(&mut stream).starts_with("GET /stream HTTP/1.1"));
+        stream.get_mut().write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n").unwrap();
+        let mut wire = [0; 27];
+        stream.read_exact(&mut wire).unwrap();
+        assert_eq!(&wire[..], &outgoing[..]);
+        stream.get_mut().write_all(&incoming).unwrap();
+    });
+    let ca = tempfile::tempdir().unwrap();
+    let mut options = proxy::ProxyOptions::new(0);
+    options.ca_dir = ca.path().to_owned();
+    let recording = proxy::start(options).unwrap();
+    let mut stream = BufReader::new(TcpStream::connect(recording.address).unwrap());
+    stream.get_ref().set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    write!(stream.get_mut(), "GET ws://{address}/stream HTTP/1.1\r\nHost: {address}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n").unwrap();
+    assert!(read_headers(&mut stream).starts_with("HTTP/1.1 101"));
+    stream.get_mut().write_all(&outgoing).unwrap();
+    stream.get_mut().shutdown(std::net::Shutdown::Write).unwrap();
+    let mut received = Vec::new();
+    stream.read_to_end(&mut received).unwrap();
+    assert_eq!(received, incoming);
+    peer.join().unwrap();
+    let har: serde_json::Value = serde_json::from_str(&recording.stop()).unwrap();
+    let messages = har["log"]["entries"][0]["_webSocketMessages"].as_array().unwrap();
+    let trail = |direction| {
+        messages
+            .iter()
+            .filter(|m| m["type"] == direction)
+            .map(|m| (m["opcode"].as_u64().unwrap(), m["data"].as_str().unwrap()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(trail("send"), [(1, "ab"), (9, "/w=="), (8, "")]);
+    assert_eq!(trail("receive"), [(2, "AP8="), (10, "/w=="), (8, "")]);
+}
+
+#[test]
+fn sse_proxy_forwards_and_records_events_while_the_origin_is_still_open() {
+    use std::io::{BufRead, BufReader};
+    let upstream = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = upstream.local_addr().unwrap();
+    let (release, when_read) = std::sync::mpsc::channel();
+    let peer = std::thread::spawn(move || {
+        let (mut tcp, _) = upstream.accept().unwrap();
+        let mut req = BufReader::new(tcp.try_clone().unwrap());
+        let mut lines = String::new();
+        while req.read_line(&mut lines).unwrap() > 0 && !lines.ends_with("\r\n\r\n") {}
+        tcp.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nid: 7\nevent: started\ndata: first\n\n").unwrap();
+        when_read
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("proxy buffered the open event stream");
+        tcp.write_all(b"data: second\n\ndata: never dispatched").unwrap();
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let mut options = proxy::ProxyOptions::new(0);
+    options.ca_dir = dir.path().to_owned();
+    let recording = proxy::start(options).unwrap();
+    let mut tcp = std::net::TcpStream::connect(recording.address).unwrap();
+    tcp.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+    write!(
+        tcp,
+        "POST http://{address}/feed HTTP/1.0\r\nHost: {address}\r\nContent-Length: 2\r\n\r\n"
+    )
+    .unwrap();
+    tcp.write_all(&[255, 0]).unwrap();
+    let mut stream = BufReader::new(tcp);
+    let mut received = String::new();
+    while !received.contains("data: first\n\n") {
+        assert_ne!(stream.read_line(&mut received).unwrap(), 0);
+    }
+    release.send(()).unwrap();
+    stream.read_to_string(&mut received).unwrap();
+    peer.join().unwrap();
+    assert!(received.ends_with("data: never dispatched"));
+    let text = recording.stop();
+    let root: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let events = &root["log"]["entries"][0]["_serverSentEvents"];
+    assert_eq!(events.as_array().unwrap().len(), 2);
+    assert_eq!(events[1]["event"], "message");
+    assert_eq!(events[1]["id"], "7");
+    let converted = har::convert(&har::parse(&text).unwrap(), &har::Options::default());
+    let ts = bt_recorder::typescript::emit(&converted.plan).unwrap();
+    assert!(ts.contains("vu.sseConnect(") && ts.contains("vu.sseClose("));
+    assert!(ts.contains("new Uint8Array([255,0])"), "{ts}");
+    assert_eq!(ts.matches("vu.sseReceive(").count(), 2);
+    assert_eq!(
+        bt_recorder::recorded::from_har(&root, &converted.recorded, "proxy")[0]
+            .server_sent_events
+            .len(),
+        2
+    );
+}

@@ -1,11 +1,12 @@
+import { isStreamKind, type StreamKind } from "./stream-steps.ts";
 import ts from "typescript";
 import type { OutlineNode } from "./backend.ts";
 import { editOptionExpression, fieldTextExpression, literalText, stepCall } from "./typescript-forms.ts";
-import { durationSeconds, parseSource, sourceRevision, type TypeScriptNode } from "./typescript-plan.ts";
+import { durationSeconds, parseSource, selected, sourceRevision, type TypeScriptNode } from "./typescript-plan.ts";
 
-type Kind = "udpSend" | "udpReceive";
-export type Mode = "text" | "number" | "boolean" | "hex" | "expression";
-type Setting = { key: string; label: string; section: string; type: "string" | "data" | "boolean" | "port"; hint?: string; only?: Kind };
+type Kind = "udpSend" | "udpReceive" | "wsMatch" | StreamKind;
+export type Mode = "text" | "number" | "boolean" | "hex" | "exact" | "regex" | "expression";
+type Setting = { key: string; label: string; section: string; type: "string" | "data" | "boolean" | "port" | "integer" | "code"; hint?: string; help?: string; only?: Kind; matchFormats?: boolean };
 const settings: Setting[] = [
   { key: "name", label: "Sample name", section: "Sampler", type: "string" },
   { key: "socketId", label: "Socket ID", section: "Sampler", type: "string" },
@@ -22,12 +23,58 @@ const settings: Setting[] = [
   { key: "closeSocket", label: "Close socket after sample", section: "Socket lifecycle", type: "boolean", hint: "No" },
 ];
 
+const sseSettings: Setting[] = [
+  {key:"name",label:"Sample name",section:"Sampler",type:"string"},
+  {key:"socketId",label:"Stream ID",section:"Sampler",type:"string"},
+  {key:"url",label:"Stream URL",section:"Connection",type:"string",only:"sseConnect"},
+  {key:"method",label:"HTTP method",section:"Connection",type:"string",only:"sseConnect",hint:"GET"},
+  {key:"body",label:"Request body",section:"Connection",type:"data",only:"sseConnect"},
+  {key:"headers",label:"Request headers",section:"Connection",type:"code",only:"sseConnect"},
+  {key:"existingSessionAction",label:"Existing stream",section:"Connection",type:"string",only:"sseConnect",hint:"Reconnect"},
+  {key:"id",label:"Recording ID",section:"Connection",type:"string",only:"sseConnect"},
+  {key:"listeners",label:"Named event listeners",section:"Incoming events",type:"code",only:"sseConnect",
+    hint:'{ updates: { eventName: "update" } }',help:"Each listener queues matching events for an SSE Receive step with that listener name."},
+  {key:"maxEventBytes",label:"Maximum event bytes",section:"Incoming events",type:"integer",only:"sseConnect",hint:"1048576"},
+  {key:"countIncoming",label:"Record incoming event samples",section:"Incoming events",type:"boolean",only:"sseConnect",hint:"Yes"},
+  {key:"incomingSampleName",label:"Fixed incoming sample name",section:"Incoming events",type:"string",only:"sseConnect"},
+  {key:"match",label:"Event matcher",section:"Events",type:"string",only:"sseReceive"},
+  {key:"listener",label:"Listener name",section:"Events",type:"string",only:"sseReceive"},
+  {key:"failOnTimeout",label:"Fail on timeout",section:"Events",type:"boolean",only:"sseReceive",hint:"Yes"},
+  {key:"timeout",label:"Operation timeout",section:"Timing",type:"string",hint:"10s"},
+];
+
+const wsSettings: Setting[] = [
+  { key:"name", label:"Sample name", section:"Sampler", type:"string" },
+  { key:"socketId", label:"Socket ID", section:"Sampler", type:"string" },
+  { key:"url", label:"WebSocket URL", section:"Connection", type:"string", only:"wsConnect" },
+  { key:"existingSessionAction", label:"Existing socket", section:"Connection", type:"string", only:"wsConnect", hint:"Reconnect" },
+  { key:"compression", label:"Per-message deflate", section:"Connection", type:"boolean", only:"wsConnect", hint:"No" },
+  { key:"headers", label:"Handshake headers", section:"Connection", type:"code", only:"wsConnect" },
+  { key:"id", label:"Recording ID", section:"Connection", type:"string", only:"wsConnect" },
+  { key:"payload", label:"Payload", section:"Message", type:"data", only:"wsSend" },
+  { key:"waitForResponse", label:"Wait for reply", section:"Response", type:"boolean", only:"wsSend", hint:"No (unless matching)" },
+  { key:"countIncoming", label:"Record incoming messages as samples", section:"Incoming messages", type:"boolean", only:"wsConnect", hint:"Yes" },
+  { key:"incomingSampleName", label:"Incoming sample name", section:"Incoming messages", type:"string", only:"wsConnect", hint:"Connect name / message" },
+  ...(["wsSend","wsReceive"] as const).map(only => ({ key:"match", label:"Message matcher", section:"Response", type:"data" as const, only })),
+  { key:"timeout", label:"Operation timeout", section:"Timing", type:"string", hint:"10s" },
+];
+
 export type UdpField = Setting & { mode: Mode; input: string; code?: string; inherited: boolean; required: boolean };
 
+const matchSettings: Setting[] = [
+  { key: "name", label: "Name", section: "Match", type: "string" },
+  { key: "match", label: "Message", section: "Match", type: "data", matchFormats: true },
+];
+
 function optionsOf(text: string, node: OutlineNode) {
+  if (node.kind === "wsMatch") {
+    const { root, syntax } = selected(text, node);
+    if (!ts.isObjectLiteralExpression(syntax)) throw new Error("Select a WebSocket Match.");
+    return { root, arg: syntax, call: undefined };
+  }
   const root = parseSource(text, "flow.ts");
   const step = stepCall(root, node);
-  if (!step || step.method !== node.kind || !["udpSend", "udpReceive"].includes(step.method)) throw new Error("Select a UDP sampler.");
+  if (!step || step.method !== node.kind || !(isStreamKind(step.method) || ["udpSend", "udpReceive"].includes(step.method))) throw new Error("Select a socket sampler.");
   return { root, arg: step.call.arguments[0], call: step.call };
 }
 
@@ -62,20 +109,27 @@ function literalBytes(v: ts.Expression): string | undefined {
 
 export function udpFields(text: string, node: OutlineNode): UdpField[] {
   const { root, arg } = optionsOf(text, node);
-  return settings.filter(s => !s.only || s.only === node.kind).map(s => {
+  return (node.kind === "wsMatch" ? matchSettings : node.kind.startsWith("sse") ? sseSettings : isStreamKind(node.kind) ? wsSettings : settings).filter(s => !s.only || s.only === node.kind).map(s => {
     const { inherited, value } = member(arg, s.key);
-    let mode: Mode = s.type === "boolean" ? "boolean" : s.type === "port" ? "number" : "text";
+    let mode: Mode = s.type==="code" ? "expression" : s.type === "boolean" ? "boolean" : (s.type === "port" || s.type === "integer") ? "number" : "text";
     const code = value?.getText(root);
     let input = "";
     if (value && code !== "undefined") {
       const hex = s.type === "data" ? literalBytes(value) : undefined;
+      const pattern = s.matchFormats && ts.isObjectLiteralExpression(value) && value.properties.length === 1
+        ? value.properties[0] : undefined;
       if (hex !== undefined) { mode = "hex"; input = hex; }
+      else if (pattern && ts.isPropertyAssignment(pattern) && ts.isIdentifier(pattern.name) &&
+        (pattern.name.text === "exact" || pattern.name.text === "regex") && ts.isStringLiteralLike(pattern.initializer)) {
+        mode = pattern.name.text;
+        input = literalText(pattern.initializer.text);
+      }
       else if (mode === "text" && ts.isStringLiteralLike(value)) input = literalText(value.text);
       else if (mode === "number" && ts.isNumericLiteral(value)) input = String(Number(value.text));
       else if (mode === "boolean" && (code === "true" || code === "false")) input = code;
       else { mode = "expression"; input = code!; }
     }
-    return { ...s, input, mode, inherited, code, required: s.key === "payload" || (node.kind === "udpReceive" && s.key === "socketId") };
+    return { ...s, input, mode, inherited, code, required: (node.kind === "wsMatch" && s.key === "match") || (s.key === "payload" && ["wsSend","udpSend"].includes(node.kind)) || s.key === "url" || ((node.kind === "udpReceive" || isStreamKind(node.kind)) && s.key === "socketId") };
   });
 }
 
@@ -96,11 +150,12 @@ function serialize(field: UdpField, mode: Mode, input: string): string | undefin
   if ((mode === "text" || mode === "number" || (mode === "expression" && input.startsWith("${"))) && input.includes("${")) {
     const code = fieldTextExpression(input);
     if (field.key === "response") return `(${code}) as "keep" | "discard"`;
-    if (field.type === "port") return `Number(${code})`;
+    if (field.type === "port" || field.type === "integer") return `Number(${code})`;
     if (field.type === "boolean") return `(${code} === "true")`;
     if (field.key === "timeout" && !code.startsWith('"')) return `${code} as import("breaktest").Duration`;
     return code;
   }
+  if (mode === "exact" || mode === "regex") return `{ ${mode}: ${fieldTextExpression(input)} }`;
   if (mode === "expression") {
     const expr = input.trim();
     const source = `({ value: ${expr}\n})`;
@@ -118,6 +173,10 @@ function serialize(field: UdpField, mode: Mode, input: string): string | undefin
     return `new Uint8Array([${(hex.match(/../g) ?? []).map(b => "0x" + b.toLowerCase()).join(", ")}])`;
   }
   if (mode === "number") {
+    if (field.type === "integer") {
+      if (!/^\d+$/.test(input) || !Number.isSafeInteger(Number(input)) || Number(input)<1) throw new Error("Enter a positive whole number.");
+      return String(Number(input));
+    }
     const min = field.key === "port" ? 1 : 0;
     if (!/^\d+$/.test(input) || Number(input) < min || Number(input) > 65535) throw new Error(`Enter a port from ${min} to 65535.`);
     return String(Number(input));
@@ -146,12 +205,60 @@ export function editUdpField(text: string, node: OutlineNode, field: UdpField, m
   if (code === undefined && !prop) return text;
   if (code === field.code) return text;
   const assignment = `${field.key}: ${code}`;
-  if (!arg) return text.slice(0, call.arguments.pos) + `{ ${assignment} }` + text.slice(call.arguments.pos);
+  if (!arg && call) return text.slice(0, call.arguments.pos) + `{ ${assignment} }` + text.slice(call.arguments.pos);
+  if (!arg) throw new Error("Select an options object.");
   if (!ts.isObjectLiteralExpression(arg) || inherited) {
+    if (!call) throw new Error("Edit computed WebSocket Match options in TypeScript.");
     return text.slice(0, arg.getStart(root)) + `{ ...(${arg.getText(root)}), ${assignment} }` + text.slice(arg.end);
   }
   if (prop && ts.isShorthandPropertyAssignment(prop) && code !== undefined) {
     return text.slice(0, prop.getStart(root)) + assignment + text.slice(prop.end);
   }
   return editOptionExpression(root, arg, field.key, code);
+}
+
+/** Read a simple header object without evaluating expressions. Complex objects stay editable as code. */
+export function socketHeaders(text: string, node: OutlineNode): Record<string, string> | null {
+  const { root, arg } = optionsOf(text, node);
+  const found = member(arg, "headers");
+  if (found.inherited) return null;
+  if (!found.value) return {};
+  if (!ts.isObjectLiteralExpression(found.value)) return null;
+  // Keep comments attached to their original source rather than rewriting them as table rows.
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, ts.LanguageVariant.Standard, found.value.getText(root));
+  for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan()) {
+    if (token === ts.SyntaxKind.SingleLineCommentTrivia || token === ts.SyntaxKind.MultiLineCommentTrivia) return null;
+  }
+  const rows: [string, string][] = [];
+  for (const property of found.value.properties) {
+    if (!ts.isPropertyAssignment(property) || ts.isComputedPropertyName(property.name)) return null;
+    const name = ts.isIdentifier(property.name) || ts.isStringLiteralLike(property.name) || ts.isNumericLiteral(property.name) ? property.name.text : null;
+    if (name === null || rows.some(([existing]) => existing.toLowerCase() === name.toLowerCase())) return null;
+    const value = property.initializer;
+    rows.push([name, ts.isStringLiteralLike(value) ? literalText(value.text) : '${' + value.getText(root) + '}']);
+  }
+  return Object.fromEntries(rows);
+}
+
+/** Write changed rows while retaining the original code for unchanged header values. */
+export function editSocketHeaders(text: string, node: OutlineNode, headers: Record<string, string>): string {
+  const before = socketHeaders(text, node);
+  if (!before) throw new Error("Edit these computed headers as TypeScript.");
+  const { root, arg } = optionsOf(text, node);
+  const found = member(arg, "headers");
+  const properties = found.value && ts.isObjectLiteralExpression(found.value) ? found.value.properties : [];
+  const original = new Map<string, string>();
+  for (const property of properties) {
+    if (!ts.isPropertyAssignment(property)) continue;
+    const name = ts.isIdentifier(property.name) || ts.isStringLiteralLike(property.name) || ts.isNumericLiteral(property.name) ? property.name.text : "";
+    original.set(name, property.initializer.getText(root));
+  }
+  const entries = Object.entries(headers).map(([name, value]) => {
+    const previousName = before[name] === value ? name : Object.keys(before).find(key => !(key in headers) && before[key] === value);
+    const code = previousName && original.get(previousName) || fieldTextExpression(value);
+    return `${JSON.stringify(name)}: ${code}`;
+  });
+  const field = udpFields(text, node).find(item => item.key === "headers");
+  if (!field) throw new Error("This sampler does not accept headers.");
+  return editUdpField(text, node, field, "expression", `{ ${entries.join(", ")} }`);
 }
