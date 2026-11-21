@@ -1353,7 +1353,7 @@ fn editing_saved_runs_keeps_originals_and_published_statistics_consistent() {
             .stdin(Stdio::piped()).stderr(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
         serde_json::to_writer(child.stdin.take().unwrap(), &change).unwrap();
         let output = child.wait_with_output().unwrap();
-        assert_eq!(output.status.success(),success,"{}",String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.status.success(),success,"editing {change}: {}",String::from_utf8_lossy(&output.stderr));
     };
     let original = results(&[])[0]["id"].as_str().unwrap().to_owned();
     edit(json!({"action":"rename","id":original,"name":"Baseline","description":"A saved run"}),true);

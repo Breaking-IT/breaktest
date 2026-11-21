@@ -168,28 +168,28 @@ pub fn edit_history(root: &Path, edit: HistoryEdit) -> Result<Value> {
             }
             let _view = lock_file(&root.join(PUBLICATION_LOCK))?;
             let _catalog = lock_catalog(root)?;
-            let mut owners = Vec::new();
             let mut unique = std::collections::HashSet::new();
             for id in &ids {
                 if !unique.insert(id) {
                     return Err("Duplicate run ID".into());
                 }
                 if stored_record(root, id)?["status"] == "unfinalized" {
-                    owners.push(
-                        interrupted_writer(&root.join(id))?
-                            .ok_or("Wait for the run to finish before deleting it")?,
-                    );
+                    // Local runs acquire their writer lock before publishing metadata and
+                    // never reopen an interrupted ID. The catalog and publication locks
+                    // serialize edits. Release this probe before moving the directory:
+                    // Windows cannot rename a tree containing an open child file.
+                    drop(interrupted_writer(&root.join(id))?
+                        .ok_or("Wait for the run to finish before deleting it")?);
                 }
             }
             let trash = staging_directory(root)?;
             ids_to_repair(root, &ids)?;
             for id in &ids {
-                fs::rename(root.join(id), trash.path().join(id)).map_err(|e| e.to_string())?;
+                fs::rename(root.join(id), trash.path().join(id)).map_err(|e| format!("Moving run {id} to trash: {e}"))?;
                 dashboard_cache::remove_external(root, id)?;
             }
             recover_index(root)?;
             drop(_catalog);
-            drop(owners);
             trash.close().map_err(|e| e.to_string())?;
             return Ok(Value::Null);
         }
