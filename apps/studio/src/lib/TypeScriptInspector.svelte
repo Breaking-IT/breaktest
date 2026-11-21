@@ -2,8 +2,12 @@
   // UI-mode for a TypeScript file. A step written as data gets the same form as in a plan; a
   // form edit changes only that option in the source. Anything else is edited as code.
   import type { Backend, OutlineNode } from "./backend";
+  import { isStreamKind, streamLabels } from "./stream-steps";
+  import RecordedStreamTrail from "./RecordedStreamTrail.svelte";
+  import type { Recorded } from "./recorded";
+  import HeaderTable from "./HeaderTable.svelte";
   import UdpFieldEditor from "./UdpField.svelte";
-  import { udpFields, editUdpField, type UdpField, type Mode } from "./udp-form";
+  import { udpFields, editUdpField, socketHeaders, editSocketHeaders, type UdpField, type Mode } from "./udp-form";
   import Inspector from "./Inspector.svelte";
   import { replaceTypeScriptNode, sourceRevision, spanOf, typescriptOutline, type TypeScriptNode } from "./typescript-plan";
   import { controlFields, editControlField } from "./typescript-plan";
@@ -58,10 +62,56 @@
 
   /** The outline's positions are of the text it was made from; edits wait for the next outline. */
   const current = $derived(!!node && (node as TypeScriptNode).source?.revision === sourceRevision(text));
-  const isUdp = $derived(node?.kind === "udpSend" || node?.kind === "udpReceive");
+  const isSocket = $derived(!!node && (isStreamKind(node.kind) || node.kind === "wsMatch" || node.kind === "udpSend" || node.kind === "udpReceive"));
+  const connectForm = $derived(node?.kind === "wsConnect" || node?.kind === "sseConnect");
+  const recordingId = $derived(connectForm ? (node as TypeScriptNode).rec : undefined);
+  let trail = $state<Recorded | null>(null);
+  let trailFailed = $state(false);
+  $effect(() => {
+    const id = recordingId;
+    let active = true;
+    trail = null;
+    trailFailed = false;
+    if (id) api.recordedRead(planPath, id).then(
+      recording => { if (active) trail = recording; },
+      () => { if (active) trailFailed = true; },
+    );
+    return () => { active = false; };
+  });
+  type SocketTab = "settings" | "headers" | "recorded";
+  const socketTabsId = $props.id();
+  const recordedTab = $derived(node?.kind === "sseConnect" ? "Recorded events" : "Recorded messages");
+  const socketTabs = $derived([
+    ["settings", node?.kind === "wsConnect" ? "WebSocket settings" : "SSE settings"],
+    ["headers", "Headers"],
+    ["recorded", recordedTab],
+  ] as const);
+  let socketTab = $state<SocketTab>("settings");
+  const socketKey = $derived(connectForm && node ? `${node.file ?? ""}:${node.path.join("/")}` : "");
+  $effect(() => { socketKey; socketTab = "settings"; });
+  const fields = $derived(isSocket && current && node ? udpFields(text, node) : []);
+  const streamHeaders = $derived(connectForm && current && node ? socketHeaders(text, node) : null);
+  function socketTabKeys(event: KeyboardEvent) {
+    const at = socketTabs.findIndex(([tab]) => tab === socketTab);
+    const last = socketTabs.length - 1;
+    const next = { ArrowLeft: (at + last) % socketTabs.length, ArrowRight: (at + 1) % socketTabs.length, Home: 0, End: last }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    socketTab = socketTabs[next][0];
+    document.getElementById(`${socketTabsId}-tab-${socketTab}`)?.focus();
+  }
+  function changeSocketHeaders(data: Json) {
+    if (!node || !current || !data || typeof data !== "object" || Array.isArray(data)) return;
+    try {
+      const next = editSocketHeaders(text, node, data as Record<string, string>);
+      if (next !== text) onEdit(next);
+      error = "";
+    } catch (e) { error = e instanceof Error ? e.message : String(e); }
+  }
   const udpGroups = $derived.by(() => {
     const groups = new Map<string, UdpField[]>();
-    if (isUdp && current && node) for (const field of udpFields(text, node)) {
+    for (const field of fields) {
+      if (connectForm && field.key === "headers") continue;
       if (!groups.has(field.section)) groups.set(field.section, []);
       groups.get(field.section)!.push(field);
     }
@@ -168,24 +218,67 @@
   const changed = $derived(!!node && current && code !== text.slice(spanOf(node).start, spanOf(node).end));
 </script>
 
+{#snippet socketFields(items: UdpField[])}
+  <div class="field-grid" class:rows={connectForm}>
+    {#each items as field (field.key)}
+      <UdpFieldEditor {field} horizontal={connectForm} change={(mode, value) => changeUdp(field, mode, value)} />
+    {/each}
+  </div>
+{/snippet}
+
+{#snippet socketSettings()}
+  {#each udpGroups as [section, items] (section)}
+    <fieldset>
+      <legend>{section}</legend>
+      {@render socketFields(items)}
+    </fieldset>
+  {/each}
+{/snippet}
+
 <div class="typescript-inspector">
   {#if !node}
     <p class="dim pad">Select an item in the outline to edit it.</p>
   {:else if node.disabled}
     <p class="dim pad">This step is disabled. Enable it in the explorer to edit it.</p>
-  {:else if isUdp}
-    <div class="controller pad" use:inputCompletions={variables}>
-      <header><h3>{node.kind === "udpSend" ? "UDP Send" : "UDP Receive"}</h3></header>
+  {:else if isSocket}
+    <div class="controller pad" class:connection={connectForm} use:inputCompletions={variables}>
+      <header><h3>{isStreamKind(node.kind) ? streamLabels[node.kind] : node.kind === "wsMatch" ? "WebSocket Match" : node.kind === "udpSend" ? "UDP Send" : "UDP Receive"}</h3></header>
       {#key key}
-        {#each udpGroups as [section, fields] (section)}
-          <fieldset><legend>{section}</legend>
-            <div class="field-grid">
-              {#each fields as field (field.key)}
-                <UdpFieldEditor {field} change={(mode, value) => changeUdp(field, mode, value)} />
-              {/each}
-            </div>
-          </fieldset>
-        {/each}
+        {#if connectForm}
+          <div class="socket-tabs" role="tablist" aria-label="Connection settings">
+            {#each socketTabs as [tab, label] (tab)}
+              <button role="tab" id={`${socketTabsId}-tab-${tab}`} aria-controls={`${socketTabsId}-panel-${tab}`}
+                class:active={socketTab === tab} aria-selected={socketTab === tab} tabindex={socketTab === tab ? 0 : -1}
+                onclick={() => socketTab = tab} onkeydown={socketTabKeys}>{label}</button>
+            {/each}
+          </div>
+          <div role="tabpanel" id={`${socketTabsId}-panel-settings`} aria-labelledby={`${socketTabsId}-tab-settings`} hidden={socketTab !== "settings"}>
+            {@render socketSettings()}
+          </div>
+          <div role="tabpanel" id={`${socketTabsId}-panel-headers`} aria-labelledby={`${socketTabsId}-tab-headers`} hidden={socketTab !== "headers"}>
+            {#if streamHeaders !== null}
+              <HeaderTable data={streamHeaders} path={[]} title={node.kind === "wsConnect" ? "Handshake headers" : "Request headers"} onEdit={changeSocketHeaders} />
+            {:else}
+              {@const field = fields.find(f => f.key === "headers")}
+              {#if field}<p class="dim">These headers are computed in TypeScript.</p>{@render socketFields([field])}{/if}
+            {/if}
+          </div>
+          <div role="tabpanel" id={`${socketTabsId}-panel-recorded`} aria-labelledby={`${socketTabsId}-tab-recorded`} hidden={socketTab !== "recorded"}>
+            {#if socketTab === "recorded"}
+              {#if trail}
+                <RecordedStreamTrail recorded={trail} standalone={node.kind === "sseConnect" ? "sse" : "websocket"} />
+              {:else if !recordingId}
+                <p class="dim">This connection has no linked recording.</p>
+              {:else if trailFailed}
+                <p class="warning" role="alert">Could not open recording {recordingId}.</p>
+              {:else}
+                <p class="dim" role="status">Loading recording…</p>
+              {/if}
+            {/if}
+          </div>
+        {:else}
+          {@render socketSettings()}
+        {/if}
       {/key}
       {#if error}<p class="warning" role="alert">{error}</p>{/if}
     </div>
@@ -235,16 +328,21 @@
 </div>
 
 <style>
+  .socket-tabs { display:flex; gap:3px; border-bottom:1px solid var(--line); margin:18px -4px 12px; overflow-x:auto; }
+  .socket-tabs button { border:0; border-radius:5px 5px 0 0; padding:9px 12px; background:transparent; color:var(--dim); border-bottom:2px solid transparent; }
+  .socket-tabs button.active { color:var(--accent); background:var(--raised); border-bottom-color:var(--accent); }
   .typescript-inspector { height: 100%; overflow: auto; display: flex; flex-direction: column; }
   .form { flex: none; }
   .form :global(.inspector) { height: auto; overflow: visible; }
   .pad { padding: 12px 16px; }
   header { display: flex; align-items: baseline; gap: 8px; margin-bottom: 12px; }
   .controller { max-width: 780px; container-type: inline-size; }
+  .controller.connection { max-width: none; }
   .controller h3 { margin: 2px 0 4px; font-size: 16px; }
   .controller fieldset { margin: 0 0 18px; padding: 0; border: 0; min-width: 0; }
   .controller legend { width: 100%; padding: 0 0 6px; margin: 0 0 10px; border-bottom: 1px solid var(--line); font-size: 12px; color: var(--dim); }
   .field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }
+  .field-grid.rows { grid-template-columns: minmax(0, 1fr); }
   .field-grid label { display: grid; align-content: start; gap: 5px; min-width: 0; }
   .field-grid label span { font-size: 12px; }
   .field-grid input, .field-grid select { width: 100%; min-width: 0; box-sizing: border-box; margin: 0; }

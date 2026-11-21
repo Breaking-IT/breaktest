@@ -16,7 +16,7 @@ use tokio::sync::Notify;
 /// One started branch: how it is told to end, and whether it has.
 pub struct Branch {
     /// The `vu.background` key it was started with.
-    key: usize,
+    key: Option<usize>,
     on_iteration_end: BackgroundEnd,
     on_test_end: BackgroundFinal,
     on_error: BackgroundError,
@@ -255,6 +255,26 @@ impl<'p> User<'p> {
         tokio::time::sleep(duration).await;
     }
 
+    pub(super) async fn next_websocket_match(
+        &self, id: &str, generation: u64, handler: usize,
+    ) -> std::io::Result<Option<bytes::Bytes>> {
+        let Ok(branch) = BRANCH.try_with(Rc::clone) else { return Ok(None) };
+        let interrupt = branch.interrupt.notified();
+        let mut interrupt = std::pin::pin!(interrupt);
+        interrupt.as_mut().enable();
+        if branch.stop.get() || self.run_stopped() { return Ok(None); }
+        tokio::select! {
+            message = self.websockets.next_match(id, generation, handler) => message,
+            _ = &mut interrupt => Ok(None),
+            _ = async {
+                match self.run_stop {
+                    Some(stop) => stop.wait().await,
+                    None => std::future::pending().await,
+                }
+            } => Ok(None),
+        }
+    }
+
     /// One iteration (or setup, or teardown) with its background branches: they run beside it,
     /// may end it, and end with it as their `onIterationEnd` says.
     pub(super) async fn with_branches(&self, main: impl std::future::Future<Output = Result<(), Abort>>) -> Result<(), Abort> {
@@ -308,12 +328,22 @@ impl<'p> User<'p> {
     pub(super) async fn start_js_background(&self,flow:&'p crate::program::JsFlow,options:serde_json::Value,callback:v8::Global<v8::Function>,child:v8::Global<v8::Object>)->Result<String,String>{
         let background=self.background.as_ref().ok_or("background engine unavailable")?;
         let me=self.me.upgrade().ok_or("background user unavailable")?;
-        let key_text=options.get("key").and_then(serde_json::Value::as_str).filter(|s|!s.is_empty()).ok_or("background requires a stable key")?.to_owned();
-        let key={let mut keys=self.js_background_keys.borrow_mut();let next=keys.len()+1;*keys.entry(key_text.clone()).or_insert(next)};
-        let previous=background.branches.borrow().iter().find(|b|b.key==key&&!b.done.get()).cloned();
-
-        let if_running:IfRunning=js_option(&options,"ifRunning")?.unwrap_or_default();
-        if let Some(previous)=previous{match if_running{IfRunning::Skip=>return Ok(key_text),IfRunning::Restart=>{background.stop(&previous,false);previous.ended().await;},IfRunning::Wait=>previous.ended().await}}
+        let key_text = options.get("key").and_then(serde_json::Value::as_str);
+        let key = key_text.map(|name| {
+            let mut keys = self.js_background_keys.borrow_mut();
+            let next = keys.len() + 1;
+            *keys.entry(name.to_owned()).or_insert(next)
+        });
+        let previous = key.and_then(|key| background.branches.borrow().iter()
+            .find(|b| b.key == Some(key) && !b.done.get()).cloned());
+        let if_running: IfRunning = js_option(&options, "ifRunning")?.unwrap_or_default();
+        if let Some(previous) = previous {
+            match if_running {
+                IfRunning::Skip => return Ok(key_text.unwrap_or_default().to_owned()),
+                IfRunning::Restart => { background.stop(&previous, false); previous.ended().await; }
+                IfRunning::Wait => previous.ended().await,
+            }
+        }
         let branch=Rc::new(Branch{key,on_iteration_end:js_option(&options,"onIterationEnd")?.unwrap_or_default(),on_test_end:js_option(&options,"onTestEnd")?.unwrap_or_default(),on_error:js_option(&options,"onError")?.unwrap_or_default(),stop:Cell::new(false),cancel:Cell::new(false),failed:Cell::new(false),done:Cell::new(false),ended:Notify::new(),interrupt:Notify::new()});
         let own=branch.clone();
         let future=BRANCH.scope(branch.clone(),async move{
@@ -321,12 +351,12 @@ impl<'p> User<'p> {
             if result.is_err(){own.failed.set(true);}
             if own.failed.get()&&!own.stop.get(){if let Some(background)=&me.background{match own.on_error{BackgroundError::EndIteration=>background.end_iteration.set(background.end_iteration.get().max(1)),BackgroundError::EndIterationNow=>{background.end_iteration.set(2);background.cut.notify_waiters();},_=>{}}}}
         });
-        background.branches.borrow_mut().push(branch.clone());background.futures.borrow_mut().push((branch,Box::pin(future)));background.wake();Ok(key_text)
+        background.branches.borrow_mut().push(branch.clone());background.futures.borrow_mut().push((branch,Box::pin(future)));background.wake();Ok(key_text.unwrap_or_default().to_owned())
     }
     pub(super) async fn control_js_background(&self,key:&str,action:&str)->Result<(),String>{
         let background=self.background.as_ref().ok_or("background engine unavailable")?;
         let key=self.js_background_keys.borrow().get(key).copied().ok_or("unknown background key")?;
-        let branch=background.branches.borrow().iter().find(|b|b.key==key&&!b.done.get()).cloned();
+        let branch=background.branches.borrow().iter().find(|b|b.key==Some(key)&&!b.done.get()).cloned();
         if let Some(branch)=branch{
             match action{"join"=>{},"drain"=>background.stop(&branch,false),"cancel"=>background.stop(&branch,true),_=>return Err("background stop mode must be drain or cancel".into())}
             tokio::time::timeout(Duration::from_secs(5),branch.ended()).await.map_err(|_|"background cleanup exceeded 5s".to_owned())?;

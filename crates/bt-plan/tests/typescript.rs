@@ -530,3 +530,23 @@ export default flow({}, async vu => {
     assert_eq!(code.matches("\"readOnce\"").count(), 1, "{code}");
     assert_eq!(code.matches(".bytes()").count(), 7, "{code}");
 }
+
+#[test]
+fn websocket_response_body_hints_follow_the_actual_uses() {
+    let f = Fixture::new();
+    f.write("breaktest.config.ts", r#"import { flow } from "breaktest";
+export default flow({}, async vu => {
+    const metadata = await vu.wsSend({socketId:"ws",payload:"size"});
+    console.log(metadata.size);
+    const binary = await vu.wsReceive({socketId:"once"});
+    const bytes = binary.bytes();
+    console.log(bytes);
+    const escaped = await vu.wsReceive({socketId:"keep"});
+    return escaped;
+});"#);
+    let project = typescript::prepare(&f.0).unwrap();
+    let code = &project.files[0].code;
+    assert_eq!(code.matches("}, \"metadata\")").count(), 1, "{code}");
+    assert!(code.contains("\"once\" }, \"readOnce\")"), "{code}");
+    assert!(code.contains("\"keep\" })"), "{code}");
+}

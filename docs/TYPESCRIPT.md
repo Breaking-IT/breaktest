@@ -372,6 +372,71 @@ const packet = update.takeBytes();
 - **Results** use status 200 for a received datagram, including an empty datagram. A send-only operation or optional receive timeout returns 204. A send awaiting a reply or a receiver with `failOnTimeout: true` records a timeout as a failed sample with status 408. A port, bind address or timeout that cannot be used fails the sample with the offending value. A send that waits for a reply fails at once when the peer refuses its datagram. A receive ignores the refusal of an earlier datagram and waits out its timeout. Failed samples follow the flow's retry and error policies. `closeSocket: true` releases the socket when the operation finishes, including on timeout. Remaining sockets close with the VU.
 - **Fragmentation** is handled by IP. Each send produces one UDP datagram, up to 65,507 payload bytes over IPv4 or 65,527 over IPv6. Receiving preserves datagram boundaries and returns the reassembled payload. If a fragment is lost, the wait can time out.
 
+### WebSocket connections and asynchronous messages
+
+Each VU owns its named sockets across iterations. Opening the same ID again reconnects by default. Set `existingSessionAction: "reuse"` to retain an open connection or `"fail"` to reject a duplicate. In Studio, right-click **WebSocket Connect** and choose **Add WebSocket Match** to run samplers or TypeScript when a message arrives. Register the handler on connect so it can catch messages that arrive immediately.
+
+```ts
+const socketId = "orders";
+await vu.wsConnect({
+  socketId, url: "wss://example.test/market", compression: true,
+  on: [{
+    name: "Answer challenge",
+    match: { regex: "^challenge:" },
+    handle: async (vu, message) => {
+      await vu.wsSend({ socketId, payload: message.text().replace("challenge:", "answer:") });
+    },
+  }],
+});
+const id = vu.id + "-" + vu.iteration;
+const receipt = await vu.wsSend({
+  socketId, payload: "order:" + id, match: { exact: "receipt:" + id }, timeout: "5s",
+});
+if (receipt.ok) vu.vars.lastReceipt = receipt.text();
+await vu.wsClose({ socketId });
+```
+
+- Strings send UTF-8 text. An `ArrayBuffer` or view sends binary. A string matcher searches a text message, `{exact}` compares the whole text, `{regex}` uses Rust regular-expression syntax and a `Uint8Array` searches a binary message. Matching operates on complete, reassembled messages.
+- `wsSend` normally completes on write. Supplying `match` enables a reply wait unless `waitForResponse: false` is explicit. With `waitForResponse: true` alone, the next data message completes the send. The socket checks pending sends in registration order before routing other data to the default receive queue. Use a correlation ID when requests overlap.
+- `wsReceive` waits for a matching message and can consume messages already queued on the socket. Each WebSocket Match handler receives its own copy of matching messages, including replies matched by a send, and runs its callbacks in arrival order. Handlers share the VU's variables and state. Closing or replacing a connection stops its handlers from taking new messages. Reusing a connection keeps its original handlers and ignores any passed with the reusing connect, which returns 200 instead of 101. A connection supports up to 16 handlers. The socket and each handler can queue up to 64 messages or 4 MiB. Overflow empties the queue and fails the next receive or ends the affected handler with a diagnostic. Messages that arrive before that receive are not kept, so a queue the flow never reads holds no memory.
+- Every incoming data message records a zero-duration custom sample named `<connect name> / message` in load runs and validation. These appear under custom samples and stay out of request counts and response times. Set `incomingSampleName` to group samples under a fixed name, or set `countIncoming: false` to turn them off. Explicit sends and receives still record their own samples.
+- The connection answers incoming ping frames automatically. Ping and pong frames are excluded from sampler metrics.
+- Every operation records a sampler. Connect succeeds with 101, a received message with 200, and a send-only operation with 204. Read upgrade response headers with `response.header()`. A rejected upgrade retains up to 64 KiB of its HTTP response body. The handshake uses the VU’s cookie jar. The default operation timeout is 10 seconds and produces a failed sample with status 408. The connection uses the profile's proxy, fixed host addresses and source address like an HTTP request. A proxy tunnels `ws://` as it does `wss://`. `wss://` uses the run’s TLS verification settings and client certificate. `compression: true` offers permessage-deflate to the peer.
+- Use `await vu.sleep("250ms")` before a WebSocket operation to pause the flow. The pause is separate from the sampler duration and timeout. Validation skips pauses unless think time is enabled.
+- The recording proxy saves the handshake and timestamped message trail in both directions, including control messages and binary payloads. Studio shows the trail under the recorded handshake. Replay uses `vu.sleep` for the recorded idle gaps before outgoing messages and closes. If there is already a transaction pause at that point, it supplies the delay. The engine handles protocol pongs automatically. When the capture ends with an open socket, the generated flow closes it at the end of the iteration. Add application matchers for the replies or pushes the flow depends on. The proxy marks a trail incomplete if it reaches 4,096 messages or 8 MiB of payload.
+
+### Server-sent events
+
+Choose **SSE Connect**, **SSE Receive** or **SSE Close** from Studio’s sampler menu. Connect returns as soon as the server accepts the stream with HTTP 200 and `Content-Type: text/event-stream`. The VU keeps reading while the rest of the flow runs. For example, a service can push a challenge and require an HTTP acknowledgement before publishing an order receipt.
+
+```ts
+const socketId = "orders";
+const key = vu.id + "-" + vu.iteration;
+await vu.sseConnect({
+  socketId, url: "https://shop.example.test/events",
+  listeners: { challenges: { eventName: "challenge" } },
+});
+try {
+  const handler = await vu.background({ key: "answer", onIterationEnd: "wait" }, async bg => {
+    const challenge = await bg.sseReceive({ socketId, listener: "challenges", timeout: "5s" });
+    if (challenge.ok) await bg.post("https://shop.example.test/answer", { body: challenge.text() });
+  });
+  await vu.post("https://shop.example.test/orders", { body: key });
+  const receipt = await vu.sseReceive({ socketId, match: { eventName: "receipt", exact: key } });
+  if (receipt.ok) vu.vars.lastReceiptId = receipt.extracted.eventId ?? "";
+  await handler.join();
+} finally {
+  await vu.sseClose({ socketId });
+}
+```
+
+- **Connections.** Socket IDs belong to a VU and can span iterations. Connect defaults to GET and accepts a method, headers, and a text or binary request body. HTTP/1.1 and negotiated TLS HTTP/2 streams share the VU’s cookie jar with HTTP requests. Use the final stream URL. A redirect is returned as a failed connect with its status and headers.
+- **Matching.** A string searches for a substring of the assembled UTF-8 data. An object can combine `eventName`, `eventId`, `exact`, `contains` and a Rust `regex`. The first matching event completes the receive. Earlier unrelated events remain available. Each named listener has its own queue starting at connect. Heartbeat comments never satisfy a wait. Use `.text()` or `.json()` to read event data. The default type is `message`, and the last event ID carries over until the server changes or clears it.
+- **Metrics.** Connect measures time to headers. Receive measures time spent waiting, including an immediate hit in the queue. Additionally, each arriving event records a zero-duration custom sample named `<connect name> / <event type>`, outside request counts and response times. The first 32 event types for a connect sampler name get their own name, shared across VUs and reconnects in the run. Later types are recorded as `<connect name> / other`. Set `incomingSampleName` to group arrivals or `countIncoming: false` to keep only the explicit sampler metrics.
+- **Timeouts and disconnects.** Connect and receive default to 10 seconds. A required wait times out with status 408. Set `failOnTimeout: false` for a successful empty 204 on timeout. After the peer disconnects, complete queued events remain available and a wait with no matching event fails immediately. Reconnect explicitly with `sseConnect` and a `Last-Event-ID` header to resume from an ID. The server’s `retry:` field does not schedule a connection. Reopening an ID replaces the old stream by default. Use `existingSessionAction: "reuse"` to keep a live stream or `"fail"` to reject a duplicate.
+- **Limits.** Each VU supports 64 named streams, with up to 16 named listeners per stream. Each queue retains up to 4,096 events or 8 MiB of event data and metadata. Overflow empties the queue and fails the next receive on it. Events that arrive before that receive are not kept, so a queue the flow never reads holds no memory. The parser’s default size limit is 1 MiB per event, configurable via `maxEventBytes`. Identity, gzip and deflate encodings support incremental delivery.
+- **Recording.** The proxy streams the response to the browser and records complete events as they arrive. Studio shows arrival offsets, event types, IDs and data previews under the recorded connection. Generated flows wait for the captured event types in sequence. Add ID or data matchers where several events of the same type have different meanings. The recording marks a trail incomplete if it exceeds 4,096 events or 8 MiB, or if decoding fails.
+
 ### Custom sampler
 
 Choose **Samplers → Custom sampler** in Studio, or call `vu.sample` in a flow.

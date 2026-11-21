@@ -183,6 +183,29 @@ impl<'a> Visit<'a> for Bindings<'_> {
                         }
                     }
                 } else if let Expression::StaticMemberExpression(member) = &call.callee {
+                    if self.is_vu(&member.object)
+                        && member.property.name == "wsConnect"
+                        && let Some(Argument::ObjectExpression(options)) = call.arguments.first()
+                    {
+                        for property in &options.properties {
+                            if let ObjectPropertyKind::ObjectProperty(property) = property
+                                && property.key.is_specific_static_name("on")
+                                && let Expression::ArrayExpression(handlers) = &property.value
+                            {
+                                for handler in &handlers.elements {
+                                    if let ArrayExpressionElement::ObjectExpression(handler) = handler {
+                                        for field in &handler.properties {
+                                            if let ObjectPropertyKind::ObjectProperty(field) = field
+                                                && field.key.is_specific_static_name("handle")
+                                            {
+                                                self.callback(&field.value);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if self.is_vu(&member.object) && member.property.name == "background" {
                         if let Some(arg) = call.arguments.get(1).and_then(Argument::as_expression) {
                             self.callback(arg);

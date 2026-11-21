@@ -25,6 +25,7 @@ use tokio::net::TcpStream;
 use url::Url;
 
 mod content_encoding;
+mod event_stream;
 mod ntlm_auth;
 pub(crate) use content_encoding::BODY_LIMIT;
 
@@ -392,7 +393,7 @@ pub struct Wire {
     pub response: String,
 }
 
-fn fields(pseudo: &[(&str, &str)], headers: &HeaderMap) -> String {
+pub(crate) fn fields(pseudo: &[(&str, &str)], headers: &HeaderMap) -> String {
     let mut out = String::new();
     for (name, value) in pseudo {
         out.push_str(&format!("{name}: {value}\n"));
@@ -404,6 +405,9 @@ fn fields(pseudo: &[(&str, &str)], headers: &HeaderMap) -> String {
 }
 
 impl Client {
+    pub(crate) fn websocket_tls(&self) -> tokio_rustls::TlsConnector {
+        self.tls.http11.clone().into()
+    }
     pub fn new(tls: Arc<Tls>, dns: Dns, settings: Arc<HttpSettings>, use_cookies: bool, connect_timeout: Duration) -> Client {
         Client { tls, net: dns, idle: RefCell::new(HashMap::new()), dedicated: RefCell::new(HashSet::new()), cookies: RefCell::new(Vec::new()), use_cookies, connect_timeout, settings, challenges: RefCell::new(HashMap::new()), capture: std::cell::Cell::new(false) }
     }
@@ -1298,12 +1302,21 @@ impl Client {
         Ok(headers)
     }
 
+    pub(crate) fn websocket_cookie(&self, url: &url::Url) -> Option<String> {
+        if !self.use_cookies { return None; }
+        self.cookies_for(url.host_str()?, url.path(), url.scheme() == "wss")
+    }
+
     fn cookie_header(&self, origin: &Origin, path: &str) -> Option<String> {
+        self.cookies_for(&origin.host, path, origin.https)
+    }
+
+    fn cookies_for(&self, host: &str, path: &str, secure: bool) -> Option<String> {
         let cookies = self.cookies.borrow();
         let mut out = String::new();
         for cookie in cookies.iter() {
-            let domain_ok = if cookie.host_only { *origin.host == *cookie.domain } else { *origin.host == *cookie.domain || origin.host.ends_with(&format!(".{}", cookie.domain)) };
-            if domain_ok && path.starts_with(&cookie.path) && (!cookie.secure || origin.https) {
+            let domain_ok = if cookie.host_only { host == cookie.domain.as_str() } else { host == cookie.domain.as_str() || host.ends_with(&format!(".{}", cookie.domain)) };
+            if domain_ok && path.starts_with(&cookie.path) && (!cookie.secure || secure) {
                 if !out.is_empty() {
                     out.push_str("; ");
                 }
@@ -1315,7 +1328,17 @@ impl Client {
         if out.is_empty() { None } else { Some(out) }
     }
 
+    pub(crate) fn store_websocket_cookies(&self, url: &Url, headers: &HeaderMap) {
+        if self.use_cookies && let Some(host) = url.host_str() {
+            self.store_cookies_for(host, url.path(), headers);
+        }
+    }
+
     fn store_cookies(&self, origin: &Origin, request_path: &str, headers: &HeaderMap) {
+        self.store_cookies_for(&origin.host, request_path, headers);
+    }
+
+    fn store_cookies_for(&self, host: &str, request_path: &str, headers: &HeaderMap) {
         for header in headers.get_all(SET_COOKIE) {
             let Ok(text) = header.to_str() else { continue };
             let mut parts = text.split(';');
@@ -1323,7 +1346,7 @@ impl Client {
             let mut cookie = Cookie {
                 name: name.trim().to_owned(),
                 value: value.trim().to_owned(),
-                domain: origin.host.to_string(),
+                domain: host.to_owned(),
                 host_only: true,
                 path: request_path.rsplit_once('/').map(|(dir, _)| if dir.is_empty() { "/" } else { dir }).unwrap_or("/").to_owned(),
                 secure: false,
@@ -1387,7 +1410,12 @@ impl Client {
 
 /// Asks a proxy to open a tunnel to `host:port` (HTTP CONNECT) and waits for its answer.
 async fn tunnel(tcp: &TcpStream, host: &str, port: u16, authorization: Option<&str>) -> Result<(), String> {
-    let mut request = format!("CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n");
+    let authority = if host.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    let mut request = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n");
     if let Some(authorization) = authorization {
         request.push_str(&format!("Proxy-Authorization: {authorization}\r\n"));
     }
@@ -1418,7 +1446,7 @@ async fn tunnel(tcp: &TcpStream, host: &str, port: u16, authorization: Option<&s
     }
     let status = String::from_utf8_lossy(&answer);
     let line = status.lines().next().unwrap_or("");
-    if line.split(' ').nth(1) == Some("200") { Ok(()) } else { Err(format!("the proxy refused the tunnel to {host}:{port}: {line}")) }
+    if line.split(' ').nth(1) == Some("200") { Ok(()) } else { Err(format!("the proxy refused the tunnel to {authority}: {line}")) }
 }
 
 fn decode(headers: &HeaderMap, mut body: Bytes) -> Result<Bytes, String> {

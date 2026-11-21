@@ -53,6 +53,14 @@ pub struct Recording {
     /// `receive`); a phase the recording does not have is left out.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub timings: BTreeMap<String, f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub web_socket_messages: Vec<Value>,
+    #[serde(default,skip_serializing_if="std::ops::Not::not")]
+    pub web_socket_messages_truncated: bool,
+    #[serde(default, skip_serializing_if="Vec::is_empty")]
+    pub server_sent_events: Vec<Value>,
+    #[serde(default,skip_serializing_if="std::ops::Not::not")]
+    pub server_sent_events_truncated: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -153,6 +161,7 @@ fn recording(id: &str, entry: &Value, source: &str) -> Recording {
     let request_body = post.is_object().then(|| {
         let mime = text(&post["mimeType"]);
         match post["text"].as_str().filter(|t| !t.is_empty()) {
+            Some(sent) if post["_encoding"] == "base64" => crate::har::base64_decode(sent).map(|bytes| Body::new(&mime, bytes)),
             Some(sent) => Some(Body::new(&mime, sent.as_bytes().to_vec())),
             // A form the recording kept only as parameters.
             None => post["params"].as_array().filter(|p| !p.is_empty()).map(|params| {
@@ -192,6 +201,10 @@ fn recording(id: &str, entry: &Value, source: &str) -> Recording {
         request: Request { method: text(&request["method"]).to_ascii_uppercase(), url: text(&request["url"]), http_version: text(&request["httpVersion"]), headers: headers(&request["headers"]), body: request_body },
         response: Response { status: response["status"].as_u64().unwrap_or(0) as u16, status_text: text(&response["statusText"]), http_version: text(&response["httpVersion"]), headers: headers(&response["headers"]), body: response_body },
         timings,
+        server_sent_events: entry["_serverSentEvents"].as_array().cloned().unwrap_or_default(),
+        server_sent_events_truncated: entry["_serverSentEventsTruncated"] == true,
+        web_socket_messages: entry["_webSocketMessages"].as_array().cloned().unwrap_or_default(),
+        web_socket_messages_truncated: entry["_webSocketMessagesTruncated"].as_bool().unwrap_or(false),
     }
 }
 
