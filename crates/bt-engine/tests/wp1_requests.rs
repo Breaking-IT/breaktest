@@ -58,6 +58,7 @@ fn run(plan: &Value) -> Summary {
     bt_engine::run(
         Arc::new(bt_engine::compile(&loaded).unwrap_or_else(|e| panic!("{e:?}"))),
         &Options {
+            run_details: false,
             test: Some("test".into()),
             workers: Some(1),
             insecure: true,
@@ -348,7 +349,7 @@ fn parallel_http2_uses_one_connection_and_is_not_limited_to_h1_slots() {
             Arc::new(Tls::new(Versions::Http2, true, None).unwrap()),
             Default::default(),
             Arc::new(bt_engine::settings::HttpSettings {
-                max_connections_per_host: Some(2),
+                max_connections_per_host: 2,
                 ..Default::default()
             }),
             false,

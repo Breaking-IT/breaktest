@@ -683,7 +683,7 @@ fn record_id(entry: &Entry, taken: &mut std::collections::BTreeSet<String>) -> S
         .split_once("://")
         .map_or(path, |(_, rest)| rest.find('/').map_or("", |i| &rest[i..]));
     let words = |segment: &str| -> Vec<String> {
-        let segment = percent_decode(segment).to_ascii_lowercase();
+        let segment = crate::percent::decode_component(segment).to_ascii_lowercase();
         let stem = match segment.rsplit_once('.') {
             Some((stem, ext))
                 if !stem.is_empty()
@@ -1116,28 +1116,6 @@ fn literals(pairs: &[(String, String)]) -> Value {
     Value::Object(map)
 }
 
-fn percent_decode(value: &str) -> String {
-    let bytes = value.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let Some(byte) = std::str::from_utf8(&bytes[i + 1..(i + 3).min(bytes.len())])
-                .ok()
-                .filter(|h| h.len() == 2)
-                .and_then(|h| u8::from_str_radix(h, 16).ok())
-        {
-            out.push(byte);
-            i += 3;
-            continue;
-        }
-        out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 /// Scheme, host and port of a URL, and what follows.
 fn split_url(url: &str) -> (&str, &str) {
     let after = url.find("://").map(|i| i + 3).unwrap_or(0);
@@ -1275,7 +1253,9 @@ fn exchanges(kept: &[&Entry], connection: &Connection) -> Vec<crate::correlate::
                 for pair in query.split('&') {
                     request.push((
                         Context::Decoded,
-                        percent_decode(pair.split_once('=').map(|(_, v)| v).unwrap_or("")),
+                        crate::percent::decode_form(
+                            pair.split_once('=').map(|(_, v)| v).unwrap_or(""),
+                        ),
                     ));
                 }
             }
@@ -1297,7 +1277,9 @@ fn exchanges(kept: &[&Entry], connection: &Connection) -> Vec<crate::correlate::
                         request.extend(text.split('&').map(|p| {
                             (
                                 Context::Decoded,
-                                percent_decode(p.split_once('=').map(|(_, v)| v).unwrap_or("")),
+                                crate::percent::decode_form(
+                                    p.split_once('=').map(|(_, v)| v).unwrap_or(""),
+                                ),
                             )
                         }));
                     }
@@ -1676,7 +1658,7 @@ fn page_name(url: &str) -> String {
     let words: Vec<String> = path
         .split('/')
         .map(|s| {
-            percent_decode(s)
+            crate::percent::decode_component(s)
                 .to_ascii_lowercase()
                 .chars()
                 .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
@@ -2133,7 +2115,12 @@ fn request(
         .split('&')
         .filter(|p| !p.is_empty())
         .map(|p| p.split_once('=').unwrap_or((p, "")))
-        .map(|(k, v)| (percent_decode(k), percent_decode(v)))
+        .map(|(k, v)| {
+            (
+                crate::percent::decode_form(k),
+                crate::percent::decode_form(v),
+            )
+        })
         .collect();
     let unique = pairs
         .iter()
@@ -2199,7 +2186,12 @@ fn request(
                 .split('&')
                 .filter(|x| !x.is_empty())
                 .map(|x| x.split_once('=').unwrap_or((x, "")))
-                .map(|(k, v)| (percent_decode(k), percent_decode(v)))
+                .map(|(k, v)| {
+                    (
+                        crate::percent::decode_form(k),
+                        crate::percent::decode_form(v),
+                    )
+                })
                 .collect()
         }
     });

@@ -567,8 +567,8 @@ fn assertions_fail_with_clear_messages() {
 #[test]
 fn check_reports_wrong_use() {
     reports(
-        json!({"extract": {"a": {"regex": "x", "from": "body", "source": "body"}}}),
-        "give `from` or the older `source`",
+        json!({"extract": {"a": {"regex": "x", "source": "body"}}}),
+        "unknown key `source`",
     );
     reports(
         json!({"extract": {"a": {"jsonpath": "$.x", "from": "status"}}}),

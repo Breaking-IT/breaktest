@@ -140,6 +140,7 @@ fn run(name: &str, http: serde_json::Value, flow: &str, test: serde_json::Value)
     bt_engine::run(
         Arc::new(program),
         &Options {
+            run_details: false,
             test: Some("test".into()),
             workers: Some(2),
             insecure: true,
@@ -220,7 +221,7 @@ fn warm_http2_upgrades_parallel_requests_to_one_http3_session() {
             Arc::new(Tls::new(Versions::Auto, true, None).unwrap()),
             Default::default(),
             Arc::new(HttpSettings {
-                max_connections_per_host: Some(6),
+                max_connections_per_host: 6,
                 ..Default::default()
             }),
             false,
@@ -389,7 +390,7 @@ fn validation_stats_keep_tls_and_endpoints_on_reused_connections() {
                 Arc::new(Tls::new(version, true, None).unwrap()),
                 Rc::new(Net::default()),
                 Arc::new(HttpSettings {
-                    max_connections_per_host: Some(6),
+                    max_connections_per_host: 6,
                     ..Default::default()
                 }),
                 false,

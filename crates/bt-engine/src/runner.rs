@@ -32,6 +32,9 @@ pub struct Options {
     pub csv: Option<std::path::PathBuf>,
     /// External stop: cancel validation immediately; drain in-flight load-test requests.
     pub stop: Option<Arc<AtomicBool>>,
+    /// Also print what only the Studio shows: the clock a run started on, and per-range
+    /// details in the final tick. Needs `events`.
+    pub run_details: bool,
 }
 
 /// What one worker thread has to start. Times count from the workload's start.
@@ -379,7 +382,7 @@ pub fn run_controlled(
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64;
-    if options.events && !options.validate && std::env::var_os("BT_STUDIO_RUN_DETAILS").is_some() {
+    if options.events && !options.validate && options.run_details {
         println!(
             "{}",
             serde_json::json!({"type":"runClock","startMs":start_ms,"metricsPrecision":precision})
@@ -428,7 +431,7 @@ pub fn run_controlled(
             bt_writer_csv::Writer::start_with_precision(
                 path,
                 stop.clone(),
-                program.retry,
+                program.has_flows(),
                 csv_precision,
             )
         })
@@ -458,7 +461,7 @@ pub fn run_controlled(
         || rules
             .iter()
             .any(|r| r.metric == bt_plan::model::ThresholdMetric::PeakRpm);
-    let range_details = final_tick && std::env::var_os("BT_STUDIO_RUN_DETAILS").is_some();
+    let range_details = final_tick && options.run_details;
     let users_to = writer.as_ref().map(|(writer, _)| writer.sender());
     let report = Arc::new(report);
     let progress = Arc::new(Progress {
@@ -690,7 +693,7 @@ pub fn run_controlled(
         )));
         recorder.borrow_mut().retain_summary = retain_summary;
         recorder.borrow_mut().track_rpm = track_rpm;
-        recorder.borrow_mut().retry = program.retry;
+        recorder.borrow_mut().retry = program.has_flows();
         recorder.borrow_mut().json = options.events;
         recorder.borrow_mut().csv = csv.as_ref().map(|w| w.sender());
         let db = writer.as_ref().map(|(writer, config)| {
@@ -799,7 +802,7 @@ pub fn run_controlled(
                 recorder.borrow_mut().retain_summary = retain_summary;
                 recorder.borrow_mut().track_rpm = track_rpm;
                 recorder.borrow_mut().csv = csv_sink;
-                recorder.borrow_mut().retry = program.retry;
+                recorder.borrow_mut().retry = program.has_flows();
                 let sender = sink.map(|(sender, rows)| {
                     recorder.borrow_mut().rows = Some(rows);
                     sender

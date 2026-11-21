@@ -6,7 +6,7 @@ import type { Transport } from "../src/lib/backend.ts";
 test("static multi-file outline expands imported helpers with distinct caller identities", async()=>{
   const files:Record<string,string>={
     '/project/flow.ts':`import {flow} from "breaktest"; import {home as openHome} from './home'; export default flow({name:'Shop'},async vu=>{await openHome(vu); await openHome(vu);});`,
-    '/project/home.ts':`export async function home(vu) { await vu.get('/home',{name:'Home',rec:'r1'}); }`,
+    '/project/home.ts':`export async function home(vu) { await vu.get('/home',{name:'Home',id:'r1'}); }`,
   };
   const backend=withTypeScript({readFile:async(path:string)=>{if(!(path in files))throw new Error('missing');return files[path];}} as unknown as Transport);
   const checked=await backend.check('/project/flow.ts',{});

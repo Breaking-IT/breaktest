@@ -22,7 +22,7 @@ function resolve(from: string, relative: string): string {
   }
   return out.join("/");
 }
-/** A warning for each request whose literal `id` (or old `rec`) an earlier request call site already has; it
+/** A warning for each request whose literal `id` an earlier request call site already has; it
  *  names both places. A call in a loop or a shared function is one site, so the unexpanded outline is read. */
 export function duplicateIds(
   outline: OutlineNode[],

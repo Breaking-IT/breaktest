@@ -4,7 +4,7 @@
 //! thread's pool for the length of one read: only one connection on a thread is being read at
 //! any instant, so a few buffers serve every connection. TLS sessions retain their own internal
 //! buffers. The HTTP parser keeps bytes of its own
-//! only while a response head is split across reads, and a body only when a step asked for it.
+//! only while a response head is split across reads, and a body only when a request asked for it.
 
 use http::{HeaderMap, HeaderName, HeaderValue};
 use rustls::pki_types::ServerName;
@@ -303,21 +303,6 @@ impl LeanConn {
                 });
             }
         }
-    }
-
-    /// Whether TLS negotiated HTTP/2 (ALPN `h2`).
-    pub fn alpn_h2(&self) -> bool {
-        self.tls
-            .as_ref()
-            .is_some_and(|tls| tls.alpn_protocol() == Some(b"h2"))
-    }
-
-    pub fn peer_certificates(&self) -> Vec<rustls::pki_types::CertificateDer<'static>> {
-        self.tls
-            .as_ref()
-            .and_then(|tls| tls.peer_certificates())
-            .map(|c| c.to_vec())
-            .unwrap_or_default()
     }
 
     /// Writes `data` (encrypted when this is TLS). Returns the bytes on the wire.

@@ -141,7 +141,6 @@ fn schema_describes_the_plan() {
         "overrides",
         "onError",
         "id",
-        "rec",
         "forEach",
     ] {
         assert!(text.contains(key), "schema lacks {key}");
@@ -457,13 +456,13 @@ fn id_plan(second: Value) -> Value {
     ]}}})
 }
 
-/// A request's `id` and its old spelling `rec` mean the same: both link to the recording.
+/// A request's `id` links it to its recording.
 #[test]
-fn rec_is_still_read_as_the_id_of_a_request() {
+fn the_id_of_a_request_links_it_to_its_recording() {
     let at = Path::new("/tmp/ids-plan.json");
     let loaded = from_json(
         at,
-        &id_plan(json!({"url": "http://localhost/b", "rec": "second"})),
+        &id_plan(json!({"url": "http://localhost/b", "id": "second"})),
     );
     assert!(
         loaded.diagnostics.iter().all(|d| d.code == "no-tests"),
@@ -477,13 +476,12 @@ fn rec_is_still_read_as_the_id_of_a_request() {
         value["flows"]["main"]["steps"][1]["request"]["id"],
         "second"
     );
-    // Both on one request is an error, not a silent pick.
-    let both = from_json(
+    // The old spelling `rec` is no longer read.
+    let old = from_json(
         at,
-        &id_plan(json!({"url": "http://localhost/b", "id": "second", "rec": "x"})),
+        &id_plan(json!({"url": "http://localhost/b", "rec": "second"})),
     );
-    assert!(both.has_errors(), "{:?}", both.diagnostics);
-    // The id is checked like the old rec was.
+    assert!(old.has_errors(), "{:?}", old.diagnostics);
     let bad = from_json(
         at,
         &id_plan(json!({"url": "http://localhost/b", "id": "not an id"})),
@@ -501,7 +499,7 @@ fn rec_is_still_read_as_the_id_of_a_request() {
 fn two_requests_with_one_id_are_a_warning_naming_both() {
     let loaded = from_json(
         Path::new("/tmp/ids-plan.json"),
-        &id_plan(json!({"url": "http://localhost/b", "rec": "first"})),
+        &id_plan(json!({"url": "http://localhost/b", "id": "first"})),
     );
     let duplicates: Vec<_> = loaded
         .diagnostics

@@ -24,7 +24,7 @@ impl Drop for Folder {
 #[test]
 fn emitted_large_recording_prepares_resolves_and_preserves_workload() {
     let requests: Vec<Value> = (0..300)
-        .map(|i| json!({"request": {"path": format!("/item/{i}"), "rec": format!("r{i}"), "assert": [{"status": 200}]}}))
+        .map(|i| json!({"request": {"path": format!("/item/{i}"), "id": format!("r{i}"), "assert": [{"status": 200}]}}))
         .collect();
     let source = json!({
         "version": 3,

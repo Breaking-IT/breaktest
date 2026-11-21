@@ -151,7 +151,7 @@ mod tests {
             &plan,
             flow(&[
                 "vu.get('http://localhost/a', { id: 'ka1' })",
-                "vu.get('http://localhost/b', { rec: 'kb2' })",
+                "vu.get('http://localhost/b', { id: 'kb2' })",
             ]),
         )
         .unwrap();
@@ -223,7 +223,7 @@ mod tests {
         // Unsaved: the second request is deleted and the first one copied with its id.
         let edited = flow(&[
             "vu.get('http://localhost/a', { id: 'ka1' })",
-            "vu.get('http://localhost/c', { rec: 'ka1' })",
+            "vu.get('http://localhost/c', { id: 'ka1' })",
             "vu.get('http://localhost/d', { id: 'kd4' })",
         ]);
         let unsaved = recorded_status(path.clone(), HashMap::from([(path.clone(), edited)]));
@@ -262,13 +262,13 @@ mod tests {
     }
 
     #[test]
-    fn a_typescript_project_names_its_recordings_by_id_or_the_old_rec() {
+    fn a_typescript_project_names_its_recordings_by_id() {
         let dir =
             std::env::temp_dir().join(format!("bt-studio-recorded-ts-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let plan = dir.join("breaktest.config.ts");
-        std::fs::write(&plan, "import {flow} from 'breaktest';\nexport default flow({}, async (vu) => {\n    await vu.get('/a', { id: 'ka1', json: { id: 'not-a-recording' } });\n    await vu.get('/b', { rec: 'kb2' });\n});\n").unwrap();
+        std::fs::write(&plan, "import {flow} from 'breaktest';\nexport default flow({}, async (vu) => {\n    await vu.get('/a', { id: 'ka1', json: { id: 'not-a-recording' } });\n    await vu.get('/b', { id: 'kb2' });\n});\n").unwrap();
         let recording = |id: &str| recorded::Recording {
             version: recorded::VERSION,
             id: id.into(),

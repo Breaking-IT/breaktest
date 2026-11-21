@@ -151,6 +151,7 @@ fn a_run_arrives_complete_in_breaktest_db() {
     let summary = bt_engine::run(
         program,
         &Options {
+            run_details: false,
             test: Some("test".into()),
             workers: Some(3),
             insecure: false,

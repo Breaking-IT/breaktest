@@ -211,7 +211,7 @@ impl<'p> User<'p> {
             script: (!program.scripts.is_empty()).then(Box::default),
             scripts,
             me: std::rc::Weak::new(),
-            background: program.background.then(|| Box::new(Backgrounds::new())),
+            background: program.has_flows().then(|| Box::new(Backgrounds::new())),
             js_vu: RefCell::new(None),
             js_names: RefCell::new(Default::default()),
             js_background_keys: RefCell::new(Default::default()),
@@ -225,6 +225,7 @@ impl<'p> User<'p> {
             user: self.id,
             iteration: self.iteration.get(),
             verbose: self.verbose,
+            info_log: self.program.info_log,
             client: Some(&self.client),
             state: self.script.as_deref(),
         }

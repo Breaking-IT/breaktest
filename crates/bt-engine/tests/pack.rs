@@ -68,6 +68,7 @@ fn write(dir: &Path, name: &str, contents: impl AsRef<[u8]>) {
 
 fn options() -> Options {
     Options {
+        run_details: false,
         test: None,
         workers: Some(1),
         insecure: false,

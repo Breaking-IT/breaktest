@@ -31,6 +31,7 @@ fn only_a_validation_run_that_prints_events_takes_variable_snapshots() {
         ),
     );
     let options = |validate: bool, events: bool| Options {
+        run_details: false,
         test: Some("test".into()),
         workers: Some(1),
         insecure: false,

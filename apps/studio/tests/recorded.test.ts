@@ -77,7 +77,7 @@ export const main = flow({ name: "Main" }, async (vu) => {
     await vu.transaction("Home", async () => {
         // the home page
         await vu.get("/home", { id: "k1f3", check: { status: 200 } }); // recorded
-        await vu.get("/api", { rec: "m2a7" });
+        await vu.get("/api", { id: "m2a7" });
     });
     await vu.get("/last");
 });
@@ -107,7 +107,7 @@ test('the ids of a file are known, and shared ids can be given up', () => {
   assert.match(kept, /await vu\.get\("\/last", \{\s*\}\);/);
   assert.deepEqual(requestIds(dropRequestId(pasted, 'k1f3', false)), ['m2a7']);
   // The old spelling is given up too, and other properties stay as they were written.
-  assert.equal(dropRequestId(plan, 'm2a7', false), plan.replace('vu.get("/api", { rec: "m2a7" })', 'vu.get("/api", { })'));
+  assert.equal(dropRequestId(plan, 'm2a7', false), plan.replace('vu.get("/api", { id: "m2a7" })', 'vu.get("/api", { })'));
   assert.equal(dropRequestId(plan, 'k1f3', false), plan.replace('{ id: "k1f3", check', '{ check'));
   // Nothing to do: the text is handed back untouched.
   assert.equal(dropRequestId(plan, 'k1f3', true), plan);

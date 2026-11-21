@@ -214,7 +214,7 @@ as it is. Options:
 | Option | |
 |---|---|
 | `name` | the name in the results |
-| `id` | a stable identity, unique in the project (letters, digits, `-`, `_`, at most 32): links the request to `recorded/<id>.json` and lets tools find it. It never changes what is sent. `rec` is its old name |
+| `id` | a stable identity, unique in the project (letters, digits, `-`, `_`, at most 32): links the request to `recorded/<id>.json` and lets tools find it. It never changes what is sent |
 | `headers`, `query` | objects; a value that is `undefined` fails the request with an error naming it |
 | `json`, `body` | `json: {...}`; or `body` a string, `{ form }`, `{ json }`, `{ file }`, `{ multipart: { fields, files } }` |
 | `extract` | values taken from the response, see below |

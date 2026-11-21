@@ -325,6 +325,12 @@ impl Overrides {
 }
 
 impl Program {
+    /// Whether the plan has a flow. Any flow can use `vu.background` and `vu.retry`, so
+    /// then users carry background branches and results carry their retry attempt.
+    pub fn has_flows(&self) -> bool {
+        !self.flows.is_empty()
+    }
+
     /// Applies `--users`, `--ramp-up`, `--duration` and `--rate` to `test`, the test that will
     /// run; other tests stay as they are. `--duration` replaces the test's duration. A closed
     /// workload given users or ramp-up gets one stage of that many users; an open one given a

@@ -787,8 +787,8 @@ fn apply(
             proxy.url = format!("{scheme}://{}", host.trim_end_matches('/'));
             if let Some(credentials) = credentials {
                 let (u, p) = credentials.split_once(':').unwrap_or((credentials, ""));
-                proxy.username = Some(percent_decode(u));
-                proxy.password = Some(percent_decode(p));
+                proxy.username = Some(crate::percent::decode_component(u));
+                proxy.password = Some(crate::percent::decode_component(p));
             }
         }
         "proxy-user" => {
@@ -862,28 +862,6 @@ fn apply(
         other if LONG_WITH_VALUE.contains(&other) => notes.push(format!("`--{other} {value}` is left out")),
         other => notes.push(format!("`{}{other}` is not known and is left out", if other.starts_with('-') { "" } else { "--" })),
     }
-}
-
-fn percent_decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let Ok(byte) = u8::from_str_radix(
-                std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("zz"),
-                16,
-            )
-        {
-            out.push(byte);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn with_scheme(url: &str) -> String {

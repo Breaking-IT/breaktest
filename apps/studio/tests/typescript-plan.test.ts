@@ -4,7 +4,7 @@ import { typescriptOutline, editTypeScriptProperty, replaceTypeScriptNode, moveT
 const source = `import { flow } from "breaktest";
 export default flow({name: "Recorded"}, async vu => {
   // First request comment
-  await vu.get("/one", { name: "One", rec: "r1", after(response, sample) { sample.fail("bad"); } });
+  await vu.get("/one", { name: "One", id: "r1", after(response, sample) { sample.fail("bad"); } });
   await vu.parallel([
     () => vu.get("/two", {name: "Two"}),
     async () => { await vu.get("/three", {name: "Three"}); }
@@ -23,7 +23,7 @@ test("structured TypeScript outline preserves after/parallel and unsupported cod
 test("property edit preserves surrounding comments and rejects stale/unsafe edits", () => {
   const node=typescriptOutline(source).outline[0].children[0];
   const next=editTypeScriptProperty(source,source,node,"name",'"Renamed"');
-  assert.ok(next.includes('// First request comment')); assert.ok(next.includes('rec: "r1"'));
+  assert.ok(next.includes('// First request comment')); assert.ok(next.includes('id: "r1"'));
   assert.ok(next.includes('sample.fail("bad")'));
   assert.throws(()=>editTypeScriptProperty(source+'\n',source,node,"name",'"New"'),/changed/);
   const spread=source.replace('name: "One",','...options, name: "One",');
@@ -38,12 +38,12 @@ test("after code edits and same-line calls use independent spans", () => {
   assert.notDeepEqual(nodes[0].path,nodes[1].path);
 });
 test("substantial recording reorders sibling requests without losing comments or IDs", () => {
-  const recording='export default flow({name:"Large"}, async vu => {\n'+Array.from({length:300},(_,i)=>`// Request ${i}\nawait vu.get("/${i}", {name:"Request ${i}", rec:"r${i}"});`).join('\n')+'\n});';
+  const recording='export default flow({name:"Large"}, async vu => {\n'+Array.from({length:300},(_,i)=>`// Request ${i}\nawait vu.get("/${i}", {name:"Request ${i}", id:"r${i}"});`).join('\n')+'\n});';
   const nodes=typescriptOutline(recording).outline[0].children;
   assert.equal(nodes.length,300);
   const moved=moveTypeScriptStatement(recording,recording,nodes[0],nodes[299],"after");
   assert.equal(typescriptOutline(moved).outline[0].children.length,300);
-  assert.ok(moved.indexOf('rec:"r299"') < moved.indexOf('rec:"r0"'));
+  assert.ok(moved.indexOf('id:"r299"') < moved.indexOf('id:"r0"'));
   assert.ok(moved.includes('// Request 0'));
 });
 

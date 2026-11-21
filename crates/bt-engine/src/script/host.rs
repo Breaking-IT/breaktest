@@ -214,9 +214,8 @@ pub(super) fn log_callback(
 ) {
     let host = host(scope);
     let level = args.get(0).int32_value(scope).unwrap_or(1);
-    static STUDIO_INFO: std::sync::LazyLock<bool> =
-        std::sync::LazyLock::new(|| std::env::var("BT_STUDIO_INFO_LOG").as_deref() == Ok("1"));
-    if level >= 2 || call(&host).verbose || (level == 1 && *STUDIO_INFO) {
+    let call = call(&host);
+    if level >= 2 || call.verbose || (level == 1 && call.info_log) {
         let label = ["debug", "info", "warn", "error"][level.clamp(0, 3) as usize];
         eprintln!("[{label}] {}", arg(scope, &args, 1));
     }

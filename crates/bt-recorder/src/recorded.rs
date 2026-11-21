@@ -1,5 +1,5 @@
 //! The store of recordings: for every request made from a recording, what was sent and what
-//! came back when it was recorded, kept beside the plan and found by the request's `rec` id.
+//! came back when it was recorded, kept beside the plan and found by the request's `id`.
 //! The format is described in `docs/RECORDED-STORE.md`. The engine never reads the store.
 
 use serde::{Deserialize, Serialize};

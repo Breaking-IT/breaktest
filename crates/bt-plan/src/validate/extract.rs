@@ -24,14 +24,6 @@ impl Checker<'_> {
             1 => {}
             _ => self.error(file, here, "extract-source", format!("an extractor takes one source; found {}", given.join(", "))),
         }
-        if e.from.is_some() && e.source.is_some() {
-            self.error(
-                file,
-                &at(here, &["source"]),
-                "extract-from",
-                "give `from` or the older `source`, not both",
-            );
-        }
         self.input(file, &at(here, &["from"]), e.from.as_ref());
         let input = e.input();
         let structured = [

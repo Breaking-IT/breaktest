@@ -1,5 +1,5 @@
 //! External TypeScript editor support for a BreakTest project.
-use crate::typescript::{VARS_MARKER, VARS_MARKER_OLD, vars_declaration_of};
+use crate::typescript::{VARS_MARKER, vars_declaration_of};
 use std::{
     fs,
     io::{ErrorKind, Write},
@@ -85,9 +85,7 @@ fn install(path: &Path, content: &str) -> std::io::Result<bool> {
                 return Ok(serde_json::from_str::<serde_json::Value>(&existing).ok()
                     != serde_json::from_str(CONFIG).ok());
             }
-            if name != "vars.d.ts"
-                || !(existing.starts_with(VARS_MARKER) || existing.starts_with(VARS_MARKER_OLD))
-            {
+            if name != "vars.d.ts" || !existing.starts_with(VARS_MARKER) {
                 return Err(std::io::Error::other(
                     "existing declaration differs; kept the original",
                 ));

@@ -79,7 +79,7 @@ async fn server(names: &[&str], reject_shared: bool, reject_dedicated: bool) -> 
     }
 }
 
-fn client(server: &Server, insecure: bool, limit: Option<usize>) -> Client {
+fn client(server: &Server, insecure: bool) -> Client {
     let mut tls = Tls::new(Versions::Http2, insecure, None).unwrap();
     if !insecure {
         // Trust only this fixture's certificate, exercising the production WebPKI verifier.
@@ -103,7 +103,6 @@ fn client(server: &Server, insecure: bool, limit: Option<usize>) -> Client {
             .into_iter()
             .map(|name| (name.to_owned(), "127.0.0.1".parse().unwrap()))
             .collect(),
-        max_connections_per_host: limit,
         ..Default::default()
     };
     let client = Client::new(
@@ -143,46 +142,44 @@ fn run(future: impl Future<Output = ()>) {
 }
 
 #[test]
-fn coalesces_verified_names_with_and_without_connection_limits_or_capture() {
+fn coalesces_verified_names_with_and_without_capture() {
     run(async {
-        for limit in [None, Some(2)] {
-            for capture in [false, true] {
-                let server = server(&["a.test", "b.test"], false, false).await;
-                let client = client(&server, false, limit);
-                client.capture.set(capture);
-                let first = client
-                    .send(&mut request(&server, "a.test"), BodyMode::Keep, false)
+        for capture in [false, true] {
+            let server = server(&["a.test", "b.test"], false, false).await;
+            let client = client(&server, false);
+            client.capture.set(capture);
+            let first = client
+                .send(&mut request(&server, "a.test"), BodyMode::Keep, false)
+                .await
+                .unwrap();
+            for host in ["b.test", "b.test", "a.test"] {
+                let response = client
+                    .send(&mut request(&server, host), BodyMode::Keep, false)
                     .await
                     .unwrap();
-                for host in ["b.test", "b.test", "a.test"] {
-                    let response = client
-                        .send(&mut request(&server, host), BodyMode::Keep, false)
-                        .await
-                        .unwrap();
-                    assert_eq!(response.status, 200);
-                    assert!(response.connect.is_none());
-                    if capture {
-                        let stats = response.stats.unwrap();
-                        assert!(stats.reused);
-                        assert!(stats.connection.ssl_ms.is_none());
-                        assert_eq!(
-                            stats.connection.source,
-                            first.stats.as_ref().unwrap().connection.source
-                        );
-                    }
+                assert_eq!(response.status, 200);
+                assert!(response.connect.is_none());
+                if capture {
+                    let stats = response.stats.unwrap();
+                    assert!(stats.reused);
+                    assert!(stats.connection.ssl_ms.is_none());
+                    assert_eq!(
+                        stats.connection.source,
+                        first.stats.as_ref().unwrap().connection.source
+                    );
                 }
-                assert_eq!(server.connections.load(Ordering::SeqCst), 1);
-                assert_eq!(
-                    server
-                        .seen
-                        .lock()
-                        .unwrap()
-                        .iter()
-                        .map(|r| r.1.as_str())
-                        .collect::<Vec<_>>(),
-                    ["a.test", "b.test", "b.test", "a.test"]
-                );
             }
+            assert_eq!(server.connections.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                server
+                    .seen
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r.1.as_str())
+                    .collect::<Vec<_>>(),
+                ["a.test", "b.test", "b.test", "a.test"]
+            );
         }
     });
 }
@@ -192,7 +189,7 @@ fn certificate_mismatch_never_coalesces_even_in_insecure_mode() {
     run(async {
         for insecure in [false, true] {
             let server = server(&["a.test"], false, false).await;
-            let client = client(&server, insecure, None);
+            let client = client(&server, insecure);
             client
                 .send(&mut request(&server, "a.test"), BodyMode::Keep, false)
                 .await
@@ -214,43 +211,41 @@ fn certificate_mismatch_never_coalesces_even_in_insecure_mode() {
 fn misdirected_post_retries_once_then_keeps_a_dedicated_connection() {
     run(async {
         for reject_dedicated in [false, true] {
-            for limit in [None, Some(2)] {
-                let server = server(&["a.test", "b.test", "c.test"], true, reject_dedicated).await;
-                let client = client(&server, false, limit);
-                let first = client
-                    .send(&mut request(&server, "a.test"), BodyMode::Keep, false)
-                    .await
-                    .unwrap();
-                let mut post = request(&server, "b.test");
-                post.method = Method::POST;
-                post.body = Bytes::from_static(b"payload to replay");
-                let response = client.send(&mut post, BodyMode::Keep, false).await.unwrap();
-                assert_eq!(response.status, if reject_dedicated { 421 } else { 200 });
-                let stats = response.stats.unwrap();
-                assert!(!stats.reused);
-                assert!(stats.connection.ssl_ms.is_some());
-                assert_ne!(
-                    stats.connection.source,
-                    first.stats.unwrap().connection.source
-                );
-                let subsequent = client.send(&mut post, BodyMode::Keep, false).await.unwrap();
-                assert!(subsequent.stats.unwrap().reused);
-                client
-                    .send(&mut request(&server, "a.test"), BodyMode::Keep, false)
-                    .await
-                    .unwrap();
-                assert_eq!(server.connections.load(Ordering::SeqCst), 2);
-                let seen = server.seen.lock().unwrap();
+            let server = server(&["a.test", "b.test", "c.test"], true, reject_dedicated).await;
+            let client = client(&server, false);
+            let first = client
+                .send(&mut request(&server, "a.test"), BodyMode::Keep, false)
+                .await
+                .unwrap();
+            let mut post = request(&server, "b.test");
+            post.method = Method::POST;
+            post.body = Bytes::from_static(b"payload to replay");
+            let response = client.send(&mut post, BodyMode::Keep, false).await.unwrap();
+            assert_eq!(response.status, if reject_dedicated { 421 } else { 200 });
+            let stats = response.stats.unwrap();
+            assert!(!stats.reused);
+            assert!(stats.connection.ssl_ms.is_some());
+            assert_ne!(
+                stats.connection.source,
+                first.stats.unwrap().connection.source
+            );
+            let subsequent = client.send(&mut post, BodyMode::Keep, false).await.unwrap();
+            assert!(subsequent.stats.unwrap().reused);
+            client
+                .send(&mut request(&server, "a.test"), BodyMode::Keep, false)
+                .await
+                .unwrap();
+            assert_eq!(server.connections.load(Ordering::SeqCst), 2);
+            let seen = server.seen.lock().unwrap();
+            assert_eq!(
+                seen.iter().map(|r| r.0).collect::<Vec<_>>(),
+                [0, 0, 1, 1, 0]
+            );
+            for entry in &seen[1..4] {
                 assert_eq!(
-                    seen.iter().map(|r| r.0).collect::<Vec<_>>(),
-                    [0, 0, 1, 1, 0]
+                    (&*entry.1, &*entry.2, entry.3.as_ref()),
+                    ("b.test", "POST", b"payload to replay".as_slice())
                 );
-                for entry in &seen[1..4] {
-                    assert_eq!(
-                        (&*entry.1, &*entry.2, entry.3.as_ref()),
-                        ("b.test", "POST", b"payload to replay".as_slice())
-                    );
-                }
             }
         }
     });
@@ -260,7 +255,7 @@ fn misdirected_post_retries_once_then_keeps_a_dedicated_connection() {
 fn route_and_destination_mismatches_do_not_share_connections() {
     run(async {
         let server = server(&["a.test", "b.test"], false, false).await;
-        let client = client(&server, false, None);
+        let client = client(&server, false);
         client
             .send(&mut request(&server, "a.test"), BodyMode::Keep, false)
             .await
@@ -320,7 +315,7 @@ fn route_and_destination_mismatches_do_not_share_connections() {
 fn certificate_check_requires_trust_and_handles_wildcards() {
     run(async {
         let server = server(&["*.example.test"], false, false).await;
-        let trusted = client(&server, false, None);
+        let trusted = client(&server, false);
         let authority = H2Authority {
             host: "a.test".into(),
             certificates: server.certificates.clone(),
@@ -338,7 +333,7 @@ fn certificate_check_requires_trust_and_handles_wildcards() {
 fn parallel_origins_share_a_warmed_connection_and_reset_starts_fresh() {
     run(async {
         let server = server(&["a.test", "b.test", "c.test"], false, false).await;
-        let client = client(&server, false, Some(2));
+        let client = client(&server, false);
         client
             .send(&mut request(&server, "a.test"), BodyMode::Keep, false)
             .await
@@ -377,7 +372,7 @@ fn parallel_origins_share_a_warmed_connection_and_reset_starts_fresh() {
 fn proxy_and_client_certificate_connections_are_not_coalesced() {
     run(async {
         let server = server(&["a.test", "b.test"], false, false).await;
-        let mut client = client(&server, false, None);
+        let mut client = client(&server, false);
         client
             .send(&mut request(&server, "a.test"), BodyMode::Keep, false)
             .await

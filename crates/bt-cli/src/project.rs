@@ -93,10 +93,9 @@ pub fn typecheck(path: &Path) -> Result<(), String> {
         .unwrap_or(Path::new("."));
     // The generated declaration of the project's variables follows its code.
     let vars = root.join("vars.d.ts");
-    if std::fs::read_to_string(&vars).is_ok_and(|text| {
-        text.starts_with(bt_plan::typescript::VARS_MARKER)
-            || text.starts_with(bt_plan::typescript::VARS_MARKER_OLD)
-    }) {
+    if std::fs::read_to_string(&vars)
+        .is_ok_and(|text| text.starts_with(bt_plan::typescript::VARS_MARKER))
+    {
         let text = bt_plan::typescript::vars_declaration_of(root);
         if std::fs::read_to_string(&vars).ok().as_deref() != Some(text.as_str()) {
             std::fs::write(&vars, text).map_err(|e| format!("{}: {e}", vars.display()))?;

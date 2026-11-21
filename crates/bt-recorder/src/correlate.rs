@@ -481,27 +481,6 @@ pub fn sample_values(rule: &Rule, sample: &str) -> Vec<String> {
     rule_values(rule, &exchange, sample, json.as_ref())
 }
 
-pub fn url_decode(value: &str) -> String {
-    let bytes = value.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let Some(byte) = std::str::from_utf8(&bytes[i + 1..i + 3])
-                .ok()
-                .and_then(|h| u8::from_str_radix(h, 16).ok())
-        {
-            out.push(byte);
-            i += 3;
-            continue;
-        }
-        out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 pub fn unescape_html(value: &str) -> String {
     if !value.contains('&') {
         return value.to_owned();
@@ -555,7 +534,10 @@ fn forms(value: &str, variable: &str, context: Context) -> Vec<(String, String)>
             out.push((literal, template));
         }
     };
-    add(url_decode(value), format!("${{urlDecode({plain})}}"));
+    add(
+        crate::percent::decode_form(value),
+        format!("${{urlDecode({plain})}}"),
+    );
     add(unescape_html(value), format!("${{unescapeHtml({plain})}}"));
     if context == Context::Raw {
         add(
@@ -786,7 +768,11 @@ impl TokenIndex {
         let mut tokens: HashMap<String, Vec<usize>> = HashMap::new();
         for (i, exchange) in exchanges.iter().enumerate() {
             for (_, text) in &exchange.request {
-                for form in [text.clone(), url_decode(text), unescape_html(text)] {
+                for form in [
+                    text.clone(),
+                    crate::percent::decode_form(text),
+                    unescape_html(text),
+                ] {
                     for token in form
                         .split(DELIMITERS)
                         .filter(|t| t.len() >= MIN_VALUE_LENGTH)

@@ -1572,12 +1572,18 @@ fn execute(
         eprintln!("the project has errors; nothing was run");
         return ExitCode::FAILURE;
     }
+    // The Studio configures the `bt` it spawns through the environment; the engine itself
+    // reads none of it.
+    let studio_proxy = std::env::var("BT_STUDIO_PROXY").ok();
+    let studio_run_details = std::env::var_os("BT_STUDIO_RUN_DETAILS").is_some();
+    let studio_info_log = std::env::var("BT_STUDIO_INFO_LOG").as_deref() == Ok("1");
     let program = match bt_engine::compile_for(
         &loaded,
         &bt_engine::Target {
             test: target.test.as_deref(),
             profile: target.profile.as_deref(),
             validate,
+            proxy: studio_proxy.as_deref(),
         },
     ) {
         Ok(mut program) => {
@@ -1615,6 +1621,7 @@ fn execute(
                 program.flows.retain(|id, _| unique.contains(id));
             }
             program.think_time = think_time;
+            program.info_log = studio_info_log;
             std::sync::Arc::new(program)
         }
         Err(errors) => {
@@ -1695,6 +1702,7 @@ fn execute(
         events,
         csv: target.csv,
         stop: Some(stop.clone()),
+        run_details: studio_run_details,
     };
     let flow = flow.map(|id| {
         if program.flows.contains_key(&id) {

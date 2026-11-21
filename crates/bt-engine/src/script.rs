@@ -39,6 +39,8 @@ pub struct Call<'a> {
     pub iteration: u64,
     /// Print `log.info` and `log.debug` too (validation runs).
     pub verbose: bool,
+    /// Print `log.info` even when not `verbose`.
+    pub info_log: bool,
     /// The user's HTTP client, for `cookies`.
     pub client: Option<&'a Client>,
     pub state: Option<&'a UserState>,

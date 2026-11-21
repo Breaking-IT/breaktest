@@ -32,6 +32,9 @@ pub struct Program {
     pub params: std::collections::HashMap<String, String>,
     /// Validation runs skip think time, delays and pacing unless this is set.
     pub think_time: bool,
+    /// Print `log.info` of scripts on standard error in every run, not only in validation
+    /// runs and with `--verbose`. The Studio sets it to show them.
+    pub info_log: bool,
     /// Variable name per slot.
     pub vars: Vec<String>,
     pub flows: IndexMap<String, Flow>,
@@ -52,10 +55,6 @@ pub struct Program {
     pub csv_sources: usize,
     /// Number of per-user rate limits, for each user's next turn.
     pub user_turns: usize,
-    /// Whether users drive background branches (`vu.background`): any plan with a flow.
-    pub background: bool,
-    /// Whether failures can end a retry attempt (`vu.retry`): any plan with a flow.
-    pub retry: bool,
     /// Proxy, fixed host addresses, source address and keep-alive.
     pub http: Arc<crate::settings::HttpSettings>,
     /// Credentials by URL prefix, first match wins.
@@ -113,6 +112,8 @@ pub struct Target<'a> {
     pub profile: Option<&'a str>,
     /// A validation run: every flow runs under its own `profile`, or the default one.
     pub validate: bool,
+    /// `http://host:port` of a proxy for plans that name none (the Studio's recorder).
+    pub proxy: Option<&'a str>,
 }
 
 /// What a profile that sets no timeout gets.
@@ -211,6 +212,8 @@ struct Compiler<'a> {
     errors: Vec<String>,
     /// Per-user rate limits handed out so far.
     user_turns: usize,
+    /// The proxy for plans that name none.
+    default_proxy: Option<&'a str>,
 }
 
 /// Compiles a plan that passed `bt check`, to run under the default profile. Use
@@ -282,6 +285,7 @@ pub fn compile_for(loaded: &Loaded, target: &Target) -> Result<Program, Vec<Stri
         scripts: Vec::new(),
         errors: Vec::new(),
         user_turns: 0,
+        default_proxy: target.proxy,
     };
     c.context_for(plan.effective(run_profile, None));
 
@@ -385,8 +389,6 @@ pub fn compile_for(loaded: &Loaded, target: &Target) -> Result<Program, Vec<Stri
             .collect(),
         scripts: c.scripts,
         script_dir: loaded.dir_of(0),
-        background: !flows.is_empty(),
-        retry: !flows.is_empty(),
         flows,
         seed: plan.seed,
         profiles,
@@ -406,6 +408,7 @@ pub fn compile_for(loaded: &Loaded, target: &Target) -> Result<Program, Vec<Stri
         http_version: http.version.unwrap_or(m::HttpVersion::Auto),
         params: Default::default(),
         think_time: false,
+        info_log: false,
         csv_sources: if c.csv_sources == 0 {
             0
         } else {
