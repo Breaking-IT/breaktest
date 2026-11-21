@@ -52,7 +52,9 @@ impl Code {
                 let items = items.iter().map(Code::flat).collect::<Option<Vec<_>>>()?;
                 Some(format!("[{}]", items.join(", ")))
             }
-            Code::Object(members) | Code::Headers(members) if members.is_empty() => Some("{}".into()),
+            Code::Object(members) | Code::Headers(members) if members.is_empty() => {
+                Some("{}".into())
+            }
             Code::Object(members) | Code::Headers(members) => {
                 let members = members
                     .iter()
@@ -69,7 +71,11 @@ impl Code {
         }
     }
     fn key(&self, key: &str) -> String {
-        if matches!(self, Code::Headers(_)) { quote(key) } else { property(key) }
+        if matches!(self, Code::Headers(_)) {
+            quote(key)
+        } else {
+            property(key)
+        }
     }
     /// Printed at `depth` levels of indentation, after `used` characters on its first line.
     fn print(&self, depth: usize, used: usize) -> String {
@@ -84,7 +90,13 @@ impl Code {
             Code::Text(text) => text
                 .lines()
                 .enumerate()
-                .map(|(i, line)| if i == 0 || line.is_empty() { line.to_owned() } else { format!("{close}{line}") })
+                .map(|(i, line)| {
+                    if i == 0 || line.is_empty() {
+                        line.to_owned()
+                    } else {
+                        format!("{close}{line}")
+                    }
+                })
                 .collect::<Vec<_>>()
                 .join("\n"),
             Code::List(items) => {
@@ -100,7 +112,10 @@ impl Code {
                     .map(|(key, value)| match key {
                         Some(key) => {
                             let key = self.key(key);
-                            format!("{inner}{key}: {},\n", value.print(depth + 1, inner.len() + key.len() + 3))
+                            format!(
+                                "{inner}{key}: {},\n",
+                                value.print(depth + 1, inner.len() + key.len() + 3)
+                            )
                         }
                         None => format!("{inner}{},\n", value.print(depth + 1, inner.len() + 1)),
                     })
@@ -113,20 +128,70 @@ impl Code {
 
 fn is_identifier(name: &str) -> bool {
     let mut chars = name.chars();
-    chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$')
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
 }
 fn property(key: &str) -> String {
-    if is_identifier(key) { key.to_owned() } else { quote(key) }
+    if is_identifier(key) {
+        key.to_owned()
+    } else {
+        quote(key)
+    }
 }
 fn quote(s: &str) -> String {
     serde_json::to_string(s).unwrap()
 }
 const RESERVED: &[&str] = &[
-    "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum", "export",
-    "extends", "false", "finally", "for", "function", "if", "import", "in", "instanceof", "new", "null", "return", "super",
-    "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with", "let", "static", "yield", "await",
-    "async", "flow", "defineProject", "vu", "state", "variable", "State", "csv",
+    "break",
+    "case",
+    "catch",
+    "class",
+    "const",
+    "continue",
+    "debugger",
+    "default",
+    "delete",
+    "do",
+    "else",
+    "enum",
+    "export",
+    "extends",
+    "false",
+    "finally",
+    "for",
+    "function",
+    "if",
+    "import",
+    "in",
+    "instanceof",
+    "new",
+    "null",
+    "return",
+    "super",
+    "switch",
+    "this",
+    "throw",
+    "true",
+    "try",
+    "typeof",
+    "var",
+    "void",
+    "while",
+    "with",
+    "let",
+    "static",
+    "yield",
+    "await",
+    "async",
+    "flow",
+    "defineProject",
+    "vu",
+    "state",
+    "variable",
+    "State",
+    "csv",
 ];
 /// `recorded-common` → `recordedCommon`: a name for a constant or function, unique in the file.
 fn symbol(name: &str, fallback: &str, taken: &mut BTreeSet<String>) -> String {
@@ -137,7 +202,13 @@ fn symbol(name: &str, fallback: &str, taken: &mut BTreeSet<String>) -> String {
             if out.is_empty() && c.is_ascii_digit() {
                 out.push('_');
             }
-            out.push(if upper && !out.is_empty() { c.to_ascii_uppercase() } else if out.is_empty() { c.to_ascii_lowercase() } else { c });
+            out.push(if upper && !out.is_empty() {
+                c.to_ascii_uppercase()
+            } else if out.is_empty() {
+                c.to_ascii_lowercase()
+            } else {
+                c
+            });
             upper = false;
         } else {
             upper = true;
@@ -157,7 +228,10 @@ fn symbol(name: &str, fallback: &str, taken: &mut BTreeSet<String>) -> String {
 }
 
 fn variable_name(key: &str) -> bool {
-    !key.is_empty() && key.chars().all(|c| c.is_alphanumeric() || "_.-".contains(c))
+    !key.is_empty()
+        && key
+            .chars()
+            .all(|c| c.is_alphanumeric() || "_.-".contains(c))
 }
 /// The variables in `${name}` of a text.
 fn templates(text: &str, names: &mut BTreeSet<String>) {
@@ -281,7 +355,11 @@ fn line(out: &mut String, depth: usize, text: &str) {
 }
 /// Text for a one-line comment.
 fn one_line(text: &str) -> String {
-    text.split(['\n', '\r']).map(str::trim).filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
+    text.split(['\n', '\r'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 /// `JSR223PostProcessor` as people say it: `JSR223 post-processor`.
 fn element_label(class: &str) -> String {
@@ -308,14 +386,24 @@ fn render(segments: &[Segment]) -> String {
         .map(|segment| match segment {
             Segment::Text(text) => text.clone(),
             Segment::Variable(name) => format!("${{{name}}}"),
-            Segment::Call { name, arguments } => format!("${{{name}({})}}", arguments.iter().map(|a| render(a)).collect::<Vec<_>>().join(", ")),
+            Segment::Call { name, arguments } => format!(
+                "${{{name}({})}}",
+                arguments
+                    .iter()
+                    .map(|a| render(a))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
             Segment::Expression(code) => format!("${{= {code}}}"),
         })
         .collect()
 }
 /// A plan duration (`5s`, `250ms`) in milliseconds.
 fn millis(value: &Value) -> Option<u128> {
-    value.as_str().and_then(|text| bt_plan::duration::parse(text).ok()).map(|d| d.as_millis())
+    value
+        .as_str()
+        .and_then(|text| bt_plan::duration::parse(text).ok())
+        .map(|d| d.as_millis())
 }
 /// A rate such as `120/min` as milliseconds between passes.
 fn gap(rate: &str) -> Option<f64> {
@@ -337,14 +425,32 @@ fn describe(kind: &str, value: &Value) -> (String, String) {
         // empty disabled group that says what it was and why.
         "group" if value["steps"].as_array().is_some_and(Vec::is_empty) => {
             let name = name.unwrap_or("group");
-            (name.split_whitespace().next().unwrap_or("group").to_owned(), name.to_owned())
+            (
+                name.split_whitespace().next().unwrap_or("group").to_owned(),
+                name.to_owned(),
+            )
         }
         "request" => {
-            let target = value.get("url").or(value.get("path")).and_then(Value::as_str).unwrap_or("");
+            let target = value
+                .get("url")
+                .or(value.get("path"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let method = value.get("method").and_then(Value::as_str).unwrap_or("GET");
-            ("request".into(), format!("request {}", name.map(|n| format!("\"{n}\"")).unwrap_or_else(|| format!("{method} {target}"))))
+            (
+                "request".into(),
+                format!(
+                    "request {}",
+                    name.map(|n| format!("\"{n}\""))
+                        .unwrap_or_else(|| format!("{method} {target}"))
+                ),
+            )
         }
-        _ => (kind.to_owned(), name.map(|n| format!("{kind} \"{n}\"")).unwrap_or_else(|| kind.to_owned())),
+        _ => (
+            kind.to_owned(),
+            name.map(|n| format!("{kind} \"{n}\""))
+                .unwrap_or_else(|| kind.to_owned()),
+        ),
     }
 }
 
@@ -358,7 +464,12 @@ impl Emitter<'_> {
     }
     fn note(&self, status: Status, element: &str, reason: &str) {
         let path = self.path.borrow().join(" / ");
-        self.notes.borrow_mut().push(Manual { path, element: element.to_owned(), status, reason: one_line(reason) });
+        self.notes.borrow_mut().push(Manual {
+            path,
+            element: element.to_owned(),
+            status,
+            reason: one_line(reason),
+        });
     }
     /// The comment for a place, with the code it stands for commented out below it; the place
     /// is noted for the report.
@@ -406,7 +517,11 @@ impl Emitter<'_> {
         match bt_plan::template::parse(s) {
             Ok(segments) => Ok(self.segments(&segments)),
             Err(problem) => {
-                self.note(Status::Approximated, "text", &format!("{problem}; it is sent as written"));
+                self.note(
+                    Status::Approximated,
+                    "text",
+                    &format!("{problem}; it is sent as written"),
+                );
                 Ok(quote(s))
             }
         }
@@ -445,7 +560,9 @@ impl Emitter<'_> {
         match segment {
             Segment::Text(text) => quote(text),
             Segment::Variable(name) => self.read(name),
-            Segment::Call { name, arguments } => self.call(name, arguments).unwrap_or_else(|| self.untranslated(&render(std::slice::from_ref(segment)))),
+            Segment::Call { name, arguments } => self
+                .call(name, arguments)
+                .unwrap_or_else(|| self.untranslated(&render(std::slice::from_ref(segment)))),
             Segment::Expression(_) => self.untranslated(&render(std::slice::from_ref(segment))),
         }
     }
@@ -465,21 +582,34 @@ impl Emitter<'_> {
         Some(match (name, arguments.len()) {
             ("uuid", 0) => "crypto.randomUUID()".into(),
             ("random", 2) => match (number(0), number(1)) {
-                (Some(min), Some(max)) if min <= max => format!("String({min} + Math.floor(Math.random() * {}))", max - min + 1),
+                (Some(min), Some(max)) if min <= max => format!(
+                    "String({min} + Math.floor(Math.random() * {}))",
+                    max - min + 1
+                ),
                 _ => {
                     let (min, max) = (argument(0)?, argument(1)?);
-                    format!("String(Math.floor(Number({min}) + Math.random() * (Number({max}) - Number({min}) + 1)))")
+                    format!(
+                        "String(Math.floor(Number({min}) + Math.random() * (Number({max}) - Number({min}) + 1)))"
+                    )
                 }
             },
             ("epochMs", 0) => "String(Date.now())".into(),
             ("time", 0) => "String(Date.now())".into(),
             ("time", 1) if literal(0).as_deref() == Some("") => "String(Date.now())".into(),
-            ("time", 1) if literal(0).as_deref() == Some("/1000") => "String(Math.floor(Date.now() / 1000))".into(),
+            ("time", 1) if literal(0).as_deref() == Some("/1000") => {
+                "String(Math.floor(Date.now() / 1000))".into()
+            }
             ("lower", 1) => format!("String({}).toLowerCase()", argument(0)?),
             ("upper", 1) => format!("String({}).toUpperCase()", argument(0)?),
             ("base64", 1) => format!("btoa({})", argument(0)?),
             ("defined", 1) => format!("String({} !== undefined)", self.read(&literal(0)?)),
-            ("sum", count) if count > 0 => format!("String({})", (0..count).map(|i| argument(i).map(|a| format!("Number({a})"))).collect::<Option<Vec<_>>>()?.join(" + ")),
+            ("sum", count) if count > 0 => format!(
+                "String({})",
+                (0..count)
+                    .map(|i| argument(i).map(|a| format!("Number({a})")))
+                    .collect::<Option<Vec<_>>>()?
+                    .join(" + ")
+            ),
             _ => return None,
         })
     }
@@ -505,7 +635,12 @@ impl Emitter<'_> {
     fn data(&self, v: &Value) -> Result<Code, String> {
         Ok(match v {
             Value::String(s) => Code::Text(self.text(s)?),
-            Value::Array(items) => Code::List(items.iter().map(|item| self.data(item)).collect::<Result<_, _>>()?),
+            Value::Array(items) => Code::List(
+                items
+                    .iter()
+                    .map(|item| self.data(item))
+                    .collect::<Result<_, _>>()?,
+            ),
             Value::Object(fields) => Code::Object(
                 fields
                     .iter()
@@ -521,7 +656,13 @@ impl Emitter<'_> {
 
     /// A plan condition as a TypeScript expression, and whether it needs the `vars` of a plan
     /// script around it. A condition that is neither is written as `false`, with a comment.
-    fn condition(&self, raw: &str, out: &mut String, depth: usize, element: &str) -> (String, bool) {
+    fn condition(
+        &self,
+        raw: &str,
+        out: &mut String,
+        depth: usize,
+        element: &str,
+    ) -> (String, bool) {
         if let Some(expression) = bt_plan::condition::parse(raw) {
             // A function in it that TypeScript does not have makes it a condition to translate.
             let (notes, pending) = (self.notes.borrow().len(), self.pending.borrow().len());
@@ -535,8 +676,21 @@ impl Emitter<'_> {
         if !raw.contains("${") && bt_plan::typescript::parses(raw, true) {
             return (raw.trim().to_owned(), true);
         }
-        let consequence = if element == "while" { "the loop never runs" } else { "the steps below never run" };
-        self.mark(out, depth, Status::Todo, element, &format!("translate the condition `{}`; it is written as false, so {consequence}", one_line(raw)));
+        let consequence = if element == "while" {
+            "the loop never runs"
+        } else {
+            "the steps below never run"
+        };
+        self.mark(
+            out,
+            depth,
+            Status::Todo,
+            element,
+            &format!(
+                "translate the condition `{}`; it is written as false, so {consequence}",
+                one_line(raw)
+            ),
+        );
         ("false".into(), false)
     }
     /// The native condition grammar as TypeScript: `==` compares text, or numbers when one side
@@ -545,7 +699,13 @@ impl Emitter<'_> {
         use bt_plan::condition::Expr;
         let operand = |text: &str| self.text(text).unwrap_or_else(|_| quote(text));
         // A literal is text already.
-        let string = |code: String| if code.starts_with('"') { code } else { format!("String({code})") };
+        let string = |code: String| {
+            if code.starts_with('"') {
+                code
+            } else {
+                format!("String({code})")
+            }
+        };
         match expression {
             Expr::Or(a, b) => format!("({} || {})", self.native(a), self.native(b)),
             Expr::And(a, b) => format!("({} && {})", self.native(a), self.native(b)),
@@ -561,7 +721,10 @@ impl Emitter<'_> {
                 }
             }
             Expr::Bool(text) => {
-                if let Some(name) = text.strip_prefix("${defined(").and_then(|rest| rest.strip_suffix(")}")) {
+                if let Some(name) = text
+                    .strip_prefix("${defined(")
+                    .and_then(|rest| rest.strip_suffix(")}"))
+                {
                     return format!("({} !== undefined)", self.read(name.trim()));
                 }
                 match text.as_str() {
@@ -574,11 +737,22 @@ impl Emitter<'_> {
 
     /// The element a script reference came from, and how to name it in a comment.
     fn script(&self, script: &Value) -> (String, String) {
-        let file = script.get("file").and_then(Value::as_str).unwrap_or_default();
+        let file = script
+            .get("file")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         match self.hints.scripts.get(file) {
             Some(hint) => (
                 hint.element.clone(),
-                format!("the {} \"{}\" ({}, {} line{}) from {}", element_label(&hint.element), hint.name, hint.language, hint.lines, if hint.lines == 1 { "" } else { "s" }, hint.original),
+                format!(
+                    "the {} \"{}\" ({}, {} line{}) from {}",
+                    element_label(&hint.element),
+                    hint.name,
+                    hint.language,
+                    hint.lines,
+                    if hint.lines == 1 { "" } else { "s" },
+                    hint.original
+                ),
             ),
             None => ("script".into(), format!("the script {file}")),
         }
@@ -590,14 +764,36 @@ impl Emitter<'_> {
         let mut members: Vec<(Option<String>, Code)> = Vec::new();
         let mut inlined = Map::new();
         if let Some(sets) = req.remove("useHeaders") {
-            let names = sets.as_array().ok_or("Invalid useHeaders")?.iter().map(|set| set.as_str().map(str::to_owned).ok_or("Invalid header set")).collect::<Result<Vec<_>, _>>()?;
+            let names = sets
+                .as_array()
+                .ok_or("Invalid useHeaders")?
+                .iter()
+                .map(|set| set.as_str().map(str::to_owned).ok_or("Invalid header set"))
+                .collect::<Result<Vec<_>, _>>()?;
             for key in collapse(&names, &self.layers) {
-                match self.header_sets.get(&key).ok_or_else(|| format!("Unknown header set {key}"))? {
+                match self
+                    .header_sets
+                    .get(&key)
+                    .ok_or_else(|| format!("Unknown header set {key}"))?
+                {
                     // A set after an inlined one would change which header wins: inline it too.
-                    Some(constant) if inlined.is_empty() => members.push((None, Code::Text(format!("...{constant}")))),
+                    Some(constant) if inlined.is_empty() => {
+                        members.push((None, Code::Text(format!("...{constant}"))))
+                    }
                     _ => {
-                        for part in self.layers.get(&key).cloned().unwrap_or_else(|| vec![key.clone()]) {
-                            inlined.extend(lowercase(self.headers.and_then(|m| m.get(&part)).and_then(Value::as_object).cloned().unwrap_or_default()));
+                        for part in self
+                            .layers
+                            .get(&key)
+                            .cloned()
+                            .unwrap_or_else(|| vec![key.clone()])
+                        {
+                            inlined.extend(lowercase(
+                                self.headers
+                                    .and_then(|m| m.get(&part))
+                                    .and_then(Value::as_object)
+                                    .cloned()
+                                    .unwrap_or_default(),
+                            ));
                         }
                     }
                 }
@@ -652,7 +848,11 @@ impl Emitter<'_> {
             }
             for key in ["auth", "hosts", "proxy", "sourceAddress", "encoding"] {
                 if let Some(value) = req.remove(key) {
-                    let shown = if key == "auth" { String::new() } else { format!(" `{value}`") };
+                    let shown = if key == "auth" {
+                        String::new()
+                    } else {
+                        format!(" `{value}`")
+                    };
                     prelude.push(Pre::Note(self.flag(Status::LeftOut, &format!("request option {key}"), &format!("the request option `{key}`{shown}: a TypeScript request does not take it; set it on the profile"), None)));
                 }
             }
@@ -663,8 +863,14 @@ impl Emitter<'_> {
         if !after_code.is_empty() {
             req.insert("response".into(), Value::String("keep".into()));
         }
-        let method = req.remove("method").and_then(|m| m.as_str().map(str::to_owned)).unwrap_or_else(|| "GET".into());
-        let url = req.remove("url").or_else(|| req.remove("path")).ok_or("Request has no URL/path")?;
+        let method = req
+            .remove("method")
+            .and_then(|m| m.as_str().map(str::to_owned))
+            .unwrap_or_else(|| "GET".into());
+        let url = req
+            .remove("url")
+            .or_else(|| req.remove("path"))
+            .ok_or("Request has no URL/path")?;
         // The deprecated `rec` is written as `id`.
         if let Some(rec) = req.remove("rec") {
             req.entry("id").or_insert(rec);
@@ -680,7 +886,9 @@ impl Emitter<'_> {
             options.push((Some("headers".into()), headers));
         }
         match req.remove("body") {
-            Some(Value::Object(body)) if body.len() == 1 && body.contains_key("json") => options.push((Some("json".into()), self.data(&body["json"])?)),
+            Some(Value::Object(body)) if body.len() == 1 && body.contains_key("json") => {
+                options.push((Some("json".into()), self.data(&body["json"])?))
+            }
             Some(body) => options.push((Some("body".into()), self.data(&body)?)),
             None => {}
         }
@@ -695,22 +903,32 @@ impl Emitter<'_> {
         }
         // The engine keeps what is extracted in `vu.vars`, before `after` runs.
         if !after_code.is_empty() {
-            let mut code = format!("after(received, sample) {{\n{INDENT}{VARS}\n{INDENT}let failed = false, message = \"After script marked request failed\";\n{INDENT}{RESPONSE_SHIM}\n{INDENT}try {{\n");
+            let mut code = format!(
+                "after(received, sample) {{\n{INDENT}{VARS}\n{INDENT}let failed = false, message = \"After script marked request failed\";\n{INDENT}{RESPONSE_SHIM}\n{INDENT}try {{\n"
+            );
             for part in after_code.lines() {
                 code.push_str(&format!("{INDENT}{INDENT}{part}\n"));
             }
-            code.push_str(&format!("{INDENT}}} finally {{ if (failed) sample.fail(message); }}\n}}"));
+            code.push_str(&format!(
+                "{INDENT}}} finally {{ if (failed) sample.fail(message); }}\n}}"
+            ));
             options.push((None, Code::Text(code)));
         }
         let verb = method.to_ascii_lowercase();
         let target = self.flat(&url)?;
-        let head = if ["get", "post", "put", "patch", "delete"].contains(&verb.as_str()) && method.chars().all(|c| c.is_ascii_uppercase()) {
+        let head = if ["get", "post", "put", "patch", "delete"].contains(&verb.as_str())
+            && method.chars().all(|c| c.is_ascii_uppercase())
+        {
             format!("vu.{verb}({target}")
         } else {
             format!("vu.request({}, {target}", quote(&method))
         };
         let options = (!options.is_empty()).then_some(Code::Object(options));
-        Ok(Request { head, options, prelude })
+        Ok(Request {
+            head,
+            options,
+            prelude,
+        })
     }
 
     fn steps(&self, steps: &Value, out: &mut String, depth: usize) -> Result<(), String> {
@@ -718,7 +936,11 @@ impl Emitter<'_> {
             let mut code = String::new();
             self.step(step, &mut code, depth)?;
             for comment in self.pending.take() {
-                line(out, depth, &format!("// {}{}", Status::Todo.marker(), one_line(&comment)));
+                line(
+                    out,
+                    depth,
+                    &format!("// {}{}", Status::Todo.marker(), one_line(&comment)),
+                );
             }
             out.push_str(&code);
         }
@@ -727,31 +949,61 @@ impl Emitter<'_> {
 
     fn step(&self, step: &Value, out: &mut String, depth: usize) -> Result<(), String> {
         let map = step.as_object().ok_or("Invalid step")?;
-        let (kind, value) = map.iter().find(|(k, _)| k.as_str() != "enabled").ok_or("Empty step")?;
+        let (kind, value) = map
+            .iter()
+            .find(|(k, _)| k.as_str() != "enabled")
+            .ok_or("Empty step")?;
         if map.get("enabled") == Some(&Value::Bool(false)) {
             let (mut element, mut what) = describe(kind, value);
-            let imported = kind == "group" && value["name"].as_str().is_some_and(|s| s.ends_with(", disabled"));
+            let imported = kind == "group"
+                && value["name"]
+                    .as_str()
+                    .is_some_and(|s| s.ends_with(", disabled"));
             let empty = kind == "group" && value["steps"].as_array().is_some_and(Vec::is_empty);
             if imported {
-                what=value["name"].as_str().unwrap().to_string();
-                element=what.split_whitespace().next().unwrap_or("group").to_string();
+                what = value["name"].as_str().unwrap().to_string();
+                element = what
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("group")
+                    .to_string();
             }
-            self.mark(out, depth, Status::LeftOut, &element, &if empty || imported { what } else { format!("{what}, disabled") });
-            if empty {return Ok(());}
+            self.mark(
+                out,
+                depth,
+                Status::LeftOut,
+                &element,
+                &if empty || imported {
+                    what
+                } else {
+                    format!("{what}, disabled")
+                },
+            );
+            if empty {
+                return Ok(());
+            }
             let mut code = String::new();
             if imported {
-                let steps=value["steps"].as_array().unwrap();
-                if steps.len()>1 {line(&mut code,0,"{");}
-                for child in steps {self.step(child,&mut code,usize::from(steps.len()>1))?;}
-                if steps.len()>1 {line(&mut code,0,"}");}
+                let steps = value["steps"].as_array().unwrap();
+                if steps.len() > 1 {
+                    line(&mut code, 0, "{");
+                }
+                for child in steps {
+                    self.step(child, &mut code, usize::from(steps.len() > 1))?;
+                }
+                if steps.len() > 1 {
+                    line(&mut code, 0, "}");
+                }
             } else {
-                let mut enabled=step.clone();
+                let mut enabled = step.clone();
                 enabled.as_object_mut().unwrap().remove("enabled");
-                self.step(&enabled,&mut code,0)?;
+                self.step(&enabled, &mut code, 0)?;
             }
             if !code.trim().is_empty() {
                 line(out, depth, "{ // bt:off");
-                for part in code.lines() { line(out, depth, &format!("// {part}")); }
+                for part in code.lines() {
+                    line(out, depth, &format!("// {part}"));
+                }
                 line(out, depth, "}");
             }
             return Ok(());
@@ -1021,7 +1273,14 @@ impl Emitter<'_> {
         let name = value["name"].as_str().unwrap_or("transaction");
         // A delay is a pause before the transaction, outside its time.
         if let Some(delay) = value.get("delay") {
-            line(out, depth, &format!("await vu.sleep({});", self.data(delay)?.print(0, depth * 4 + 15)));
+            line(
+                out,
+                depth,
+                &format!(
+                    "await vu.sleep({});",
+                    self.data(delay)?.print(0, depth * 4 + 15)
+                ),
+            );
         }
         // Pacing: the transaction takes at least this long, from its start to the next step.
         let pacing = value.get("pacing").map(|pacing| {
@@ -1029,7 +1288,10 @@ impl Emitter<'_> {
             match (millis(fixed), pacing.get("random")) {
                 (Some(ms), _) => Some((ms.to_string(), format!("{ms}ms"))),
                 (None, Some(range)) => match (millis(&range["min"]), millis(&range["max"])) {
-                    (Some(min), Some(max)) if min <= max => Some((format!("{min} + Math.random() * {}", max - min), format!("{min}ms to {max}ms"))),
+                    (Some(min), Some(max)) if min <= max => Some((
+                        format!("{min} + Math.random() * {}", max - min),
+                        format!("{min}ms to {max}ms"),
+                    )),
                     _ => None,
                 },
                 _ => None,
@@ -1047,13 +1309,37 @@ impl Emitter<'_> {
             }
             None => depth,
         };
-        line(out, inner, &format!("await vu.transaction({}, async () => {{", self.flat(&value["name"])?));
-        self.nested(Some(name), Some(false), || self.steps(&value["steps"], out, inner + 1))?;
+        line(
+            out,
+            inner,
+            &format!(
+                "await vu.transaction({}, async () => {{",
+                self.flat(&value["name"])?
+            ),
+        );
+        self.nested(Some(name), Some(false), || {
+            self.steps(&value["steps"], out, inner + 1)
+        })?;
         line(out, inner, "});");
         if let Some(Some((target, shown))) = pacing {
-            line(out, inner, &format!("// Pacing: \"{}\" takes at least {shown}, from its start to the next step.", one_line(name)));
-            line(out, inner, &format!("const rest = {target} - (Date.now() - started);"));
-            line(out, inner, "if (rest > 0) await vu.sleep(`${Math.round(rest)}ms`);");
+            line(
+                out,
+                inner,
+                &format!(
+                    "// Pacing: \"{}\" takes at least {shown}, from its start to the next step.",
+                    one_line(name)
+                ),
+            );
+            line(
+                out,
+                inner,
+                &format!("const rest = {target} - (Date.now() - started);"),
+            );
+            line(
+                out,
+                inner,
+                "if (rest > 0) await vu.sleep(`${Math.round(rest)}ms`);",
+            );
             line(out, depth, "}");
         }
         Ok(())
@@ -1073,46 +1359,98 @@ impl Emitter<'_> {
         let constant = match known {
             Some(constant) => constant,
             None => {
-                let stem = file.rsplit('/').next().unwrap_or(file).split('.').next().unwrap_or("data");
+                let stem = file
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(file)
+                    .split('.')
+                    .next()
+                    .unwrap_or("data");
                 let constant = self.symbol(&format!("{stem} rows"), "rows");
                 let head = format!("const {constant} = csv({}", quote(file));
-                let options = if options.is_empty() { String::new() } else { format!(", {}", config(&Value::Object(options), &BTreeMap::new()).print(0, head.len() + 2)) };
-                self.declarations.borrow_mut().push(format!("{head}{options});\n"));
+                let options = if options.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        ", {}",
+                        config(&Value::Object(options), &BTreeMap::new()).print(0, head.len() + 2)
+                    )
+                };
+                self.declarations
+                    .borrow_mut()
+                    .push(format!("{head}{options});\n"));
                 self.csv.borrow_mut().insert(key, constant.clone());
                 constant
             }
         };
-        line(out, depth, &format!("Object.assign(vu.vars, {constant}.next(vu));"));
+        line(
+            out,
+            depth,
+            &format!("Object.assign(vu.vars, {constant}.next(vu));"),
+        );
         Ok(())
     }
 
     /// A counter: per user in `vu.state`, which a user keeps between iterations; shared, in the
     /// module.
     fn counter(&self, value: &Value, out: &mut String, depth: usize) -> Result<(), String> {
-        let variable = value["variable"].as_str().ok_or("Invalid counter variable")?;
+        let variable = value["variable"]
+            .as_str()
+            .ok_or("Invalid counter variable")?;
         let start = value["start"].as_i64().unwrap_or(1);
         let step = value["step"].as_i64().unwrap_or(1);
         let max = value["max"].as_i64();
         let per_user = value["perUser"].as_bool().unwrap_or(true);
         let reset = value["resetEachIteration"].as_bool().unwrap_or(false);
         let next = match max {
-            Some(max) => format!("last === undefined || last + {step} > {max} ? {start} : last + {step}"),
+            Some(max) => {
+                format!("last === undefined || last + {step} > {max} ? {start} : last + {step}")
+            }
             None => format!("last === undefined ? {start} : last + {step}"),
         };
         let target = vars_member(variable);
         let shown = padded("String(value)".into(), value.get("format"));
-        let range = max.map(|max| format!(" up to {max}, then from {start} again")).unwrap_or_default();
+        let range = max
+            .map(|max| format!(" up to {max}, then from {start} again"))
+            .unwrap_or_default();
         if per_user {
             let key = quote(&format!("counter {variable} {}", self.site()));
-            line(out, depth, &format!("// Counter \"{variable}\": from {start} by {step}{range}; each user counts on its own{}.", if reset { ", from the start in each iteration" } else { "" }));
+            line(
+                out,
+                depth,
+                &format!(
+                    "// Counter \"{variable}\": from {start} by {step}{range}; each user counts on its own{}.",
+                    if reset {
+                        ", from the start in each iteration"
+                    } else {
+                        ""
+                    }
+                ),
+            );
             line(out, depth, "{");
             if reset {
-                line(out, depth + 1, &format!("const kept = vu.state[{key}] as [number, number] | undefined;"));
-                line(out, depth + 1, "const last = kept && kept[0] === vu.iteration ? kept[1] : undefined;");
+                line(
+                    out,
+                    depth + 1,
+                    &format!("const kept = vu.state[{key}] as [number, number] | undefined;"),
+                );
+                line(
+                    out,
+                    depth + 1,
+                    "const last = kept && kept[0] === vu.iteration ? kept[1] : undefined;",
+                );
                 line(out, depth + 1, &format!("const value = {next};"));
-                line(out, depth + 1, &format!("vu.state[{key}] = [vu.iteration, value];"));
+                line(
+                    out,
+                    depth + 1,
+                    &format!("vu.state[{key}] = [vu.iteration, value];"),
+                );
             } else {
-                line(out, depth + 1, &format!("const last = vu.state[{key}] as number | undefined;"));
+                line(
+                    out,
+                    depth + 1,
+                    &format!("const last = vu.state[{key}] as number | undefined;"),
+                );
                 line(out, depth + 1, &format!("const value = {next};"));
                 line(out, depth + 1, &format!("vu.state[{key}] = value;"));
             }
@@ -1134,7 +1472,9 @@ impl Emitter<'_> {
 
     /// Random, weighted, round-robin and switch controllers: one option each time.
     fn choose(&self, value: &Value, out: &mut String, depth: usize) -> Result<(), String> {
-        let options = value["options"].as_array().ok_or("Invalid choose options")?;
+        let options = value["options"]
+            .as_array()
+            .ok_or("Invalid choose options")?;
         if options.is_empty() {
             return Ok(());
         }
@@ -1145,36 +1485,87 @@ impl Emitter<'_> {
         let mut tests: Vec<String> = (0..count).map(|i| format!("choice === {i}")).collect();
         match by {
             "weight" => {
-                let weights: Vec<f64> = options.iter().map(|o| o["weight"].as_f64().unwrap_or(1.0)).collect();
+                let weights: Vec<f64> = options
+                    .iter()
+                    .map(|o| o["weight"].as_f64().unwrap_or(1.0))
+                    .collect();
                 let total: f64 = weights.iter().sum();
-                line(out, inner, &format!("const draw = Math.random() * {total};"));
+                line(
+                    out,
+                    inner,
+                    &format!("const draw = Math.random() * {total};"),
+                );
                 let mut sum = 0.0;
-                tests = weights.iter().map(|w| { sum += w; format!("draw < {sum}") }).collect();
+                tests = weights
+                    .iter()
+                    .map(|w| {
+                        sum += w;
+                        format!("draw < {sum}")
+                    })
+                    .collect();
             }
             "roundRobin" => {
                 let key = quote(&format!("interleave {}", self.site()));
-                line(out, inner, "// In turn, per user: vu.state keeps the last one.");
-                line(out, inner, &format!("const choice = (((vu.state[{key}] as number | undefined) ?? -1) + 1) % {count};"));
+                line(
+                    out,
+                    inner,
+                    "// In turn, per user: vu.state keeps the last one.",
+                );
+                line(
+                    out,
+                    inner,
+                    &format!(
+                        "const choice = (((vu.state[{key}] as number | undefined) ?? -1) + 1) % {count};"
+                    ),
+                );
                 line(out, inner, &format!("vu.state[{key}] = choice;"));
             }
             "switch" | "value" => {
-                let names = options.iter().map(|o| self.text(o["when"].as_str().unwrap_or_default())).collect::<Result<Vec<_>, _>>()?;
-                line(out, inner, &format!("const value = String({});", self.text(value["value"].as_str().unwrap_or_default())?));
+                let names = options
+                    .iter()
+                    .map(|o| self.text(o["when"].as_str().unwrap_or_default()))
+                    .collect::<Result<Vec<_>, _>>()?;
+                line(
+                    out,
+                    inner,
+                    &format!(
+                        "const value = String({});",
+                        self.text(value["value"].as_str().unwrap_or_default())?
+                    ),
+                );
                 let found = format!("[{}].indexOf(value)", names.join(", "));
                 // JMeter's Switch Controller: a number is the child's index, the first when out of range.
-                let index = if by == "switch" { format!("/^\\d+$/.test(value) ? (Number(value) < {count} ? Number(value) : 0) : {found}") } else { found };
+                let index = if by == "switch" {
+                    format!(
+                        "/^\\d+$/.test(value) ? (Number(value) < {count} ? Number(value) : 0) : {found}"
+                    )
+                } else {
+                    found
+                };
                 match options.iter().position(|o| o["default"] == true) {
                     Some(default) => {
                         line(out, inner, &format!("const found = {index};"));
-                        line(out, inner, &format!("const choice = found < 0 ? {default} : found;"));
+                        line(
+                            out,
+                            inner,
+                            &format!("const choice = found < 0 ? {default} : found;"),
+                        );
                     }
                     None => line(out, inner, &format!("const choice = {index};")),
                 }
             }
-            _ => line(out, inner, &format!("const choice = Math.floor(Math.random() * {count});")),
+            _ => line(
+                out,
+                inner,
+                &format!("const choice = Math.floor(Math.random() * {count});"),
+            ),
         }
         for (i, (option, test)) in options.iter().zip(&tests).enumerate() {
-            line(out, inner, &format!("{}if ({test}) {{", if i == 0 { "" } else { "} else " }));
+            line(
+                out,
+                inner,
+                &format!("{}if ({test}) {{", if i == 0 { "" } else { "} else " }),
+            );
             self.steps(&option["steps"], out, inner + 1)?;
         }
         line(out, inner, "}");
@@ -1185,7 +1576,10 @@ impl Emitter<'_> {
 
 /// `value` padded with zeros to the length of a `000` format.
 fn padded(value: String, format: Option<&Value>) -> String {
-    match format.and_then(Value::as_str).filter(|f| !f.is_empty() && f.chars().all(|c| c == '0')) {
+    match format
+        .and_then(Value::as_str)
+        .filter(|f| !f.is_empty() && f.chars().all(|c| c == '0'))
+    {
         Some(format) => format!("{value}.padStart({}, \"0\")", format.len()),
         None => value,
     }
@@ -1208,7 +1602,11 @@ struct Request {
 impl Request {
     fn call(&self, depth: usize, used: usize) -> String {
         match &self.options {
-            Some(options) => format!("{}, {})", self.head, options.print(0, depth * 4 + used + self.head.len() + 4)),
+            Some(options) => format!(
+                "{}, {})",
+                self.head,
+                options.print(0, depth * 4 + used + self.head.len() + 4)
+            ),
             None => format!("{})", self.head),
         }
     }
@@ -1263,12 +1661,37 @@ fn emit_with(plan: &Value, module: Option<&str>, hints: &Hints) -> Result<Emitte
         }
         taken.insert(export.to_owned());
     }
-    let names: BTreeMap<String, String> = flows.keys().enumerate().map(|(i, key)| (key.clone(), module.map(str::to_owned).unwrap_or_else(|| symbol(key, &format!("flow{i}"), &mut taken)))).collect();
+    let names: BTreeMap<String, String> = flows
+        .keys()
+        .enumerate()
+        .map(|(i, key)| {
+            (
+                key.clone(),
+                module
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| symbol(key, &format!("flow{i}"), &mut taken)),
+            )
+        })
+        .collect();
     let mut emitter = Emitter {
-        header_sets: BTreeMap::new(), layers: BTreeMap::new(), headers, fragments: BTreeMap::new(), shared: &root["shared"]["transactions"],
-        hints, taken: RefCell::new(taken), notes: RefCell::default(), path: RefCell::default(), declarations: RefCell::default(), csv: RefCell::default(),
-        untranslated: RefCell::default(), pending: RefCell::default(), sites: Cell::new(0), loops: Cell::new(0), direct: Cell::new(false),
-        fragment: RefCell::default(), cyclic: cyclic_calls(&root["shared"]["transactions"]),
+        header_sets: BTreeMap::new(),
+        layers: BTreeMap::new(),
+        headers,
+        fragments: BTreeMap::new(),
+        shared: &root["shared"]["transactions"],
+        hints,
+        taken: RefCell::new(taken),
+        notes: RefCell::default(),
+        path: RefCell::default(),
+        declarations: RefCell::default(),
+        csv: RefCell::default(),
+        untranslated: RefCell::default(),
+        pending: RefCell::default(),
+        sites: Cell::new(0),
+        loops: Cell::new(0),
+        direct: Cell::new(false),
+        fragment: RefCell::default(),
+        cyclic: cyclic_calls(&root["shared"]["transactions"]),
     };
     // A header set with a variable in it is written into its requests instead.
     for (key, set) in headers.into_iter().flatten() {
@@ -1281,8 +1704,16 @@ fn emit_with(plan: &Value, module: Option<&str>, hints: &Hints) -> Result<Emitte
     // In the plan's order, a set that builds on another after it.
     let mut constants = String::new();
     let mut order: Vec<&String> = Vec::new();
-    for (key, _) in headers.into_iter().flatten().filter(|(key, _)| emitter.header_sets[*key].is_some()) {
-        for part in emitter.layers.get(key).map_or(std::slice::from_ref(key), Vec::as_slice) {
+    for (key, _) in headers
+        .into_iter()
+        .flatten()
+        .filter(|(key, _)| emitter.header_sets[*key].is_some())
+    {
+        for part in emitter
+            .layers
+            .get(key)
+            .map_or(std::slice::from_ref(key), Vec::as_slice)
+        {
             if !order.contains(&part) {
                 order.push(part);
             }
@@ -1291,13 +1722,31 @@ fn emit_with(plan: &Value, module: Option<&str>, hints: &Hints) -> Result<Emitte
     for key in order {
         let constant = emitter.header_sets[key].clone().unwrap();
         let mut members = Vec::new();
-        if let Some(parent) = emitter.layers.get(key).and_then(|chain| chain.iter().rev().nth(1)) {
-            members.push((None, Code::Text(format!("...{}", emitter.header_sets[parent].as_ref().unwrap()))));
+        if let Some(parent) = emitter
+            .layers
+            .get(key)
+            .and_then(|chain| chain.iter().rev().nth(1))
+        {
+            members.push((
+                None,
+                Code::Text(format!(
+                    "...{}",
+                    emitter.header_sets[parent].as_ref().unwrap()
+                )),
+            ));
         }
-        for (name, value) in lowercase(headers.and_then(|m| m[key].as_object()).cloned().unwrap_or_default()) {
+        for (name, value) in lowercase(
+            headers
+                .and_then(|m| m[key].as_object())
+                .cloned()
+                .unwrap_or_default(),
+        ) {
             members.push((Some(name), emitter.data(&value)?));
         }
-        constants.push_str(&format!("const {constant} = {};\n", Code::Headers(members).print(0, constant.len() + 9)));
+        constants.push_str(&format!(
+            "const {constant} = {};\n",
+            Code::Headers(members).print(0, constant.len() + 9)
+        ));
     }
     for key in transactions.into_iter().flatten().map(|(key, _)| key) {
         let function = emitter.symbol(key, "shared");
@@ -1310,7 +1759,9 @@ fn emit_with(plan: &Value, module: Option<&str>, hints: &Hints) -> Result<Emitte
         let fragment = &emitter.shared[key];
         body.push_str(&format!("\nasync function {function}(vu: VU) {{\n"));
         *emitter.fragment.borrow_mut() = Some(key.clone());
-        emitter.nested(Some(key.as_str()), Some(false), || emitter.steps(&fragment["steps"], &mut body, 1))?;
+        emitter.nested(Some(key.as_str()), Some(false), || {
+            emitter.steps(&fragment["steps"], &mut body, 1)
+        })?;
         *emitter.fragment.borrow_mut() = None;
         body.push_str("}\n");
     }
@@ -1329,18 +1780,29 @@ fn emit_with(plan: &Value, module: Option<&str>, hints: &Hints) -> Result<Emitte
         for (key, lifecycle) in [("setup", setup), ("teardown", teardown)] {
             if let Some(steps) = lifecycle.filter(|v| v.as_array().is_some_and(|a| !a.is_empty())) {
                 let mut code = format!("{key}: async (vu) => {{\n");
-                emitter.nested(Some(format!("{label} {key}").as_str()), Some(false), || emitter.steps(&steps, &mut code, 1))?;
+                emitter.nested(Some(format!("{label} {key}").as_str()), Some(false), || {
+                    emitter.steps(&steps, &mut code, 1)
+                })?;
                 code.push('}');
                 members.push((None, Code::Text(code)));
             }
         }
         let head = format!("export const {} = flow(", names[id]);
-        body.push_str(&format!("\n{head}{}, async (vu) => {{\n", Code::Object(members).print(0, head.len() + 16)));
-        emitter.nested(Some(&label), Some(false), || emitter.steps(&steps, &mut body, 1))?;
+        body.push_str(&format!(
+            "\n{head}{}, async (vu) => {{\n",
+            Code::Object(members).print(0, head.len() + 16)
+        ));
+        emitter.nested(Some(&label), Some(false), || {
+            emitter.steps(&steps, &mut body, 1)
+        })?;
         body.push_str("});\n");
     }
 
-    let mut imports = vec![if module.is_none() { "defineProject, flow" } else { "flow" }];
+    let mut imports = vec![if module.is_none() {
+        "defineProject, flow"
+    } else {
+        "flow"
+    }];
     if !emitter.csv.borrow().is_empty() {
         imports.push("csv");
     }
@@ -1351,7 +1813,15 @@ fn emit_with(plan: &Value, module: Option<&str>, hints: &Hints) -> Result<Emitte
     if !hints.comments.is_empty() {
         out.push('\n');
         for comment in &hints.comments {
-            line(&mut out, 0, &format!("// {}{}", comment.status.marker(), one_line(&comment.reason)));
+            line(
+                &mut out,
+                0,
+                &format!(
+                    "// {}{}",
+                    comment.status.marker(),
+                    one_line(&comment.reason)
+                ),
+            );
         }
     }
     if !constants.is_empty() {
@@ -1363,9 +1833,18 @@ fn emit_with(plan: &Value, module: Option<&str>, hints: &Hints) -> Result<Emitte
         out.push_str(declaration);
     }
     out.push_str(&body);
-    let manual = hints.comments.iter().cloned().chain(emitter.notes.take()).collect();
+    let manual = hints
+        .comments
+        .iter()
+        .cloned()
+        .chain(emitter.notes.take())
+        .collect();
     if module.is_some() {
-        return Ok(Emitted { source: out, manual, flow_names: names });
+        return Ok(Emitted {
+            source: out,
+            manual,
+            flow_names: names,
+        });
     }
     let mut project = root.as_object().cloned().unwrap();
     for key in ["version", "flows", "shared"] {
@@ -1377,8 +1856,15 @@ fn emit_with(plan: &Value, module: Option<&str>, hints: &Hints) -> Result<Emitte
         ordered.insert("name".into(), name);
     }
     ordered.extend(project);
-    out.push_str(&format!("\nexport default defineProject({});\n", config(&Value::Object(ordered), &names).print(0, 29)));
-    Ok(Emitted { source: out, manual, flow_names: names })
+    out.push_str(&format!(
+        "\nexport default defineProject({});\n",
+        config(&Value::Object(ordered), &names).print(0, 29)
+    ));
+    Ok(Emitted {
+        source: out,
+        manual,
+        flow_names: names,
+    })
 }
 
 /// Configuration as data; a `flow:` field names the flow's constant.
@@ -1389,12 +1875,28 @@ fn config(value: &Value, flows: &BTreeMap<String, String>) -> Code {
             fields
                 .iter()
                 .map(|(key, value)| {
-                    let flow = (key == "flow").then(|| value.as_str().and_then(|id| flows.get(id))).flatten();
-                    if matches!(key.as_str(), "setup" | "teardown") && let Some(ids) = value.as_array() {
-                        let refs = ids.iter().map(|id| id.as_str().and_then(|id| flows.get(id)).map(|name| Code::Text(name.clone())).unwrap_or_else(|| config(id, flows))).collect();
+                    let flow = (key == "flow")
+                        .then(|| value.as_str().and_then(|id| flows.get(id)))
+                        .flatten();
+                    if matches!(key.as_str(), "setup" | "teardown")
+                        && let Some(ids) = value.as_array()
+                    {
+                        let refs = ids
+                            .iter()
+                            .map(|id| {
+                                id.as_str()
+                                    .and_then(|id| flows.get(id))
+                                    .map(|name| Code::Text(name.clone()))
+                                    .unwrap_or_else(|| config(id, flows))
+                            })
+                            .collect();
                         return (Some(key.clone()), Code::List(refs));
                     }
-                    (Some(key.clone()), flow.map(|symbol| Code::Text(symbol.clone())).unwrap_or_else(|| config(value, flows)))
+                    (
+                        Some(key.clone()),
+                        flow.map(|symbol| Code::Text(symbol.clone()))
+                            .unwrap_or_else(|| config(value, flows)),
+                    )
                 })
                 .collect(),
         ),
@@ -1404,7 +1906,11 @@ fn config(value: &Value, flows: &BTreeMap<String, String>) -> Code {
 
 /// `vu.vars.name`, or `vu.vars["name"]` for a name that is no identifier.
 fn vars_member(key: &str) -> String {
-    if is_identifier(key) { format!("vu.vars.{key}") } else { format!("vu.vars[{}]", quote(key)) }
+    if is_identifier(key) {
+        format!("vu.vars.{key}")
+    } else {
+        format!("vu.vars[{}]", quote(key))
+    }
 }
 
 /// Header names as they are written: lowercase. Later names win, as they do when sent.
@@ -1422,7 +1928,12 @@ fn header_lists(value: &Value, out: &mut Vec<Vec<String>>) {
     match value {
         Value::Object(fields) => {
             if let Some(sets) = fields.get("useHeaders").and_then(Value::as_array) {
-                out.push(sets.iter().filter_map(Value::as_str).map(str::to_owned).collect());
+                out.push(
+                    sets.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect(),
+                );
             }
             fields.values().for_each(|value| header_lists(value, out));
         }
@@ -1434,24 +1945,53 @@ fn header_lists(value: &Value, out: &mut Vec<Vec<String>>) {
 /// Header sets that build on others: X is written as `{ ...Y, own }` when every request that
 /// names X names Y right before it, after everything Y builds on. The result holds such a set
 /// with the sets it is made of, itself last; a set on its own is not in it.
-fn layers(root: &Value, constants: &BTreeMap<String, Option<String>>) -> BTreeMap<String, Vec<String>> {
+fn layers(
+    root: &Value,
+    constants: &BTreeMap<String, Option<String>>,
+) -> BTreeMap<String, Vec<String>> {
     let mut lists = Vec::new();
     header_lists(&root["flows"], &mut lists);
     header_lists(&root["shared"]["transactions"], &mut lists);
-    let uses = |set: &str| lists.iter().flat_map(|list| list.iter().enumerate().filter(|(_, s)| s.as_str() == set).map(|(at, _)| (list.clone(), at)).collect::<Vec<_>>()).collect::<Vec<_>>();
-    fn resolve(set: &str, constants: &BTreeMap<String, Option<String>>, uses: &dyn Fn(&str) -> Vec<(Vec<String>, usize)>, done: &mut BTreeMap<String, Vec<String>>, busy: &mut BTreeSet<String>) -> Vec<String> {
+    let uses = |set: &str| {
+        lists
+            .iter()
+            .flat_map(|list| {
+                list.iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.as_str() == set)
+                    .map(|(at, _)| (list.clone(), at))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    fn resolve(
+        set: &str,
+        constants: &BTreeMap<String, Option<String>>,
+        uses: &dyn Fn(&str) -> Vec<(Vec<String>, usize)>,
+        done: &mut BTreeMap<String, Vec<String>>,
+        busy: &mut BTreeSet<String>,
+    ) -> Vec<String> {
         if let Some(chain) = done.get(set) {
             return chain.clone();
         }
         let found = uses(set);
-        let before: BTreeSet<Option<&String>> = found.iter().map(|(list, at)| at.checked_sub(1).map(|i| &list[i])).collect();
+        let before: BTreeSet<Option<&String>> = found
+            .iter()
+            .map(|(list, at)| at.checked_sub(1).map(|i| &list[i]))
+            .collect();
         let mut chain = vec![set.to_owned()];
         if let (true, Some(Some(parent))) = (before.len() == 1, before.first()) {
-            if parent.as_str() != set && constants.get(*parent).is_some_and(Option::is_some) && constants.get(set).is_some_and(Option::is_some) && busy.insert(set.to_owned()) {
+            if parent.as_str() != set
+                && constants.get(*parent).is_some_and(Option::is_some)
+                && constants.get(set).is_some_and(Option::is_some)
+                && busy.insert(set.to_owned())
+            {
                 let mut longer = resolve(parent, constants, uses, done, busy);
                 longer.push(set.to_owned());
                 // Every use names the whole chain, so the set can stand for it.
-                if found.iter().all(|(list, at)| *at + 1 >= longer.len() && list[at + 1 - longer.len()..=*at] == longer[..]) {
+                if found.iter().all(|(list, at)| {
+                    *at + 1 >= longer.len() && list[at + 1 - longer.len()..=*at] == longer[..]
+                }) {
                     chain = longer;
                 }
                 busy.remove(set);
@@ -1464,7 +2004,9 @@ fn layers(root: &Value, constants: &BTreeMap<String, Option<String>>) -> BTreeMa
     for set in constants.keys() {
         resolve(set, constants, &uses, &mut done, &mut BTreeSet::new());
     }
-    done.into_iter().filter(|(_, chain)| chain.len() > 1).collect()
+    done.into_iter()
+        .filter(|(_, chain)| chain.len() > 1)
+        .collect()
 }
 
 /// A request's sets with every run that a set builds on written as that set.
@@ -1473,7 +2015,10 @@ fn collapse(names: &[String], layers: &BTreeMap<String, Vec<String>>) -> Vec<Str
     let mut end = names.len();
     while end > 0 {
         let set = &names[end - 1];
-        let length = layers.get(set).filter(|chain| chain.len() <= end && names[end - chain.len()..end] == chain[..]).map_or(1, Vec::len);
+        let length = layers
+            .get(set)
+            .filter(|chain| chain.len() <= end && names[end - chain.len()..end] == chain[..])
+            .map_or(1, Vec::len);
         out.push(set.clone());
         end -= length;
     }
@@ -1498,7 +2043,12 @@ fn cyclic_calls(shared: &Value) -> BTreeSet<(String, String)> {
         }
     }
     /// `calling` holds the transactions being visited (true) and those done (false).
-    fn visit(key: &str, shared: &Value, calling: &mut BTreeMap<String, bool>, cyclic: &mut BTreeSet<(String, String)>) {
+    fn visit(
+        key: &str,
+        shared: &Value,
+        calling: &mut BTreeMap<String, bool>,
+        cyclic: &mut BTreeSet<(String, String)>,
+    ) {
         calling.insert(key.to_owned(), true);
         let mut found = Vec::new();
         calls(&shared[key], &mut found);
@@ -1536,7 +2086,12 @@ mod tests {
             ]}},
         ]}}});
         let output = emit(&source).unwrap();
-        assert!(output.contains("\n        vu.get(\"/one\", { id: \"a123\", check: [{ status: 200 }] }),\n"), "{output}");
+        assert!(
+            output.contains(
+                "\n        vu.get(\"/one\", { id: \"a123\", check: [{ status: 200 }] }),\n"
+            ),
+            "{output}"
+        );
         assert!(output.contains("\n        vu.get(\"/two\"),\n"));
         assert!(!output.contains("() =>"), "{output}");
         assert!(output.contains("], { concurrency: 2 });"));
@@ -1573,7 +2128,12 @@ mod tests {
                 {
 "#;
         assert!(output.contains(expected), "{output}");
-        assert!(output.contains("                await vu.get(\"/scripted\");\n            },\n        ]);\n"), "{output}");
+        assert!(
+            output.contains(
+                "                await vu.get(\"/scripted\");\n            },\n        ]);\n"
+            ),
+            "{output}"
+        );
     }
     #[test]
     fn rejects_after_scripts_instead_of_silently_changing_verdict() {
@@ -1585,7 +2145,10 @@ mod tests {
     fn recorded_template_text_stays_literal() {
         let source = json!({"version": 3, "name": "X", "flows": {"x": {"steps": [{"request": {"method": "POST", "path": "/a", "body": "price $${total} for ${user}"}}]}}});
         let output = emit(&source).unwrap();
-        assert!(output.contains(r#"body: `price \${total} for ${vu.vars.user}`"#), "{output}");
+        assert!(
+            output.contains(r#"body: `price \${total} for ${vu.vars.user}`"#),
+            "{output}"
+        );
     }
     #[test]
     fn a_recording_reads_as_written_by_hand() {
@@ -1654,21 +2217,39 @@ export const buy = flow({ name: "buy" }, async (vu) => {
             ]}},
         });
         let output = emit(&source).unwrap();
-        assert!(output.contains(r#"const browserHeaders = { "user-agent": "bt" };
+        assert!(
+            output.contains(
+                r#"const browserHeaders = { "user-agent": "bt" };
 const apiHeaders = { ...browserHeaders, "accept": "*/*" };
 const apiPostHeaders = { ...apiHeaders, "origin": "https://shop.test" };
 const fromHome = { "referer": "https://shop.test/" };
-"#), "{output}");
-        assert!(output.contains(r#"await vu.get("/a", { headers: { ...fromHome, ...apiHeaders } });"#), "{output}");
+"#
+            ),
+            "{output}"
+        );
+        assert!(
+            output.contains(r#"await vu.get("/a", { headers: { ...fromHome, ...apiHeaders } });"#),
+            "{output}"
+        );
         assert!(output.contains(r#"await vu.get("/b", { headers: { ...apiPostHeaders, "x-token": vu.vars.token } });"#), "{output}");
-        assert!(output.contains(r#"await vu.get("/c", { headers: { ...browserHeaders } });"#), "{output}");
+        assert!(
+            output.contains(r#"await vu.get("/c", { headers: { ...browserHeaders } });"#),
+            "{output}"
+        );
         assert!(output.contains(r#"vu.vars.count = "3";"#), "{output}");
-        assert!(!output.contains("vu.state") && !output.contains("?? \"\""), "{output}");
+        assert!(
+            !output.contains("vu.state") && !output.contains("?? \"\""),
+            "{output}"
+        );
         // Not always after the same set: on its own.
         let mut source = source;
-        source["flows"]["shop"]["steps"][3]["request"]["useHeaders"] = json!(["from-home", "api-headers"]);
+        source["flows"]["shop"]["steps"][3]["request"]["useHeaders"] =
+            json!(["from-home", "api-headers"]);
         let mixed = emit(&source).unwrap();
-        assert!(mixed.contains(r#"const apiHeaders = { "accept": "*/*" };"#), "{mixed}");
+        assert!(
+            mixed.contains(r#"const apiHeaders = { "accept": "*/*" };"#),
+            "{mixed}"
+        );
         assert!(mixed.contains(r#"await vu.get("/a", { headers: { ...fromHome, ...browserHeaders, ...apiHeaders } });"#), "{mixed}");
     }
 }

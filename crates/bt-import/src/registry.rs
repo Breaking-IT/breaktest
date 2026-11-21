@@ -27,19 +27,86 @@ pub enum Kind {
 pub fn kind(class: &str) -> Kind {
     use Kind::*;
     match class {
-        "TestPlan" | "ThreadGroupsSection" | "ScenariosSection" | "ProfilesSection" | "SharedProfile" | "Profile" | "Scenario" | "ScenarioWorkload" => Structure,
-        "ThreadGroup" | "SetupThreadGroup" | "PostThreadGroup" | "CustomThreadGroup" | "OpenModelThreadGroup" => ThreadGroup,
-        "HTTPSamplerProxy" | "HTTPSampler" | "HTTPSampler2" | "JSR223Sampler" | "TestAction" | "DummySampler" => Sampler,
-        "TransactionController" | "ParallelController" | "LoopController" | "IfController" | "WhileController" | "GenericController" | "ModuleController" | "SwitchController" | "RandomController" | "InterleaveControl" | "OnceOnlyController" | "ThroughputController" | "RunTime"
-        | "ForeachController" | "WeightedSwitchController" | "RandomOrderController" | "IncludeController" | "CriticalSectionController" | "ForkController" | "ParallelSampler" => Controller,
-        "DNSCacheManager" | "AuthManager" | "CacheManager" | "ConfigTestElement" | "HeaderManager" | "CookieManager" | "Arguments" | "CSVDataSet" | "CounterConfig" | "RandomVariableConfig" | "RandomCSVDataSetConfig" | "UserParameters" => Config,
-        "ConstantTimer" | "UniformRandomTimer" | "GaussianRandomTimer" | "PoissonRandomTimer" | "ConstantThroughputTimer" | "PreciseThroughputTimer" => Timer,
+        "TestPlan"
+        | "ThreadGroupsSection"
+        | "ScenariosSection"
+        | "ProfilesSection"
+        | "SharedProfile"
+        | "Profile"
+        | "Scenario"
+        | "ScenarioWorkload" => Structure,
+        "ThreadGroup"
+        | "SetupThreadGroup"
+        | "PostThreadGroup"
+        | "CustomThreadGroup"
+        | "OpenModelThreadGroup" => ThreadGroup,
+        "HTTPSamplerProxy" | "HTTPSampler" | "HTTPSampler2" | "JSR223Sampler" | "TestAction"
+        | "DummySampler" => Sampler,
+        "TransactionController"
+        | "ParallelController"
+        | "LoopController"
+        | "IfController"
+        | "WhileController"
+        | "GenericController"
+        | "ModuleController"
+        | "SwitchController"
+        | "RandomController"
+        | "InterleaveControl"
+        | "OnceOnlyController"
+        | "ThroughputController"
+        | "RunTime"
+        | "ForeachController"
+        | "WeightedSwitchController"
+        | "RandomOrderController"
+        | "IncludeController"
+        | "CriticalSectionController"
+        | "ForkController"
+        | "ParallelSampler" => Controller,
+        "DNSCacheManager"
+        | "AuthManager"
+        | "CacheManager"
+        | "ConfigTestElement"
+        | "HeaderManager"
+        | "CookieManager"
+        | "Arguments"
+        | "CSVDataSet"
+        | "CounterConfig"
+        | "RandomVariableConfig"
+        | "RandomCSVDataSetConfig"
+        | "UserParameters" => Config,
+        "ConstantTimer"
+        | "UniformRandomTimer"
+        | "GaussianRandomTimer"
+        | "PoissonRandomTimer"
+        | "ConstantThroughputTimer"
+        | "PreciseThroughputTimer" => Timer,
         "JSR223PreProcessor" | "BeanShellPreProcessor" => PreProcessor,
-        "RegexExtractor" | "JSONPostProcessor" | "BoundaryExtractor" | "HtmlExtractor" | "XPathExtractor" | "XPath2Extractor" | "JSR223PostProcessor" | "BeanShellPostProcessor" => PostProcessor,
-        "ResponseAssertion" | "JSONPathAssertion" | "DurationAssertion" | "SizeAssertion" | "XPathAssertion" | "XPath2Assertion" | "JSR223Assertion" | "BeanShellAssertion" => Assertion,
+        "RegexExtractor"
+        | "JSONPostProcessor"
+        | "BoundaryExtractor"
+        | "HtmlExtractor"
+        | "XPathExtractor"
+        | "XPath2Extractor"
+        | "JSR223PostProcessor"
+        | "BeanShellPostProcessor" => PostProcessor,
+        "ResponseAssertion" | "JSONPathAssertion" | "DurationAssertion" | "SizeAssertion"
+        | "XPathAssertion" | "XPath2Assertion" | "JSR223Assertion" | "BeanShellAssertion" => {
+            Assertion
+        }
 
-        "ResultCollector" | "BackendListener" | "Summariser" | "ProxyControl" | "RecordingController" | "ListenersSection" | "NonTestElementsSection" | "BreakTestAiKnowledge" | "DebugSampler" | "DebugPostProcessor"
-        | "ResultSaver" | "StatVisualizer" | "MissingTestElement" => Ignored,
+        "ResultCollector"
+        | "BackendListener"
+        | "Summariser"
+        | "ProxyControl"
+        | "RecordingController"
+        | "ListenersSection"
+        | "NonTestElementsSection"
+        | "BreakTestAiKnowledge"
+        | "DebugSampler"
+        | "DebugPostProcessor"
+        | "ResultSaver"
+        | "StatVisualizer"
+        | "MissingTestElement" => Ignored,
 
         // WP1 requests and connection settings
         "KeystoreConfig" | "ClientCertificateConfig" => Pending("WP1"),
@@ -50,12 +117,23 @@ pub fn kind(class: &str) -> Kind {
         // WP4 extract and assert
         "MD5HexAssertion" | "XMLAssertion" | "HTMLAssertion" | "ResultAction" => Pending("WP4"),
         // WP5 data and functions
-        "JSONDataSet" | "XMLDataSet" | "YAMLDataSet" | "JSR223Timer" | "BeanShellTimer" => Pending("WP5"),
+        "JSONDataSet" | "XMLDataSet" | "YAMLDataSet" | "JSR223Timer" | "BeanShellTimer" => {
+            Pending("WP5")
+        }
         "JSR223Listener" | "BeanShellListener" => Pending("WP6"),
 
-        "UDPSampler" | "UDPReceiverSampler" | "JDBCSampler" | "JDBCDataSource" | "SmtpSampler" | "MailReaderSampler" | "JMSSampler" | "SubscriberSampler" | "PublisherSampler" | "HTTP2Sampler" | "SseSampler" | "SseCloseSampler"
-        | "SseMatchController" | "FTPSampler" | "TCPSampler" | "LDAPSampler" | "JavaSampler" | "SystemSampler" | "AjpSampler" | "AccessLogSampler" | "BoltSampler" => OutOfScope,
-        other if other.contains("WebSocket") || other.starts_with("PingPong") || other.starts_with("PingFrame") => OutOfScope,
+        "UDPSampler" | "UDPReceiverSampler" | "JDBCSampler" | "JDBCDataSource" | "SmtpSampler"
+        | "MailReaderSampler" | "JMSSampler" | "SubscriberSampler" | "PublisherSampler"
+        | "HTTP2Sampler" | "SseSampler" | "SseCloseSampler" | "SseMatchController"
+        | "FTPSampler" | "TCPSampler" | "LDAPSampler" | "JavaSampler" | "SystemSampler"
+        | "AjpSampler" | "AccessLogSampler" | "BoltSampler" => OutOfScope,
+        other
+            if other.contains("WebSocket")
+                || other.starts_with("PingPong")
+                || other.starts_with("PingFrame") =>
+        {
+            OutOfScope
+        }
         _ => Unknown,
     }
 }

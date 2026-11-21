@@ -102,7 +102,10 @@ fn retries_identical_batches_and_finishes_with_the_rebased_sequence() {
         watermark: i64::MIN,
         precision: TimestampPrecision::default(),
         totals: Totals::default(),
-        state: Arc::new(State::new(Arc::new(AtomicBool::new(false)), DEFAULT_QUEUE_BYTES)),
+        state: Arc::new(State::new(
+            Arc::new(AtomicBool::new(false)),
+            DEFAULT_QUEUE_BYTES,
+        )),
     };
     lane.hello().unwrap();
     let mut rows = Rows::new(&lane.config);
@@ -154,7 +157,11 @@ fn a_duplicate_batch_on_the_same_incarnation_counts_as_delivered() {
         assert_eq!(first.path, "/runs/run/ingest/batch");
         assert_eq!(first.headers["x-sequence"], "1");
         assert_eq!(exchange(&listener, 200, hello(1)).path, "/runs/run/hello");
-        let finish = exchange(&listener, 200, json!({"accepted_sequence":1, "finished":true}));
+        let finish = exchange(
+            &listener,
+            200,
+            json!({"accepted_sequence":1, "finished":true}),
+        );
         assert_eq!(finish.path, "/runs/run/finish");
         assert_eq!(finish.headers["x-sequence"], "1");
     });
@@ -166,13 +173,31 @@ fn a_duplicate_batch_on_the_same_incarnation_counts_as_delivered() {
         watermark: i64::MIN,
         precision: TimestampPrecision::default(),
         totals: Totals::default(),
-        state: Arc::new(State::new(Arc::new(AtomicBool::new(false)), DEFAULT_QUEUE_BYTES)),
+        state: Arc::new(State::new(
+            Arc::new(AtomicBool::new(false)),
+            DEFAULT_QUEUE_BYTES,
+        )),
     };
     lane.hello().unwrap();
     let mut rows = Rows::new(&lane.config);
-    rows.transaction(SystemTime::now(), "test", true, 10, 20, Duration::from_millis(5));
-    lane.send(batches(vec![("transactions", rows.transactions)]), None).unwrap();
+    rows.transaction(
+        SystemTime::now(),
+        "test",
+        true,
+        10,
+        20,
+        Duration::from_millis(5),
+    );
+    lane.send(batches(vec![("transactions", rows.transactions)]), None)
+        .unwrap();
     assert_eq!(lane.sequence, 1);
-    lane.post("/finish", b"", "application/octet-stream", lane.sequence, None).unwrap();
+    lane.post(
+        "/finish",
+        b"",
+        "application/octet-stream",
+        lane.sequence,
+        None,
+    )
+    .unwrap();
     server.join().unwrap();
 }

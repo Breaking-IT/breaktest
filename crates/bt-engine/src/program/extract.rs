@@ -74,7 +74,12 @@ impl In {
             In::Status => "the status".into(),
             In::Url => "the URL".into(),
             In::RequestHeaders => "the request headers".into(),
-            In::Variable(slot) => format!("variable `{}`", vars.get(*slot).map(String::as_str).unwrap_or("flow extraction")),
+            In::Variable(slot) => format!(
+                "variable `{}`",
+                vars.get(*slot)
+                    .map(String::as_str)
+                    .unwrap_or("flow extraction")
+            ),
         }
     }
 }

@@ -1,7 +1,7 @@
 //! Extract and assert (WP4), end to end against a local server.
 
-use bt_engine::metrics::Kind;
 use bt_engine::Summary;
+use bt_engine::metrics::Kind;
 use serde_json::json;
 
 mod common;
@@ -25,29 +25,63 @@ const PAGE: &str = r#"<html><input name="t" value="abc"/> id=11& id=22& id=33& o
 
 async fn handle(request: Request<Incoming>) -> Result<Response<Full<Bytes>>, Infallible> {
     let path = request.uri().path().to_owned();
-    let reply = |status: u16, content_type: &str, body: String| Response::builder().status(status).header("content-type", content_type).body(Full::new(Bytes::from(body))).unwrap();
+    let reply = |status: u16, content_type: &str, body: String| {
+        Response::builder()
+            .status(status)
+            .header("content-type", content_type)
+            .body(Full::new(Bytes::from(body)))
+            .unwrap()
+    };
     Ok(match path.as_str() {
         "/page" => {
             let mut response = reply(200, "text/html", PAGE.into());
-            response.headers_mut().insert("x-token", "tok-1".parse().unwrap());
-            response.headers_mut().insert("set-cookie", "sid=s123; Path=/".parse().unwrap());
+            response
+                .headers_mut()
+                .insert("x-token", "tok-1".parse().unwrap());
+            response
+                .headers_mut()
+                .insert("set-cookie", "sid=s123; Path=/".parse().unwrap());
             response
         }
         "/one" => reply(200, "text/plain", "id=99&".into()),
         "/lines" => reply(200, "text/html", "<b>first\nline</b><b>second</b>".into()),
-        "/json" => reply(200, "application/json", r#"{"items":[{"id":"a"},{"id":"b"},{"id":"c"}],"inner":"{\"k\":\"v\"}"}"#.into()),
+        "/json" => reply(
+            200,
+            "application/json",
+            r#"{"items":[{"id":"a"},{"id":"b"},{"id":"c"}],"inner":"{\"k\":\"v\"}"}"#.into(),
+        ),
         "/xml" => reply(200, "application/xml", MPD.into()),
-        "/redirect" => Response::builder().status(302).header("location", "/page").body(Full::new(Bytes::new())).unwrap(),
+        "/redirect" => Response::builder()
+            .status(302)
+            .header("location", "/page")
+            .body(Full::new(Bytes::new()))
+            .unwrap(),
         "/big" => reply(200, "text/plain", "x".repeat(3000)),
         "/slow" => {
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
             reply(200, "text/plain", "slow".into())
         }
         "/echo" => {
-            let headers: serde_json::Map<String, serde_json::Value> = request.headers().iter().map(|(k, v)| (k.to_string(), serde_json::Value::String(v.to_str().unwrap_or("").to_owned()))).collect();
-            reply(200, "application/json", serde_json::Value::Object(headers).to_string())
+            let headers: serde_json::Map<String, serde_json::Value> = request
+                .headers()
+                .iter()
+                .map(|(k, v)| {
+                    (
+                        k.to_string(),
+                        serde_json::Value::String(v.to_str().unwrap_or("").to_owned()),
+                    )
+                })
+                .collect();
+            reply(
+                200,
+                "application/json",
+                serde_json::Value::Object(headers).to_string(),
+            )
         }
-        other => match other.strip_prefix("/status/").and_then(|s| s.parse::<u16>().ok()) {
+        other => match other
+            .strip_prefix("/status/")
+            .and_then(|s| s.parse::<u16>().ok())
+        {
             Some(code) => reply(code, "text/plain", format!("status {code}")),
             None => reply(404, "text/plain", "not found".into()),
         },
@@ -57,14 +91,19 @@ async fn handle(request: Request<Incoming>) -> Result<Response<Full<Bytes>>, Inf
 fn server() -> String {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
         runtime.block_on(async {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             tx.send(listener.local_addr().unwrap()).unwrap();
             loop {
                 let (stream, _) = listener.accept().await.unwrap();
                 tokio::spawn(async move {
-                    let _ = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(stream), service_fn(handle)).await;
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), service_fn(handle))
+                        .await;
                 });
             }
         });
@@ -80,7 +119,11 @@ fn run(body: &str) -> Summary {
 /// As [`run`], after `tweak` changed the plan.
 fn run_with(body: &str, tweak: impl FnOnce(&mut serde_json::Value)) -> Summary {
     let dir = common::temp_dir("wp4");
-    let mut plan = common::plan(&server(), &[("main", common::flow_on_error("continue", body))], json!({"duration": "30s", "flows": [{"flow": "main", "loops": 1}]}));
+    let mut plan = common::plan(
+        &server(),
+        &[("main", common::flow_on_error("continue", body))],
+        json!({"duration": "30s", "flows": [{"flow": "main", "loops": 1}]}),
+    );
     tweak(&mut plan);
     let summary = common::run(&common::load(&dir, &plan), "test");
     std::fs::remove_dir_all(dir).unwrap();
@@ -89,8 +132,20 @@ fn run_with(body: &str, tweak: impl FnOnce(&mut serde_json::Value)) -> Summary {
 
 /// Count, errors and the failure reasons of one request name.
 fn outcome(summary: &Summary, name: &str) -> (u64, u64, Vec<String>) {
-    let stats = summary.entries.get(&(Kind::Request, name.to_owned())).unwrap_or_else(|| panic!("no results for `{name}`; have {:?}", summary.entries.keys().collect::<Vec<_>>()));
-    (stats.count, stats.errors, stats.reasons.keys().cloned().collect())
+    let stats = summary
+        .entries
+        .get(&(Kind::Request, name.to_owned()))
+        .unwrap_or_else(|| {
+            panic!(
+                "no results for `{name}`; have {:?}",
+                summary.entries.keys().collect::<Vec<_>>()
+            )
+        });
+    (
+        stats.count,
+        stats.errors,
+        stats.reasons.keys().cloned().collect(),
+    )
 }
 
 fn passed(summary: &Summary, name: &str) {
@@ -101,13 +156,21 @@ fn passed(summary: &Summary, name: &str) {
 fn failed_with(summary: &Summary, name: &str, needle: &str) {
     let (_, errors, reasons) = outcome(summary, name);
     assert_eq!(errors, 1, "`{name}` should fail");
-    assert!(reasons.iter().any(|r| r.contains(needle)), "`{name}`: no reason contains `{needle}`: {reasons:?}");
+    assert!(
+        reasons.iter().any(|r| r.contains(needle)),
+        "`{name}`: no reason contains `{needle}`: {reasons:?}"
+    );
 }
 
 /// Messages the static checks give for the plan data of a flow with one request.
 fn check(request: serde_json::Value) -> Vec<String> {
-    let plan = json!({"version": 3, "name": "Bad", "flows": {"main": {"steps": [{"request": request}]}}});
-    bt_plan::from_json(std::path::Path::new("/tmp/bt-wp4-check/plan.json"), &plan).diagnostics.iter().map(|d| d.to_string()).collect()
+    let plan =
+        json!({"version": 3, "name": "Bad", "flows": {"main": {"steps": [{"request": request}]}}});
+    bt_plan::from_json(std::path::Path::new("/tmp/bt-wp4-check/plan.json"), &plan)
+        .diagnostics
+        .iter()
+        .map(|d| d.to_string())
+        .collect()
 }
 
 fn reports(extra: serde_json::Value, needle: &str) {
@@ -116,7 +179,10 @@ fn reports(extra: serde_json::Value, needle: &str) {
         request[key] = value.clone();
     }
     let messages = check(request);
-    assert!(messages.iter().any(|m| m.contains(needle)), "expected `{needle}` in {messages:?}");
+    assert!(
+        messages.iter().any(|m| m.contains(needle)),
+        "expected `{needle}` in {messages:?}"
+    );
 }
 
 #[test]
@@ -245,7 +311,12 @@ fn limited_regex_selection_preserves_fallbacks_and_fancy_templates() {
           check: [{jsonpath: '$.t', equals: '1:[99]'}],
         });
     "#);
-    for name in ["Select", "Template list", "Fewer templates", "Replaced list"] {
+    for name in [
+        "Select",
+        "Template list",
+        "Fewer templates",
+        "Replaced list",
+    ] {
         passed(&summary, name);
     }
 }
@@ -283,7 +354,12 @@ fn which_match_and_all_matches() {
           check: [{jsonpath: '$.c', equals: '99'}, {jsonpath: '$.d', equals: '1'}],
         });
     "#);
-    for name in ["Matches", "Check matches", "Fewer matches", "Replaced matches"] {
+    for name in [
+        "Matches",
+        "Check matches",
+        "Fewer matches",
+        "Replaced matches",
+    ] {
         passed(&summary, name);
     }
     assert_eq!(outcome(&summary, "Each id").0, 3);
@@ -313,7 +389,11 @@ fn required_and_default() {
     passed(&summary, "Check optional");
     // A flow's extractors report the failing extractor by name, not the pattern.
     failed_with(&summary, "Required", "found nothing: extractor token");
-    failed_with(&summary, "Required by default", "found nothing: extractor other");
+    failed_with(
+        &summary,
+        "Required by default",
+        "found nothing: extractor other",
+    );
 }
 
 #[test]
@@ -421,7 +501,12 @@ fn assertions_pass() {
         await vu.get('/status/200', {name: 'Not 500 accepts 200', check: [{not: {status: 500}}]});
         await vu.get('/big', {name: 'Size in MB', check: [{size: {min: '2KB', max: '2MB'}}]});
     "#);
-    for name in ["Page", "Variable and statuses", "Not 500 accepts 200", "Size in MB"] {
+    for name in [
+        "Page",
+        "Variable and statuses",
+        "Not 500 accepts 200",
+        "Size in MB",
+    ] {
         passed(&summary, name);
     }
 }
@@ -446,49 +531,134 @@ fn assertions_fail_with_clear_messages() {
         await vu.get('/json', {name: 'Json', check: [{not: {jsonpath: '$.items[0].id', equals: 'a'}}]});
     "#);
     failed_with(&summary, "Wrong status", "status 503, expected 2xx");
-    failed_with(&summary, "Excluded status", "status 500, which `not` excludes");
+    failed_with(
+        &summary,
+        "Excluded status",
+        "status 500, which `not` excludes",
+    );
     failed_with(&summary, "Default 4xx", "status 404");
     failed_with(&summary, "Not 500 still fails 404", "status 404");
     failed_with(&summary, "Header missing", "header `x-missing` is missing");
-    failed_with(&summary, "Header value", "header `x-token` is `tok-1`, expected it to contain `nope`");
+    failed_with(
+        &summary,
+        "Header value",
+        "header `x-token` is `tok-1`, expected it to contain `nope`",
+    );
     failed_with(&summary, "Header present", "header `x-token` is present");
     failed_with(&summary, "Contains", "the body does not contain `Goodbye`");
     failed_with(&summary, "Not contains", "the body contains `Welcome`");
-    failed_with(&summary, "In headers", "the response headers do not contain `tok-9`");
+    failed_with(
+        &summary,
+        "In headers",
+        "the response headers do not contain `tok-9`",
+    );
     failed_with(&summary, "Regex", "the body does not match `order-[a-z]+`");
     failed_with(&summary, "Equals", "the status is `200`, expected `201`");
     failed_with(&summary, "Too small", "at least 1048576 bytes");
     failed_with(&summary, "Too slow", "limit 100");
-    failed_with(&summary, "Json", "`$.items[0].id` is `a`, which `not` excludes");
+    failed_with(
+        &summary,
+        "Json",
+        "`$.items[0].id` is `a`, which `not` excludes",
+    );
 }
 
 /// Static checks of native request data, as importers produce and check it.
 #[test]
 fn check_reports_wrong_use() {
-    reports(json!({"extract": {"a": {"regex": "x", "from": "body", "source": "body"}}}), "give `from` or the older `source`");
-    reports(json!({"extract": {"a": {"jsonpath": "$.x", "from": "status"}}}), "`jsonpath` reads a document");
-    reports(json!({"extract": {"a": {"header": "X", "from": "headers"}}}), "`header` reads a response header by name");
-    reports(json!({"extract": {"a": {"regex": "x", "required": true, "default": ""}}}), "never fails");
-    reports(json!({"extract": {"a": {"regex": "x", "compat": "jmeterNames"}}}), "add `which: all`");
-    reports(json!({"extract": {"a": {"regex": "x", "fragment": true}}}), "`fragment` applies to `xpath` only");
-    reports(json!({"extract": {"a": {"xpath": "//a", "namespaces": {"a:b": "urn:x"}}}}), "is not a namespace prefix");
-    reports(json!({"extract": {"a": {"jsonpath": "$.a", "template": "$1$"}}}), "add `regex` or drop `template`");
-    reports(json!({"extract": {"a": {"regex": "(x)", "template": "x"}}}), "names no group");
-    reports(json!({"extract": {"a": {"regex": "x", "which": "last"}}}), "`which` is `first`, `random`, `all`");
-    reports(json!({"extract": {"a": {"from": {"variable": "1bad"}}}}), "is not a variable name");
+    reports(
+        json!({"extract": {"a": {"regex": "x", "from": "body", "source": "body"}}}),
+        "give `from` or the older `source`",
+    );
+    reports(
+        json!({"extract": {"a": {"jsonpath": "$.x", "from": "status"}}}),
+        "`jsonpath` reads a document",
+    );
+    reports(
+        json!({"extract": {"a": {"header": "X", "from": "headers"}}}),
+        "`header` reads a response header by name",
+    );
+    reports(
+        json!({"extract": {"a": {"regex": "x", "required": true, "default": ""}}}),
+        "never fails",
+    );
+    reports(
+        json!({"extract": {"a": {"regex": "x", "compat": "jmeterNames"}}}),
+        "add `which: all`",
+    );
+    reports(
+        json!({"extract": {"a": {"regex": "x", "fragment": true}}}),
+        "`fragment` applies to `xpath` only",
+    );
+    reports(
+        json!({"extract": {"a": {"xpath": "//a", "namespaces": {"a:b": "urn:x"}}}}),
+        "is not a namespace prefix",
+    );
+    reports(
+        json!({"extract": {"a": {"jsonpath": "$.a", "template": "$1$"}}}),
+        "add `regex` or drop `template`",
+    );
+    reports(
+        json!({"extract": {"a": {"regex": "(x)", "template": "x"}}}),
+        "names no group",
+    );
+    reports(
+        json!({"extract": {"a": {"regex": "x", "which": "last"}}}),
+        "`which` is `first`, `random`, `all`",
+    );
+    reports(
+        json!({"extract": {"a": {"from": {"variable": "1bad"}}}}),
+        "is not a variable name",
+    );
     reports(json!({"extract": {"a": {}}}), "or `from` alone");
-    reports(json!({"extract": {"a": {"regex": "(unclosed"}}}), "not a valid regular expression");
-    reports(json!({"assert": [{"status": "6xx"}]}), "is not a status code or a class");
-    reports(json!({"assert": [{"status": 999}]}), "999 is not an HTTP status code");
-    reports(json!({"assert": [{"in": "headers", "status": 200}]}), "`in` chooses the text");
-    reports(json!({"assert": [{"jsonpath": "$.a", "in": "status"}]}), "`jsonpath` reads JSON");
-    reports(json!({"assert": [{"header": {"name": "Bad Name"}}]}), "is not a header name");
-    reports(json!({"assert": [{"header": {"name": "X", "contains": "a", "equals": "b"}}]}), "takes one of `contains`, `equals` or `regex`");
-    reports(json!({"assert": [{"size": {"min": "2MB", "max": "1KB"}}]}), "is larger than `max`");
-    reports(json!({"assert": [{"size": {"max": "2 parsecs"}}]}), "is not a size");
-    reports(json!({"assert": [{"size": {}}]}), "`size` needs `min`, `max`");
-    reports(json!({"assert": [{"duration": {}}]}), "`duration` needs `max`");
-    reports(json!({"assert": [{"not": {"not": {"status": 200}}}]}), "`not` inside `not`");
+    reports(
+        json!({"extract": {"a": {"regex": "(unclosed"}}}),
+        "not a valid regular expression",
+    );
+    reports(
+        json!({"assert": [{"status": "6xx"}]}),
+        "is not a status code or a class",
+    );
+    reports(
+        json!({"assert": [{"status": 999}]}),
+        "999 is not an HTTP status code",
+    );
+    reports(
+        json!({"assert": [{"in": "headers", "status": 200}]}),
+        "`in` chooses the text",
+    );
+    reports(
+        json!({"assert": [{"jsonpath": "$.a", "in": "status"}]}),
+        "`jsonpath` reads JSON",
+    );
+    reports(
+        json!({"assert": [{"header": {"name": "Bad Name"}}]}),
+        "is not a header name",
+    );
+    reports(
+        json!({"assert": [{"header": {"name": "X", "contains": "a", "equals": "b"}}]}),
+        "takes one of `contains`, `equals` or `regex`",
+    );
+    reports(
+        json!({"assert": [{"size": {"min": "2MB", "max": "1KB"}}]}),
+        "is larger than `max`",
+    );
+    reports(
+        json!({"assert": [{"size": {"max": "2 parsecs"}}]}),
+        "is not a size",
+    );
+    reports(
+        json!({"assert": [{"size": {}}]}),
+        "`size` needs `min`, `max`",
+    );
+    reports(
+        json!({"assert": [{"duration": {}}]}),
+        "`duration` needs `max`",
+    );
+    reports(
+        json!({"assert": [{"not": {"not": {"status": 200}}}]}),
+        "`not` inside `not`",
+    );
     reports(json!({"assert": [{"not": {}}]}), "`not` needs a check");
 }
 
@@ -510,7 +680,11 @@ fn review_fixes() {
         await vu.get('/lines', {name: 'Multi-line matches', extract: {parts: {regex: '(?s)<b>(.*?)</b>', which: 'all'}}});
         for (const part of vu.vars.parts) await vu.get('/status/200', {name: 'Each part'});
     "#);
-    for name in ["Assert on what this response set", "Java angle brackets", "Multi-line matches"] {
+    for name in [
+        "Assert on what this response set",
+        "Java angle brackets",
+        "Multi-line matches",
+    ] {
         passed(&summary, name);
     }
     assert_eq!(outcome(&summary, "Each part").0, 2);

@@ -2,7 +2,10 @@ use super::*;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioExecutor;
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
-use std::sync::{Mutex, atomic::{AtomicUsize, Ordering}};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
 
 type Seen = (usize, String, String, Bytes);
 struct Server {
@@ -13,12 +16,19 @@ struct Server {
 }
 
 async fn server(names: &[&str], reject_shared: bool, reject_dedicated: bool) -> Server {
-    let made = rcgen::generate_simple_self_signed(names.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
+    let made =
+        rcgen::generate_simple_self_signed(names.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+            .unwrap();
     let certificates = vec![made.cert.der().clone()];
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(made.signing_key.serialize_der()));
-    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_safe_default_protocol_versions().unwrap().with_no_client_auth()
-        .with_single_cert(certificates.clone(), key).unwrap();
+    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(certificates.clone(), key)
+    .unwrap();
     config.alpn_protocols = vec![b"h2".to_vec()];
     let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -28,11 +38,15 @@ async fn server(names: &[&str], reject_shared: bool, reject_dedicated: bool) -> 
     let (count, log) = (connections.clone(), seen.clone());
     tokio::spawn(async move {
         loop {
-            let Ok((tcp, _)) = listener.accept().await else { break };
+            let Ok((tcp, _)) = listener.accept().await else {
+                break;
+            };
             let id = count.fetch_add(1, Ordering::SeqCst);
             let (acceptor, log) = (acceptor.clone(), log.clone());
             tokio::spawn(async move {
-                let Ok(stream) = acceptor.accept(tcp).await else { return };
+                let Ok(stream) = acceptor.accept(tcp).await else {
+                    return;
+                };
                 let sni = stream.get_ref().1.server_name().unwrap().to_owned();
                 let service = service_fn(move |request: hyper::Request<hyper::body::Incoming>| {
                     let (log, sni) = (log.clone(), sni.clone());
@@ -41,18 +55,28 @@ async fn server(names: &[&str], reject_shared: bool, reject_dedicated: bool) -> 
                         let method = request.method().to_string();
                         let body = request.into_body().collect().await.unwrap().to_bytes();
                         log.lock().unwrap().push((id, host.clone(), method, body));
-                        let reject = (reject_shared && host != sni) || (reject_dedicated && host == "b.test");
-                        let mut response = hyper::Response::new(Full::new(Bytes::from_static(b"ok")));
-                        if reject { *response.status_mut() = http::StatusCode::MISDIRECTED_REQUEST; }
+                        let reject = (reject_shared && host != sni)
+                            || (reject_dedicated && host == "b.test");
+                        let mut response =
+                            hyper::Response::new(Full::new(Bytes::from_static(b"ok")));
+                        if reject {
+                            *response.status_mut() = http::StatusCode::MISDIRECTED_REQUEST;
+                        }
                         Ok::<_, std::convert::Infallible>(response)
                     }
                 });
                 let _ = hyper::server::conn::http2::Builder::new(TokioExecutor::new())
-                    .serve_connection(TokioIo::new(stream), service).await;
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
             });
         }
     });
-    Server { port, certificates, connections, seen }
+    Server {
+        port,
+        certificates,
+        connections,
+        seen,
+    }
 }
 
 fn client(server: &Server, insecure: bool, limit: Option<usize>) -> Client {
@@ -62,33 +86,59 @@ fn client(server: &Server, insecure: bool, limit: Option<usize>) -> Client {
         let mut roots = rustls::RootCertStore::empty();
         roots.add(server.certificates[0].clone()).unwrap();
         let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
-            Arc::new(roots), Arc::new(rustls::crypto::ring::default_provider())).build().unwrap();
+            Arc::new(roots),
+            Arc::new(rustls::crypto::ring::default_provider()),
+        )
+        .build()
+        .unwrap();
         let mut config = (*tls.http2).clone();
-        config.dangerous().set_certificate_verifier(verifier.clone());
+        config
+            .dangerous()
+            .set_certificate_verifier(verifier.clone());
         tls.http2 = Arc::new(config);
         tls.verifier = verifier;
     }
     let settings = HttpSettings {
-        hosts: ["a.test", "b.test", "c.test"].into_iter().map(|name| (name.to_owned(), "127.0.0.1".parse().unwrap())).collect(),
+        hosts: ["a.test", "b.test", "c.test"]
+            .into_iter()
+            .map(|name| (name.to_owned(), "127.0.0.1".parse().unwrap()))
+            .collect(),
         max_connections_per_host: limit,
         ..Default::default()
     };
-    let client = Client::new(Arc::new(tls), Default::default(), Arc::new(settings), true, Duration::from_secs(2));
+    let client = Client::new(
+        Arc::new(tls),
+        Default::default(),
+        Arc::new(settings),
+        true,
+        Duration::from_secs(2),
+    );
     client.capture.set(true);
     client
 }
 
 fn request(server: &Server, host: &str) -> Prepared {
     Prepared {
-        method: Method::GET, url: format!("https://{host}:{}/", server.port).parse().unwrap(),
-        headers: vec![], body: Bytes::new(), keep_alive: true, connect_timeout: None,
-        version: None, credentials: None, header_names: None, route: None,
-        response_timeout: Duration::from_secs(3), queued: Default::default(),
+        method: Method::GET,
+        url: format!("https://{host}:{}/", server.port).parse().unwrap(),
+        headers: vec![],
+        body: Bytes::new(),
+        keep_alive: true,
+        connect_timeout: None,
+        version: None,
+        credentials: None,
+        header_names: None,
+        route: None,
+        response_timeout: Duration::from_secs(3),
+        queued: Default::default(),
     }
 }
 
 fn run(future: impl Future<Output = ()>) {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     tokio::task::LocalSet::new().block_on(&runtime, future);
 }
 
@@ -100,21 +150,38 @@ fn coalesces_verified_names_with_and_without_connection_limits_or_capture() {
                 let server = server(&["a.test", "b.test"], false, false).await;
                 let client = client(&server, false, limit);
                 client.capture.set(capture);
-                let first = client.send(&mut request(&server, "a.test"), BodyMode::Keep, false).await.unwrap();
+                let first = client
+                    .send(&mut request(&server, "a.test"), BodyMode::Keep, false)
+                    .await
+                    .unwrap();
                 for host in ["b.test", "b.test", "a.test"] {
-                    let response = client.send(&mut request(&server, host), BodyMode::Keep, false).await.unwrap();
+                    let response = client
+                        .send(&mut request(&server, host), BodyMode::Keep, false)
+                        .await
+                        .unwrap();
                     assert_eq!(response.status, 200);
                     assert!(response.connect.is_none());
                     if capture {
                         let stats = response.stats.unwrap();
                         assert!(stats.reused);
                         assert!(stats.connection.ssl_ms.is_none());
-                        assert_eq!(stats.connection.source, first.stats.as_ref().unwrap().connection.source);
+                        assert_eq!(
+                            stats.connection.source,
+                            first.stats.as_ref().unwrap().connection.source
+                        );
                     }
                 }
                 assert_eq!(server.connections.load(Ordering::SeqCst), 1);
-                assert_eq!(server.seen.lock().unwrap().iter().map(|r| r.1.as_str()).collect::<Vec<_>>(),
-                    ["a.test", "b.test", "b.test", "a.test"]);
+                assert_eq!(
+                    server
+                        .seen
+                        .lock()
+                        .unwrap()
+                        .iter()
+                        .map(|r| r.1.as_str())
+                        .collect::<Vec<_>>(),
+                    ["a.test", "b.test", "b.test", "a.test"]
+                );
             }
         }
     });
@@ -126,10 +193,18 @@ fn certificate_mismatch_never_coalesces_even_in_insecure_mode() {
         for insecure in [false, true] {
             let server = server(&["a.test"], false, false).await;
             let client = client(&server, insecure, None);
-            client.send(&mut request(&server, "a.test"), BodyMode::Keep, false).await.unwrap();
-            let response = client.send(&mut request(&server, "b.test"), BodyMode::Keep, false).await;
-            if insecure { assert!(!response.unwrap().stats.unwrap().reused); }
-            else { assert!(response.is_err()); }
+            client
+                .send(&mut request(&server, "a.test"), BodyMode::Keep, false)
+                .await
+                .unwrap();
+            let response = client
+                .send(&mut request(&server, "b.test"), BodyMode::Keep, false)
+                .await;
+            if insecure {
+                assert!(!response.unwrap().stats.unwrap().reused);
+            } else {
+                assert!(response.is_err());
+            }
             assert_eq!(server.connections.load(Ordering::SeqCst), 2);
         }
     });
@@ -142,7 +217,10 @@ fn misdirected_post_retries_once_then_keeps_a_dedicated_connection() {
             for limit in [None, Some(2)] {
                 let server = server(&["a.test", "b.test", "c.test"], true, reject_dedicated).await;
                 let client = client(&server, false, limit);
-                let first = client.send(&mut request(&server, "a.test"), BodyMode::Keep, false).await.unwrap();
+                let first = client
+                    .send(&mut request(&server, "a.test"), BodyMode::Keep, false)
+                    .await
+                    .unwrap();
                 let mut post = request(&server, "b.test");
                 post.method = Method::POST;
                 post.body = Bytes::from_static(b"payload to replay");
@@ -151,15 +229,27 @@ fn misdirected_post_retries_once_then_keeps_a_dedicated_connection() {
                 let stats = response.stats.unwrap();
                 assert!(!stats.reused);
                 assert!(stats.connection.ssl_ms.is_some());
-                assert_ne!(stats.connection.source, first.stats.unwrap().connection.source);
+                assert_ne!(
+                    stats.connection.source,
+                    first.stats.unwrap().connection.source
+                );
                 let subsequent = client.send(&mut post, BodyMode::Keep, false).await.unwrap();
                 assert!(subsequent.stats.unwrap().reused);
-                client.send(&mut request(&server, "a.test"), BodyMode::Keep, false).await.unwrap();
+                client
+                    .send(&mut request(&server, "a.test"), BodyMode::Keep, false)
+                    .await
+                    .unwrap();
                 assert_eq!(server.connections.load(Ordering::SeqCst), 2);
                 let seen = server.seen.lock().unwrap();
-                assert_eq!(seen.iter().map(|r| r.0).collect::<Vec<_>>(), [0, 0, 1, 1, 0]);
+                assert_eq!(
+                    seen.iter().map(|r| r.0).collect::<Vec<_>>(),
+                    [0, 0, 1, 1, 0]
+                );
                 for entry in &seen[1..4] {
-                    assert_eq!((&*entry.1, &*entry.2, entry.3.as_ref()), ("b.test", "POST", b"payload to replay".as_slice()));
+                    assert_eq!(
+                        (&*entry.1, &*entry.2, entry.3.as_ref()),
+                        ("b.test", "POST", b"payload to replay".as_slice())
+                    );
                 }
             }
         }
@@ -171,22 +261,58 @@ fn route_and_destination_mismatches_do_not_share_connections() {
     run(async {
         let server = server(&["a.test", "b.test"], false, false).await;
         let client = client(&server, false, None);
-        client.send(&mut request(&server, "a.test"), BodyMode::Keep, false).await.unwrap();
+        client
+            .send(&mut request(&server, "a.test"), BodyMode::Keep, false)
+            .await
+            .unwrap();
         let mut other_route = request(&server, "b.test");
         other_route.route = Some(Arc::new((*client.settings).clone()));
-        let response = client.send(&mut other_route, BodyMode::Keep, false).await.unwrap();
+        let response = client
+            .send(&mut other_route, BodyMode::Keep, false)
+            .await
+            .unwrap();
         assert!(!response.stats.unwrap().reused);
         assert_eq!(server.connections.load(Ordering::SeqCst), 2);
 
         // A different DNS answer must not reuse a connection merely because its certificate covers B.
         let mut settings = (*client.settings).clone();
-        settings.hosts.insert("b.test".into(), "127.0.0.2".parse().unwrap());
-        let origin = Origin { https: true, host: "b.test".into(), port: server.port, version: Versions::Http2, route: 0, ntlm: None };
-        assert!(client.coalesce(&origin, &settings, Duration::from_secs(2)).await.is_none());
-        let other_port = Origin { port: server.port.wrapping_add(1), ..origin.clone() };
-        assert!(client.coalesce(&other_port, &client.settings, Duration::from_secs(2)).await.is_none());
-        let http1 = Origin { version: Versions::Http11, ..origin };
-        assert!(client.coalesce(&http1, &client.settings, Duration::from_secs(2)).await.is_none());
+        settings
+            .hosts
+            .insert("b.test".into(), "127.0.0.2".parse().unwrap());
+        let origin = Origin {
+            https: true,
+            host: "b.test".into(),
+            port: server.port,
+            version: Versions::Http2,
+            route: 0,
+            ntlm: None,
+        };
+        assert!(
+            client
+                .coalesce(&origin, &settings, Duration::from_secs(2))
+                .await
+                .is_none()
+        );
+        let other_port = Origin {
+            port: server.port.wrapping_add(1),
+            ..origin.clone()
+        };
+        assert!(
+            client
+                .coalesce(&other_port, &client.settings, Duration::from_secs(2))
+                .await
+                .is_none()
+        );
+        let http1 = Origin {
+            version: Versions::Http11,
+            ..origin
+        };
+        assert!(
+            client
+                .coalesce(&http1, &client.settings, Duration::from_secs(2))
+                .await
+                .is_none()
+        );
     });
 }
 
@@ -195,10 +321,16 @@ fn certificate_check_requires_trust_and_handles_wildcards() {
     run(async {
         let server = server(&["*.example.test"], false, false).await;
         let trusted = client(&server, false, None);
-        let authority = H2Authority { host: "a.test".into(), certificates: server.certificates.clone() };
+        let authority = H2Authority {
+            host: "a.test".into(),
+            certificates: server.certificates.clone(),
+        };
         assert!(authority.covers(&trusted.tls, "b.example.test"));
         assert!(!authority.covers(&trusted.tls, "nested.b.example.test"));
-        assert!(!authority.covers(&Tls::new(Versions::Http2, false, None).unwrap(), "b.example.test"));
+        assert!(!authority.covers(
+            &Tls::new(Versions::Http2, false, None).unwrap(),
+            "b.example.test"
+        ));
     });
 }
 
@@ -207,17 +339,35 @@ fn parallel_origins_share_a_warmed_connection_and_reset_starts_fresh() {
     run(async {
         let server = server(&["a.test", "b.test", "c.test"], false, false).await;
         let client = client(&server, false, Some(2));
-        client.send(&mut request(&server, "a.test"), BodyMode::Keep, false).await.unwrap();
+        client
+            .send(&mut request(&server, "a.test"), BodyMode::Keep, false)
+            .await
+            .unwrap();
         let responses = futures_util::future::join_all((0..12).map(|i| {
             let (client, server) = (&client, &server);
             async move {
-                client.send(&mut request(server, if i % 2 == 0 { "b.test" } else { "c.test" }), BodyMode::Keep, false).await.unwrap()
+                client
+                    .send(
+                        &mut request(server, if i % 2 == 0 { "b.test" } else { "c.test" }),
+                        BodyMode::Keep,
+                        false,
+                    )
+                    .await
+                    .unwrap()
             }
-        })).await;
-        assert!(responses.iter().all(|r| r.status == 200 && r.stats.as_ref().unwrap().reused));
+        }))
+        .await;
+        assert!(
+            responses
+                .iter()
+                .all(|r| r.status == 200 && r.stats.as_ref().unwrap().reused)
+        );
         assert_eq!(server.connections.load(Ordering::SeqCst), 1);
         client.reset();
-        let response = client.send(&mut request(&server, "b.test"), BodyMode::Keep, false).await.unwrap();
+        let response = client
+            .send(&mut request(&server, "b.test"), BodyMode::Keep, false)
+            .await
+            .unwrap();
         assert!(!response.stats.unwrap().reused);
         assert_eq!(server.connections.load(Ordering::SeqCst), 2);
     });
@@ -228,31 +378,78 @@ fn proxy_and_client_certificate_connections_are_not_coalesced() {
     run(async {
         let server = server(&["a.test", "b.test"], false, false).await;
         let mut client = client(&server, false, None);
-        client.send(&mut request(&server, "a.test"), BodyMode::Keep, false).await.unwrap();
-        let origin = Origin { https: true, host: "b.test".into(), port: server.port, version: Versions::Http2, route: 0, ntlm: None };
+        client
+            .send(&mut request(&server, "a.test"), BodyMode::Keep, false)
+            .await
+            .unwrap();
+        let origin = Origin {
+            https: true,
+            host: "b.test".into(),
+            port: server.port,
+            version: Versions::Http2,
+            route: 0,
+            ntlm: None,
+        };
         let mut settings = (*client.settings).clone();
-        settings.proxy = Some(crate::settings::ProxySetting::parse("http://localhost:8080", None, None, &[]).unwrap());
-        assert!(client.coalesce(&origin, &settings, Duration::from_secs(2)).await.is_none());
+        settings.proxy = Some(
+            crate::settings::ProxySetting::parse("http://localhost:8080", None, None, &[]).unwrap(),
+        );
+        assert!(
+            client
+                .coalesce(&origin, &settings, Duration::from_secs(2))
+                .await
+                .is_none()
+        );
         // Even if B bypasses the proxy, A's tunneled connection cannot carry B.
-        settings.proxy.as_mut().unwrap().exclude.push("b.test".into());
-        assert!(client.coalesce(&origin, &settings, Duration::from_secs(2)).await.is_none());
+        settings
+            .proxy
+            .as_mut()
+            .unwrap()
+            .exclude
+            .push("b.test".into());
+        assert!(
+            client
+                .coalesce(&origin, &settings, Duration::from_secs(2))
+                .await
+                .is_none()
+        );
         Arc::get_mut(&mut client.tls).unwrap().client_auth = true;
-        assert!(client.coalesce(&origin, &client.settings, Duration::from_secs(2)).await.is_none());
+        assert!(
+            client
+                .coalesce(&origin, &client.settings, Duration::from_secs(2))
+                .await
+                .is_none()
+        );
     });
 }
 
 #[test]
 fn timing_phases_exclude_client_overhead_from_response_time() {
     let mut stats = ResponseStats {
-        connection: ConnectionInfo { dns_ms: Some(61.0), connection_ms: Some(62.0), ssl_ms: Some(77.0), ..Default::default() },
+        connection: ConnectionInfo {
+            dns_ms: Some(61.0),
+            connection_ms: Some(62.0),
+            ssl_ms: Some(77.0),
+            ..Default::default()
+        },
         ..Default::default()
     };
-    stats.finish(Duration::from_millis(646), Duration::from_millis(416), &HeaderMap::new(), 0, &Bytes::new(), true);
+    stats.finish(
+        Duration::from_millis(646),
+        Duration::from_millis(416),
+        &HeaderMap::new(),
+        0,
+        &Bytes::new(),
+        true,
+    );
     stats.finish_sample(Duration::from_millis(668));
     assert_eq!(stats.ttfb_ms, 416.0); // cumulative TTFB remains available
     assert_eq!(stats.wait_ms, 216.0);
     assert_eq!(stats.receive_ms, 230.0);
     assert_eq!(stats.overhead_ms, 22.0);
-    assert_eq!(61.0 + 62.0 + 77.0 + stats.wait_ms + stats.receive_ms, stats.total_ms);
+    assert_eq!(
+        61.0 + 62.0 + 77.0 + stats.wait_ms + stats.receive_ms,
+        stats.total_ms
+    );
     assert_eq!(stats.total_ms, 646.0);
 }

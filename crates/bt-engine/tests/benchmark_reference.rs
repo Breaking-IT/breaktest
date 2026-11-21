@@ -44,8 +44,12 @@ export default defineProject({
 
 fn load(path: &Path, inputs: &[(&str, &str)]) -> bt_plan::Loaded {
     let project = bt_plan::typescript::prepare(path).unwrap_or_else(|e| panic!("{e:?}"));
-    let inputs: BTreeMap<String, String> = inputs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-    let json = bt_engine::script::evaluate_project(&project.evaluation_script_with_inputs(&inputs)).unwrap();
+    let inputs: BTreeMap<String, String> = inputs
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+    let json = bt_engine::script::evaluate_project(&project.evaluation_script_with_inputs(&inputs))
+        .unwrap();
     let loaded = project.resolve(&json).unwrap_or_else(|e| panic!("{e:?}"));
     assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
     loaded
@@ -61,23 +65,45 @@ fn fixture_flow_compiles_with_requests_groups_assertions_and_correlations() {
     let code = &program.scripts[flow.steps.script].code;
     let count = |what: &str| code.matches(what).count();
     assert_eq!(
-        [count("vu.request("), count("vu.transaction("), count("vu.parallel("), count("check:")],
+        [
+            count("vu.request("),
+            count("vu.transaction("),
+            count("vu.parallel("),
+            count("check:")
+        ],
         [4, 2, 2, 2],
         "requests, transactions, parallel groups, assertions"
     );
-    let limits: Vec<_> = code.split("concurrency:").skip(1)
-        .map(|rest| rest.trim_start().split(|c: char| !c.is_ascii_digit()).next().unwrap())
+    let limits: Vec<_> = code
+        .split("concurrency:")
+        .skip(1)
+        .map(|rest| {
+            rest.trim_start()
+                .split(|c: char| !c.is_ascii_digit())
+                .next()
+                .unwrap()
+        })
         .collect();
     assert_eq!(limits, ["2", "1"]);
     let extracted = bt_plan::typescript::extractor_names("breaktest.config.ts", code);
     for name in ["fixtureToken", "fixtureOrder"] {
-        assert!(extracted.iter().any(|(n, _)| n == name), "missing extractor {name}: {extracted:?}");
-        assert!(code.contains(&format!("vu.state.{name} =")), "{name} is not kept");
+        assert!(
+            extracted.iter().any(|(n, _)| n == name),
+            "missing extractor {name}: {extracted:?}"
+        );
+        assert!(
+            code.contains(&format!("vu.state.{name} =")),
+            "{name} is not kept"
+        );
     }
     assert_eq!(extracted.len(), 2, "{extracted:?}");
 
     assert_eq!(program.http_version, HttpVersion::Auto);
-    for (version, expected) in [("1.1", HttpVersion::Http11), ("2", HttpVersion::Http2), ("3", HttpVersion::Http3)] {
+    for (version, expected) in [
+        ("1.1", HttpVersion::Http11),
+        ("2", HttpVersion::Http2),
+        ("3", HttpVersion::Http3),
+    ] {
         let program = bt_engine::compile(&load(&path, &[("HTTP_VERSION", version)])).unwrap();
         assert_eq!(program.http_version, expected, "{version}");
     }
@@ -115,7 +141,10 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
                     let mut body = vec![0; length];
                     reader.read_exact(&mut body).unwrap();
                     kept.lock().unwrap().push(String::from_utf8(body).unwrap());
-                    if socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").is_err() {
+                    if socket
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                        .is_err()
+                    {
                         return;
                     }
                 }
@@ -156,7 +185,12 @@ export default defineProject({{ profiles: {{ local: {{ default: true, http: {{ b
     let path = dir.join("breaktest.config.ts");
     std::fs::write(&path, source).unwrap();
     let summary = common::run(&load(&path, &[]), "test");
-    assert_eq!((summary.requests(), summary.errors()), (100, 0), "{summary}\n{:?}", common::reasons(&summary));
+    assert_eq!(
+        (summary.requests(), summary.errors()),
+        (100, 0),
+        "{summary}\n{:?}",
+        common::reasons(&summary)
+    );
 
     let bodies = bodies.lock().unwrap();
     assert_eq!(bodies.len(), 100);
@@ -180,6 +214,9 @@ export default defineProject({{ profiles: {{ local: {{ default: true, http: {{ b
         assert_eq!(body["label"], "Synthetic order");
         numbers.insert(number.to_owned());
     }
-    assert!(numbers.len() > 90, "the generator must generate new test data");
+    assert!(
+        numbers.len() > 90,
+        "the generator must generate new test data"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }

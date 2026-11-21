@@ -135,7 +135,14 @@ impl LeanH2 {
 
     /// Sends one request and reads its response. `pseudo` are `:method`, `:scheme`,
     /// `:authority` and `:path`; `headers` must hold no connection-specific fields.
-    pub async fn exchange(&mut self, buffers: &Buffers, pseudo: [(&str, &str); 4], headers: &HeaderMap, body: &[u8], mode: BodyMode) -> Result<Reply, Failure> {
+    pub async fn exchange(
+        &mut self,
+        buffers: &Buffers,
+        pseudo: [(&str, &str); 4],
+        headers: &HeaderMap,
+        body: &[u8],
+        mode: BodyMode,
+    ) -> Result<Reply, Failure> {
         let reused = self.used;
         self.used = true;
         self.closed = true; // until the response is complete
@@ -146,8 +153,18 @@ impl LeanH2 {
         let id = state.next_stream;
         state.next_stream += 2;
         let mut stream = Stream {
-            id, window: state.peer_window, unacked: 0, mode, keep: false, status: None, headers: HeaderMap::new(),
-            body: Vec::new(), body_bytes: 0, seen: false, done: false, reset: None,
+            id,
+            window: state.peer_window,
+            unacked: 0,
+            mode,
+            keep: false,
+            status: None,
+            headers: HeaderMap::new(),
+            body: Vec::new(),
+            body_bytes: 0,
+            seen: false,
+            done: false,
+            reset: None,
         };
 
         let buf = &mut self.write;
@@ -171,7 +188,9 @@ impl LeanH2 {
             state.encoder.field(buf, name.as_bytes(), value.as_bytes());
         }
         for (name, value) in headers {
-            state.encoder.field(buf, name.as_str().as_bytes(), value.as_bytes());
+            state
+                .encoder
+                .field(buf, name.as_str().as_bytes(), value.as_bytes());
         }
         let block_len = buf.len() - block_at;
         let end = if body.is_empty() { END_STREAM } else { 0 };
@@ -185,7 +204,8 @@ impl LeanH2 {
             let mut kind = HEADERS;
             while let Some(chunk) = chunks.next() {
                 let last = chunks.peek().is_none();
-                let flags = if last { END_HEADERS } else { 0 } | if kind == HEADERS { end } else { 0 };
+                let flags =
+                    if last { END_HEADERS } else { 0 } | if kind == HEADERS { end } else { 0 };
                 frame_head(buf, chunk.len(), kind, flags, id);
                 buf.extend_from_slice(chunk);
                 kind = CONTINUATION;
@@ -207,9 +227,19 @@ impl LeanH2 {
         loop {
             stream.seen = false;
             let state = &mut self.state;
-            let arrived = match self.io.receive(buffers, &mut |plain| state.feed(&mut stream, plain)).await {
+            let arrived = match self
+                .io
+                .receive(buffers, &mut |plain| state.feed(&mut stream, plain))
+                .await
+            {
                 Ok(arrived) => arrived,
-                Err(Received::Io(e)) => return Err(if reused && first_byte.is_none() { Failure::Stale } else { Failure::Error(e) }),
+                Err(Received::Io(e)) => {
+                    return Err(if reused && first_byte.is_none() {
+                        Failure::Stale
+                    } else {
+                        Failure::Error(e)
+                    });
+                }
                 Err(Received::Data(e)) => return Err(Failure::Error(e)),
             };
             received += arrived.bytes;
@@ -223,7 +253,13 @@ impl LeanH2 {
                 return Err(Failure::Stale);
             }
             if arrived.eof && !stream.done {
-                return Err(if reused && first_byte.is_none() { Failure::Stale } else { Failure::Error("the server closed the connection before the response was complete".into()) });
+                return Err(if reused && first_byte.is_none() {
+                    Failure::Stale
+                } else {
+                    Failure::Error(
+                        "the server closed the connection before the response was complete".into(),
+                    )
+                });
             }
             if offset < body.len() && !stream.done {
                 let mut out = std::mem::take(&mut state.out);
@@ -253,7 +289,11 @@ impl LeanH2 {
         }
         let status = match (stream.reset, stream.status) {
             (Some(REFUSED_STREAM), None) => return Err(Failure::Stale),
-            (Some(code), _) => return Err(Failure::Error(format!("the server reset the request (HTTP/2 error code {code})"))),
+            (Some(code), _) => {
+                return Err(Failure::Error(format!(
+                    "the server reset the request (HTTP/2 error code {code})"
+                )));
+            }
             (None, Some(status)) => status,
             (None, None) => return Err(Failure::Error("the response has no status".into())),
         };
@@ -274,14 +314,27 @@ impl LeanH2 {
 
 impl State {
     /// Adds DATA frames for as much of `body` as the windows allow, from `offset`.
-    fn data(&mut self, out: &mut Vec<u8>, stream: &mut Stream, body: &[u8], mut offset: usize) -> usize {
+    fn data(
+        &mut self,
+        out: &mut Vec<u8>,
+        stream: &mut Stream,
+        body: &[u8],
+        mut offset: usize,
+    ) -> usize {
         while offset < body.len() {
-            let room = self.send_window.min(stream.window).min(self.peer_frame as i64);
+            let room = self
+                .send_window
+                .min(stream.window)
+                .min(self.peer_frame as i64);
             if room <= 0 {
                 break;
             }
             let n = (body.len() - offset).min(room as usize);
-            let end = if offset + n == body.len() { END_STREAM } else { 0 };
+            let end = if offset + n == body.len() {
+                END_STREAM
+            } else {
+                0
+            };
             frame_head(out, n, DATA, end, stream.id);
             out.extend_from_slice(&body[offset..offset + n]);
             offset += n;
@@ -312,19 +365,34 @@ impl State {
             let head = &data[used..used + 9];
             let length = u32::from_be_bytes([0, head[0], head[1], head[2]]) as usize;
             if length > FRAME_LIMIT {
-                return Err(format!("the server sent a {length}-byte HTTP/2 frame (limit {FRAME_LIMIT})"));
+                return Err(format!(
+                    "the server sent a {length}-byte HTTP/2 frame (limit {FRAME_LIMIT})"
+                ));
             }
             if data.len() - used - 9 < length {
                 break;
             }
             let id = u32_at(&head[5..]) & LAST_STREAM;
-            self.frame(stream, head[3], head[4], id, &data[used + 9..used + 9 + length])?;
+            self.frame(
+                stream,
+                head[3],
+                head[4],
+                id,
+                &data[used + 9..used + 9 + length],
+            )?;
             used += 9 + length;
         }
         Ok(used)
     }
 
-    fn frame(&mut self, stream: &mut Stream, kind: u8, flags: u8, id: u32, payload: &[u8]) -> Result<(), String> {
+    fn frame(
+        &mut self,
+        stream: &mut Stream,
+        kind: u8,
+        flags: u8,
+        id: u32,
+        payload: &[u8],
+    ) -> Result<(), String> {
         if let Some((block_stream, _, block)) = self.block.as_mut() {
             if kind != CONTINUATION || id != *block_stream {
                 return Err("HTTP/2 header block interrupted".into());
@@ -353,7 +421,9 @@ impl State {
                     let data = unpad(flags, payload)?;
                     stream.body_bytes += data.len() as u64;
                     if stream.keep && stream.body.len() < stream.mode.limit() {
-                        stream.body.extend_from_slice(&data[..data.len().min(stream.mode.limit() - stream.body.len())]);
+                        stream.body.extend_from_slice(
+                            &data[..data.len().min(stream.mode.limit() - stream.body.len())],
+                        );
                     }
                     if flags & END_STREAM != 0 {
                         stream.done = true;
@@ -452,7 +522,13 @@ impl State {
         Ok(())
     }
 
-    fn header_block(&mut self, stream: &mut Stream, id: u32, end: bool, block: &[u8]) -> Result<(), String> {
+    fn header_block(
+        &mut self,
+        stream: &mut Stream,
+        id: u32,
+        end: bool,
+        block: &[u8],
+    ) -> Result<(), String> {
         // Every block is decoded, even for an old stream: the compression state depends on it.
         let decoded = self.decoder.decode(block)?;
         if id != stream.id || stream.done {
@@ -486,6 +562,11 @@ fn unpad(flags: u8, payload: &[u8]) -> Result<&[u8], String> {
     if flags & PADDED == 0 {
         return Ok(payload);
     }
-    let (&pad, rest) = payload.split_first().ok_or("HTTP/2 padded frame too short")?;
-    rest.len().checked_sub(pad as usize).map(|n| &rest[..n]).ok_or_else(|| "HTTP/2 padding larger than the frame".into())
+    let (&pad, rest) = payload
+        .split_first()
+        .ok_or("HTTP/2 padded frame too short")?;
+    rest.len()
+        .checked_sub(pad as usize)
+        .map(|n| &rest[..n])
+        .ok_or_else(|| "HTTP/2 padding larger than the frame".into())
 }

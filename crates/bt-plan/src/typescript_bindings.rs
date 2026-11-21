@@ -193,7 +193,9 @@ impl<'a> Visit<'a> for Bindings<'_> {
                                 && let Expression::ArrayExpression(handlers) = &property.value
                             {
                                 for handler in &handlers.elements {
-                                    if let ArrayExpressionElement::ObjectExpression(handler) = handler {
+                                    if let ArrayExpressionElement::ObjectExpression(handler) =
+                                        handler
+                                    {
                                         for field in &handler.properties {
                                             if let ObjectPropertyKind::ObjectProperty(field) = field
                                                 && field.key.is_specific_static_name("handle")

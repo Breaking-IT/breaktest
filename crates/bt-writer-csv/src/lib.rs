@@ -103,13 +103,23 @@ impl Writer {
         Self::start_with_precision(path, stop, attempt, Precision::Microseconds)
     }
 
-    pub fn start_with_precision(path: &Path, stop: Arc<AtomicBool>, attempt: bool, precision: Precision) -> Result<Self, String> {
+    pub fn start_with_precision(
+        path: &Path,
+        stop: Arc<AtomicBool>,
+        attempt: bool,
+        precision: Precision,
+    ) -> Result<Self, String> {
         let stdout = path == Path::new("-");
         let output: Box<dyn Write + Send> = if stdout {
             Box::new(std::io::stdout())
         } else {
-            Box::new(OpenOptions::new().write(true).create_new(true).open(path)
-                .map_err(|e| format!("cannot create CSV {}: {e}", path.display()))?)
+            Box::new(
+                OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(path)
+                    .map_err(|e| format!("cannot create CSV {}: {e}", path.display()))?,
+            )
         };
         let mut output = BufWriter::with_capacity(64 * 1024, output);
         let header = match (precision, attempt) {
@@ -143,7 +153,9 @@ impl Writer {
                         {
                             Ok(bytes) => {
                                 output.write_all(&bytes)?;
-                                if stdout || rows == 0 { output.flush()?; }
+                                if stdout || rows == 0 {
+                                    output.flush()?;
+                                }
                                 rows += 1;
                             }
                             Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -199,7 +211,9 @@ fn encode(row: &Row<'_>, attempt: bool, precision: Precision) -> Result<Vec<u8>,
         return Err("CSV row exceeds 64 KiB; results are incomplete".into());
     }
     let fields = [
-        precision.duration(row.end.duration_since(UNIX_EPOCH).unwrap_or_default()).to_string(),
+        precision
+            .duration(row.end.duration_since(UNIX_EPOCH).unwrap_or_default())
+            .to_string(),
         row.kind.into(),
         row.name.into(),
         row.transaction.unwrap_or("").into(),
@@ -215,7 +229,11 @@ fn encode(row: &Row<'_>, attempt: bool, precision: Precision) -> Result<Vec<u8>,
         row.error.unwrap_or("").into(),
         row.attempt.map(|n| n.to_string()).unwrap_or_default(),
     ];
-    let fields = if attempt { &fields[..] } else { &fields[..fields.len() - 1] };
+    let fields = if attempt {
+        &fields[..]
+    } else {
+        &fields[..fields.len() - 1]
+    };
     let mut result = String::with_capacity(text_size + 128);
     for (i, field) in fields.iter().enumerate() {
         if i > 0 {
@@ -263,10 +281,25 @@ mod tests {
             "123,request,\"A, \"\"quoted\"\"\",Buy,false,500,42,12,,5,6,\"line 1\nline 2\"\r\n"
         );
         assert_eq!(
-            String::from_utf8(encode(&Row { attempt: None, ..row() }, true, Precision::Microseconds).unwrap()).unwrap(),
+            String::from_utf8(
+                encode(
+                    &Row {
+                        attempt: None,
+                        ..row()
+                    },
+                    true,
+                    Precision::Microseconds
+                )
+                .unwrap()
+            )
+            .unwrap(),
             "123,request,\"A, \"\"quoted\"\"\",Buy,false,500,42,12,,5,6,\"line 1\nline 2\",\r\n"
         );
-        assert!(String::from_utf8(encode(&row(), true, Precision::Microseconds).unwrap()).unwrap().ends_with("\",2\r\n"));
+        assert!(
+            String::from_utf8(encode(&row(), true, Precision::Microseconds).unwrap())
+                .unwrap()
+                .ends_with("\",2\r\n")
+        );
     }
     #[test]
     fn drains_all_producers_and_refuses_overwrite() {

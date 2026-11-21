@@ -22,18 +22,31 @@ pub struct ProjectImported {
 }
 
 fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') && !id.starts_with('-')
+    !id.is_empty()
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        && !id.starts_with('-')
 }
 
 /// The default profile of a plan: the one with `default: true`, or the only one.
 fn default_profile(plan: &Value) -> Option<&Value> {
     let profiles = plan["profiles"].as_object()?;
-    profiles.values().find(|p| p["default"] == Value::Bool(true)).or_else(|| (profiles.len() == 1).then(|| profiles.values().next()).flatten())
+    profiles
+        .values()
+        .find(|p| p["default"] == Value::Bool(true))
+        .or_else(|| {
+            (profiles.len() == 1)
+                .then(|| profiles.values().next())
+                .flatten()
+        })
 }
 
 /// Whether the default profile follows redirects (`http.followRedirects`, default false).
 fn follows_redirects(plan: &Value) -> bool {
-    default_profile(plan).and_then(|p| p["http"]["followRedirects"].as_bool()).unwrap_or(false)
+    default_profile(plan)
+        .and_then(|p| p["http"]["followRedirects"].as_bool())
+        .unwrap_or(false)
 }
 
 /// Every request mapping in a list of steps, however deeply nested.
@@ -99,22 +112,36 @@ impl Written {
 pub fn write_all(files: &[(PathBuf, Vec<u8>)]) -> Result<Written, String> {
     use std::io::Write;
     if let Some((file, _)) = files.iter().find(|(file, _)| file.exists()) {
-        return Err(format!("{} already exists; the import would overwrite it", file.display()));
+        return Err(format!(
+            "{} already exists; the import would overwrite it",
+            file.display()
+        ));
     }
     let mut written = Written::default();
     let result = (|| {
         for (file, bytes) in files {
             if let Some(dir) = file.parent() {
-                let mut missing: Vec<PathBuf> = dir.ancestors().take_while(|d| !d.exists()).map(Path::to_path_buf).collect();
-                std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+                let mut missing: Vec<PathBuf> = dir
+                    .ancestors()
+                    .take_while(|d| !d.exists())
+                    .map(Path::to_path_buf)
+                    .collect();
+                std::fs::create_dir_all(dir)
+                    .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
                 missing.reverse();
                 written.dirs.extend(missing);
             }
             // `create_new`: a file that appeared since the check above is not overwritten, and
             // not counted as written, so a rollback leaves it alone.
-            let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(file).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+            let mut out = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(file)
+                .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
             written.files.push(file.clone());
-            out.write_all(bytes).and_then(|()| out.sync_all()).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+            out.write_all(bytes)
+                .and_then(|()| out.sync_all())
+                .map_err(|e| format!("cannot write {}: {e}", file.display()))?;
         }
         Ok(())
     })();
@@ -142,21 +169,42 @@ struct Recording {
 
 /// Reads and converts a HAR recording with request ids that differ from `used` and from every
 /// recording in `store`.
-fn record(path: &Path, store: &Path, used: impl IntoIterator<Item = String>, mut options: bt_recorder::har::Options) -> Result<Recording, String> {
+fn record(
+    path: &Path,
+    store: &Path,
+    used: impl IntoIterator<Item = String>,
+    mut options: bt_recorder::har::Options,
+) -> Result<Recording, String> {
     bt_recorder::har::check_think_variables(&options)?;
-    let json = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let json = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     options.used_ids.extend(used);
     options.used_ids.extend(bt_recorder::recorded::taken(store));
     let har = bt_recorder::har::root(&json)?;
     drop(json);
     let converted = bt_recorder::har::convert(&bt_recorder::har::from_root(&har)?, &options);
     let plan = converted.plan.clone();
-    let flows = plan["flows"].as_object().ok_or("the converted recording has no flow")?;
-    let (_, body) = flows.iter().next().ok_or("the converted recording has no flow")?;
+    let flows = plan["flows"]
+        .as_object()
+        .ok_or("the converted recording has no flow")?;
+    let (_, body) = flows
+        .iter()
+        .next()
+        .ok_or("the converted recording has no flow")?;
     let body = body.clone();
     let notes = converted.notes.clone();
-    let source = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    Ok(Recording { har, converted, plan, body, notes, source })
+    let source = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Ok(Recording {
+        har,
+        converted,
+        plan,
+        body,
+        notes,
+        source,
+    })
 }
 
 impl Recording {
@@ -164,8 +212,12 @@ impl Recording {
     /// otherwise they keep the recorded address. A request whose redirects the project's
     /// default profile treats otherwise says its own.
     fn adapt(&mut self, project_base: Option<String>, project_redirects: bool) {
-        let recorded_base = default_profile(&self.plan).and_then(|p| p["http"]["baseUrl"].as_str()).unwrap_or_default().to_owned();
-        let same_base = project_base.is_some_and(|b| b.trim_end_matches('/') == recorded_base.trim_end_matches('/'));
+        let recorded_base = default_profile(&self.plan)
+            .and_then(|p| p["http"]["baseUrl"].as_str())
+            .unwrap_or_default()
+            .to_owned();
+        let same_base = project_base
+            .is_some_and(|b| b.trim_end_matches('/') == recorded_base.trim_end_matches('/'));
         let recorded_redirects = follows_redirects(&self.plan);
         each_request(&mut self.body, &mut |request| {
             if !same_base && !recorded_base.is_empty() && request.contains_key("path") {
@@ -173,7 +225,13 @@ impl Recording {
                 for (key, value) in entries {
                     match (key.as_str(), value) {
                         ("path", Value::String(p)) => {
-                            request.insert("url".into(), Value::String(format!("{}{p}", recorded_base.trim_end_matches('/'))));
+                            request.insert(
+                                "url".into(),
+                                Value::String(format!(
+                                    "{}{p}",
+                                    recorded_base.trim_end_matches('/')
+                                )),
+                            );
                         }
                         (_, value) => {
                             request.insert(key, value);
@@ -191,14 +249,22 @@ impl Recording {
     }
 
     /// Upload files go to files/<flow>/ so they cannot overwrite another recording's.
-    fn uploads(&mut self, root: &Path, flow: &str, writes: &mut Vec<(PathBuf, Vec<u8>)>) -> Result<(), String> {
+    fn uploads(
+        &mut self,
+        root: &Path,
+        flow: &str,
+        writes: &mut Vec<(PathBuf, Vec<u8>)>,
+    ) -> Result<(), String> {
         let mut moved = Vec::new();
         for (relative, bytes) in &self.converted.files {
             let name = relative.strip_prefix("files/").unwrap_or(relative);
             let target = format!("files/{flow}/{name}");
             let full = root.join(&target);
             if full.exists() {
-                return Err(format!("{} already exists; the import would overwrite it. Choose another flow id or remove the file", full.display()));
+                return Err(format!(
+                    "{} already exists; the import would overwrite it. Choose another flow id or remove the file",
+                    full.display()
+                ));
             }
             writes.push((full, bytes.clone()));
             moved.push((relative.clone(), target));
@@ -210,7 +276,11 @@ impl Recording {
     /// What was recorded, by request id: the ids are new to the project and its store, and
     /// `write_all` refuses to replace a file, so no recording is replaced.
     fn recordings(&self, store: &Path, writes: &mut Vec<(PathBuf, Vec<u8>)>) -> Result<(), String> {
-        for (name, bytes) in bt_recorder::recorded::files(&bt_recorder::recorded::from_har(&self.har, &self.converted.recorded, &self.source))? {
+        for (name, bytes) in bt_recorder::recorded::files(&bt_recorder::recorded::from_har(
+            &self.har,
+            &self.converted.recorded,
+            &self.source,
+        ))? {
             writes.push((store.join(name), bytes));
         }
         Ok(())
@@ -219,10 +289,17 @@ impl Recording {
 
 /// Converts a HAR recording and adds it to the TypeScript project whose configuration
 /// (`breaktest.config.ts`) is `manifest` as the flow `flow`.
-pub fn import(path: &Path, manifest: &Path, flow: &str, options: bt_recorder::har::Options) -> Result<ProjectImported, String> {
+pub fn import(
+    path: &Path,
+    manifest: &Path,
+    flow: &str,
+    options: bt_recorder::har::Options,
+) -> Result<ProjectImported, String> {
     let flow = flow.trim().to_owned();
     if !valid_id(&flow) {
-        return Err(format!("`{flow}` cannot be a flow id: use letters, digits, - and _"));
+        return Err(format!(
+            "`{flow}` cannot be a flow id: use letters, digits, - and _"
+        ));
     }
     if bt_plan::typescript::is_typescript(manifest) {
         let mut imported = typescript::import(path, manifest, &flow, options)?;
@@ -231,7 +308,11 @@ pub fn import(path: &Path, manifest: &Path, flow: &str, options: bt_recorder::ha
         }
         return Ok(imported);
     }
-    Err(format!("{} is not the {} of a TypeScript project", manifest.display(), bt_plan::typescript::MANIFEST))
+    Err(format!(
+        "{} is not the {} of a TypeScript project",
+        manifest.display(),
+        bt_plan::typescript::MANIFEST
+    ))
 }
 
 #[cfg(test)]
@@ -240,22 +321,30 @@ mod tests {
     use serde_json::json;
 
     /// The import as Studio's command calls it.
-    fn har_import_project(path: String, manifest: String, flow: String, options: bt_recorder::har::Options) -> Result<ProjectImported, String> {
+    fn har_import_project(
+        path: String,
+        manifest: String,
+        flow: String,
+        options: bt_recorder::har::Options,
+    ) -> Result<ProjectImported, String> {
         import(Path::new(&path), Path::new(&manifest), &flow, options)
     }
 
     fn recording(base: &str) -> String {
-        let entry = |second: u32, url: &str| json!({
-            "startedDateTime": format!("2026-11-10T10:00:{second:02}.000Z"), "time": 50.0, "serverIPAddress": "10.0.0.1",
-            "request": {"method": "GET", "url": url, "headers": [{"name": "Accept", "value": "application/json"}, {"name": "X-Shop", "value": "1"}, {"name": "Sec-Fetch-Mode", "value": "cors"}]},
-            "response": {"status": 200, "headers": [{"name": "Content-Type", "value": "application/json"}], "content": {"mimeType": "application/json", "text": format!("{{\"at\":{second}}}")}},
-        });
+        let entry = |second: u32, url: &str| {
+            json!({
+                "startedDateTime": format!("2026-11-10T10:00:{second:02}.000Z"), "time": 50.0, "serverIPAddress": "10.0.0.1",
+                "request": {"method": "GET", "url": url, "headers": [{"name": "Accept", "value": "application/json"}, {"name": "X-Shop", "value": "1"}, {"name": "Sec-Fetch-Mode", "value": "cors"}]},
+                "response": {"status": 200, "headers": [{"name": "Content-Type", "value": "application/json"}], "content": {"mimeType": "application/json", "text": format!("{{\"at\":{second}}}")}},
+            })
+        };
         json!({"log": {"entries": [entry(0, &format!("{base}/api/home")), entry(1, &format!("{base}/api/products?page=1"))]}}).to_string()
     }
 
     #[test]
     fn a_failed_write_removes_what_was_written() {
-        let dir = std::env::temp_dir().join(format!("bt-import-har-rollback-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("bt-import-har-rollback-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("blocker"), "a file, not a folder").unwrap();
@@ -266,44 +355,90 @@ mod tests {
         ];
         let error = write_all(&files).unwrap_err();
         assert!(error.contains("blocker"), "{error}");
-        assert!(!dir.join("files").exists() && !dir.join("shared").exists(), "folders it made are gone");
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "only the blocker is left");
+        assert!(
+            !dir.join("files").exists() && !dir.join("shared").exists(),
+            "folders it made are gone"
+        );
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            1,
+            "only the blocker is left"
+        );
         write_all(&files[..2]).unwrap();
-        assert!(dir.join("files/shop/a.bin").is_file() && dir.join("shared/headers/h.ts").is_file());
+        assert!(
+            dir.join("files/shop/a.bin").is_file() && dir.join("shared/headers/h.ts").is_file()
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_typescript_config_without_define_project_gets_the_flow_and_a_note() {
         // Formerly refused; now the flow is added, and what cannot be changed safely is a note.
-        let dir = std::env::temp_dir().join(format!("bt-import-har-ts-project-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("bt-import-har-ts-project-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let config = dir.join("breaktest.config.ts");
         std::fs::write(&config, "export default {};\n").unwrap();
         let har = dir.join("shop.har");
         std::fs::write(&har, recording("http://localhost")).unwrap();
-        let imported = har_import_project(har.to_string_lossy().into(), config.to_string_lossy().into(), "recorded".into(), Default::default()).unwrap();
-        assert_eq!(std::fs::read_to_string(&config).unwrap(), "import { recorded } from \"./flows/recorded\";\nexport default {};\n");
-        assert!(imported.notes.iter().any(|n| n.contains("not `defineProject({...})`") && n.contains("recorded: { duration: \"1m\", flows: [{ flow: recorded, loops: 1 }] }")), "{:?}", imported.notes);
+        let imported = har_import_project(
+            har.to_string_lossy().into(),
+            config.to_string_lossy().into(),
+            "recorded".into(),
+            Default::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&config).unwrap(),
+            "import { recorded } from \"./flows/recorded\";\nexport default {};\n"
+        );
+        assert!(
+            imported
+                .notes
+                .iter()
+                .any(|n| n.contains("not `defineProject({...})`")
+                    && n.contains(
+                        "recorded: { duration: \"1m\", flows: [{ flow: recorded, loops: 1 }] }"
+                    )),
+            "{:?}",
+            imported.notes
+        );
         assert!(dir.join("flows/recorded.ts").is_file() && dir.join("recorded").is_dir());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn a_folder_without_a_typescript_project_is_refused_and_left_alone() {
-        let dir = std::env::temp_dir().join(format!("bt-import-har-yaml-project-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("bt-import-har-yaml-project-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let manifest = dir.join("breaktest.yaml");
         std::fs::write(&manifest, "version: 3\nname: Old\nflows: {}\n").unwrap();
         let har = dir.join("shop.har");
         std::fs::write(&har, recording("http://localhost")).unwrap();
-        let error = har_import_project(har.to_string_lossy().into(), manifest.to_string_lossy().into(), "recorded".into(), Default::default()).unwrap_err();
+        let error = har_import_project(
+            har.to_string_lossy().into(),
+            manifest.to_string_lossy().into(),
+            "recorded".into(),
+            Default::default(),
+        )
+        .unwrap_err();
         assert!(error.contains("is not the breaktest.config.ts"), "{error}");
-        let error = har_import_project(har.to_string_lossy().into(), dir.join("plan.json").to_string_lossy().into(), "recorded".into(), Default::default()).unwrap_err();
+        let error = har_import_project(
+            har.to_string_lossy().into(),
+            dir.join("plan.json").to_string_lossy().into(),
+            "recorded".into(),
+            Default::default(),
+        )
+        .unwrap_err();
         assert!(error.contains("is not the breaktest.config.ts"), "{error}");
-        let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        let mut left: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
         left.sort();
         assert_eq!(left, ["breaktest.yaml", "shop.har"], "nothing was written");
         std::fs::remove_dir_all(dir).unwrap();
@@ -311,16 +446,23 @@ mod tests {
 
     #[test]
     fn a_failed_write_never_touches_a_file_that_was_there() {
-        let dir = std::env::temp_dir().join(format!("bt-import-har-existing-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("bt-import-har-existing-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("recorded")).unwrap();
         std::fs::write(dir.join("recorded/ka1.json"), "mine").unwrap();
-        let files = vec![(dir.join("flows/new.ts"), b"f".to_vec()), (dir.join("recorded/ka1.json"), b"theirs".to_vec())];
+        let files = vec![
+            (dir.join("flows/new.ts"), b"f".to_vec()),
+            (dir.join("recorded/ka1.json"), b"theirs".to_vec()),
+        ];
         let error = write_all(&files).unwrap_err();
         assert!(error.contains("already exists"), "{error}");
-        assert_eq!(std::fs::read_to_string(dir.join("recorded/ka1.json")).unwrap(), "mine", "neither replaced nor removed");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("recorded/ka1.json")).unwrap(),
+            "mine",
+            "neither replaced nor removed"
+        );
         assert!(!dir.join("flows").exists(), "nothing was written");
         std::fs::remove_dir_all(dir).unwrap();
     }
-
 }

@@ -27,7 +27,9 @@ use tokio::net::{TcpListener, TcpStream};
 type Body = Full<Bytes>;
 type ProxyBody = http_body_util::combinators::UnsyncBoxBody<Bytes, hyper::Error>;
 fn full(bytes: Bytes) -> ProxyBody {
-    Full::new(bytes).map_err(|never| match never {}).boxed_unsync()
+    Full::new(bytes)
+        .map_err(|never| match never {})
+        .boxed_unsync()
 }
 
 pub const DEFAULT_CA_DAYS: u16 = 365;
@@ -57,7 +59,15 @@ pub struct ProxyOptions {
 
 impl ProxyOptions {
     pub fn new(port: u16) -> ProxyOptions {
-        ProxyOptions { port, include: Vec::new(), exclude: Vec::new(), ca_dir: default_ca_dir(), ca_days: DEFAULT_CA_DAYS, insecure_upstream: false, stop_on_interrupt: false }
+        ProxyOptions {
+            port,
+            include: Vec::new(),
+            exclude: Vec::new(),
+            ca_dir: default_ca_dir(),
+            ca_days: DEFAULT_CA_DAYS,
+            insecure_upstream: false,
+            stop_on_interrupt: false,
+        }
     }
 }
 
@@ -70,7 +80,10 @@ pub fn default_ca_dir() -> PathBuf {
 fn matches(host: &str, pattern: &str) -> bool {
     let host = host.to_ascii_lowercase();
     let pattern = pattern.trim().to_ascii_lowercase();
-    match pattern.strip_prefix('.').or_else(|| pattern.strip_prefix("*.")) {
+    match pattern
+        .strip_prefix('.')
+        .or_else(|| pattern.strip_prefix("*."))
+    {
         Some(suffix) => host == suffix || host.ends_with(&format!(".{suffix}")),
         None => host == pattern,
     }
@@ -78,7 +91,8 @@ fn matches(host: &str, pattern: &str) -> bool {
 
 /// Whether exchanges with `host` are recorded.
 pub fn recorded(options: &ProxyOptions, host: &str) -> bool {
-    !options.exclude.iter().any(|p| matches(host, p)) && (options.include.is_empty() || options.include.iter().any(|p| matches(host, p)))
+    !options.exclude.iter().any(|p| matches(host, p))
+        && (options.include.is_empty() || options.include.iter().any(|p| matches(host, p)))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -107,7 +121,10 @@ fn civil(days: i64) -> (i32, u8, u8) {
 }
 
 fn key_id(key: &rcgen::KeyPair) -> String {
-    rcgen::CertificateParams::default().key_identifier(key)[..8].iter().map(|b| format!("{b:02x}")).collect()
+    rcgen::CertificateParams::default().key_identifier(key)[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn public_path(dir: &Path, key: &rcgen::KeyPair) -> PathBuf {
@@ -124,23 +141,30 @@ fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
-    let mut temp = tempfile::NamedTempFile::new_in(path.parent().expect("certificate directory")).map_err(|e| e.to_string())?;
+    let mut temp = tempfile::NamedTempFile::new_in(path.parent().expect("certificate directory"))
+        .map_err(|e| e.to_string())?;
     temp.write_all(bytes).map_err(|e| e.to_string())?;
-    temp.persist(path).map_err(|e| format!("cannot save {}: {e}", path.display()))?;
+    temp.persist(path)
+        .map_err(|e| format!("cannot save {}: {e}", path.display()))?;
     Ok(())
 }
 
 impl Authority {
     /// True once less than [`REUSE_MARGIN`] of validity is left: too little to start a recording on.
-    pub fn expired(&self) -> bool { self.expires - REUSE_MARGIN <= time::OffsetDateTime::now_utc() }
+    pub fn expired(&self) -> bool {
+        self.expires - REUSE_MARGIN <= time::OffsetDateTime::now_utc()
+    }
 
-    pub fn cert_path(&self) -> &Path { &self.cert_path }
+    pub fn cert_path(&self) -> &Path {
+        &self.cert_path
+    }
 
     pub fn load_or_create(dir: &Path, days: u16) -> Result<Self, String> {
         if !(1..=365).contains(&days) {
             return Err("Recording certificate lifetime must be between 1 and 365 days".into());
         }
-        std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
         let private = dir.join(".breaktest-private");
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
@@ -149,8 +173,13 @@ impl Authority {
             Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e.to_string()),
             _ => {}
         }
-        let lock = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true)
-            .open(private.join("lock")).map_err(|e| e.to_string())?;
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(private.join("lock"))
+            .map_err(|e| e.to_string())?;
         lock.lock().map_err(|e| e.to_string())?;
         let identity = private.join("authority.pem");
         if let Some(bundle) = read_optional(&identity)? {
@@ -158,7 +187,9 @@ impl Authority {
                 let cert = parts.iter().find(|p| p.tag() == "CERTIFICATE");
                 let key = parts.iter().find(|p| p.tag() == "PRIVATE KEY");
                 if let (Some(cert), Some(key)) = (cert, key) {
-                    if let Some(authority) = Self::restore(dir, cert.contents(), pem::encode(key).as_bytes()) {
+                    if let Some(authority) =
+                        Self::restore(dir, cert.contents(), pem::encode(key).as_bytes())
+                    {
                         authority.export()?;
                         return Ok(authority);
                     }
@@ -166,7 +197,10 @@ impl Authority {
             }
         }
         // Earlier versions used a PEM pair directly inside the certificate folder.
-        if let (Some(cert), Some(key)) = (read_optional(&dir.join("ca.pem"))?, read_optional(&dir.join("ca-key.pem"))?) {
+        if let (Some(cert), Some(key)) = (
+            read_optional(&dir.join("ca.pem"))?,
+            read_optional(&dir.join("ca-key.pem"))?,
+        ) {
             if let Ok(cert) = pem::parse(cert) {
                 if let Some(authority) = Self::restore(dir, cert.contents(), &key) {
                     authority.export()?;
@@ -181,10 +215,17 @@ impl Authority {
         use rcgen::PublicKeyData;
         let (rest, cert) = x509_parser::parse_x509_certificate(der).ok()?;
         let key = rcgen::KeyPair::from_pem(std::str::from_utf8(key_pem).ok()?).ok()?;
-        if !rest.is_empty() || !cert.validity().is_valid() || !cert.is_ca()
-            || cert.subject() != cert.issuer() || cert.verify_signature(None).is_err()
-            || cert.key_usage().ok()?.is_some_and(|usage| !usage.value.key_cert_sign())
-            || cert.public_key().raw != key.subject_public_key_info() {
+        if !rest.is_empty()
+            || !cert.validity().is_valid()
+            || !cert.is_ca()
+            || cert.subject() != cert.issuer()
+            || cert.verify_signature(None).is_err()
+            || cert
+                .key_usage()
+                .ok()?
+                .is_some_and(|usage| !usage.value.key_cert_sign())
+            || cert.public_key().raw != key.subject_public_key_info()
+        {
             return None;
         }
         let expires = cert.validity().not_after.to_datetime();
@@ -193,7 +234,13 @@ impl Authority {
         }
         let cert_path = public_path(dir, &key);
         let issuer = rcgen::Issuer::from_ca_cert_der(&der.into(), key).ok()?;
-        Some(Self { cert: der.to_vec(), cert_path, issuer, expires, leaves: Mutex::default() })
+        Some(Self {
+            cert: der.to_vec(),
+            cert_path,
+            issuer,
+            expires,
+            leaves: Mutex::default(),
+        })
     }
 
     fn export(&self) -> Result<(), String> {
@@ -207,7 +254,10 @@ impl Authority {
         let key = rcgen::KeyPair::generate().map_err(|e| e.to_string())?;
         let mut params = rcgen::CertificateParams::default();
         let id = key_id(&key);
-        params.distinguished_name.push(rcgen::DnType::CommonName, format!("BreakTest Recorder {id}"));
+        params.distinguished_name.push(
+            rcgen::DnType::CommonName,
+            format!("BreakTest Recorder {id}"),
+        );
         params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
         params.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign];
         let now = time::OffsetDateTime::now_utc();
@@ -217,8 +267,13 @@ impl Authority {
         let cert = params.self_signed(&key).map_err(|e| e.to_string())?;
         let bundle = format!("{}{}", cert.pem(), key.serialize_pem());
         atomic_write(identity, bundle.as_bytes())?;
-        let authority = Self { cert: cert.der().to_vec(), cert_path: public_path(dir, &key),
-            issuer: rcgen::Issuer::new(params, key), expires, leaves: Mutex::default() };
+        let authority = Self {
+            cert: cert.der().to_vec(),
+            cert_path: public_path(dir, &key),
+            issuer: rcgen::Issuer::new(params, key),
+            expires,
+            leaves: Mutex::default(),
+        };
         authority.export()?;
         Ok(authority)
     }
@@ -235,27 +290,41 @@ impl Authority {
         if let Some(config) = self.leaves.lock().map_err(|e| e.to_string())?.get(host) {
             return Ok(config.clone());
         }
-        let mut params = rcgen::CertificateParams::new(vec![host.to_owned()]).map_err(|e| e.to_string())?;
-        params.distinguished_name.push(rcgen::DnType::CommonName, host);
+        let mut params =
+            rcgen::CertificateParams::new(vec![host.to_owned()]).map_err(|e| e.to_string())?;
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, host);
         params.use_authority_key_identifier_extension = true;
         params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
-        params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature, rcgen::KeyUsagePurpose::KeyEncipherment];
+        params.key_usages = vec![
+            rcgen::KeyUsagePurpose::DigitalSignature,
+            rcgen::KeyUsagePurpose::KeyEncipherment,
+        ];
         let now = time::OffsetDateTime::now_utc();
         params.not_before = now - time::Duration::minutes(5);
         params.not_after = self.leaf_not_after(now);
         let leaf_key = rcgen::KeyPair::generate().map_err(|e| e.to_string())?;
-        let leaf = params.signed_by(&leaf_key, &self.issuer).map_err(|e| e.to_string())?;
-        let chain = vec![leaf.der().clone()];
-        let private = rustls::pki_types::PrivateKeyDer::try_from(leaf_key.serialize_der()).map_err(|e| e.to_string())?;
-        let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions()
-            .map_err(|e| e.to_string())?
-            .with_no_client_auth()
-            .with_single_cert(chain, private)
+        let leaf = params
+            .signed_by(&leaf_key, &self.issuer)
             .map_err(|e| e.to_string())?;
+        let chain = vec![leaf.der().clone()];
+        let private = rustls::pki_types::PrivateKeyDer::try_from(leaf_key.serialize_der())
+            .map_err(|e| e.to_string())?;
+        let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .with_no_client_auth()
+        .with_single_cert(chain, private)
+        .map_err(|e| e.to_string())?;
         config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
         let config = Arc::new(config);
-        self.leaves.lock().map_err(|e| e.to_string())?.insert(host.to_owned(), config.clone());
+        self.leaves
+            .lock()
+            .map_err(|e| e.to_string())?
+            .insert(host.to_owned(), config.clone());
         Ok(config)
     }
 }
@@ -263,8 +332,8 @@ impl Authority {
 // ---------------------------------------------------------------------------------------------
 // Recording state
 
-mod websocket;
 mod sse;
+mod websocket;
 
 struct Shared {
     options: ProxyOptions,
@@ -293,7 +362,9 @@ impl Recording {
 
     /// Whether a control request, Ctrl+C or [`Recording::stopper`] ended the recording.
     pub fn stopped(&self) -> bool {
-        self.shared.stopped.load(std::sync::atomic::Ordering::SeqCst)
+        self.shared
+            .stopped
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub fn requests(&self) -> usize {
@@ -306,18 +377,29 @@ impl Recording {
 
     /// Stops listening and waits for the proxy to end; returns the recording as HAR text.
     pub fn stop(mut self) -> String {
-        self.shared.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.shared
+            .stopped
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         self.shared.stop.notify_waiters();
         self.shared.stop.notify_one();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
-        har(&self.shared.entries.lock().map(|e| e.clone()).unwrap_or_default())
+        har(&self
+            .shared
+            .entries
+            .lock()
+            .map(|e| e.clone())
+            .unwrap_or_default())
     }
 
     /// Blocks until a control request (`/__bt/stop`) stops the recording, then returns it.
     pub fn wait(self) -> String {
-        while !self.shared.stopped.load(std::sync::atomic::Ordering::SeqCst) {
+        while !self
+            .shared
+            .stopped
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         self.stop()
@@ -327,7 +409,9 @@ impl Recording {
     pub fn stopper(&self) -> impl Fn() + Send + Sync + 'static {
         let shared = self.shared.clone();
         move || {
-            shared.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+            shared
+                .stopped
+                .store(true, std::sync::atomic::Ordering::SeqCst);
             shared.stop.notify_waiters();
             shared.stop.notify_one();
         }
@@ -335,8 +419,15 @@ impl Recording {
 }
 
 fn mark(shared: &Shared, name: &str) {
-    let id = shared.marks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-    let name = if name.trim().is_empty() { format!("{id:02}_Transaction") } else { name.trim().to_owned() };
+    let id = shared
+        .marks
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        + 1;
+    let name = if name.trim().is_empty() {
+        format!("{id:02}_Transaction")
+    } else {
+        name.trim().to_owned()
+    };
     if let Ok(mut current) = shared.transaction.lock() {
         *current = Some((id, name));
     }
@@ -349,9 +440,14 @@ pub fn har(entries: &[Value]) -> String {
 
 fn client_config(insecure: bool) -> Result<Arc<rustls::ClientConfig>, String> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let builder = rustls::ClientConfig::builder_with_provider(provider.clone()).with_safe_default_protocol_versions().map_err(|e| e.to_string())?;
+    let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?;
     let mut config = if insecure {
-        builder.dangerous().with_custom_certificate_verifier(Arc::new(AnyCertificate(provider))).with_no_client_auth()
+        builder
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AnyCertificate(provider)))
+            .with_no_client_auth()
     } else {
         let mut roots = rustls::RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
@@ -365,14 +461,41 @@ fn client_config(insecure: bool) -> Result<Arc<rustls::ClientConfig>, String> {
 struct AnyCertificate(Arc<rustls::crypto::CryptoProvider>);
 
 impl rustls::client::danger::ServerCertVerifier for AnyCertificate {
-    fn verify_server_cert(&self, _: &rustls::pki_types::CertificateDer<'_>, _: &[rustls::pki_types::CertificateDer<'_>], _: &rustls::pki_types::ServerName<'_>, _: &[u8], _: rustls::pki_types::UnixTime) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+    fn verify_server_cert(
+        &self,
+        _: &rustls::pki_types::CertificateDer<'_>,
+        _: &[rustls::pki_types::CertificateDer<'_>],
+        _: &rustls::pki_types::ServerName<'_>,
+        _: &[u8],
+        _: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
         Ok(rustls::client::danger::ServerCertVerified::assertion())
     }
-    fn verify_tls12_signature(&self, message: &[u8], cert: &rustls::pki_types::CertificateDer<'_>, dss: &rustls::DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
     }
-    fn verify_tls13_signature(&self, message: &[u8], cert: &rustls::pki_types::CertificateDer<'_>, dss: &rustls::DigitallySignedStruct) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
-        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.0.signature_verification_algorithms,
+        )
     }
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
         self.0.signature_verification_algorithms.supported_schemes()
@@ -385,10 +508,16 @@ pub fn start(options: ProxyOptions) -> Result<Recording, String> {
 }
 
 /// Reuse the certificate opened during setup, including when retrying a failed bind.
-pub fn start_with_authority(options: ProxyOptions, prepared: Option<Arc<Authority>>) -> Result<Recording, String> {
+pub fn start_with_authority(
+    options: ProxyOptions,
+    prepared: Option<Arc<Authority>>,
+) -> Result<Recording, String> {
     let port = options.port;
-    let std_listener = std::net::TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("cannot listen on port {port}: {e}"))?;
-    std_listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let std_listener = std::net::TcpListener::bind(("127.0.0.1", port))
+        .map_err(|e| format!("cannot listen on port {port}: {e}"))?;
+    std_listener
+        .set_nonblocking(true)
+        .map_err(|e| e.to_string())?;
     let address = std_listener.local_addr().map_err(|e| e.to_string())?;
     let authority = match prepared {
         Some(authority) if !authority.expired() => authority,
@@ -410,7 +539,11 @@ pub fn start_with_authority(options: ProxyOptions, prepared: Option<Arc<Authorit
     let thread = std::thread::Builder::new()
         .name("bt-record".into())
         .spawn(move || {
-            let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("a runtime");
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .expect("a runtime");
             runtime.block_on(async move {
                 let listener = TcpListener::from_std(std_listener).expect("listener");
                 let interrupt = inner.options.stop_on_interrupt;
@@ -435,7 +568,11 @@ pub fn start_with_authority(options: ProxyOptions, prepared: Option<Arc<Authorit
             runtime.shutdown_timeout(std::time::Duration::from_millis(500));
         })
         .map_err(|e| e.to_string())?;
-    Ok(Recording { shared, address, thread: Some(thread) })
+    Ok(Recording {
+        shared,
+        address,
+        thread: Some(thread),
+    })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -446,74 +583,149 @@ async fn serve_plain(shared: Arc<Shared>, stream: TcpStream) {
         let shared = shared.clone();
         async move { Ok::<_, std::convert::Infallible>(handle(shared, request, None).await) }
     });
-    let _ = hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(stream), service).with_upgrades().await;
+    let _ = hyper::server::conn::http1::Builder::new()
+        .serve_connection(TokioIo::new(stream), service)
+        .with_upgrades()
+        .await;
 }
 
 fn text_response(status: StatusCode, text: impl Into<String>) -> Response<ProxyBody> {
-    Response::builder().status(status).header("content-type", "text/plain; charset=utf-8").body(full(Bytes::from(text.into()))).expect("response")
+    Response::builder()
+        .status(status)
+        .header("content-type", "text/plain; charset=utf-8")
+        .body(full(Bytes::from(text.into())))
+        .expect("response")
 }
 
 /// `/__bt/...` on the proxy itself, or any path on `http://bt.recorder/`.
 fn control(shared: &Shared, path: &str, query: &str) -> Response<ProxyBody> {
-    let parameter = |name: &str| query.split('&').filter_map(|p| p.split_once('=')).find(|(k, _)| *k == name).map(|(_, v)| crate::correlate::url_decode(v)).unwrap_or_default();
+    let parameter = |name: &str| {
+        query
+            .split('&')
+            .filter_map(|p| p.split_once('='))
+            .find(|(k, _)| *k == name)
+            .map(|(_, v)| crate::correlate::url_decode(v))
+            .unwrap_or_default()
+    };
     match path.trim_start_matches("/__bt").trim_matches('/') {
         "transaction" => {
             mark(shared, &parameter("name"));
             text_response(StatusCode::OK, "transaction started\n")
         }
         "stop" => {
-            shared.stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+            shared
+                .stopped
+                .store(true, std::sync::atomic::Ordering::SeqCst);
             shared.stop.notify_waiters();
             shared.stop.notify_one();
             text_response(StatusCode::OK, "recording stopped\n")
         }
-        "ca.cer" => Response::builder().header("cache-control", "no-store").header("content-type", "application/x-x509-ca-cert").header("content-disposition", "attachment; filename=breaktest-recorder.cer").body(full(Bytes::copy_from_slice(&shared.authority.cert))).expect("response"),
-        "ca.pem" => Response::builder().header("cache-control", "no-store").header("content-type", "application/x-pem-file").header("content-disposition", "attachment; filename=\"breaktest-recorder-ca.pem\"").body(full(Bytes::from(pem::encode(&pem::Pem::new("CERTIFICATE", shared.authority.cert.clone()))))).expect("response"),
+        "ca.cer" => Response::builder()
+            .header("cache-control", "no-store")
+            .header("content-type", "application/x-x509-ca-cert")
+            .header(
+                "content-disposition",
+                "attachment; filename=breaktest-recorder.cer",
+            )
+            .body(full(Bytes::copy_from_slice(&shared.authority.cert)))
+            .expect("response"),
+        "ca.pem" => Response::builder()
+            .header("cache-control", "no-store")
+            .header("content-type", "application/x-pem-file")
+            .header(
+                "content-disposition",
+                "attachment; filename=\"breaktest-recorder-ca.pem\"",
+            )
+            .body(full(Bytes::from(pem::encode(&pem::Pem::new(
+                "CERTIFICATE",
+                shared.authority.cert.clone(),
+            )))))
+            .expect("response"),
         "status" | "" => {
-            let current = shared.transaction.lock().ok().and_then(|t| t.as_ref().map(|(_, n)| n.clone()));
+            let current = shared
+                .transaction
+                .lock()
+                .ok()
+                .and_then(|t| t.as_ref().map(|(_, n)| n.clone()));
             let requests = shared.entries.lock().map(|e| e.len()).unwrap_or(0);
-            Response::builder().header("content-type", "application/json").body(full(Bytes::from(json!({"requests": requests, "transaction": current}).to_string()))).expect("response")
+            Response::builder()
+                .header("content-type", "application/json")
+                .body(full(Bytes::from(
+                    json!({"requests": requests, "transaction": current}).to_string(),
+                )))
+                .expect("response")
         }
-        other => text_response(StatusCode::NOT_FOUND, format!("unknown recorder command `{other}`\n")),
+        other => text_response(
+            StatusCode::NOT_FOUND,
+            format!("unknown recorder command `{other}`\n"),
+        ),
     }
 }
 
 /// Handles one request. `tunnel` is the host and port of the `CONNECT` it came through.
-async fn handle(shared: Arc<Shared>, request: Request<Incoming>, tunnel: Option<(String, u16, bool)>) -> Response<ProxyBody> {
+async fn handle(
+    shared: Arc<Shared>,
+    request: Request<Incoming>,
+    tunnel: Option<(String, u16, bool)>,
+) -> Response<ProxyBody> {
     if request.method() == Method::CONNECT {
         return connect(shared, request);
     }
     let uri = request.uri().clone();
     let (scheme, host, port) = match (&tunnel, uri.host()) {
-        (Some((host, port, secure)), _) => (if *secure {"https"} else {"http"}, host.clone(), *port),
+        (Some((host, port, secure)), _) => {
+            (if *secure { "https" } else { "http" }, host.clone(), *port)
+        }
         (None, Some(host)) => {
-            let https = matches!(uri.scheme_str(),Some("https"|"wss"));
-            (if https { "https" } else { "http" }, host.to_owned(), uri.port_u16().unwrap_or(if https { 443 } else { 80 }))
+            let https = matches!(uri.scheme_str(), Some("https" | "wss"));
+            (
+                if https { "https" } else { "http" },
+                host.to_owned(),
+                uri.port_u16().unwrap_or(if https { 443 } else { 80 }),
+            )
         }
         (None, None) => return control(&shared, uri.path(), uri.query().unwrap_or("")),
     };
     if host.eq_ignore_ascii_case("bt.recorder") {
         return control(&shared, uri.path(), uri.query().unwrap_or(""));
     }
-    let upgrading=request.headers().get("upgrade").is_some_and(|v|v.as_bytes().eq_ignore_ascii_case(b"websocket"));
-    let result=if upgrading {websocket::upgrade(shared,request,scheme=="https",&host,port).await}
-        else {forward(&shared, request, scheme, &host, port).await};
+    let upgrading = request
+        .headers()
+        .get("upgrade")
+        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"));
+    let result = if upgrading {
+        websocket::upgrade(shared, request, scheme == "https", &host, port).await
+    } else {
+        forward(&shared, request, scheme, &host, port).await
+    };
     match result {
         Ok(response) => response,
-        Err(error) => text_response(StatusCode::BAD_GATEWAY, format!("bt record could not reach {scheme}://{host}:{port}: {error}\n")),
+        Err(error) => text_response(
+            StatusCode::BAD_GATEWAY,
+            format!("bt record could not reach {scheme}://{host}:{port}: {error}\n"),
+        ),
     }
 }
 
 /// `CONNECT host:port`: open the TLS tunnel with our own certificate, or pass it through for an
 /// excluded host.
 fn connect(shared: Arc<Shared>, request: Request<Incoming>) -> Response<ProxyBody> {
-    let authority = request.uri().authority().map(|a| a.to_string()).unwrap_or_default();
+    let authority = request
+        .uri()
+        .authority()
+        .map(|a| a.to_string())
+        .unwrap_or_default();
     let (host, port) = match authority.rsplit_once(':') {
-        Some((h, p)) => (h.trim_matches(['[', ']']).to_owned(), p.parse().unwrap_or(443)),
+        Some((h, p)) => (
+            h.trim_matches(['[', ']']).to_owned(),
+            p.parse().unwrap_or(443),
+        ),
         None => (authority.clone(), 443),
     };
     tokio::spawn(async move {
-        let Ok(upgraded) = hyper::upgrade::on(request).await else { return };
+        let Ok(upgraded) = hyper::upgrade::on(request).await else {
+            return;
+        };
         let mut client = TokioIo::new(upgraded);
         if !recorded(&shared.options, &host) {
             // Not recorded: a plain tunnel, so certificate pinning and other protocols still work.
@@ -524,29 +736,49 @@ fn connect(shared: Arc<Shared>, request: Request<Incoming>) -> Response<ProxyBod
         }
         // Browsers and WebSocket clients also tunnel plain ws:// via CONNECT.
         use tokio::io::AsyncBufReadExt;
-        let mut client=tokio::io::BufReader::new(client);
-        if client.fill_buf().await.is_ok_and(|b|b.starts_with(b"G")) {
-            let service=hyper::service::service_fn(move |request| {
-                let shared=shared.clone();let tunnel=Some((host.clone(),port,false));
-                async move {Ok::<_,std::convert::Infallible>(handle(shared,request,tunnel).await)}
+        let mut client = tokio::io::BufReader::new(client);
+        if client.fill_buf().await.is_ok_and(|b| b.starts_with(b"G")) {
+            let service = hyper::service::service_fn(move |request| {
+                let shared = shared.clone();
+                let tunnel = Some((host.clone(), port, false));
+                async move { Ok::<_, std::convert::Infallible>(handle(shared, request, tunnel).await) }
             });
-            let _=hyper::server::conn::http1::Builder::new().serve_connection(TokioIo::new(client),service).with_upgrades().await;
+            let _ = hyper::server::conn::http1::Builder::new()
+                .serve_connection(TokioIo::new(client), service)
+                .with_upgrades()
+                .await;
             return;
         }
-        let Ok(config) = shared.authority.server_config(&host) else { return };
-        let Ok(tls) = tokio_rustls::TlsAcceptor::from(config).accept(client).await else { return };
-        let tunnel = Some((host.clone(), port,true));
+        let Ok(config) = shared.authority.server_config(&host) else {
+            return;
+        };
+        let Ok(tls) = tokio_rustls::TlsAcceptor::from(config).accept(client).await else {
+            return;
+        };
+        let tunnel = Some((host.clone(), port, true));
         let service = hyper::service::service_fn(move |request| {
             let shared = shared.clone();
             let tunnel = tunnel.clone();
             async move { Ok::<_, std::convert::Infallible>(handle(shared, request, tunnel).await) }
         });
-        let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new()).serve_connection_with_upgrades(TokioIo::new(tls), service).await;
+        let _ = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new())
+            .serve_connection_with_upgrades(TokioIo::new(tls), service)
+            .await;
     });
     Response::new(full(Bytes::new()))
 }
 
-const HOP_BY_HOP: [&str; 9] = ["connection", "proxy-connection", "keep-alive", "proxy-authorization", "proxy-authenticate", "te", "trailer", "transfer-encoding", "upgrade"];
+const HOP_BY_HOP: [&str; 9] = [
+    "connection",
+    "proxy-connection",
+    "keep-alive",
+    "proxy-authorization",
+    "proxy-authenticate",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
 
 fn strip_hop_by_hop(headers: &mut http::HeaderMap) {
     for name in HOP_BY_HOP {
@@ -558,11 +790,20 @@ fn iso_time(ms: u128) -> String {
     let seconds = (ms / 1000) as i64;
     let (y, m, d) = civil(seconds.div_euclid(86_400));
     let rest = seconds.rem_euclid(86_400);
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{:03}Z", rest / 3600, rest % 3600 / 60, rest % 60, ms % 1000)
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{:03}Z",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60,
+        ms % 1000
+    )
 }
 
 fn header_list(headers: &http::HeaderMap) -> Vec<Value> {
-    headers.iter().map(|(n, v)| json!({"name": n.as_str(), "value": String::from_utf8_lossy(v.as_bytes())})).collect()
+    headers
+        .iter()
+        .map(|(n, v)| json!({"name": n.as_str(), "value": String::from_utf8_lossy(v.as_bytes())}))
+        .collect()
 }
 
 /// The body as the server meant it: decompressed per `Content-Encoding`.
@@ -571,44 +812,113 @@ fn decoded(body: &[u8], encoding: &str) -> Option<Vec<u8>> {
     let mut out = Vec::new();
     match encoding.trim().to_ascii_lowercase().as_str() {
         "" | "identity" => return Some(body.to_vec()),
-        "gzip" | "x-gzip" => flate2::read::MultiGzDecoder::new(body).read_to_end(&mut out).ok()?,
-        "deflate" => flate2::read::ZlibDecoder::new(body).read_to_end(&mut out).ok()?,
-        "br" => brotli::Decompressor::new(body, 4096).read_to_end(&mut out).ok()?,
+        "gzip" | "x-gzip" => flate2::read::MultiGzDecoder::new(body)
+            .read_to_end(&mut out)
+            .ok()?,
+        "deflate" => flate2::read::ZlibDecoder::new(body)
+            .read_to_end(&mut out)
+            .ok()?,
+        "br" => brotli::Decompressor::new(body, 4096)
+            .read_to_end(&mut out)
+            .ok()?,
         _ => return None,
     };
     Some(out)
 }
 
-async fn forward(shared: &Arc<Shared>, request: Request<Incoming>, scheme: &str, host: &str, port: u16) -> Result<Response<ProxyBody>, String> {
-    let started_wall = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+async fn forward(
+    shared: &Arc<Shared>,
+    request: Request<Incoming>,
+    scheme: &str,
+    host: &str,
+    port: u16,
+) -> Result<Response<ProxyBody>, String> {
+    let started_wall = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
     let started = Instant::now();
     let (mut parts, body) = request.into_parts();
     let body = body.collect().await.map_err(|e| e.to_string())?.to_bytes();
-    let path = parts.uri.path_and_query().map(|p| p.as_str().to_owned()).unwrap_or_else(|| "/".into());
+    let path = parts
+        .uri
+        .path_and_query()
+        .map(|p| p.as_str().to_owned())
+        .unwrap_or_else(|| "/".into());
     let default_port = if scheme == "https" { 443 } else { 80 };
-    let authority = if port == default_port { host.to_owned() } else { format!("{host}:{port}") };
+    let authority = if port == default_port {
+        host.to_owned()
+    } else {
+        format!("{host}:{port}")
+    };
     let url = format!("{scheme}://{authority}{path}");
     strip_hop_by_hop(&mut parts.headers);
     let headers = &parts.headers;
 
-    let tcp = TcpStream::connect((host, port)).await.map_err(|e| e.to_string())?;
+    let tcp = TcpStream::connect((host, port))
+        .await
+        .map_err(|e| e.to_string())?;
     let upstream = if scheme == "https" {
-        let name = rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|e| e.to_string())?;
-        let tls = tokio_rustls::TlsConnector::from(shared.client.clone()).connect(name, tcp).await.map_err(|e| e.to_string())?;
+        let name =
+            rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|e| e.to_string())?;
+        let tls = tokio_rustls::TlsConnector::from(shared.client.clone())
+            .connect(name, tcp)
+            .await
+            .map_err(|e| e.to_string())?;
         let h2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");
-        send(TokioIo::new(tls), h2, &parts.method, &url, &path, &authority, headers, body.clone()).await?
+        send(
+            TokioIo::new(tls),
+            h2,
+            &parts.method,
+            &url,
+            &path,
+            &authority,
+            headers,
+            body.clone(),
+        )
+        .await?
     } else {
-        send(TokioIo::new(tcp), false, &parts.method, &url, &path, &authority, headers, body.clone()).await?
+        send(
+            TokioIo::new(tcp),
+            false,
+            &parts.method,
+            &url,
+            &path,
+            &authority,
+            headers,
+            body.clone(),
+        )
+        .await?
     };
     let (upstream, incoming) = upstream.into_parts();
     let status = upstream.status;
-    let version = if upstream.version == http::Version::HTTP_2 {"h2"}else{"http/1.1"};
+    let version = if upstream.version == http::Version::HTTP_2 {
+        "h2"
+    } else {
+        "http/1.1"
+    };
     let response_headers = upstream.headers;
-    let content_type = response_headers.get("content-type").and_then(|v|v.to_str().ok()).unwrap_or("");
+    let content_type = response_headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
     if status == StatusCode::OK && bt_plan::sse::is_event_stream(content_type) {
         let stream = if recorded(&shared.options, host) {
-            let index = sse::record_open(shared, &parts, &url, host, &body, started_wall, started, version, &response_headers);
-            let encoding = response_headers.get("content-encoding").and_then(|v| v.to_str().ok()).unwrap_or("");
+            let index = sse::record_open(
+                shared,
+                &parts,
+                &url,
+                host,
+                &body,
+                started_wall,
+                started,
+                version,
+                &response_headers,
+            );
+            let encoding = response_headers
+                .get("content-encoding")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
             sse::observe(incoming, shared.clone(), index, encoding)
         } else {
             incoming.boxed_unsync()
@@ -618,25 +928,53 @@ async fn forward(shared: &Arc<Shared>, request: Request<Incoming>, scheme: &str,
         strip_hop_by_hop(response.headers_mut());
         return Ok(response);
     }
-    let response_body = incoming.collect().await.map_err(|e| e.to_string())?.to_bytes();
+    let response_body = incoming
+        .collect()
+        .await
+        .map_err(|e| e.to_string())?
+        .to_bytes();
     let elapsed = started.elapsed().as_secs_f64() * 1000.0;
 
     if recorded(&shared.options, host) {
-        let request_type = headers.get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
-        let response_type = response_headers.get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
-        let encoding = response_headers.get("content-encoding").and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
+        let request_type = headers
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_owned();
+        let response_type = response_headers
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_owned();
+        let encoding = response_headers
+            .get("content-encoding")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_owned();
         let content = match decoded(&response_body, &encoding).map(String::from_utf8) {
-            Some(Ok(text)) => json!({"size": response_body.len(), "mimeType": response_type, "text": text}),
-            _ => json!({"size": response_body.len(), "mimeType": response_type, "text": base64(&response_body), "encoding": "base64"}),
+            Some(Ok(text)) => {
+                json!({"size": response_body.len(), "mimeType": response_type, "text": text})
+            }
+            _ => {
+                json!({"size": response_body.len(), "mimeType": response_type, "text": base64(&response_body), "encoding": "base64"})
+            }
         };
         let mut request_json = json!({"method": parts.method.as_str(), "url": url, "httpVersion": format!("{:?}", parts.version), "headers": header_list(headers), "queryString": [], "cookies": [], "headersSize": -1, "bodySize": body.len()});
         if !body.is_empty() {
             match std::str::from_utf8(&body) {
-                Ok(text) => request_json["postData"] = json!({"mimeType": request_type, "text": text}),
-                Err(_) => request_json["postData"] = json!({"mimeType": request_type, "text": "", "comment": "binary body, not recorded"}),
+                Ok(text) => {
+                    request_json["postData"] = json!({"mimeType": request_type, "text": text})
+                }
+                Err(_) => {
+                    request_json["postData"] = json!({"mimeType": request_type, "text": "", "comment": "binary body, not recorded"})
+                }
             }
         }
-        let location = response_headers.get("location").and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
+        let location = response_headers
+            .get("location")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_owned();
         let transaction = shared.transaction.lock().ok().and_then(|t| t.clone());
         let mut entry = json!({
             "startedDateTime": iso_time(started_wall),
@@ -665,27 +1003,59 @@ async fn forward(shared: &Arc<Shared>, request: Request<Incoming>, scheme: &str,
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn send<IO>(io: IO, h2: bool, method: &Method, url: &str, path: &str, authority: &str, headers: &http::HeaderMap, body: Bytes) -> Result<Response<Incoming>, String>
+async fn send<IO>(
+    io: IO,
+    h2: bool,
+    method: &Method,
+    url: &str,
+    path: &str,
+    authority: &str,
+    headers: &http::HeaderMap,
+    body: Bytes,
+) -> Result<Response<Incoming>, String>
 where
     IO: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
 {
     let mut headers = headers.clone();
     let response = if h2 {
         headers.remove("host");
-        let mut request = Request::builder().method(method.clone()).uri(url).version(http::Version::HTTP_2).body(Full::new(body)).map_err(|e| e.to_string())?;
+        let mut request = Request::builder()
+            .method(method.clone())
+            .uri(url)
+            .version(http::Version::HTTP_2)
+            .body(Full::new(body))
+            .map_err(|e| e.to_string())?;
         *request.headers_mut() = headers;
-        let (mut sender, connection) = hyper::client::conn::http2::handshake(TokioExecutor::new(), io).await.map_err(|e| e.to_string())?;
+        let (mut sender, connection) =
+            hyper::client::conn::http2::handshake(TokioExecutor::new(), io)
+                .await
+                .map_err(|e| e.to_string())?;
         tokio::spawn(connection);
-        sender.send_request(request).await.map_err(|e| e.to_string())?
+        sender
+            .send_request(request)
+            .await
+            .map_err(|e| e.to_string())?
     } else {
         if !headers.contains_key("host") {
-            headers.insert("host", http::HeaderValue::from_str(authority).map_err(|e| e.to_string())?);
+            headers.insert(
+                "host",
+                http::HeaderValue::from_str(authority).map_err(|e| e.to_string())?,
+            );
         }
-        let mut request = Request::builder().method(method.clone()).uri(path).body(Full::new(body)).map_err(|e| e.to_string())?;
+        let mut request = Request::builder()
+            .method(method.clone())
+            .uri(path)
+            .body(Full::new(body))
+            .map_err(|e| e.to_string())?;
         *request.headers_mut() = headers;
-        let (mut sender, connection) = hyper::client::conn::http1::handshake(io).await.map_err(|e| e.to_string())?;
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(io)
+            .await
+            .map_err(|e| e.to_string())?;
         tokio::spawn(connection);
-        sender.send_request(request).await.map_err(|e| e.to_string())?
+        sender
+            .send_request(request)
+            .await
+            .map_err(|e| e.to_string())?
     };
     Ok(response)
 }
@@ -694,7 +1064,9 @@ fn base64(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
-        let n = (u32::from(chunk[0]) << 16) | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8) | u32::from(*chunk.get(2).unwrap_or(&0));
+        let n = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
         for i in 0..4 {
             if i <= chunk.len() {
                 out.push(TABLE[(n >> (18 - 6 * i) & 63) as usize] as char);
@@ -718,14 +1090,24 @@ mod tests {
         params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
         let now = time::OffsetDateTime::now_utc();
         params.not_after = now + time::Duration::days(3650);
-        std::fs::write(dir.path().join("ca.pem"), params.self_signed(&key).unwrap().pem()).unwrap();
+        std::fs::write(
+            dir.path().join("ca.pem"),
+            params.self_signed(&key).unwrap().pem(),
+        )
+        .unwrap();
         std::fs::write(dir.path().join("ca-key.pem"), key.serialize_pem()).unwrap();
         let authority = Authority::load_or_create(dir.path(), 365).unwrap();
-        assert!(authority.expires > now + time::Duration::days(3000), "the legacy CA is reused");
+        assert!(
+            authority.expires > now + time::Duration::days(3000),
+            "the legacy CA is reused"
+        );
         assert_eq!(authority.leaf_not_after(now), now + LEAF_LIFETIME);
         // A CA ending sooner bounds its leaves.
         let soon = now + time::Duration::days(10);
-        let short = Authority { expires: soon, ..authority };
+        let short = Authority {
+            expires: soon,
+            ..authority
+        };
         assert_eq!(short.leaf_not_after(now), soon);
         assert!(short.server_config("shop.example.com").is_ok());
     }
@@ -744,6 +1126,9 @@ mod tests {
     fn times_and_base64_are_written_as_har_expects() {
         assert_eq!(iso_time(1_794_470_400_123), "2026-11-12T08:00:00.123Z");
         assert_eq!(base64(b"hello"), "aGVsbG8=");
-        assert_eq!(crate::har::base64_decode(&base64(&[0, 255, 7, 8])).unwrap(), vec![0, 255, 7, 8]);
+        assert_eq!(
+            crate::har::base64_decode(&base64(&[0, 255, 7, 8])).unwrap(),
+            vec![0, 255, 7, 8]
+        );
     }
 }

@@ -24,7 +24,10 @@ fn only_error(loaded: &bt_plan::Loaded) -> (&'static str, String) {
 
 #[test]
 fn a_folder_without_a_project_says_what_it_needs() {
-    let dir = scratch("empty", &[("notes.txt", "x"), ("breaktest.yaml", "name: Old\n")]);
+    let dir = scratch(
+        "empty",
+        &[("notes.txt", "x"), ("breaktest.yaml", "name: Old\n")],
+    );
     let (code, message) = only_error(&bt_plan::check(&dir));
     assert_eq!(code, "not-a-project");
     assert!(message.contains("has no breaktest.config.ts"), "{message}");

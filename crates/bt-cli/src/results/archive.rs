@@ -83,7 +83,7 @@ fn options(size: u64) -> SimpleFileOptions {
 
 pub fn export(root: &Path, id: &str, output: &mut File) -> Result<()> {
     let _lock = lock_file(&root.join(".edit.lock"))?;
-    let _view=edit::read_publication(root)?;
+    let _view = edit::read_publication(root)?;
     check_bundle(root, id)?;
     let record = edit::record(root, id)?;
     let dir = bundle_dir(root, id);
@@ -167,7 +167,10 @@ pub fn import(root: &Path, file: File) -> Result<Value> {
         .filter(|id| valid_id(id) && portable_name(id))
         .ok_or("Invalid run ID")?;
     if !record["name"].is_string()
-        || !matches!(record["status"].as_str(), Some("finished" | "failed" | "stopped" | "incomplete"))
+        || !matches!(
+            record["status"].as_str(),
+            Some("finished" | "failed" | "stopped" | "incomplete")
+        )
         || !record["startedMs"].is_number()
         || !record["totals"].is_object()
     {
@@ -179,8 +182,13 @@ pub fn import(root: &Path, file: File) -> Result<Value> {
         return Err("Unexpected files in result archive".into());
     }
     fs::create_dir_all(root).map_err(err)?;
-    let expanded = entries.iter().try_fold(0u64, |sum, (_,size,_)|sum.checked_add(*size)).ok_or("Invalid inventory size")?;
-    if expanded >= bt_local_db::Embedded::available_bytes(root)? { return Err("Insufficient disk space for the imported run".into()); }
+    let expanded = entries
+        .iter()
+        .try_fold(0u64, |sum, (_, size, _)| sum.checked_add(*size))
+        .ok_or("Invalid inventory size")?;
+    if expanded >= bt_local_db::Embedded::available_bytes(root)? {
+        return Err("Insufficient disk space for the imported run".into());
+    }
     let _edit = lock_file(&root.join(".edit.lock"))?;
     let tmp = edit::staging_directory(root)?;
     let staged = tmp.path().join(id);
@@ -215,7 +223,9 @@ pub fn import(root: &Path, file: File) -> Result<Value> {
     {
         let input = zip.by_name(DASHBOARD).map_err(err)?;
         let expected = input.size();
-        if io::copy(&mut input.take(expected.saturating_add(1)), &mut io::sink()).map_err(err)? != expected {
+        if io::copy(&mut input.take(expected.saturating_add(1)), &mut io::sink()).map_err(err)?
+            != expected
+        {
             return Err("Incomplete dashboard".into());
         }
         bt_local_db::Embedded::validate_import(&data, id)?;

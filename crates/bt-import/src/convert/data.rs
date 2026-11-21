@@ -8,7 +8,10 @@ impl Converter<'_> {
         for argument in element.elements("Arguments.arguments") {
             let name = argument.text("Argument.name").trim();
             if !name.is_empty() {
-                self.variables.insert(name.to_owned(), json!(text(argument.text("Argument.value"))));
+                self.variables.insert(
+                    name.to_owned(),
+                    json!(text(argument.text("Argument.value"))),
+                );
             }
         }
     }
@@ -18,7 +21,9 @@ impl Converter<'_> {
     pub(super) fn file(&mut self, raw: &str, folder: &str, notes: &mut Vec<String>) -> String {
         let raw = raw.trim();
         if raw.contains("${") {
-            notes.push(format!("the file name `{raw}` is computed; copy the files next to the plan"));
+            notes.push(format!(
+                "the file name `{raw}` is computed; copy the files next to the plan"
+            ));
             return text(raw);
         }
         let base = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
@@ -26,10 +31,22 @@ impl Converter<'_> {
         if self.files.iter().any(|(path, _)| *path == target) {
             return target;
         }
-        let from_archive = self.archive.iter().find(|(path, _)| path == &format!("files/{raw}") || path == raw || path.rsplit('/').next() == Some(base)).map(|(_, bytes)| bytes.clone());
+        let from_archive = self
+            .archive
+            .iter()
+            .find(|(path, _)| {
+                path == &format!("files/{raw}")
+                    || path == raw
+                    || path.rsplit('/').next() == Some(base)
+            })
+            .map(|(_, bytes)| bytes.clone());
         let found = from_archive.or_else(|| {
             let path = Path::new(raw);
-            let path = if path.is_absolute() { path.to_path_buf() } else { self.source_dir?.join(path) };
+            let path = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                self.source_dir?.join(path)
+            };
             std::fs::read(path).ok()
         });
         match found {
@@ -38,7 +55,9 @@ impl Converter<'_> {
                 target
             }
             None => {
-                notes.push(format!("the file `{raw}` was not found; put it at `{target}`"));
+                notes.push(format!(
+                    "the file `{raw}` was not found; put it at `{target}`"
+                ));
                 target
             }
         }
@@ -53,16 +72,33 @@ impl Converter<'_> {
             "" => ",".to_owned(),
             other => other.to_owned(),
         };
-        let names: Vec<String> = element.text("variableNames").split(',').map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()).collect();
+        let names: Vec<String> = element
+            .text("variableNames")
+            .split(',')
+            .map(|n| n.trim().to_owned())
+            .filter(|n| !n.is_empty())
+            .collect();
         let mut csv = Map::new();
         csv.insert("file".into(), json!(file));
-        if !names.is_empty() { csv.insert("variables".into(), json!(names)); }
-        if element.flag("ignoreFirstLine", false) { csv.insert("header".into(), json!(true)); }
-        if !element.flag("quotedData", false) { csv.insert("quoted".into(), json!(false)); }
+        if !names.is_empty() {
+            csv.insert("variables".into(), json!(names));
+        }
+        if element.flag("ignoreFirstLine", false) {
+            csv.insert("header".into(), json!(true));
+        }
+        if !element.flag("quotedData", false) {
+            csv.insert("quoted".into(), json!(false));
+        }
         if element.class == "RandomCSVDataSetConfig" {
-            if element.flag("randomOrder", false) { csv.insert("order".into(), json!("random")); }
-            if element.flag("independentListPerThread", false) { csv.insert("sharing".into(), json!("user")); }
-            if !element.flag("rewindOnTheEndOfList", true) { csv.insert("onEnd".into(), json!("stopUser")); }
+            if element.flag("randomOrder", false) {
+                csv.insert("order".into(), json!("random"));
+            }
+            if element.flag("independentListPerThread", false) {
+                csv.insert("sharing".into(), json!("user"));
+            }
+            if !element.flag("rewindOnTheEndOfList", true) {
+                csv.insert("onEnd".into(), json!("stopUser"));
+            }
             notes.push("random CSV uses a shuffle per source, reused on recycle; verify plugin-specific ordering".into());
         }
         if delimiter != "," {
@@ -73,7 +109,9 @@ impl Converter<'_> {
             "shareMode.thread" => {
                 csv.insert("sharing".into(), json!("perUser"));
             }
-            "shareMode.group" => { csv.insert("sharing".into(), json!("workload")); }
+            "shareMode.group" => {
+                csv.insert("sharing".into(), json!("workload"));
+            }
             // A sharing key of its own: every user of every thread group reading this element
             // shares one position, as the plan's default does.
             _ => {}
@@ -86,7 +124,14 @@ impl Converter<'_> {
             }
         }
         self.data.push(json!({ "csv": csv }));
-        self.record(element, if notes.is_empty() { Outcome::Converted } else { Outcome::Review(notes.join("; ")) });
+        self.record(
+            element,
+            if notes.is_empty() {
+                Outcome::Converted
+            } else {
+                Outcome::Review(notes.join("; "))
+            },
+        );
     }
 }
 
@@ -96,9 +141,25 @@ impl Converter<'_> {
         let counter = element.class == "CounterConfig";
         let get = |name: &str| element.text(name).trim().to_owned();
         let (name, min, max, step, format, per_user, seed) = if counter {
-            (get("CounterConfig.name"), get("CounterConfig.start"), get("CounterConfig.end"), get("CounterConfig.incr"), get("CounterConfig.format"), element.flag("CounterConfig.per_user", false), String::new())
+            (
+                get("CounterConfig.name"),
+                get("CounterConfig.start"),
+                get("CounterConfig.end"),
+                get("CounterConfig.incr"),
+                get("CounterConfig.format"),
+                element.flag("CounterConfig.per_user", false),
+                String::new(),
+            )
         } else {
-            (get("variableName"), get("minimumValue"), get("maximumValue"), "1".to_owned(), get("outputFormat"), element.flag("perThread", false), get("randomSeed"))
+            (
+                get("variableName"),
+                get("minimumValue"),
+                get("maximumValue"),
+                "1".to_owned(),
+                get("outputFormat"),
+                element.flag("perThread", false),
+                get("randomSeed"),
+            )
         };
         let mut problems: Vec<String> = Vec::new();
         let integer = |raw: &str, what: &str, problems: &mut Vec<String>| match raw.parse::<i64>() {
@@ -111,9 +172,25 @@ impl Converter<'_> {
         if name.is_empty() {
             problems.push("the generator has no variable name".into());
         }
-        let start = if counter && min.is_empty() { Some(0) } else { integer(&min, if counter { "start" } else { "minimum" }, &mut problems) };
-        let end = if max.is_empty() && counter { None } else { integer(&max, if counter { "end" } else { "maximum" }, &mut problems) };
-        let step = if step.is_empty() { Some(1) } else { integer(&step, "increment", &mut problems) };
+        let start = if counter && min.is_empty() {
+            Some(0)
+        } else {
+            integer(
+                &min,
+                if counter { "start" } else { "minimum" },
+                &mut problems,
+            )
+        };
+        let end = if max.is_empty() && counter {
+            None
+        } else {
+            integer(&max, if counter { "end" } else { "maximum" }, &mut problems)
+        };
+        let step = if step.is_empty() {
+            Some(1)
+        } else {
+            integer(&step, "increment", &mut problems)
+        };
         // `#` digits pad nothing; `0` digits pad to their number.
         let format = match format.as_str() {
             f if f.chars().all(|c| c == '#') => None,
@@ -123,9 +200,19 @@ impl Converter<'_> {
                 None
             }
         };
-        let seed = if seed.is_empty() { None } else { integer(&seed, "seed", &mut problems) };
+        let seed = if seed.is_empty() {
+            None
+        } else {
+            integer(&seed, "seed", &mut problems)
+        };
         if !problems.is_empty() {
-            self.record(element, Outcome::Review(format!("{}; the generator is not converted", problems.join("; "))));
+            self.record(
+                element,
+                Outcome::Review(format!(
+                    "{}; the generator is not converted",
+                    problems.join("; ")
+                )),
+            );
             return None;
         }
         let mut value = Map::new();
@@ -157,18 +244,46 @@ impl Converter<'_> {
 
     /// User Parameters: the same values for every user become a `set` step.
     pub(super) fn user_parameters(&mut self, element: &Element) -> Option<Value> {
-        let texts = |items: &[(String, crate::jmx::Prop)]| items.iter().filter_map(|(_, p)| if let crate::jmx::Prop::Text(t) = p { Some(t.clone()) } else { None }).collect::<Vec<_>>();
+        let texts = |items: &[(String, crate::jmx::Prop)]| {
+            items
+                .iter()
+                .filter_map(|(_, p)| {
+                    if let crate::jmx::Prop::Text(t) = p {
+                        Some(t.clone())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
         let names = texts(element.list("UserParameters.names"));
-        let rows: Vec<Vec<String>> = element.list("UserParameters.thread_values").iter().filter_map(|(_, p)| if let crate::jmx::Prop::List(items) = p { Some(texts(items)) } else { None }).collect();
+        let rows: Vec<Vec<String>> = element
+            .list("UserParameters.thread_values")
+            .iter()
+            .filter_map(|(_, p)| {
+                if let crate::jmx::Prop::List(items) = p {
+                    Some(texts(items))
+                } else {
+                    None
+                }
+            })
+            .collect();
         let distinct = rows.iter().skip(1).any(|row| *row != rows[0]);
         match rows.first() {
             Some(row) if !distinct && row.len() == names.len() && !names.is_empty() => {
-                let values: Map<String, Value> = names.iter().zip(row).map(|(n, v)| (n.trim().to_owned(), json!(text(v)))).collect();
+                let values: Map<String, Value> = names
+                    .iter()
+                    .zip(row)
+                    .map(|(n, v)| (n.trim().to_owned(), json!(text(v))))
+                    .collect();
                 self.record(element, Outcome::Converted);
                 Some(json!({ "set": values }))
             }
             _ => {
-                self.record(element, Outcome::Review("different values per user are not converted".into()));
+                self.record(
+                    element,
+                    Outcome::Review("different values per user are not converted".into()),
+                );
                 None
             }
         }

@@ -187,14 +187,24 @@ mod tests {
             ..Default::default()
         };
         assert!(request(&mut inner, &json!({"method":"snapshot"})).is_err());
-        assert_eq!(request(&mut inner, &json!({"token":"secret","method":"snapshot"})).unwrap()["text"], "old");
+        assert_eq!(
+            request(&mut inner, &json!({"token":"secret","method":"snapshot"})).unwrap()["text"],
+            "old"
+        );
         assert!(request(&mut inner, &json!({"token":"secret","method":"validation","params":{"path":"/q/breaktest.config.ts","result":{}}})).is_err());
         let relayed = request(&mut inner, &json!({"token":"secret","method":"validation","params":{"path":"/p/breaktest.config.ts","result":{"state":"finished"}}})).unwrap();
         assert_eq!(relayed["status"], "validation");
         assert_eq!(inner.snapshot["agentValidation"]["state"], "finished");
         // The edit methods of the old plan format are gone.
         for method in ["propose_edit", "proposal_status", "files_changed"] {
-            assert!(request(&mut inner, &json!({"token":"secret","method":method,"params":{}})).is_err(), "{method}");
+            assert!(
+                request(
+                    &mut inner,
+                    &json!({"token":"secret","method":method,"params":{}})
+                )
+                .is_err(),
+                "{method}"
+            );
         }
     }
     #[cfg(unix)]

@@ -5,7 +5,10 @@ use super::*;
 /// Older spelling of `from`: `body` or `responseHeaders`.
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub enum ExtractInput { Body, ResponseHeaders }
+pub enum ExtractInput {
+    Body,
+    ResponseHeaders,
+}
 
 /// The text an extractor reads, or an assertion tests.
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -111,7 +114,12 @@ pub struct Extract {
     pub template: Option<String>,
     /// Which match to take: `first` (default), `random`, `all` (an array in match order),
     /// or a number starting at 1. `match` is the older spelling.
-    #[serde(default, rename = "which", alias = "match", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        rename = "which",
+        alias = "match",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub which: Option<Scalar>,
     /// Whether finding nothing fails the request. Default: true, unless `default` is given.
     /// `false` leaves the variable as it was, as JMeter does.

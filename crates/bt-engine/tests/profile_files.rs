@@ -27,16 +27,28 @@ fn server() -> (String, Arc<Mutex<Vec<String>>>) {
             }
             let text = String::from_utf8_lossy(&data).into_owned();
             let path = text.split(' ').nth(1).unwrap_or("").to_owned();
-            let key = text.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("x-key:").map(|v| v.trim().to_owned())).unwrap_or_default();
+            let key = text
+                .lines()
+                .find_map(|l| {
+                    l.to_ascii_lowercase()
+                        .strip_prefix("x-key:")
+                        .map(|v| v.trim().to_owned())
+                })
+                .unwrap_or_default();
             log.lock().unwrap().push(format!("{path} {key}"));
-            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
         }
     });
     (format!("http://{address}"), seen)
 }
 
 fn folder(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("bt-profile-files-{}-{}-{name}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let dir = std::env::temp_dir().join(format!(
+        "bt-profile-files-{}-{}-{name}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -98,7 +110,11 @@ fn plan(base: &str) -> PathBuf {
     let dir = folder("plan");
     write(&dir, "env/acceptance.json", serde_json::json!({"baseUrl": base, "env": "from-file", "db": {"host": "db1", "port": 5432}, "raw": "${env}"}).to_string());
     write(&dir, "env/more.json", r#"{"limits": {"orders": 3}}"#);
-    write(&dir, "env/region.xml", "<settings>\n  <region>eu</region>\n  <cdn><host>cdn1</host></cdn>\n</settings>\n");
+    write(
+        &dir,
+        "env/region.xml",
+        "<settings>\n  <region>eu</region>\n  <cdn><host>cdn1</host></cdn>\n</settings>\n",
+    );
     write(&dir, "data/users.csv", "name,password\nann,a1\nbob,b1\n");
     write(&dir, "data/orders.csv", "order\no1\no2\no3\n");
     write(&dir, "breaktest.config.ts", MANIFEST.replace("BASE", base));
@@ -115,8 +131,26 @@ fn resolve(dir: &Path) -> bt_plan::Loaded {
 }
 
 fn run_loaded(loaded: &bt_plan::Loaded, profile: Option<&str>) -> bt_engine::Summary {
-    let program = bt_engine::compile_for(loaded, &bt_engine::Target { test: Some("run"), profile, validate: false }).unwrap_or_else(|e| panic!("{e:?}"));
-    let options = Options { test: Some("run".into()), workers: Some(1), insecure: false, validate: false, quiet: true, writer: None, events: false, csv: None, stop: None };
+    let program = bt_engine::compile_for(
+        loaded,
+        &bt_engine::Target {
+            test: Some("run"),
+            profile,
+            validate: false,
+        },
+    )
+    .unwrap_or_else(|e| panic!("{e:?}"));
+    let options = Options {
+        test: Some("run".into()),
+        workers: Some(1),
+        insecure: false,
+        validate: false,
+        quiet: true,
+        writer: None,
+        events: false,
+        csv: None,
+        stop: None,
+    };
     let summary = bt_engine::run(Arc::new(program), &options).unwrap();
     assert_eq!(summary.errors(), 0, "{summary}");
     summary
@@ -144,9 +178,15 @@ fn value_files_set_variables_and_csv_files_give_rows() {
     let (base, seen) = server();
     run(&plan(&base), None);
     let seen = seen.lock().unwrap().clone();
-    let expected: Vec<String> = WITH_FILES.iter().map(|line| line.replace("$%7Benv%7D", "${env}")).collect();
+    let expected: Vec<String> = WITH_FILES
+        .iter()
+        .map(|line| line.replace("$%7Benv%7D", "${env}"))
+        .collect();
     // The engine may or may not escape the braces of the unfilled text; compare unescaped.
-    let seen: Vec<String> = seen.iter().map(|line| line.replace("%7B", "{").replace("%7D", "}")).collect();
+    let seen: Vec<String> = seen
+        .iter()
+        .map(|line| line.replace("%7B", "{").replace("%7D", "}"))
+        .collect();
     assert_eq!(seen, expected);
 }
 
@@ -155,8 +195,14 @@ fn a_profile_without_files_reads_none() {
     let (base, seen) = server();
     run(&plan(&base), Some("plain"));
     let seen = seen.lock().unwrap().clone();
-    let mut expected = vec!["/prepare/nobody/none ".to_owned(), "/login/nobody/none ".to_owned()];
-    expected.extend(std::iter::repeat_n("/plain/none/nobody/none/none none".to_owned(), 5));
+    let mut expected = vec![
+        "/prepare/nobody/none ".to_owned(),
+        "/login/nobody/none ".to_owned(),
+    ];
+    expected.extend(std::iter::repeat_n(
+        "/plain/none/nobody/none/none none".to_owned(),
+        5,
+    ));
     assert_eq!(seen, expected);
 }
 
@@ -167,9 +213,21 @@ fn profile_files_are_packed_and_run_from_the_archive() {
     let archive = folder("out").join("plan.btz");
     let project = bt_plan::typescript::prepare(&plan).unwrap_or_else(|e| panic!("{e:?}"));
     let json = bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
-    let packed = project.pack(&json, &archive).unwrap_or_else(|r| panic!("{r:?}"));
-    for file in ["data/orders.csv", "data/users.csv", "env/acceptance.json", "env/more.json", "env/region.xml"] {
-        assert!(packed.files.iter().any(|f| f == file), "{file} not packed: {:?}", packed.files);
+    let packed = project
+        .pack(&json, &archive)
+        .unwrap_or_else(|r| panic!("{r:?}"));
+    for file in [
+        "data/orders.csv",
+        "data/users.csv",
+        "env/acceptance.json",
+        "env/more.json",
+        "env/region.xml",
+    ] {
+        assert!(
+            packed.files.iter().any(|f| f == file),
+            "{file} not packed: {:?}",
+            packed.files
+        );
     }
     // Nothing of the project folder is left: everything must come from the archive.
     std::fs::remove_dir_all(&plan).unwrap();
@@ -184,15 +242,22 @@ fn structured_records_share_iteration_cursors_and_pack_custom_files() {
     for (ext, records) in [
         ("yaml", "name: ann\n---\n- name: bob\n"),
         ("json", r#"[{"name":"ann"},{"name":"bob"}]"#),
-        ("xml", "<users><row><name>ann</name></row><row><name>bob</name></row></users>"),
+        (
+            "xml",
+            "<users><row><name>ann</name></row><row><name>bob</name></row></users>",
+        ),
     ] {
         let (base, seen) = server();
         let dir = plan(&base);
         let path = format!("data/users.{ext}");
         write(&dir, &path, records);
-        write(&dir, "payload.bin", [0xff,0,0x80]);
-        let manifest = MANIFEST.replace("BASE", &base)
-            .replace("'data/users.csv'", &format!("{{ records: '{path}', sharing: 'all' }}"))
+        write(&dir, "payload.bin", [0xff, 0, 0x80]);
+        let manifest = MANIFEST
+            .replace("BASE", &base)
+            .replace(
+                "'data/users.csv'",
+                &format!("{{ records: '{path}', sharing: 'all' }}"),
+            )
             .replace("default: true,", "default: true, assets: ['payload.bin'],");
         write(&dir, "breaktest.config.ts", manifest);
         let project = bt_plan::typescript::prepare(&dir).unwrap();

@@ -33,22 +33,33 @@ fn seconds(n: u64) -> String {
 
 /// A plan duration back to seconds, for the durations this file writes.
 fn length(value: &Value) -> u64 {
-    value.as_str().and_then(|text| bt_plan::duration::parse(text).ok()).map(|d| d.as_secs()).unwrap_or(0)
+    value
+        .as_str()
+        .and_then(|text| bt_plan::duration::parse(text).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// Seconds from the start of the first stage to the start of the last one's hold.
 fn stages_length(stages: &[Value]) -> u64 {
-    stages.iter().map(|stage| length(&stage["ramp"]) + length(&stage["hold"])).sum()
+    stages
+        .iter()
+        .map(|stage| length(&stage["ramp"]) + length(&stage["hold"]))
+        .sum()
 }
 
 /// The BreakTest closed schedule `threadsPhase(users, seconds) …`: each phase changes the
 /// number of users to `users` evenly over `seconds`; a phase that keeps the number is a hold.
 fn closed_stages(schedule: &str, notes: &mut Vec<String>) -> Vec<Value> {
-    let phase = regex::Regex::new(r"(?i)threadsPhase\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)").expect("pattern");
+    let phase =
+        regex::Regex::new(r"(?i)threadsPhase\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)").expect("pattern");
     let mut stages: Vec<Value> = Vec::new();
     let mut users = 0u64;
     for found in phase.captures_iter(schedule) {
-        let (target, over) = (found[1].parse::<u64>().unwrap_or(0), found[2].parse::<u64>().unwrap_or(0));
+        let (target, over) = (
+            found[1].parse::<u64>().unwrap_or(0),
+            found[2].parse::<u64>().unwrap_or(0),
+        );
         match stages.last_mut() {
             Some(last) if target == users => {
                 let held = length(&last["hold"]) + over;
@@ -78,11 +89,38 @@ fn open_stages(schedule: &str, notes: &mut Vec<String>) -> Option<(Vec<Value>, b
     // The BreakTest fork's shorthand: users per minute over seconds, optionally random.
     let constant = regex::Regex::new(r"(?i)constantThreadsPerMinDuring\s*\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*(?:,\s*(true|false)\s*)?\)").expect("pattern");
     let ramp = regex::Regex::new(r"(?i)rampThreadsPerMinDuring\s*\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)\s*(?:,\s*(true|false)\s*)?\)").expect("pattern");
-    let kind = |flag: Option<regex::Match>| if flag.is_some_and(|f| f.as_str().eq_ignore_ascii_case("true")) { "random" } else { "even" };
-    let schedule = constant.replace_all(&schedule, |c: &regex::Captures| format!("rate({}/min) {}_arrivals({} s) rate({}/min)", &c[1], kind(c.get(3)), &c[2], &c[1]));
-    let schedule = ramp.replace_all(&schedule, |c: &regex::Captures| format!("rate({}/min) {}_arrivals({} s) rate({}/min)", &c[1], kind(c.get(4)), &c[3], &c[2]));
-    let token = regex::Regex::new(r"(?i)\b(rate|random_arrivals|even_arrivals|pause)\s*\(\s*([^)]*?)\s*\)").expect("pattern");
-    let tokens: Vec<(String, String)> = token.captures_iter(&schedule).map(|c| (c[1].to_lowercase(), c[2].to_owned())).collect();
+    let kind = |flag: Option<regex::Match>| {
+        if flag.is_some_and(|f| f.as_str().eq_ignore_ascii_case("true")) {
+            "random"
+        } else {
+            "even"
+        }
+    };
+    let schedule = constant.replace_all(&schedule, |c: &regex::Captures| {
+        format!(
+            "rate({}/min) {}_arrivals({} s) rate({}/min)",
+            &c[1],
+            kind(c.get(3)),
+            &c[2],
+            &c[1]
+        )
+    });
+    let schedule = ramp.replace_all(&schedule, |c: &regex::Captures| {
+        format!(
+            "rate({}/min) {}_arrivals({} s) rate({}/min)",
+            &c[1],
+            kind(c.get(4)),
+            &c[3],
+            &c[2]
+        )
+    });
+    let token =
+        regex::Regex::new(r"(?i)\b(rate|random_arrivals|even_arrivals|pause)\s*\(\s*([^)]*?)\s*\)")
+            .expect("pattern");
+    let tokens: Vec<(String, String)> = token
+        .captures_iter(&schedule)
+        .map(|c| (c[1].to_lowercase(), c[2].to_owned()))
+        .collect();
     // A rate as users per second, and as a plan writes it: a number per second, else text.
     let rate = |raw: &str| -> Option<(f64, Value)> {
         let (count, unit) = raw.split_once('/').unwrap_or((raw, "sec"));
@@ -95,13 +133,32 @@ fn open_stages(schedule: &str, notes: &mut Vec<String>) -> Option<(Vec<Value>, b
             "d" | "day" => (count / 24.0, "h"),
             _ => return None,
         };
-        let per_second = count / match unit { "s" => 1.0, "min" => 60.0, _ => 3600.0 };
-        let written = if unit == "s" || count == 0.0 { serde_json::Number::from_f64(count).map(|n| if count.fract() == 0.0 { json!(count as u64) } else { Value::Number(n) }).unwrap_or(json!(0)) } else { json!(format!("{}/{unit}", number_text(count))) };
+        let per_second = count
+            / match unit {
+                "s" => 1.0,
+                "min" => 60.0,
+                _ => 3600.0,
+            };
+        let written = if unit == "s" || count == 0.0 {
+            serde_json::Number::from_f64(count)
+                .map(|n| {
+                    if count.fract() == 0.0 {
+                        json!(count as u64)
+                    } else {
+                        Value::Number(n)
+                    }
+                })
+                .unwrap_or(json!(0))
+        } else {
+            json!(format!("{}/{unit}", number_text(count)))
+        };
         Some((per_second, written))
     };
     let duration = |raw: &str| -> Option<String> {
         let raw = raw.trim().to_lowercase();
-        let digits = raw.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(raw.len());
+        let digits = raw
+            .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+            .unwrap_or(raw.len());
         let count = raw[..digits].parse::<f64>().ok()?;
         let unit = match raw[digits..].trim() {
             "ms" => return Some(format!("{}ms", count.round() as u64)),
@@ -139,14 +196,18 @@ fn open_stages(schedule: &str, notes: &mut Vec<String>) -> Option<(Vec<Value>, b
                     _ => None,
                 };
                 match to {
-                    Some((to, to_text)) if (to - from).abs() > f64::EPSILON => stages.push(json!({ "rate": from_text, "rampTo": to_text, "ramp": over })),
+                    Some((to, to_text)) if (to - from).abs() > f64::EPSILON => {
+                        stages.push(json!({ "rate": from_text, "rampTo": to_text, "ramp": over }))
+                    }
                     _ => stages.push(json!({ "rate": from_text, "ramp": over })),
                 }
             }
         }
     }
     if stages.is_empty() {
-        notes.push(format!("the open model schedule `{schedule}` has no arrivals"));
+        notes.push(format!(
+            "the open model schedule `{schedule}` has no arrivals"
+        ));
         return None;
     }
     Some((stages, random))
@@ -162,15 +223,24 @@ struct Entry {
 impl Entry {
     /// Seconds from the test's start until this entry is done, when known.
     fn ends_at(&self) -> Option<u64> {
-        self.end.map(|end| end + self.body.get("startAfter").map_or(0, length))
+        self.end
+            .map(|end| end + self.body.get("startAfter").map_or(0, length))
     }
 
     /// The entry as written in a test that lasts `total` seconds: the last stage holds until
     /// the test ends, so an entry that ends earlier gets a last stage without users.
     fn finish(mut self, total: u64) -> Value {
-        if let Some(end) = self.end.filter(|_| self.ends_at().is_some_and(|at| at < total)) {
+        if let Some(end) = self
+            .end
+            .filter(|_| self.ends_at().is_some_and(|at| at < total))
+        {
             let open = self.body.get("model").is_some_and(|m| m == "open");
-            let mut stages = self.body.get("stages").and_then(Value::as_array).cloned().unwrap_or_else(|| vec![json!({ "users": 1 })]);
+            let mut stages = self
+                .body
+                .get("stages")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_else(|| vec![json!({ "users": 1 })]);
             let hold = end.saturating_sub(stages_length(&stages));
             if hold > 0
                 && let Some(last) = stages.last_mut()
@@ -178,9 +248,19 @@ impl Entry {
                 last["hold"] = json!(seconds(hold + length(&last["hold"])));
             }
             // A schedule that already ends without users or arrivals needs no closing stage.
-            let ended = stages.last().is_some_and(|last| if open { last.get("rampTo").unwrap_or(&last["rate"]) == &json!(0) } else { last["users"] == json!(0) });
+            let ended = stages.last().is_some_and(|last| {
+                if open {
+                    last.get("rampTo").unwrap_or(&last["rate"]) == &json!(0)
+                } else {
+                    last["users"] == json!(0)
+                }
+            });
             if !ended {
-                stages.push(if open { json!({ "rate": 0 }) } else { json!({ "users": 0 }) });
+                stages.push(if open {
+                    json!({ "rate": 0 })
+                } else {
+                    json!({ "users": 0 })
+                });
             }
             self.body.insert("stages".into(), Value::Array(stages));
         }
@@ -214,10 +294,18 @@ impl Converter<'_> {
     fn workload(&mut self, settings: &Element, flow: &str, notes: &mut Vec<String>) -> Entry {
         let mut workload = Map::new();
         workload.insert("flow".into(), json!(flow));
-        let open = settings.class == "OpenModelThreadGroup" || settings.text("ThreadGroup.model").trim().eq_ignore_ascii_case("open");
-        let scheduler = settings.flag("ThreadGroup.scheduler", false) || settings.prop("ThreadGroup.scheduler").is_none();
+        let open = settings.class == "OpenModelThreadGroup"
+            || settings
+                .text("ThreadGroup.model")
+                .trim()
+                .eq_ignore_ascii_case("open");
+        let scheduler = settings.flag("ThreadGroup.scheduler", false)
+            || settings.prop("ThreadGroup.scheduler").is_none();
         // The start delay counts only with the scheduler on, as in JMeter.
-        if scheduler && let Some(delay) = number(settings.text("ThreadGroup.delay"), &mut Vec::new(), "").filter(|d| *d > 0) {
+        if scheduler
+            && let Some(delay) =
+                number(settings.text("ThreadGroup.delay"), &mut Vec::new(), "").filter(|d| *d > 0)
+        {
             workload.insert("startAfter".into(), json!(seconds(delay)));
         }
         if open {
@@ -229,28 +317,57 @@ impl Converter<'_> {
                     if random {
                         workload.insert("arrivals".into(), json!("random"));
                     }
-                    if let Some(max) = number(settings.text("OpenModelThreadGroup.max_threads"), notes, "the most users").filter(|m| *m > 0) {
+                    if let Some(max) = number(
+                        settings.text("OpenModelThreadGroup.max_threads"),
+                        notes,
+                        "the most users",
+                    )
+                    .filter(|m| *m > 0)
+                    {
                         workload.insert("maxUsers".into(), json!(max));
                     }
                     self.workload_common(settings, flow, &mut workload, notes);
-                    return Entry { body: workload, end: Some(end) };
+                    return Entry {
+                        body: workload,
+                        end: Some(end),
+                    };
                 }
-                None => notes.push("the open model schedule is not converted; a closed flow is written".into()),
+                None => notes.push(
+                    "the open model schedule is not converted; a closed flow is written".into(),
+                ),
             }
         }
-        if settings.text("ThreadGroup.closed_mode").trim().eq_ignore_ascii_case("custom") {
+        if settings
+            .text("ThreadGroup.closed_mode")
+            .trim()
+            .eq_ignore_ascii_case("custom")
+        {
             let stages = closed_stages(settings.text("ThreadGroup.closed_schedule"), notes);
             if !stages.is_empty() {
                 // Users keep iterating until the schedule ends.
                 let end = stages_length(&stages);
                 workload.insert("stages".into(), json!(stages));
                 self.workload_common(settings, flow, &mut workload, notes);
-                return Entry { body: workload, end: Some(end) };
+                return Entry {
+                    body: workload,
+                    end: Some(end),
+                };
             }
         }
-        let users = number(settings.text("ThreadGroup.num_threads"), notes, "the number of users").unwrap_or(1).max(1);
-        let mut ramp = number(settings.text("ThreadGroup.ramp_time"), notes, "the ramp-up").filter(|r| *r > 0);
-        let duration = if scheduler { number(settings.text("ThreadGroup.duration"), notes, "the duration").filter(|d| *d > 0) } else { None };
+        let users = number(
+            settings.text("ThreadGroup.num_threads"),
+            notes,
+            "the number of users",
+        )
+        .unwrap_or(1)
+        .max(1);
+        let mut ramp =
+            number(settings.text("ThreadGroup.ramp_time"), notes, "the ramp-up").filter(|r| *r > 0);
+        let duration = if scheduler {
+            number(settings.text("ThreadGroup.duration"), notes, "the duration").filter(|d| *d > 0)
+        } else {
+            None
+        };
         if let (Some(r), Some(d)) = (ramp, duration)
             && r > d
         {
@@ -267,8 +384,11 @@ impl Converter<'_> {
             workload.insert("stages".into(), json!([stage]));
         }
         let controller = settings.element("ThreadGroup.main_controller");
-        let loops = controller.map(|c| c.text("LoopController.loops").trim().to_owned()).unwrap_or_default();
-        let forever = controller.is_some_and(|c| c.flag("LoopController.continue_forever", false)) || loops == "-1";
+        let loops = controller
+            .map(|c| c.text("LoopController.loops").trim().to_owned())
+            .unwrap_or_default();
+        let forever = controller.is_some_and(|c| c.flag("LoopController.continue_forever", false))
+            || loops == "-1";
         match (forever, duration) {
             (true, Some(_)) => {}
             (true, None) => notes.push("the thread group runs forever; it runs until the test's `duration`, written as 1h unless another thread group needs longer".into()),
@@ -279,13 +399,20 @@ impl Converter<'_> {
                 workload.insert("loops".into(), json!(number(&loops, notes, "the loop count").unwrap_or(1).max(1)));
             }
         }
-        match flow::shaped(settings.text("ThreadGroup.pacingMode"), settings.text("ThreadGroup.fixedPacing"), settings.text("ThreadGroup.pacingMin"), settings.text("ThreadGroup.pacingMax")) {
+        match flow::shaped(
+            settings.text("ThreadGroup.pacingMode"),
+            settings.text("ThreadGroup.fixedPacing"),
+            settings.text("ThreadGroup.pacingMin"),
+            settings.text("ThreadGroup.pacingMax"),
+        ) {
             // A fixed pacing is the bare duration; a range names its distribution unless it
             // is the default, random.
             Ok(Some(pacing)) => {
                 let pacing = match (pacing.get("random"), pacing.get("gaussian")) {
                     (Some(range), _) => json!({ "min": range["min"], "max": range["max"] }),
-                    (_, Some(range)) => json!({ "min": range["min"], "max": range["max"], "distribution": "gaussian" }),
+                    (_, Some(range)) => {
+                        json!({ "min": range["min"], "max": range["max"], "distribution": "gaussian" })
+                    }
                     _ => pacing,
                 };
                 workload.insert("pacing".into(), pacing);
@@ -294,11 +421,20 @@ impl Converter<'_> {
             Err(problem) => notes.push(format!("pacing: {problem}")),
         }
         self.workload_common(settings, flow, &mut workload, notes);
-        Entry { body: workload, end: duration }
+        Entry {
+            body: workload,
+            end: duration,
+        }
     }
 
     /// Settings every kind of flow entry has: error handling, new users, the rate limit.
-    fn workload_common(&mut self, settings: &Element, flow: &str, workload: &mut Map<String, Value>, notes: &mut Vec<String>) {
+    fn workload_common(
+        &mut self,
+        settings: &Element,
+        flow: &str,
+        workload: &mut Map<String, Value>,
+        notes: &mut Vec<String>,
+    ) {
         // `onError` belongs to the flow: `continue` goes on, `stop` ends the iteration,
         // `stopUser` the user and `stopTest` the test.
         let on_error = match settings.text("ThreadGroup.on_sample_error").trim() {
@@ -315,7 +451,11 @@ impl Converter<'_> {
                 "continue"
             }
         };
-        if self.flow_on_error.insert(flow.to_owned(), on_error).is_some_and(|before| before != on_error) {
+        if self
+            .flow_on_error
+            .insert(flow.to_owned(), on_error)
+            .is_some_and(|before| before != on_error)
+        {
             notes.push(format!("the flow `{flow}` is used with different error actions; `onError: {on_error}` is written on the flow"));
         }
         if !settings.flag("ThreadGroup.same_user_on_next_iteration", true) {
@@ -331,7 +471,12 @@ impl Converter<'_> {
 
     /// Tests: the BreakTest JMX scenarios when the plan has them, otherwise one with every
     /// thread group; `sequence` is "Run Thread Groups consecutively" of a classic plan.
-    pub(super) fn tests(&mut self, tests: &[&Element], flows: &[(&Element, String)], sequence: bool) -> Value {
+    pub(super) fn tests(
+        &mut self,
+        tests: &[&Element],
+        flows: &[(&Element, String)],
+        sequence: bool,
+    ) -> Value {
         let mut out = Map::new();
         if tests.is_empty() {
             let mut entries = Vec::new();
@@ -340,7 +485,12 @@ impl Converter<'_> {
                 let mut notes = Vec::new();
                 let mut entry = self.workload(group, flow, &mut notes);
                 // Results are kept per name; same-named thread groups need their own.
-                if flows.iter().filter(|(other, _)| other.name == group.name).count() > 1 {
+                if flows
+                    .iter()
+                    .filter(|(other, _)| other.name == group.name)
+                    .count()
+                    > 1
+                {
                     entry.body.insert("name".into(), json!(flow));
                 }
                 entries.push(entry);
@@ -348,16 +498,36 @@ impl Converter<'_> {
             }
             let total = test_duration(&entries, sequence);
             for ((group, _), notes) in flows.iter().zip(all_notes) {
-                self.record(group, if notes.is_empty() { Outcome::Converted } else { Outcome::Review(notes.join("; ")) });
+                self.record(
+                    group,
+                    if notes.is_empty() {
+                        Outcome::Converted
+                    } else {
+                        Outcome::Review(notes.join("; "))
+                    },
+                );
             }
             if !entries.is_empty() {
                 let mut body = Map::new();
-                body.insert("duration".into(), json!(bt_plan::duration::format(std::time::Duration::from_secs(total))));
+                body.insert(
+                    "duration".into(),
+                    json!(bt_plan::duration::format(std::time::Duration::from_secs(
+                        total
+                    ))),
+                );
                 if sequence {
                     body.insert("order".into(), json!("sequence"));
                 }
                 // In a sequence each entry ends when its own schedule does.
-                body.insert("flows".into(), Value::Array(entries.into_iter().map(|entry| entry.finish(if sequence { u64::MAX } else { total })).collect()));
+                body.insert(
+                    "flows".into(),
+                    Value::Array(
+                        entries
+                            .into_iter()
+                            .map(|entry| entry.finish(if sequence { u64::MAX } else { total }))
+                            .collect(),
+                    ),
+                );
                 out.insert("load".into(), Value::Object(body));
             }
             return Value::Object(out);
@@ -367,18 +537,28 @@ impl Converter<'_> {
             let mut entries: Vec<Entry> = Vec::new();
             for settings in test.elements("Scenario.workloads") {
                 let id = settings.text("ScenarioWorkload.thread_group_id");
-                let flow = flows.iter().find(|(group, _)| group.text("BreakTest.threadGroup.id") == id || group.name == settings.name);
+                let flow = flows.iter().find(|(group, _)| {
+                    group.text("BreakTest.threadGroup.id") == id || group.name == settings.name
+                });
                 match flow {
                     Some((_, flow)) => {
                         let mut entry = self.workload(settings, flow, &mut notes);
                         // Results are kept per name: a flow used twice needs a name each time.
-                        let uses = entries.iter().filter(|w| w.body["flow"] == json!(flow)).count();
+                        let uses = entries
+                            .iter()
+                            .filter(|w| w.body["flow"] == json!(flow))
+                            .count();
                         if uses > 0 {
-                            entry.body.insert("name".into(), json!(format!("{flow}_{}", uses + 1)));
+                            entry
+                                .body
+                                .insert("name".into(), json!(format!("{flow}_{}", uses + 1)));
                         }
                         entries.push(entry);
                     }
-                    None => notes.push(format!("the workload `{}` refers to a thread group that is missing or disabled", settings.name)),
+                    None => notes.push(format!(
+                        "the workload `{}` refers to a thread group that is missing or disabled",
+                        settings.name
+                    )),
                 }
             }
             let sequence = test.flag("Scenario.run_consecutively", false);
@@ -386,18 +566,40 @@ impl Converter<'_> {
                 notes.push("the scenario was disabled; a plan has no disabled tests, it runs when `--test` names it".into());
             }
             if entries.is_empty() {
-                notes.push("the test has no workload that could be converted and was left out".into());
+                notes.push(
+                    "the test has no workload that could be converted and was left out".into(),
+                );
             } else {
                 let total = test_duration(&entries, sequence);
                 let mut body = Map::new();
-                body.insert("duration".into(), json!(bt_plan::duration::format(std::time::Duration::from_secs(total))));
+                body.insert(
+                    "duration".into(),
+                    json!(bt_plan::duration::format(std::time::Duration::from_secs(
+                        total
+                    ))),
+                );
                 if sequence {
                     body.insert("order".into(), json!("sequence"));
                 }
-                body.insert("flows".into(), Value::Array(entries.into_iter().map(|entry| entry.finish(if sequence { u64::MAX } else { total })).collect()));
+                body.insert(
+                    "flows".into(),
+                    Value::Array(
+                        entries
+                            .into_iter()
+                            .map(|entry| entry.finish(if sequence { u64::MAX } else { total }))
+                            .collect(),
+                    ),
+                );
                 out.insert(unique(slug(&test.name), &out), Value::Object(body));
             }
-            self.record(test, if notes.is_empty() { Outcome::Converted } else { Outcome::Review(notes.join("; ")) });
+            self.record(
+                test,
+                if notes.is_empty() {
+                    Outcome::Converted
+                } else {
+                    Outcome::Review(notes.join("; "))
+                },
+            );
         }
         // With BreakTest tests the thread groups carry no settings of their own.
         for (group, _) in flows {

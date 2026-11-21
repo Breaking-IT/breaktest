@@ -39,7 +39,13 @@ pub fn from_json_text(path: &Path, text: &str) -> Loaded {
 /// place in the data does not fit, for example `flows.main.steps[0].request: missing key
 /// \`url\``. For producers that build a plan as data and print it (the importers).
 pub fn decode(plan: &Value) -> Result<crate::model::Plan, String> {
-    crate::load::decode_value(plan.clone()).map_err(|(path, message)| if path.is_empty() { message } else { format!("{}: {message}", crate::diag::display_path(&path)) })
+    crate::load::decode_value(plan.clone()).map_err(|(path, message)| {
+        if path.is_empty() {
+            message
+        } else {
+            format!("{}: {message}", crate::diag::display_path(&path))
+        }
+    })
 }
 
 /// The flow a TypeScript flow becomes in the plan: one `script` step running `source`.
@@ -60,7 +66,13 @@ pub(crate) fn load_resolved(path: &Path) -> Loaded {
     let mut loaded = match crate::archive::read(path) {
         Err(e) => {
             let mut loaded = Loaded::empty_for(path);
-            loaded.report(Severity::Error, "unreadable-file", 0, &[], format!("cannot read file: {e}"));
+            loaded.report(
+                Severity::Error,
+                "unreadable-file",
+                0,
+                &[],
+                format!("cannot read file: {e}"),
+            );
             loaded
         }
         Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
@@ -70,13 +82,27 @@ pub(crate) fn load_resolved(path: &Path) -> Loaded {
     };
     let metadata = path.with_file_name(PROJECT_METADATA);
     if crate::archive::is_file(&metadata) {
-        let names = crate::archive::read(&metadata).map_err(|e| e.to_string()).and_then(|bytes| {
-            let value: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-            serde_json::from_value::<Vec<String>>(value.get("requiredSecretBindings").cloned().unwrap_or(json!([]))).map_err(|e| e.to_string())
-        });
+        let names = crate::archive::read(&metadata)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| {
+                let value: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                serde_json::from_value::<Vec<String>>(
+                    value
+                        .get("requiredSecretBindings")
+                        .cloned()
+                        .unwrap_or(json!([])),
+                )
+                .map_err(|e| e.to_string())
+            });
         match names {
             Ok(names) => loaded.required_secrets = names,
-            Err(message) => loaded.report(Severity::Error, "archive", 0, &[], format!("invalid TypeScript package metadata: {message}")),
+            Err(message) => loaded.report(
+                Severity::Error,
+                "archive",
+                0,
+                &[],
+                format!("invalid TypeScript package metadata: {message}"),
+            ),
         }
     }
     loaded

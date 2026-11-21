@@ -6,5 +6,9 @@ const COMMANDS: &[&str] = include!("app-commands.in");
 
 fn main() {
     println!("cargo:rerun-if-changed=app-commands.in");
-    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(tauri_build::AppManifest::new().commands(COMMANDS))).expect("the Studio's build script failed");
+    tauri_build::try_build(
+        tauri_build::Attributes::new()
+            .app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)),
+    )
+    .expect("the Studio's build script failed");
 }

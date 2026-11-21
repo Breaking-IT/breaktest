@@ -18,7 +18,8 @@ pub(super) struct Host {
     /// A promise was rejected in this engine: only then are rejections looked for.
     pub(super) rejections: Cell<bool>,
     /// The prelude's functions the engine calls, found by name once.
-    pub(super) functions: RefCell<std::collections::HashMap<&'static str, v8::Global<v8::Function>>>,
+    pub(super) functions:
+        RefCell<std::collections::HashMap<&'static str, v8::Global<v8::Function>>>,
 }
 
 pub(super) fn host(scope: &v8::PinScope) -> Rc<Host> {
@@ -28,7 +29,11 @@ pub(super) fn host(scope: &v8::PinScope) -> Rc<Host> {
 /// Set for the time an `after` function runs: a promise made there is asynchronous work,
 /// which `after` may not start. No promise hook is installed at any other time, so awaits
 /// keep V8's fast path.
-pub(super) fn after_promise_callback(scope: &mut v8::PinScope, _: v8::FunctionCallbackArguments, _: v8::ReturnValue) {
+pub(super) fn after_promise_callback(
+    scope: &mut v8::PinScope,
+    _: v8::FunctionCallbackArguments,
+    _: v8::ReturnValue,
+) {
     host(scope).after_scheduled.set(true);
 }
 
@@ -44,9 +49,15 @@ pub(super) extern "C" fn promise_rejected(message: v8::PromiseRejectMessage) {
     v8::tc_scope!(let scope, scope);
     let global = scope.get_current_context().global(scope);
     let key = v8::String::new(scope, "__flowRejection").unwrap();
-    let Some(callback) = global.get(scope, key.into())
-        .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok()) else { return };
-    let reason = message.get_value().unwrap_or_else(|| v8::undefined(scope).into());
+    let Some(callback) = global
+        .get(scope, key.into())
+        .and_then(|v| v8::Local::<v8::Function>::try_from(v).ok())
+    else {
+        return;
+    };
+    let reason = message
+        .get_value()
+        .unwrap_or_else(|| v8::undefined(scope).into());
     let flag = v8::Boolean::new(scope, unhandled);
     let receiver = v8::undefined(scope).into();
     // The owner is the flow whose code is running: its context follows its continuations.
@@ -55,7 +66,17 @@ pub(super) extern "C" fn promise_rejected(message: v8::PromiseRejectMessage) {
     host(scope).rejections.set(true);
     let owner = scope.get_continuation_preserved_embedder_data();
     let user = super::flow::current_user(scope);
-    callback.call(scope, receiver, &[message.get_promise().into(), reason, flag.into(), owner, user]);
+    callback.call(
+        scope,
+        receiver,
+        &[
+            message.get_promise().into(),
+            reason,
+            flag.into(),
+            owner,
+            user,
+        ],
+    );
 }
 
 /// The call in progress. Only valid while the engine runs a flow's JavaScript.
@@ -67,13 +88,25 @@ pub(super) fn call<'a>(host: &'a Host) -> &'a Call<'a> {
     unsafe { &*(pointer as *const Call<'a>) }
 }
 
-pub(super) fn arg(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments, index: i32) -> String {
+pub(super) fn arg(
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+    index: i32,
+) -> String {
     args.get(index).to_rust_string_lossy(scope)
 }
 
-pub(super) fn optional_arg(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments, index: i32) -> Option<String> {
+pub(super) fn optional_arg(
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+    index: i32,
+) -> Option<String> {
     let value = args.get(index);
-    if value.is_null_or_undefined() { None } else { Some(value.to_rust_string_lossy(scope)) }
+    if value.is_null_or_undefined() {
+        None
+    } else {
+        Some(value.to_rust_string_lossy(scope))
+    }
 }
 
 pub(super) fn op(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments) -> i32 {
@@ -114,7 +147,9 @@ pub(super) fn bytes_arg(scope: &mut v8::PinScope, value: v8::Local<v8::Value>) -
         let length = buffer.byte_length();
         return match buffer.data() {
             // SAFETY: the buffer is alive for this call and holds `length` bytes.
-            Some(data) if length > 0 => unsafe { std::slice::from_raw_parts(data.as_ptr() as *const u8, length) }.to_vec(),
+            Some(data) if length > 0 => {
+                unsafe { std::slice::from_raw_parts(data.as_ptr() as *const u8, length) }.to_vec()
+            }
             _ => Vec::new(),
         };
     }
@@ -122,24 +157,48 @@ pub(super) fn bytes_arg(scope: &mut v8::PinScope, value: v8::Local<v8::Value>) -
 }
 
 /// A Uint8Array holding `bytes`.
-pub(super) fn bytes_value<'s>(scope: &mut v8::PinScope<'s, '_>, bytes: Vec<u8>) -> v8::Local<'s, v8::Value> {
+pub(super) fn bytes_value<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    bytes: Vec<u8>,
+) -> v8::Local<'s, v8::Value> {
     let length = bytes.len();
     let store = v8::ArrayBuffer::new_backing_store_from_vec(bytes).make_shared();
     let buffer = v8::ArrayBuffer::with_backing_store(scope, &store);
-    v8::Uint8Array::new(scope, buffer, 0, length).expect("typed array").into()
+    v8::Uint8Array::new(scope, buffer, 0, length)
+        .expect("typed array")
+        .into()
 }
 
-pub(super) fn text_array<'s>(scope: &mut v8::PinScope<'s, '_>, items: &[&str]) -> v8::Local<'s, v8::Value> {
-    let elements: Vec<v8::Local<v8::Value>> = items.iter().map(|item| v8::String::new(scope, item).unwrap().into()).collect();
+pub(super) fn text_array<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    items: &[&str],
+) -> v8::Local<'s, v8::Value> {
+    let elements: Vec<v8::Local<v8::Value>> = items
+        .iter()
+        .map(|item| v8::String::new(scope, item).unwrap().into())
+        .collect();
     v8::Array::new_with_elements(scope, &elements).into()
 }
 
-pub(super) fn secret_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+pub(super) fn secret_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
     let host = host(scope);
-    if host.call.get().is_null() { throw(scope, "secret bindings are available only during execution"); return; }
+    if host.call.get().is_null() {
+        throw(scope, "secret bindings are available only during execution");
+        return;
+    }
     let name = arg(scope, &args, 0);
-    if name.is_empty() || !name.bytes().enumerate().all(|(i,b)| b.is_ascii_alphabetic() || b == b'_' || (i > 0 && b.is_ascii_digit())) {
-        throw_type(scope, "invalid secret binding name"); return;
+    if name.is_empty()
+        || !name
+            .bytes()
+            .enumerate()
+            .all(|(i, b)| b.is_ascii_alphabetic() || b == b'_' || (i > 0 && b.is_ascii_digit()))
+    {
+        throw_type(scope, "invalid secret binding name");
+        return;
     }
     let key = format!("__bt_secret_{name}");
     match call(&host).params.and_then(|params| params.get(&key)) {
@@ -148,37 +207,62 @@ pub(super) fn secret_callback(scope: &mut v8::PinScope, args: v8::FunctionCallba
     }
 }
 
-pub(super) fn log_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _rv: v8::ReturnValue) {
+pub(super) fn log_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    _rv: v8::ReturnValue,
+) {
     let host = host(scope);
     let level = args.get(0).int32_value(scope).unwrap_or(1);
-    static STUDIO_INFO: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("BT_STUDIO_INFO_LOG").as_deref() == Ok("1"));
+    static STUDIO_INFO: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var("BT_STUDIO_INFO_LOG").as_deref() == Ok("1"));
     if level >= 2 || call(&host).verbose || (level == 1 && *STUDIO_INFO) {
         let label = ["debug", "info", "warn", "error"][level.clamp(0, 3) as usize];
         eprintln!("[{label}] {}", arg(scope, &args, 1));
     }
 }
 
-pub(super) fn fail_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _rv: v8::ReturnValue) {
+pub(super) fn fail_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    _rv: v8::ReturnValue,
+) {
     let message = arg(scope, &args, 0);
     throw(scope, &message);
 }
 
-pub(super) fn vu_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+pub(super) fn vu_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
     let host = host(scope);
     let call = call(&host);
     match op(scope, &args) {
         0 => set_number(scope, &mut rv, call.user as f64),
         1 => set_number(scope, &mut rv, call.iteration as f64),
-        2 => set_text(scope, &mut rv, call.state.map_or("", |s| s.workload.as_str())),
+        2 => set_text(
+            scope,
+            &mut rv,
+            call.state.map_or("", |s| s.workload.as_str()),
+        ),
         _ => {
-            let started = call.state.map_or(std::time::SystemTime::now(), |s| s.started_at);
-            let since = started.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+            let started = call
+                .state
+                .map_or(std::time::SystemTime::now(), |s| s.started_at);
+            let since = started
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default();
             set_number(scope, &mut rv, since.as_millis() as f64);
         }
     }
 }
 
-pub(super) fn shared_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+pub(super) fn shared_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
     let host = host(scope);
     let name = arg(scope, &args, 1);
     if op(scope, &args) == 0 {
@@ -196,7 +280,11 @@ pub(super) fn shared_callback(scope: &mut v8::PinScope, args: v8::FunctionCallba
     }
 }
 
-pub(super) fn cookie_callback(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+pub(super) fn cookie_callback(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
     let host = host(scope);
     let Some(client) = call(&host).client else {
         return throw(scope, "`cookies` is not available here");
@@ -204,7 +292,10 @@ pub(super) fn cookie_callback(scope: &mut v8::PinScope, args: v8::FunctionCallba
     match op(scope, &args) {
         0 => {
             let name = arg(scope, &args, 1);
-            let url = match optional_arg(scope, &args, 2).map(|u| url::Url::parse(&u).map_err(|e| (u, e))).transpose() {
+            let url = match optional_arg(scope, &args, 2)
+                .map(|u| url::Url::parse(&u).map_err(|e| (u, e)))
+                .transpose()
+            {
                 Ok(url) => url,
                 Err((u, e)) => return throw(scope, &format!("`{u}` is not a valid URL: {e}")),
             };
@@ -215,7 +306,12 @@ pub(super) fn cookie_callback(scope: &mut v8::PinScope, args: v8::FunctionCallba
         1 => {
             let name = arg(scope, &args, 1);
             let value = arg(scope, &args, 2);
-            let Some(domain) = optional_arg(scope, &args, 3) else { return throw(scope, "cookies.set needs a `domain`, for example \"example.com\"") };
+            let Some(domain) = optional_arg(scope, &args, 3) else {
+                return throw(
+                    scope,
+                    "cookies.set needs a `domain`, for example \"example.com\"",
+                );
+            };
             let path = optional_arg(scope, &args, 4).unwrap_or_else(|| "/".into());
             let secure = args.get(5).boolean_value(scope);
             if name.is_empty() || name.contains(['=', ';', ' ']) {

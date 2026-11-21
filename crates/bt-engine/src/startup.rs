@@ -16,7 +16,11 @@ pub fn launched() {
 /// Notes that a start-up phase just finished.
 pub fn phase(name: &'static str) {
     if let Some(launch) = LAUNCH.get() {
-        PHASES.get_or_init(Default::default).lock().unwrap().push((name, launch.elapsed()));
+        PHASES
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap()
+            .push((name, launch.elapsed()));
     }
 }
 
@@ -35,5 +39,8 @@ pub fn time_to_first_byte() -> Option<Duration> {
 
 /// The phases noted so far, each with the time since launch at which it finished.
 pub fn phases() -> Vec<(&'static str, Duration)> {
-    PHASES.get().map(|p| p.lock().unwrap().clone()).unwrap_or_default()
+    PHASES
+        .get()
+        .map(|p| p.lock().unwrap().clone())
+        .unwrap_or_default()
 }

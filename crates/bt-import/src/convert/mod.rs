@@ -16,9 +16,9 @@ use std::path::Path;
 mod assert;
 mod correlate;
 mod data;
-mod functions;
 mod extract;
 mod flow;
+mod functions;
 mod request;
 mod script;
 mod workload;
@@ -140,24 +140,41 @@ pub fn loop_index_name(name: &str) -> String {
 
 /// Encode names injectively so spaces, punctuation and case cannot alias loop variables.
 pub(crate) fn loop_index(name: &str) -> String {
-    format!("__jm__{}__idx", name.as_bytes().iter().map(|b| format!("{b:02x}")).collect::<String>())
+    format!(
+        "__jm__{}__idx",
+        name.as_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    )
 }
 
 /// A rate limit as a `throttle` step.
 pub(crate) fn throttle_step(limit: Value) -> Value {
-    if limit["scope"] == "user" { json!({ "throttle": limit }) } else { json!({ "throttle": limit["rate"] }) }
+    if limit["scope"] == "user" {
+        json!({ "throttle": limit })
+    } else {
+        json!({ "throttle": limit["rate"] })
+    }
 }
 
 /// `${__P(name,default)}` (or `__property`) as the whole value: the name and the default.
 pub(crate) fn property(raw: &str) -> Option<(String, String)> {
-    static PROPERTY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^\$\{__(?:P|property)\(\s*([^,)]+?)\s*,\s*(?:[^,)]*,\s*)?([^,)]*?)\s*\)\}$").expect("pattern"));
+    static PROPERTY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"^\$\{__(?:P|property)\(\s*([^,)]+?)\s*,\s*(?:[^,)]*,\s*)?([^,)]*?)\s*\)\}$",
+        )
+        .expect("pattern")
+    });
     let found = PROPERTY.captures(raw.trim())?;
     Some((found[1].to_owned(), found[2].to_owned()))
 }
 
 /// Text with every `${__P(name,default)}` replaced by its default, and the names replaced.
 pub(crate) fn property_defaults(raw: &str) -> (String, Vec<String>) {
-    static PROPERTY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\$\{__P\(\s*([^,)]+?)\s*,\s*([^,)]*?)\s*\)\}").expect("pattern"));
+    static PROPERTY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\$\{__P\(\s*([^,)]+?)\s*,\s*([^,)]*?)\s*\)\}").expect("pattern")
+    });
     let mut names = Vec::new();
     let text = PROPERTY.replace_all(raw, |found: &regex::Captures| {
         names.push(found[1].to_owned());
@@ -176,7 +193,10 @@ pub(crate) fn unique(wanted: String, taken: &Map<String, Value>) -> String {
     if !taken.contains_key(&wanted) {
         return wanted;
     }
-    (2..).map(|n| format!("{wanted}_{n}")).find(|name| !taken.contains_key(name)).expect("a free name")
+    (2..)
+        .map(|n| format!("{wanted}_{n}"))
+        .find(|name| !taken.contains_key(name))
+        .expect("a free name")
 }
 
 /// Text from the JMX as plan text: `$$` is literal in JMeter and an escape in a plan.
@@ -191,7 +211,11 @@ pub(crate) fn millis(raw: &str) -> Option<String> {
     let reference = raw.starts_with("${") && raw.ends_with('}') && raw.matches("${").count() == 1;
     if let Some(number) = raw.parse::<f64>().ok().filter(|n| *n >= 0.0) {
         let ms = number.round() as u64;
-        Some(if ms >= 1000 && ms % 1000 == 0 { format!("{}s", ms / 1000) } else { format!("{ms}ms") })
+        Some(if ms >= 1000 && ms % 1000 == 0 {
+            format!("{}s", ms / 1000)
+        } else {
+            format!("{ms}ms")
+        })
     } else if reference {
         Some(format!("{}ms", text(raw)))
     } else {
@@ -208,18 +232,34 @@ impl<'a> Converter<'a> {
     pub fn left_out(&mut self, element: &Element) {
         self.report.disabled(&element.class);
         let path = format!("{} / {}", self.here(), element.name);
-        self.comments.push(bt_recorder::typescript::Manual { path, element: element.class.clone(), status: bt_recorder::typescript::Status::LeftOut, reason: format!("{} \"{}\", disabled", element.class, element.name) });
+        self.comments.push(bt_recorder::typescript::Manual {
+            path,
+            element: element.class.clone(),
+            status: bt_recorder::typescript::Status::LeftOut,
+            reason: format!("{} \"{}\", disabled", element.class, element.name),
+        });
     }
 
     /// The elements of a profile that `collect` does not take: data sets not converted yet,
     /// disabled ones.
     fn profile_rest(&mut self, children: &[Element]) {
         for child in children {
-            let scoped = matches!(kind(&child.class), Kind::Config | Kind::Timer | Kind::PreProcessor | Kind::PostProcessor | Kind::Assertion);
+            let scoped = matches!(
+                kind(&child.class),
+                Kind::Config
+                    | Kind::Timer
+                    | Kind::PreProcessor
+                    | Kind::PostProcessor
+                    | Kind::Assertion
+            );
             if !child.enabled {
                 // `collect` counts the scoped ones.
                 if scoped {
-                    self.report.elements.entry(child.class.clone()).or_default().disabled -= 1;
+                    self.report
+                        .elements
+                        .entry(child.class.clone())
+                        .or_default()
+                        .disabled -= 1;
                 }
                 self.left_out(child);
             } else if !scoped {
@@ -231,8 +271,21 @@ impl<'a> Converter<'a> {
     /// An element the conversion just noted it could not convert, where it stood (see
     /// [`left_out`]), with the reason it noted.
     pub(crate) fn not_converted(&self, element: &Element) -> Value {
-        let reason = self.report.review.iter().chain(&self.report.unsupported).rev().find(|note| note.element == element.class).map(|note| note.reason.clone());
-        left_out(element, &format!("not converted: {}", reason.unwrap_or_else(|| "see the report".into())))
+        let reason = self
+            .report
+            .review
+            .iter()
+            .chain(&self.report.unsupported)
+            .rev()
+            .find(|note| note.element == element.class)
+            .map(|note| note.reason.clone());
+        left_out(
+            element,
+            &format!(
+                "not converted: {}",
+                reason.unwrap_or_else(|| "see the report".into())
+            ),
+        )
     }
 
     pub fn record(&mut self, element: &Element, outcome: Outcome) {
@@ -245,7 +298,9 @@ impl<'a> Converter<'a> {
         let outcome = match kind(&element.class) {
             Kind::Ignored => Outcome::Ignored,
             Kind::Pending(package) => Outcome::Pending(package),
-            Kind::OutOfScope => Outcome::Unsupported("outside what the engine does (HTTP only)".into()),
+            Kind::OutOfScope => {
+                Outcome::Unsupported("outside what the engine does (HTTP only)".into())
+            }
             _ => Outcome::Unsupported("unknown element".into()),
         };
         self.record(element, outcome);
@@ -256,18 +311,34 @@ impl<'a> Converter<'a> {
     pub fn collect(&mut self, children: &[Element], scope: &mut Scope) {
         for child in children {
             let kind = kind(&child.class);
-            if !child.enabled && matches!(kind, Kind::Config | Kind::Timer | Kind::PreProcessor | Kind::PostProcessor | Kind::Assertion) {
+            if !child.enabled
+                && matches!(
+                    kind,
+                    Kind::Config
+                        | Kind::Timer
+                        | Kind::PreProcessor
+                        | Kind::PostProcessor
+                        | Kind::Assertion
+                )
+            {
                 self.report.disabled(&child.class);
                 continue;
             }
             match kind {
                 Kind::Config => self.config(child, scope),
-                Kind::Timer if matches!(child.class.as_str(), "ConstantThroughputTimer" | "PreciseThroughputTimer") => match self.throughput(child, children) {
-                    Some(limit) => scope.throttles.push(limit),
-                    // A target of 0 does nothing in JMeter either.
-                    None if child.text("throughput").trim().parse::<f64>() == Ok(0.0) => {}
-                    None => scope.data_steps.push(self.not_converted(child)),
-                },
+                Kind::Timer
+                    if matches!(
+                        child.class.as_str(),
+                        "ConstantThroughputTimer" | "PreciseThroughputTimer"
+                    ) =>
+                {
+                    match self.throughput(child, children) {
+                        Some(limit) => scope.throttles.push(limit),
+                        // A target of 0 does nothing in JMeter either.
+                        None if child.text("throughput").trim().parse::<f64>() == Ok(0.0) => {}
+                        None => scope.data_steps.push(self.not_converted(child)),
+                    }
+                }
                 Kind::Timer => match self.timer(child) {
                     Some(pause) => scope.timers.push(pause),
                     None => scope.data_steps.push(self.not_converted(child)),
@@ -276,19 +347,29 @@ impl<'a> Converter<'a> {
                     Some(hook) => scope.before.push(hook),
                     None => scope.data_steps.push(self.not_converted(child)),
                 },
-                Kind::PostProcessor if child.class.starts_with("JSR223") || child.class.starts_with("BeanShell") => match self.hook(child) {
-                    Some(hook) => scope.after.push(hook),
-                    None => scope.data_steps.push(self.not_converted(child)),
-                },
+                Kind::PostProcessor
+                    if child.class.starts_with("JSR223")
+                        || child.class.starts_with("BeanShell") =>
+                {
+                    match self.hook(child) {
+                        Some(hook) => scope.after.push(hook),
+                        None => scope.data_steps.push(self.not_converted(child)),
+                    }
+                }
                 Kind::PostProcessor => {
                     let extract = self.extractor(child);
                     scope.extract.extend(extract);
                     scope.restore.append(&mut self.restore);
                 }
-                Kind::Assertion if child.class.starts_with("JSR223") || child.class.starts_with("BeanShell") => match self.hook(child) {
-                    Some(hook) => scope.assert_hooks.push(hook),
-                    None => scope.data_steps.push(self.not_converted(child)),
-                },
+                Kind::Assertion
+                    if child.class.starts_with("JSR223")
+                        || child.class.starts_with("BeanShell") =>
+                {
+                    match self.hook(child) {
+                        Some(hook) => scope.assert_hooks.push(hook),
+                        None => scope.data_steps.push(self.not_converted(child)),
+                    }
+                }
                 Kind::Assertion => {
                     let (asserts, extract) = self.assertion(child);
                     scope.asserts.extend(asserts);
@@ -299,19 +380,23 @@ impl<'a> Converter<'a> {
         }
     }
 
-    fn inactive_step(&self, element:&Element, scope:&Scope)->Value {
-        let mut out=disabled_step(element);
+    fn inactive_step(&self, element: &Element, scope: &Scope) -> Value {
+        let mut out = disabled_step(element);
         // Conversion of disabled settings must not change the live profile or workload.
-        let mut inactive=self.clone();
-        let mut scope=scope.clone();
+        let mut inactive = self.clone();
+        let mut scope = scope.clone();
         scope.timers.clear();
-        let steps=match kind(&element.class) {
-            Kind::Sampler=>inactive.sampler(element,&scope),
-            Kind::Controller=>inactive.controller(element,&scope),
-            Kind::Timer=>inactive.timer(element).into_iter().map(|d|json!({"think":d})).collect(),
-            _=>vec![]
+        let steps = match kind(&element.class) {
+            Kind::Sampler => inactive.sampler(element, &scope),
+            Kind::Controller => inactive.controller(element, &scope),
+            Kind::Timer => inactive
+                .timer(element)
+                .into_iter()
+                .map(|d| json!({"think":d}))
+                .collect(),
+            _ => vec![],
         };
-        out["group"]["steps"]=json!(steps);
+        out["group"]["steps"] = json!(steps);
         out
     }
 
@@ -331,16 +416,23 @@ impl<'a> Converter<'a> {
         }
         for child in children {
             let kind = kind(&child.class);
-            if matches!(kind, Kind::Config | Kind::Timer | Kind::PreProcessor | Kind::PostProcessor | Kind::Assertion) {
+            if matches!(
+                kind,
+                Kind::Config
+                    | Kind::Timer
+                    | Kind::PreProcessor
+                    | Kind::PostProcessor
+                    | Kind::Assertion
+            ) {
                 // `collect` counted it; the TypeScript says where it stood.
                 if !child.enabled {
-                    steps.push(self.inactive_step(child,&scope));
+                    steps.push(self.inactive_step(child, &scope));
                 }
                 continue;
             }
             if !child.enabled {
                 self.report.disabled(&child.class);
-                steps.push(self.inactive_step(child,&scope));
+                steps.push(self.inactive_step(child, &scope));
                 continue;
             }
             match kind {
@@ -366,7 +458,12 @@ impl<'a> Converter<'a> {
     fn sampler(&mut self, element: &Element, scope: &Scope) -> Vec<Value> {
         match element.class.as_str() {
             // JMeter pauses before a script sampler as before any other.
-            "JSR223Sampler" => scope.timers.iter().map(|pause| json!({ "think": pause })).chain(self.script_step(element)).collect(),
+            "JSR223Sampler" => scope
+                .timers
+                .iter()
+                .map(|pause| json!({ "think": pause }))
+                .chain(self.script_step(element))
+                .collect(),
             "DummySampler" => self.dummy(element),
             "TestAction" => self.action(element, scope),
             _ => self.request(element, scope),
@@ -413,7 +510,11 @@ impl<'a> Converter<'a> {
     fn common_origin(root: &Element) -> Option<String> {
         fn visit(element: &Element, counts: &mut Vec<(String, usize)>) {
             if element.enabled && element.class.starts_with("HTTPSampler") {
-                if let Some(origin) = request::origin(element.text("HTTPSampler.protocol"), element.text("HTTPSampler.domain"), element.text("HTTPSampler.port")) {
+                if let Some(origin) = request::origin(
+                    element.text("HTTPSampler.protocol"),
+                    element.text("HTTPSampler.domain"),
+                    element.text("HTTPSampler.port"),
+                ) {
                     match counts.iter_mut().find(|(known, _)| *known == origin) {
                         Some((_, n)) => *n += 1,
                         None => counts.push((origin, 1)),
@@ -426,27 +527,50 @@ impl<'a> Converter<'a> {
         }
         let mut counts = Vec::new();
         visit(root, &mut counts);
-        counts.into_iter().rev().max_by_key(|(_, n)| *n).map(|(origin, _)| origin)
+        counts
+            .into_iter()
+            .rev()
+            .max_by_key(|(_, n)| *n)
+            .map(|(origin, _)| origin)
     }
 
     fn plan(&mut self, root: &'a Element, name: &str) -> Value {
-        self.path.push(if root.name.is_empty() { "Test Plan".into() } else { root.name.clone() });
+        self.path.push(if root.name.is_empty() {
+            "Test Plan".into()
+        } else {
+            root.name.clone()
+        });
         if let Some(variables) = root.element("TestPlan.user_defined_variables") {
             self.arguments(variables);
         }
 
-        fn targets<'a>(e: &'a Element, path: &mut Vec<String>, out: &mut Vec<(Vec<String>, &'a Element)>) {
-            if !e.enabled { return; }
+        fn targets<'a>(
+            e: &'a Element,
+            path: &mut Vec<String>,
+            out: &mut Vec<(Vec<String>, &'a Element)>,
+        ) {
+            if !e.enabled {
+                return;
+            }
             path.push(e.name.clone());
-            if kind(&e.class) == Kind::Controller || e.class == "TestFragmentController" { out.push((path.clone(),e)); }
-            for child in &e.children { targets(child,path,out); } path.pop();
+            if kind(&e.class) == Kind::Controller || e.class == "TestFragmentController" {
+                out.push((path.clone(), e));
+            }
+            for child in &e.children {
+                targets(child, path, out);
+            }
+            path.pop();
         }
-        targets(root,&mut Vec::new(),&mut self.module_targets);
+        targets(root, &mut Vec::new(), &mut self.module_targets);
         fn indexed(e: &Element, out: &mut std::collections::HashSet<String>) {
-            static INDEX: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"__jm__(.*?)__idx").expect("pattern"));
+            static INDEX: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                regex::Regex::new(r"__jm__(.*?)__idx").expect("pattern")
+            });
             fn prop(p: &crate::jmx::Prop, out: &mut std::collections::HashSet<String>) {
                 match p {
-                    crate::jmx::Prop::Text(s) => out.extend(INDEX.captures_iter(s).map(|c| c[1].to_owned())),
+                    crate::jmx::Prop::Text(s) => {
+                        out.extend(INDEX.captures_iter(s).map(|c| c[1].to_owned()))
+                    }
                     crate::jmx::Prop::Element(e) => indexed(e, out),
                     crate::jmx::Prop::List(items) => items.iter().for_each(|(_, p)| prop(p, out)),
                 }
@@ -463,15 +587,30 @@ impl<'a> Converter<'a> {
         }
         foreach_inputs(root, &mut self.foreach_inputs);
         // Index test fragments before converting module calls, including forward references.
-        fn fragments<'a>(e: &'a Element, path: &mut Vec<String>, out: &mut Vec<(&'a Element, Vec<String>)>) {
+        fn fragments<'a>(
+            e: &'a Element,
+            path: &mut Vec<String>,
+            out: &mut Vec<(&'a Element, Vec<String>)>,
+        ) {
             path.push(e.name.clone());
-            if e.enabled && e.class == "TestFragmentController" { out.push((e,path.clone())); }
-            if e.enabled { for child in &e.children { fragments(child,path,out); } }
+            if e.enabled && e.class == "TestFragmentController" {
+                out.push((e, path.clone()));
+            }
+            if e.enabled {
+                for child in &e.children {
+                    fragments(child, path, out);
+                }
+            }
             path.pop();
         }
-        let mut blocks = Vec::new(); fragments(root,&mut Vec::new(),&mut blocks);
+        let mut blocks = Vec::new();
+        fragments(root, &mut Vec::new(), &mut blocks);
         let mut fragment_values = Map::new();
-        for (e,path) in &blocks { let id = unique(slug(&e.name), &fragment_values); fragment_values.insert(id.clone(),Value::Null); self.fragment_ids.push((path.clone(),id)); }
+        for (e, path) in &blocks {
+            let id = unique(slug(&e.name), &fragment_values);
+            fragment_values.insert(id.clone(), Value::Null);
+            self.fragment_ids.push((path.clone(), id));
+        }
         // Everything outside the thread groups applies to all of them.
         let mut global = Scope::default();
         let (mut groups, mut tests) = (Vec::new(), Vec::new());
@@ -479,17 +618,23 @@ impl<'a> Converter<'a> {
         self.at_group_top = true;
         self.gather(&root.children, &mut global, &mut groups, &mut tests);
         self.at_group_top = false;
-        self.base = request::origin(&global.http.protocol, &global.http.domain, &global.http.port).or_else(|| Self::common_origin(root));
+        self.base = request::origin(
+            &global.http.protocol,
+            &global.http.domain,
+            &global.http.port,
+        )
+        .or_else(|| Self::common_origin(root));
 
         for ((element, path), (_, id)) in blocks.iter().zip(self.fragment_ids.clone()) {
-            let old = std::mem::replace(&mut self.path,path.clone());
-            let steps = self.walk(&element.children,&global);
-            self.record(element,Outcome::Converted);
+            let old = std::mem::replace(&mut self.path, path.clone());
+            let steps = self.walk(&element.children, &global);
+            self.record(element, Outcome::Converted);
             self.path = old;
-            fragment_values.insert(id,json!({"steps":steps}));
+            fragment_values.insert(id, json!({"steps":steps}));
         }
         let mut flows = Map::new();
-        let mut setup_flows = Vec::new(); let mut teardown_flows = Vec::new();
+        let mut setup_flows = Vec::new();
+        let mut teardown_flows = Vec::new();
         let mut flow_of: Vec<(&Element, String)> = Vec::new();
         for group in groups {
             if !group.enabled {
@@ -501,23 +646,44 @@ impl<'a> Converter<'a> {
             self.at_group_top = true;
             self.group_rate = None;
             let steps = self.walk(&group.children, &global);
-            let rate = self.group_rate.take().or_else(|| global.throttles.last().cloned());
+            let rate = self
+                .group_rate
+                .take()
+                .or_else(|| global.throttles.last().cloned());
             let mut all = std::mem::take(&mut self.data);
             fn mentions(e: &Element, needle: &str) -> bool {
-                fn prop(p: &crate::jmx::Prop, needle: &str) -> bool { match p { crate::jmx::Prop::Text(s) => s.contains(needle), crate::jmx::Prop::Element(e) => mentions(e,needle), crate::jmx::Prop::List(v) => v.iter().any(|(_,p)|prop(p,needle)) } }
-                e.props.iter().any(|(_,p)|prop(p,needle)) || e.children.iter().any(|e|mentions(e,needle))
+                fn prop(p: &crate::jmx::Prop, needle: &str) -> bool {
+                    match p {
+                        crate::jmx::Prop::Text(s) => s.contains(needle),
+                        crate::jmx::Prop::Element(e) => mentions(e, needle),
+                        crate::jmx::Prop::List(v) => v.iter().any(|(_, p)| prop(p, needle)),
+                    }
+                }
+                e.props.iter().any(|(_, p)| prop(p, needle))
+                    || e.children.iter().any(|e| mentions(e, needle))
             }
-            if mentions(root,&format!("__jm__{}__idx",group.name)) { all.push(json!({"set":{loop_index(&group.name): "${iteration()}"}})); }
+            if mentions(root, &format!("__jm__{}__idx", group.name)) {
+                all.push(json!({"set":{loop_index(&group.name): "${iteration()}"}}));
+            }
             all.extend(steps);
             self.path.pop();
             let id = unique(slug(&group.name), &flows);
             if let Some(rate) = rate {
                 self.flow_rates.insert(id.clone(), rate);
             }
-            flows.insert(id.clone(), json!({ "name": text(&group.name), "steps": all }));
+            flows.insert(
+                id.clone(),
+                json!({ "name": text(&group.name), "steps": all }),
+            );
             match group.class.as_str() {
-                "SetupThreadGroup" => { setup_flows.push(id); self.record(group,Outcome::Review("setup flow runs once with one user; verify original thread count, loop count and scheduling".into())); }
-                "PostThreadGroup" => { teardown_flows.push(id); self.record(group,Outcome::Review("teardown flow runs once with one user after graceful stop; verify original scheduling".into())); }
+                "SetupThreadGroup" => {
+                    setup_flows.push(id);
+                    self.record(group,Outcome::Review("setup flow runs once with one user; verify original thread count, loop count and scheduling".into()));
+                }
+                "PostThreadGroup" => {
+                    teardown_flows.push(id);
+                    self.record(group,Outcome::Review("teardown flow runs once with one user after graceful stop; verify original scheduling".into()));
+                }
                 _ => flow_of.push((group, id)),
             }
         }
@@ -525,7 +691,14 @@ impl<'a> Converter<'a> {
 
         let mut plan = Map::new();
         plan.insert("version".into(), json!(3));
-        plan.insert("name".into(), json!(text(if root.name.is_empty() || root.name == "Test Plan" { name } else { &root.name })));
+        plan.insert(
+            "name".into(),
+            json!(text(if root.name.is_empty() || root.name == "Test Plan" {
+                name
+            } else {
+                &root.name
+            })),
+        );
 
         let mut http = Map::new();
         if let Some(base) = &self.base {
@@ -556,15 +729,28 @@ impl<'a> Converter<'a> {
             profile.insert("cookies".into(), json!(false));
         }
         if !self.variables.is_empty() {
-            profile.insert("variables".into(), Value::Object(std::mem::take(&mut self.variables)));
+            profile.insert(
+                "variables".into(),
+                Value::Object(std::mem::take(&mut self.variables)),
+            );
         }
         fragment_values.extend(std::mem::take(&mut self.module_fragments));
         let classic = tests.is_empty();
-        let mut tests = self.tests(&tests, &flow_of, classic && root.flag("TestPlan.serialize_threadgroups", false));
-        if let Some(map) = tests.as_object_mut() { for test in map.values_mut().filter_map(Value::as_object_mut) {
-            if !setup_flows.is_empty() { test.insert("setup".into(),json!(setup_flows)); }
-            if !teardown_flows.is_empty() { test.insert("teardown".into(),json!(teardown_flows)); }
-        } }
+        let mut tests = self.tests(
+            &tests,
+            &flow_of,
+            classic && root.flag("TestPlan.serialize_threadgroups", false),
+        );
+        if let Some(map) = tests.as_object_mut() {
+            for test in map.values_mut().filter_map(Value::as_object_mut) {
+                if !setup_flows.is_empty() {
+                    test.insert("setup".into(), json!(setup_flows));
+                }
+                if !teardown_flows.is_empty() {
+                    test.insert("teardown".into(), json!(teardown_flows));
+                }
+            }
+        }
         // JMeter goes on after a failed sampler unless the thread group says otherwise; a
         // flow stops its iteration unless it says `continue`.
         if let Some(map) = flows.as_object_mut() {
@@ -597,7 +783,11 @@ impl<'a> Converter<'a> {
         let mut all = Vec::new();
         request::requests(&mut plan, &mut all);
         for request in all {
-            let written = request.get("path").or_else(|| request.get("url")).and_then(Value::as_str).map(str::to_owned);
+            let written = request
+                .get("path")
+                .or_else(|| request.get("url"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
             if let Some(written) = written
                 && !written.contains("${")
                 && request.get("name").and_then(Value::as_str) == Some(written.as_str())
@@ -609,7 +799,13 @@ impl<'a> Converter<'a> {
     }
 
     /// Sorts the elements outside thread groups: sections, profiles, tests, configuration.
-    fn gather(&mut self, children: &'a [Element], global: &mut Scope, groups: &mut Vec<&'a Element>, tests: &mut Vec<&'a Element>) {
+    fn gather(
+        &mut self,
+        children: &'a [Element],
+        global: &mut Scope,
+        groups: &mut Vec<&'a Element>,
+        tests: &mut Vec<&'a Element>,
+    ) {
         for child in children {
             match child.class.as_str() {
                 "ThreadGroupsSection" | "ProfilesSection" | "ScenariosSection" | "TestFragmentsSection" => self.gather(&child.children, global, groups, tests),
@@ -654,7 +850,10 @@ pub fn convert(source: &Source, source_dir: Option<&Path>, name: &str) -> Import
         path: Vec::new(),
         variables: Map::new(),
         fragment_ids: Vec::new(),
-        module_targets: Vec::new(), module_ids: HashMap::new(), module_active: Vec::new(), module_fragments: Map::new(),
+        module_targets: Vec::new(),
+        module_ids: HashMap::new(),
+        module_active: Vec::new(),
+        module_fragments: Map::new(),
         cookies: false,
         data: Vec::new(),
         scripts: HashMap::new(),
@@ -673,8 +872,20 @@ pub fn convert(source: &Source, source_dir: Option<&Path>, name: &str) -> Import
     let text = serde_json::to_string(&plan).expect("json");
     let function = regex::Regex::new(r"\$\{__([A-Za-z0-9_]+)").expect("pattern");
     // `__jm__<loop>__idx` is a variable the plan sets, not a function left over.
-    for found in function.captures_iter(&text).filter(|found| !found[1].starts_with("jm__")) {
-        *converter.report.functions.entry(format!("__{}", &found[1])).or_default() += 1;
+    for found in function
+        .captures_iter(&text)
+        .filter(|found| !found[1].starts_with("jm__"))
+    {
+        *converter
+            .report
+            .functions
+            .entry(format!("__{}", &found[1]))
+            .or_default() += 1;
     }
-    Imported { plan, files: converter.files, report: converter.report, comments: converter.comments }
+    Imported {
+        plan,
+        files: converter.files,
+        report: converter.report,
+        comments: converter.comments,
+    }
 }

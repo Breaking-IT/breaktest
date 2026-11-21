@@ -9,7 +9,15 @@ impl<'p> User<'p> {
         let response = seen.response;
         match input {
             In::Body => Cow::Borrowed(seen.text.as_ref()),
-            In::Headers => Cow::Owned(response.headers.iter().filter_map(|(name, value)| value.to_str().ok().map(|v| format!("{name}: {v}\r\n"))).collect()),
+            In::Headers => Cow::Owned(
+                response
+                    .headers
+                    .iter()
+                    .filter_map(|(name, value)| {
+                        value.to_str().ok().map(|v| format!("{name}: {v}\r\n"))
+                    })
+                    .collect(),
+            ),
             In::Status => Cow::Owned(response.status.to_string()),
             In::Url => Cow::Owned(seen.prepared.map(|p| p.url.to_string()).unwrap_or_default()),
             In::RequestHeaders => match (response.wire.as_ref(), seen.prepared) {
@@ -28,7 +36,10 @@ impl<'p> User<'p> {
     }
 
     /// The compiled regular expression.
-    pub(super) fn pattern<'r>(&self, rx: &'r Rx) -> Result<Cow<'r, bt_plan::pattern::Pattern>, String> {
+    pub(super) fn pattern<'r>(
+        &self,
+        rx: &'r Rx,
+    ) -> Result<Cow<'r, bt_plan::pattern::Pattern>, String> {
         match rx {
             Rx::Static(pattern) => Ok(Cow::Borrowed(pattern)),
         }
@@ -47,18 +58,36 @@ impl<'p> User<'p> {
             match &extractor.source {
                 Source::Regex(rx, group) => match self.pattern(rx) {
                     Ok(pattern) => {
-                        let group = if pattern.captures_len() > *group { *group } else { 0 };
+                        let group = if pattern.captures_len() > *group {
+                            *group
+                        } else {
+                            0
+                        };
                         pattern.group_of_up_to(&text, group, limit, &mut found);
                     }
                     Err(message) => {
-                        problems.push(format!("extractor `{}`: {message}", self.program.vars.get(extractor.slot).map(String::as_str).unwrap_or("flow extraction")));
+                        problems.push(format!(
+                            "extractor `{}`: {message}",
+                            self.program
+                                .vars
+                                .get(extractor.slot)
+                                .map(String::as_str)
+                                .unwrap_or("flow extraction")
+                        ));
                         continue;
                     }
                 },
                 Source::RegexTemplate(rx, parts) => match self.pattern(rx) {
                     Ok(pattern) => pattern.template_of_up_to(&text, parts, limit, &mut found),
                     Err(message) => {
-                        problems.push(format!("extractor `{}`: {message}", self.program.vars.get(extractor.slot).map(String::as_str).unwrap_or("flow extraction")));
+                        problems.push(format!(
+                            "extractor `{}`: {message}",
+                            self.program
+                                .vars
+                                .get(extractor.slot)
+                                .map(String::as_str)
+                                .unwrap_or("flow extraction")
+                        ));
                         continue;
                     }
                 },
@@ -76,21 +105,32 @@ impl<'p> User<'p> {
                 }
                 Source::Css(selector, attribute) => {
                     let document = scraper::Html::parse_document(&text);
-                    found.extend(document.select(selector).filter_map(|node| match attribute {
-                        Some(name) => node.value().attr(name.as_str()).map(str::to_owned),
-                        None => Some(node.text().collect::<String>()),
-                    }));
+                    found.extend(
+                        document
+                            .select(selector)
+                            .filter_map(|node| match attribute {
+                                Some(name) => node.value().attr(name.as_str()).map(str::to_owned),
+                                None => Some(node.text().collect::<String>()),
+                            }),
+                    );
                 }
                 Source::XPath(xpath) => xpath.select(&text, &mut found),
                 Source::Header(name) if extractor.from == In::RequestHeaders => {
                     for line in text.lines().skip(1) {
                         if let Some((key, value)) = line.split_once(':')
-                            && key.trim().eq_ignore_ascii_case(name.as_str()) {
-                                found.push(value.trim().to_owned());
-                            }
+                            && key.trim().eq_ignore_ascii_case(name.as_str())
+                        {
+                            found.push(value.trim().to_owned());
+                        }
                     }
                 }
-                Source::Header(name) => found.extend(seen.response.headers.get_all(name).iter().filter_map(|v| v.to_str().ok().map(str::to_owned))),
+                Source::Header(name) => found.extend(
+                    seen.response
+                        .headers
+                        .get_all(name)
+                        .iter()
+                        .filter_map(|v| v.to_str().ok().map(str::to_owned)),
+                ),
                 Source::Boundary(left, right) => {
                     let mut rest: &str = &text;
                     while let Some(start) = rest.find(left.as_str()) {
@@ -125,7 +165,15 @@ impl<'p> User<'p> {
             }
             match chosen.or_else(|| extractor.default.as_ref().map(|d| self.render(d))) {
                 Some(value) => self.set(extractor.slot, value),
-                None if extractor.required => problems.push(format!("extractor `{}` found nothing: {}", self.program.vars.get(extractor.slot).map(String::as_str).unwrap_or("flow extraction"), extractor.what)),
+                None if extractor.required => problems.push(format!(
+                    "extractor `{}` found nothing: {}",
+                    self.program
+                        .vars
+                        .get(extractor.slot)
+                        .map(String::as_str)
+                        .unwrap_or("flow extraction"),
+                    extractor.what
+                )),
                 None => {}
             }
         }

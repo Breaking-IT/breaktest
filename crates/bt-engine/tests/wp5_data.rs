@@ -1,8 +1,8 @@
 //! WP5 acceptance: real HTTP, data scopes and deterministic streams, as TypeScript flows see them.
 #[path = "../examples/shop_server.rs"]
 mod shop_server;
-use bt_engine::metrics::Kind;
 use bt_engine::Summary;
+use bt_engine::metrics::Kind;
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
 
@@ -27,13 +27,20 @@ fn server() -> String {
 fn fixture(body: &str, workloads: Value, csv: &str) -> (PathBuf, bt_plan::load::Loaded) {
     let dir = common::temp_dir("wp5");
     std::fs::write(dir.join("data.csv"), csv).unwrap();
-    let mut plan = common::plan(&server(), &[("main", common::flow(body))], json!({"duration": "30s", "flows": workloads}));
+    let mut plan = common::plan(
+        &server(),
+        &[("main", common::flow(body))],
+        json!({"duration": "30s", "flows": workloads}),
+    );
     plan["profiles"]["local"]["variables"] = json!({"greeting": "${upper(hello)}"});
     let loaded = common::load(&dir, &plan);
     (dir, loaded)
 }
 fn options() -> bt_engine::Options {
-    bt_engine::Options { workers: Some(2), ..common::options("test") }
+    bt_engine::Options {
+        workers: Some(2),
+        ..common::options("test")
+    }
 }
 fn run_unchecked(loaded: &bt_plan::load::Loaded) -> Summary {
     let p = bt_engine::compile(loaded).unwrap_or_else(|e| panic!("{e:?}"));
@@ -106,7 +113,9 @@ fn csv_cursor_scopes_and_random_permutation() {
         ),
     ] {
         let (dir, loaded) = fixture(
-            &format!("const row = vu.csv('data.csv', {{header: true, sharing: '{sharing}', order: 'random', seed: 3, onEnd: 'stopUser'}});\nawait vu.get('/headers', {{name: row.name}});"),
+            &format!(
+                "const row = vu.csv('data.csv', {{header: true, sharing: '{sharing}', order: 'random', seed: 3, onEnd: 'stopUser'}});\nawait vu.get('/headers', {{name: row.name}});"
+            ),
             workloads,
             "name\na\nb\nc\n",
         );
@@ -131,25 +140,50 @@ fn csv_explicit_names_header_skip_unquoted_and_stop_test() {
 /// A ragged file loads: surplus fields are ignored and a missing field is the empty text.
 #[test]
 fn csv_explicit_names_ignore_surplus_columns_and_pad_missing_fields() {
-    for (header,csv) in [(false,"alice,one,ignored\nbob,two,ignored\n"),(true,"a,b,c\nalice,one,ignored\nbob,two,ignored\n")] {
-        let (dir,loaded)=fixture(
-            &format!("const row = vu.csv('data.csv', {{variables: ['name', 'value'], header: {header}, onEnd: 'stopUser'}});\nawait vu.get('/headers', {{name: `${{row.name}}/${{row.value}}`}});"),
-            json!([{"flow": "main", "loops": 3}]),csv);
-        assert_eq!(names(&run(&loaded)),[("alice/one".into(),1),("bob/two".into(),1)].into());
+    for (header, csv) in [
+        (false, "alice,one,ignored\nbob,two,ignored\n"),
+        (true, "a,b,c\nalice,one,ignored\nbob,two,ignored\n"),
+    ] {
+        let (dir, loaded) = fixture(
+            &format!(
+                "const row = vu.csv('data.csv', {{variables: ['name', 'value'], header: {header}, onEnd: 'stopUser'}});\nawait vu.get('/headers', {{name: `${{row.name}}/${{row.value}}`}});"
+            ),
+            json!([{"flow": "main", "loops": 3}]),
+            csv,
+        );
+        assert_eq!(
+            names(&run(&loaded)),
+            [("alice/one".into(), 1), ("bob/two".into(), 1)].into()
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
-    let (dir,loaded)=fixture("const row = vu.csv('data.csv', {variables: ['a', 'b'], header: false});\nawait vu.get('/headers', {name: `${row.a}/${typeof row.b}`});",json!([{"flow": "main", "loops": 1}]),"only-one\n");
-    assert_eq!(names(&run(&loaded)),[("only-one/string".into(),1)].into());
+    let (dir, loaded) = fixture(
+        "const row = vu.csv('data.csv', {variables: ['a', 'b'], header: false});\nawait vu.get('/headers', {name: `${row.a}/${typeof row.b}`});",
+        json!([{"flow": "main", "loops": 1}]),
+        "only-one\n",
+    );
+    assert_eq!(names(&run(&loaded)), [("only-one/string".into(), 1)].into());
     std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Short rows of a file with a header are padded with empty text, blank lines are skipped.
 #[test]
 fn csv_header_short_rows_are_empty_text_and_blank_lines_are_skipped() {
-    let (dir,loaded)=fixture(
+    let (dir, loaded) = fixture(
         "const row = vu.csv('data.csv', {onEnd: 'stopUser'});\nawait vu.get('/headers', {name: `${row.id}/${row.name}/${row.note.length}`});",
-        json!([{"flow": "main", "loops": 5}]),"id,name,note\n1,a,x\n\n2,b\n3\n4,d,e,f\n");
-    assert_eq!(names(&run(&loaded)),[("1/a/1".into(),1),("2/b/0".into(),1),("3//0".into(),1),("4/d/1".into(),1)].into());
+        json!([{"flow": "main", "loops": 5}]),
+        "id,name,note\n1,a,x\n\n2,b\n3\n4,d,e,f\n",
+    );
+    assert_eq!(
+        names(&run(&loaded)),
+        [
+            ("1/a/1".into(), 1),
+            ("2/b/0".into(), 1),
+            ("3//0".into(), 1),
+            ("4/d/1".into(), 1)
+        ]
+        .into()
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -157,9 +191,18 @@ fn csv_header_short_rows_are_empty_text_and_blank_lines_are_skipped() {
 fn imported_str_replace_evaluates_nested_uuid() {
     // Profile variables are templates: functions nest and run once when the user starts.
     let dir = common::temp_dir("wp5-str-replace");
-    let mut plan = common::plan(&server(), &[("main", common::flow("await vu.get('/headers', {name: `${vu.vars.trace.length}/${vu.vars.replaced}`});"))], json!({"duration": "30s", "flows": [{"flow": "main", "loops": 1}]}));
+    let mut plan = common::plan(
+        &server(),
+        &[(
+            "main",
+            common::flow(
+                "await vu.get('/headers', {name: `${vu.vars.trace.length}/${vu.vars.replaced}`});",
+            ),
+        )],
+        json!({"duration": "30s", "flows": [{"flow": "main", "loops": 1}]}),
+    );
     plan["profiles"]["local"]["variables"] = json!({"trace": "${__strReplace('${uuid()}', '-', '', '')}", "replaced": "${__strReplace('a.b.a', '.', '-', '')}"});
     let loaded = common::load(&dir, &plan);
-    assert_eq!(names(&run(&loaded)),[("32/a-b-a".into(),1)].into());
+    assert_eq!(names(&run(&loaded)), [("32/a-b-a".into(), 1)].into());
     std::fs::remove_dir_all(dir).unwrap();
 }

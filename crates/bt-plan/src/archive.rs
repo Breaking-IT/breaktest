@@ -69,72 +69,115 @@ pub struct Archive {
 impl Archive {
     /// Reads and verifies an archive: its manifest, the format version and every checksum.
     pub fn open(path: &Path) -> Result<Archive, String> {
-        let bytes = std::fs::read(path).map_err(|e| format!("cannot read archive {}: {e}", path.display()))?;
+        let bytes = std::fs::read(path)
+            .map_err(|e| format!("cannot read archive {}: {e}", path.display()))?;
         let mut archive = Archive::from_bytes(&bytes)?;
         archive.path = normalise(path);
         Ok(archive)
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Archive, String> {
-        let mut zip = zip::ZipArchive::new(io::Cursor::new(bytes)).map_err(|e| format!("not a readable archive: {e}"))?;
+        let mut zip = zip::ZipArchive::new(io::Cursor::new(bytes))
+            .map_err(|e| format!("not a readable archive: {e}"))?;
         if zip.len() > MAX_ENTRIES {
             return Err(format!("the archive has more than {MAX_ENTRIES} entries"));
         }
         let mut entries = HashMap::new();
         let mut total = 0u64;
         for index in 0..zip.len() {
-            let entry = zip.by_index(index).map_err(|e| format!("archive entry {index}: {e}"))?;
+            let entry = zip
+                .by_index(index)
+                .map_err(|e| format!("archive entry {index}: {e}"))?;
             if entry.is_dir() {
                 continue;
             }
             let name = entry.name().to_owned();
             if !safe_name(&name) {
-                return Err(format!("archive entry `{name}` is not a plain relative path"));
+                return Err(format!(
+                    "archive entry `{name}` is not a plain relative path"
+                ));
             }
             // The declared size can lie; reading stops at the limit either way.
             let room = MAX_TOTAL - total;
             let mut content = Vec::with_capacity(entry.size().min(room) as usize);
-            entry.take(room + 1).read_to_end(&mut content).map_err(|e| format!("archive entry `{name}`: {e}"))?;
+            entry
+                .take(room + 1)
+                .read_to_end(&mut content)
+                .map_err(|e| format!("archive entry `{name}`: {e}"))?;
             total += content.len() as u64;
             if total > MAX_TOTAL {
-                return Err(format!("the archive unpacks to more than {} MiB", MAX_TOTAL >> 20));
+                return Err(format!(
+                    "the archive unpacks to more than {} MiB",
+                    MAX_TOTAL >> 20
+                ));
             }
             entries.insert(name, Arc::from(content));
         }
         let Some(manifest) = entries.remove("manifest.json") else {
             return Err(if entries.contains_key("testplan.jmx") {
-                "this is a JMeter archive (it holds testplan.jmx); convert it with `bt import-jmx`".into()
+                "this is a JMeter archive (it holds testplan.jmx); convert it with `bt import-jmx`"
+                    .into()
             } else {
                 "not a BreakTest plan archive: it has no manifest.json".into()
             });
         };
-        let manifest: Manifest = serde_json::from_slice(&manifest).map_err(|e| format!("manifest.json: {e}"))?;
+        let manifest: Manifest =
+            serde_json::from_slice(&manifest).map_err(|e| format!("manifest.json: {e}"))?;
         if manifest.format != FORMAT {
-            return Err(format!("the archive has format {}; this engine reads format {FORMAT} (packed by engine {})", manifest.format, manifest.engine));
+            return Err(format!(
+                "the archive has format {}; this engine reads format {FORMAT} (packed by engine {})",
+                manifest.format, manifest.engine
+            ));
         }
         if !entries.contains_key(ENTRY_JSON) {
             return Err(format!("the archive has no {ENTRY_JSON}"));
         }
         if let Some(bad) = manifest.external.iter().find(|name| !safe_name(name)) {
-            return Err(format!("manifest.json lists external data file `{bad}`, which is not a plain relative path"));
+            return Err(format!(
+                "manifest.json lists external data file `{bad}`, which is not a plain relative path"
+            ));
         }
         if !manifest.entry.ends_with(".json") {
-            return Err(format!("the archive's entry plan `{}` is not JSON; an archive holds a packed TypeScript project", manifest.entry));
+            return Err(format!(
+                "the archive's entry plan `{}` is not JSON; an archive holds a packed TypeScript project",
+                manifest.entry
+            ));
         }
         for (name, expected) in &manifest.files {
-            let Some(content) = entries.get(name) else { return Err(format!("the manifest lists `{name}`, which the archive does not hold")) };
+            let Some(content) = entries.get(name) else {
+                return Err(format!(
+                    "the manifest lists `{name}`, which the archive does not hold"
+                ));
+            };
             if content.len() as u64 != expected.size || sha256(content) != expected.sha256 {
-                return Err(format!("`{name}` does not match its checksum in manifest.json; the archive is damaged or was changed"));
+                return Err(format!(
+                    "`{name}` does not match its checksum in manifest.json; the archive is damaged or was changed"
+                ));
             }
         }
-        if let Some(extra) = entries.keys().find(|name| !manifest.files.contains_key(*name)) {
-            return Err(format!("`{extra}` is in the archive but not in manifest.json"));
+        if let Some(extra) = entries
+            .keys()
+            .find(|name| !manifest.files.contains_key(*name))
+        {
+            return Err(format!(
+                "`{extra}` is in the archive but not in manifest.json"
+            ));
         }
         let entry_name = Path::new(&manifest.entry);
-        if manifest.entry.is_empty() || entry_name.components().count() != 1 || !matches!(entry_name.components().next(), Some(Component::Normal(_))) {
-            return Err(format!("manifest.json names entry plan `{}`, which is not a file name", manifest.entry));
+        if manifest.entry.is_empty()
+            || entry_name.components().count() != 1
+            || !matches!(entry_name.components().next(), Some(Component::Normal(_)))
+        {
+            return Err(format!(
+                "manifest.json names entry plan `{}`, which is not a file name",
+                manifest.entry
+            ));
         }
-        Ok(Archive { path: PathBuf::new(), manifest, entries })
+        Ok(Archive {
+            path: PathBuf::new(),
+            manifest,
+            entries,
+        })
     }
 
     /// The path the entry plan has once the archive is mounted.
@@ -152,13 +195,20 @@ impl Archive {
 
     /// Paths in the plan folder of every packed file except the entry plan.
     pub fn files(&self) -> impl Iterator<Item = &str> {
-        self.manifest.files.keys().filter_map(|name| name.strip_prefix("files/"))
+        self.manifest
+            .files
+            .keys()
+            .filter_map(|name| name.strip_prefix("files/"))
     }
 
     /// Where an external data file (`relative` is in the manifest's `external`) is read
     /// from: beside the archive. `None` for every other path.
     pub fn external(&self, relative: &str) -> Option<PathBuf> {
-        self.manifest.external.iter().any(|e| e == relative).then(|| self.beside(relative))
+        self.manifest
+            .external
+            .iter()
+            .any(|e| e == relative)
+            .then(|| self.beside(relative))
     }
 
     /// Where a path inside the archive is outside it: the same path next to the archive.
@@ -168,16 +218,25 @@ impl Archive {
 }
 
 fn safe_name(name: &str) -> bool {
-    !name.is_empty() && !name.starts_with('/') && !name.contains('\\') && name.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+    !name.is_empty()
+        && !name.starts_with('/')
+        && !name.contains('\\')
+        && name
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
 pub fn sha256(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Whether a path names a plan archive by its extension.
 pub fn is_archive(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION))
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION))
 }
 
 static MOUNTED: RwLock<Vec<Arc<Archive>>> = RwLock::new(Vec::new());
@@ -194,18 +253,29 @@ pub fn mount(path: &Path) -> Result<Arc<Archive>, String> {
 
 /// The path to load for `path`: the entry plan when it is an archive, else `path` itself.
 pub fn entry_path(path: &Path) -> Result<PathBuf, String> {
-    if is_archive(path) && path.is_file() { Ok(mount(path)?.plan_path()) } else { Ok(path.to_path_buf()) }
+    if is_archive(path) && path.is_file() {
+        Ok(mount(path)?.plan_path())
+    } else {
+        Ok(path.to_path_buf())
+    }
 }
 
 /// The archive `path` lies in and the path inside it (`/`-separated, may start with `..`).
 /// An archive that is not mounted yet is mounted when an ancestor of `path` is a `.btz` file.
 pub fn find(path: &Path) -> Option<(Arc<Archive>, String)> {
     let path = normalise(path);
-    let inside = |archive: &Arc<Archive>| path.strip_prefix(&archive.path).ok().map(|rest| (archive.clone(), slash(rest)));
+    let inside = |archive: &Arc<Archive>| {
+        path.strip_prefix(&archive.path)
+            .ok()
+            .map(|rest| (archive.clone(), slash(rest)))
+    };
     if let Some(found) = MOUNTED.read().unwrap().iter().rev().find_map(inside) {
         return Some(found);
     }
-    let candidate = path.ancestors().skip(1).find(|a| is_archive(a) && a.is_file())?;
+    let candidate = path
+        .ancestors()
+        .skip(1)
+        .find(|a| is_archive(a) && a.is_file())?;
     let archive = mount(candidate).ok()?;
     inside(&archive)
 }
@@ -216,7 +286,10 @@ pub fn of(path: &Path) -> Option<Arc<Archive>> {
 }
 
 fn slash(path: &Path) -> String {
-    path.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
+    path.components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// Reads a file of a plan: from the archive it is in, or from disk.
@@ -237,8 +310,12 @@ pub fn read(path: &Path) -> io::Result<Vec<u8>> {
 /// A reader over a file of a plan, for files that may be large (CSV data).
 pub fn reader(path: &Path) -> io::Result<Box<dyn Read + Send>> {
     match find(path) {
-        Some((archive, relative)) if archive.get(&relative).is_none() && archive.external(&relative).is_some() => {
-            Ok(Box::new(std::fs::File::open(archive.external(&relative).unwrap())?))
+        Some((archive, relative))
+            if archive.get(&relative).is_none() && archive.external(&relative).is_some() =>
+        {
+            Ok(Box::new(std::fs::File::open(
+                archive.external(&relative).unwrap(),
+            )?))
         }
         Some(_) => Ok(Box::new(io::Cursor::new(read(path)?))),
         None => Ok(Box::new(std::fs::File::open(path)?)),
@@ -251,7 +328,12 @@ pub fn read_to_string(path: &Path) -> io::Result<String> {
 
 pub fn is_file(path: &Path) -> bool {
     match find(path) {
-        Some((archive, relative)) => archive.get(&relative).is_some() || archive.external(&relative).is_some_and(|beside| beside.is_file()),
+        Some((archive, relative)) => {
+            archive.get(&relative).is_some()
+                || archive
+                    .external(&relative)
+                    .is_some_and(|beside| beside.is_file())
+        }
         None => path.is_file(),
     }
 }
@@ -273,7 +355,15 @@ pub fn read_for_script(path: &Path) -> io::Result<Vec<u8>> {
             Some(bytes) => Ok(bytes.to_vec()),
             None => {
                 let beside = archive.beside(&relative);
-                std::fs::read(&beside).map_err(|e| io::Error::new(e.kind(), format!("`{relative}` is not in the archive, and next to it {}: {e}", beside.display())))
+                std::fs::read(&beside).map_err(|e| {
+                    io::Error::new(
+                        e.kind(),
+                        format!(
+                            "`{relative}` is not in the archive, and next to it {}: {e}",
+                            beside.display()
+                        ),
+                    )
+                })
             }
         },
         None => std::fs::read(path),
@@ -284,28 +374,59 @@ pub fn read_for_script(path: &Path) -> io::Result<Vec<u8>> {
 /// same files give the same bytes. `files` maps a path in the plan folder to its contents.
 /// The entry plan is a packed TypeScript project, so its name ends in `.json`; any other
 /// entry is an error.
-pub fn write(entry: &str, plan: &[u8], files: &BTreeMap<String, Vec<u8>>, engine: &str) -> Result<Vec<u8>, String> {
+pub fn write(
+    entry: &str,
+    plan: &[u8],
+    files: &BTreeMap<String, Vec<u8>>,
+    engine: &str,
+) -> Result<Vec<u8>, String> {
     write_with_external(entry, plan, files, engine, Vec::new())
 }
 
 /// [`write`], listing `external` data files: paths in the plan folder the archive does not
 /// hold, read from beside it.
-pub fn write_with_external(entry: &str, plan: &[u8], files: &BTreeMap<String, Vec<u8>>, engine: &str, external: Vec<String>) -> Result<Vec<u8>, String> {
+pub fn write_with_external(
+    entry: &str,
+    plan: &[u8],
+    files: &BTreeMap<String, Vec<u8>>,
+    engine: &str,
+    external: Vec<String>,
+) -> Result<Vec<u8>, String> {
     if !entry.ends_with(".json") {
-        return Err(format!("the entry plan `{entry}` is not JSON; an archive holds a packed TypeScript project"));
+        return Err(format!(
+            "the entry plan `{entry}` is not JSON; an archive holds a packed TypeScript project"
+        ));
     }
-    let mut contents: BTreeMap<String, &[u8]> = files.iter().map(|(path, bytes)| (format!("files/{path}"), bytes.as_slice())).collect();
+    let mut contents: BTreeMap<String, &[u8]> = files
+        .iter()
+        .map(|(path, bytes)| (format!("files/{path}"), bytes.as_slice()))
+        .collect();
     contents.insert(ENTRY_JSON.into(), plan);
     let manifest = Manifest {
         format: FORMAT,
         entry: entry.to_owned(),
         engine: engine.to_owned(),
-        files: contents.iter().map(|(name, bytes)| (name.clone(), FileEntry { size: bytes.len() as u64, sha256: sha256(bytes) })).collect(),
+        files: contents
+            .iter()
+            .map(|(name, bytes)| {
+                (
+                    name.clone(),
+                    FileEntry {
+                        size: bytes.len() as u64,
+                        sha256: sha256(bytes),
+                    },
+                )
+            })
+            .collect(),
         total_size: contents.values().map(|b| b.len() as u64).sum(),
         external,
     };
     if manifest.total_size > MAX_TOTAL {
-        return Err(format!("the files add up to {} MiB; an archive holds at most {} MiB", manifest.total_size >> 20, MAX_TOTAL >> 20));
+        return Err(format!(
+            "the files add up to {} MiB; an archive holds at most {} MiB",
+            manifest.total_size >> 20,
+            MAX_TOTAL >> 20
+        ));
     }
     let manifest = serde_json::to_vec_pretty(&manifest).expect("manifest");
     let options = zip::write::SimpleFileOptions::default()
@@ -315,8 +436,14 @@ pub fn write_with_external(entry: &str, plan: &[u8], files: &BTreeMap<String, Ve
         .large_file(manifest.len() as u64 > u32::MAX as u64);
     let mut zip = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
     let fail = |e: &dyn std::fmt::Display| format!("cannot write the archive: {e}");
-    for (name, bytes) in std::iter::once(("manifest.json", manifest.as_slice())).chain(contents.iter().map(|(n, b)| (n.as_str(), *b))) {
-        zip.start_file(name, options.large_file(bytes.len() as u64 >= u32::MAX as u64)).map_err(|e| fail(&e))?;
+    for (name, bytes) in std::iter::once(("manifest.json", manifest.as_slice()))
+        .chain(contents.iter().map(|(n, b)| (n.as_str(), *b)))
+    {
+        zip.start_file(
+            name,
+            options.large_file(bytes.len() as u64 >= u32::MAX as u64),
+        )
+        .map_err(|e| fail(&e))?;
         zip.write_all(bytes).map_err(|e| fail(&e))?;
     }
     Ok(zip.finish().map_err(|e| fail(&e))?.into_inner())
@@ -336,7 +463,10 @@ mod tests {
         assert_eq!(sample(), sample());
         let archive = Archive::from_bytes(&sample()).unwrap();
         assert_eq!(&*archive.get("shop.json").unwrap().as_ref(), b"{}");
-        assert_eq!(&*archive.get("data/users.csv").unwrap().as_ref(), b"name\nann\n");
+        assert_eq!(
+            &*archive.get("data/users.csv").unwrap().as_ref(),
+            b"name\nann\n"
+        );
         assert!(archive.get("plan.json").is_none());
         assert_eq!(archive.files().collect::<Vec<_>>(), ["data/users.csv"]);
         assert_eq!(archive.manifest.total_size, 11);
@@ -349,7 +479,10 @@ mod tests {
         let archive = Archive::from_bytes(&bytes).unwrap();
         assert_eq!(archive.manifest.format, FORMAT);
         assert!(archive.manifest.files.contains_key("plan.json"));
-        assert_eq!(&*archive.get("breaktest.resolved.json").unwrap().as_ref(), b"{}");
+        assert_eq!(
+            &*archive.get("breaktest.resolved.json").unwrap().as_ref(),
+            b"{}"
+        );
         assert_eq!(archive.files().collect::<Vec<_>>(), ["flows/shop.ts"]);
     }
 
@@ -362,36 +495,72 @@ mod tests {
     #[test]
     fn an_archive_with_a_non_json_entry_is_refused() {
         let mut out = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
-        let manifest = Manifest { format: FORMAT, entry: "plan.yaml".into(), engine: "0".into(), files: BTreeMap::from([("plan.json".to_owned(), FileEntry { size: 2, sha256: sha256(b"{}") })]), total_size: 2, external: vec![] };
-        for (name, body) in [("manifest.json", serde_json::to_vec(&manifest).unwrap()), ("plan.json", b"{}".to_vec())] {
-            out.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+        let manifest = Manifest {
+            format: FORMAT,
+            entry: "plan.yaml".into(),
+            engine: "0".into(),
+            files: BTreeMap::from([(
+                "plan.json".to_owned(),
+                FileEntry {
+                    size: 2,
+                    sha256: sha256(b"{}"),
+                },
+            )]),
+            total_size: 2,
+            external: vec![],
+        };
+        for (name, body) in [
+            ("manifest.json", serde_json::to_vec(&manifest).unwrap()),
+            ("plan.json", b"{}".to_vec()),
+        ] {
+            out.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
             out.write_all(&body).unwrap();
         }
-        let error = Archive::from_bytes(&out.finish().unwrap().into_inner()).err().unwrap();
+        let error = Archive::from_bytes(&out.finish().unwrap().into_inner())
+            .err()
+            .unwrap();
         assert!(error.contains("not JSON"), "{error}");
     }
 
     #[test]
     fn a_changed_entry_is_refused() {
         let mut zip = zip::ZipArchive::new(io::Cursor::new(sample())).unwrap();
-        let manifest = { let mut s = String::new(); zip.by_name("manifest.json").unwrap().read_to_string(&mut s).unwrap(); s };
+        let manifest = {
+            let mut s = String::new();
+            zip.by_name("manifest.json")
+                .unwrap()
+                .read_to_string(&mut s)
+                .unwrap();
+            s
+        };
         let mut out = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
         let options = zip::write::SimpleFileOptions::default();
-        for (name, body) in [("manifest.json", manifest.as_bytes()), ("plan.json", b"[]".as_slice()), ("files/data/users.csv", b"name\nann\n")] {
+        for (name, body) in [
+            ("manifest.json", manifest.as_bytes()),
+            ("plan.json", b"[]".as_slice()),
+            ("files/data/users.csv", b"name\nann\n"),
+        ] {
             out.start_file(name, options).unwrap();
             out.write_all(body).unwrap();
         }
         let bytes = out.finish().unwrap().into_inner();
         let error = Archive::from_bytes(&bytes).err().unwrap();
-        assert!(error.contains("plan.json") && error.contains("checksum"), "{error}");
+        assert!(
+            error.contains("plan.json") && error.contains("checksum"),
+            "{error}"
+        );
     }
 
     #[test]
     fn a_jmeter_archive_points_at_the_importer() {
         let mut out = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
-        out.start_file("testplan.jmx", zip::write::SimpleFileOptions::default()).unwrap();
+        out.start_file("testplan.jmx", zip::write::SimpleFileOptions::default())
+            .unwrap();
         out.write_all(b"<jmeterTestPlan/>").unwrap();
-        let error = Archive::from_bytes(&out.finish().unwrap().into_inner()).err().unwrap();
+        let error = Archive::from_bytes(&out.finish().unwrap().into_inner())
+            .err()
+            .unwrap();
         assert!(error.contains("bt import-jmx"), "{error}");
     }
 

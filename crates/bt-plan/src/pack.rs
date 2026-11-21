@@ -47,15 +47,20 @@ pub struct Refused {
 }
 
 /// File extensions of keys, certificates and key stores.
-const SECRET_EXTENSIONS: &[&str] = &["pem", "key", "crt", "cer", "der", "p12", "pfx", "jks", "keystore", "p8", "pk8"];
+const SECRET_EXTENSIONS: &[&str] = &[
+    "pem", "key", "crt", "cer", "der", "p12", "pfx", "jks", "keystore", "p8", "pk8",
+];
 
 pub(crate) fn looks_secret(relative: &str, bytes: &[u8]) -> bool {
-    let extension = Path::new(relative).extension().map(|e| e.to_string_lossy().to_ascii_lowercase());
+    let extension = Path::new(relative)
+        .extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase());
     if extension.is_some_and(|e| SECRET_EXTENSIONS.contains(&e.as_str())) {
         return true;
     }
     let head = String::from_utf8_lossy(&bytes[..bytes.len().min(64 * 1024)]);
-    head.contains("-----BEGIN") && (head.contains("PRIVATE KEY-----") || head.contains("CERTIFICATE-----"))
+    head.contains("-----BEGIN")
+        && (head.contains("PRIVATE KEY-----") || head.contains("CERTIFICATE-----"))
 }
 
 /// Adds the files of the project folder `root` that match `pattern` (`--include`), by their
@@ -63,32 +68,58 @@ pub(crate) fn looks_secret(relative: &str, bytes: &[u8]) -> bool {
 /// hidden files and folders are skipped, links to folders are not followed, and a file that is
 /// a link out of the folder is refused, as the loader refuses a module that leads out of it.
 /// Archives and the archive being written are never included.
-pub(crate) fn include(root: &Path, pattern: &str, output: Option<&Path>, files: &mut std::collections::BTreeMap<String, Vec<u8>>, warnings: &mut Vec<String>) -> Result<(), String> {
+pub(crate) fn include(
+    root: &Path,
+    pattern: &str,
+    output: Option<&Path>,
+    files: &mut std::collections::BTreeMap<String, Vec<u8>>,
+    warnings: &mut Vec<String>,
+) -> Result<(), String> {
     let pattern = pattern.replace('\\', "/");
-    if pattern.is_empty() || Path::new(&pattern).is_absolute() || pattern.starts_with('/') || pattern.split('/').any(|p| p == "..") {
-        return Err(format!("--include `{pattern}` must be a pattern inside the project folder, relative to it"));
+    if pattern.is_empty()
+        || Path::new(&pattern).is_absolute()
+        || pattern.starts_with('/')
+        || pattern.split('/').any(|p| p == "..")
+    {
+        return Err(format!(
+            "--include `{pattern}` must be a pattern inside the project folder, relative to it"
+        ));
     }
     let pattern = pattern.trim_start_matches("./");
-    let real_root = root.canonicalize().map_err(|e| format!("cannot read the project folder {}: {e}", root.display()))?;
+    let real_root = root
+        .canonicalize()
+        .map_err(|e| format!("cannot read the project folder {}: {e}", root.display()))?;
     let mut found = Vec::new();
     walk(root, "", &mut found);
     let output = output.map(crate::load::normalise);
     let mut matched = 0;
     for relative in found {
         let path = root.join(&relative);
-        if !matches(pattern, &relative) || crate::archive::is_archive(&path) || relative.ends_with(".btz.part") || output.as_ref() == Some(&crate::load::normalise(&path)) {
+        if !matches(pattern, &relative)
+            || crate::archive::is_archive(&path)
+            || relative.ends_with(".btz.part")
+            || output.as_ref() == Some(&crate::load::normalise(&path))
+        {
             continue;
         }
-        let real = path.canonicalize().map_err(|e| format!("--include `{pattern}`: cannot read {relative}: {e}"))?;
+        let real = path
+            .canonicalize()
+            .map_err(|e| format!("--include `{pattern}`: cannot read {relative}: {e}"))?;
         if !real.starts_with(&real_root) {
-            return Err(format!("--include `{pattern}`: {relative} leads outside the project folder (to {})", real.display()));
+            return Err(format!(
+                "--include `{pattern}`: {relative} leads outside the project folder (to {})",
+                real.display()
+            ));
         }
-        let bytes = std::fs::read(&path).map_err(|e| format!("--include `{pattern}`: cannot read {relative}: {e}"))?;
+        let bytes = std::fs::read(&path)
+            .map_err(|e| format!("--include `{pattern}`: cannot read {relative}: {e}"))?;
         files.entry(relative).or_insert(bytes);
         matched += 1;
     }
     if matched == 0 {
-        warnings.push(format!("--include `{pattern}` matches no file in the project folder"));
+        warnings.push(format!(
+            "--include `{pattern}` matches no file in the project folder"
+        ));
     }
     Ok(())
 }
@@ -96,7 +127,9 @@ pub(crate) fn include(root: &Path, pattern: &str, output: Option<&Path>, files: 
 /// Every file under `dir`, as `/`-separated paths; hidden files and folders are skipped and
 /// links to folders are not followed.
 fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
     let mut entries: Vec<_> = entries.flatten().collect();
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
@@ -104,7 +137,11 @@ fn walk(dir: &Path, prefix: &str, out: &mut Vec<String>) {
         if name.starts_with('.') {
             continue;
         }
-        let relative = if prefix.is_empty() { name } else { format!("{prefix}/{name}") };
+        let relative = if prefix.is_empty() {
+            name
+        } else {
+            format!("{prefix}/{name}")
+        };
         match entry.file_type() {
             Ok(t) if t.is_dir() => walk(&entry.path(), &relative, out),
             Ok(_) if entry.path().is_file() => out.push(relative),
@@ -118,15 +155,21 @@ pub(crate) fn matches(pattern: &str, path: &str) -> bool {
     fn parts(pattern: &[&str], path: &[&str]) -> bool {
         match (pattern.first(), path.first()) {
             (None, None) => true,
-            (Some(&"**"), _) => parts(&pattern[1..], path) || (!path.is_empty() && parts(pattern, &path[1..])),
-            (Some(p), Some(name)) => part(p.as_bytes(), name.as_bytes()) && parts(&pattern[1..], &path[1..]),
+            (Some(&"**"), _) => {
+                parts(&pattern[1..], path) || (!path.is_empty() && parts(pattern, &path[1..]))
+            }
+            (Some(p), Some(name)) => {
+                part(p.as_bytes(), name.as_bytes()) && parts(&pattern[1..], &path[1..])
+            }
             _ => false,
         }
     }
     fn part(pattern: &[u8], name: &[u8]) -> bool {
         match (pattern.first(), name.first()) {
             (None, None) => true,
-            (Some(b'*'), _) => part(&pattern[1..], name) || (!name.is_empty() && part(pattern, &name[1..])),
+            (Some(b'*'), _) => {
+                part(&pattern[1..], name) || (!name.is_empty() && part(pattern, &name[1..]))
+            }
             (Some(b'?'), Some(_)) => part(&pattern[1..], &name[1..]),
             (Some(a), Some(b)) => a == b && part(&pattern[1..], &name[1..]),
             _ => false,

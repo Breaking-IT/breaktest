@@ -57,7 +57,12 @@ impl Checker<'_> {
                 Step::Background(b) => {
                     self.text(file, &at(&here, &["name"]), &b.name);
                     if b.steps.is_empty() {
-                        self.warning(file, &here, "empty-steps", format!("background `{}` has no steps", b.name));
+                        self.warning(
+                            file,
+                            &here,
+                            "empty-steps",
+                            format!("background `{}` has no steps", b.name),
+                        );
                     }
                     self.steps(file, &at(&here, &["steps"]), &b.steps);
                 }
@@ -191,8 +196,15 @@ impl Checker<'_> {
                         self.error(file, &here, "empty-name", "sample needs a name");
                     }
                     self.text(file, &at(&here, &["name"]), &sample.name);
-                    if !(100..=599).contains(&sample.status) || sample.response_time_ms > i32::MAX as u32 {
-                        self.error(file, &here, "invalid-sample", "invalid sample status or response time");
+                    if !(100..=599).contains(&sample.status)
+                        || sample.response_time_ms > i32::MAX as u32
+                    {
+                        self.error(
+                            file,
+                            &here,
+                            "invalid-sample",
+                            "invalid sample status or response time",
+                        );
                     }
                 }
                 Step::Request(request) => self.request(file, &here, request),
@@ -342,7 +354,8 @@ impl Checker<'_> {
                     );
                 }
                 self.text(file, here, value);
-                self.pauses.push((file, here.to_vec(), [value.clone(), value.clone()]));
+                self.pauses
+                    .push((file, here.to_vec(), [value.clone(), value.clone()]));
             }
             Think::Shaped(delay) => self.delay(file, here, delay),
             Think::Dynamic(delay) => {
@@ -360,7 +373,8 @@ impl Checker<'_> {
                     }
                     self.text(file, here, value);
                 }
-                self.pauses.push((file, here.to_vec(), [range.min.clone(), range.max.clone()]));
+                self.pauses
+                    .push((file, here.to_vec(), [range.min.clone(), range.max.clone()]));
             }
         }
     }

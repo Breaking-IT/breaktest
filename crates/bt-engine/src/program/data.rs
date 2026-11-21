@@ -34,12 +34,20 @@ impl Compiler<'_> {
                 return None;
             }
         };
-        let mut reader = csv::ReaderBuilder::new().delimiter(delimiter).has_headers(false).quoting(c.quoted != Some(false)).flexible(true).from_reader(bytes.as_slice());
+        let mut reader = csv::ReaderBuilder::new()
+            .delimiter(delimiter)
+            .has_headers(false)
+            .quoting(c.quoted != Some(false))
+            .flexible(true)
+            .from_reader(bytes.as_slice());
         let mut lines = crate::csvrows::Lines::new(&bytes);
         let mut rows: Vec<(u64, Vec<String>)> = Vec::new();
         for row in reader.records() {
             match row {
-                Ok(r) => rows.push((lines.of(r.position().map_or(0, |p| p.byte())), r.iter().map(str::to_owned).collect::<Vec<_>>())),
+                Ok(r) => rows.push((
+                    lines.of(r.position().map_or(0, |p| p.byte())),
+                    r.iter().map(str::to_owned).collect::<Vec<_>>(),
+                )),
                 Err(e) => {
                     self.errors.push(format!("CSV {}: {e}", path.display()));
                     return None;
@@ -76,7 +84,15 @@ impl Compiler<'_> {
         Some(self.row_source(names, rows, c.order, c.seed, c.sharing, c.on_end))
     }
 
-    pub(super) fn row_source(&mut self, names: Vec<String>, mut rows: Vec<Vec<String>>, order: Option<m::CsvOrder>, seed: Option<u64>, sharing: Option<m::CsvSharing>, end: Option<m::CsvEnd>) -> CsvSource {
+    pub(super) fn row_source(
+        &mut self,
+        names: Vec<String>,
+        mut rows: Vec<Vec<String>>,
+        order: Option<m::CsvOrder>,
+        seed: Option<u64>,
+        sharing: Option<m::CsvSharing>,
+        end: Option<m::CsvEnd>,
+    ) -> CsvSource {
         if order == Some(m::CsvOrder::Random) {
             let mut rng = seed.map(fastrand::Rng::with_seed).unwrap_or_default();
             rng.shuffle(&mut rows);

@@ -9,8 +9,8 @@ pub mod load;
 pub mod model;
 pub mod pack;
 pub mod pattern;
-pub mod template;
 pub mod sse;
+pub mod template;
 pub mod validate;
 pub mod values;
 
@@ -42,7 +42,10 @@ fn finish(mut loaded: Loaded) -> Loaded {
 /// Every static check, diagnostics in file order and each once.
 pub(crate) fn finish_checks(loaded: &mut Loaded) {
     validate::validate(loaded);
-    loaded.diagnostics.sort_by(|a, b| (&a.file, a.line, a.column, a.severity, a.code, &a.message).cmp(&(&b.file, b.line, b.column, b.severity, b.code, &b.message)));
+    loaded.diagnostics.sort_by(|a, b| {
+        (&a.file, a.line, a.column, a.severity, a.code, &a.message)
+            .cmp(&(&b.file, b.line, b.column, b.severity, b.code, &b.message))
+    });
     loaded.diagnostics.dedup();
 }
 
@@ -59,10 +62,11 @@ pub mod starter_project;
 /// Database-owned entries directly inside a project's results directory.
 pub fn stored_result_entry(root: &std::path::Path, path: &std::path::Path) -> bool {
     let results = root.join("results");
-    path.parent() == Some(results.as_path()) && (
-        (path.file_name().is_some_and(|n| n == "index.json") && results.join(".index.lock").is_file())
-        || path.join("bundle.json").is_file() || path.join("data/bundle.json").is_file()
-        || (path.join("run.json").is_file() && path.join("data/writer.lock").is_file())
-    )
+    path.parent() == Some(results.as_path())
+        && ((path.file_name().is_some_and(|n| n == "index.json")
+            && results.join(".index.lock").is_file())
+            || path.join("bundle.json").is_file()
+            || path.join("data/bundle.json").is_file()
+            || (path.join("run.json").is_file() && path.join("data/writer.lock").is_file()))
 }
 pub mod typescript;

@@ -4,11 +4,26 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use tauri::menu::{IsMenuItem, Menu, MenuItem, MenuItemBuilder, PredefinedMenuItem, Submenu, SubmenuBuilder};
+use tauri::menu::{
+    IsMenuItem, Menu, MenuItem, MenuItemBuilder, PredefinedMenuItem, Submenu, SubmenuBuilder,
+};
 use tauri::{AppHandle, Emitter, Manager, Wry};
 
 /// Items that need an open plan.
-const NEED_PLAN: [&str; 12] = ["enable-editor-support", "close-project", "export-pack", "save", "save-all", "find-replace", "toggle-mode", "toggle-chat", "next-problem", "validate", "run", "palette"];
+const NEED_PLAN: [&str; 12] = [
+    "enable-editor-support",
+    "close-project",
+    "export-pack",
+    "save",
+    "save-all",
+    "find-replace",
+    "toggle-mode",
+    "toggle-chat",
+    "next-problem",
+    "validate",
+    "run",
+    "palette",
+];
 
 #[derive(Default)]
 pub struct MenuState(Mutex<Option<Handles>>);
@@ -36,26 +51,51 @@ const FILE: &[(&str, &str, Option<&str>)] = &[
     ("open-project", "Open Project…", None),
     ("open-plan", "Open Plan File…", Some("CmdOrCtrl+O")),
 ];
-const FILE_AFTER_RECENT: &[(&str, &str, Option<&str>)] = &[("close-project", "Close Project", None)];
+const FILE_AFTER_RECENT: &[(&str, &str, Option<&str>)] =
+    &[("close-project", "Close Project", None)];
 const IMPORT: &[(&str, &str, Option<&str>)] = &[("import-har", "Import…", Some("CmdOrCtrl+I"))];
-const SAVE: &[(&str, &str, Option<&str>)] = &[("save", "Save", Some("CmdOrCtrl+S")), ("save-all", "Save All", Some("CmdOrCtrl+Alt+S"))];
+const SAVE: &[(&str, &str, Option<&str>)] = &[
+    ("save", "Save", Some("CmdOrCtrl+S")),
+    ("save-all", "Save All", Some("CmdOrCtrl+Alt+S")),
+];
 const EXPORT: &[(&str, &str, Option<&str>)] = &[("export-pack", "Export Pack…", None)];
-const EDIT: &[(&str, &str, Option<&str>)] = &[("find-replace", "Search and Replace…", Some("CmdOrCtrl+Shift+F"))];
+const EDIT: &[(&str, &str, Option<&str>)] = &[(
+    "find-replace",
+    "Search and Replace…",
+    Some("CmdOrCtrl+Shift+F"),
+)];
 const VIEW: &[(&str, &str, Option<&str>)] = &[
     ("palette", "Command Palette…", Some("CmdOrCtrl+K")),
     ("toggle-mode", "Switch UI / Code", Some("CmdOrCtrl+E")),
     ("toggle-chat", "Show or Hide Agent Chat", None),
     ("next-problem", "Go to Next Problem", None),
 ];
-const THEMES: &[(&str, &str, Option<&str>)] = &[("theme-system", "Follow the System", None), ("theme-light", "Light", None), ("theme-dark", "Dark", None)];
-const RUN: &[(&str, &str, Option<&str>)] = &[("validate", "Validate", Some("CmdOrCtrl+Enter")), ("run", "Run", Some("CmdOrCtrl+R")), ("stop", "Stop", Some("CmdOrCtrl+."))];
-const TOOLS: &[(&str, &str, Option<&str>)] = &[("enable-editor-support", "Enable editor support", None), ("correlation-rules", "Correlation Rules…", None), ("jmx-report", "Show JMX Import Report", None)];
+const THEMES: &[(&str, &str, Option<&str>)] = &[
+    ("theme-system", "Follow the System", None),
+    ("theme-light", "Light", None),
+    ("theme-dark", "Dark", None),
+];
+const RUN: &[(&str, &str, Option<&str>)] = &[
+    ("validate", "Validate", Some("CmdOrCtrl+Enter")),
+    ("run", "Run", Some("CmdOrCtrl+R")),
+    ("stop", "Stop", Some("CmdOrCtrl+.")),
+];
+const TOOLS: &[(&str, &str, Option<&str>)] = &[
+    ("enable-editor-support", "Enable editor support", None),
+    ("correlation-rules", "Correlation Rules…", None),
+    ("jmx-report", "Show JMX Import Report", None),
+];
 const HELP: &[(&str, &str, Option<&str>)] = &[("shortcuts", "Keyboard Shortcuts", None)];
 
-fn items(app: &AppHandle, list: &[(&str, &str, Option<&str>)], all: &mut HashMap<String, MenuItem<Wry>>) -> tauri::Result<Vec<MenuItem<Wry>>> {
+fn items(
+    app: &AppHandle,
+    list: &[(&str, &str, Option<&str>)],
+    all: &mut HashMap<String, MenuItem<Wry>>,
+) -> tauri::Result<Vec<MenuItem<Wry>>> {
     list.iter()
         .map(|(id, label, keys)| {
-            let mut builder = MenuItemBuilder::with_id(*id, *label).enabled(!NEED_PLAN.contains(id) && !matches!(*id, "stop" | "jmx-report"));
+            let mut builder = MenuItemBuilder::with_id(*id, *label)
+                .enabled(!NEED_PLAN.contains(id) && !matches!(*id, "stop" | "jmx-report"));
             if let Some(keys) = keys {
                 builder = builder.accelerator(*keys);
             }
@@ -74,18 +114,40 @@ fn refs(list: &[MenuItem<Wry>]) -> Vec<&dyn IsMenuItem<Wry>> {
 pub fn install(app: &AppHandle) -> tauri::Result<()> {
     let mut all = HashMap::new();
     let separator = || PredefinedMenuItem::separator(app);
-    let recent = SubmenuBuilder::new(app, "Open Recent").item(&MenuItemBuilder::with_id("recent-none", "No Recent Plans").enabled(false).build(app)?).build()?;
+    let recent = SubmenuBuilder::new(app, "Open Recent")
+        .item(
+            &MenuItemBuilder::with_id("recent-none", "No Recent Plans")
+                .enabled(false)
+                .build(app)?,
+        )
+        .build()?;
 
     let file_items = items(app, FILE, &mut all)?;
     let close = items(app, FILE_AFTER_RECENT, &mut all)?;
     let import = items(app, IMPORT, &mut all)?;
     let save = items(app, SAVE, &mut all)?;
     let export = items(app, EXPORT, &mut all)?;
-    let settings = items(app, &[("studio-settings", "Studio Settings…", None)], &mut all)?;
-    let mut file = SubmenuBuilder::new(app, "File").items(&refs(&file_items)).item(&recent).items(&refs(&close)).item(&separator()?).items(&refs(&import)).item(&separator()?).items(&refs(&save)).item(&separator()?).items(&refs(&export))
-        .item(&separator()?).items(&refs(&settings));
+    let settings = items(
+        app,
+        &[("studio-settings", "Studio Settings…", None)],
+        &mut all,
+    )?;
+    let mut file = SubmenuBuilder::new(app, "File")
+        .items(&refs(&file_items))
+        .item(&recent)
+        .items(&refs(&close))
+        .item(&separator()?)
+        .items(&refs(&import))
+        .item(&separator()?)
+        .items(&refs(&save))
+        .item(&separator()?)
+        .items(&refs(&export))
+        .item(&separator()?)
+        .items(&refs(&settings));
     if !cfg!(target_os = "macos") {
-        file = file.item(&separator()?).item(&PredefinedMenuItem::quit(app, Some("Exit"))?);
+        file = file
+            .item(&separator()?)
+            .item(&PredefinedMenuItem::quit(app, Some("Exit"))?);
     }
     let file = file.build()?;
 
@@ -108,17 +170,33 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
 
     let view_items = items(app, VIEW, &mut all)?;
     let themes = items(app, THEMES, &mut all)?;
-    let appearance = SubmenuBuilder::new(app, "Appearance").items(&refs(&themes)).build()?;
-    let view = SubmenuBuilder::new(app, "View").items(&refs(&view_items)).item(&separator()?).item(&appearance).item(&separator()?).item(&PredefinedMenuItem::fullscreen(app, None)?).build()?;
+    let appearance = SubmenuBuilder::new(app, "Appearance")
+        .items(&refs(&themes))
+        .build()?;
+    let view = SubmenuBuilder::new(app, "View")
+        .items(&refs(&view_items))
+        .item(&separator()?)
+        .item(&appearance)
+        .item(&separator()?)
+        .item(&PredefinedMenuItem::fullscreen(app, None)?)
+        .build()?;
 
     let run_items = items(app, RUN, &mut all)?;
-    let run = SubmenuBuilder::new(app, "Run").items(&refs(&run_items)).build()?;
+    let run = SubmenuBuilder::new(app, "Run")
+        .items(&refs(&run_items))
+        .build()?;
     let tools_items = items(app, TOOLS, &mut all)?;
-    let tools = SubmenuBuilder::new(app, "Tools").items(&refs(&tools_items)).build()?;
+    let tools = SubmenuBuilder::new(app, "Tools")
+        .items(&refs(&tools_items))
+        .build()?;
     let help_items = items(app, HELP, &mut all)?;
     let mut help = SubmenuBuilder::new(app, "Help").items(&refs(&help_items));
     if !cfg!(target_os = "macos") {
-        help = help.item(&separator()?).item(&PredefinedMenuItem::about(app, Some("About BreakTest Studio"), None)?);
+        help = help.item(&separator()?).item(&PredefinedMenuItem::about(
+            app,
+            Some("About BreakTest Studio"),
+            None,
+        )?);
     }
     let help = help.build()?;
 
@@ -140,7 +218,10 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     }
     menu.append_items(&[&file, &edit, &view, &run, &tools])?;
     if cfg!(target_os = "macos") {
-        let window = SubmenuBuilder::new(app, "Window").item(&PredefinedMenuItem::minimize(app, None)?).item(&PredefinedMenuItem::maximize(app, None)?).build()?;
+        let window = SubmenuBuilder::new(app, "Window")
+            .item(&PredefinedMenuItem::minimize(app, None)?)
+            .item(&PredefinedMenuItem::maximize(app, None)?)
+            .build()?;
         menu.append(&window)?;
     }
     menu.append(&help)?;
@@ -149,11 +230,17 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         let id = event.id().as_ref();
         // The menu is the application's, whichever window has the keys. Its actions are the
         // main window's: only that one hears them.
-        let from_validation = app.get_webview_window(crate::validation_window::LABEL).is_some_and(|window| window.is_focused().unwrap_or(false));
+        let from_validation = app
+            .get_webview_window(crate::validation_window::LABEL)
+            .is_some_and(|window| window.is_focused().unwrap_or(false));
         if from_validation && !stays_in_validation_window(id) {
             crate::validation_window::focus_main(app.clone());
         }
-        let action = if from_validation && id == "validate" { "start-validation" } else { id };
+        let action = if from_validation && id == "validate" {
+            "start-validation"
+        } else {
+            id
+        };
         let _ = app.emit_to(MAIN, "menu", action);
     });
     *app.state::<MenuState>().0.lock().unwrap() = Some(Handles { recent, items: all });
@@ -168,31 +255,69 @@ pub struct Recent {
 
 /// Fills Open Recent; an item's id is `recent:<index>` in the list given.
 #[tauri::command]
-pub fn menu_recent(app: AppHandle, state: tauri::State<MenuState>, items: Vec<Recent>) -> Result<(), String> {
+pub fn menu_recent(
+    app: AppHandle,
+    state: tauri::State<MenuState>,
+    items: Vec<Recent>,
+) -> Result<(), String> {
     let guard = state.0.lock().unwrap();
-    let Some(handles) = guard.as_ref() else { return Ok(()) };
+    let Some(handles) = guard.as_ref() else {
+        return Ok(());
+    };
     let fail = |e: tauri::Error| e.to_string();
     for old in handles.recent.items().map_err(fail)? {
         handles.recent.remove(&old).map_err(fail)?;
     }
     if items.is_empty() {
-        handles.recent.append(&MenuItemBuilder::with_id("recent-none", "No Recent Plans").enabled(false).build(&app).map_err(fail)?).map_err(fail)?;
+        handles
+            .recent
+            .append(
+                &MenuItemBuilder::with_id("recent-none", "No Recent Plans")
+                    .enabled(false)
+                    .build(&app)
+                    .map_err(fail)?,
+            )
+            .map_err(fail)?;
         return Ok(());
     }
     for (index, item) in items.iter().enumerate() {
         let label = format!("{} — {}", item.name, item.path);
-        handles.recent.append(&MenuItemBuilder::with_id(format!("recent:{index}"), label).build(&app).map_err(fail)?).map_err(fail)?;
+        handles
+            .recent
+            .append(
+                &MenuItemBuilder::with_id(format!("recent:{index}"), label)
+                    .build(&app)
+                    .map_err(fail)?,
+            )
+            .map_err(fail)?;
     }
-    handles.recent.append(&PredefinedMenuItem::separator(&app).map_err(fail)?).map_err(fail)?;
-    handles.recent.append(&MenuItemBuilder::with_id("recent-clear", "Clear Recent").build(&app).map_err(fail)?).map_err(fail)?;
+    handles
+        .recent
+        .append(&PredefinedMenuItem::separator(&app).map_err(fail)?)
+        .map_err(fail)?;
+    handles
+        .recent
+        .append(
+            &MenuItemBuilder::with_id("recent-clear", "Clear Recent")
+                .build(&app)
+                .map_err(fail)?,
+        )
+        .map_err(fail)?;
     Ok(())
 }
 
 /// Which items can be used: those that need a plan, Stop while running, the JMX report.
 #[tauri::command]
-pub fn menu_state(state: tauri::State<MenuState>, has_plan: bool, running: bool, has_jmx: bool) -> Result<(), String> {
+pub fn menu_state(
+    state: tauri::State<MenuState>,
+    has_plan: bool,
+    running: bool,
+    has_jmx: bool,
+) -> Result<(), String> {
     let guard = state.0.lock().unwrap();
-    let Some(handles) = guard.as_ref() else { return Ok(()) };
+    let Some(handles) = guard.as_ref() else {
+        return Ok(());
+    };
     for (id, item) in &handles.items {
         let enabled = match id.as_str() {
             "stop" => running,
@@ -212,10 +337,29 @@ mod tests {
 
     #[test]
     fn only_what_the_validation_window_is_for_leaves_it_in_front() {
-        for id in ["validate", "stop", "save", "save-all", "theme-dark", "theme-system"] {
+        for id in [
+            "validate",
+            "stop",
+            "save",
+            "save-all",
+            "theme-dark",
+            "theme-system",
+        ] {
             assert!(stays_in_validation_window(id), "{id}");
         }
-        for id in ["palette", "toggle-mode", "run", "open-plan", "import-har", "find-replace", "shortcuts", "close-project", "export-pack", "recent:0", "correlation-rules"] {
+        for id in [
+            "palette",
+            "toggle-mode",
+            "run",
+            "open-plan",
+            "import-har",
+            "find-replace",
+            "shortcuts",
+            "close-project",
+            "export-pack",
+            "recent:0",
+            "correlation-rules",
+        ] {
             assert!(!stays_in_validation_window(id), "{id}");
         }
     }
@@ -225,11 +369,34 @@ mod tests {
         // A new shortcut is either one the validation window keeps, or one that brings the main
         // window forward: this lists which, so that adding one is a decision.
         let keep = ["validate", "stop", "save", "save-all"];
-        let forward = ["open-plan", "import-har", "import-jmx", "find-replace", "palette", "toggle-mode", "run"];
-        for list in [FILE, FILE_AFTER_RECENT, IMPORT, SAVE, EXPORT, EDIT, VIEW, THEMES, RUN, TOOLS, HELP] {
+        let forward = [
+            "open-plan",
+            "import-har",
+            "import-jmx",
+            "find-replace",
+            "palette",
+            "toggle-mode",
+            "run",
+        ];
+        for list in [
+            FILE,
+            FILE_AFTER_RECENT,
+            IMPORT,
+            SAVE,
+            EXPORT,
+            EDIT,
+            VIEW,
+            THEMES,
+            RUN,
+            TOOLS,
+            HELP,
+        ] {
             for (id, _, keys) in list {
                 if keys.is_some() {
-                    assert!(keep.contains(id) || forward.contains(id), "{id} has a shortcut and no route");
+                    assert!(
+                        keep.contains(id) || forward.contains(id),
+                        "{id} has a shortcut and no route"
+                    );
                     assert_eq!(stays_in_validation_window(id), keep.contains(id), "{id}");
                 }
             }

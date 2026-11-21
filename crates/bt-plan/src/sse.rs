@@ -173,14 +173,16 @@ mod tests {
     #[test]
     fn consecutive_gzip_members_preserve_the_event_stream_across_chunk_boundaries() {
         let gzip = |data: &[u8]| {
-            let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            let mut encoder =
+                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
             encoder.write_all(data).unwrap();
             encoder.finish().unwrap()
         };
         let bytes = [
             gzip(b"id: 7\ndata: first\n\nevent: quote\ndata: second"),
             gzip(b" line\n\n"),
-        ].concat();
+        ]
+        .concat();
         for chunk in 1..=bytes.len() {
             let mut events = Vec::new();
             let mut decoder = Decoder::new("gzip", 1024, |event| events.push(event)).unwrap();
@@ -189,10 +191,22 @@ mod tests {
             }
             decoder.finish().unwrap();
             drop(decoder);
-            assert_eq!(events, [
-                Event { name: "message".into(), id: "7".into(), data: "first".into() },
-                Event { name: "quote".into(), id: "7".into(), data: "second line".into() },
-            ], "chunk size {chunk}");
+            assert_eq!(
+                events,
+                [
+                    Event {
+                        name: "message".into(),
+                        id: "7".into(),
+                        data: "first".into()
+                    },
+                    Event {
+                        name: "quote".into(),
+                        id: "7".into(),
+                        data: "second line".into()
+                    },
+                ],
+                "chunk size {chunk}"
+            );
         }
     }
 

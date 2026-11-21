@@ -91,7 +91,9 @@ pub struct Request {
 
 /// Lists `rec`, the deprecated spelling of `id` that serde still reads, in the schema.
 fn with_rec_alias(schema: &mut schemars::Schema) {
-    let Some(properties) = schema.get_mut("properties").and_then(|p| p.as_object_mut()) else { return };
+    let Some(properties) = schema.get_mut("properties").and_then(|p| p.as_object_mut()) else {
+        return;
+    };
     if let Some(mut rec) = properties.get("id").cloned() {
         rec["description"] = "Deprecated spelling of `id`.".into();
         rec["deprecated"] = true.into();
@@ -138,7 +140,11 @@ pub fn default_request_name(path: Option<&str>, url: Option<&str>) -> String {
         (None, None) => "",
     };
     let name = &written[..outside_braces(written, &['?']).unwrap_or(written.len())];
-    if name.is_empty() { "/".to_owned() } else { name.to_owned() }
+    if name.is_empty() {
+        "/".to_owned()
+    } else {
+        name.to_owned()
+    }
 }
 
 /// A request body: text as it is, or one of `json`, `form`, `file`, `multipart`.
@@ -215,7 +221,15 @@ pub struct ScriptRef {
 /// Retain response bodies after assertions, extractors and hooks have read them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub enum ResponsePolicy { Discard, Keep, KeepOnError }
+pub enum ResponsePolicy {
+    Discard,
+    Keep,
+    KeepOnError,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub enum ReportPolicy { Always, OnError, Never }
+pub enum ReportPolicy {
+    Always,
+    OnError,
+    Never,
+}
