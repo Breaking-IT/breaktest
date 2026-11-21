@@ -21,8 +21,6 @@ __pycache__/
 # Local agent worktrees (contain independent checkouts and build artifacts)
 /.claude/worktrees/
 
-# Reproducible benchmark payloads/source bundles stay local or in artifact storage.
-/benches/typescript/results/**/*.tar.gz
-/benches/typescript/results/**/*.bin
-/benches/typescript/results/**/*.gz
-/benches/typescript-phase0/*.tar.gz
+
+# Local benchmark output; the harnesses and results live on the `benchmarks` branch.
+/benches/

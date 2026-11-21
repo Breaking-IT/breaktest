@@ -321,7 +321,6 @@ apps/studio              the Studio: Tauri 2 shell (Rust) and Svelte 5 interface
 packages/breaktest       the `breaktest` declarations (index.d.ts, native.d.ts)
 schemas/                 generated JSON Schema (`bt schema`)
 examples/                typescript, shop, uploads, benchmark-rust
-benches/                 benchmark harnesses; each runs TypeScript projects
 tools/                   JMX survey and conversion helpers
 ```
 
@@ -342,7 +341,6 @@ cargo test
 - [Agent chat](docs/AGENT-CHAT.md), [the store of recordings](docs/RECORDED-STORE.md)
 - [TypeScript implementation status](docs/typescript/IMPLEMENTATION.md) and the
   [plan and decisions](docs/PLAN-TYPESCRIPT.md), including the 2026-11-17 removal of YAML plans
-- Benchmarks: [benches/typescript](benches/typescript/README.md),
-  [benches/http](benches/http/README.md)
+- Benchmarks: the harnesses and their results live on the `benchmarks` branch
 - The work-package documents (`docs/PLAN.md`, `docs/WP*-RESULTS.md`, ...) record how the engine
   was built while it still had YAML plans; each says so at the top.
