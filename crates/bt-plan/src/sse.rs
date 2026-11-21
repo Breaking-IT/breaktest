@@ -1,5 +1,5 @@
 //! Incremental EventSource framing shared by the sampler and recording proxy.
-use flate2::write::{GzDecoder, ZlibDecoder};
+use flate2::write::{MultiGzDecoder, ZlibDecoder};
 use std::io::{self, Write};
 
 /// Bounds shared by the recording proxy's event trail and each live receive queue.
@@ -108,7 +108,7 @@ impl<F: FnMut(Event)> Write for Parser<F> {
 
 pub enum Decoder<F: FnMut(Event)> {
     Identity(Parser<F>),
-    Gzip(GzDecoder<Parser<F>>),
+    Gzip(MultiGzDecoder<Parser<F>>),
     Deflate(ZlibDecoder<Parser<F>>),
 }
 
@@ -126,7 +126,7 @@ impl<F: FnMut(Event)> Decoder<F> {
         };
         match encoding.trim().to_ascii_lowercase().as_str() {
             "" | "identity" => Ok(Self::Identity(parser)),
-            "gzip" | "x-gzip" => Ok(Self::Gzip(GzDecoder::new(parser))),
+            "gzip" | "x-gzip" => Ok(Self::Gzip(MultiGzDecoder::new(parser))),
             "deflate" => Ok(Self::Deflate(ZlibDecoder::new(parser))),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -168,6 +168,32 @@ mod tests {
         let mut decoder = Decoder::new("gzip", 1024, |e| events.borrow_mut().push(e)).unwrap();
         decoder.feed(encoder.get_ref()).unwrap();
         assert_eq!(events.borrow()[0].data, "first");
+    }
+
+    #[test]
+    fn consecutive_gzip_members_preserve_the_event_stream_across_chunk_boundaries() {
+        let gzip = |data: &[u8]| {
+            let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            encoder.write_all(data).unwrap();
+            encoder.finish().unwrap()
+        };
+        let bytes = [
+            gzip(b"id: 7\ndata: first\n\nevent: quote\ndata: second"),
+            gzip(b" line\n\n"),
+        ].concat();
+        for chunk in 1..=bytes.len() {
+            let mut events = Vec::new();
+            let mut decoder = Decoder::new("gzip", 1024, |event| events.push(event)).unwrap();
+            for part in bytes.chunks(chunk) {
+                decoder.feed(part).unwrap();
+            }
+            decoder.finish().unwrap();
+            drop(decoder);
+            assert_eq!(events, [
+                Event { name: "message".into(), id: "7".into(), data: "first".into() },
+                Event { name: "quote".into(), id: "7".into(), data: "second line".into() },
+            ], "chunk size {chunk}");
+        }
     }
 
     #[test]

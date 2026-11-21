@@ -1547,11 +1547,13 @@ fn websocket_routes_pushes_replies_and_control_frames_independently() {
                 let service = hyper::service::service_fn(move |mut req: hyper::Request<hyper::body::Incoming>| {
                     let done = done.clone();
                     async move {
-                        let (response, upgrade) = WebSocket::upgrade_with_options(
+                        let (mut response, upgrade) = WebSocket::upgrade_with_options(
                             &mut req,
                             yawc::Options::default().with_low_latency_compression(),
                         )
                         .unwrap();
+                        response.headers_mut().insert("sec-websocket-protocol", http::HeaderValue::from_static("market"));
+                        response.headers_mut().insert("set-cookie", http::HeaderValue::from_static("feed=active; Path=/"));
                         tokio::spawn(async move {
                             let mut ws = upgrade.await.unwrap();
                             let mut request = Bytes::new();
@@ -1631,11 +1633,18 @@ fn websocket_routes_pushes_replies_and_control_frames_independently() {
     let src=r#"
         import {flow,defineProject} from "breaktest";
         export const main=flow({name:"market",onError:"continue"},async vu=>{
-            const options={url:"ws://ADDRESS",compression:true};
-            await vu.parallel([
+            const options={url:"ws://ADDRESS",compression:true,headers:{"Sec-WebSocket-Protocol":"market"}};
+            const connections = await vu.parallel([
                 vu.wsConnect({...options,socketId:"prices"}),
                 vu.wsConnect({...options,socketId:"orders"}),
             ]);
+            for (const connection of connections) {
+                if (connection.header("Sec-WebSocket-Protocol") !== "market" ||
+                    !connection.header("Sec-WebSocket-Extensions")?.includes("permessage-deflate")) {
+                    throw Error("missing upgrade response headers");
+                }
+            }
+            await vu.get("COOKIE_CHECK_URL/handshake-cookie");
             async function exercise(socketId) {
                 // Replay can encounter the same ID when recording stopped before a close.
                 await vu.wsConnect({...options,socketId,countIncoming:socketId==="prices",incomingSampleName:"Prices push",on:[
@@ -1687,8 +1696,8 @@ fn websocket_routes_pushes_replies_and_control_frames_independently() {
             }
             await vu.parallel([()=>exercise("orders"),()=>exercise("prices")]);
         });
-        export default defineProject({name:"ws",tests:{test:{duration:"10s",flows:[{flow:main,loops:2,stages:[{users:2}]}]}}});
-    "#.replace("ADDRESS",&address.to_string());
+        export default defineProject({name:"ws",profiles:{local:{cookies:true}},tests:{test:{profile:"local",duration:"10s",flows:[{flow:main,loops:2,stages:[{users:2}]}]}}});
+    "#.replace("ADDRESS",&address.to_string()).replace("COOKIE_CHECK_URL", &f.base);
     let path = f.dir.join("breaktest.config.ts");
     std::fs::write(&path, src).unwrap();
     let project = bt_plan::typescript::prepare(&path).unwrap();
@@ -1698,6 +1707,7 @@ fn websocket_routes_pushes_replies_and_control_frames_independently() {
     let result = run(&f);
     assert_eq!(result.errors(), 24, "{:?}", reasons(&result));
     assert_eq!(result.script_errors, 0);
+    assert_eq!(*f.seen.lock().unwrap(), vec![("/handshake-cookie".into(), "feed=active".into()); 4]);
     assert_eq!(
         result.entries[&(bt_engine::metrics::Kind::Request, "WS Close".into())].count,
         8
