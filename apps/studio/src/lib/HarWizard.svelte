@@ -60,7 +60,10 @@
   const baseUrl = $derived(baseSelection === "custom" ? customBase : baseSelection);
 
   function selectBase(choice: string) {
-    if (choice === "custom" && !customBase) customBase = baseUrl || recordedOrigin || "";
+    if (choice === "custom") {
+      sourceChoice = recordedOrigin;
+      if (!customBase) customBase = baseUrl || recordedOrigin || "";
+    }
     if (selectedOrigins.includes(choice)) sourceChoice = choice;
     baseChoice = choice;
   }
@@ -134,6 +137,11 @@
   }
 
   async function next() {
+    if (step === 2 && sourceChoice && !selectedOrigins.includes(sourceChoice)) {
+      sourceChoice = "";
+      if (baseChoice !== "") baseChoice = null;
+      customBase = "";
+    }
     step += 1;
     if (step === 4) await propose();
   }
@@ -467,7 +475,7 @@
           <div class="base-origin" class:custom={baseSelection === "custom"}>
             <label for="import-base-url">Base URL</label>
             <select id="import-base-url" value={baseSelection} onchange={(event) => selectBase(event.currentTarget.value)}>
-              {#each origins as [, origin] (origin)}<option value={origin}>{origin}</option>{/each}
+              {#each origins as [host, origin] (origin)}<option value={origin} disabled={!hosts[host]}>{origin}</option>{/each}
               <option value="custom">Custom URL…</option>
               <option value="">Unset (use recorded URLs)</option>
             </select>
