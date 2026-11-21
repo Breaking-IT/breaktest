@@ -177,7 +177,7 @@ requests that overlapped in the recording run in `vu.parallel`.
 ## Thresholds and CI
 
 Set per-test `thresholds` in TypeScript or in Studio’s test editor. For example,
-`{ scope: "request", metric: "errorPct", condition: "<", limit: 1 }` requires
+`{ scope: "request", metric: "errorPct", lt: 1 }` requires
 fewer than 1% failed requests. Studio can suggest a limit from a recent run of
 the same test. At the end of `bt run`, the summary shows each threshold and the
 command exits with code 1 if any failed. See [End-of-run thresholds](docs/TYPESCRIPT.md#end-of-run-thresholds).

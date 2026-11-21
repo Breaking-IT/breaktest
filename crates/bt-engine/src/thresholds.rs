@@ -43,6 +43,7 @@ fn measure(stats: &Stats, metric: ThresholdMetric) -> f64 {
         P99Ms => stats.percentile_ms(0.99),
         MaxMs => stats.max_ms(),
         FailedCount => stats.errors as f64,
+        PeakRpm => stats.peak_rpm() as f64,
         ErrorPct => stats.errors as f64 * 100.0 / stats.count as f64,
     }
 }
@@ -60,6 +61,7 @@ fn baseline(scope: ThresholdScope, name: Option<String>, stats: &Stats) -> Basel
         MaxMs,
         FailedCount,
         ErrorPct,
+        PeakRpm,
     ]
     .into_iter()
     .map(|metric| (metric, measure(stats, metric)))

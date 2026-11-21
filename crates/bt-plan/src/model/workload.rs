@@ -54,7 +54,7 @@ pub enum ThresholdScope { Request, Transaction }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum ThresholdMetric {
-    MinMs, AvgMs, P50Ms, P75Ms, P90Ms, P95Ms, P99Ms, MaxMs, FailedCount, ErrorPct,
+    MinMs, AvgMs, P50Ms, P75Ms, P90Ms, P95Ms, P99Ms, MaxMs, FailedCount, ErrorPct, PeakRpm,
 }
 
 #[derive(Debug, Default, Clone, Copy, Deserialize, Serialize, JsonSchema)]

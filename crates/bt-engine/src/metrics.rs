@@ -88,6 +88,7 @@ struct KeptDetail {
 }
 
 pub struct Stats {
+    successful_by_second: BTreeMap<u64, u64>,
     /// The histogram's values are in the selected load-run precision.
     pub times: Histogram<u64>,
     /// Sum of sample durations in the histogram's unit, independent of bucket rounding.
@@ -116,14 +117,30 @@ impl Stats {
     }
 
     pub(crate) fn new(precision: MetricsPrecision) -> Stats {
-        Stats { times: Histogram::new(3).expect("histogram"), total_ticks: 0, micros_per_tick: micros_per_tick(precision), count: 0, errors: 0, sent: 0, received: 0, reasons: BTreeMap::new() }
+        Stats { successful_by_second: BTreeMap::new(), times: Histogram::new(3).expect("histogram"), total_ticks: 0, micros_per_tick: micros_per_tick(precision), count: 0, errors: 0, sent: 0, received: 0, reasons: BTreeMap::new() }
     }
 
     pub(crate) fn merge_timings(&mut self, other: &Stats) {
+        for (&second, &count) in &other.successful_by_second {
+            *self.successful_by_second.entry(second).or_default() += count;
+        }
         self.total_ticks += other.total_ticks;
         self.count += other.count;
         self.errors += other.errors;
         self.times.add(&other.times).expect("compatible run histograms");
+    }
+
+    pub(crate) fn peak_rpm(&self) -> u64 {
+        let mut oldest = self.successful_by_second.iter().peekable();
+        let (mut window, mut peak) = (0, 0);
+        for (&second, count) in &self.successful_by_second {
+            while oldest.peek().is_some_and(|(start, _)| second - **start >= 60) {
+                window -= oldest.next().unwrap().1;
+            }
+            window += count;
+            peak = peak.max(window);
+        }
+        peak
     }
 
     fn merge(&mut self, other: Stats) {
@@ -181,6 +198,7 @@ pub struct Recorder {
     origin: std::time::Instant,
     precision: MetricsPrecision,
     pub(crate) retain_summary: bool,
+    pub(crate) track_rpm: bool,
     pub(crate) entries: SeriesEntries,
     pub(crate) request_bytes: (u64, u64),
     /// Script/lifecycle failures, separate from actual HTTP samples.
@@ -226,7 +244,7 @@ fn micros_per_tick(precision: MetricsPrecision) -> u64 {
 
 impl Recorder {
     pub fn new(progress: std::sync::Arc<Progress>, trace: bool, precision: MetricsPrecision) -> Recorder {
-        Recorder { origin: std::time::Instant::now(), precision, retain_summary: true, entries: IndexMap::new(), request_bytes: (0, 0), script_errors: 0, interrupted: 0, progress, trace, rows: None, csv: None, json: false, studio_details: false, recent_errors: Default::default(), on_first_request: None, window: None, retry: false, inspect: Default::default() }
+        Recorder { origin: std::time::Instant::now(), precision, retain_summary: true, track_rpm: false, entries: IndexMap::new(), request_bytes: (0, 0), script_errors: 0, interrupted: 0, progress, trace, rows: None, csv: None, json: false, studio_details: false, recent_errors: Default::default(), on_first_request: None, window: None, retry: false, inspect: Default::default() }
     }
 
     pub(crate) fn flush_studio_points(&mut self) {
@@ -467,6 +485,9 @@ impl Recorder {
             let parent = self.window.as_ref().and(sample.parent).map(str::to_owned);
             let key = (sample.kind, sample.name.to_owned(), parent);
             let stats = self.entries.entry(key).or_insert_with(|| Stats::new(self.precision));
+            if self.track_rpm && sample.ok && sample.kind != Kind::Custom {
+                *stats.successful_by_second.entry(end_ms() / 1000).or_default() += 1;
+            }
             stats.count += 1;
             stats.sent += sample.sent;
             stats.received += sample.received;
@@ -695,6 +716,17 @@ impl fmt::Display for Summary {
 #[cfg(test)]
 mod timing_tests {
     use super::*;
+
+    #[test]
+    fn peak_rpm_merges_seconds_before_selecting_a_rolling_window() {
+        let mut a = Stats::new(MetricsPrecision::Milliseconds);
+        a.successful_by_second.extend([(10, 5), (69, 3), (70, 4)]);
+        assert_eq!(a.peak_rpm(), 8);
+        let mut b = Stats::new(MetricsPrecision::Milliseconds);
+        b.successful_by_second.extend([(70, 2), (150, 7)]);
+        a.merge_timings(&b);
+        assert_eq!(a.peak_rpm(), 9);
+    }
 
     #[test]
     fn live_and_final_aggregates_use_network_samples_across_worker_merges() {

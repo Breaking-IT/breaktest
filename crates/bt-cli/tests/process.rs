@@ -1066,7 +1066,8 @@ fn load_thresholds_gate_ci_after_the_run_and_report_baselines() {
     let (plan, _) = fixture_with_delay(Duration::from_millis(5));
     edit_config(&plan, "pacing: '10ms'", "loops: 1");
     edit_config(&plan, "duration: '30s'", r#"duration: '5s', thresholds: [
-        { scope: 'request', metric: 'errorPct', limit: 50 },
+        { scope: 'request', metric: 'errorPct', lte: 50 },
+        { scope: 'request', metric: 'peakRpm', gte: 1 },
         { scope: 'transaction', name: 'Visit', metric: 'p95Ms', condition: '>', limit: 0 },
     ]"#);
     write_flow(&plan, r#"await vu.transaction('Visit', async () => {
@@ -1084,18 +1085,21 @@ fn load_thresholds_gate_ci_after_the_run_and_report_baselines() {
         .find(|r| r["scope"] == "request" && r["name"].is_null()).unwrap();
     assert_eq!(all["count"], 2);
     assert_eq!(all["values"]["errorPct"], 50.0);
-    edit_config(&plan, "limit: 50", "condition: '<', limit: 50");
+    assert_eq!(all["values"]["peakRpm"], 1.0);
+    edit_config(&plan, "lte: 50", "lt: 50");
+    edit_config(&plan, "gte: 1", "gt: 1");
     edit_config(&plan, "name: 'Visit'", "name: 'Missing'");
     let fail = run("run");
     assert_eq!(fail.status.code(), Some(1));
     let summary = events(fail.stdout).pop().unwrap();
     assert_eq!(summary["thresholds"][0]["passed"], false);
-    assert_eq!(summary["thresholds"][1]["reason"], "no matching samples");
+    assert_eq!(summary["thresholds"][1]["passed"], false);
+    assert_eq!(summary["thresholds"][2]["reason"], "no matching samples");
     write_flow(&plan, VISIT);
     let validate = run("validate");
     assert!(validate.status.success());
     assert_eq!(events(validate.stdout).pop().unwrap()["thresholds"], serde_json::json!([]));
-    edit_config(&plan, "limit: 50", "limit: 101");
+    edit_config(&plan, "lt: 50", "lt: 101");
     let bad = Command::new(env!("CARGO_BIN_EXE_bt")).arg("check").arg(&plan).output().unwrap();
     assert!(!bad.status.success());
     std::fs::remove_dir_all(plan.parent().unwrap()).unwrap();
