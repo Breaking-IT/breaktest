@@ -9,6 +9,7 @@ pub struct LoadTest {
     pub duration: Duration,
     /// The profile the test names.
     pub profile: Option<String>,
+    pub thresholds: Vec<bt_plan::model::Threshold>,
     pub metrics_precision: bt_plan::model::MetricsPrecision,
     pub setup: Vec<String>,
     pub teardown: Vec<String>,

@@ -2,6 +2,7 @@
   // The test screen: how long the test runs, with which profile, and the load of each flow
   // entry (closed: users over stages; open: arrivals per second), with a chart of the result.
   import { getIn, moveIn, type Json } from './form-value';
+  import ThresholdEditor from "./ThresholdEditor.svelte";
   import SchemaForm from './SchemaForm.svelte';
   import LoadChart from './LoadChart.svelte';
   import Dropdown from './Dropdown.svelte';
@@ -88,6 +89,10 @@
 
   {#if closed.length}<LoadChart series={closed.map(c => c.s)} colors={closed.map(c => c.color)} duration={chart.duration} unit="Virtual users" />{/if}
   {#if open.length}<LoadChart series={open.map(c => c.s)} colors={open.map(c => c.color)} duration={chart.duration} unit="New users per second" />{/if}
+
+  {#if test.thresholds === undefined || Array.isArray(test.thresholds) && test.thresholds.every((r: unknown) => r && typeof r === "object" && "metric" in r && "scope" in r && "limit" in r)}
+    <ThresholdEditor test={String(path[1])} rules={test.thresholds ?? []} change={rules => act(() => editFormValue(data, [...path, "thresholds"], rules, rules.length === 0))} />
+  {:else}<p>Thresholds are configured in TypeScript.</p>{/if}
 
   <h4>Flows <span class="dim">({entries.length})</span></h4>
   {#each entries as entry, i (i)}

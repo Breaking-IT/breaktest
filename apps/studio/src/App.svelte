@@ -1,6 +1,6 @@
 <script lang="ts">
   import catalog from "./lib/agents.json";
-  import { onDestroy, onMount, tick, untrack } from "svelte";
+  import { onDestroy, onMount, setContext, tick, untrack } from "svelte";
   import { timed, measure } from "./lib/perf";
   import { reconcile, outlineMemory } from "./lib/outline-edit";
   import { firstRawResponse, type FirstResponse } from "./lib/live-chart";
@@ -167,6 +167,24 @@
     });
   }
   let ticks = $state<Tick[]>([]);
+  import { recentThresholdRuns, type RecentRun, type RecentRuns } from "./lib/thresholds";
+  let baselineKey = "";
+  let recentRuns = $state.raw<Record<string, RecentRun[]>>({});
+  function runsFor(key: string): RecentRun[] {
+    if (recentRuns[key]) return recentRuns[key];
+    try {
+      const saved = JSON.parse(localStorage.getItem(key) ?? "[]");
+      return Array.isArray(saved) ? saved : [];
+    } catch { return []; }
+  }
+  const historyKey = (project: string, test: string) => "bt-threshold-runs:" + JSON.stringify([project, test]);
+  setContext<RecentRuns>(recentThresholdRuns, test => plan ? runsFor(historyKey(plan, test)) : []);
+  function rememberRun(result: Summary) {
+    if (!baselineKey || stopping || result.scriptErrors || result.csv?.error || result.written?.error || !result.thresholdBaseline?.length) return;
+    const recent = [{ at: Date.now(), observations: result.thresholdBaseline }, ...runsFor(baselineKey)].slice(0, 3);
+    recentRuns = { ...recentRuns, [baselineKey]: recent };
+    try { localStorage.setItem(baselineKey, JSON.stringify(recent)); } catch { /* Still available for this session. */ }
+  }
   let summary = $state<Summary | null>(null);
   let logs = $state<string[]>([]);
   let exitCode = $state<number | null | undefined>(undefined);
@@ -1283,6 +1301,7 @@
       eventQueue = [];
       dispatch({ type: "reset", phase: "Starting standalone engine…", agent: false });
     } else {
+      baselineKey = plan && test ? historyKey(plan, test) : "";
       runScreen = true; runName = test ?? ""; closeValidation();
       dockMode = "run";
       cancelAnimationFrame(pointFrame); pointFrame=0; pendingPoints=[]; runStartMs=Date.now(); runPrecision=undefined; rawPoints=new Map(); firstResponse=null; runErrors=[]; ticks = [];
@@ -1918,7 +1937,7 @@
         collectPoints(event.rows);
       }
       else if (event.type === "tick") addTick(event);
-      else if (event.type === "summary") summary = event;
+      else if (event.type === "summary") { summary = event; rememberRun(event); }
     });
     api.onLog(appendRunLog);
     api.onExit((code) => {

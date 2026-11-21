@@ -273,7 +273,7 @@ pub fn compile_for(loaded: &Loaded, target: &Target) -> Result<Program, Vec<Stri
     let mut tests = IndexMap::new();
     for (id, test) in &plan.tests {
         let workloads = test.flows.iter().map(|w| c.workload(w, test.duration.0)).collect();
-        tests.insert(id.clone(), LoadTest { duration: test.duration.0, profile: test.profile.clone(), metrics_precision: test.metrics_precision, sequence: test.order == Some(m::Order::Sequence), workloads, setup: test.setup.clone(), teardown: test.teardown.clone() });
+        tests.insert(id.clone(), LoadTest { thresholds: test.thresholds.clone(), duration: test.duration.0, profile: test.profile.clone(), metrics_precision: test.metrics_precision, sequence: test.order == Some(m::Order::Sequence), workloads, setup: test.setup.clone(), teardown: test.teardown.clone() });
     }
 
     let base = plan.effective(run_profile, None);

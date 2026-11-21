@@ -102,7 +102,7 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
     // Flow-only plans are useful while authoring. Validation needs no load model,
     // and must not mutate the plan or silently ignore an explicit test name.
     let validation_test = (options.validate && options.test.is_none()).then(|| Arc::new(LoadTest {
-        duration: Duration::ZERO, profile: None, metrics_precision: MetricsPrecision::default(), setup: Vec::new(), teardown: Vec::new(), sequence: false,
+        thresholds: Vec::new(), duration: Duration::ZERO, profile: None, metrics_precision: MetricsPrecision::default(), setup: Vec::new(), teardown: Vec::new(), sequence: false,
         workloads: program.flows.keys().filter(|id| flow.is_none_or(|f| f == id.as_str())).map(|flow| Workload {
             name: flow.clone(), flow: flow.clone(),
             shape: Shape::Closed { users: Vec::new(), loops: Some(1), user_duration: None, pacing: None },
@@ -229,8 +229,9 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
         MetricsPrecision::Microseconds => bt_writer_csv::Precision::Microseconds,
     };
     let csv = options.csv.as_ref().map(|path| bt_writer_csv::Writer::start_with_precision(path, stop.clone(), program.retry, csv_precision)).transpose()?;
-    // A database-only run leaves per-series history and percentiles to the store.
-    let retain_summary = writer.is_none() || options.events || csv.is_some();
+    // A database-only run needs local histograms only when it has thresholds.
+    let rules = if options.validate { &[][..] } else { &test.thresholds };
+    let retain_summary = !rules.is_empty() || writer.is_none() || options.events || csv.is_some();
     crate::startup::phase("results store ready");
 
     let (live_sender, live_receiver) = std::sync::mpsc::channel::<LiveWindow>();
@@ -556,7 +557,14 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
         merge_series(&mut merged.entries, entries?);
     }
     let (entries, event_rows) = merged.finish_entries(elapsed, final_tick);
+    let incomplete = if stop.load(Ordering::Relaxed) || script_stop.load(Ordering::Relaxed) {
+        Some("run stopped early")
+    } else if merged.script_errors > 0 || matches!(written, Some(Err(_))) || matches!(csv_written, Some(Err(_))) {
+        Some("run or result collection failed")
+    } else { None };
+    let thresholds = crate::thresholds::evaluate(&entries, precision, rules, final_tick && incomplete.is_none(), incomplete);
     Ok(Summary {
+        thresholds,
         metrics_precision: precision,
         written,
         csv_written,

@@ -383,6 +383,8 @@ declare module "breaktest" {
             profile?: string;
             /** Precision of load-run timestamps and duration metrics. Defaults to whole milliseconds. */
             metricsPrecision?: Native.MetricsPrecision;
+            /** Evaluated once after a load run; every threshold must pass. */
+            thresholds?: readonly Native.Threshold[];
             /** Workloads and load models for this test. */
             flows: readonly Workload[];
             /** Run these flows before the workloads. */

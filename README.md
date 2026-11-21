@@ -174,6 +174,14 @@ bt record --port 8888 --out breaktest.config.ts --host .shop.example.com
 HAR transactions come from the BreakTest HAR recorder's markers, or else from idle gaps;
 requests that overlapped in the recording run in `vu.parallel`.
 
+## Thresholds and CI
+
+Set per-test `thresholds` in TypeScript or in Studio’s test editor. For example,
+`{ scope: "request", metric: "errorPct", condition: "<", limit: 1 }` requires
+fewer than 1% failed requests. Studio can suggest a limit from a recent run of
+the same test. At the end of `bt run`, the summary shows each threshold and the
+command exits with code 1 if any failed. See [End-of-run thresholds](docs/TYPESCRIPT.md#end-of-run-thresholds).
+
 ## Results
 
 ```bash
@@ -203,7 +211,7 @@ acknowledges its numbered batches, advances a watermark, and acknowledges a fina
 Undelivered results queue in memory (1 GiB by default; `--db-queue-mb` or `BT_DB_QUEUE_MB` sets it in MiB). A full writer queue or failed delivery makes the command exit unsuccessfully. Shutdown progress
 is reported on stderr using the Enterprise generator’s `BREAKTEST_DB_SHUTDOWN` format.
 
-With BreakTest DB as the only metrics destination (no `--events` or `--csv`), the CLI
+With no thresholds configured and BreakTest DB as the only metrics destination (no `--events` or `--csv`), the CLI
 reports run totals and the writer status. Per-request and per-transaction statistics and
 percentiles are available in the database.
 
