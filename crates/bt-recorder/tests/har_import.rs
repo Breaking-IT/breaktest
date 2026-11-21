@@ -489,3 +489,25 @@ fn websocket_trail_preserves_both_directions_and_replays_client_actions_in_order
     let source = bt_recorder::typescript::emit(&converted.plan).unwrap();
     assert_eq!(source.matches("await vu.sleep(\"30ms\");").count(), 1, "{source}");
 }
+
+#[test]
+fn unmarked_sse_events_join_the_transaction_they_arrived_during() {
+    let mark = |id: &str, name: &str| json!({"transactionId": id, "transactionName": name});
+    let json = json!({"log": {"entries": [
+        entry("2026-11-10T10:00:00.000Z", 50.0, "GET", "https://shop.example.com/events", 200, json!({
+            "_breaktest": mark("t1", "Open shop"),
+            "response": {"content": {"mimeType": "text/event-stream"}},
+            "_serverSentEvents": [
+                {"time": 1794304800.0 + 0.2, "event": "hello", "id": "", "data": "1"},
+                {"time": 1794304800.0 + 1.5, "event": "price", "id": "", "data": "2"},
+            ],
+        })),
+        entry("2026-11-10T10:00:01.000Z", 50.0, "GET", "https://shop.example.com/c", 200, json!({"_breaktest": mark("t2", "Search")})),
+    ]}})
+    .to_string();
+    let converted = har::convert(&har::parse(&json).unwrap(), &Options::default());
+    // The event that arrived during Search does not reopen Open shop.
+    assert_eq!(transactions(&converted.plan).iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(), ["Open shop", "Search"]);
+    let search = transactions(&converted.plan)[1].to_string();
+    assert!(search.contains("price") && !search.contains("hello"), "{search}");
+}

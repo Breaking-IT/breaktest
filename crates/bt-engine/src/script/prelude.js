@@ -403,7 +403,8 @@ async function connectWithWebSocketHandlers(vu, options, handlers) {
     const result = await wsOperation(vu, "connect", {
         ...options, generation, handlers: handlers.map(handler => wsPattern(handler.match)),
     });
-    if (!result.ok) return result;
+    // A reused connection (200, no handshake) keeps the handlers it connected with.
+    if (!result.ok || result.status !== 101) return result;
     const scope = flowScope(vu);
     const background = JSON.stringify({onIterationEnd:"keep", onTestEnd:"cancel"});
     const starts = handlers.map(({handle}, index) => __background(background, async child => {

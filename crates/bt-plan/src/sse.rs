@@ -2,7 +2,7 @@
 use flate2::write::{GzDecoder, ZlibDecoder};
 use std::io::{self, Write};
 
-/// The recorder and receive queues accept the same maximum burst.
+/// The event trail the recording proxy keeps for one stream.
 pub const QUEUE_EVENTS: usize = 4096;
 pub const QUEUE_BYTES: usize = 8 * 1024 * 1024;
 pub const DEFAULT_EVENT_BYTES: usize = 1024 * 1024;

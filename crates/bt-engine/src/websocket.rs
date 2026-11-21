@@ -156,6 +156,9 @@ struct Inbox {
     frames: VecDeque<Frame>,
     bytes: usize,
     missed: bool,
+    /// Overflowed: nothing is kept until a receive asks for this queue again, so a
+    /// queue the script never reads holds no memory for the rest of the run.
+    idle: bool,
     readers: Vec<Pending>,
 }
 impl Inbox {
@@ -169,15 +172,21 @@ impl Inbox {
                 .send(Ok(Some(frame.payload().clone())));
             return;
         }
+        if self.idle {
+            return;
+        }
         self.bytes += frame.payload().len();
         self.frames.push_back(frame.clone());
-        while self.frames.len() > 64 || self.bytes > 4 * MIB {
-            self.bytes -= self.frames.pop_front().unwrap().payload().len();
+        if self.frames.len() > 64 || self.bytes > 4 * MIB {
+            self.frames = VecDeque::new();
+            self.bytes = 0;
             self.missed = true;
+            self.idle = true;
         }
     }
     fn receive(&mut self, p: Pending, terminal: bool) {
         prune(&mut self.readers);
+        self.idle = false;
         if std::mem::take(&mut self.missed) {
             let _ = p
                 .reply
@@ -348,7 +357,8 @@ impl Arrivals {
             response_body: Some(body),
         });
         recorder.record(&Sample {
-            kind: Kind::Request,
+            // An arrival is no request: it stays out of request counts and response times.
+            kind: Kind::Custom,
             name: &self.name,
             ok: true,
             status: 200,
@@ -474,7 +484,8 @@ impl Sessions {
                         && !socket.dead.get()
                         && !socket.tx.is_closed()
                     {
-                        return Ok(None);
+                        // No handshake: 200 rather than the 101 of a new connection.
+                        return Ok(Some(Datagram { size: 0, body: None }));
                     }
                     // End outstanding operations on this generation even when they hold a slot reference.
                     socket.task.abort();
@@ -535,16 +546,17 @@ impl Sessions {
                 builder = builder.header(http::header::COOKIE, cookie);
             }
             let deadline = op.deadline()?;
+            // An IPv6 literal is bracketed in the URL only.
             let host = url
                 .host_str()
-                .ok_or_else(|| io::Error::other("missing WebSocket host"))?;
+                .ok_or_else(|| io::Error::other("missing WebSocket host"))?
+                .trim_matches(['[', ']']);
             let port = url
                 .port_or_known_default()
                 .ok_or_else(|| io::Error::other("missing WebSocket port"))?;
-            let tcp = timeout_at(deadline, tokio::net::TcpStream::connect((host, port)))
+            let tcp = timeout_at(deadline, client.websocket_tcp(host, port))
                 .await
                 .map_err(timeout)??;
-            tcp.set_nodelay(true)?;
             let stream: Box<dyn HandshakeIo> = if url.scheme() == "wss" {
                 let domain = rustls::pki_types::ServerName::try_from(host.to_owned())
                     .map_err(io::Error::other)?;
@@ -735,5 +747,30 @@ impl tokio::io::AsyncWrite for CapturedIo {
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<io::Result<()>> {
         std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_queue_nothing_reads_is_emptied_on_overflow_and_keeps_nothing_until_a_receive() {
+        let mut inbox = Inbox::default();
+        for n in 0..80 {
+            inbox.push(&Frame::text(n.to_string()));
+        }
+        assert!(inbox.frames.is_empty() && inbox.bytes == 0);
+        let pending = || {
+            let (reply, rx) = oneshot::channel();
+            (Pending { matcher: Matcher::Data, reply, deadline: None }, rx)
+        };
+        let (first, mut lost) = pending();
+        inbox.receive(first, false);
+        assert!(lost.try_recv().unwrap().is_err());
+        inbox.push(&Frame::text("kept"));
+        let (second, mut kept) = pending();
+        inbox.receive(second, false);
+        assert_eq!(kept.try_recv().unwrap().unwrap().unwrap(), "kept");
     }
 }

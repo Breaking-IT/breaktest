@@ -168,7 +168,7 @@ declare module "breaktest" {
         existingSessionAction?: "reconnect" | "reuse" | "fail";
         /** Independent queues populated from the instant the stream opens. */
         listeners?: Readonly<Record<string,SseMatch>>;
-        /** Record an arrival sampler for each event. Defaults to true. */
+        /** Record a custom arrival sample for each event, outside request totals. Defaults to true. */
         countIncoming?: boolean;
         /** Group all incoming event metrics under this name. */
         incomingSampleName?: string;
@@ -213,13 +213,13 @@ declare module "breaktest" {
     export interface WsConnectOptions<S extends object = Record<string, unknown>> extends WsOptions {
         /** Absolute ws:// or wss:// URL. */
         url: string;
-        /** Reconnect (default), reuse an open socket, or fail when the ID is in use. */
+        /** Reconnect (default), reuse an open socket (status 200, its handlers stay), or fail when the ID is in use. */
         existingSessionAction?: "reconnect" | "reuse" | "fail";
         /** Offer permessage-deflate when negotiating the connection. */
         compression?: boolean;
         /** Additional HTTP upgrade headers. */
         headers?: Readonly<Record<string,string>>;
-        /** Record an arrival sample for every incoming data message. Defaults to true. */
+        /** Record a custom arrival sample for every incoming data message, outside request totals. Defaults to true. */
         countIncoming?: boolean;
         /** Name of incoming samples. Defaults to the connect name followed by " / message". */
         incomingSampleName?: string;

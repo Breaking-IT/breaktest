@@ -3,7 +3,7 @@ use crate::http::Client;
 use crate::metrics::{Kind, Recorder, Sample};
 use bt_plan::{
     duration::Dur,
-    sse::{DEFAULT_EVENT_BYTES, Decoder, Event, QUEUE_BYTES, QUEUE_EVENTS, is_event_stream},
+    sse::{DEFAULT_EVENT_BYTES, Decoder, Event, is_event_stream},
 };
 use bytes::Bytes;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
@@ -123,6 +123,13 @@ impl Operation {
     }
 }
 
+/// What one receive queue keeps for a script that has fallen behind.
+const QUEUE_EVENTS: usize = 1024;
+const QUEUE_BYTES: usize = 2 * 1024 * 1024;
+/// Event types of one stream that get their own arrival sample name. A server that puts
+/// an identifier in the event type would otherwise add a result row per event.
+const NAMED_EVENT_TYPES: usize = 32;
+
 fn size(e: &Event) -> usize {
     e.data.len() + e.name.len() + e.id.len()
 }
@@ -131,6 +138,9 @@ struct Inbox {
     events: VecDeque<Rc<Event>>,
     bytes: usize,
     overflow: bool,
+    /// Overflowed: nothing is kept until a receive asks for this queue again, so a
+    /// queue the script never reads holds no memory for the rest of the run.
+    idle: bool,
     readers: Vec<(
         Matcher,
         tokio::time::Instant,
@@ -148,11 +158,17 @@ impl Inbox {
             let _ = self.readers.remove(i).2.send(Ok(e.clone()));
             return;
         }
+        if self.idle {
+            return;
+        }
         self.bytes += size(e);
         self.events.push_back(e.clone());
-        while self.events.len() > QUEUE_EVENTS || self.bytes > QUEUE_BYTES {
-            self.bytes -= size(&self.events.pop_front().unwrap());
+        // One event may exceed the byte limit on its own (`maxEventBytes`): it is kept.
+        if self.events.len() > QUEUE_EVENTS || (self.bytes > QUEUE_BYTES && self.events.len() > 1) {
+            self.events = VecDeque::new();
+            self.bytes = 0;
             self.overflow = true;
+            self.idle = true;
         }
     }
     fn prune(&mut self) {
@@ -161,6 +177,7 @@ impl Inbox {
             .retain(|(_, deadline, tx)| !tx.is_closed() && *deadline > now);
     }
     fn take(&mut self, m: &Matcher) -> io::Result<Option<Rc<Event>>> {
+        self.idle = false;
         if std::mem::take(&mut self.overflow) {
             return Err(io::Error::other("SSE receive queue overflowed"));
         }
@@ -409,6 +426,7 @@ impl Sessions {
         let prefix = op.label().to_owned();
         let flow = flow.map(|(id, name)| (id.to_owned(), name.to_owned()));
         let inbox = stream.clone();
+        let mut types = std::collections::HashSet::new();
         let mut decoder = Decoder::new(
             headers
                 .get("content-encoding")
@@ -421,11 +439,14 @@ impl Sessions {
                     let label = if let Some(fixed) = &fixed {
                         fixed.as_str()
                     } else {
-                        name = format!("{prefix} / {}", event.name);
+                        let known = types.contains(&event.name)
+                            || (types.len() < NAMED_EVENT_TYPES && types.insert(event.name.clone()));
+                        name = format!("{prefix} / {}", if known { event.name.as_str() } else { "other" });
                         &name
                     };
                     recorder.borrow_mut().record(&Sample {
-                        kind: Kind::Request,
+                        // An arrival is no request: it stays out of request counts and response times.
+                        kind: Kind::Custom,
                         name: label,
                         ok: true,
                         status: 200,
@@ -478,5 +499,28 @@ impl Sessions {
             .borrow_mut()
             .insert(id.clone(), Some(Session { stream, reader }));
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_queue_nothing_reads_is_emptied_on_overflow_and_keeps_nothing_until_a_receive() {
+        let event = |n: usize| Rc::new(Event { name: "message".into(), id: String::new(), data: n.to_string() });
+        let any = Matcher::default();
+        let mut inbox = Inbox::default();
+        for n in 0..=QUEUE_EVENTS + 10 {
+            inbox.push(&event(n));
+        }
+        assert!(inbox.events.is_empty() && inbox.bytes == 0);
+        // The receive that finds the loss fails once, and the queue keeps events again.
+        assert!(inbox.take(&any).is_err());
+        inbox.push(&event(7));
+        assert_eq!(inbox.take(&any).unwrap().unwrap().data, "7");
+        // An event larger than the byte limit is still delivered.
+        inbox.push(&Rc::new(Event { name: "message".into(), id: String::new(), data: "x".repeat(QUEUE_BYTES + 1) }));
+        assert_eq!(inbox.take(&any).unwrap().unwrap().data.len(), QUEUE_BYTES + 1);
     }
 }

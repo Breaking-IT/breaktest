@@ -187,6 +187,7 @@ function serialize(field: UdpField, mode: Mode, input: string): string | undefin
   }
   if (field.key === "timeout" && durationSeconds(input) === null) throw new Error("Enter a duration such as 500ms or 60s.");
   if (field.key === "response" && input !== "keep" && input !== "discard") throw new Error("Choose Keep or Discard.");
+  if (field.key === "existingSessionAction" && !["reconnect", "reuse", "fail"].includes(input)) throw new Error("Choose Reconnect, Reuse or Fail.");
   if (field.key === "socketId" && !input.trim()) throw new Error("Enter a socket ID.");
   if (field.key === "bindAddress") {
     const ip = input.trim();

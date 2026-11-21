@@ -88,6 +88,8 @@ test("WebSocket steps expose their own options and preserve typed matches", () =
   assert.deepEqual(form(src).fields.map(f => f.key).sort(), ["compression","countIncoming","existingSessionAction","headers","id","incomingSampleName","name","socketId","timeout","url"]);
   src = form(src).set("compression", "boolean", "true");
   assert.equal(form(src).field("compression").input, "true");
+  assert.throws(() => form(src).set("existingSessionAction", "text", "Reuse"), /Reconnect, Reuse or Fail/);
+  assert.equal(form(form(src).set("existingSessionAction", "text", "reuse")).field("existingSessionAction").input, "reuse");
   src = flow("wsSend", '{socketId:"orders", payload:encode(order)}');
   assert.deepEqual(form(src).fields.map(f => f.key).sort(), ["match","name","payload","socketId","timeout","waitForResponse"]);
   src = form(src).set("match", "expression", "{ exact: order.id }");
