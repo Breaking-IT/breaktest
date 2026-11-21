@@ -301,27 +301,6 @@ fn background_failures_do_not_follow_the_workload_error_policy() {
 }
 
 #[test]
-fn checks_keep_loop_control_inside_the_background() {
-    // A static check of native plan data, as importers produce and check it.
-    let dir = common::temp_dir("background-check");
-    let plan = json!({
-        "version": 3,
-        "name": "B",
-        "profiles": {"local": {"http": {"baseUrl": "http://localhost"}}},
-        "flows": {"main": {"steps": [
-            {"repeat": {"count": 2, "steps": [{"background": {"name": "B", "steps": [{"stop": "loop"}]}}]}},
-        ]}},
-    });
-    let loaded = bt_plan::from_json(&dir.join("plan.json"), &plan);
-    assert!(
-        loaded.diagnostics.iter().any(|d| d.code == "loop-control"),
-        "{:?}",
-        loaded.diagnostics
-    );
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
 fn validation_runs_backgrounds_and_ends_them_with_the_iteration() {
     // Validation skips pauses, so a keep-alive loop spins; it still ends with its iteration.
     let (dir, p, seen) = fixture(

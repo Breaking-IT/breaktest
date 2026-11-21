@@ -108,9 +108,9 @@ test('a completed value is written as TypeScript and reads back the same', async
   const node=typescriptOutline(source).outline[0].children[0];
   const value=variableInputSuggestions({names:['token'],secrets:[]},'Bearer ${to',11)[0].value;
   const model=formModel(source,node)!, plan:any=structuredClone(model.data);
-  plan.flows.flow.steps[0].request.headers.authorization=value;
+  plan.request.headers.authorization=value;
   const next=applyForm(source,source,node,plan);
   assert.match(next,/"authorization": `Bearer \$\{vu\.vars\.token\}`/);
   const again=formModel(next,typescriptOutline(next).outline[0].children[0])!;
-  assert.equal((again.data as any).flows.flow.steps[0].request.headers.authorization,'Bearer ${vu.vars.token}');
+  assert.equal((again.data as any).request.headers.authorization,'Bearer ${vu.vars.token}');
 });

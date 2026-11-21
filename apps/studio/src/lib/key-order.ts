@@ -6,7 +6,7 @@ const orders: [RegExp, string[]][] = [
   [/^tests\/[^/]+$/, ["duration", "profile", "order", "setup", "teardown", "flows"]],
   [/^tests\/[^/]+\/flows\/\d+$/, ["flow", "name", "model", "startAfter", "stages", "loops", "duration", "pacing", "arrivals", "maxUsers", "newUserEachIteration", "maxRate", "rateScope"]],
   [/^profiles\/[^/]+$/, ["default", "http", "headers", "cookies", "scripts", "variables", "files"]],
-  [/^(flows\/[^/]+)?$/, ["name", "profile", "onError", "overrides", "setup", "steps", "teardown"]],
+  [/^(flows\/[^/]+)?$/, ["name", "profile", "onError", "overrides", "script"]],
 ];
 
 /** The order of the keys of the mapping at `path`, when it is one writers keep in order. A

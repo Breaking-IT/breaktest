@@ -1,3 +1,4 @@
+mod common;
 use bt_import::{correlate, har};
 use serde_json::{Map, Value, json};
 
@@ -45,22 +46,6 @@ fn recording() -> String {
 
 fn correlate_encode(text: &str) -> String {
     bt_import::curl::form_encode(text)
-}
-
-fn check(plan: &Value) -> Vec<String> {
-    let dir = std::env::temp_dir().join(format!(
-        "bt-corr-{}-{}",
-        std::process::id(),
-        plan.to_string().len()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let loaded = bt_plan::from_json(&dir.join("plan.json"), plan);
-    loaded
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == bt_plan::Severity::Error)
-        .map(|d| format!("{d}"))
-        .collect()
 }
 
 /// The requests of the converted plan, in order.
@@ -132,7 +117,7 @@ fn rules_find_values_and_later_requests_use_the_variable() {
 
     let converted = har::convert(&parsed, &options);
     let plan = &converted.plan;
-    assert_eq!(check(plan), Vec::<String>::new(), "{plan:#}");
+    assert_eq!(common::problems(plan), Vec::<String>::new(), "{plan:#}");
     assert_eq!(converted.correlations.len(), 4, "{plan:#}");
     let all = requests(plan);
     // The source gets the rule's extractor; the form field sends the variable.
@@ -206,7 +191,7 @@ fn rules_find_values_and_later_requests_use_the_variable() {
         "{:#}",
         converted.plan
     );
-    assert_eq!(check(&converted.plan), Vec::<String>::new());
+    assert_eq!(common::problems(&converted.plan), Vec::<String>::new());
 
     // Switching one off by id, and all rules off.
     let skip = har::Options {
@@ -259,7 +244,7 @@ fn a_reused_name_gets_a_suffix_only_while_the_first_value_is_still_needed() {
         "{:#}",
         converted.plan
     );
-    assert_eq!(check(&converted.plan), Vec::<String>::new());
+    assert_eq!(common::problems(&converted.plan), Vec::<String>::new());
 }
 
 #[test]

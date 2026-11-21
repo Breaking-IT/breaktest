@@ -64,7 +64,7 @@ pub fn import_typescript(source: &Path, out: &Path) -> Result<Imported, String> 
     }
     let mut imported = read_jmx(source)?;
     let hints = hints(&imported);
-    let emitted = bt_codegen::emit_project(&imported.plan, &hints)?;
+    let emitted = bt_codegen::emit_project(&bt_codegen::ir::decode(&imported.plan)?, &hints)?;
     imported.report.manual = emitted.manual;
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
     std::fs::write(out.join("breaktest.config.ts"), emitted.source).map_err(|e| e.to_string())?;

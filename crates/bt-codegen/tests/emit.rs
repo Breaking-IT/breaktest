@@ -33,7 +33,7 @@ fn emitted_large_recording_prepares_resolves_and_preserves_workload() {
         "flows": {"browse": {"name": "Browse", "steps": [{"transaction": {"name": "Recorded page", "steps": requests}}]}},
         "tests": {"smoke": {"duration": "30s", "profile": "local", "flows": [{"flow": "browse", "loops": 1}]}},
     });
-    let output = bt_codegen::emit(&source).unwrap();
+    let output = bt_codegen::emit(&bt_codegen::ir::decode(&source).unwrap()).unwrap();
     assert_eq!(output.matches("vu.get(").count(), 300);
     let folder = Folder::new();
     let path = folder.0.join("breaktest.config.ts");
@@ -68,7 +68,7 @@ fn inline_after_and_lifecycle_emit_structured_callbacks() {
         "teardown": [{"request": {"path": "/cleanup"}}],
         "steps": [{"request": {"path": "/", "after": [{"script": {"inline": r#"response.ok = false; response.message = "bad cart"; vars.set("cart", response.json().id);"#}}]}}],
     }}});
-    let output = bt_codegen::emit(&source).unwrap();
+    let output = bt_codegen::emit(&bt_codegen::ir::decode(&source).unwrap()).unwrap();
     assert!(output.contains("setup: async (vu)"));
     assert!(output.contains("teardown: async (vu)"));
     assert!(output.contains("after(received, sample)"));
@@ -81,7 +81,11 @@ fn inline_after_and_lifecycle_emit_structured_callbacks() {
 #[test]
 fn force_success_is_never_written_as_a_passing_hook() {
     let source = json!({"version": 3, "name": "X", "flows": {"x": {"steps": [{"request": {"path": "/", "after": [{"script": {"inline": "response.ok = true;"}}]}}]}}});
-    let emitted = bt_codegen::emit_project(&source, &Default::default()).unwrap();
+    let emitted = bt_codegen::emit_project(
+        &bt_codegen::ir::decode(&source).unwrap(),
+        &Default::default(),
+    )
+    .unwrap();
     // `sample.fail` cannot clear a failure: the script is a TODO with its code, not a hook.
     assert!(
         emitted
@@ -110,7 +114,7 @@ fn shaped_think_uses_native_seeded_sleep() {
         {"think": {"random": {"min": "1ms", "max": "2ms"}}},
         {"think": {"gaussian": {"min": "3ms", "max": "4ms"}}},
     ]}}});
-    let output = bt_codegen::emit(&source).unwrap();
+    let output = bt_codegen::emit(&bt_codegen::ir::decode(&source).unwrap()).unwrap();
     assert!(output.contains("await vu.sleep({ random"));
     assert!(output.contains("await vu.sleep({ gaussian"));
     assert!(!output.contains("Math.random"));
@@ -126,7 +130,7 @@ fn extracted_values_are_read_from_vu_vars_without_after() {
         {"request": {"path": "/login", "extract": {"csrf": {"regex": r"csrf=(\w+)"}, "session-id": {"from": "headers", "regex": r"sid=(\w+)"}}}},
         {"request": {"path": "/account/${csrf}", "headers": {"x-session": "${session-id}"}, "query": {"token": "${csrf}"}}},
     ]}}});
-    let output = bt_codegen::emit(&source).unwrap();
+    let output = bt_codegen::emit(&bt_codegen::ir::decode(&source).unwrap()).unwrap();
     assert!(!output.contains("after("), "{output}");
     assert!(!output.contains("state"), "{output}");
     assert!(
@@ -154,7 +158,7 @@ fn plans_with_scripts_keep_their_vars_through_a_shim_over_vu_vars() {
         {"script": {"inline": r#"vars.set("seen", "1");"#}},
         {"request": {"path": "/account/${csrf}"}},
     ]}}});
-    let output = bt_codegen::emit(&source).unwrap();
+    let output = bt_codegen::emit(&bt_codegen::ir::decode(&source).unwrap()).unwrap();
     // The script's `vars` reads and writes `vu.vars`; the flow reads `vu.vars` as anywhere else.
     assert!(
         output.contains("const vars = { get: (key: string): any => vu.vars[key], set: put, put,"),
@@ -188,7 +192,7 @@ fn the_studio_starter_project_is_what_the_emitter_writes_for_the_same_plan() {
         "tests": {"load": {"duration": "1m", "flows": [{"flow": "main", "loops": 1}]}},
     });
     assert_eq!(
-        bt_codegen::emit(&plan).unwrap(),
+        bt_codegen::emit(&bt_codegen::ir::decode(&plan).unwrap()).unwrap(),
         "import { defineProject, flow } from \"breaktest\";\n\nexport const main = flow({ name: \"Main\" }, async (vu) => {\n    await vu.get(\"/\");\n});\n\nexport default defineProject({\n    name: \"shop\",\n    profiles: { local: { default: true, http: { baseUrl: \"http://localhost\" } } },\n    tests: { load: { duration: \"1m\", flows: [{ flow: main, loops: 1 }] } },\n});\n"
     );
 }
@@ -210,7 +214,8 @@ fn a_flow_module_has_the_flow_and_what_it_uses_and_no_project() {
         "tests": {"load": {"duration": "1m", "flows": [{"flow": "recorded-shop", "loops": 1}]}},
     });
     // The project's `shop` is taken: the module's names are its own and need not avoid it.
-    let module = bt_codegen::flow_module(&source, "shop").unwrap();
+    let module =
+        bt_codegen::flow_module(&bt_codegen::ir::decode(&source).unwrap(), "shop").unwrap();
     assert!(module.starts_with("import { flow, type VU } from \"breaktest\";\n\n// Headers the recorded requests share.\nconst recordedCommon = { \"accept\": \"application/json\" };\n\nasync function login(vu: VU) {\n"), "{module}");
     assert!(module.contains("\nexport const shop = flow({ name: \"Recorded shop\" }, async (vu) => {\n    await login(vu);\n"), "{module}");
     assert!(
@@ -218,7 +223,7 @@ fn a_flow_module_has_the_flow_and_what_it_uses_and_no_project() {
         "{module}"
     );
     // Without shared transactions `VU` is not imported.
-    let plain = bt_codegen::flow_module(&json!({"version": 3, "name": "A", "flows": {"a": {"steps": [{"request": {"path": "/"}}]}}}), "a").unwrap();
+    let plain = bt_codegen::flow_module(&bt_codegen::ir::decode(&json!({"version": 3, "name": "A", "flows": {"a": {"steps": [{"request": {"path": "/"}}]}}})).unwrap(), "a").unwrap();
     assert!(
         plain.starts_with("import { flow } from \"breaktest\";\n"),
         "{plain}"
@@ -226,7 +231,7 @@ fn a_flow_module_has_the_flow_and_what_it_uses_and_no_project() {
     let mut two = source.clone();
     two["flows"]["other"] = json!({"steps": [{"request": {"path": "/x"}}]});
     assert!(
-        bt_codegen::flow_module(&two, "x").is_err(),
+        bt_codegen::flow_module(&bt_codegen::ir::decode(&two).unwrap(), "x").is_err(),
         "one flow per module"
     );
 

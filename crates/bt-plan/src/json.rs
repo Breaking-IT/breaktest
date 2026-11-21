@@ -4,7 +4,9 @@
 //! [`from_json`] is the loader for plan data that is not a file of a project: it decodes the
 //! data into the plan model and runs the same static checks a TypeScript project's resolved
 //! plan gets ([`crate::validate::validate`]). [`script_flow`] and [`flow_script`] build the
-//! one-script-step flow a TypeScript flow becomes, for tests that run flows without a project.
+//! flow a TypeScript flow becomes (its `"use flow"` script), for tests that run flows without a
+//! project. [`decode`] also reads the importers' plans into the import representation of
+//! `bt-codegen`, with the same messages.
 
 use crate::diag::Severity;
 use crate::load::Loaded;
@@ -35,10 +37,11 @@ pub fn from_json_text(path: &Path, text: &str) -> Loaded {
     loaded
 }
 
-/// Decodes plan data into the plan model, without the static checks: the error says which
-/// place in the data does not fit, for example `flows.main.steps[0].request: missing key
-/// \`url\``. For producers that build a plan as data and print it (the importers).
-pub fn decode(plan: &Value) -> Result<crate::model::Plan, String> {
+/// Decodes data as `T` (the plan model, or another model built on its types), without the
+/// static checks: the error says which place in the data does not fit, for example
+/// `profiles.local.http: unknown field \`cache\``. For producers that build a plan as data
+/// (the importers).
+pub fn decode<T: serde::de::DeserializeOwned>(plan: &Value) -> Result<T, String> {
     crate::load::decode_value(plan.clone()).map_err(|(path, message)| {
         if path.is_empty() {
             message
@@ -48,10 +51,10 @@ pub fn decode(plan: &Value) -> Result<crate::model::Plan, String> {
     })
 }
 
-/// The flow a TypeScript flow becomes in the plan: one `script` step running `source`.
-/// `source` is a flow script, for example from [`flow_script`].
+/// The flow a TypeScript flow becomes in the plan: its `script` is `source`, a flow script,
+/// for example from [`flow_script`].
 pub fn script_flow(source: &str) -> Value {
-    json!({ "steps": [{ "script": { "inline": source } }] })
+    json!({ "script": { "inline": source } })
 }
 
 /// A `"use flow"` script whose `main(vu)` runs `body`, as a TypeScript flow's code runs:
@@ -114,8 +117,8 @@ fn decoded(path: &Path, plan: Value) -> Loaded {
     loaded
 }
 
-/// The text a flow script starts with: the engine runs only flows that are one `script` step
-/// starting with it (what a TypeScript flow becomes, see [`script_flow`]).
+/// The text a flow's script starts with: the engine runs only scripts that start with it (what
+/// a TypeScript flow becomes, see [`script_flow`]).
 pub const FLOW_MARKER: &str = "\"use flow\"";
 
 fn not_json(path: &Path, error: &serde_json::Error) -> Loaded {

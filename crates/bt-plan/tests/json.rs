@@ -13,7 +13,7 @@ fn folder(name: &str) -> PathBuf {
     dir
 }
 
-/// A plan as a TypeScript project's configuration becomes: one flow of one script step.
+/// A plan as a TypeScript project's configuration becomes: one flow, a script.
 fn plan() -> Value {
     let mut main = bt_plan::json::script_flow(&bt_plan::json::flow_script("await vu.get('/');"));
     main["name"] = json!("Main");
@@ -42,10 +42,7 @@ fn a_plan_given_as_data_is_decoded_and_checked() {
     assert_eq!(errors(&loaded), Vec::<String>::new());
     let model = loaded.plan.as_ref().unwrap();
     assert_eq!(model.flows["main"].name.as_deref(), Some("Main"));
-    assert!(matches!(
-        &model.flows["main"].steps[0],
-        bt_plan::model::Step::Script(_)
-    ));
+    assert!(model.flows["main"].script.inline.is_some());
     // Files it names are found from its folder, as for any plan.
     assert!(
         loaded
@@ -73,7 +70,7 @@ fn a_plan_given_as_data_is_decoded_and_checked() {
 #[test]
 fn data_that_is_not_a_plan_says_where() {
     let mut wrong = plan();
-    wrong["flows"]["main"]["steps"][0]["script"]["inlined"] = json!("x");
+    wrong["flows"]["main"]["script"]["inlined"] = json!("x");
     let loaded = bt_plan::from_json(Path::new("/tmp/wrong.json"), &wrong);
     assert!(loaded.plan.is_none());
     let schema: Vec<_> = loaded
@@ -82,10 +79,10 @@ fn data_that_is_not_a_plan_says_where() {
         .filter(|d| d.code == "schema")
         .collect();
     assert_eq!(schema.len(), 1, "{:?}", loaded.diagnostics);
-    assert_eq!(schema[0].path, "flows.main.steps[0].script.inlined");
-    let error = bt_plan::json::decode(&wrong).unwrap_err();
+    assert_eq!(schema[0].path, "flows.main.script.inlined");
+    let error = bt_plan::json::decode::<bt_plan::model::Plan>(&wrong).unwrap_err();
     assert!(
-        error.starts_with("flows.main.steps[0].script.inlined: unknown key `inlined`"),
+        error.starts_with("flows.main.script.inlined: unknown key `inlined`"),
         "{error}"
     );
 

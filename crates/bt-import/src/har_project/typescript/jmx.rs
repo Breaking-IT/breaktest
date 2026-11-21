@@ -180,7 +180,7 @@ pub fn import_typescript_into(source: &Path, manifest: &Path) -> Result<(PathBuf
         script.file = relative;
     }
     let hints = crate::hints(&imported);
-    let emitted = bt_codegen::emit_project(&imported.plan, &hints)?;
+    let emitted = bt_codegen::emit_project(&bt_codegen::ir::decode(&imported.plan)?, &hints)?;
     imported.report.manual = emitted.manual;
     let generated = Config::read(&emitted.source)?;
     let generated_tests = generated.tests?;

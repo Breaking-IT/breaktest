@@ -61,55 +61,6 @@ pub enum CsvEnd {
     StopTest,
 }
 
-/// Increment a named variable each time this step runs.
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Counter {
-    /// Variable to assign when this step executes.
-    pub variable: String,
-    /// Initial value (default 1).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub start: Option<i64>,
-    /// Positive increment (default 1).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub step: Option<i64>,
-    /// Wrap to start after this inclusive maximum.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max: Option<i64>,
-    /// Independent sequence per virtual user (default true); false shares a sequence.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub per_user: Option<bool>,
-    /// Zero-padding pattern, for example `000`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub format: Option<String>,
-    /// Per user only: begin again at `start` in every iteration. JMeter: Counter "Reset
-    /// counter on each Thread Group Iteration".
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reset_each_iteration: Option<bool>,
-}
-
-/// Uniform random integer in the inclusive range, written to a variable.
-#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RandomVariable {
-    /// Variable to assign when this step executes.
-    pub variable: String,
-    /// Inclusive lower bound.
-    pub min: i64,
-    /// Inclusive upper bound.
-    pub max: i64,
-    /// Independent stream per user (default true); false shares one stream.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub per_user: Option<bool>,
-    /// Repeatable stream; shared stream assignment depends on scheduling.
-    /// Optional reproducible seed; independent from Java/JMeter random sequences.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub seed: Option<u64>,
-    /// Zero-padding pattern, for example `000`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub format: Option<String>,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum CsvOrder {

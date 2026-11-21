@@ -192,22 +192,22 @@ fn discard_still_allows_analysis_and_scoped_proxy_source_and_hosts_work() {
     assert!(b.heads.lock().unwrap()[0].starts_with("GET http://unresolvable.invalid/b HTTP/1.1"));
 }
 #[test]
-fn invalid_request_options_are_rejected_before_running() {
-    // Static checks of request data, as importers produce it.
+fn an_invalid_connection_limit_is_rejected_before_running() {
     let plan = plan_with(
         "http://localhost",
         json!({"maxConnectionsPerHost":0}),
-        json!({"onError":"continue","steps":[{"request":{"path":"/","sourceAddress":"invalid","proxy":{"url":"socks://localhost"}}}]}),
+        common::flow("await vu.get('/');"),
         1,
     );
     let loaded = bt_plan::from_json(std::path::Path::new("/tmp/wp1-invalid.json"), &plan);
-    for code in ["connection-limit", "address", "proxy"] {
-        assert!(
-            loaded.diagnostics.iter().any(|d| d.code == code),
-            "{:?}",
-            loaded.diagnostics
-        );
-    }
+    assert!(
+        loaded
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "connection-limit"),
+        "{:?}",
+        loaded.diagnostics
+    );
 }
 
 #[test]

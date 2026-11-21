@@ -230,12 +230,7 @@ fn runtime_scripts_share_module_initialization_and_preserve_inputs_and_source() 
         .unwrap()
         .flows
         .into_values()
-        .map(|f| {
-            let bt_plan::model::Step::Script(s) = &f.steps[0] else {
-                panic!()
-            };
-            s.inline.clone().unwrap()
-        })
+        .map(|f| f.script.inline.unwrap())
         .collect::<Vec<_>>();
     let runtime = format!(
         "(async()=>{{const calls=[];const vu={{get:async(path,opts,site)=>calls.push({{path,source:site.source}})}};for(const source of {}){{const main=new Function(source+';return main;')();await main(vu);}}process.stdout.write(JSON.stringify({{count:globalThis.__initCount,calls}}));}})().catch(e=>{{console.error(e);process.exit(1)}})",

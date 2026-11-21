@@ -1,16 +1,22 @@
 {
   "version": 3,
   "name": "Typo",
+  "profiles": {
+    "local": {
+      "default": true,
+      "http": {
+        "baseUrl": "https://example.com"
+      },
+      "headrs": {
+        "Accept": "*/*"
+      }
+    }
+  },
   "flows": {
     "main": {
-      "steps": [
-        {
-          "request": {
-            "url": "https://example.com/",
-            "methd": "GET"
-          }
-        }
-      ]
+      "script": {
+        "inline": "\"use flow\";\nasync function main(vu) {\n}\n"
+      }
     }
   }
 }

@@ -2,7 +2,7 @@
   import { deleteIn, getIn, setIn, type Json } from './form-value';
   import SchemaForm from './SchemaForm.svelte';
   import Dropdown from './Dropdown.svelte';
-  import {arrayItemSeed, schemaAt, schemaVariants, formVariants, formDefault, variantIndex, variantLabel, initialValue, fieldLabel, propertyLabel, fieldValue, editFormValue, addFormItem, renameFormKey, type FormSchema, type FormPath} from './form-schema';
+  import {arrayItemSeed, schemaAt, schemaVariants, formDefault, variantIndex, variantLabel, initialValue, fieldLabel, propertyLabel, fieldValue, editFormValue, addFormItem, renameFormKey, type FormSchema, type FormPath} from './form-schema';
   let {data, path, onEdit, definition, label = '', required = false, only, exclude = [], depth = 0, bare = false, inDetails = false, inherited}: {inherited?:any; data:Json; path:FormPath; onEdit:(data:Json)=>void; definition?:FormSchema; label?:string; required?:boolean; only?:string[]; exclude?:string[]; depth?:number; bare?:boolean; inDetails?:boolean} = $props();
   const spec = $derived(definition ?? schemaAt(path));
   // The value at `path`; an extractor's old spellings (`match`, `source`) show as the new ones.
@@ -13,7 +13,7 @@
     if(path.at(-1)==='from'){const old=getIn(data,[...path.slice(0,-1),'source']);return old==='responseHeaders'?'headers':old;}
     return found;
   });
-  const variants = $derived(formVariants(spec, path, plain));
+  const variants = $derived(schemaVariants(spec));
   const index = $derived(variantIndex(spec, plain, variants));
   const active = $derived(variants[index] ?? {});
   // A value this field takes when it is not set: what a profile gives a flow's override, else the
@@ -96,9 +96,9 @@
     {#each fields as [key, child] (key)}
       {@const childObject = schemaVariants(child).some(v => v.properties || ['object','array'].includes(v.type))}
       {#if childObject}
-        <details open={expanded[key] ?? (plain?.[key] !== undefined && !['steps','setup','teardown'].includes(key))} ontoggle={e=>expanded[key]=e.currentTarget.open}>
+        <details open={expanded[key] ?? (plain?.[key] !== undefined && !['setup','teardown'].includes(key))} ontoggle={e=>expanded[key]=e.currentTarget.open}>
           <summary>{propertyLabel(key, child)}{#if plain?.[key] !== undefined}<span class="configured">configured</span>{/if}</summary>
-          {#if expanded[key] ?? (plain?.[key] !== undefined && !['steps','setup','teardown'].includes(key))}
+          {#if expanded[key] ?? (plain?.[key] !== undefined && !['setup','teardown'].includes(key))}
           <SchemaForm {data} path={[...path,key]} {onEdit} definition={child} label={propertyLabel(key, child)} required={(active.required ?? []).includes(key)} depth={depth+1} inDetails/>
           {/if}
         </details>
@@ -115,13 +115,13 @@
       {/if}
     {/each}
     {#if dynamic}<button class="ghost add" onclick={addKey}>+ Add {label || 'variable'}</button>{/if}
-    {#if !fields.length && !dynamic}<p class="hint">No settings. Add child steps from the outline.</p>{/if}
+    {#if !fields.length && !dynamic}<p class="hint">No settings.</p>{/if}
   {:else if array}
     {#each (Array.isArray(plain) ? plain : []) as item, i (i)}
       {#if scalarOf(active.items ?? {}, item)}
         <div class="map-row list"><SchemaForm {data} path={[...path,i]} {onEdit} definition={active.items ?? {}} label={`${label} ${i+1}`} required depth={depth+1} bare/><button class="ghost remove" aria-label={`Remove item ${i+1}`} title="Remove" onclick={()=>act(()=>editFormValue(data,[...path,i],undefined,true))}>✕</button></div>
       {:else}
-      <details open={itemsExpanded[i] ?? false} ontoggle={e=>itemsExpanded[i]=e.currentTarget.open}><summary>{label || 'Item'} {i + 1}{#if item && typeof item === 'object'} — {Object.keys(item).filter(k=>k !== 'steps').join(', ')}{:else if item !== undefined} — {String(item)}{/if}</summary>
+      <details open={itemsExpanded[i] ?? false} ontoggle={e=>itemsExpanded[i]=e.currentTarget.open}><summary>{label || 'Item'} {i + 1}{#if item && typeof item === 'object'} — {Object.keys(item).join(', ')}{:else if item !== undefined} — {String(item)}{/if}</summary>
         {#if itemsExpanded[i]}
         <SchemaForm {data} path={[...path,i]} {onEdit} definition={active.items ?? {}} label={`${label} ${i+1}`} required depth={depth+1} inDetails/>
         <button class="ghost" onclick={()=>act(()=>editFormValue(data,[...path,i],undefined,true))}>Remove item {i+1}</button>

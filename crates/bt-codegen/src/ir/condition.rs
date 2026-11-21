@@ -1,4 +1,6 @@
-//! Conservative native condition grammar. Anything outside it remains JavaScript.
+//! The condition grammar of the import representation: what the JMX converter writes for an
+//! If or While Controller, and the emitter turns into a TypeScript expression. Anything outside
+//! it remains JavaScript.
 #[derive(Debug, Clone)]
 pub enum Expr {
     Or(Box<Expr>, Box<Expr>),
@@ -74,7 +76,7 @@ fn operand(s: &str) -> Option<String> {
     }
     if s.starts_with("${")
         && s.ends_with('}')
-        && matches!(crate::template::parse(s).as_deref(), Ok([_]))
+        && matches!(bt_plan::template::parse(s).as_deref(), Ok([_]))
     {
         return Some(s.into());
     }
@@ -117,18 +119,11 @@ fn parse_inner(s: &str, depth: usize) -> Option<Expr> {
     }
     if let Some(name) = s.strip_prefix("defined(").and_then(|s| s.strip_suffix(')')) {
         let name = name.trim().trim_matches(['\'', '"']);
-        if crate::template::is_name(name) {
+        if bt_plan::template::is_name(name) {
             return Some(Expr::Bool(format!("${{defined({name})}}")));
         }
     }
     Some(Expr::Bool(operand(s)?))
-}
-pub fn texts(expr: &Expr) -> Vec<&str> {
-    match expr {
-        Expr::And(a, b) | Expr::Or(a, b) => texts(a).into_iter().chain(texts(b)).collect(),
-        Expr::Compare(a, _, b, _) => vec![a, b],
-        Expr::Bool(a) => vec![a],
-    }
 }
 #[cfg(test)]
 mod tests {

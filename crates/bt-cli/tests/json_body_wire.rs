@@ -179,8 +179,8 @@ fn a_json_body_sends_the_bytes_and_headers_of_the_text_body_it_replaces() {
         "{new_plan:#}"
     );
     let (new_ts, old_ts) = (
-        bt_codegen::emit(&new_plan).unwrap(),
-        bt_codegen::emit(&old_plan).unwrap(),
+        bt_codegen::emit(&bt_codegen::ir::decode(&new_plan).unwrap()).unwrap(),
+        bt_codegen::emit(&bt_codegen::ir::decode(&old_plan).unwrap()).unwrap(),
     );
     assert!(
         new_ts.matches("json: ").count() == 4 && !old_ts.contains("json: "),

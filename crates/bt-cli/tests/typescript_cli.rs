@@ -217,7 +217,7 @@ fn emitted_legacy_after_fails_same_native_request() {
         }}]}},
         "tests": {"smoke": {"duration": "3s", "profile": "local", "flows": [{"flow": "main", "loops": 1}]}},
     });
-    let source = bt_codegen::emit(&plan).unwrap();
+    let source = bt_codegen::emit(&bt_codegen::ir::decode(&plan).unwrap()).unwrap();
     f.write("breaktest.config.ts", &source);
     let output = f.bt(&["--format", "json", "validate", ".", "--test", "smoke"]);
     assert!(!output.status.success());
@@ -297,7 +297,10 @@ fn emitted_variables_and_inline_scripts_preserve_native_values() {
         ]}},
         "tests": {"smoke": {"duration": "3s", "profile": "local", "flows": [{"flow": "main", "loops": 1}]}},
     });
-    f.write("breaktest.config.ts", &bt_codegen::emit(&plan).unwrap());
+    f.write(
+        "breaktest.config.ts",
+        &bt_codegen::emit(&bt_codegen::ir::decode(&plan).unwrap()).unwrap(),
+    );
     let output = f.bt(&["--format", "json", "validate", ".", "--test", "smoke"]);
     assert!(
         output.status.success(),

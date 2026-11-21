@@ -1,16 +1,6 @@
+mod common;
 use bt_import::curl;
 use serde_json::{Map, Value, json};
-use std::path::Path;
-
-fn errors(plan: &Value, dir: &Path) -> Vec<String> {
-    let loaded = bt_plan::from_json(&dir.join("plan.json"), plan);
-    loaded
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == bt_plan::Severity::Error)
-        .map(|d| format!("{d}"))
-        .collect()
-}
 
 /// The requests of the converted plan, in order.
 fn requests(plan: &Value) -> Vec<&Map<String, Value>> {
@@ -58,7 +48,7 @@ fn a_browser_copy_becomes_a_valid_plan() {
   --compressed"#;
     let converted = curl::convert(command, &dir, "Order").unwrap();
     let plan = &converted.plan;
-    assert_eq!(errors(plan, &dir), Vec::<String>::new(), "{plan:#}");
+    assert_eq!(common::problems(plan), Vec::<String>::new(), "{plan:#}");
     assert_eq!(converted.requests, 1);
     let request = requests(plan)[0];
     assert_eq!(request["method"], "POST");
@@ -104,7 +94,7 @@ fn data_options_form_encode_and_join_as_curl_does() {
     std::fs::write(dir.join("payload.txt"), "line1\nline2").unwrap();
     let converted = curl::convert("curl -d a=1 --data-urlencode 'b=x y&z' --data-urlencode =solo -d @payload.txt http://localhost:8080/form", &dir, "Form").unwrap();
     let plan = &converted.plan;
-    assert_eq!(errors(plan, &dir), Vec::<String>::new(), "{plan:#}");
+    assert_eq!(common::problems(plan), Vec::<String>::new(), "{plan:#}");
     let form = &requests(plan)[0]["body"]["form"];
     assert_eq!(form["b"], "x y&z", "{plan:#}");
     assert!(
@@ -150,7 +140,7 @@ fn multipart_forms_upload_files() {
         std::fs::create_dir_all(plan_dir.join(path).parent().unwrap()).unwrap();
         std::fs::write(plan_dir.join(path), bytes).unwrap();
     }
-    assert_eq!(errors(plan, &plan_dir), Vec::<String>::new(), "{plan:#}");
+    assert_eq!(common::problems(plan), Vec::<String>::new(), "{plan:#}");
     let multipart = &requests(plan)[0]["body"]["multipart"];
     assert!(
         multipart["fields"]["title"] == "Holiday" && multipart["fields"]["note"] == "PIXELS",
@@ -207,12 +197,7 @@ fn connection_options_become_profile_settings() {
         "{:?}",
         converted.notes
     );
-    // The certificate files do not exist here; everything else checks clean.
-    let other: Vec<_> = errors(plan, &dir)
-        .into_iter()
-        .filter(|e| !e.contains("client."))
-        .collect();
-    assert_eq!(other, Vec::<String>::new(), "{plan:#}");
+    assert_eq!(common::problems(plan), Vec::<String>::new(), "{plan:#}");
 }
 
 #[test]
@@ -242,7 +227,7 @@ fn several_commands_make_several_requests_and_others_are_reported() {
         converted.notes
     );
     assert_eq!(
-        errors(&converted.plan, &dir),
+        common::problems(&converted.plan),
         Vec::<String>::new(),
         "{:#}",
         converted.plan

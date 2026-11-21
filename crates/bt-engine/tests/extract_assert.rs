@@ -162,29 +162,6 @@ fn failed_with(summary: &Summary, name: &str, needle: &str) {
     );
 }
 
-/// Messages the static checks give for the plan data of a flow with one request.
-fn check(request: serde_json::Value) -> Vec<String> {
-    let plan =
-        json!({"version": 3, "name": "Bad", "flows": {"main": {"steps": [{"request": request}]}}});
-    bt_plan::from_json(std::path::Path::new("/tmp/bt-wp4-check/plan.json"), &plan)
-        .diagnostics
-        .iter()
-        .map(|d| d.to_string())
-        .collect()
-}
-
-fn reports(extra: serde_json::Value, needle: &str) {
-    let mut request = json!({"url": "http://localhost/x"});
-    for (key, value) in extra.as_object().unwrap() {
-        request[key] = value.clone();
-    }
-    let messages = check(request);
-    assert!(
-        messages.iter().any(|m| m.contains(needle)),
-        "expected `{needle}` in {messages:?}"
-    );
-}
-
 #[test]
 fn extract_sources() {
     let summary = run(r#"
@@ -561,105 +538,6 @@ fn assertions_fail_with_clear_messages() {
         "Json",
         "`$.items[0].id` is `a`, which `not` excludes",
     );
-}
-
-/// Static checks of native request data, as importers produce and check it.
-#[test]
-fn check_reports_wrong_use() {
-    reports(
-        json!({"extract": {"a": {"regex": "x", "source": "body"}}}),
-        "unknown key `source`",
-    );
-    reports(
-        json!({"extract": {"a": {"jsonpath": "$.x", "from": "status"}}}),
-        "`jsonpath` reads a document",
-    );
-    reports(
-        json!({"extract": {"a": {"header": "X", "from": "headers"}}}),
-        "`header` reads a response header by name",
-    );
-    reports(
-        json!({"extract": {"a": {"regex": "x", "required": true, "default": ""}}}),
-        "never fails",
-    );
-    reports(
-        json!({"extract": {"a": {"regex": "x", "compat": "jmeterNames"}}}),
-        "add `which: all`",
-    );
-    reports(
-        json!({"extract": {"a": {"regex": "x", "fragment": true}}}),
-        "`fragment` applies to `xpath` only",
-    );
-    reports(
-        json!({"extract": {"a": {"xpath": "//a", "namespaces": {"a:b": "urn:x"}}}}),
-        "is not a namespace prefix",
-    );
-    reports(
-        json!({"extract": {"a": {"jsonpath": "$.a", "template": "$1$"}}}),
-        "add `regex` or drop `template`",
-    );
-    reports(
-        json!({"extract": {"a": {"regex": "(x)", "template": "x"}}}),
-        "names no group",
-    );
-    reports(
-        json!({"extract": {"a": {"regex": "x", "which": "last"}}}),
-        "`which` is `first`, `random`, `all`",
-    );
-    reports(
-        json!({"extract": {"a": {"from": {"variable": "1bad"}}}}),
-        "is not a variable name",
-    );
-    reports(json!({"extract": {"a": {}}}), "or `from` alone");
-    reports(
-        json!({"extract": {"a": {"regex": "(unclosed"}}}),
-        "not a valid regular expression",
-    );
-    reports(
-        json!({"assert": [{"status": "6xx"}]}),
-        "is not a status code or a class",
-    );
-    reports(
-        json!({"assert": [{"status": 999}]}),
-        "999 is not an HTTP status code",
-    );
-    reports(
-        json!({"assert": [{"in": "headers", "status": 200}]}),
-        "`in` chooses the text",
-    );
-    reports(
-        json!({"assert": [{"jsonpath": "$.a", "in": "status"}]}),
-        "`jsonpath` reads JSON",
-    );
-    reports(
-        json!({"assert": [{"header": {"name": "Bad Name"}}]}),
-        "is not a header name",
-    );
-    reports(
-        json!({"assert": [{"header": {"name": "X", "contains": "a", "equals": "b"}}]}),
-        "takes one of `contains`, `equals` or `regex`",
-    );
-    reports(
-        json!({"assert": [{"size": {"min": "2MB", "max": "1KB"}}]}),
-        "is larger than `max`",
-    );
-    reports(
-        json!({"assert": [{"size": {"max": "2 parsecs"}}]}),
-        "is not a size",
-    );
-    reports(
-        json!({"assert": [{"size": {}}]}),
-        "`size` needs `min`, `max`",
-    );
-    reports(
-        json!({"assert": [{"duration": {}}]}),
-        "`duration` needs `max`",
-    );
-    reports(
-        json!({"assert": [{"not": {"not": {"status": 200}}}]}),
-        "`not` inside `not`",
-    );
-    reports(json!({"assert": [{"not": {}}]}), "`not` needs a check");
 }
 
 /// Extractors run before assertions; `\<` is a literal `<` as in Java; `which: all` keeps a

@@ -1,5 +1,6 @@
 //! WP7: one hand-written JMX per converter in `fixtures/`. Each plan must pass `bt check`,
 //! and the test pins what the JMeter elements became.
+mod common;
 
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -13,8 +14,6 @@ fn fixture(name: &str) -> PathBuf {
 /// Imports a fixture, checks the plan (with the files it names beside it) and returns it as
 /// data with the report.
 fn import(name: &str) -> (Value, bt_import::Imported) {
-    let out = std::env::temp_dir().join(format!("bt-wp7-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&out);
     let source = fixture(name);
     let stem = source.file_stem().unwrap().to_string_lossy().into_owned();
     let imported = bt_import::convert(
@@ -22,26 +21,8 @@ fn import(name: &str) -> (Value, bt_import::Imported) {
         source.parent(),
         &stem,
     );
-    for (relative, bytes) in &imported.files {
-        let path = out.join(relative);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, bytes).unwrap();
-    }
-    let loaded = bt_plan::from_json(&out.join("plan.json"), &imported.plan);
-    let errors: Vec<String> = loaded
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == bt_plan::Severity::Error)
-        .map(|d| d.to_string())
-        .collect();
-    assert!(
-        errors.is_empty(),
-        "{}\n{:#}",
-        errors.join("\n"),
-        imported.plan
-    );
+    common::imported(&imported.plan);
     let plan = imported.plan.clone();
-    let _ = std::fs::remove_dir_all(&out);
     (plan, imported)
 }
 

@@ -267,9 +267,8 @@ fn the_proxy_records_http1_and_intercepted_http2_into_transactions() {
             .contains("\"_csrf\":\"${spring_csrf_token}\""),
         "{plan:#}"
     );
-    let dir = temp("plan");
-    let loaded = bt_plan::from_json(&dir.join("plan.json"), plan);
-    assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
+    // It reads as the import representation and prints, as `bt record` does with it.
+    bt_codegen::emit(&bt_codegen::ir::decode(plan).unwrap()).unwrap();
 
     let mut next = proxy::ProxyOptions::new(0);
     next.ca_dir = ca_dir;
@@ -420,7 +419,7 @@ fn sse_proxy_forwards_and_records_events_while_the_origin_is_still_open() {
     assert_eq!(events[1]["event"], "message");
     assert_eq!(events[1]["id"], "7");
     let converted = har::convert(&har::parse(&text).unwrap(), &har::Options::default());
-    let ts = bt_codegen::emit(&converted.plan).unwrap();
+    let ts = bt_codegen::emit(&bt_codegen::ir::decode(&converted.plan).unwrap()).unwrap();
     assert!(ts.contains("vu.sseConnect(") && ts.contains("vu.sseClose("));
     assert!(ts.contains("new Uint8Array([255,0])"), "{ts}");
     assert_eq!(ts.matches("vu.sseReceive(").count(), 2);

@@ -316,7 +316,7 @@ crates/bt-plan           project loader: TypeScript parsing and checks, resolved
 crates/bt-engine         the load engine: compiler, HTTP client, flow runtime, runner, results
 crates/bt-writer-db      BreakTest DB writer (`breaktest-db-v1`)
 crates/bt-writer-csv     streaming CSV request and transaction results
-crates/bt-codegen        TypeScript output: the plan emitter, editing breaktest.config.ts, the starter project
+crates/bt-codegen        TypeScript output: the import representation and its emitter, editing breaktest.config.ts, the starter project
 crates/bt-import         every conversion: HAR, curl, correlation, the store of recordings, JMX, k6
 crates/bt-recorder       the recording proxy and its certificate authority (bt record)
 crates/bt-agent          agent server (MCP) and guide for the chat and `bt mcp`

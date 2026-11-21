@@ -7,7 +7,7 @@ use super::*;
 pub(super) fn condition(raw: &str) -> (String, bool) {
     let native = text(raw.trim());
     if bt_plan::template::call_problems(&native).is_empty()
-        && bt_plan::condition::parse(&native).is_some()
+        && bt_codegen::ir::condition::parse(&native).is_some()
     {
         return (native, false);
     }
@@ -142,7 +142,7 @@ fn structured_condition(element: &Element, prefix: &str) -> Option<(String, bool
     };
     if native.iter().all(Option::is_some) {
         let expression = wrap(native.into_iter().flatten().collect());
-        if bt_plan::condition::parse(&expression).is_some() {
+        if bt_codegen::ir::condition::parse(&expression).is_some() {
             return Some((expression, false));
         }
     }
@@ -295,7 +295,7 @@ fn groovy_condition(raw: &str) -> Option<String> {
     }
     let native = text(&expression);
     (bt_plan::template::call_problems(&native).is_empty()
-        && bt_plan::condition::parse(&native).is_some())
+        && bt_codegen::ir::condition::parse(&native).is_some())
     .then_some(native)
 }
 

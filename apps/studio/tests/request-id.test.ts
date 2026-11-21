@@ -39,7 +39,7 @@ test("TypeScript: the outline node's rec is filled from id", () => {
 });
 
 test("TypeScript: the form shows id as a field, in the recorder's place", () => {
-  const fields = (label: string) => { const m = formModel(TS, pick(TS, label))!; return (m.data as any).flows.flow.steps[0].request; };
+  const fields = (label: string) => { const m = formModel(TS, pick(TS, label))!; return (m.data as any).request; };
   assert.equal(fields("New").id, "api-new");
 });
 

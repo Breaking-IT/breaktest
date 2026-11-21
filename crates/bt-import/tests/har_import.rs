@@ -1,3 +1,4 @@
+mod common;
 use bt_import::har::{self, Delay, Options, Uploads};
 use serde_json::{Map, Value, json};
 
@@ -60,23 +61,6 @@ fn recording() -> String {
     .to_string()
 }
 
-/// The errors the checker finds in a converted plan, with its files beside it.
-fn check(plan: &Value, files: &[(String, Vec<u8>)]) -> Vec<String> {
-    let text = plan.to_string();
-    let dir = std::env::temp_dir().join(format!("bt-har-{}-{}", std::process::id(), text.len()));
-    std::fs::create_dir_all(dir.join("files")).unwrap();
-    for (path, bytes) in files {
-        std::fs::write(dir.join(path), bytes).unwrap();
-    }
-    let loaded = bt_plan::from_json(&dir.join("plan.json"), plan);
-    loaded
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == bt_plan::Severity::Error)
-        .map(|d| format!("{d}"))
-        .collect()
-}
-
 /// Every request of the recorded flow, in order, through transactions and parallel steps.
 fn requests(plan: &Value) -> Vec<&Map<String, Value>> {
     fn walk<'a>(steps: &'a Value, out: &mut Vec<&'a Map<String, Value>>) {
@@ -131,13 +115,9 @@ fn a_recording_becomes_a_valid_plan() {
         },
     );
     let plan = &converted.plan;
-    assert_eq!(
-        check(plan, &converted.files),
-        Vec::<String>::new(),
-        "{plan:#}"
-    );
+    assert_eq!(common::problems(plan), Vec::<String>::new(), "{plan:#}");
     let text = plan.to_string();
-    let emitted = bt_codegen::emit(plan).unwrap();
+    let emitted = bt_codegen::emit(&bt_codegen::ir::decode(plan).unwrap()).unwrap();
     assert_eq!(emitted.matches("await vu.wsClose(").count(), 1);
     assert!(emitted.rfind("await vu.wsClose(").unwrap() > emitted.rfind("await vu.post(").unwrap());
 
@@ -200,15 +180,14 @@ fn a_recording_becomes_a_valid_plan() {
         plan["tests"],
         json!({"recorded": {"duration": "1h", "flows": [{"flow": "recorded", "loops": 1}]}})
     );
-    let loaded = bt_plan::from_json(std::path::Path::new("/tmp/har-timing.json"), plan);
-    let model = loaded.plan.clone().unwrap();
+    let model = common::imported(plan);
     // A request is named after its path, so no name is written; each carries the id of its
     // recorded exchange, and the ids lead back to the entries of the recording.
     fn model_requests<'a>(
-        steps: &'a [bt_plan::model::Step],
+        steps: &'a [bt_codegen::ir::Step],
         out: &mut Vec<&'a bt_plan::model::Request>,
     ) {
-        use bt_plan::model::Step;
+        use bt_codegen::ir::Step;
         for step in steps {
             match step {
                 Step::Request(r) => out.push(r),
@@ -321,7 +300,11 @@ fn a_recording_becomes_a_valid_plan() {
     // the ids in use are read from the plan and handed to the conversion.
     let project_dir = tempfile::tempdir().unwrap();
     let config = project_dir.path().join("breaktest.config.ts");
-    std::fs::write(&config, bt_codegen::emit(plan).unwrap()).unwrap();
+    std::fs::write(
+        &config,
+        bt_codegen::emit(&bt_codegen::ir::decode(plan).unwrap()).unwrap(),
+    )
+    .unwrap();
     let uses = bt_plan::typescript::prepare(&config)
         .unwrap()
         .recording_uses();
@@ -370,8 +353,8 @@ fn a_recording_becomes_a_valid_plan() {
             .collect::<Vec<_>>()
     );
     let steps = &model.flows["recorded"].steps;
-    assert!(matches!(&steps[0], bt_plan::model::Step::Transaction(t) if t.delay.is_none()));
-    assert!(matches!(&steps[1], bt_plan::model::Step::Transaction(t) if t.delay.is_some()));
+    assert!(matches!(&steps[0], bt_codegen::ir::Step::Transaction(t) if t.delay.is_none()));
+    assert!(matches!(&steps[1], bt_codegen::ir::Step::Transaction(t) if t.delay.is_some()));
     // The redirect target starts on its own; the two overlapping requests are parallel.
     assert_eq!(text.matches("\"parallel\"").count(), 1, "{plan:#}");
     // Shared headers become explicitly applied groups, names in lowercase; Host, Cookie and
@@ -498,7 +481,7 @@ fn options_change_hosts_names_pauses_and_uploads() {
         transactions(&gaussian.plan)[1]["delay"],
         json!({"gaussian": {"min": "1000ms", "max": "3000ms"}})
     );
-    assert_eq!(check(&gaussian.plan, &gaussian.files), Vec::<String>::new());
+    assert_eq!(common::problems(&gaussian.plan), Vec::<String>::new());
 }
 
 fn think_plan(delay: Delay, names: Option<har::ThinkVariables>) -> har::Converted {
@@ -549,16 +532,11 @@ fn think_time_variables_replace_the_numbers_and_are_defined_in_the_profile() {
             ("thinkMax".to_owned(), "25s".to_owned())
         ]
     );
-    assert_eq!(check(&random.plan, &random.files), Vec::<String>::new());
+    assert_eq!(common::problems(&random.plan), Vec::<String>::new());
     // Decoded: the template form of a random delay.
-    let plan = bt_plan::from_json(
-        &std::env::temp_dir().join("think-random.json"),
-        &random.plan,
-    )
-    .plan
-    .unwrap();
+    let plan = common::imported(&random.plan);
     assert!(
-        matches!(&plan.flows["recorded"].steps[1], bt_plan::model::Step::Transaction(t) if matches!(&t.delay, Some(bt_plan::model::Think::Dynamic(bt_plan::model::DynamicDelay::Random(_)))))
+        matches!(&plan.flows["recorded"].steps[1], bt_codegen::ir::Step::Transaction(t) if matches!(&t.delay, Some(bt_plan::model::Think::Dynamic(bt_plan::model::DynamicDelay::Random(_)))))
     );
 
     let gaussian = think_plan(
@@ -580,12 +558,12 @@ fn think_time_variables_replace_the_numbers_and_are_defined_in_the_profile() {
         profile_variables(&gaussian.plan),
         json!({"pause.short": "1500ms", "pause_long": "4s"})
     );
-    assert_eq!(check(&gaussian.plan, &gaussian.files), Vec::<String>::new());
+    assert_eq!(common::problems(&gaussian.plan), Vec::<String>::new());
 
     let fixed = think_plan(Delay::Fixed { ms: 2000 }, Some(Default::default()));
     assert_eq!(delay(&fixed), json!("${thinkTime}"));
     assert_eq!(profile_variables(&fixed.plan), json!({"thinkTime": "2s"}));
-    assert_eq!(check(&fixed.plan, &fixed.files), Vec::<String>::new());
+    assert_eq!(common::problems(&fixed.plan), Vec::<String>::new());
     let custom = think_plan(
         Delay::Fixed { ms: 750 },
         Some(har::ThinkVariables {
@@ -825,7 +803,7 @@ fn recorder_markers_decide_the_transactions() {
 
 #[test]
 fn header_groups_preserve_each_recorded_request_including_preflights() {
-    use bt_plan::model::Step;
+    use bt_codegen::ir::Step;
     let mut entries = Vec::new();
     for (i, method) in ["GET", "GET", "POST", "POST", "OPTIONS"].iter().enumerate() {
         let mut headers = vec![json!({"name":"User-Agent","value":"Browser"})];
@@ -846,12 +824,7 @@ fn header_groups_preserve_each_recorded_request_including_preflights() {
     }
     let recording = json!({"log":{"entries":entries}}).to_string();
     let converted = har::convert(&har::parse(&recording).unwrap(), &Options::default());
-    let loaded = bt_plan::from_json(
-        std::path::Path::new("/tmp/header-groups.json"),
-        &converted.plan,
-    );
-    assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
-    let plan = loaded.plan.unwrap();
+    let plan = common::imported(&converted.plan);
     assert!(plan.profiles["recorded"].headers.is_empty());
     // What every request sends is one set; the rest is the requests' own.
     assert_eq!(
@@ -1020,7 +993,7 @@ fn sec_headers_are_kept_unless_switched_off() {
         "{:#}",
         dropped.plan
     );
-    assert_eq!(check(&dropped.plan, &dropped.files), Vec::<String>::new());
+    assert_eq!(common::problems(&dropped.plan), Vec::<String>::new());
     // The option arrives from the wizard as `includeSecHeaders`, and is on when absent.
     let from_wizard: Options = serde_json::from_value(json!({"includeSecHeaders": false})).unwrap();
     assert!(!from_wizard.include_sec_headers);
@@ -1160,7 +1133,7 @@ fn websocket_trail_preserves_both_directions_and_replays_client_actions_in_order
             .iter()
             .any(|note| note.contains("incomplete"))
     );
-    let source = bt_codegen::emit(&converted.plan).unwrap();
+    let source = bt_codegen::emit(&bt_codegen::ir::decode(&converted.plan).unwrap()).unwrap();
     let actions: Vec<_> = source
         .lines()
         .filter_map(|line| line.trim().strip_prefix("await vu."))
@@ -1205,7 +1178,7 @@ fn websocket_trail_preserves_both_directions_and_replays_client_actions_in_order
             ..Options::default()
         },
     );
-    let source = bt_codegen::emit(&converted.plan).unwrap();
+    let source = bt_codegen::emit(&bt_codegen::ir::decode(&converted.plan).unwrap()).unwrap();
     assert_eq!(
         source.matches("await vu.sleep(\"30ms\");").count(),
         1,
