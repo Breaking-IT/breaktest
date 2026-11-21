@@ -84,7 +84,7 @@ fn requests(plan: &Value) -> Vec<&Map<String, Value>> {
 
 /// The transactions of the recorded flow.
 fn transactions(plan: &Value) -> Vec<&Value> {
-    plan["flows"]["recorded"]["steps"].as_array().unwrap().iter().map(|step| &step["transaction"]).collect()
+    plan["flows"]["recorded"]["steps"].as_array().unwrap().iter().filter_map(|step| step.get("transaction")).collect()
 }
 
 #[test]
@@ -104,10 +104,13 @@ fn a_recording_becomes_a_valid_plan() {
     let plan = &converted.plan;
     assert_eq!(check(plan, &converted.files), Vec::<String>::new(), "{plan:#}");
     let text = plan.to_string();
+    let emitted = bt_recorder::typescript::emit(plan).unwrap();
+    assert_eq!(emitted.matches("await vu.wsClose(").count(), 1);
+    assert!(emitted.rfind("await vu.wsClose(").unwrap() > emitted.rfind("await vu.post(").unwrap());
 
-    // Cached and WebSocket entries are left out and said so; the rest is kept.
-    assert_eq!((converted.requests, converted.transactions), (8, 2), "{plan:#}");
-    assert_eq!(converted.notes.len(), 2, "{:?}", converted.notes);
+    // The WebSocket handshake is retained. The cached request is omitted.
+    assert_eq!((converted.requests, converted.transactions), (9, 2), "{plan:#}");
+    assert_eq!(converted.notes.len(), 1, "{:?}", converted.notes);
     // Two transactions, split by the ten-second gap, with the recorded pause spread by 50%.
     let transactions = transactions(plan);
     assert_eq!(transactions.iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(), ["01_Transaction", "02_Transaction"]);
@@ -154,8 +157,9 @@ fn a_recording_becomes_a_valid_plan() {
     assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), 8, "{ids:?}");
     // Readable: made from the request, `/` is `home`, a taken id gets `-2`.
     assert_eq!(ids, ["home", "home-2", "api-products", "app", "post-login", "api-missing", "post-upload", "post-api-orders"]);
-    assert_eq!(converted.recorded.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ids);
-    for ((_, index), request) in converted.recorded.iter().zip(&decoded) {
+    let http_recordings: Vec<_> = converted.recorded.iter().filter(|(_, i)| har.entries[*i].websocket.is_none()).collect();
+    assert_eq!(http_recordings.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ids);
+    for ((_, index), request) in http_recordings.into_iter().zip(&decoded) {
         let recorded = &har.entries.iter().find(|e| e.index == *index).expect("entry").url;
         let path = request.path.as_deref().or(request.url.as_deref()).unwrap();
         assert!(recorded.contains(path.split('?').next().unwrap()), "{recorded} is not {path}");
@@ -164,12 +168,17 @@ fn a_recording_becomes_a_valid_plan() {
     assert_eq!(har::convert(&har, &Options { name: "Again".into(), ..Options::default() }).recorded, converted.recorded);
     // Imported once more into the plan that already holds these requests, every id is new:
     // the ids in use are read from the plan and handed to the conversion.
-    let in_use = loaded.rec_ids();
-    assert_eq!(in_use, ids.iter().map(|id| id.to_string()).collect());
+    let project_dir = tempfile::tempdir().unwrap();
+    let config = project_dir.path().join("breaktest.config.ts");
+    std::fs::write(&config, bt_recorder::typescript::emit(plan).unwrap()).unwrap();
+    let uses = bt_plan::typescript::prepare(&config).unwrap().recording_uses();
+    assert!(uses.certain());
+    let in_use: std::collections::BTreeSet<_> = uses.ids.into_iter().collect();
+    assert_eq!(in_use, converted.recorded.iter().map(|(id, _)| id.clone()).collect());
     let again = har::convert(&har, &Options { used_ids: in_use.clone(), ..Options::default() });
-    assert_eq!(again.recorded.len(), 8);
+    assert_eq!(again.recorded.len(), 9);
     assert!(again.recorded.iter().all(|(id, _)| !in_use.contains(id)), "{:?}", again.recorded);
-    assert_eq!(again.recorded.iter().map(|(id, _)| id).collect::<std::collections::HashSet<_>>().len(), 8);
+    assert_eq!(again.recorded.iter().map(|(id, _)| id).collect::<std::collections::HashSet<_>>().len(), 9);
     assert_eq!(again.recorded.iter().map(|(_, index)| index).collect::<Vec<_>>(), converted.recorded.iter().map(|(_, index)| index).collect::<Vec<_>>());
     let steps = &model.flows["recorded"].steps;
     assert!(matches!(&steps[0], bt_plan::model::Step::Transaction(t) if t.delay.is_none()));
@@ -421,4 +430,84 @@ fn ids_are_readable_unique_and_stable() {
     assert_eq!(har::convert(&har, &Options::default()).recorded.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(), ids);
     let used = Options { used_ids: ["api-csrf".to_owned()].into(), ..Options::default() };
     assert_eq!(har::convert(&har, &used).recorded[0].0, "api-csrf-2");
+}
+
+#[test]
+fn websocket_trail_preserves_both_directions_and_replays_client_actions_in_order() {
+    let frames = json!([
+        {"time":1.01, "type":"send", "opcode":1, "data":"hello"},
+        {"time":1.02, "type":"receive", "opcode":1, "data":"unrelated push"},
+        {"time":1.03, "type":"send", "opcode":2, "data":"AP8=", "_encoding":"base64"},
+        {"time":1.04, "type":"send", "opcode":9, "data":"AQI=", "_encoding":"base64"},
+        {"time":1.05, "type":"receive", "opcode":10, "data":"AQI=", "_encoding":"base64"},
+        {"time":1.06, "type":"send", "opcode":8, "data":"A+g=", "_encoding":"base64"}
+    ]);
+    let root = json!({"log":{"entries":[
+        entry("1970-01-01T00:00:01.000Z", 5.0, "GET", "wss://shop.example.com/live", 101,
+            json!({"_resourceType":"websocket","_webSocketMessages":frames,"_webSocketMessagesTruncated":true,
+                "response":{"headers":[{"name":"Sec-WebSocket-Extensions","value":"permessage-deflate"}]}})),
+        entry("1970-01-01T00:00:01.015Z", 11.0, "GET", "https://shop.example.com/status", 200, json!({})),
+    ]}});
+    let converted = har::convert(&har::parse(&root.to_string()).unwrap(), &Options::default());
+    let recordings = bt_recorder::recorded::from_har(&root, &converted.recorded, "proxy");
+    assert_eq!(recordings.len(), 2);
+    assert_eq!(
+        serde_json::to_value(&recordings[0].web_socket_messages).unwrap(),
+        frames
+    );
+    assert!(recordings[0].web_socket_messages_truncated);
+    assert!(converted.notes.iter().any(|note| note.contains("incomplete")));
+    let source = bt_recorder::typescript::emit(&converted.plan).unwrap();
+    let actions: Vec<_> = source
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("await vu."))
+        .filter(|line| !line.starts_with("transaction("))
+        .map(|call| if call.starts_with("sleep(") { call } else { call.split_once('(').unwrap().0 })
+        .collect();
+    assert_eq!(actions, [
+        "wsConnect", "sleep(\"5ms\");", "wsSend", "get", "sleep(\"4ms\");", "wsSend",
+        "sleep(\"30ms\");", "wsClose",
+    ], "{source}");
+    for expected in [
+        "compression: true",
+        "new Uint8Array([0,255])",
+    ] {
+        assert!(source.contains(expected), "{expected} missing in {source}");
+    }
+    assert!(!source.contains("unrelated push"));
+    assert!(!source.contains("at:"));
+    assert!(!source.contains("vu.wsPing(") && !source.contains("vu.wsPong("));
+
+    let mut marked = root;
+    marked["log"]["entries"][0]["_webSocketMessages"][5]["_breaktest"] =
+        json!({"transactionId":"close","transactionName":"Close"});
+    let har = har::from_root(&marked).unwrap();
+    let converted = har::convert(&har, &Options {
+        delay: Delay::AsRecorded { percent: 0 },
+        ..Options::default()
+    });
+    let source = bt_recorder::typescript::emit(&converted.plan).unwrap();
+    assert_eq!(source.matches("await vu.sleep(\"30ms\");").count(), 1, "{source}");
+}
+
+#[test]
+fn unmarked_sse_events_join_the_transaction_they_arrived_during() {
+    let mark = |id: &str, name: &str| json!({"transactionId": id, "transactionName": name});
+    let json = json!({"log": {"entries": [
+        entry("2026-11-10T10:00:00.000Z", 50.0, "GET", "https://shop.example.com/events", 200, json!({
+            "_breaktest": mark("t1", "Open shop"),
+            "response": {"content": {"mimeType": "text/event-stream"}},
+            "_serverSentEvents": [
+                {"time": 1794304800.0 + 0.2, "event": "hello", "id": "", "data": "1"},
+                {"time": 1794304800.0 + 1.5, "event": "price", "id": "", "data": "2"},
+            ],
+        })),
+        entry("2026-11-10T10:00:01.000Z", 50.0, "GET", "https://shop.example.com/c", 200, json!({"_breaktest": mark("t2", "Search")})),
+    ]}})
+    .to_string();
+    let converted = har::convert(&har::parse(&json).unwrap(), &Options::default());
+    // The event that arrived during Search does not reopen Open shop.
+    assert_eq!(transactions(&converted.plan).iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(), ["Open shop", "Search"]);
+    let search = transactions(&converted.plan)[1].to_string();
+    assert!(search.contains("price") && !search.contains("hello"), "{search}");
 }

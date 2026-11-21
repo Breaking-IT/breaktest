@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { streamLabels } from "./stream-steps";
   // The plan as a tree, in sections: tests, profiles, shared (header sets and transactions),
   // flows, files. The tree takes the keyboard: the arrow keys move a cursor over the visible
   // rows (outline-nav.ts), Delete removes the element under it.
@@ -8,7 +9,7 @@
   import { nodeKey, type OutlineNode } from "./backend";
   import type { Entity } from "./project-entities";
   import type { FlagMark } from "./plan-flags";
-  import { accepts, movable, canInsert, canRemove, canDuplicate, type Placement } from "./outline-rules";
+  import { accepts, movable, canInsert, tsContainer, canRemove, canDuplicate, type Placement } from "./outline-rules";
 
 
   let { onEntity, nodes, selected, onSelect, onMove, onAdd, onCsv, flags = {}, onToggleFlag, onRemoveMany, onRemove, onDefaultProfile, onDuplicate, onExtract, scriptActions, onUndo, current = true, remembered = [] }: { onEntity:(section:Entity)=>void; remembered?: OutlineNode[]; /** Actions on a step an imported script's marker is about: translate it with an agent. */ scriptActions?: (node: OutlineNode) => { label: string; run: () => void }[]; onDuplicate?: (node: OutlineNode) => void; onExtract?: (node: OutlineNode) => void; onUndo?: (redo: boolean) => void | Promise<void>; nodes: OutlineNode[]; selected: string; onSelect: (node: OutlineNode) => void | Promise<void>; onMove: (source: OutlineNode, target: OutlineNode, placement: Placement) => void | Promise<void>; onAdd: (target: OutlineNode | null, kind: string, placement: Placement) => void; onCsv: (node: OutlineNode) => void; flags?: Record<string, FlagMark>; onToggleFlag: (node: OutlineNode) => void; onRemoveMany:(nodes:OutlineNode[])=>Promise<unknown>; onRemove: (node: OutlineNode) => void | Promise<void>; onDefaultProfile: (node: OutlineNode) => void; current?: boolean } = $props();
@@ -37,8 +38,12 @@
     const items = section.id === "shared" ? [group("headers", "Headers", "headerProfile"), group("transactions", "Functions", "fragment")] : displayed.filter(node => sectionOf(node) === section.id && (section.id !== "files" || ["file","folder"].includes(node.kind)));
     return { ...section, nodes: items, count: section.id === "shared" ? items.reduce((n, g) => n + g.children.length, 0) : items.length };
   }).filter(section => section.count || (nodes.length && section.id !== "files")));
+  const samplerProtocols = [
+    { title: "WebSocket", items: (["wsConnect", "wsSend", "wsReceive", "wsClose"] as const).map(kind => [kind, streamLabels[kind]]) },
+    { title: "SSE", items: (["sseConnect", "sseReceive", "sseClose"] as const).map(kind => [kind, streamLabels[kind]]) },
+    { title: "UDP", items: [["udpSend", "UDP Send"], ["udpReceive", "UDP Receive"]] },
+  ];
   const stepGroups = [
-    { title: "Samplers", items: [["request", "HTTP request"], ["udpSend", "UDP Send"], ["udpReceive", "UDP Receive"], ["custom", "Custom sampler"]] },
     { title: "Controllers", items: [["transaction", "Transaction"], ["repeat", "Loop"], ["while", "While loop"], ["forEach", "For each"], ["if", "If condition"], ["chance", "Random condition"], ["parallel", "Parallel"], ["retry", "Retry"], ["background", "Background task"], ["try", "Try / catch"]] },
     { title: "Actions", items: [["think", "Sleep"], ["set", "Set variable"], ["log", "Log message"], ["stop", "Stop iteration"]] },
   ];
@@ -59,7 +64,13 @@
     });
   }
   const removable = (node: OutlineNode | null) => !!node && node.kind !== "customCode" && (["test","profile","flow","headerProfile"].includes(node.kind) || canRemove(node) || (!!node.file && (node.kind === "file" || !node.path.length)));
-  function add(kind: string) { if (menu) onAdd(menu.node, kind, "inside"); menu = null; }
+  function add(kind: string) {
+    if (menu) {
+      if (menu.node && (kind === "wsMatch" || tsContainer(menu.node))) expanded[openKey(menu.node)] = true;
+      onAdd(menu.node, kind, "inside");
+    }
+    menu = null;
+  }
   let dragging = $state<OutlineNode | null>(null);
   let drop = $state<{ key: string; placement: Placement } | null>(null);
   let pending: { node: OutlineNode; x: number; y: number; id: number } | null = null;
@@ -380,8 +391,27 @@
     {#if markedNodes.length}<button class="danger" disabled={!current} onclick={()=>{menu=null;void deleteMarked();}}>Delete selected ({markedNodes.length})</button>{:else if removable(menu.node)}<button class="danger" disabled={!current} onclick={()=>{if(menu?.node)onRemove(menu.node);menu=null;}}>{menu.node?.kind === "file" || !menu.node?.path.length ? "Delete file…" : "Delete"}<kbd>⌫</kbd></button>{/if}
     {#if onDuplicate && canDuplicate(menu.node)}<button disabled={!current} onclick={()=>{if(menu?.node)onDuplicate(menu.node);menu=null;}}>Duplicate</button>{/if}
     {#if menu.node}<button onclick={()=>{if(menu?.node)onToggleFlag(menu.node);menu=null;}}>Toggle flag</button>{/if}
+    {#if menu.node?.kind === "wsConnect" && !menu.node.disabled}
+      <button disabled={!current} onclick={() => add("wsMatch")}>Add WebSocket Match</button>
+    {/if}
+    {#if menu.node?.kind === "wsMatch" && !menu.node.disabled}
+      <button disabled={!current} onclick={() => add("code")}>Add TypeScript code</button>
+    {/if}
     {#if canInsert(menu.node)}
       <div class="element-groups">
+        <details name="insertion-category">
+          <summary>Samplers</summary>
+          <button disabled={!current} onclick={() => add("request")}>HTTP request</button>
+          <button disabled={!current} onclick={() => add("custom")}>Custom sampler</button>
+          {#each samplerProtocols as protocol (protocol.title)}
+            <details class="sampler-protocol" name="sampler-protocol">
+              <summary>{protocol.title}</summary>
+              {#each protocol.items as [kind, label]}
+                <button disabled={!current} onclick={() => add(kind)}>{label}</button>
+              {/each}
+            </details>
+          {/each}
+        </details>
         {#each stepGroups as group}
           <details name="insertion-category"><summary>{group.title}</summary>
           {#each group.items as [kind, label]}<button disabled={!current} onclick={() => add(kind)}>{label}</button>{/each}</details>
@@ -395,6 +425,7 @@
   .element-groups { border-top:1px solid var(--line);margin-top:6px;padding-top:4px; }
   .element-groups summary { cursor:pointer;padding:5px 8px;font-weight:600; }
   .element-groups details button { display:block;width:100%;text-align:left;padding-left:24px; }
+  .sampler-protocol { margin-left:16px; }
   .flag { display: inline-flex; gap: 1px; flex: none; }
   .flag-inside { display: inline-flex; gap: 2px; flex: none; }
   .flag-inside span { width: 5px; height: 5px; border-radius: 50%; opacity: .75; }

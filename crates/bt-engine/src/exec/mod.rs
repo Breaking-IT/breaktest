@@ -24,7 +24,7 @@ mod background;
 mod retry;
 mod inspect;
 mod jsflow;
-mod udp;
+pub(crate) mod socket_sample;
 pub(crate) use jsflow::{reset_flow_caches, site_known};
 
 pub use background::{Backgrounds, Held};
@@ -88,6 +88,8 @@ pub struct User<'p> {
     pub vars: RefCell<Vec<Option<String>>>,
     pub client: Client,
     udp: crate::udp::Sockets,
+    sse: crate::sse::Sessions,
+    websockets: crate::websocket::Sessions,
     pub rng: RefCell<fastrand::Rng>,
     pub recorder: Rc<RefCell<Recorder>>,
     pub csv_cursors: RefCell<Vec<usize>>,
@@ -167,6 +169,8 @@ impl<'p> User<'p> {
             vars: RefCell::new(vec![None; program.vars.len()]),
             client,
             udp: Default::default(),
+            sse: Default::default(),
+            websockets: Default::default(),
             rng: RefCell::new(program.seed.map(|seed| fastrand::Rng::with_seed(seed ^ id.wrapping_mul(0x9e3779b97f4a7c15))).unwrap_or_default()),
             recorder,
             csv_cursors: RefCell::new(vec![0; program.csv_sources]),

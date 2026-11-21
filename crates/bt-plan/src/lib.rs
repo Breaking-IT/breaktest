@@ -10,6 +10,7 @@ pub mod model;
 pub mod pack;
 pub mod pattern;
 pub mod template;
+pub mod sse;
 pub mod validate;
 pub mod values;
 

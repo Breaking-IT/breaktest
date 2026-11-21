@@ -78,6 +78,12 @@ recorded/
 - A form the HAR kept only as parameters is stored as text, one `name=value` a line; an
   uploaded file as `name=@filename`.
 
+An SSE connection stores its ordered event trail in `serverSentEvents`. Each item includes
+`time` in Unix seconds, the effective `event` name, the last event `id`, and the complete
+UTF-8 `data` string. The proxy also includes the transaction marker active at arrival when
+one was set. A partial capture sets `serverSentEventsTruncated`. In a HAR export the
+corresponding fields are `_serverSentEvents` and `_serverSentEventsTruncated`.
+
 The 64 KiB line is also what a validation run keeps of a response body, so a body in the
 JSON can always be compared in full.
 

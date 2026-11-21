@@ -379,6 +379,44 @@ const flowTrack = (c, promise) => {
 const retryId = c => c.attempt ? c.attempt.id : -1;
 globalThis.__flowRawJSON = JSON.isRawJSON || (()=>false);
 globalThis.__flowBooleanValue = Function.prototype.call.bind(Boolean.prototype.valueOf);
+function wsPattern(value) {
+    if (typeof value === "string") return {contains:value};
+    if (value instanceof Uint8Array) return {binary:Array.from(value)};
+    if (value && (typeof value.exact === "string" || typeof value.regex === "string")) return value;
+    throw new TypeError("WebSocket match expects text, Uint8Array, {exact} or {regex}");
+}
+function sseOperation(vu, action, {body, ...options}) {
+    const c = flowScope(vu);
+    return flowTrack(c, __sse(JSON.stringify({...options, action}), body, c.tx, retryId(c)));
+}
+function wsOperation(vu,action,{payload,match,...options},bodyUse) {
+    const c=flowScope(vu);
+    if (action==="send" && payload===undefined) throw new TypeError("wsSend requires a payload");
+    if (match!==undefined) options.match=wsPattern(match);
+    return flowTrack(c,__ws(JSON.stringify({...options,action}),payload,c.tx,retryId(c),bodyUse==="metadata",bodyUse==="readOnce"));
+}
+let nextWebSocketGeneration = 0;
+async function connectWithWebSocketHandlers(vu, options, handlers) {
+    if (!Array.isArray(handlers) || handlers.some(handler => typeof handler?.handle !== "function"))
+        throw new TypeError("WebSocket on expects an array of match handlers");
+    const generation = ++nextWebSocketGeneration;
+    const result = await wsOperation(vu, "connect", {
+        ...options, generation, handlers: handlers.map(handler => wsPattern(handler.match)),
+    });
+    // A reused connection (200, no handshake) keeps the handlers it connected with.
+    if (!result.ok || result.status !== 101) return result;
+    const scope = flowScope(vu);
+    const background = JSON.stringify({onIterationEnd:"keep", onTestEnd:"cancel"});
+    const starts = handlers.map(({handle}, index) => __background(background, async child => {
+        while (true) {
+            const message = await __wsMatch(options.socketId, generation, index);
+            if (!message) return;
+            await handle(child, message);
+        }
+    }, scope.tx, retryId(scope)));
+    await Promise.all(starts);
+    return result;
+}
 const FlowVu = freeze({
     // `site` is added by the compiler: the call's place in the source and which of its
     // options can differ between calls. The options go to the engine as they are; it reads
@@ -436,6 +474,16 @@ const FlowVu = freeze({
         }
         __sample(name, responseTimeMs, timestamp instanceof Date ? timestamp.getTime() : timestamp, c.tx, retryId(c), fields, successful);
     },
+    sseConnect(options) { return sseOperation(this, "connect", options); },
+    sseReceive(options) { return sseOperation(this, "receive", options); },
+    sseClose(options) { return sseOperation(this, "close", options); },
+    wsConnect({on, ...options}) {
+        if (on === undefined) return wsOperation(this, "connect", options);
+        return flowTrack(flowScope(this), connectWithWebSocketHandlers(this, options, on));
+    },
+    wsSend(options,bodyUse) {return wsOperation(this,"send",options,bodyUse);},
+    wsReceive(options,bodyUse) {return wsOperation(this,"receive",options,bodyUse);},
+    wsClose(options) {return wsOperation(this,"close",options);},
     udpSend({payload, match, ...options}, bodyUse) {
         const c = flowScope(this);
         if (payload === undefined) throw new TypeError("udpSend requires a payload");

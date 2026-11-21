@@ -121,12 +121,12 @@ impl<'a> Visit<'a> for Collect<'a, '_> {
             AstKind::CallExpression(call) => {
                 let Expression::StaticMemberExpression(member) = &call.callee else { return };
                 let method = member.property.name.as_str();
-                if !REQUEST_METHODS.contains(&method) {
+                if !matches!(method,"wsConnect" | "sseConnect") && !REQUEST_METHODS.contains(&method) {
                     return;
                 }
                 // Requests on a receiver the loader does not know as a VU (an untyped helper
                 // parameter) count too: over-counting only keeps a recording.
-                let index = if method == "request" { 2 } else { 1 };
+                let index = if matches!(method, "wsConnect" | "sseConnect") {0} else if method == "request" { 2 } else { 1 };
                 let spread = call.arguments.iter().take(index + 1).any(|a| matches!(a, Argument::SpreadElement(_)));
                 let options = if spread {
                     Some(None)

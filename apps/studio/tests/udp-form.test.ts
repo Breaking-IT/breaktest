@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { typescriptOutline } from "../src/lib/typescript-plan.ts";
-import { editUdpField, udpFields, type Mode } from "../src/lib/udp-form.ts";
+import { addTypeScriptStep, typescriptOutline } from "../src/lib/typescript-plan.ts";
+import { editUdpField, udpFields, socketHeaders, editSocketHeaders, type Mode } from "../src/lib/udp-form.ts";
 
 const flow = (method: string, options: string) => `export default flow({}, async vu => {
   const result = await vu.${method}(${options});
@@ -81,4 +81,82 @@ test("variable completions generate typed endpoint settings and preserve literal
   assert.throws(() => f.set("name", "text", 'lookup ${'), /closing/);
   const r = form(flow("udpReceive", '{socketId:"dns"}'));
   assert.equal(form(r.set("match", "text", '${vu.vars.marker}')).field("match").code, "vu.vars.marker");
+});
+
+test("WebSocket steps expose their own options and preserve typed matches", () => {
+  let src = flow("wsConnect", '{socketId:"orders", url:"wss://orders.example"}');
+  assert.deepEqual(form(src).fields.map(f => f.key).sort(), ["compression","countIncoming","existingSessionAction","headers","id","incomingSampleName","name","socketId","timeout","url"]);
+  src = form(src).set("compression", "boolean", "true");
+  assert.equal(form(src).field("compression").input, "true");
+  assert.throws(() => form(src).set("existingSessionAction", "text", "Reuse"), /Reconnect, Reuse or Fail/);
+  assert.equal(form(form(src).set("existingSessionAction", "text", "reuse")).field("existingSessionAction").input, "reuse");
+  src = flow("wsSend", '{socketId:"orders", payload:encode(order)}');
+  assert.deepEqual(form(src).fields.map(f => f.key).sort(), ["match","name","payload","socketId","timeout","waitForResponse"]);
+  src = form(src).set("match", "expression", "{ exact: order.id }");
+  assert.equal(form(src).field("payload").input, "encode(order)");
+  assert.equal(form(src).field("match").input, "{ exact: order.id }");
+  for (const method of ["wsClose","wsReceive"]) {
+    const fields = form(flow(method, '{socketId:"orders"}')).fields;
+    assert.equal(fields.some(f => f.key === "match"), method === "wsReceive");
+    assert.equal(fields.some(f => f.key === "listener"), false);
+    assert.equal(fields.some(f => f.key === "payload"), false);
+  }
+});
+
+test("SSE stream settings and typed matchers round-trip through the outline", () => {
+  let src = flow("sseConnect", '{socketId:"feed",url:"https://example.test/events",listeners:{audit:{eventName:"receipt"}}}');
+  const fields = form(src).fields.map(f=>f.key);
+  for (const key of ["method","body","listeners","countIncoming","incomingSampleName","maxEventBytes","existingSessionAction","id"])
+    assert.ok(fields.includes(key));
+  src = form(src).set("maxEventBytes","number","1048576");
+  assert.equal(form(src).field("maxEventBytes").input,"1048576");
+  assert.throws(()=>form(src).set("maxEventBytes","number","0"));
+  src = form(flow("sseReceive",'{socketId:"feed"}')).set("match","expression",'{eventName:"receipt",eventId:id}');
+  assert.equal(form(src).field("match").input,'{eventName:"receipt",eventId:id}');
+  assert.equal(form(src).field("failOnTimeout").hint,"Yes");
+});
+
+test("WebSocket headers preserve computed values while editing, renaming, and reordering", () => {
+  let text = flow("wsConnect", `{socketId:"s", url:"wss://example.test", headers: {
+    "Authorization": token,
+    "X-Trace": \`id-\${vu.vars.id}\`,
+    "Accept": "application/json"
+  }}`);
+  const node = () => typescriptOutline(text).outline[0].children[0];
+  assert.deepEqual(socketHeaders(text, node()), {
+    Authorization: "${token}", "X-Trace": "${`id-${vu.vars.id}`}", Accept: "application/json",
+  });
+  text = editSocketHeaders(text, node(), { "Accept": "application/json", "Authorization": "${token}", "X-Trace": "${`id-${vu.vars.id}`}", "X-Added": "${vu.vars.extra}" });
+  assert.match(text, /"Authorization": token/);
+  assert.match(text, /"X-Trace": `id-\$\{vu.vars.id\}`/);
+  assert.match(text, /"X-Added": vu.vars.extra/);
+  assert.equal(Object.keys(socketHeaders(text, node())!).join(","), "Accept,Authorization,X-Trace,X-Added");
+  text = editSocketHeaders(text, node(), { "Renamed": "${token}", "Accept": "application/json" });
+  assert.match(text, /"Renamed": token/);
+  assert.doesNotMatch(text, /"X-Trace"/);
+  for (const expression of ["{...defaults}", "defaults", "{[name]: value}", "{/* keep */ Accept: 'yes'}"]) {
+    const complex = flow("wsConnect", `{socketId:"s",url:"wss://example.test",headers:${expression}}`);
+    const selected = typescriptOutline(complex).outline[0].children[0];
+    assert.equal(socketHeaders(complex, selected), null);
+  }
+});
+
+test("WebSocket Connect takes Match handlers with editable patterns and nested samplers", () => {
+  let text = flow("wsConnect", '{ socketId: "socket", url: "ws://localhost" /* keep */ }');
+  const connect = () => typescriptOutline(text).outline[0].children[0];
+  text = addTypeScriptStep(text, text, connect(), "wsMatch", "inside").text;
+  assert.match(text, /\/\* keep \*\//);
+  const handler = () => connect().children[0];
+  assert.equal(handler().kind, "wsMatch");
+  const match = udpFields(text, handler()).find(field => field.key === "match")!;
+  assert.equal(match.mode, "exact");
+  text = editUdpField(text, handler(), match, "regex", "^order/");
+  text = addTypeScriptStep(text, text, handler(), "wsSend", "inside").text;
+  assert.equal(handler().children[0].kind, "wsSend");
+  text = addTypeScriptStep(text, text, handler(), "code", "inside").text;
+  assert.equal(handler().children[1].kind, "code");
+  text = addTypeScriptStep(text, text, connect(), "wsMatch", "inside").text;
+  assert.equal(connect().children.length, 2);
+  assert.equal(udpFields(text, handler()).find(field => field.key === "match")?.input, "^order/");
+  assert.deepEqual(typescriptOutline(text).diagnostics, []);
 });
