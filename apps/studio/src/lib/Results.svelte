@@ -1,5 +1,6 @@
 <script lang="ts">
   import ResultStatus from "./ResultStatus.svelte";
+  import { failedOnlyThresholds } from "./thresholds";
   import Dropdown from "./Dropdown.svelte";
   import ChartClock from "./ChartClock.svelte";
   // The results of a run: every request of a validation (in the validation window), or the
@@ -494,7 +495,7 @@
       {@render finalStatistics?.()}
       <RunErrors errors={runErrors} {plan} {api}/>
       {#if rawRow}<RawScatter {running} emptyMessage={scatterMessage} endSeconds={liveSeconds ?? last?.seconds} startMs={runStartMs} {timingDecimals} {absolute} onTimeChange={changeClock} zoom={zooms[metricKey(rawRow)] ?? sharedZoom} onZoom={r=>{if(rawRow)zooms[metricKey(rawRow)]=r;}} onZoomAll={zoomAll} onReset={()=>zoomAll(null)} name={rawRow.name} points={rawPoints.get(metricKey(rawRow)) ?? []} total={rawRow.count} onClose={()=>selectedSeries=null}/>{/if}
-      {#if !running && exitCode !== undefined && exitCode !== 0}<p class="bad">Engine ended (exit {exitCode ?? "unknown"}). See the engine log for details.</p>{/if}
+      {#if !running && exitCode !== undefined && exitCode !== 0 && !failedOnlyThresholds(summary, exitCode, !!savedRun)}<p class="bad">Engine ended (exit {exitCode ?? "unknown"}). See the engine log for details.</p>{/if}
     </div>
   {/if}
 </div>
