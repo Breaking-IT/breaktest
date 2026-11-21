@@ -1,0 +1,194 @@
+[
+  {
+    "pair": 1,
+    "protocol": "http",
+    "build": "before",
+    "cpu": 1.3900000000000001,
+    "cycles": 4960169680,
+    "instructions": 6201310312
+  },
+  {
+    "pair": 1,
+    "protocol": "http",
+    "build": "after",
+    "cpu": 1.15,
+    "cycles": 4090437574,
+    "instructions": 5964138750
+  },
+  {
+    "pair": 1,
+    "protocol": "https",
+    "build": "before",
+    "cpu": 1.12,
+    "cycles": 3886772794,
+    "instructions": 12686897764
+  },
+  {
+    "pair": 1,
+    "protocol": "https",
+    "build": "after",
+    "cpu": 0.96,
+    "cycles": 3572315783,
+    "instructions": 12674058966
+  },
+  {
+    "pair": 2,
+    "protocol": "http",
+    "build": "after",
+    "cpu": 1.25,
+    "cycles": 4408483889,
+    "instructions": 5867805375
+  },
+  {
+    "pair": 2,
+    "protocol": "http",
+    "build": "before",
+    "cpu": 1.17,
+    "cycles": 4203179105,
+    "instructions": 5760915133
+  },
+  {
+    "pair": 2,
+    "protocol": "https",
+    "build": "after",
+    "cpu": 1.15,
+    "cycles": 4010327639,
+    "instructions": 12697142162
+  },
+  {
+    "pair": 2,
+    "protocol": "https",
+    "build": "before",
+    "cpu": 1.17,
+    "cycles": 4104326948,
+    "instructions": 12862858325
+  },
+  {
+    "pair": 3,
+    "protocol": "http",
+    "build": "before",
+    "cpu": 1.28,
+    "cycles": 4393271432,
+    "instructions": 6149427004
+  },
+  {
+    "pair": 3,
+    "protocol": "http",
+    "build": "after",
+    "cpu": 1.3,
+    "cycles": 4418580729,
+    "instructions": 6179837396
+  },
+  {
+    "pair": 3,
+    "protocol": "https",
+    "build": "before",
+    "cpu": 1.21,
+    "cycles": 4074330660,
+    "instructions": 12874321915
+  },
+  {
+    "pair": 3,
+    "protocol": "https",
+    "build": "after",
+    "cpu": 1.08,
+    "cycles": 3825917818,
+    "instructions": 12836465294
+  },
+  {
+    "pair": 4,
+    "protocol": "http",
+    "build": "after",
+    "cpu": 1.19,
+    "cycles": 4131307316,
+    "instructions": 5978930231
+  },
+  {
+    "pair": 4,
+    "protocol": "http",
+    "build": "before",
+    "cpu": 1.27,
+    "cycles": 4374937016,
+    "instructions": 6100180241
+  },
+  {
+    "pair": 4,
+    "protocol": "https",
+    "build": "after",
+    "cpu": 1.15,
+    "cycles": 3995198073,
+    "instructions": 12912102478
+  },
+  {
+    "pair": 4,
+    "protocol": "https",
+    "build": "before",
+    "cpu": 1.22,
+    "cycles": 4143967881,
+    "instructions": 12908652664
+  },
+  {
+    "pair": 5,
+    "protocol": "http",
+    "build": "before",
+    "cpu": 1.27,
+    "cycles": 4368946408,
+    "instructions": 6168598838
+  },
+  {
+    "pair": 5,
+    "protocol": "http",
+    "build": "after",
+    "cpu": 1.1,
+    "cycles": 3814613019,
+    "instructions": 5923014215
+  },
+  {
+    "pair": 5,
+    "protocol": "https",
+    "build": "before",
+    "cpu": 1.22,
+    "cycles": 4226276720,
+    "instructions": 12891310541
+  },
+  {
+    "pair": 5,
+    "protocol": "https",
+    "build": "after",
+    "cpu": 1.2000000000000002,
+    "cycles": 4117311886,
+    "instructions": 13021206961
+  },
+  {
+    "pair": 6,
+    "protocol": "http",
+    "build": "after",
+    "cpu": 1.23,
+    "cycles": 4261658451,
+    "instructions": 6106189709
+  },
+  {
+    "pair": 6,
+    "protocol": "http",
+    "build": "before",
+    "cpu": 1.0899999999999999,
+    "cycles": 3807841952,
+    "instructions": 5848290065
+  },
+  {
+    "pair": 6,
+    "protocol": "https",
+    "build": "after",
+    "cpu": 1.26,
+    "cycles": 4256613005,
+    "instructions": 12879420425
+  },
+  {
+    "pair": 6,
+    "protocol": "https",
+    "build": "before",
+    "cpu": 1.26,
+    "cycles": 4314979050,
+    "instructions": 12893413842
+  }
+]

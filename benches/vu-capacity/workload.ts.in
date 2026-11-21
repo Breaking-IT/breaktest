@@ -1,0 +1,35 @@
+import { defineProject, flow } from "breaktest";
+
+export const workload = flow({ name: "capacity" }, async vu => {
+    if (IDLE) {
+        await vu.sleep("3s");
+        vu.sample("awake", 0);
+        return;
+    }
+
+    let started = 0;
+    let done = false;
+    const tasks = [];
+    for (let i = 0; i < 5; i++) {
+        tasks.push(await vu.background({ key: String(i) }, async bg => {
+            started++;
+            while (!done) await bg.sleep("250ms");
+            bg.sample("branch finished", 0);
+        }));
+    }
+    while (started < 5) await vu.sleep("10ms");
+    try {
+        await vu.parallel(Array.from({ length: 6 }, () =>
+            () => vu.get("BASE_URL/hold", { name: "hold", check: { status: 200 } })
+        ), { concurrency: 6 });
+    } finally {
+        done = true;
+        for (const task of tasks) await task.join();
+    }
+});
+
+export default defineProject({
+    profiles: { tls: { http: { version: "1.1", responseTimeout: "90s" } } },
+    tests: { capacity: { profile: "tls", duration: "2m",
+        flows: [{ flow: workload, loops: 1, stages: [{ users: USERS, ramp: "RAMPms" }] }] } },
+});
