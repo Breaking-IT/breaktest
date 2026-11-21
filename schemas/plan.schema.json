@@ -185,7 +185,8 @@
         "p99Ms",
         "maxMs",
         "failedCount",
-        "errorPct"
+        "errorPct",
+        "peakRpm"
       ]
     },
     "ThresholdCondition": {

@@ -241,6 +241,7 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
     let print = !(options.quiet || options.validate || options.events || csv_stdout);
     let events = options.events;
     let final_tick = events && !options.validate;
+    let track_rpm = final_tick || rules.iter().any(|r| r.metric == bt_plan::model::ThresholdMetric::PeakRpm);
     let range_details = final_tick && std::env::var_os("BT_STUDIO_RUN_DETAILS").is_some();
     let users_to = writer.as_ref().map(|(writer, _)| writer.sender());
     let reporter = if !print && users_to.is_none() && !events {
@@ -380,6 +381,7 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
         let recorder = Rc::new(RefCell::new(Recorder::new(progress.clone(), options.validate && !csv_stdout, precision)));
         recorder.borrow_mut().retain_summary = retain_summary;
+        recorder.borrow_mut().track_rpm = track_rpm;
         recorder.borrow_mut().retry = program.retry;
         recorder.borrow_mut().json = options.events;
         recorder.borrow_mut().csv = csv.as_ref().map(|w| w.sender());
@@ -419,6 +421,7 @@ pub fn run_selected(program: Arc<Program>, options: &Options, flow: Option<&str>
                 let local = tokio::task::LocalSet::new();
                 let recorder = Rc::new(RefCell::new(Recorder::new(progress.clone(), validate && !csv_stdout, precision)));
                 recorder.borrow_mut().retain_summary = retain_summary;
+                recorder.borrow_mut().track_rpm = track_rpm;
                 recorder.borrow_mut().csv = csv_sink;
                 recorder.borrow_mut().retry = program.retry;
                 let sender = sink.map(|(sender, rows)| {

@@ -90,7 +90,7 @@
   {#if closed.length}<LoadChart series={closed.map(c => c.s)} colors={closed.map(c => c.color)} duration={chart.duration} unit="Virtual users" />{/if}
   {#if open.length}<LoadChart series={open.map(c => c.s)} colors={open.map(c => c.color)} duration={chart.duration} unit="New users per second" />{/if}
 
-  {#if test.thresholds === undefined || Array.isArray(test.thresholds) && test.thresholds.every((r: unknown) => r && typeof r === "object" && "metric" in r && "scope" in r && "limit" in r)}
+  {#if test.thresholds === undefined || Array.isArray(test.thresholds) && test.thresholds.every((r: unknown) => r && typeof r === "object" && "metric" in r && "scope" in r && ["lt", "lte", "gt", "gte", "eq", "neq", "limit"].some(key => key in r))}
     <ThresholdEditor test={String(path[1])} rules={test.thresholds ?? []} change={rules => act(() => editFormValue(data, [...path, "thresholds"], rules, rules.length === 0))} />
   {:else}<p>Thresholds are configured in TypeScript.</p>{/if}
 

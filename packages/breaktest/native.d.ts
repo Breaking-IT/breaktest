@@ -53,7 +53,7 @@ declare module "breaktest/native" {
         "limit": number
     };
     export type ThresholdScope = "request" | "transaction";
-    export type ThresholdMetric = "minMs" | "avgMs" | "p50Ms" | "p75Ms" | "p90Ms" | "p95Ms" | "p99Ms" | "maxMs" | "failedCount" | "errorPct";
+    export type ThresholdMetric = "minMs" | "avgMs" | "p50Ms" | "p75Ms" | "p90Ms" | "p95Ms" | "p99Ms" | "maxMs" | "failedCount" | "errorPct" | "peakRpm";
     export type ThresholdCondition = "<=" | "<" | ">=" | ">" | "==" | "!=";
     export type Duration = string;
     export type MetricsPrecision = "milliseconds" | "microseconds";
