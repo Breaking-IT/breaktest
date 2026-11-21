@@ -171,7 +171,7 @@ enum Command {
         idle: u32,
         #[command(flatten)]
         pause: PauseArgs,
-        /// Omit Sec-* request headers.
+        /// Omit Sec-* request headers (Sec-WebSocket-* handshake headers stay).
         #[arg(long, alias = "no-sec-fetch")]
         no_sec_headers: bool,
         /// Uploaded files: save them next to the project file, only refer to them, or keep the recorded body.

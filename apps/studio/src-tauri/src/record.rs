@@ -9,7 +9,21 @@ use tauri::State;
 #[derive(Default)]
 pub struct Recorder {
     active: Mutex<Option<bt_recorder::proxy::Recording>>,
-    prepared: Mutex<Option<(String, Arc<Authority>)>>,
+    prepared: Mutex<Option<Prepared>>,
+}
+
+/// The authority opened for one wizard's setup, and the settings it was opened with.
+struct Prepared {
+    setup: String,
+    ca_dir: std::path::PathBuf,
+    ca_days: u16,
+    authority: Arc<Authority>,
+}
+
+impl Prepared {
+    fn matches(&self, setup: &str, options: &ProxyOptions) -> bool {
+        self.setup == setup && self.ca_dir == options.ca_dir && self.ca_days == options.ca_days
+    }
 }
 
 #[derive(Serialize)]
@@ -45,11 +59,13 @@ fn open_certificate_folder(path: &std::path::Path) -> Result<(), String> {
 pub fn record_prepare_certificate(state: State<Recorder>, setup: String, ca_dir: Option<String>, ca_days: Option<u16>) -> Result<String, String> {
     let options = options(0, ca_dir, ca_days)?;
     let mut prepared = state.prepared.lock().map_err(|e| e.to_string())?;
-    if prepared.as_ref().is_none_or(|(id, authority)| id != &setup || authority.expired()) {
-        let authority = Authority::load_or_create(&options.ca_dir, options.ca_days)?;
-        *prepared = Some((setup, Arc::new(authority)));
+    // Prepared again when the certificate settings changed since: the folder opened must be the
+    // one the recording will sign with.
+    if prepared.as_ref().is_none_or(|p| !p.matches(&setup, &options) || p.authority.expired()) {
+        let authority = Arc::new(Authority::load_or_create(&options.ca_dir, options.ca_days)?);
+        *prepared = Some(Prepared { setup, ca_dir: options.ca_dir, ca_days: options.ca_days, authority });
     }
-    let path = prepared.as_ref().unwrap().1.cert_path().to_owned();
+    let path = prepared.as_ref().unwrap().authority.cert_path().to_owned();
     drop(prepared);
     open_certificate_folder(&path)?;
     Ok(path.display().to_string())
@@ -66,8 +82,9 @@ pub fn record_start(state: State<Recorder>, port: u16, include: String, exclude:
     options.exclude = hosts(&exclude);
     let mut prepared = state.prepared.lock().map_err(|e| e.to_string())?;
     let authority = match setup {
-        Some(setup) => Some(prepared.as_ref().filter(|(id, _)| id == &setup)
-            .ok_or("Open this recording’s certificate folder again before starting")?.1.clone()),
+        Some(setup) => Some(prepared.as_ref().filter(|p| p.matches(&setup, &options))
+            .ok_or("The certificate settings changed, or this certificate is no longer prepared. Open the certificate folder again before starting")?
+            .authority.clone()),
         None => None,
     };
     let recording = bt_recorder::proxy::start_with_authority(options, authority)?;
@@ -116,7 +133,7 @@ pub fn record_stop(state: State<Recorder>) -> Result<String, String> {
 pub fn record_cancel(state: State<Recorder>, setup: Option<String>) -> Result<(), String> {
     if let Some(setup) = setup {
         let mut prepared = state.prepared.lock().map_err(|e| e.to_string())?;
-        if prepared.as_ref().is_some_and(|(id, _)| id == &setup) { prepared.take(); }
+        if prepared.as_ref().is_some_and(|p| p.setup == setup) { prepared.take(); }
         return Ok(());
     }
     if let Some(recording) = state.active.lock().map_err(|e| e.to_string())?.take() {

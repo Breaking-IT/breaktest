@@ -387,6 +387,21 @@ fn selected_recorded_origin_controls_profile_and_relative_paths() {
 }
 
 #[test]
+fn the_most_used_origin_is_offered_first_even_when_another_comes_first() {
+    let recording = json!({"log": {"entries": [
+        entry("2026-11-10T10:00:00.000Z", 10.0, "GET", "https://www.googletagmanager.com/gtm.js", 200, json!({})),
+        entry("2026-11-10T10:00:00.100Z", 10.0, "GET", "https://shop.example.com/", 200, json!({})),
+        entry("2026-11-10T10:00:00.200Z", 10.0, "GET", "https://shop.example.com/cart", 200, json!({})),
+    ]}}).to_string();
+    let parsed = har::parse(&recording).unwrap();
+    let origins: Vec<_> = har::analyze(&parsed).origins.into_iter().map(|(_, origin)| origin).collect();
+    assert_eq!(origins, ["https://shop.example.com", "https://www.googletagmanager.com"]);
+    // The first offered origin is the one `convert` picks when nothing is chosen.
+    let automatic = har::convert(&parsed, &Options::default());
+    assert_eq!(automatic.plan["profiles"]["recorded"]["http"]["baseUrl"], origins[0].as_str());
+}
+
+#[test]
 fn sec_headers_are_kept_unless_switched_off() {
     let fetch = json!({"request": {"headers": [
         {"name": "Accept", "value": "*/*"},
@@ -446,6 +461,24 @@ fn ids_are_readable_unique_and_stable() {
     assert_eq!(har::convert(&har, &Options::default()).recorded.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(), ids);
     let used = Options { used_ids: ["api-csrf".to_owned()].into(), ..Options::default() };
     assert_eq!(har::convert(&har, &used).recorded[0].0, "api-csrf-2");
+}
+
+#[test]
+fn dropping_sec_headers_keeps_the_websocket_subprotocol() {
+    let frames = json!([{"time":1.01, "type":"send", "opcode":1, "data":"hello"}]);
+    let root = json!({"log":{"entries":[
+        entry("1970-01-01T00:00:01.000Z", 5.0, "GET", "wss://shop.example.com/graphql", 101,
+            json!({"_resourceType":"websocket","_webSocketMessages":frames,
+                "request":{"headers":[
+                    {"name":"Sec-WebSocket-Protocol","value":"graphql-transport-ws"},
+                    {"name":"Sec-Fetch-Mode","value":"websocket"}
+                ]}})),
+    ]}});
+    let options = Options { include_sec_headers: false, ..Options::default() };
+    let converted = har::convert(&har::parse(&root.to_string()).unwrap(), &options);
+    let plan = converted.plan.to_string().to_ascii_lowercase();
+    assert!(plan.contains("sec-websocket-protocol") && plan.contains("graphql-transport-ws"), "{:#}", converted.plan);
+    assert!(!plan.contains("sec-fetch"), "{:#}", converted.plan);
 }
 
 #[test]

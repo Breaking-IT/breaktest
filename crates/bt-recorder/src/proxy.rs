@@ -31,6 +31,10 @@ fn full(bytes: Bytes) -> ProxyBody {
 }
 
 pub const DEFAULT_CA_DAYS: u16 = 365;
+/// A CA with less validity left than this is replaced instead of reused.
+const REUSE_MARGIN: time::Duration = time::Duration::hours(1);
+/// Longest validity of a per-host certificate.
+const LEAF_LIFETIME: time::Duration = time::Duration::days(365);
 
 /// What to record and how.
 #[derive(Debug, Clone)]
@@ -127,7 +131,8 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 impl Authority {
-    pub fn expired(&self) -> bool { self.expires <= time::OffsetDateTime::now_utc() }
+    /// True once less than [`REUSE_MARGIN`] of validity is left: too little to start a recording on.
+    pub fn expired(&self) -> bool { self.expires - REUSE_MARGIN <= time::OffsetDateTime::now_utc() }
 
     pub fn cert_path(&self) -> &Path { &self.cert_path }
 
@@ -182,8 +187,11 @@ impl Authority {
             || cert.public_key().raw != key.subject_public_key_info() {
             return None;
         }
-        let cert_path = public_path(dir, &key);
         let expires = cert.validity().not_after.to_datetime();
+        if expires - REUSE_MARGIN <= time::OffsetDateTime::now_utc() {
+            return None;
+        }
+        let cert_path = public_path(dir, &key);
         let issuer = rcgen::Issuer::from_ca_cert_der(&der.into(), key).ok()?;
         Some(Self { cert: der.to_vec(), cert_path, issuer, expires, leaves: Mutex::default() })
     }
@@ -215,6 +223,13 @@ impl Authority {
         Ok(authority)
     }
 
+    /// When a per-host certificate made at `now` expires. Apple platforms refuse server
+    /// certificates valid for more than 825 days, even from a trusted local root, and a CA from an
+    /// earlier version can last ten years, so the leaf is capped on its own.
+    fn leaf_not_after(&self, now: time::OffsetDateTime) -> time::OffsetDateTime {
+        self.expires.min(now + LEAF_LIFETIME)
+    }
+
     /// A TLS server configuration with a certificate for `host`, made once per host.
     fn server_config(&self, host: &str) -> Result<Arc<rustls::ServerConfig>, String> {
         if let Some(config) = self.leaves.lock().map_err(|e| e.to_string())?.get(host) {
@@ -225,8 +240,9 @@ impl Authority {
         params.use_authority_key_identifier_extension = true;
         params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
         params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature, rcgen::KeyUsagePurpose::KeyEncipherment];
-        params.not_before = time::OffsetDateTime::now_utc() - time::Duration::minutes(5);
-        params.not_after = self.expires;
+        let now = time::OffsetDateTime::now_utc();
+        params.not_before = now - time::Duration::minutes(5);
+        params.not_after = self.leaf_not_after(now);
         let leaf_key = rcgen::KeyPair::generate().map_err(|e| e.to_string())?;
         let leaf = params.signed_by(&leaf_key, &self.issuer).map_err(|e| e.to_string())?;
         let chain = vec![leaf.der().clone()];
@@ -376,7 +392,7 @@ pub fn start_with_authority(options: ProxyOptions, prepared: Option<Arc<Authorit
     let address = std_listener.local_addr().map_err(|e| e.to_string())?;
     let authority = match prepared {
         Some(authority) if !authority.expired() => authority,
-        Some(_) => return Err("The prepared certificate expired. Reopen the certificate folder to prepare a new one.".into()),
+        Some(_) => return Err("The prepared certificate has expired or expires within the hour. Reopen the certificate folder to prepare a new one.".into()),
         None => Arc::new(Authority::load_or_create(&options.ca_dir, options.ca_days)?),
     };
     let client = client_config(options.insecure_upstream)?;
@@ -693,6 +709,26 @@ fn base64(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leaves_of_a_long_lived_legacy_ca_stay_within_a_year() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut params = rcgen::CertificateParams::default();
+        params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let now = time::OffsetDateTime::now_utc();
+        params.not_after = now + time::Duration::days(3650);
+        std::fs::write(dir.path().join("ca.pem"), params.self_signed(&key).unwrap().pem()).unwrap();
+        std::fs::write(dir.path().join("ca-key.pem"), key.serialize_pem()).unwrap();
+        let authority = Authority::load_or_create(dir.path(), 365).unwrap();
+        assert!(authority.expires > now + time::Duration::days(3000), "the legacy CA is reused");
+        assert_eq!(authority.leaf_not_after(now), now + LEAF_LIFETIME);
+        // A CA ending sooner bounds its leaves.
+        let soon = now + time::Duration::days(10);
+        let short = Authority { expires: soon, ..authority };
+        assert_eq!(short.leaf_not_after(now), soon);
+        assert!(short.server_config("shop.example.com").is_ok());
+    }
 
     #[test]
     fn host_filters_take_names_and_suffixes() {
