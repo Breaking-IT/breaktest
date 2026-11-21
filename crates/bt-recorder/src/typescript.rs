@@ -79,10 +79,10 @@ impl Code {
     }
     /// Printed at `depth` levels of indentation, after `used` characters on its first line.
     fn print(&self, depth: usize, used: usize) -> String {
-        if let Some(flat) = self.flat() {
-            if used + flat.len() <= WIDTH || matches!(self, Code::Text(_)) {
-                return flat;
-            }
+        if let Some(flat) = self.flat()
+            && (used + flat.len() <= WIDTH || matches!(self, Code::Text(_)))
+        {
+            return flat;
         }
         let inner = INDENT.repeat(depth + 1);
         let close = INDENT.repeat(depth);
@@ -236,10 +236,10 @@ fn variable_name(key: &str) -> bool {
 /// The variables in `${name}` of a text.
 fn templates(text: &str, names: &mut BTreeSet<String>) {
     for tail in text.split("${").skip(1) {
-        if let Some((name, _)) = tail.split_once('}') {
-            if variable_name(name) {
-                names.insert(name.to_owned());
-            }
+        if let Some((name, _)) = tail.split_once('}')
+            && variable_name(name)
+        {
+            names.insert(name.to_owned());
         }
     }
 }
@@ -1235,7 +1235,7 @@ impl Emitter<'_> {
             }
             "once" => {
                 let key = quote(&format!("once {}", self.site()));
-                line(out, depth, &format!("// Once per user: vu.state remembers it ran."));
+                line(out, depth, "// Once per user: vu.state remembers it ran.");
                 line(out, depth, &format!("if (vu.state[{key}] === undefined) {{"));
                 line(out, depth + 1, &format!("vu.state[{key}] = true;"));
                 self.steps(value, out, depth + 1)?;
@@ -1980,22 +1980,21 @@ fn layers(
             .map(|(list, at)| at.checked_sub(1).map(|i| &list[i]))
             .collect();
         let mut chain = vec![set.to_owned()];
-        if let (true, Some(Some(parent))) = (before.len() == 1, before.first()) {
-            if parent.as_str() != set
-                && constants.get(*parent).is_some_and(Option::is_some)
-                && constants.get(set).is_some_and(Option::is_some)
-                && busy.insert(set.to_owned())
-            {
-                let mut longer = resolve(parent, constants, uses, done, busy);
-                longer.push(set.to_owned());
-                // Every use names the whole chain, so the set can stand for it.
-                if found.iter().all(|(list, at)| {
-                    *at + 1 >= longer.len() && list[at + 1 - longer.len()..=*at] == longer[..]
-                }) {
-                    chain = longer;
-                }
-                busy.remove(set);
+        if let (true, Some(Some(parent))) = (before.len() == 1, before.first())
+            && parent.as_str() != set
+            && constants.get(*parent).is_some_and(Option::is_some)
+            && constants.get(set).is_some_and(Option::is_some)
+            && busy.insert(set.to_owned())
+        {
+            let mut longer = resolve(parent, constants, uses, done, busy);
+            longer.push(set.to_owned());
+            // Every use names the whole chain, so the set can stand for it.
+            if found.iter().all(|(list, at)| {
+                *at + 1 >= longer.len() && list[at + 1 - longer.len()..=*at] == longer[..]
+            }) {
+                chain = longer;
             }
+            busy.remove(set);
         }
         done.insert(set.to_owned(), chain.clone());
         chain

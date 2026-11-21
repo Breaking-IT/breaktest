@@ -182,31 +182,28 @@ impl Authority {
             .map_err(|e| e.to_string())?;
         lock.lock().map_err(|e| e.to_string())?;
         let identity = private.join("authority.pem");
-        if let Some(bundle) = read_optional(&identity)? {
-            if let Ok(parts) = pem::parse_many(&bundle) {
-                let cert = parts.iter().find(|p| p.tag() == "CERTIFICATE");
-                let key = parts.iter().find(|p| p.tag() == "PRIVATE KEY");
-                if let (Some(cert), Some(key)) = (cert, key) {
-                    if let Some(authority) =
-                        Self::restore(dir, cert.contents(), pem::encode(key).as_bytes())
-                    {
-                        authority.export()?;
-                        return Ok(authority);
-                    }
-                }
+        if let Some(bundle) = read_optional(&identity)?
+            && let Ok(parts) = pem::parse_many(&bundle)
+        {
+            let cert = parts.iter().find(|p| p.tag() == "CERTIFICATE");
+            let key = parts.iter().find(|p| p.tag() == "PRIVATE KEY");
+            if let (Some(cert), Some(key)) = (cert, key)
+                && let Some(authority) =
+                    Self::restore(dir, cert.contents(), pem::encode(key).as_bytes())
+            {
+                authority.export()?;
+                return Ok(authority);
             }
         }
         // Earlier versions used a PEM pair directly inside the certificate folder.
         if let (Some(cert), Some(key)) = (
             read_optional(&dir.join("ca.pem"))?,
             read_optional(&dir.join("ca-key.pem"))?,
-        ) {
-            if let Ok(cert) = pem::parse(cert) {
-                if let Some(authority) = Self::restore(dir, cert.contents(), &key) {
-                    authority.export()?;
-                    return Ok(authority);
-                }
-            }
+        ) && let Ok(cert) = pem::parse(cert)
+            && let Some(authority) = Self::restore(dir, cert.contents(), &key)
+        {
+            authority.export()?;
+            return Ok(authority);
         }
         Self::generate(dir, days, &identity)
     }

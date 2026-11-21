@@ -290,21 +290,19 @@ impl Chat {
             "user" => {
                 if let Some(content) = v["message"]["content"].as_array() {
                     for c in content {
-                        if c["type"] == "tool_result" {
-                            if let Some(turn) = self.turns.last_mut() {
-                                if let Some(a) = turn["activity"]
-                                    .as_array_mut()
-                                    .unwrap()
-                                    .iter_mut()
-                                    .find(|a| a["id"] == c["tool_use_id"])
-                                {
-                                    a["status"] = json!(if c["is_error"] == true {
-                                        "failed"
-                                    } else {
-                                        "completed"
-                                    });
-                                }
-                            }
+                        if c["type"] == "tool_result"
+                            && let Some(turn) = self.turns.last_mut()
+                            && let Some(a) = turn["activity"]
+                                .as_array_mut()
+                                .unwrap()
+                                .iter_mut()
+                                .find(|a| a["id"] == c["tool_use_id"])
+                        {
+                            a["status"] = json!(if c["is_error"] == true {
+                                "failed"
+                            } else {
+                                "completed"
+                            });
                         }
                     }
                 }
@@ -319,10 +317,10 @@ impl Chat {
                             .as_str()
                             .unwrap_or("The agent could not complete this message."),
                     );
-                } else if self.blocks.is_empty() {
-                    if let Some(reply) = v["result"].as_str() {
-                        self.block("reply", reply, false);
-                    }
+                } else if self.blocks.is_empty()
+                    && let Some(reply) = v["result"].as_str()
+                {
+                    self.block("reply", reply, false);
                 }
             }
             "error" | "turn.failed" => self.failure(

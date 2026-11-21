@@ -303,12 +303,11 @@ pub fn convert(source: &str) -> Result<Converted, Vec<String>> {
     loop {
         let mut changed = false;
         for (_, _, callee, _, owner) in &scan.calls {
-            if let Some(target) = helpers.get(callee) {
-                if asynchronous.contains(target) {
-                    if let Some(owner) = owner {
-                        changed |= asynchronous.insert(*owner);
-                    }
-                }
+            if let Some(target) = helpers.get(callee)
+                && asynchronous.contains(target)
+                && let Some(owner) = owner
+            {
+                changed |= asynchronous.insert(*owner);
             }
         }
         if !changed {
@@ -344,8 +343,7 @@ pub fn convert(source: &str) -> Result<Converted, Vec<String>> {
             continue;
         }
         let callee_end = *start + callee.len();
-        if callee.starts_with("http.") {
-            let method = &callee[5..];
+        if let Some(method) = callee.strip_prefix("http.") {
             if method == "batch" {
                 scan.edits
                     .push((*start, callee_end, "await __batch".into()));

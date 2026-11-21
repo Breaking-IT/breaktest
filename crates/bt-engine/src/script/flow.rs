@@ -401,13 +401,13 @@ fn settle_tracking(
     for owner in entry.owners {
         v8::Local::new(scope, &owner).delete(scope, promise.into());
     }
-    if matches!(value, Settle::Reject(message) if message.contains("AttemptFailed")) {
-        if let Some(attempt) = entry.attempt {
-            let attempt = v8::Local::new(scope, &attempt);
-            let key = v8::String::new(scope, "failed").unwrap();
-            let value = v8::Boolean::new(scope, true);
-            attempt.set(scope, key.into(), value.into());
-        }
+    if matches!(value, Settle::Reject(message) if message.contains("AttemptFailed"))
+        && let Some(attempt) = entry.attempt
+    {
+        let attempt = v8::Local::new(scope, &attempt);
+        let key = v8::String::new(scope, "failed").unwrap();
+        let value = v8::Boolean::new(scope, true);
+        attempt.set(scope, key.into(), value.into());
     }
 }
 
@@ -639,33 +639,33 @@ pub(super) fn send_callback(
             }
         };
         value.remove("after");
-        if site != 0 {
-            if let Ok(object) = v8::Local::<v8::Object>::try_from(args.get(8)) {
-                let key = v8::String::new(scope, "source").unwrap();
-                if let Some(source) = object
+        if site != 0
+            && let Ok(object) = v8::Local::<v8::Object>::try_from(args.get(8))
+        {
+            let key = v8::String::new(scope, "source").unwrap();
+            if let Some(source) = object
+                .get(scope, key.into())
+                .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
+            {
+                let parts = (0..source.length())
+                    .filter_map(|i| source.get_index(scope, i))
+                    .map(|part| serde_json::Value::String(part.to_rust_string_lossy(scope)))
+                    .collect();
+                value.insert("__source".into(), serde_json::Value::Array(parts));
+            }
+            let key = v8::String::new(scope, "discard").unwrap();
+            let discard = object.get(scope, key.into()).is_some_and(|v| v.is_true());
+            value.insert("__discard".into(), serde_json::Value::Bool(discard));
+            if mode == 2 {
+                let key = v8::String::new(scope, "changing").unwrap();
+                if let Some(names) = object
                     .get(scope, key.into())
                     .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
                 {
-                    let parts = (0..source.length())
-                        .filter_map(|i| source.get_index(scope, i))
-                        .map(|part| serde_json::Value::String(part.to_rust_string_lossy(scope)))
+                    keys = (0..names.length())
+                        .filter_map(|i| names.get_index(scope, i))
+                        .map(|name| name.to_rust_string_lossy(scope))
                         .collect();
-                    value.insert("__source".into(), serde_json::Value::Array(parts));
-                }
-                let key = v8::String::new(scope, "discard").unwrap();
-                let discard = object.get(scope, key.into()).is_some_and(|v| v.is_true());
-                value.insert("__discard".into(), serde_json::Value::Bool(discard));
-                if mode == 2 {
-                    let key = v8::String::new(scope, "changing").unwrap();
-                    if let Some(names) = object
-                        .get(scope, key.into())
-                        .and_then(|v| v8::Local::<v8::Array>::try_from(v).ok())
-                    {
-                        keys = (0..names.length())
-                            .filter_map(|i| names.get_index(scope, i))
-                            .map(|name| name.to_rust_string_lossy(scope))
-                            .collect();
-                    }
                 }
             }
         }
@@ -769,7 +769,7 @@ fn request_json<'s>(
             if n >= i64::MIN as f64 && n < 9_223_372_036_854_775_808.0 {
                 return Ok(Some(J::from(n as i64)));
             }
-            if n >= 0.0 && n < 18_446_744_073_709_551_616.0 {
+            if (0.0..18_446_744_073_709_551_616.0).contains(&n) {
                 return Ok(Some(J::from(n as u64)));
             }
         }
@@ -990,7 +990,7 @@ pub(super) fn sleep_callback(
                 DELAYS.with(|kept| {
                     let mut kept = kept.borrow_mut();
                     if kept.len() < 1024 {
-                        kept.insert(source, delay.clone());
+                        kept.insert(source, delay);
                     }
                 });
                 delay
@@ -1233,17 +1233,17 @@ pub(super) fn read_callback(
             }
         }
         7 => {
-            if let Some(value) = response.extracted.get(&key) {
-                if let Some(value) = value.to_v8(scope) {
-                    rv.set(value)
-                }
+            if let Some(value) = response.extracted.get(&key)
+                && let Some(value) = value.to_v8(scope)
+            {
+                rv.set(value)
             }
         }
         8 => {
-            if let Some(value) = response.headers.get(&key) {
-                if let Some(s) = v8::String::new(scope, value) {
-                    rv.set(s.into())
-                }
+            if let Some(value) = response.headers.get(&key)
+                && let Some(s) = v8::String::new(scope, value)
+            {
+                rv.set(s.into())
             }
         }
         9 => match &response.body {
@@ -1475,7 +1475,7 @@ impl Engine {
         let bytes = native.retained_size();
         let created = ops.responses_created.get() + 1;
         ops.responses_created.set(created);
-        if created % 128 == 0 {
+        if created.is_multiple_of(128) {
             ops.responses
                 .borrow_mut()
                 .retain(|_, entry| entry.payload.borrow().is_some());
@@ -1650,10 +1650,10 @@ impl Engine {
                 Some(vu) => v8::Local::new(scope, vu).into(),
                 None => v8::undefined(scope).into(),
             };
-            if let Some(error) = unhandled.call(scope, receiver, &[promise.into(), user]) {
-                if !error.is_undefined() {
-                    return FlowState::Failed(error.to_rust_string_lossy(scope));
-                }
+            if let Some(error) = unhandled.call(scope, receiver, &[promise.into(), user])
+                && !error.is_undefined()
+            {
+                return FlowState::Failed(error.to_rust_string_lossy(scope));
             }
         }
         match promise.state() {

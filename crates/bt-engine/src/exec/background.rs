@@ -416,18 +416,19 @@ impl<'p> User<'p> {
             if result.is_err() {
                 own.failed.set(true);
             }
-            if own.failed.get() && !own.stop.get() {
-                if let Some(background) = &me.background {
-                    match own.on_error {
-                        BackgroundError::EndIteration => background
-                            .end_iteration
-                            .set(background.end_iteration.get().max(1)),
-                        BackgroundError::EndIterationNow => {
-                            background.end_iteration.set(2);
-                            background.cut.notify_waiters();
-                        }
-                        _ => {}
+            if own.failed.get()
+                && !own.stop.get()
+                && let Some(background) = &me.background
+            {
+                match own.on_error {
+                    BackgroundError::EndIteration => background
+                        .end_iteration
+                        .set(background.end_iteration.get().max(1)),
+                    BackgroundError::EndIterationNow => {
+                        background.end_iteration.set(2);
+                        background.cut.notify_waiters();
                     }
+                    _ => {}
                 }
             }
         });

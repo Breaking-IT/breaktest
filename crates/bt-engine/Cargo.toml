@@ -3,63 +3,68 @@ name = "bt-engine"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+rust-version.workspace = true
+repository.workspace = true
 
 [dependencies]
-yawc = "0.5"
-serde = { version = "1", features = ["derive"] }
-bt-plan = { path = "../bt-plan" }
-bt-writer-db = { path = "../bt-writer-db" }
-bt-writer-csv = { path = "../bt-writer-csv" }
-bytes = "1"
-encoding_rs = "0.8"
-fastrand = "2"
-flate2 = { version = "1", default-features = false, features = ["zlib", "runtime_detection"] }
+yawc.workspace = true
+serde = { workspace = true, features = ["derive"] }
+bt-plan.workspace = true
+bt-writer-db.workspace = true
+bt-writer-csv.workspace = true
+bytes.workspace = true
+encoding_rs.workspace = true
+fastrand.workspace = true
+flate2 = { workspace = true, features = ["zlib", "runtime_detection"] }
 h3 = "0.0.8"
 h3-quinn = "0.0.10"
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
-futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
+futures-util = { workspace = true, features = ["std", "sink"] }
 hdrhistogram = { version = "7", default-features = false }
-http = "1"
-http-body-util = "0.1"
+http.workspace = true
+http-body-util.workspace = true
 httparse = "1"
-hyper = { version = "1", features = ["client", "http1", "http2"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
-indexmap = "2"
+hyper = { workspace = true, features = ["client", "http1", "http2"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+indexmap.workspace = true
 memchr = "2"
 md-5 = "0.10"
-sha2 = "0.10"
-regex = "1"
+sha2.workspace = true
+regex.workspace = true
 ring = "0.17"
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-serde_json = { version = "1", features = ["preserve_order"] }
-serde_json_path = "0.7"
-tokio = { version = "1", features = ["rt", "net", "time", "macros", "sync"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
-url = "2"
+rustls = { workspace = true, features = ["ring", "std", "tls12"] }
+serde_json = { workspace = true, features = ["preserve_order"] }
+serde_json_path.workspace = true
+tokio = { workspace = true, features = ["rt", "net", "time", "macros", "sync"] }
+tokio-rustls = { workspace = true, features = ["ring", "tls12"] }
+url.workspace = true
 v8 = "152"
-webpki-roots = "1"
+webpki-roots.workspace = true
 scraper = "0.24"
 sxd-document = "0.3"
 sxd-xpath = "0.4"
-brotli = "9.1"
-zstd = "0.13"
+brotli.workspace = true
+zstd.workspace = true
 
 ntlmssp = "0.1.1"
 base64 = "0.22"
-chrono = "0.4"
+chrono.workspace = true
 html-escape = "0.2"
 sha1 = "0.10"
-csv = "1"
+csv.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-libc = "0.2"
+libc.workspace = true
 
 [target.'cfg(any(target_vendor = "apple", windows))'.dependencies]
 socket2 = "0.6"
 
 [dev-dependencies]
-rcgen = "0.14"
-ureq = "3"
-hyper = { version = "1", features = ["server"] }
-hyper-util = { version = "0.1", features = ["tokio", "server-auto", "http1", "http2"] }
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "time", "macros", "sync"] }
+rcgen.workspace = true
+ureq.workspace = true
+hyper = { workspace = true, features = ["server"] }
+hyper-util = { workspace = true, features = ["tokio", "server-auto", "http1", "http2"] }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "time", "macros", "sync"] }
+
+[lints]
+workspace = true

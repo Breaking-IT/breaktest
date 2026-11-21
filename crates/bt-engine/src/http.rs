@@ -769,15 +769,13 @@ impl Client {
                     let pool = pools.entry(origin.clone()).or_default();
                     if !pool.negotiated {
                         pool.negotiated = true;
-                        if !multiplexed {
-                            if let Some(gate) = &pool.gate {
-                                gate.add_permits(
-                                    settings
-                                        .max_connections_per_host
-                                        .unwrap_or(6)
-                                        .saturating_sub(1),
-                                );
-                            }
+                        if !multiplexed && let Some(gate) = &pool.gate {
+                            gate.add_permits(
+                                settings
+                                    .max_connections_per_host
+                                    .unwrap_or(6)
+                                    .saturating_sub(1),
+                            );
                         }
                     }
                     pool.multiplexed = multiplexed;

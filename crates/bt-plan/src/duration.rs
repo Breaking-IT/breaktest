@@ -113,27 +113,6 @@ impl JsonSchema for Dur {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_and_formats() {
-        assert_eq!(parse("500ms").unwrap(), Duration::from_millis(500));
-        assert_eq!(parse("1m30s").unwrap(), Duration::from_secs(90));
-        assert_eq!(parse("1.5s").unwrap(), Duration::from_millis(1500));
-        assert_eq!(parse("10 min").unwrap(), Duration::from_secs(600));
-        assert_eq!(parse_rate("6/min").unwrap(), 0.1);
-        assert!(parse_rate("fast").is_err());
-        assert!(parse("10").unwrap_err().contains("no unit"));
-        assert!(parse("10x").unwrap_err().contains("unknown unit"));
-        assert!(parse("9999999999999999999999999999999999999999999h").is_err());
-        assert!(parse("10000000000000000000s10000000000000000000s").is_err());
-        assert_eq!(format(Duration::from_secs(90)), "1m30s");
-        assert_eq!(format(Duration::from_millis(250)), "250ms");
-    }
-}
-
 /// Parses an arrival rate such as `6/min` or `20/s` into arrivals per second.
 pub fn parse_rate(text: &str) -> Result<f64, String> {
     let help = || format!("`{text}` is not a rate; write for example 6/min or 20/s");
@@ -153,4 +132,25 @@ pub fn parse_rate(text: &str) -> Result<f64, String> {
         _ => return Err(help()),
     };
     Ok(count / seconds)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_and_formats() {
+        assert_eq!(parse("500ms").unwrap(), Duration::from_millis(500));
+        assert_eq!(parse("1m30s").unwrap(), Duration::from_secs(90));
+        assert_eq!(parse("1.5s").unwrap(), Duration::from_millis(1500));
+        assert_eq!(parse("10 min").unwrap(), Duration::from_secs(600));
+        assert_eq!(parse_rate("6/min").unwrap(), 0.1);
+        assert!(parse_rate("fast").is_err());
+        assert!(parse("10").unwrap_err().contains("no unit"));
+        assert!(parse("10x").unwrap_err().contains("unknown unit"));
+        assert!(parse("9999999999999999999999999999999999999999999h").is_err());
+        assert!(parse("10000000000000000000s10000000000000000000s").is_err());
+        assert_eq!(format(Duration::from_secs(90)), "1m30s");
+        assert_eq!(format(Duration::from_millis(250)), "250ms");
+    }
 }

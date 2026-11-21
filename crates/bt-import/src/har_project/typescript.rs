@@ -438,23 +438,24 @@ export default defineProject({
         .and_then(|p| p["http"]["baseUrl"].as_str())
         .unwrap_or_default()
         .to_owned();
-    if let Ok((name, _, profile)) = &config.profile {
-        if profile.value("http").is_none() && !recorded_base.is_empty() {
-            redirects = super::follows_redirects(&recording.plan);
-            let follow = if redirects {
-                ", followRedirects: true"
-            } else {
-                ""
-            };
-            edits.push(profile.add(&format!(
-                "http: {{ baseUrl: {}{follow} }}",
-                serde_json::to_string(&recorded_base).unwrap()
-            )));
-            recording.notes.push(format!(
-                "the profile `{name}` had no address; it now sends to {recorded_base}"
-            ));
-            base = Some(recorded_base.clone());
-        }
+    if let Ok((name, _, profile)) = &config.profile
+        && profile.value("http").is_none()
+        && !recorded_base.is_empty()
+    {
+        redirects = super::follows_redirects(&recording.plan);
+        let follow = if redirects {
+            ", followRedirects: true"
+        } else {
+            ""
+        };
+        edits.push(profile.add(&format!(
+            "http: {{ baseUrl: {}{follow} }}",
+            serde_json::to_string(&recorded_base).unwrap()
+        )));
+        recording.notes.push(format!(
+            "the profile `{name}` had no address; it now sends to {recorded_base}"
+        ));
+        base = Some(recorded_base.clone());
     }
     if selected_base
         && !recorded_base.is_empty()

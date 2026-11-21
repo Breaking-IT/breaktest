@@ -3,28 +3,33 @@ name = "bt-plan"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+rust-version.workspace = true
+repository.workspace = true
 
 [dependencies]
-flate2 = "1"
+flate2.workspace = true
 serde_yaml = "0.9"
-tempfile = "3"
-csv = "1"
+tempfile.workspace = true
+csv.workspace = true
 schemars = { version = "1", features = ["indexmap2"] }
-indexmap = { version = "2", features = ["serde"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+indexmap = { workspace = true, features = ["serde"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["preserve_order"] }
 serde_path_to_error = "0.1"
-regex = "1"
-roxmltree = "0.20"
+regex.workspace = true
+roxmltree.workspace = true
 fancy-regex = "0.16"
-encoding_rs = "0.8"
-sha2 = "0.10"
-zip = { version = "2", default-features = false, features = ["deflate"] }
-oxc_allocator = "0.159"
-oxc_parser = "0.159"
-oxc_span = "0.159"
+encoding_rs.workspace = true
+sha2.workspace = true
+zip = { workspace = true, features = ["deflate"] }
+oxc_allocator.workspace = true
+oxc_parser.workspace = true
+oxc_span.workspace = true
 oxc_transformer = "0.159"
 oxc_codegen = "0.159"
 oxc_semantic = "0.159"
-oxc_ast = "0.159"
-oxc_ast_visit = "0.159"
+oxc_ast.workspace = true
+oxc_ast_visit.workspace = true
+
+[lints]
+workspace = true

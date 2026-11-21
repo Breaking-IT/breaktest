@@ -101,10 +101,10 @@ impl TagFind {
 
     fn values(&self, text: &str, out: &mut Vec<String>) {
         for tag in self.tag.find_iter(text).map(|m| m.as_str()) {
-            if self.name.is_match(tag) {
-                if let Some(value) = self.value.captures(tag).and_then(|c| c.get(1)) {
-                    out.push(value.as_str().to_owned());
-                }
+            if self.name.is_match(tag)
+                && let Some(value) = self.value.captures(tag).and_then(|c| c.get(1))
+            {
+                out.push(value.as_str().to_owned());
             }
         }
     }
@@ -486,15 +486,15 @@ pub fn url_decode(value: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Some(byte) = std::str::from_utf8(&bytes[i + 1..i + 3])
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Some(byte) = std::str::from_utf8(&bytes[i + 1..i + 3])
                 .ok()
                 .and_then(|h| u8::from_str_radix(h, 16).ok())
-            {
-                out.push(byte);
-                i += 3;
-                continue;
-            }
+        {
+            out.push(byte);
+            i += 3;
+            continue;
         }
         out.push(if bytes[i] == b'+' { b' ' } else { bytes[i] });
         i += 1;
@@ -917,22 +917,21 @@ fn generic_candidates(
         .response_headers
         .iter()
         .find(|(n, _)| n.eq_ignore_ascii_case("location"))
+        && let Some((_, query)) = location.split_once('?')
     {
-        if let Some((_, query)) = location.split_once('?') {
-            for pair in query.split(['&', '#']) {
-                let Some((key, value)) = pair.split_once('=') else {
-                    continue;
-                };
-                let extract = json!({"from": "headers", "regex": format!(r"(?im)^location:[^\r\n]*[?&]{}=([^&\s#]+)", escape_regex(key))});
-                push(
-                    "redirect parameter",
-                    key,
-                    key,
-                    value.to_owned(),
-                    extract,
-                    &mut out,
-                );
-            }
+        for pair in query.split(['&', '#']) {
+            let Some((key, value)) = pair.split_once('=') else {
+                continue;
+            };
+            let extract = json!({"from": "headers", "regex": format!(r"(?im)^location:[^\r\n]*[?&]{}=([^&\s#]+)", escape_regex(key))});
+            push(
+                "redirect parameter",
+                key,
+                key,
+                value.to_owned(),
+                extract,
+                &mut out,
+            );
         }
     }
     // Custom response headers that carry tokens.
@@ -1082,6 +1081,30 @@ pub fn apply(proposals: &[Proposal], choice: &Choice) -> Applied {
     applied
 }
 
+/// The user's rule file. `BT_CORRELATION_RULES` points elsewhere (for tests and shared setups).
+pub fn user_file() -> std::path::PathBuf {
+    if let Some(path) = std::env::var_os("BT_CORRELATION_RULES") {
+        return std::path::PathBuf::from(path);
+    }
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
+    home.join(".bt").join("correlation-rules.json")
+}
+
+/// The rule file of the project in `root` (its folder).
+pub fn project_file(root: &std::path::Path) -> std::path::PathBuf {
+    root.join("correlation-rules.json")
+}
+
+pub fn default_rule_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    [user_file(), project_file(root)]
+        .into_iter()
+        .filter(|p| p.is_file())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1109,28 +1132,4 @@ mod tests {
         }
         assert!(checked >= 6, "{checked}");
     }
-}
-
-/// The user's rule file. `BT_CORRELATION_RULES` points elsewhere (for tests and shared setups).
-pub fn user_file() -> std::path::PathBuf {
-    if let Some(path) = std::env::var_os("BT_CORRELATION_RULES") {
-        return std::path::PathBuf::from(path);
-    }
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from("."));
-    home.join(".bt").join("correlation-rules.json")
-}
-
-/// The rule file of the project in `root` (its folder).
-pub fn project_file(root: &std::path::Path) -> std::path::PathBuf {
-    root.join("correlation-rules.json")
-}
-
-pub fn default_rule_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
-    [user_file(), project_file(root)]
-        .into_iter()
-        .filter(|p| p.is_file())
-        .collect()
 }

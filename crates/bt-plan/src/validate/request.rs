@@ -64,29 +64,28 @@ impl Checker<'_> {
                 }
             }
         }
-        if let Some(address) = &r.source_address {
-            if address.parse::<std::net::IpAddr>().is_err() {
-                self.error(
-                    file,
-                    &at(here, &["sourceAddress"]),
-                    "address",
-                    "sourceAddress must be a local IP address",
-                );
-            }
+        if let Some(address) = &r.source_address
+            && address.parse::<std::net::IpAddr>().is_err()
+        {
+            self.error(
+                file,
+                &at(here, &["sourceAddress"]),
+                "address",
+                "sourceAddress must be a local IP address",
+            );
         }
-        if let Some(proxy) = &r.proxy {
-            if !proxy.url.starts_with("http://")
+        if let Some(proxy) = &r.proxy
+            && (!proxy.url.starts_with("http://")
                 || proxy.url.contains("${")
                 || proxy.username.as_deref().is_some_and(|v| v.contains("${"))
-                || proxy.password.as_deref().is_some_and(|v| v.contains("${"))
-            {
-                self.error(
-                    file,
-                    &at(here, &["proxy"]),
-                    "proxy",
-                    "proxy.url must be a literal http:// proxy address",
-                );
-            }
+                || proxy.password.as_deref().is_some_and(|v| v.contains("${")))
+        {
+            self.error(
+                file,
+                &at(here, &["proxy"]),
+                "proxy",
+                "proxy.url must be a literal http:// proxy address",
+            );
         }
         match (&r.url, &r.path) {
             (None, None) => self.error(
@@ -161,10 +160,10 @@ impl Checker<'_> {
                 self.ids.insert(id.clone(), place);
             }
         }
-        if let Some(label) = &r.encoding {
-            if encoding_rs::Encoding::for_label(label.as_bytes()).is_none() {
-                self.error(file, &at(here, &["encoding"]), "encoding", format!("`{label}` is not a known character set; write for example UTF-8, ISO-8859-1 or windows-1252"));
-            }
+        if let Some(label) = &r.encoding
+            && encoding_rs::Encoding::for_label(label.as_bytes()).is_none()
+        {
+            self.error(file, &at(here, &["encoding"]), "encoding", format!("`{label}` is not a known character set; write for example UTF-8, ISO-8859-1 or windows-1252"));
         }
         if let Some(method) = &r.method
             && (method.is_empty() || !method.bytes().all(|b| b.is_ascii_uppercase()))

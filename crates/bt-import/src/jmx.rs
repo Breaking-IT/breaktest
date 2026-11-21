@@ -119,10 +119,10 @@ fn recordings<R: std::io::Read + std::io::Seek>(
         };
         let active = root["activeCaptureId"].as_str().unwrap_or("");
         for capture in root["captures"].as_array().into_iter().flatten() {
-            if active.is_empty() || capture["id"].as_str() == Some(active) {
-                if let Some(path) = capture["exchanges"].as_str() {
-                    captures.push(path.to_owned());
-                }
+            if (active.is_empty() || capture["id"].as_str() == Some(active))
+                && let Some(path) = capture["exchanges"].as_str()
+            {
+                captures.push(path.to_owned());
             }
         }
     }

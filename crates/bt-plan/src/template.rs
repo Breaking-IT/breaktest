@@ -228,10 +228,10 @@ pub fn assigned(text: &str) -> Vec<String> {
     fn visit(parts: &[Segment], out: &mut Vec<String>) {
         for part in parts {
             if let Segment::Call { name, arguments } = part {
-                if name == "store" {
-                    if let Some([Segment::Text(name)]) = arguments.first().map(Vec::as_slice) {
-                        out.push(name.clone());
-                    }
+                if name == "store"
+                    && let Some([Segment::Text(name)]) = arguments.first().map(Vec::as_slice)
+                {
+                    out.push(name.clone());
                 }
                 for arg in arguments {
                     visit(arg, out);

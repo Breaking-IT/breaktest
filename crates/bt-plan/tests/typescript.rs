@@ -358,9 +358,7 @@ fn unsupported_vu_receiver_forms_have_actionable_diagnostics() {
     ] {
         let f = Fixture::new();
         f.write("breaktest.config.ts", &format!("import {{flow}} from 'breaktest'; export default flow({{}}, async (user) => {{{body}}});"));
-        let errors = typescript::prepare(&f.0)
-            .err()
-            .expect("unsafe receiver must be diagnosed");
+        let errors = typescript::prepare(&f.0).expect_err("unsafe receiver must be diagnosed");
         assert_eq!(errors[0].code, "ts-unsupported");
         assert!(errors[0].message.contains("VU"), "{:?}", errors);
     }

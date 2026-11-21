@@ -15,7 +15,6 @@ use std::sync::{Arc, Mutex};
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 /// `check` for inline scripts.
-
 struct Fixture {
     dir: PathBuf,
     /// The server's base URL, as `http://127.0.0.1:port`.
@@ -2360,7 +2359,7 @@ fn websocket_proxy_connect_brackets_ipv6_literals() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let proxy = listener.local_addr().unwrap();
     let peer = std::thread::spawn(move || {
-        let (mut tcp, _) = listener.accept().unwrap();
+        let (tcp, _) = listener.accept().unwrap();
         tcp.set_read_timeout(Some(std::time::Duration::from_secs(3)))
             .unwrap();
         let mut tcp = BufReader::new(tcp);

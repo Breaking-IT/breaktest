@@ -211,7 +211,7 @@ pub(crate) fn millis(raw: &str) -> Option<String> {
     let reference = raw.starts_with("${") && raw.ends_with('}') && raw.matches("${").count() == 1;
     if let Some(number) = raw.parse::<f64>().ok().filter(|n| *n >= 0.0) {
         let ms = number.round() as u64;
-        Some(if ms >= 1000 && ms % 1000 == 0 {
+        Some(if ms >= 1000 && ms.is_multiple_of(1000) {
             format!("{}s", ms / 1000)
         } else {
             format!("{ms}ms")
@@ -509,16 +509,17 @@ impl<'a> Converter<'a> {
     /// has no HTTP Request Defaults with a server name.
     fn common_origin(root: &Element) -> Option<String> {
         fn visit(element: &Element, counts: &mut Vec<(String, usize)>) {
-            if element.enabled && element.class.starts_with("HTTPSampler") {
-                if let Some(origin) = request::origin(
+            if element.enabled
+                && element.class.starts_with("HTTPSampler")
+                && let Some(origin) = request::origin(
                     element.text("HTTPSampler.protocol"),
                     element.text("HTTPSampler.domain"),
                     element.text("HTTPSampler.port"),
-                ) {
-                    match counts.iter_mut().find(|(known, _)| *known == origin) {
-                        Some((_, n)) => *n += 1,
-                        None => counts.push((origin, 1)),
-                    }
+                )
+            {
+                match counts.iter_mut().find(|(known, _)| *known == origin) {
+                    Some((_, n)) => *n += 1,
+                    None => counts.push((origin, 1)),
                 }
             }
             for child in element.children.iter().filter(|c| c.enabled) {

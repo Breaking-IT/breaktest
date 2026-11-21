@@ -47,13 +47,13 @@ pub fn used(loaded: &bt_plan::load::Loaded) -> Vec<String> {
     fn segments(items: &[Segment], out: &mut BTreeSet<String>) {
         for s in items {
             if let Segment::Call { name, arguments } = s {
-                if name == "param" {
-                    if let Some(a) = arguments.first() {
-                        out.insert(match a.as_slice() {
-                            [Segment::Text(s)] => s.clone(),
-                            _ => "<computed name>".into(),
-                        });
-                    }
+                if name == "param"
+                    && let Some(a) = arguments.first()
+                {
+                    out.insert(match a.as_slice() {
+                        [Segment::Text(s)] => s.clone(),
+                        _ => "<computed name>".into(),
+                    });
                 }
                 for a in arguments {
                     segments(a, out);

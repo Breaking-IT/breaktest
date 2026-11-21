@@ -956,7 +956,7 @@ impl fmt::Display for Summary {
         if !reasons.is_empty() {
             writeln!(f, "\nErrors")?;
             let mut sorted: Vec<_> = reasons.into_iter().collect();
-            sorted.sort_by(|a, b| b.1.cmp(&a.1));
+            sorted.sort_by_key(|entry| std::cmp::Reverse(entry.1));
             for (reason, count) in sorted.into_iter().take(10) {
                 writeln!(f, "{count:>9}  {reason}")?;
             }

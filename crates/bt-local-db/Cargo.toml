@@ -11,7 +11,12 @@ doctest = false
 
 [lints.rust]
 dead_code = "allow"
+deprecated = "allow"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("experiments", "histogram-bench"))'] }
+
+# Vendored code: workspace `clippy -- -D warnings` must not fail on it.
+[lints.clippy]
+all = "allow"
 
 [dependencies]
 base64 = "0.22"

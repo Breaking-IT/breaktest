@@ -285,10 +285,10 @@ impl LeanConn {
             }
             if parser.done() {
                 self.closed = read.eof || !parser.keep_alive;
-                if !self.closed {
-                    if let Some(tls) = self.tls.as_mut() {
-                        prepare_tls_for_idle(tls);
-                    }
+                if !self.closed
+                    && let Some(tls) = self.tls.as_mut()
+                {
+                    prepare_tls_for_idle(tls);
                 }
                 return Ok(Reply {
                     status: parser.status,
