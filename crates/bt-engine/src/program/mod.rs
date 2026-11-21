@@ -218,13 +218,17 @@ struct Compiler<'a> {
 
 /// Compiles a plan that passed `bt check`, to run under the default profile. Use
 /// [`compile_for`] for a test that names a profile, a validation run or `--profile`.
-pub fn compile(loaded: &Loaded) -> Result<Program, Vec<String>> {
+pub fn compile(loaded: &Loaded) -> Result<Program, crate::EngineError> {
     compile_for(loaded, &Target::default())
 }
 
 /// Compiles a plan that passed `bt check`. Errors here are features the engine does not
 /// run yet, or values that only fail when built (a JSONPath, a header name).
-pub fn compile_for(loaded: &Loaded, target: &Target) -> Result<Program, Vec<String>> {
+pub fn compile_for(loaded: &Loaded, target: &Target) -> Result<Program, crate::EngineError> {
+    compile_plan(loaded, target).map_err(crate::EngineError::Compile)
+}
+
+fn compile_plan(loaded: &Loaded, target: &Target) -> Result<Program, Vec<String>> {
     let Some(plan) = &loaded.plan else {
         return Err(vec!["the plan could not be read".into()]);
     };

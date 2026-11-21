@@ -2306,5 +2306,4 @@ mod decoding_tests {
 }
 
 #[cfg(test)]
-#[path = "http/coalescing_tests.rs"]
 mod coalescing_tests;

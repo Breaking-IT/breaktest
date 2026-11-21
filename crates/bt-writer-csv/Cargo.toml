@@ -6,5 +6,8 @@ publish.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 
+[dependencies]
+bt-sink.workspace = true
+
 [lints]
 workspace = true

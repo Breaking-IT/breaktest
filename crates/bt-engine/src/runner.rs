@@ -1,17 +1,23 @@
 //! Runs a test: one single-threaded async runtime per worker thread, every virtual user an
 //! async task pinned to one worker.
 
+use crate::error::EngineError;
 use crate::exec::{Abort, User};
 use crate::http::{Client, Dns, Tls, Versions};
 use crate::metrics::{Progress, Recorder, SeriesEntries, SeriesKey, Summary, Window, merge_series};
 use crate::program::{LoadTest, OnError, Program, Shape, Workload};
 use bt_plan::model::{HttpVersion, MetricsPrecision};
+use bt_sink::{Handover, Role, RunInfo, RunSink, Sink, Users, Wants, WorkerSink};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+/// How to run a test. Start from [`Options::new`] (or `Default`) and set what differs;
+/// every field defaults to off or absent.
+#[derive(Clone, Default)]
+#[non_exhaustive]
 pub struct Options {
     /// Test to run. A load run needs one; a validation run without one runs every flow.
     pub test: Option<String>,
@@ -23,18 +29,59 @@ pub struct Options {
     pub validate: bool,
     /// No progress lines.
     pub quiet: bool,
-    /// Write results to BreakTest DB.
-    pub writer: Option<bt_writer_db::Config>,
+    /// Where results go besides the summary: BreakTest DB, a CSV file. Database sinks are
+    /// not started for validation runs.
+    pub sinks: Vec<Arc<dyn Sink>>,
     /// Print what happens as JSON lines on standard output: one `tick` a second during a run,
     /// one `sample` per request during validation. For the Studio.
     pub events: bool,
-    /// Stream request and transaction samples to a new CSV file.
-    pub csv: Option<std::path::PathBuf>,
     /// External stop: cancel validation immediately; drain in-flight load-test requests.
     pub stop: Option<Arc<AtomicBool>>,
     /// Also print what only the Studio shows: the clock a run started on, and per-range
     /// details in the final tick. Needs `events`.
     pub run_details: bool,
+}
+
+impl Options {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn test(mut self, name: impl Into<String>) -> Self {
+        self.test = Some(name.into());
+        self
+    }
+    pub fn workers(mut self, workers: usize) -> Self {
+        self.workers = Some(workers);
+        self
+    }
+    pub fn insecure(mut self, insecure: bool) -> Self {
+        self.insecure = insecure;
+        self
+    }
+    pub fn validate(mut self, validate: bool) -> Self {
+        self.validate = validate;
+        self
+    }
+    pub fn quiet(mut self, quiet: bool) -> Self {
+        self.quiet = quiet;
+        self
+    }
+    pub fn sink(mut self, sink: Arc<dyn Sink>) -> Self {
+        self.sinks.push(sink);
+        self
+    }
+    pub fn events(mut self, events: bool) -> Self {
+        self.events = events;
+        self
+    }
+    pub fn stop(mut self, stop: Arc<AtomicBool>) -> Self {
+        self.stop = Some(stop);
+        self
+    }
+    pub fn run_details(mut self, run_details: bool) -> Self {
+        self.run_details = run_details;
+        self
+    }
 }
 
 /// What one worker thread has to start. Times count from the workload's start.
@@ -77,22 +124,14 @@ pub(crate) enum Report {
 
 fn first_request_handover(
     recorder: &mut Recorder,
-    worker: usize,
-    db: Option<bt_writer_db::Sender>,
     live: Option<std::sync::mpsc::Sender<LiveWindow>>,
     report: std::sync::mpsc::Sender<Report>,
 ) {
-    if db.is_none() && live.is_none() {
+    if recorder.sinks.is_empty() && live.is_none() {
         return;
     }
     recorder.on_first_request = Some(Box::new(move |recorder| {
-        if let (Some(db), Some(rows)) = (db, &mut recorder.rows) {
-            let _ = db.send(bt_writer_db::Message::Rows {
-                worker,
-                chunk: rows.take_pending(),
-                last: false,
-            });
-        }
+        recorder.hand_over(Handover::FirstRequest);
         if let Some(live) = live {
             publish_live(recorder, &live);
             if !recorder.studio_details {
@@ -138,7 +177,7 @@ async fn stream_studio(
     }
 }
 
-pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, String> {
+pub fn run(program: Arc<Program>, options: &Options) -> Result<Summary, EngineError> {
     run_selected(program, options, None, false)
 }
 
@@ -147,7 +186,7 @@ pub fn run_selected(
     options: &Options,
     flow: Option<&str>,
     parallel: bool,
-) -> Result<Summary, String> {
+) -> Result<Summary, EngineError> {
     run_controlled(program, options, flow, parallel, None)
 }
 
@@ -167,11 +206,11 @@ pub fn run_controlled(
     flow: Option<&str>,
     parallel: bool,
     scatter: Option<ScatterSubscription>,
-) -> Result<Summary, String> {
+) -> Result<Summary, EngineError> {
     if let Some(id) = flow
         && !program.flows.contains_key(id)
     {
-        return Err(format!("flow `{id}` does not exist"));
+        return Err(EngineError::Plan(format!("flow `{id}` does not exist")));
     }
     // Flow-only plans are useful while authoring. Validation needs no load model,
     // and must not mutate the plan or silently ignore an explicit test name.
@@ -214,23 +253,25 @@ pub fn run_controlled(
             .join(", ")
     };
     let (test_name, test) = match &options.test {
-        Some(name) => program
-            .tests
-            .get_key_value(name)
-            .ok_or_else(|| format!("test `{name}` does not exist; defined: {}", known()))?,
+        Some(name) => program.tests.get_key_value(name).ok_or_else(|| {
+            EngineError::Plan(format!(
+                "test `{name}` does not exist; defined: {}",
+                known()
+            ))
+        })?,
         None if validation_test.is_some() => {
             (&validation_name, validation_test.as_deref().unwrap())
         }
         None if program.tests.is_empty() => {
-            return Err(
+            return Err(EngineError::Plan(
                 "the plan has no tests; add one under `tests`, or validate its flows".into(),
-            );
+            ));
         }
         None => {
-            return Err(format!(
+            return Err(EngineError::Plan(format!(
                 "pass --test to say which test to run; this plan has: {}",
                 known()
-            ));
+            )));
         }
     };
     // Validation captures diagnostic timings, independent of a load test's storage precision.
@@ -247,11 +288,11 @@ pub fn run_controlled(
             let name = |profile: Option<&String>| {
                 profile.map_or("no profile".to_owned(), |name| format!("profile `{name}`"))
             };
-            return Err(format!(
+            return Err(EngineError::Plan(format!(
                 "test `{test_name}` runs with {}, and the plan was compiled for {}; compile it for this test",
                 name(profile),
                 name(program.profile.as_ref())
-            ));
+            )));
         }
     }
 
@@ -344,12 +385,14 @@ pub fn run_controlled(
     // Compile every script up front, so a mistake is reported before any load starts. This
     // engine runs setup and teardown; the worker threads start from its compiled code.
     let mut checked = match &script_runtime {
-        Some(runtime) => Some(crate::script::Engine::new(&program.scripts, runtime)?),
+        Some(runtime) => Some(
+            crate::script::Engine::new(&program.scripts, runtime).map_err(EngineError::Script)?,
+        ),
         None => None,
     };
     crate::startup::phase("engine ready");
     let next_user = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    let client_certificate = match &program.client_certificate {
+    let client_certificate = (|| match &program.client_certificate {
         Some((cert, key)) => {
             use rustls::pki_types::pem::PemObject;
             let pem = |path: &std::path::Path| {
@@ -369,11 +412,14 @@ pub fn run_controlled(
             let key = pem(key)
                 .and_then(|bytes| rustls::pki_types::PrivateKeyDer::from_pem_slice(&bytes))
                 .map_err(|e| format!("cannot read the client key {}: {e}", key.display()))?;
-            Some((chain, key))
+            Ok(Some((chain, key)))
         }
-        None => None,
-    };
-    let tls = Arc::new(Tls::new(versions, options.insecure, client_certificate)?);
+        None => Ok(None),
+    })()
+    .map_err(EngineError::Setup)?;
+    let tls = Arc::new(
+        Tls::new(versions, options.insecure, client_certificate).map_err(EngineError::Setup)?,
+    );
     let script_stop = Arc::new(AtomicBool::new(false));
 
     let mut started = Instant::now();
@@ -393,49 +439,41 @@ pub fn run_controlled(
         .into_iter()
         .filter(|tasks| !tasks.is_empty())
         .collect();
-    // Registering with the store first means a wrong URL or token stops the run before any load.
-    let timestamp_precision = match precision {
-        MetricsPrecision::Milliseconds => bt_writer_db::TimestampPrecision::Milliseconds,
-        MetricsPrecision::Microseconds => bt_writer_db::TimestampPrecision::Microseconds,
+    // Starting the sinks first means a wrong URL or token, or a CSV file that already
+    // exists, stops the run before any load. Validation runs write no database.
+    let roles: Vec<Role> = options.sinks.iter().map(|sink| sink.role()).collect();
+    let csv_stdout = roles.contains(&Role::Csv { stdout: true });
+    let run_info = RunInfo {
+        workers: plans.len() + usize::from(!test.setup.is_empty() || !test.teardown.is_empty()),
+        precision: match precision {
+            MetricsPrecision::Milliseconds => bt_sink::Precision::Milliseconds,
+            MetricsPrecision::Microseconds => bt_sink::Precision::Microseconds,
+        },
+        attempts: program.has_flows(),
+        backdated_samples: program
+            .scripts
+            .iter()
+            .any(|script| script.code.contains("sample")),
+        stop: stop.clone(),
     };
-    let writer = match &options.writer {
-        Some(config) if !options.validate => {
-            let workers =
-                plans.len() + usize::from(!test.setup.is_empty() || !test.teardown.is_empty());
-            let backdated_samples = program
-                .scripts
-                .iter()
-                .any(|script| script.code.contains("sample"));
-            Some((
-                bt_writer_db::Writer::start_for_run(
-                    config.clone(),
-                    workers,
-                    stop.clone(),
-                    timestamp_precision,
-                    backdated_samples,
-                )?,
-                config.clone(),
-            ))
+    let mut opened: Vec<(Role, Box<dyn RunSink>)> = Vec::new();
+    let mut wants = Wants::default();
+    for (sink, &role) in options.sinks.iter().zip(&roles) {
+        if options.validate && matches!(role, Role::Database { .. }) {
+            continue;
         }
-        _ => None,
+        opened.push((role, sink.start(&run_info).map_err(EngineError::Sink)?));
+        let more = sink.wants();
+        wants.error_details |= more.error_details;
+        wants.response_bodies |= more.response_bodies;
+    }
+    let counts_users = opened
+        .iter()
+        .any(|(role, _)| matches!(role, Role::Database { .. }));
+    let sinks = Arc::new(opened);
+    let worker_sinks = |index: usize| -> Vec<Box<dyn WorkerSink>> {
+        sinks.iter().map(|(_, sink)| sink.worker(index)).collect()
     };
-    let csv_stdout = options.csv.as_deref() == Some(std::path::Path::new("-"));
-    let csv_precision = match precision {
-        MetricsPrecision::Milliseconds => bt_writer_csv::Precision::Milliseconds,
-        MetricsPrecision::Microseconds => bt_writer_csv::Precision::Microseconds,
-    };
-    let csv = options
-        .csv
-        .as_ref()
-        .map(|path| {
-            bt_writer_csv::Writer::start_with_precision(
-                path,
-                stop.clone(),
-                program.has_flows(),
-                csv_precision,
-            )
-        })
-        .transpose()?;
     let rules = if options.validate {
         &[][..]
     } else {
@@ -443,9 +481,9 @@ pub fn run_controlled(
     };
     // Local CLI runs print a final per-series table even with --quiet.
     let retain_summary = !rules.is_empty()
-        || options.writer.as_ref().is_none_or(|w| w.local.is_some())
+        || !roles.contains(&Role::Database { local: false })
         || options.events
-        || csv.is_some();
+        || roles.iter().any(|role| matches!(role, Role::Csv { .. }));
     crate::startup::phase("results store ready");
 
     let (live_sender, live_receiver) = std::sync::mpsc::channel::<LiveWindow>();
@@ -455,14 +493,14 @@ pub fn run_controlled(
     let print = !(options.quiet || options.validate || options.events || csv_stdout);
     let events = options.events;
     let final_tick = events && !options.validate;
-    let capture_baseline = !options.validate
-        && (final_tick || options.writer.as_ref().is_some_and(|w| w.local.is_some()));
+    let capture_baseline =
+        !options.validate && (final_tick || roles.contains(&Role::Database { local: true }));
     let track_rpm = capture_baseline
         || rules
             .iter()
             .any(|r| r.metric == bt_plan::model::ThresholdMetric::PeakRpm);
     let range_details = final_tick && options.run_details;
-    let users_to = writer.as_ref().map(|(writer, _)| writer.sender());
+    let users_to = counts_users.then(|| sinks.clone());
     let report = Arc::new(report);
     let progress = Arc::new(Progress {
         first_user_signal: if final_tick || users_to.is_some() {
@@ -479,8 +517,15 @@ pub fn run_controlled(
         let handle = std::thread::spawn(move || {
             let mut last = 0;
             let mut ticks = 0u64;
+            let send_users = |users: Users| {
+                if let Some(sinks) = &users_to {
+                    for (_, sink) in sinks.iter() {
+                        sink.users(users);
+                    }
+                }
+            };
             let report_users = |progress: &Progress| {
-                if let Some(sender) = &users_to {
+                if users_to.is_some() {
                     // Both clocks are read under the peak's lock, so rows leave in time order.
                     let (peak, now) = {
                         let mut pending = progress
@@ -494,20 +539,19 @@ pub fn run_controlled(
                     if let Some((at, active, started, finished)) =
                         peak.filter(|peak| peak.1 > current)
                     {
-                        let _ = sender.send(bt_writer_db::Message::Users {
+                        send_users(Users {
                             at,
                             active,
                             started,
                             finished,
                         });
                     }
-                    let message = bt_writer_db::Message::Users {
+                    send_users(Users {
                         at: now,
                         active: current,
                         started: progress.users_started.load(Ordering::Relaxed) as i32,
                         finished: progress.users_finished.load(Ordering::Relaxed) as i32,
-                    };
-                    let _ = sender.send(message);
+                    });
                 }
             };
             // The same accumulated histograms serve live percentiles and the final summary.
@@ -604,14 +648,12 @@ pub fn run_controlled(
                 let wake = next_ui.map_or(next_tick, |ui| ui.min(next_tick));
                 match signals.recv_timeout(wake.saturating_duration_since(Instant::now())) {
                     Ok(Report::FirstUser { instant, at }) => {
-                        if let Some(db) = &users_to {
-                            let _ = db.send(bt_writer_db::Message::Users {
-                                at,
-                                active: 1,
-                                started: 1,
-                                finished: 0,
-                            });
-                        }
+                        send_users(Users {
+                            at,
+                            active: 1,
+                            started: 1,
+                            finished: 0,
+                        });
                         if final_tick {
                             println!(
                                 "{}",
@@ -685,7 +727,7 @@ pub fn run_controlled(
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| EngineError::Setup(format!("cannot start the lifecycle runtime: {e}")))?;
         let recorder = Rc::new(RefCell::new(Recorder::new(
             progress.clone(),
             options.validate && !csv_stdout,
@@ -695,26 +737,15 @@ pub fn run_controlled(
         recorder.borrow_mut().track_rpm = track_rpm;
         recorder.borrow_mut().retry = program.has_flows();
         recorder.borrow_mut().json = options.events;
-        recorder.borrow_mut().csv = csv.as_ref().map(|w| w.sender());
-        let db = writer.as_ref().map(|(writer, config)| {
-            recorder.borrow_mut().rows = Some(bt_writer_db::Rows::with_precision(
-                config,
-                timestamp_precision,
-            ));
-            writer.sender()
-        });
+        recorder
+            .borrow_mut()
+            .set_sinks(worker_sinks(plans.len()), wants);
         if !options.validate {
             let mut recorder = recorder.borrow_mut();
             recorder.studio_details = range_details;
             recorder.all_scatter = scatter.is_none();
             recorder.window = options.events.then(Default::default);
-            first_request_handover(
-                &mut recorder,
-                plans.len(),
-                db,
-                live_sender.clone(),
-                report.as_ref().clone(),
-            );
+            first_request_handover(&mut recorder, live_sender.clone(), report.as_ref().clone());
         }
         let scripts = checked.take().map(|engine| Rc::new(RefCell::new(engine)));
         let worker = Worker {
@@ -733,6 +764,7 @@ pub fn run_controlled(
             users: next_user.clone(),
             gates: None,
             alive: alive.clone(),
+            failure: Default::default(),
         };
         let local = tokio::task::LocalSet::new();
         if let Some(live) = live_sender.clone().filter(|_| range_details) {
@@ -761,13 +793,7 @@ pub fn run_controlled(
         .into_iter()
         .enumerate()
         .map(|(index, tasks)| {
-            let csv_sink = csv.as_ref().map(|writer| writer.sender());
-            let sink = writer.as_ref().map(|(writer, config)| {
-                (
-                    writer.sender(),
-                    bt_writer_db::Rows::with_precision(config, timestamp_precision),
-                )
-            });
+            let sinks = worker_sinks(index);
             let scatter = scatter.clone();
             let script_stop = script_stop.clone();
             let (events, live_to) = (options.events, live_sender.clone());
@@ -787,13 +813,8 @@ pub fn run_controlled(
             );
             let validation_test = validation_test.clone();
             let script_runtime = script_runtime.clone();
-            std::thread::spawn(move || {
+            std::thread::spawn(move || -> (Recorder, Option<String>) {
                 let _cancel_on_panic = CancelOnWorkerPanic(stop.clone());
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("runtime");
-                let local = tokio::task::LocalSet::new();
                 let recorder = Rc::new(RefCell::new(Recorder::new(
                     progress.clone(),
                     validate && !csv_stdout,
@@ -801,19 +822,37 @@ pub fn run_controlled(
                 )));
                 recorder.borrow_mut().retain_summary = retain_summary;
                 recorder.borrow_mut().track_rpm = track_rpm;
-                recorder.borrow_mut().csv = csv_sink;
+                recorder.borrow_mut().set_sinks(sinks, wants);
                 recorder.borrow_mut().retry = program.has_flows();
-                let sender = sink.map(|(sender, rows)| {
-                    recorder.borrow_mut().rows = Some(rows);
-                    sender
-                });
-                // Compiled once here, shared by every user of this thread.
-                let scripts = script_runtime.map(|runtime| {
-                    Rc::new(RefCell::new(
-                        crate::script::Engine::new(&program.scripts, &runtime)
-                            .expect("scripts were checked before the run"),
-                    ))
-                });
+                // A worker that cannot start ends the run; what the others measured is kept.
+                let fail = |message: String| {
+                    stop.store(true, Ordering::Release);
+                    let mut recorder = recorder.borrow_mut();
+                    recorder.hand_over(Handover::Last);
+                    let recorder = std::mem::replace(
+                        &mut *recorder,
+                        Recorder::new(progress.clone(), false, precision),
+                    );
+                    (recorder, Some(format!("worker {index}: {message}")))
+                };
+                let runtime = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(runtime) => runtime,
+                    Err(e) => return fail(format!("cannot start its runtime: {e}")),
+                };
+                let local = tokio::task::LocalSet::new();
+                // Compiled once here, shared by every user of this thread. The coordinator
+                // compiled the same scripts already, so this fails only when V8 does.
+                let scripts = match script_runtime
+                    .map(|runtime| crate::script::Engine::new(&program.scripts, &runtime))
+                    .transpose()
+                {
+                    Ok(engine) => engine.map(|engine| Rc::new(RefCell::new(engine))),
+                    Err(e) => return fail(format!("cannot compile the scripts: {e}")),
+                };
+                let has_sinks = !recorder.borrow().sinks.is_empty();
                 let worker = Rc::new(Worker {
                     script_stop,
                     run_stop: crate::exec::RunStop::new(stop.clone()),
@@ -830,6 +869,7 @@ pub fn run_controlled(
                     users: next_user,
                     gates,
                     alive,
+                    failure: Default::default(),
                 });
                 if events {
                     let mut recorder = recorder.borrow_mut();
@@ -841,13 +881,7 @@ pub fn run_controlled(
                     }
                 }
                 if !validate {
-                    first_request_handover(
-                        &mut recorder.borrow_mut(),
-                        index,
-                        sender.clone(),
-                        live_to.clone(),
-                        report,
-                    );
+                    first_request_handover(&mut recorder.borrow_mut(), live_to.clone(), report);
                 }
                 local.block_on(&runtime, async {
                     let points = live_to.clone().filter(|_| range_details).map(|live| {
@@ -868,21 +902,13 @@ pub fn run_controlled(
                             }
                         })
                     });
-                    // Hand this thread's rows to the writer once a second.
-                    let handover = sender.clone().map(|sender| {
+                    // Hand this thread's results to the sinks once a second.
+                    let handover = has_sinks.then(|| {
                         let recorder = recorder.clone();
                         tokio::task::spawn_local(async move {
                             loop {
                                 tokio::time::sleep(Duration::from_secs(1)).await;
-                                let chunk =
-                                    recorder.borrow_mut().rows.as_mut().map(|rows| rows.take());
-                                if let Some(chunk) = chunk {
-                                    let _ = sender.send(bt_writer_db::Message::Rows {
-                                        worker: index,
-                                        chunk,
-                                        last: false,
-                                    });
-                                }
+                                recorder.borrow_mut().hand_over(Handover::Periodic);
                             }
                         })
                     });
@@ -891,7 +917,7 @@ pub fn run_controlled(
                         if validate && worker.stopping() {
                             break;
                         }
-                        let worker = worker.clone();
+                        let user = worker.clone();
                         let handle = tokio::task::spawn_local(async move {
                             let index = match task {
                                 Task::User {
@@ -899,25 +925,25 @@ pub fn run_controlled(
                                     after,
                                     until,
                                 } => {
-                                    worker.closed_user(workload, after, until).await;
+                                    user.closed_user(workload, after, until).await;
                                     workload
                                 }
                                 Task::Arrivals { workload, share } => {
-                                    worker.arrivals(workload, share).await;
+                                    user.arrivals(workload, share).await;
                                     workload
                                 }
                             };
-                            worker.task_ended(index);
+                            user.task_ended(index);
                         });
                         if validate && !parallel {
                             // A validation run shows one flow after the other.
-                            handle.await.expect("virtual-user task failed");
+                            worker.joined(handle.await);
                         } else {
                             running.push(handle);
                         }
                     }
                     for task in running {
-                        task.await.expect("virtual-user task failed");
+                        worker.joined(task.await);
                     }
                     if let Some(handover) = handover {
                         handover.abort();
@@ -932,23 +958,15 @@ pub fn run_controlled(
                             publish_live(&mut recorder.borrow_mut(), &sender);
                         }
                     }
-                    if let Some(sender) = sender {
-                        let chunk = recorder.borrow_mut().rows.as_mut().map(|rows| rows.take());
-                        if let Some(chunk) = chunk {
-                            let _ = sender.send(bt_writer_db::Message::Rows {
-                                worker: index,
-                                chunk,
-                                last: true,
-                            });
-                        }
-                    }
+                    recorder.borrow_mut().hand_over(Handover::Last);
                 });
+                let failure = worker
+                    .failure
+                    .take()
+                    .map(|message| format!("worker {index}: {message}"));
                 drop(worker);
                 drop(local);
-                Rc::try_unwrap(recorder)
-                    .ok()
-                    .expect("recorder still in use")
-                    .into_inner()
+                (take_recorder(recorder, &progress, precision), failure)
             })
         })
         .collect();
@@ -957,53 +975,68 @@ pub fn run_controlled(
     drop(checked);
 
     let mut merged = Recorder::new(progress.clone(), false, precision);
-    let mut worker_failed = false;
-    for handle in handles {
+    let mut failures = Vec::new();
+    for (index, handle) in handles.into_iter().enumerate() {
         match handle.join() {
-            Ok(recorder) => merged.merge(recorder),
-            Err(_) => worker_failed = true,
+            Ok((recorder, failure)) => {
+                merged.merge(recorder);
+                failures.extend(failure);
+            }
+            Err(panic) => failures.push(format!(
+                "worker {index} failed and its results are lost: {}",
+                panic_message(panic.as_ref())
+            )),
         }
     }
-    if let Some((runtime, local, worker, recorder, index)) = lifecycle {
+    if let Some((runtime, local, worker, recorder, _)) = lifecycle {
         local.block_on(&runtime, worker.lifecycle(&test.teardown, true));
         if let Some(live) = &live_sender {
             publish_live(&mut recorder.borrow_mut(), live);
         }
-        if let Some((writer, _)) = &writer
-            && let Some(rows) = recorder.borrow_mut().rows.as_mut()
-        {
-            let _ = writer.sender().send(bt_writer_db::Message::Rows {
-                worker: index,
-                chunk: rows.take(),
-                last: true,
-            });
-        }
+        recorder.borrow_mut().hand_over(Handover::Last);
+        failures.extend(
+            worker
+                .failure
+                .take()
+                .map(|m| format!("setup or teardown: {m}")),
+        );
         drop(worker);
         drop(local);
-        merged.merge(
-            Rc::try_unwrap(recorder)
-                .ok()
-                .expect("lifecycle recorder still in use")
-                .into_inner(),
-        );
+        merged.merge(take_recorder(recorder, &progress, precision));
     }
     let elapsed = run_started.elapsed();
     let live_entries = reporter.map(|handle| {
         let _ = report.send(Report::Finished);
-        handle
-            .join()
-            .map_err(|_| "the metrics reporter failed".to_owned())
+        handle.join()
     });
-    let written = writer.map(|(writer, _)| writer.finish());
-    let csv_written = csv.map(|writer| writer.finish());
-    if worker_failed {
-        return Err("a worker thread failed".into());
+    let mut written = None;
+    let mut csv_written = None;
+    // Every worker has handed over its last batch, and the reporter has sent its last count.
+    match Arc::into_inner(sinks) {
+        Some(sinks) => {
+            for (role, sink) in sinks {
+                let outcome = sink.finish();
+                match role {
+                    Role::Database { .. } => written = Some(outcome),
+                    Role::Csv { .. } => csv_written = Some(outcome.map(|w| w.rows)),
+                }
+            }
+        }
+        None => failures.push("the result sinks are still in use".into()),
     }
-    if let Some(entries) = live_entries {
-        merge_series(&mut merged.entries, entries?);
+    match live_entries {
+        Some(Ok(entries)) => merge_series(&mut merged.entries, entries),
+        Some(Err(panic)) => failures.push(format!(
+            "the metrics reporter failed: {}",
+            panic_message(panic.as_ref())
+        )),
+        None => {}
     }
+    let failure = (!failures.is_empty()).then(|| failures.join("; "));
     let (entries, event_rows) = merged.finish_entries(elapsed, final_tick);
-    let incomplete = if stop.load(Ordering::Relaxed) || script_stop.load(Ordering::Relaxed) {
+    let incomplete = if failure.is_some() {
+        Some("a worker failed")
+    } else if stop.load(Ordering::Relaxed) || script_stop.load(Ordering::Relaxed) {
         Some("run stopped early")
     } else if merged.script_errors > 0
         || matches!(written, Some(Err(_)))
@@ -1026,6 +1059,7 @@ pub fn run_controlled(
         max_users: progress.max_users.load(Ordering::Relaxed),
         written,
         csv_written,
+        failure,
         entries,
         event_rows,
         requests: progress.requests.load(Ordering::Relaxed),
@@ -1038,6 +1072,36 @@ pub fn run_controlled(
         time_to_first_byte: crate::startup::time_to_first_byte(),
         startup_phases: crate::startup::phases(),
     })
+}
+
+/// A worker's results, also when something still holds its recorder.
+fn take_recorder(
+    recorder: Rc<RefCell<Recorder>>,
+    progress: &Arc<Progress>,
+    precision: MetricsPrecision,
+) -> Recorder {
+    Rc::try_unwrap(recorder)
+        .map(RefCell::into_inner)
+        .unwrap_or_else(|shared| shared.replace(Recorder::new(progress.clone(), false, precision)))
+}
+
+/// Why a virtual-user task ended without finishing.
+fn user_failure(error: tokio::task::JoinError) -> String {
+    if error.is_panic() {
+        let panic = error.into_panic();
+        format!("a virtual user failed: {}", panic_message(panic.as_ref()))
+    } else {
+        format!("a virtual user was cancelled: {error}")
+    }
+}
+
+/// The text of a panic, for the message that ends the run.
+fn panic_message(panic: &(dyn std::any::Any + Send)) -> &str {
+    panic
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("panicked")
 }
 
 // Signal sibling workers immediately, even if the coordinator is still joining
@@ -1070,9 +1134,22 @@ struct Worker {
     gates: Option<Arc<[Gate]>>,
     /// Per workload: its users alive on all workers together, counted for open workloads.
     alive: Arc<[AtomicU32]>,
+    /// The first virtual user that failed (panicked) on this worker.
+    failure: RefCell<Option<String>>,
 }
 
 impl Worker {
+    /// A virtual-user task has ended. One that panicked ends the run: the others stop, and
+    /// what was measured is kept.
+    fn joined(&self, outcome: Result<(), tokio::task::JoinError>) {
+        if let Err(error) = outcome {
+            self.stop.store(true, Ordering::Release);
+            self.failure
+                .borrow_mut()
+                .get_or_insert_with(|| user_failure(error));
+        }
+    }
+
     fn stopping(&self) -> bool {
         self.stop.load(Ordering::Relaxed) || self.script_stop.load(Ordering::Relaxed)
     }
@@ -1486,7 +1563,7 @@ impl Worker {
         }
         // Users that already arrived finish their flow, or stop at the end of the test.
         for task in running {
-            task.await.expect("virtual-user task failed");
+            self.joined(task.await);
         }
     }
 }
@@ -1524,4 +1601,33 @@ async fn end_background(user: &User<'_>, at_once: bool, ending: bool) {
     }
     user.end_background(at_once).await;
     user.ending.set(false);
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::*;
+
+    #[test]
+    fn a_panicking_virtual_user_becomes_a_message() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let local = tokio::task::LocalSet::new();
+        let (panicked, formatted) = local.block_on(&runtime, async {
+            let panicked = tokio::task::spawn_local(async { panic!("index out of bounds") }).await;
+            let id = 7;
+            let formatted =
+                tokio::task::spawn_local(async move { panic!("user {id} broke") }).await;
+            (panicked, formatted)
+        });
+        assert_eq!(
+            user_failure(panicked.unwrap_err()),
+            "a virtual user failed: index out of bounds"
+        );
+        assert_eq!(
+            user_failure(formatted.unwrap_err()),
+            "a virtual user failed: user 7 broke"
+        );
+    }
 }

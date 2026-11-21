@@ -1,6 +1,6 @@
 //! SSE streams live across sampler calls within a single virtual user.
 use crate::http::Client;
-use crate::metrics::{Kind, Recorder, Sample};
+use crate::metrics::{Recorder, Sample};
 use bt_plan::{
     duration::Dur,
     sse::{DEFAULT_EVENT_BYTES, Decoder, Event, QUEUE_BYTES, QUEUE_EVENTS, is_event_stream},
@@ -494,25 +494,8 @@ impl Sessions {
                         &name
                     };
                     recorder.borrow_mut().record(&Sample {
-                        // An arrival is no request: it stays out of request counts and response times.
-                        kind: Kind::Custom,
-                        name: label,
-                        ok: true,
-                        status: 200,
-                        received: event.data.len() as u64,
-                        elapsed: Duration::ZERO,
-                        latency: Duration::ZERO,
-                        sent: 0,
-                        connect: None,
-                        error: None,
-                        parent: None,
-                        detail: None,
-                        recording_id: None,
                         flow: flow.as_ref().map(|(id, name)| (id.as_str(), name.as_str())),
-                        transaction_id: None,
-                        transaction_started: None,
-                        response_stats: None,
-                        source_path: None,
+                        ..Sample::arrival(label, event.data.len() as u64)
                     });
                 }
                 let event = Rc::new(event);

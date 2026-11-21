@@ -1,6 +1,6 @@
 //! HTTP/3: a plan that asks for it, and the upgrade a server advertises with Alt-Svc.
 
-use bt_engine::metrics::Kind;
+use bt_engine::Kind;
 use bt_engine::{Options, Summary};
 use serde_json::json;
 
@@ -135,22 +135,14 @@ fn run(name: &str, http: serde_json::Value, flow: &str, test: serde_json::Value)
     let mut plan = common::plan("http://unused.test", &[("main", common::flow(flow))], test);
     plan["profiles"]["local"]["http"] = http;
     let loaded = common::load(&dir, &plan);
-    let program =
-        bt_engine::compile(&loaded).unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
+    let program = bt_engine::compile(&loaded).unwrap_or_else(|error| panic!("{error}"));
     bt_engine::run(
         Arc::new(program),
-        &Options {
-            run_details: false,
-            test: Some("test".into()),
-            workers: Some(2),
-            insecure: true,
-            validate: false,
-            quiet: true,
-            writer: None,
-            events: false,
-            csv: None,
-            stop: None,
-        },
+        &Options::new()
+            .test("test")
+            .workers(2)
+            .insecure(true)
+            .quiet(true),
     )
     .unwrap()
 }
@@ -208,8 +200,8 @@ fn an_advertised_http3_is_used_for_the_next_connection() {
 
 #[test]
 fn warm_http2_upgrades_parallel_requests_to_one_http3_session() {
-    use bt_engine::http::{BodyMode, Client, Prepared, Tls, Versions};
-    use bt_engine::settings::HttpSettings;
+    use bt_engine::testing::HttpSettings;
+    use bt_engine::testing::{BodyMode, Client, Prepared, Tls, Versions};
     use std::time::Duration;
     let (tcp, _) = servers_with_alpn(b"h2", None);
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -372,8 +364,8 @@ fn https_goes_through_a_proxy_tunnel_and_a_request_can_pick_its_version() {
 
 #[test]
 fn validation_stats_keep_tls_and_endpoints_on_reused_connections() {
-    use bt_engine::http::{BodyMode, Client, Net, Prepared, Tls, Versions};
-    use bt_engine::settings::HttpSettings;
+    use bt_engine::testing::HttpSettings;
+    use bt_engine::testing::{BodyMode, Client, Net, Prepared, Tls, Versions};
     use std::{rc::Rc, time::Duration};
     let (tcp, udp) = servers();
     let runtime = tokio::runtime::Builder::new_current_thread()

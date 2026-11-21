@@ -19,7 +19,7 @@ pub fn load_for_execution(
     } else {
         script
     };
-    let json = bt_engine::script::evaluate_project(&script).map_err(|error| {
+    let json = bt_engine::evaluate_project(&script).map_err(|error| {
         vec![format!(
             "{}: configuration evaluation failed: {error}",
             path.display()
@@ -64,7 +64,7 @@ pub fn pack(
                 .collect::<Vec<_>>()
                 .join("\n")
         })?;
-        let json = bt_engine::script::evaluate_project(
+        let json = bt_engine::evaluate_project(
             &project.evaluation_script_with_inputs(&inputs.into_iter().collect()),
         )?;
         let output = options

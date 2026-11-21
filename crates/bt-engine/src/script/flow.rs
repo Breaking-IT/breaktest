@@ -20,6 +20,28 @@ pub enum SocketOperation {
     Sse(crate::sse::Operation),
 }
 
+/// How a request's call site passes its options.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SiteMode {
+    /// No prepared call site: the options come with every call.
+    Unprepared,
+    /// The site's options never change.
+    Fixed,
+    /// Only the options named in `keys` change.
+    Changing,
+}
+
+impl SiteMode {
+    /// The mode number the compiled script passes.
+    fn from_script(mode: i32) -> Self {
+        match mode {
+            ..=0 => Self::Unprepared,
+            1 => Self::Fixed,
+            _ => Self::Changing,
+        }
+    }
+}
+
 pub enum Op {
     Send {
         resolver: Resolver,
@@ -31,12 +53,13 @@ pub enum Op {
         after: Option<v8::Global<v8::Function>>,
         tx: i32,
         retry: i32,
-        /// The compiler's call site, or 0. Mode 1: its options never change; mode 2: only
-        /// the options named in `keys` do, and `changing` has their values for this call.
+        /// The compiler's call site, or 0.
         site: u32,
-        mode: u8,
+        mode: SiteMode,
+        /// For [`SiteMode::Changing`]: the values of the changing options for this call.
         changing: Vec<Option<serde_json::Value>>,
-        /// With the full options of a mode 2 site: the names of its changing options.
+        /// With the full options of a [`SiteMode::Changing`] site: the names of its changing
+        /// options.
         keys: Vec<String>,
     },
     Socket {
@@ -102,7 +125,8 @@ pub struct FlowOps {
     pub ops: RefCell<Vec<Op>>,
     tracked: RefCell<HashMap<i32, Vec<TrackedOperation>>>,
     responses: RefCell<HashMap<u64, ResponseEntry>>,
-    pub policy: Cell<Option<i32>>,
+    /// The error policy the flow set with `vu.onError`, for the rest of this run of it.
+    pub policy: Cell<Option<crate::program::OnError>>,
     pub drain_deadline: Cell<Option<Instant>>,
     retained_bytes: Rc<Cell<usize>>,
     responses_created: Cell<usize>,
@@ -567,11 +591,11 @@ pub(super) fn send_callback(
     // method, the address and `after` cross from JavaScript.
     let site = args.get(6).int32_value(scope).unwrap_or(0).max(0) as u32;
     let mode = if site == 0 {
-        0
+        SiteMode::Unprepared
     } else {
-        args.get(7).int32_value(scope).unwrap_or(0).clamp(0, 2) as u8
+        SiteMode::from_script(args.get(7).int32_value(scope).unwrap_or(0))
     };
-    let known = if mode == 0 {
+    let known = if mode == SiteMode::Unprepared {
         None
     } else {
         crate::exec::site_known(site)
@@ -656,7 +680,7 @@ pub(super) fn send_callback(
             let key = v8::String::new(scope, "discard").unwrap();
             let discard = object.get(scope, key.into()).is_some_and(|v| v.is_true());
             value.insert("__discard".into(), serde_json::Value::Bool(discard));
-            if mode == 2 {
+            if mode == SiteMode::Changing {
                 let key = v8::String::new(scope, "changing").unwrap();
                 if let Some(names) = object
                     .get(scope, key.into())
@@ -1147,11 +1171,12 @@ pub(super) fn policy_callback(
 ) {
     let Some(ops) = ops(scope) else { return };
     let value = host::arg(scope, &args, 0);
+    use crate::program::OnError;
     ops.policy.set(match value.as_str() {
-        "continue" => Some(0),
-        "stop" => Some(1),
-        "stopUser" => Some(2),
-        "stopTest" => Some(3),
+        "continue" => Some(OnError::Continue),
+        "stop" => Some(OnError::NextIteration),
+        "stopUser" => Some(OnError::StopUser),
+        "stopTest" => Some(OnError::StopTest),
         _ => None,
     });
 }
@@ -1406,7 +1431,7 @@ impl Engine {
     pub fn flow_start(
         &mut self,
         id: usize,
-        phase: &str,
+        phase: crate::program::Phase,
         callback: Option<&v8::Global<v8::Function>>,
         call: &Call<'_>,
         vu: &mut Option<v8::Global<v8::Object>>,
@@ -1440,7 +1465,7 @@ impl Engine {
             let start = global_function(tc, "__flowStart");
             let function = v8::Local::new(tc, &function);
             let iteration = v8::Number::new(tc, call.iteration as f64);
-            let phase = v8::String::new(tc, phase).unwrap();
+            let phase = v8::String::new(tc, phase.as_str()).unwrap();
             let undef = v8::undefined(tc).into();
             match start.call(
                 tc,

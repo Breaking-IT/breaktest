@@ -1,29 +1,15 @@
 //! Runs real flows against the example shop server.
 
 mod common;
-#[path = "../examples/shop_server.rs"]
-mod shop_server;
 
-use bt_engine::metrics::Kind;
+use bt_engine::Kind;
 use bt_engine::{Options, Summary};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
 /// Starts the shop server on a free port and returns its base URL.
 fn server() -> String {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        runtime.block_on(async {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            tx.send(listener.local_addr().unwrap()).unwrap();
-            shop_server::serve(listener).await;
-        });
-    });
-    format!("http://{}", rx.recv().unwrap())
+    common::shop_server()
 }
 
 /// Loads and runs test `test` of the plan, in a folder that has `users.csv`.
@@ -45,24 +31,13 @@ fn run(name: &str, plan: &Value, options: Options) -> Summary {
         profile: None,
         validate: options.validate,
     };
-    let program = bt_engine::compile_for(&loaded, &target)
-        .unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
+    let program =
+        bt_engine::compile_for(&loaded, &target).unwrap_or_else(|error| panic!("{error}"));
     bt_engine::run(Arc::new(program), &options).unwrap()
 }
 
 fn options() -> Options {
-    Options {
-        run_details: false,
-        test: None,
-        workers: Some(2),
-        insecure: false,
-        validate: false,
-        quiet: true,
-        writer: None,
-        events: false,
-        csv: None,
-        stop: None,
-    }
+    Options::new().workers(2).quiet(true)
 }
 
 fn count(summary: &Summary, kind: Kind, name: &str) -> (u64, u64) {
@@ -581,8 +556,7 @@ fn csv_contains_every_request_and_transaction() {
             .unwrap()
             .as_nanos()
     ));
-    let mut opts = options();
-    opts.csv = Some(path.clone());
+    let opts = options().sink(std::sync::Arc::new(bt_writer_csv::Sink::new(path.clone())));
     let summary = run("csv-results", &shop(&server()), opts);
     let count: u64 = summary.entries.values().map(|entry| entry.count).sum();
     assert_eq!(
@@ -636,10 +610,7 @@ fn runtime_sleep_waits_in_runs_but_not_validation() {
     let summary = run(
         "dynamic-delay-validation",
         &plan("3600000", true),
-        Options {
-            validate: true,
-            ..options()
-        },
+        options().validate(true),
     );
     assert_eq!(count(&summary, Kind::Request, "After pause"), (1, 0));
     assert!(summary.elapsed.as_secs() < 10);
@@ -664,10 +635,7 @@ fn runtime_sleep_waits_in_runs_but_not_validation() {
     let summary = run(
         "dynamic-delay-invalid-validation",
         &plan("5", false),
-        Options {
-            validate: true,
-            ..options()
-        },
+        options().validate(true),
     );
     assert_eq!(summary.script_errors, 1, "{summary}");
     assert!(
@@ -724,10 +692,7 @@ fn sleeps_around_a_transaction_are_not_part_of_its_sample() {
     let summary = run(
         "transaction-timing-validation",
         &plan("1h"),
-        Options {
-            validate: true,
-            ..options()
-        },
+        options().validate(true),
     );
     assert_eq!(summary.errors(), 0);
     assert!(summary.elapsed.as_secs() < 10);

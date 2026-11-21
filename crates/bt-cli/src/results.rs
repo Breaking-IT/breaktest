@@ -195,11 +195,9 @@ mod native {
 
         /// Query the owning service, which can see both compressed blocks and buffered rows.
         /// Control and ingestion keep running while this reader prepares the points.
-        pub fn scatter_history(
-            &self,
-        ) -> std::sync::mpsc::Sender<Option<bt_engine::runner::ScatterSeries>> {
+        pub fn scatter_history(&self) -> std::sync::mpsc::Sender<Option<bt_engine::ScatterSeries>> {
             use std::sync::mpsc::{RecvTimeoutError, channel};
-            let (send, receive) = channel::<Option<bt_engine::runner::ScatterSeries>>();
+            let (send, receive) = channel::<Option<bt_engine::ScatterSeries>>();
             let db = self.db.clone();
             let path = format!("/runs/{}/query", self.entry["id"].as_str().unwrap());
             let origin = (self.entry["startedMs"].as_i64().unwrap() - PG_EPOCH_MS) * 1000;
@@ -247,33 +245,40 @@ mod native {
             send
         }
 
-        pub fn finish(mut self, outcome: &Result<bt_engine::Summary>, stopped: bool) -> Result<()> {
+        pub fn finish(
+            mut self,
+            outcome: &std::result::Result<bt_engine::Summary, bt_engine::EngineError>,
+            stopped: bool,
+        ) -> Result<()> {
             let id = self.entry["id"].as_str().unwrap().to_owned();
             let end = millis();
             self.entry["endedMs"] = json!(end);
-            let delivery = outcome.as_ref().map_err(Clone::clone).and_then(|summary| {
-                self.entry["seconds"] = json!(summary.elapsed.as_secs_f64());
-                self.entry["maxVus"] = json!(summary.max_users);
-                self.entry["scriptErrors"] = json!(summary.script_errors);
-                if !summary.thresholds.baseline.is_empty() {
-                    self.entry["thresholdBaseline"] = json!(summary.thresholds.baseline);
-                }
-                if !summary.thresholds.results.is_empty() {
-                    self.entry["thresholds"] = json!(summary.thresholds.results);
-                }
-                if let Some(custom) = summary.custom_series() {
-                    self.entry["customSeries"] = json!(custom);
-                }
-                self.entry["droppedArrivals"] = json!(summary.dropped_arrivals);
-                self.entry["interrupted"] = json!(summary.interrupted);
-                summary
-                    .written
-                    .as_ref()
-                    .ok_or("missing writer outcome")?
-                    .as_ref()
-                    .map(|_| ())
-                    .map_err(Clone::clone)
-            });
+            let delivery = outcome
+                .as_ref()
+                .map_err(ToString::to_string)
+                .and_then(|summary| {
+                    self.entry["seconds"] = json!(summary.elapsed.as_secs_f64());
+                    self.entry["maxVus"] = json!(summary.max_users);
+                    self.entry["scriptErrors"] = json!(summary.script_errors);
+                    if !summary.thresholds.baseline.is_empty() {
+                        self.entry["thresholdBaseline"] = json!(summary.thresholds.baseline);
+                    }
+                    if !summary.thresholds.results.is_empty() {
+                        self.entry["thresholds"] = json!(summary.thresholds.results);
+                    }
+                    if let Some(custom) = summary.custom_series() {
+                        self.entry["customSeries"] = json!(custom);
+                    }
+                    self.entry["droppedArrivals"] = json!(summary.dropped_arrivals);
+                    self.entry["interrupted"] = json!(summary.interrupted);
+                    summary
+                        .written
+                        .as_ref()
+                        .ok_or("missing writer outcome")?
+                        .as_ref()
+                        .map(|_| ())
+                        .map_err(Clone::clone)
+                });
             let result = (|| {
                 let hardware = hardware(&self.location);
                 let deadline = Instant::now() + Duration::from_secs(15);
@@ -313,10 +318,11 @@ mod native {
                 }
                 self.entry["status"] = json!(if coverage["run_complete"] != true {
                     "incomplete"
-                } else if outcome
-                    .as_ref()
-                    .is_ok_and(|s| s.script_errors > 0 || matches!(s.csv_written, Some(Err(_))))
-                {
+                } else if outcome.as_ref().is_ok_and(|s| {
+                    s.script_errors > 0
+                        || s.failure.is_some()
+                        || matches!(s.csv_written, Some(Err(_)))
+                }) {
                     "failed"
                 } else if stopped {
                     "stopped"
@@ -352,7 +358,7 @@ mod native {
     pub(super) fn scatter_points(
         db: &bt_local_db::Embedded,
         path: &str,
-        series: &bt_engine::runner::ScatterSeries,
+        series: &bt_engine::ScatterSeries,
         start: i64,
         mut end: i64,
     ) -> Result<Vec<(i64, i64, bool)>> {
@@ -525,7 +531,7 @@ fn check_bundle(root: &Path, id: &str) -> Result<()> {
 pub fn dashboard(
     root: &Path,
     id: &str,
-    series: Option<&bt_engine::runner::ScatterSeries>,
+    series: Option<&bt_engine::ScatterSeries>,
     window: Option<[f64; 2]>,
 ) -> Result<Value> {
     let _view = edit::read_publication(root)?;

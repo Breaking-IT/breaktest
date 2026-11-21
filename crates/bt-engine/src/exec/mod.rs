@@ -51,6 +51,18 @@ struct Tx {
     received: Cell<u64>,
 }
 
+impl<'a> Sample<'a> {
+    /// The result ran in `tx`, when there is one.
+    fn in_transaction(self, tx: Option<&'a Tx>) -> Self {
+        Sample {
+            parent: tx.map(|t| t.name.as_str()),
+            transaction_id: tx.map(|t| t.id.as_str()),
+            transaction_started: tx.map(|t| t.started),
+            ..self
+        }
+    }
+}
+
 /// A worker-wide stop signal for load-test users.
 pub struct RunStop {
     flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -242,24 +254,8 @@ impl<'p> User<'p> {
 
     fn execution_failed(&self, name: &str, error: &str, tx: Option<&Tx>) -> Result<(), Abort> {
         self.recorder.borrow_mut().record(&Sample {
-            recording_id: None,
             flow: self.validation_flow,
-            transaction_id: tx.map(|t| t.id.as_str()),
-            transaction_started: tx.map(|t| t.started),
-            response_stats: None,
-            source_path: None,
-            kind: Kind::Request,
-            name,
-            ok: false,
-            elapsed: Duration::ZERO,
-            latency: Duration::ZERO,
-            connect: None,
-            sent: 0,
-            received: 0,
-            status: 0,
-            error: Some(error),
-            parent: tx.map(|t| t.name.as_str()),
-            detail: None,
+            ..Sample::failed_request(name, error).in_transaction(tx)
         });
         if let Some(tx) = tx {
             tx.failed.set(true);
@@ -298,24 +294,8 @@ impl<'p> User<'p> {
                     };
                     if let Err(error) = function(&mut context, &arguments, out) {
                         self.recorder.borrow_mut().record(&Sample {
-                            recording_id: None,
                             flow: self.validation_flow,
-                            transaction_id: None,
-                            transaction_started: None,
-                            response_stats: None,
-                            source_path: None,
-                            kind: Kind::Request,
-                            name: "Template function",
-                            ok: false,
-                            elapsed: Duration::ZERO,
-                            latency: Duration::ZERO,
-                            connect: None,
-                            sent: 0,
-                            received: 0,
-                            status: 0,
-                            error: Some(&error),
-                            parent: None,
-                            detail: None,
+                            ..Sample::failed_request("Template function", &error)
                         });
                     }
                 }

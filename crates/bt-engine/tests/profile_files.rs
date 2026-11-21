@@ -124,7 +124,7 @@ fn plan(base: &str) -> PathBuf {
 /// The project as a loaded plan: TypeScript evaluated as `bt` does.
 fn resolve(dir: &Path) -> bt_plan::Loaded {
     let project = bt_plan::typescript::prepare(dir).unwrap_or_else(|e| panic!("{e:?}"));
-    let json = bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    let json = bt_engine::evaluate_project(&project.evaluation_script()).unwrap();
     let loaded = project.resolve(&json).unwrap_or_else(|e| panic!("{e:?}"));
     assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
     loaded
@@ -141,18 +141,7 @@ fn run_loaded(loaded: &bt_plan::Loaded, profile: Option<&str>) -> bt_engine::Sum
         },
     )
     .unwrap_or_else(|e| panic!("{e:?}"));
-    let options = Options {
-        run_details: false,
-        test: Some("run".into()),
-        workers: Some(1),
-        insecure: false,
-        validate: false,
-        quiet: true,
-        writer: None,
-        events: false,
-        csv: None,
-        stop: None,
-    };
+    let options = Options::new().test("run").workers(1).quiet(true);
     let summary = bt_engine::run(Arc::new(program), &options).unwrap();
     assert_eq!(summary.errors(), 0, "{summary}");
     summary
@@ -214,7 +203,7 @@ fn profile_files_are_packed_and_run_from_the_archive() {
     let plan = plan(&base);
     let archive = folder("out").join("plan.btz");
     let project = bt_plan::typescript::prepare(&plan).unwrap_or_else(|e| panic!("{e:?}"));
-    let json = bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    let json = bt_engine::evaluate_project(&project.evaluation_script()).unwrap();
     let packed = project
         .pack(&json, &archive)
         .unwrap_or_else(|r| panic!("{r:?}"));
@@ -263,7 +252,7 @@ fn structured_records_share_iteration_cursors_and_pack_custom_files() {
             .replace("default: true,", "default: true, assets: ['payload.bin'],");
         write(&dir, "breaktest.config.ts", manifest);
         let project = bt_plan::typescript::prepare(&dir).unwrap();
-        let json = bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+        let json = bt_engine::evaluate_project(&project.evaluation_script()).unwrap();
         let archive = folder("packed-rows").join("test.btz");
         let packed = project.pack(&json, &archive).unwrap();
         assert!(packed.files.contains(&path) && packed.files.iter().any(|p| p == "payload.bin"));

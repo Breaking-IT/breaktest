@@ -7,6 +7,7 @@ rust-version.workspace = true
 repository.workspace = true
 
 [dependencies]
+bt-sink.workspace = true
 fastrand.workspace = true
 serde_json.workspace = true
 ureq.workspace = true

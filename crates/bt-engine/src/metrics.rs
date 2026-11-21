@@ -9,22 +9,8 @@ use std::fmt;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::time::Duration;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Kind {
-    Request,
-    Transaction,
-    Custom,
-}
-
-impl Kind {
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Request => "request",
-            Self::Transaction => "transaction",
-            Self::Custom => "custom",
-        }
-    }
-}
+pub use bt_sink::Kind;
+use bt_sink::{Batch, ErrorDetail, Handover, Wants, WorkerSink};
 
 pub struct Sample<'a> {
     pub recording_id: Option<&'a str>,
@@ -49,7 +35,53 @@ pub struct Sample<'a> {
     /// The transaction this request ran in.
     pub parent: Option<&'a str>,
     /// Request and response of a failed request, for the results store.
-    pub detail: Option<&'a bt_writer_db::ErrorDetail<'a>>,
+    pub detail: Option<&'a ErrorDetail<'a>>,
+}
+
+impl<'a> Sample<'a> {
+    /// A result of `kind` that succeeded at once, with nothing else known. Call sites set
+    /// what differs with struct update syntax.
+    pub(crate) fn new(kind: Kind, name: &'a str) -> Self {
+        Sample {
+            recording_id: None,
+            flow: None,
+            transaction_id: None,
+            transaction_started: None,
+            response_stats: None,
+            source_path: None,
+            kind,
+            name,
+            ok: true,
+            elapsed: Duration::ZERO,
+            latency: Duration::ZERO,
+            connect: None,
+            sent: 0,
+            received: 0,
+            status: 0,
+            error: None,
+            parent: None,
+            detail: None,
+        }
+    }
+
+    /// A request that failed before it had a response.
+    pub(crate) fn failed_request(name: &'a str, error: &'a str) -> Self {
+        Sample {
+            ok: false,
+            error: Some(error),
+            ..Self::new(Kind::Request, name)
+        }
+    }
+
+    /// Data that arrived on a socket or an event stream. An arrival is no request: it stays
+    /// out of request counts and response times.
+    pub(crate) fn arrival(name: &'a str, received: u64) -> Self {
+        Sample {
+            status: 200,
+            received,
+            ..Self::new(Kind::Custom, name)
+        }
+    }
 }
 
 /// A result held until its attempt is known to count (`retry` with `report: last`).
@@ -288,9 +320,12 @@ pub struct Recorder {
     pub progress: std::sync::Arc<Progress>,
     /// Print every request as it finishes (validation runs).
     pub trace: bool,
-    /// Rows for BreakTest DB, when the run writes there.
-    pub rows: Option<bt_writer_db::Rows>,
-    pub csv: Option<bt_writer_csv::Sender>,
+    /// What this worker recorded for its result sinks since the last hand-over; `None`
+    /// without sinks.
+    pub(crate) batch: Option<Batch>,
+    pub(crate) sinks: Vec<Box<dyn WorkerSink>>,
+    /// What the sinks store beyond the rows.
+    pub(crate) wants: Wants,
     /// Print events as JSON lines instead of text, for the Studio.
     pub json: bool,
     /// What happened since the last hand-over, per name, for the live view.
@@ -342,8 +377,9 @@ impl Recorder {
             interrupted: 0,
             progress,
             trace,
-            rows: None,
-            csv: None,
+            batch: None,
+            sinks: Vec::new(),
+            wants: Wants::default(),
             json: false,
             studio_details: false,
             pending_scatter_points: false,
@@ -354,6 +390,23 @@ impl Recorder {
             window: None,
             retry: false,
             inspect: Default::default(),
+        }
+    }
+
+    /// Results go to these sinks, handed over in batches.
+    pub(crate) fn set_sinks(&mut self, sinks: Vec<Box<dyn WorkerSink>>, wants: Wants) {
+        self.batch = (!sinks.is_empty()).then(Batch::default);
+        self.sinks = sinks;
+        self.wants = wants;
+    }
+
+    /// Hands what was recorded since the last time to every sink.
+    pub(crate) fn hand_over(&mut self, handover: Handover) {
+        if let Some(batch) = &mut self.batch {
+            for sink in &mut self.sinks {
+                sink.hand_over(batch, handover);
+            }
+            batch.clear();
         }
     }
 
@@ -447,7 +500,7 @@ impl Recorder {
 
     /// Records a result that was held until its attempt was known to count.
     pub(crate) fn write_kept(&mut self, kept: &Kept) {
-        let detail = kept.detail.as_ref().map(|d| bt_writer_db::ErrorDetail {
+        let detail = kept.detail.as_ref().map(|d| ErrorDetail {
             url: &d.url,
             assertions: &d.assertions,
             message: &d.message,
@@ -457,15 +510,12 @@ impl Recorder {
             request_body: d.request_body.as_deref(),
             protocol: &d.protocol,
         });
+        // The retained event already carries the flow identity.
         let sample = Sample {
             recording_id: kept.recording_id.as_deref(),
-            flow: None, // The retained event already carries the flow identity.
             transaction_id: kept.transaction_id.as_deref(),
             transaction_started: kept.transaction_started,
-            response_stats: None,
             source_path: kept.source_path.as_deref(),
-            kind: kept.kind,
-            name: &kept.name,
             ok: kept.ok,
             elapsed: kept.elapsed,
             latency: kept.latency,
@@ -476,6 +526,7 @@ impl Recorder {
             error: kept.error.as_deref(),
             parent: kept.parent.as_deref(),
             detail: detail.as_ref(),
+            ..Sample::new(kept.kind, &kept.name)
         };
         self.write(&sample, kept.end, Some(kept.attempt), kept.event.as_deref());
     }
@@ -559,16 +610,27 @@ impl Recorder {
             MetricsPrecision::Milliseconds => sample.elapsed.as_millis() as u64,
             MetricsPrecision::Microseconds => sample.elapsed.as_micros() as u64,
         };
-        if let Some(csv) = &self.csv {
-            csv.record(&bt_writer_csv::Row {
+        if let Some(batch) = &mut self.batch {
+            let wants = self.wants;
+            // Only failed requests have a detail; what no sink stores is left out.
+            let filtered;
+            let detail = match sample.detail {
+                Some(detail) if wants.error_details => {
+                    filtered = ErrorDetail {
+                        response_body: detail.response_body.filter(|_| wants.response_bodies),
+                        ..*detail
+                    };
+                    Some(&filtered)
+                }
+                _ => None,
+            };
+            batch.push(&bt_sink::Row {
+                kind: sample.kind,
                 end,
-                kind: sample.kind.as_str(),
                 name: sample.name,
                 transaction: sample.parent,
-                success: sample.ok,
-                response_code: (sample.kind == Kind::Request
-                    || (sample.kind == Kind::Custom && sample.status != 0))
-                    .then_some(sample.status),
+                ok: sample.ok,
+                status: sample.status,
                 elapsed: sample.elapsed,
                 latency: sample.latency,
                 connect: sample.connect,
@@ -576,6 +638,7 @@ impl Recorder {
                 received: sample.received,
                 error: sample.error,
                 attempt,
+                detail,
             });
         }
         if sample.kind != Kind::Transaction && !sample.ok {
@@ -660,45 +723,6 @@ impl Recorder {
             );
             if let Some(error) = sample.error {
                 println!("       {error}");
-            }
-        }
-        if let Some(rows) = &mut self.rows {
-            match sample.kind {
-                Kind::Transaction => rows.transaction(
-                    end,
-                    sample.name,
-                    sample.ok,
-                    sample.sent,
-                    sample.received,
-                    sample.elapsed,
-                ),
-                Kind::Request | Kind::Custom => {
-                    let mut digits = [0u8; 5];
-                    let code = if sample.kind == Kind::Custom && sample.status == 0 {
-                        "CUSTOM"
-                    } else if sample.status == 0 {
-                        "error"
-                    } else {
-                        status_text(sample.status, &mut digits)
-                    };
-                    let row = bt_writer_db::RequestRow {
-                        end,
-                        transaction: sample.parent,
-                        name: sample.name,
-                        ok: sample.ok,
-                        sent: sample.sent,
-                        received: sample.received,
-                        code,
-                        connect: sample.connect,
-                        latency: sample.latency,
-                        elapsed: sample.elapsed,
-                    };
-                    if sample.kind == Kind::Custom {
-                        rows.custom_metric(&row, sample.detail);
-                    } else {
-                        rows.request(&row, sample.detail);
-                    }
-                }
             }
         }
         if self.retain_summary {
@@ -788,8 +812,11 @@ pub struct Summary {
     pub time_to_first_byte: Option<Duration>,
     pub startup_phases: Vec<(&'static str, Duration)>,
     /// What was written to BreakTest DB, or why that failed.
-    pub written: Option<Result<bt_writer_db::Totals, String>>,
+    pub written: Option<Result<bt_sink::Written, String>>,
     pub csv_written: Option<Result<u64, String>>,
+    /// Why the run ended before its time: a worker or virtual user failed. The results are
+    /// what was measured until then.
+    pub failure: Option<String>,
 }
 
 impl Summary {
@@ -815,7 +842,7 @@ impl Summary {
                 .map(|((kind, name), stats)| stats.json(*kind, name, seconds))
                 .collect()
         });
-        serde_json::json!({
+        let mut summary = serde_json::json!({
             "type": "summary",
             "metricsPrecision": self.metrics_precision,
             "seconds": seconds,
@@ -834,11 +861,15 @@ impl Summary {
                 None => serde_json::Value::Null,
             },
             "written": match &self.written {
-                Some(Ok(totals)) => serde_json::json!({ "requestRows": totals.request_rows, "batches": totals.batches }),
+                Some(Ok(totals)) => serde_json::json!({ "requestRows": totals.rows, "batches": totals.batches }),
                 Some(Err(message)) => serde_json::json!({ "error": message }),
                 None => serde_json::Value::Null,
             },
-        })
+        });
+        if let Some(failure) = &self.failure {
+            summary["failure"] = failure.as_str().into();
+        }
+        summary
     }
 
     pub fn requests(&self) -> u64 {
@@ -848,21 +879,6 @@ impl Summary {
     pub fn errors(&self) -> u64 {
         self.errors
     }
-}
-
-/// A status code as text, without allocating.
-fn status_text(status: u16, buffer: &mut [u8; 5]) -> &str {
-    let mut at = buffer.len();
-    let mut value = status;
-    loop {
-        at -= 1;
-        buffer[at] = b'0' + (value % 10) as u8;
-        value /= 10;
-        if value == 0 {
-            break;
-        }
-    }
-    std::str::from_utf8(&buffer[at..]).unwrap_or("0")
 }
 
 pub fn human(duration: Duration) -> String {
@@ -1007,7 +1023,7 @@ impl fmt::Display for Summary {
             Some(Ok(totals)) => writeln!(
                 f,
                 "BreakTest DB: {} request rows in {} batches, {:.1} MB sent, {} retries",
-                totals.request_rows,
+                totals.rows,
                 totals.batches,
                 totals.wire_bytes as f64 / 1e6,
                 totals.retries
@@ -1029,6 +1045,9 @@ impl fmt::Display for Summary {
                 "{} arrivals were dropped because `maxUsers` was reached",
                 self.dropped_arrivals
             )?;
+        }
+        if let Some(failure) = &self.failure {
+            writeln!(f, "Run FAILED, results are incomplete: {failure}")?;
         }
         Ok(())
     }
@@ -1073,24 +1092,10 @@ mod timing_tests {
             };
             let recorder = if index < 2 { &mut first } else { &mut second };
             recorder.record(&Sample {
-                recording_id: None,
-                flow: None,
-                transaction_id: None,
-                transaction_started: None,
                 response_stats: Some(&stats),
-                source_path: None,
-                kind: Kind::Request,
-                name: "network",
-                ok: true,
                 elapsed: Duration::from_micros(us),
-                latency: Duration::ZERO,
-                connect: None,
-                sent: 0,
-                received: 0,
                 status: 200,
-                error: None,
-                parent: None,
-                detail: None,
+                ..Sample::new(Kind::Request, "network")
             });
         }
         let key = (Kind::Request, "network".to_owned());
@@ -1126,6 +1131,7 @@ mod timing_tests {
             startup_phases: vec![],
             written: None,
             csv_written: None,
+            failure: None,
         };
         assert_eq!(summary.to_json()["droppedArrivals"], 7);
         let row = &summary.to_json()["rows"][0];
@@ -1149,24 +1155,9 @@ mod attempt_tests {
         let completed = std::time::UNIX_EPOCH + Duration::from_millis(1234);
         for kind in [Kind::Request, Kind::Transaction] {
             let sample = Sample {
-                recording_id: None,
-                flow: None,
-                transaction_id: None,
-                transaction_started: None,
-                response_stats: None,
-                source_path: None,
-                kind,
-                name: "pay",
-                ok: true,
                 elapsed: Duration::from_millis(40),
-                latency: Duration::ZERO,
-                connect: None,
-                sent: 0,
-                received: 0,
                 status: 200,
-                error: None,
-                parent: None,
-                detail: None,
+                ..Sample::new(kind, "pay")
             };
             let held = recorder.keep(&sample, 2, completed);
             recorder.write_kept(&held);
@@ -1179,24 +1170,8 @@ mod attempt_tests {
     fn sample_events_carry_the_attempt_only_inside_a_retry() {
         let recorder = Recorder::new(Default::default(), true, MetricsPrecision::Microseconds);
         let sample = Sample {
-            recording_id: None,
-            flow: None,
-            transaction_id: None,
-            transaction_started: None,
-            response_stats: None,
-            source_path: None,
-            kind: Kind::Request,
-            name: "pay",
-            ok: false,
-            elapsed: Duration::ZERO,
-            latency: Duration::ZERO,
-            connect: None,
-            sent: 0,
-            received: 0,
             status: 500,
-            error: Some("500"),
-            parent: None,
-            detail: None,
+            ..Sample::failed_request("pay", "500")
         };
         assert_eq!(
             recorder.event(&sample, Some(2), std::time::SystemTime::now())["attempt"],

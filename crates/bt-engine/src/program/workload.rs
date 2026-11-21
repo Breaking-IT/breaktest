@@ -39,6 +39,18 @@ pub enum OnError {
     StopTest,
 }
 
+impl OnError {
+    /// What a failure does to the user, `None` to go on.
+    pub(crate) fn abort(self) -> Option<crate::exec::Abort> {
+        match self {
+            Self::Continue => None,
+            Self::NextIteration => Some(crate::exec::Abort::NextIteration),
+            Self::StopUser => Some(crate::exec::Abort::StopUser),
+            Self::StopTest => Some(crate::exec::Abort::StopTest),
+        }
+    }
+}
+
 pub enum Shape {
     /// `loops`: iterations per user. `user_duration`: a user starts no new iteration once it
     /// has run this long.
@@ -336,7 +348,12 @@ impl Program {
     /// workload given users or ramp-up gets one stage of that many users; an open one given a
     /// rate gets that constant rate. `--workload` limits users, ramp-up and rate to the entry
     /// of the test with that name.
-    pub fn apply(&mut self, test: &str, overrides: &Overrides) -> Result<(), String> {
+    pub fn apply(&mut self, test: &str, overrides: &Overrides) -> Result<(), crate::EngineError> {
+        self.apply_overrides(test, overrides)
+            .map_err(crate::EngineError::Plan)
+    }
+
+    fn apply_overrides(&mut self, test: &str, overrides: &Overrides) -> Result<(), String> {
         if overrides.is_empty() && overrides.workload.is_none() {
             return Ok(());
         }
