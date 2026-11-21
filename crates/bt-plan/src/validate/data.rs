@@ -4,15 +4,15 @@ use super::*;
 
 impl Checker<'_> {
     fn format(&mut self, file: usize, here: &[String], format: Option<&str>) {
-        if let Some(format) = format {
-            if format.is_empty() || format.len() > 64 || !format.chars().all(|c| c == '0') {
-                self.error(
-                    file,
-                    here,
-                    "data-format",
-                    "format must contain 1 to 64 zeroes, such as 000",
-                );
-            }
+        if let Some(format) = format
+            && (format.is_empty() || format.len() > 64 || !format.chars().all(|c| c == '0'))
+        {
+            self.error(
+                file,
+                here,
+                "data-format",
+                "format must contain 1 to 64 zeroes, such as 000",
+            );
         }
     }
     pub(super) fn counter(&mut self, file: usize, here: &[String], c: &Counter) {
@@ -77,22 +77,22 @@ impl Checker<'_> {
         let found = self.file_exists(file, file_at, &csv.file, "CSV file");
         if csv.variables.is_empty() {
             // The first row names the columns.
-            if let Some(path) = found {
-                if delimiter.len() == 1 {
-                    let first = crate::archive::reader(&path).ok().and_then(|reader| {
-                        csv::ReaderBuilder::new()
-                            .delimiter(delimiter.as_bytes()[0])
-                            .quoting(csv.quoted != Some(false))
-                            .has_headers(false)
-                            .from_reader(reader)
-                            .records()
-                            .next()
-                            .and_then(Result::ok)
-                    });
-                    if let Some(first) = first {
-                        for column in &first {
-                            self.define(file, file_at, column.trim());
-                        }
+            if let Some(path) = found
+                && delimiter.len() == 1
+            {
+                let first = crate::archive::reader(&path).ok().and_then(|reader| {
+                    csv::ReaderBuilder::new()
+                        .delimiter(delimiter.as_bytes()[0])
+                        .quoting(csv.quoted != Some(false))
+                        .has_headers(false)
+                        .from_reader(reader)
+                        .records()
+                        .next()
+                        .and_then(Result::ok)
+                });
+                if let Some(first) = first {
+                    for column in &first {
+                        self.define(file, file_at, column.trim());
                     }
                 }
             }

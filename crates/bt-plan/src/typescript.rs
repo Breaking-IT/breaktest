@@ -978,11 +978,11 @@ impl<'a> Visit<'a> for Scan<'_> {
     fn enter_node(&mut self, kind: AstKind<'a>) {
         match kind {
             AstKind::ExpressionStatement(statement) => {
-                if let oxc_ast::ast::Expression::AwaitExpression(awaited) = &statement.expression {
-                    if let oxc_ast::ast::Expression::CallExpression(call) = &awaited.argument {
-                        self.discarded_calls
-                            .insert((call.span.start, call.span.end));
-                    }
+                if let oxc_ast::ast::Expression::AwaitExpression(awaited) = &statement.expression
+                    && let oxc_ast::ast::Expression::CallExpression(call) = &awaited.argument
+                {
+                    self.discarded_calls
+                        .insert((call.span.start, call.span.end));
                 }
             }
             // A direct metadata read cannot expose the UDP body. Keep the regular
@@ -1028,10 +1028,10 @@ impl<'a> Visit<'a> for Scan<'_> {
                 self.error = Some("Destructuring a VU receiver loses host method context; keep the receiver and call receiver.method(...)".into());
             }
             AstKind::CallExpression(call) => {
-                if let oxc_ast::ast::Expression::ComputedMemberExpression(member) = &call.callee {
-                    if self.receivers.known_vu(&member.object) {
-                        self.error = Some("Computed VU method calls cannot be attributed to a stable request source; use receiver.get(...), receiver.request(...), or another named host method".into());
-                    }
+                if let oxc_ast::ast::Expression::ComputedMemberExpression(member) = &call.callee
+                    && self.receivers.known_vu(&member.object)
+                {
+                    self.error = Some("Computed VU method calls cannot be attributed to a stable request source; use receiver.get(...), receiver.request(...), or another named host method".into());
                 }
 
                 let span = call.span;
@@ -1056,38 +1056,38 @@ impl<'a> Visit<'a> for Scan<'_> {
                     // the block starts it under its own concurrency, order and error policy, as
                     // it does a callback written by hand. Only this syntactic form; a request made
                     // elsewhere and passed in has already started (see the contract).
-                    if method == "parallel" && self.receivers.is_vu(&member.object) {
-                        if let Some(oxc_ast::ast::Expression::ArrayExpression(array)) =
+                    if method == "parallel"
+                        && self.receivers.is_vu(&member.object)
+                        && let Some(oxc_ast::ast::Expression::ArrayExpression(array)) =
                             call.arguments.first().and_then(|a| a.as_expression())
-                        {
-                            for element in &array.elements {
-                                let Some(oxc_ast::ast::Expression::CallExpression(request)) =
-                                    element.as_expression()
-                                else {
-                                    continue;
-                                };
-                                let oxc_ast::ast::Expression::StaticMemberExpression(callee) =
-                                    &request.callee
-                                else {
-                                    continue;
-                                };
-                                if self.receivers.is_vu(&callee.object)
-                                    && (REQUEST_METHODS.contains(&callee.property.name.as_str())
-                                        || matches!(
-                                            callee.property.name.as_str(),
-                                            "udpSend"
-                                                | "udpReceive"
-                                                | "wsConnect"
-                                                | "wsSend"
-                                                | "wsReceive"
-                                                | "wsClose"
-                                                | "sseConnect"
-                                                | "sseReceive"
-                                                | "sseClose"
-                                        ))
-                                {
-                                    self.insert(request.span.start as usize, "() => ".into());
-                                }
+                    {
+                        for element in &array.elements {
+                            let Some(oxc_ast::ast::Expression::CallExpression(request)) =
+                                element.as_expression()
+                            else {
+                                continue;
+                            };
+                            let oxc_ast::ast::Expression::StaticMemberExpression(callee) =
+                                &request.callee
+                            else {
+                                continue;
+                            };
+                            if self.receivers.is_vu(&callee.object)
+                                && (REQUEST_METHODS.contains(&callee.property.name.as_str())
+                                    || matches!(
+                                        callee.property.name.as_str(),
+                                        "udpSend"
+                                            | "udpReceive"
+                                            | "wsConnect"
+                                            | "wsSend"
+                                            | "wsReceive"
+                                            | "wsClose"
+                                            | "sseConnect"
+                                            | "sseReceive"
+                                            | "sseClose"
+                                    ))
+                            {
+                                self.insert(request.span.start as usize, "() => ".into());
                             }
                         }
                     }
@@ -1151,14 +1151,14 @@ impl<'a> Visit<'a> for Scan<'_> {
                                 );
                                 self.sites.push(site(changing));
                             }
-                        } else if let Some(argument) = call.arguments.get(index - 1) {
-                            if !matches!(argument, oxc_ast::ast::Argument::SpreadElement(_)) {
-                                self.insert(
-                                    argument.span().end as usize,
-                                    format!(", undefined, {table}[{}]", self.sites.len()),
-                                );
-                                self.sites.push(site(Some(vec![])));
-                            }
+                        } else if let Some(argument) = call.arguments.get(index - 1)
+                            && !matches!(argument, oxc_ast::ast::Argument::SpreadElement(_))
+                        {
+                            self.insert(
+                                argument.span().end as usize,
+                                format!(", undefined, {table}[{}]", self.sites.len()),
+                            );
+                            self.sites.push(site(Some(vec![])));
                         }
                     }
                 }
@@ -1596,10 +1596,10 @@ impl Project {
                 if !path.starts_with(&self.root) {
                     return Err(format!("asset {asset} escapes project folder"));
                 }
-                if let Ok(real) = path.canonicalize() {
-                    if !real.starts_with(self.root.canonicalize().map_err(|e| e.to_string())?) {
-                        return Err(format!("asset {asset} symlink escapes project folder"));
-                    }
+                if let Ok(real) = path.canonicalize()
+                    && !real.starts_with(self.root.canonicalize().map_err(|e| e.to_string())?)
+                {
+                    return Err(format!("asset {asset} symlink escapes project folder"));
                 }
                 // `csv(...)` paths: data files, left out with `exclude_data`.
                 if options.exclude_data {
@@ -1681,10 +1681,10 @@ impl Project {
         fn flow_refs(value: &Value, out: &mut Vec<Value>) {
             match value {
                 Value::Object(object) => {
-                    if let Some(reference) = object.get("__btFlow") {
-                        if !out.contains(reference) {
-                            out.push(reference.clone());
-                        }
+                    if let Some(reference) = object.get("__btFlow")
+                        && !out.contains(reference)
+                    {
+                        out.push(reference.clone());
                     }
                     for child in object.values() {
                         flow_refs(child, out);
@@ -2035,24 +2035,23 @@ pub fn scan_vars(relative: &str, source: &str) -> Vec<VarItem> {
             });
         }
         fn request(&self) -> String {
-            if let Some(call) = self.calls.last() {
-                if let Expression::StaticMemberExpression(member) = &call.callee {
-                    let method = member.property.name.as_str();
-                    if METHODS.contains(&method) {
-                        let arg = |i: usize| {
-                            self.text(call.arguments.get(i).and_then(|a| a.as_expression()))
+            if let Some(call) = self.calls.last()
+                && let Expression::StaticMemberExpression(member) = &call.callee
+            {
+                let method = member.property.name.as_str();
+                if METHODS.contains(&method) {
+                    let arg =
+                        |i: usize| self.text(call.arguments.get(i).and_then(|a| a.as_expression()));
+                    let (verb, url) = if method == "request" {
+                        (arg(0).map(|v| v.to_uppercase()), arg(1))
+                    } else {
+                        (Some(method.to_uppercase()), arg(0))
+                    };
+                    if let Some(verb) = verb {
+                        return match url {
+                            Some(url) => format!("{verb} {url}"),
+                            None => verb,
                         };
-                        let (verb, url) = if method == "request" {
-                            (arg(0).map(|v| v.to_uppercase()), arg(1))
-                        } else {
-                            (Some(method.to_uppercase()), arg(0))
-                        };
-                        if let Some(verb) = verb {
-                            return match url {
-                                Some(url) => format!("{verb} {url}"),
-                                None => verb,
-                            };
-                        }
                     }
                 }
             }
@@ -2143,15 +2142,15 @@ pub fn scan_vars(relative: &str, source: &str) -> Vec<VarItem> {
                         return;
                     };
                     let mut file = self.text(property_of(object, "file"));
-                    if file.is_none() {
-                        if let Some(call) = self.calls.last() {
-                            let is_options = matches!(call.arguments.get(1), Some(Argument::ObjectExpression(o)) if o.span == object.span);
-                            if is_options
-                                && matches!(&call.callee, Expression::Identifier(i) if i.name == "csv")
-                            {
-                                file = self
-                                    .text(call.arguments.first().and_then(|a| a.as_expression()));
-                            }
+                    if file.is_none()
+                        && let Some(call) = self.calls.last()
+                    {
+                        let is_options = matches!(call.arguments.get(1), Some(Argument::ObjectExpression(o)) if o.span == object.span);
+                        if is_options
+                            && matches!(&call.callee, Expression::Identifier(i) if i.name == "csv")
+                        {
+                            file =
+                                self.text(call.arguments.first().and_then(|a| a.as_expression()));
                         }
                     }
                     let Some(file) = file else { return };
@@ -2309,17 +2308,16 @@ pub fn vars_declaration_of(root: &Path) -> String {
                 .iter()
                 .any(|e| name.ends_with(e))
                 && !name.contains(".d.")
+                && let Ok(text) = std::fs::read_to_string(&path)
             {
-                if let Ok(text) = std::fs::read_to_string(&path) {
-                    let relative = path
-                        .strip_prefix(root)
-                        .unwrap_or(&path)
-                        .components()
-                        .map(|c| c.as_os_str().to_string_lossy())
-                        .collect::<Vec<_>>()
-                        .join("/");
-                    out.push((relative, text));
-                }
+                let relative = path
+                    .strip_prefix(root)
+                    .unwrap_or(&path)
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                out.push((relative, text));
             }
         }
     }

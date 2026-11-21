@@ -3,22 +3,27 @@ name = "bt-studio"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+rust-version.workspace = true
+repository.workspace = true
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tempfile = "3"
-chrono = "0.4"
-bt-agent = { path = "../../../crates/bt-agent" }
-bt-import = { path = "../../../crates/bt-import" }
-bt-plan = { path = "../../../crates/bt-plan" }
-bt-recorder = { path = "../../../crates/bt-recorder" }
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] }
+tempfile.workspace = true
+chrono.workspace = true
+bt-agent.workspace = true
+bt-import.workspace = true
+bt-plan.workspace = true
+bt-recorder.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["raw_value"] }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc.workspace = true
+
+[lints]
+workspace = true

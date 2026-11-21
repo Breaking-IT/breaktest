@@ -268,13 +268,11 @@ impl Project {
                             }
                         }
                         AstKind::ObjectProperty(p)
-                            if p.key.is_specific_static_name("extract")
-                                || p.key.is_specific_static_name("variables") =>
+                            if (p.key.is_specific_static_name("extract")
+                                || p.key.is_specific_static_name("variables"))
+                                && !matches!(p.value.get_inner_expression(),Expression::ObjectExpression(o) if o.properties.iter().all(|x|matches!(x,ObjectPropertyKind::ObjectProperty(p) if !p.computed))) =>
                         {
-                            if !matches!(p.value.get_inner_expression(),Expression::ObjectExpression(o) if o.properties.iter().all(|x|matches!(x,ObjectPropertyKind::ObjectProperty(p) if !p.computed)))
-                            {
-                                self.unknown = true;
-                            }
+                            self.unknown = true;
                         }
                         _ => {}
                     }

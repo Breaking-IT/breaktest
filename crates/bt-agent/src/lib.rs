@@ -572,14 +572,14 @@ impl Server {
         )
     }
     fn ensure_studio_idle(&self) -> Result<()> {
-        if let Some(snapshot) = self.bridge("snapshot", json!({}))? {
-            if snapshot["validation"]["running"] == true && snapshot["validation"]["agent"] != true
-            {
-                return Err(
-                    "Studio already has an execution running; stop it before validating from chat"
-                        .into(),
-                );
-            }
+        if let Some(snapshot) = self.bridge("snapshot", json!({}))?
+            && snapshot["validation"]["running"] == true
+            && snapshot["validation"]["agent"] != true
+        {
+            return Err(
+                "Studio already has an execution running; stop it before validating from chat"
+                    .into(),
+            );
         }
         Ok(())
     }
@@ -705,10 +705,10 @@ impl Server {
         if due {
             run.forwarded = Some((Instant::now(), count));
         }
-        if let (Some(path), Some(studio)) = (&self.plan, studio) {
-            if let Err(error) = self.bridge("validation", json!({"path":path,"result":studio})) {
-                result["studioError"] = json!(error);
-            }
+        if let (Some(path), Some(studio)) = (&self.plan, studio)
+            && let Err(error) = self.bridge("validation", json!({"path":path,"result":studio}))
+        {
+            result["studioError"] = json!(error);
         }
         Ok(result)
     }
@@ -824,12 +824,11 @@ fn validate_arguments(schema: &Value, value: &Value) -> Result<()> {
     if !valid {
         return Err(format!("Expected {}", schema["type"]));
     }
-    if let Some(number) = value.as_i64() {
-        if schema["minimum"].as_i64().is_some_and(|min| number < min)
-            || schema["maximum"].as_i64().is_some_and(|max| number > max)
-        {
-            return Err("Argument is outside the allowed range".into());
-        }
+    if let Some(number) = value.as_i64()
+        && (schema["minimum"].as_i64().is_some_and(|min| number < min)
+            || schema["maximum"].as_i64().is_some_and(|max| number > max))
+    {
+        return Err("Argument is outside the allowed range".into());
     }
     if let Some(map) = value.as_object() {
         if let Some(required) = schema["required"].as_array() {
@@ -850,11 +849,11 @@ fn validate_arguments(schema: &Value, value: &Value) -> Result<()> {
             }
         }
     }
-    if let Some(items) = value.as_array() {
-        if schema["items"].is_object() {
-            for item in items {
-                validate_arguments(&schema["items"], item)?;
-            }
+    if let Some(items) = value.as_array()
+        && schema["items"].is_object()
+    {
+        for item in items {
+            validate_arguments(&schema["items"], item)?;
         }
     }
     Ok(())

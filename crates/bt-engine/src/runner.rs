@@ -123,10 +123,9 @@ async fn stream_studio(
             .first_user
             .get()
             .is_some_and(|first| first.elapsed() < Duration::from_secs(1))
+            && recorder.window.as_ref().is_some_and(|w| !w.is_empty())
         {
-            if recorder.window.as_ref().is_some_and(|w| !w.is_empty()) {
-                publish_live(&mut recorder, &live);
-            }
+            publish_live(&mut recorder, &live);
         }
         if let Some(subscription) = &mut scatter
             && subscription.has_changed().unwrap_or(false)
@@ -967,14 +966,14 @@ pub fn run_controlled(
         if let Some(live) = &live_sender {
             publish_live(&mut recorder.borrow_mut(), live);
         }
-        if let Some((writer, _)) = &writer {
-            if let Some(rows) = recorder.borrow_mut().rows.as_mut() {
-                let _ = writer.sender().send(bt_writer_db::Message::Rows {
-                    worker: index,
-                    chunk: rows.take(),
-                    last: true,
-                });
-            }
+        if let Some((writer, _)) = &writer
+            && let Some(rows) = recorder.borrow_mut().rows.as_mut()
+        {
+            let _ = writer.sender().send(bt_writer_db::Message::Rows {
+                worker: index,
+                chunk: rows.take(),
+                last: true,
+            });
         }
         drop(worker);
         drop(local);

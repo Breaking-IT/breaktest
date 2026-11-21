@@ -247,13 +247,11 @@ impl<'p> User<'p> {
                             if keep {
                                 attempt.release(&self.recorder);
                             }
-                            if restore {
-                                if let Some((tx, failed, sent, received)) = before {
-                                    tx.failed.set(failed);
-                                    if held {
-                                        tx.sent.set(sent);
-                                        tx.received.set(received);
-                                    }
+                            if restore && let Some((tx, failed, sent, received)) = before {
+                                tx.failed.set(failed);
+                                if held {
+                                    tx.sent.set(sent);
+                                    tx.received.set(received);
                                 }
                             }
                         }
@@ -515,7 +513,7 @@ impl<'p> User<'p> {
                                 else if !values.is_empty(){ops.vars.borrow_mut().extend(values.iter().cloned());}
                                 if discard {
                                     if shape.request.response==Some(bt_plan::model::ResponsePolicy::Keep) && response.body.len()>16*1024*1024 { problems.push("retained response exceeds 16 MiB limit".into()); }
-                                    sample_failed=!problems.is_empty();
+                                    sample_failed = !problems.is_empty();
                                     return None;
                                 }
                                 let extracted=values.into_iter().collect();
@@ -523,7 +521,7 @@ impl<'p> User<'p> {
                                 if keep&&response.body.len()>16*1024*1024{problems.push("retained response exceeds 16 MiB limit".into());}
                                 let native=NativeResponse{read_once:false,ok:problems.is_empty(),latency:response.latency.as_secs_f64()*1000.0,size:response.received,status:response.status,duration:response.elapsed.as_secs_f64()*1000.0,headers:crate::script::FlatHeaders::new(&response.headers),body:(keep&&response.body.len()<=16*1024*1024).then(||response.body.clone()),extracted};
                                 match engine.borrow_mut().flow_response(native,after.as_ref(),&self.script_call(),ops,problems){Ok(h)=>handle=Some(h),Err(e)=>problems.push(e)}
-                                sample_failed=!problems.is_empty();
+                                sample_failed = !problems.is_empty();
                                 after.as_ref().map(|_|hook_started.elapsed())
                             };
                             {
@@ -1031,24 +1029,24 @@ impl<'p> User<'p> {
             "sourceAddress",
             "version",
         ] {
-            if let Some(value) = o.get(key) {
-                if !value.is_string() {
-                    return Err(format!("request {key} must be a string"));
-                }
+            if let Some(value) = o.get(key)
+                && !value.is_string()
+            {
+                return Err(format!("request {key} must be a string"));
             }
         }
         for key in ["headers", "hosts", "query", "proxy"] {
-            if let Some(value) = o.get(key) {
-                if !value.is_object() {
-                    return Err(format!("request {key} must be an object"));
-                }
+            if let Some(value) = o.get(key)
+                && !value.is_object()
+            {
+                return Err(format!("request {key} must be an object"));
             }
         }
         for key in ["followRedirects", "keepAlive"] {
-            if let Some(value) = o.get(key) {
-                if !value.is_boolean() {
-                    return Err(format!("request {key} must be a boolean"));
-                }
+            if let Some(value) = o.get(key)
+                && !value.is_boolean()
+            {
+                return Err(format!("request {key} must be a boolean"));
             }
         }
         if let Some(fields) = o.as_object() {
@@ -1177,7 +1175,7 @@ impl<'p> User<'p> {
         shape.request.url = Tpl::literal(url.as_str());
         shape.request.name = Tpl::literal(o.get("name").and_then(Value::as_str).unwrap_or(path));
         shape.request.source_path = source_path(o.get("__source"));
-        shape.request.id = request_id(&o);
+        shape.request.id = request_id(o);
         if let Some(h) = o.get("headers").and_then(Value::as_object) {
             for (k, v) in h {
                 if let Some((_, value)) = shape
@@ -1359,7 +1357,7 @@ impl<'p> User<'p> {
             route,
             header_names: t.header_names.clone(),
             source_path,
-            id: request_id(&o),
+            id: request_id(o),
             name: Tpl::literal(name),
             method,
             url: Tpl::literal(url.as_str()),

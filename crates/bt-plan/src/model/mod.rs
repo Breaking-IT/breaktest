@@ -547,7 +547,7 @@ impl Serialize for Step {
             Step::Percent(value) => StepBody::Percent(value.clone()),
             Step::Choose(value) => StepBody::Choose(value.clone()),
             Step::TimeBox(value) => StepBody::TimeBox(value.clone()),
-            Step::Stop(value) => StepBody::Stop(value.clone()),
+            Step::Stop(value) => StepBody::Stop(*value),
             Step::Sample(value) => StepBody::Sample(value.clone()),
             Step::RecordSample(value) => StepBody::RecordSample(value.clone()),
             Step::Script(value) => StepBody::Script(value.clone()),

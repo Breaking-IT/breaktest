@@ -336,10 +336,10 @@ impl Engine {
                 if initializing_flow && value.is_some() && !tc.is_execution_terminating() {
                     let end = module_helpers.unwrap().1;
                     let undefined = v8::undefined(tc).into();
-                    if let Some(error) = end.call(tc, undefined, &[]) {
-                        if !error.is_undefined() {
-                            initialization_error = Some(error.to_rust_string_lossy(tc));
-                        }
+                    if let Some(error) = end.call(tc, undefined, &[])
+                        && !error.is_undefined()
+                    {
+                        initialization_error = Some(error.to_rust_string_lossy(tc));
                     }
                 }
                 if initializing_flow && watch.end() {

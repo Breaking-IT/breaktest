@@ -355,6 +355,13 @@ fn response_text(body: &[u8]) -> std::borrow::Cow<'_, str> {
     }
 }
 
+fn json_text(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod response_text_tests {
     use super::response_text;
@@ -393,12 +400,5 @@ mod response_text_tests {
         let mut body = vec![b'a'; 65536];
         body.extend_from_slice(b"\xf0\x9f");
         assert_eq!(response_text(&body), String::from_utf8_lossy(&body));
-    }
-}
-
-fn json_text(value: &serde_json::Value) -> String {
-    match value {
-        serde_json::Value::String(text) => text.clone(),
-        other => other.to_string(),
     }
 }

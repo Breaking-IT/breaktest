@@ -144,10 +144,10 @@ const STALE: &str = "file changed on disk; reload before saving";
 /// overwritten. Without it the file is written as it is (a new file, or one never read).
 #[tauri::command]
 fn save_plan(path: String, text: String, expected: Option<String>) -> Result<(), String> {
-    if let Some(expected) = expected {
-        if std::fs::read_to_string(&path).ok().as_deref() != Some(expected.as_str()) {
-            return Err(format!("{path}: {STALE}"));
-        }
+    if let Some(expected) = expected
+        && std::fs::read_to_string(&path).ok().as_deref() != Some(expected.as_str())
+    {
+        return Err(format!("{path}: {STALE}"));
     }
     // A new flow or shared block may be the first file in its folder.
     if let Some(dir) = Path::new(&path).parent() {
@@ -361,10 +361,10 @@ fn engine() -> PathBuf {
         return PathBuf::from(path);
     }
     let name = if cfg!(windows) { "bt.exe" } else { "bt" };
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(path) = engine::find(&exe, name, Path::is_file) {
-            return path;
-        }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(path) = engine::find(&exe, name, Path::is_file)
+    {
+        return path;
     }
     PathBuf::from(name)
 }
@@ -616,11 +616,10 @@ fn scatter(
     running: State<Running>,
     series: Option<(String, String, Option<String>)>,
 ) -> Result<(), String> {
-    if let Some(engine) = running.0.lock().unwrap().as_mut() {
-        if let Some(stdin) = &mut engine.child.stdin {
-            writeln!(stdin, "{}", serde_json::json!({"scatter":series}))
-                .map_err(|e| e.to_string())?;
-        }
+    if let Some(engine) = running.0.lock().unwrap().as_mut()
+        && let Some(stdin) = &mut engine.child.stdin
+    {
+        writeln!(stdin, "{}", serde_json::json!({"scatter":series})).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -649,10 +648,11 @@ fn stop(app: AppHandle, running: State<Running>, force: Option<bool>) -> Result<
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(200));
                 let state = app.state::<Running>();
-                if let Some(active) = state.0.lock().unwrap().as_mut() {
-                    if active.validate && active.child.id() == pid {
-                        let _ = active.child.kill();
-                    }
+                if let Some(active) = state.0.lock().unwrap().as_mut()
+                    && active.validate
+                    && active.child.id() == pid
+                {
+                    let _ = active.child.kill();
                 }
             });
         }

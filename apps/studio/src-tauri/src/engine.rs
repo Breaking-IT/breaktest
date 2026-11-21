@@ -18,19 +18,17 @@ fn find_with(
     if let Some(dir) = exe
         .parent()
         .filter(|dir| dir.file_name().is_some_and(|n| n == "debug"))
-    {
-        if let Some(target) = dir
+        && let Some(target) = dir
             .parent()
             .filter(|dir| dir.file_name().is_some_and(|n| n == "target"))
-        {
-            let release = target.join("release").join(name);
-            let debug = dir.join(name);
-            match (exists(&release), exists(&debug)) {
-                (true, true) if built(&debug) > built(&release) => return Some(debug),
-                (true, _) => return Some(release),
-                (false, true) => return Some(debug),
-                (false, false) => {}
-            }
+    {
+        let release = target.join("release").join(name);
+        let debug = dir.join(name);
+        match (exists(&release), exists(&debug)) {
+            (true, true) if built(&debug) > built(&release) => return Some(debug),
+            (true, _) => return Some(release),
+            (false, true) => return Some(debug),
+            (false, false) => {}
         }
     }
     for dir in exe.ancestors().skip(1).take(6) {

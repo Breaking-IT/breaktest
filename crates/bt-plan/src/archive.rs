@@ -462,9 +462,9 @@ mod tests {
     fn same_files_give_the_same_bytes_and_read_back() {
         assert_eq!(sample(), sample());
         let archive = Archive::from_bytes(&sample()).unwrap();
-        assert_eq!(&*archive.get("shop.json").unwrap().as_ref(), b"{}");
+        assert_eq!(archive.get("shop.json").unwrap().as_ref(), b"{}");
         assert_eq!(
-            &*archive.get("data/users.csv").unwrap().as_ref(),
+            archive.get("data/users.csv").unwrap().as_ref(),
             b"name\nann\n"
         );
         assert!(archive.get("plan.json").is_none());
@@ -480,7 +480,7 @@ mod tests {
         assert_eq!(archive.manifest.format, FORMAT);
         assert!(archive.manifest.files.contains_key("plan.json"));
         assert_eq!(
-            &*archive.get("breaktest.resolved.json").unwrap().as_ref(),
+            archive.get("breaktest.resolved.json").unwrap().as_ref(),
             b"{}"
         );
         assert_eq!(archive.files().collect::<Vec<_>>(), ["flows/shop.ts"]);

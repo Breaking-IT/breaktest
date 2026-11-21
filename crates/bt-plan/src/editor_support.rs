@@ -57,10 +57,7 @@ pub fn enable(dir: &Path) -> Result<String, String> {
                     Ok(()) => (),
                     Err(e)
                         if e.kind() == ErrorKind::AlreadyExists
-                            && package.symlink_metadata().is_ok_and(|m| m.is_dir()) =>
-                    {
-                        ()
-                    }
+                            && package.symlink_metadata().is_ok_and(|m| m.is_dir()) => {}
                     Err(e) => return Err(format!("{}: {e}", package.display())),
                 }
             }

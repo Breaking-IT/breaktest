@@ -17,6 +17,74 @@ members = [
 version = "0.0.0"
 edition = "2024"
 publish = false
+rust-version = "1.98.1"
+repository = "https://github.com/Breaking-IT/breaktest-rs"
+
+[workspace.dependencies]
+# Internal crates.
+bt-agent = { path = "crates/bt-agent" }
+bt-engine = { path = "crates/bt-engine" }
+bt-import = { path = "crates/bt-import" }
+bt-plan = { path = "crates/bt-plan" }
+bt-recorder = { path = "crates/bt-recorder" }
+bt-writer-csv = { path = "crates/bt-writer-csv" }
+bt-writer-db = { path = "crates/bt-writer-db" }
+
+# External crates used by more than one crate. Crates add their own features.
+brotli = "9.1"
+bytes = "1"
+chrono = "0.4"
+csv = "1"
+encoding_rs = "0.8"
+fastrand = "2"
+flate2 = "1"
+futures-util = "0.3"
+http = "1"
+http-body-util = "0.1"
+hyper = "1"
+hyper-util = "0.1"
+indexmap = "2"
+libc = "0.2"
+oxc_allocator = "0.159"
+oxc_ast = "0.159"
+oxc_ast_visit = "0.159"
+oxc_parser = "0.159"
+oxc_span = "0.159"
+rcgen = "0.14"
+regex = "1"
+roxmltree = "0.20"
+rustls = { version = "0.23", default-features = false }
+serde = "1"
+serde_json = "1"
+serde_json_path = "0.7"
+sha2 = "0.10"
+tempfile = "3"
+tokio = "1"
+tokio-rustls = { version = "0.26", default-features = false }
+ureq = "3"
+url = "2"
+webpki-roots = "1"
+yawc = "0.5"
+zip = { version = "2", default-features = false }
+zstd = "0.13"
+
+[workspace.lints.rust]
+unused_must_use = "deny"
+unused_unsafe = "warn"
+
+[workspace.lints.clippy]
+# Baseline of existing hits, fix gradually (hit counts when this was set up).
+type_complexity = "allow" # 10
+large_enum_variant = "allow" # 4
+too_many_arguments = "allow" # 4
+await_holding_refcell_ref = "allow" # 2, single-threaded runtime, borrows are not shared across tasks
+unnecessary_cast = "allow" # 2, raw-pointer lifetime casts
+needless_update = "allow" # 2, keeps struct updates robust against new fields
+redundant_guards = "allow" # 1
+only_used_in_recursion = "allow" # 1
+regex_creation_in_loops = "allow" # 1
+unnecessary_unwrap = "allow" # 1
+let_underscore_future = "allow" # 1
 
 [profile.release]
 opt-level = 3

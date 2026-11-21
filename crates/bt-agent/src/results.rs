@@ -761,18 +761,16 @@ pub fn divergences(
             .as_str()
             .and_then(|h| redirect(&header_pairs(h.lines())));
         let loc_differs = rec_loc.is_some() && run_loc.is_some() && rec_loc != run_loc;
-        if !status_same || rp != up || failed(e) || loc_differs {
-            if out.len() < limit {
-                let mut l = line(i, e);
-                l["recordedStatus"] = r.response.status.into();
-                if rp != up {
-                    l["recordedPath"] = rp.into();
-                }
-                if loc_differs {
-                    l["redirect"] = json!({"recorded":rec_loc,"run":run_loc});
-                }
-                out.push(l);
+        if (!status_same || rp != up || failed(e) || loc_differs) && out.len() < limit {
+            let mut l = line(i, e);
+            l["recordedStatus"] = r.response.status.into();
+            if rp != up {
+                l["recordedPath"] = rp.into();
             }
+            if loc_differs {
+                l["redirect"] = json!({"recorded":rec_loc,"run":run_loc});
+            }
+            out.push(l);
         }
     }
     json!({"compared":compared,"withoutRecording":without,"divergences":out,"note":"In run order. Start with the first: a later divergence is often caused by an earlier one (missing extractor, stale literal token, lost cookie). recorded_compare {index} shows the detail."})

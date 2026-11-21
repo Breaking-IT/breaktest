@@ -27,10 +27,10 @@ struct Inner {
 #[derive(Clone, Default)]
 pub struct Bridge(Arc<Mutex<Inner>>);
 fn private_dir(path: &Path) -> Result<(), String> {
-    if let Ok(meta) = fs::symlink_metadata(path) {
-        if meta.file_type().is_symlink() || !meta.is_dir() {
-            return Err("Bridge folder must be a real directory".into());
-        }
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && (meta.file_type().is_symlink() || !meta.is_dir())
+    {
+        return Err("Bridge folder must be a real directory".into());
     }
     fs::create_dir_all(path).map_err(|e| e.to_string())?;
     #[cfg(unix)]

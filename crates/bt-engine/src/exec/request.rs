@@ -149,12 +149,12 @@ impl<'p> User<'p> {
         if !request.query.is_empty() {
             let mut pairs = url.query_pairs_mut();
             for (key, value) in &request.query {
-                pairs.append_pair(key, &self.render(&value));
+                pairs.append_pair(key, &self.render(value));
             }
         }
         let mut headers = Vec::with_capacity(request.headers.len());
         for (name, value) in &request.headers {
-            let text = self.render(&value);
+            let text = self.render(value);
             headers.push((
                 name.clone(),
                 HeaderValue::from_str(&text).map_err(|_| {
@@ -171,7 +171,7 @@ impl<'p> User<'p> {
         };
         let body = match &request.body {
             Body::None => Bytes::new(),
-            Body::Text(tpl) => Bytes::from(encode(self.render(&tpl))),
+            Body::Text(tpl) => Bytes::from(encode(self.render(tpl))),
             Body::Json(json) => Bytes::from(encode(render_json(json).to_string())),
             Body::Form(fields) => {
                 let mut form = Vec::new();
@@ -181,7 +181,7 @@ impl<'p> User<'p> {
                     }
                     form_encode(&encode(key.clone()), &mut form);
                     form.push(b'=');
-                    form_encode(&encode(self.render(&value)), &mut form);
+                    form_encode(&encode(self.render(value)), &mut form);
                 }
                 Bytes::from(form)
             }
@@ -211,7 +211,7 @@ impl<'p> User<'p> {
                         out.extend_from_slice(format!("Content-Type: text/plain; charset={charset}\r\nContent-Transfer-Encoding: 8bit\r\n").as_bytes());
                     }
                     out.extend_from_slice(b"\r\n");
-                    out.extend_from_slice(&encode(self.render(&value)));
+                    out.extend_from_slice(&encode(self.render(value)));
                     out.extend_from_slice(b"\r\n");
                 }
                 for upload in files {
@@ -241,13 +241,12 @@ impl<'p> User<'p> {
                         .as_bytes()
                         .windows(8)
                         .any(|w| w.eq_ignore_ascii_case(b"charset="))
-                {
-                    if let Ok(with_charset) = HeaderValue::from_str(&format!(
+                    && let Ok(with_charset) = HeaderValue::from_str(&format!(
                         "{}; charset={charset}",
                         value.to_str().unwrap_or("")
-                    )) {
-                        *value = with_charset;
-                    }
+                    ))
+                {
+                    *value = with_charset;
                 }
             }
         }
@@ -413,12 +412,12 @@ impl<'p> User<'p> {
             }
             Err(message) => (false, Some(message), None),
         };
-        if (!run_details || ok) && request.response == Some(bt_plan::model::ResponsePolicy::Discard)
-            || (ok && request.response == Some(bt_plan::model::ResponsePolicy::KeepOnError))
+        if ((!run_details || ok)
+            && request.response == Some(bt_plan::model::ResponsePolicy::Discard)
+            || (ok && request.response == Some(bt_plan::model::ResponsePolicy::KeepOnError)))
+            && let Some(response) = &mut response
         {
-            if let Some(response) = &mut response {
-                response.body = Bytes::new();
-            }
+            response.body = Bytes::new();
         }
         let (sent, received) = response
             .as_ref()
@@ -599,6 +598,17 @@ impl<'p> User<'p> {
     }
 }
 
+/// The HTTP version a response came over, as the error rows name it.
+fn protocol_of(response: &crate::http::Response) -> &'static str {
+    if response.http3 {
+        "HTTP/3"
+    } else if response.http2 {
+        "HTTP/2"
+    } else {
+        "HTTP/1.1"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{charset_of, decode_text};
@@ -658,16 +668,5 @@ mod tests {
         }
         // Bytes that are not UTF-8 inside the cut still show as U+FFFD.
         assert_eq!(decode_text(b"a\xffb", encoding_rs::UTF_8, 64), "a\u{fffd}b");
-    }
-}
-
-/// The HTTP version a response came over, as the error rows name it.
-fn protocol_of(response: &crate::http::Response) -> &'static str {
-    if response.http3 {
-        "HTTP/3"
-    } else if response.http2 {
-        "HTTP/2"
-    } else {
-        "HTTP/1.1"
     }
 }
