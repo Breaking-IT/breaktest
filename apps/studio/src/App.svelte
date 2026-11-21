@@ -2118,7 +2118,7 @@
     <label>Default AI CLI <select bind:value={agentPreference}>{#each catalog as agent (agent.id)}<option value={agent.id}>{agent.label}</option>{/each}</select></label>
     <label>Default HTTP proxy <input bind:value={proxy} placeholder="http://localhost:8080" /></label>
     <fieldset disabled={!recorderSettingsReady}><legend>Proxy recording certificates</legend>
-      <label>Lifetime (days) <input type="number" min="1" max="365" step="1" bind:value={caDays} /></label>
+      <label>Lifetime for new certificates (days) <input type="number" min="1" max="365" step="1" bind:value={caDays} /></label>
       <label>Certificate folder <input readonly value={caFolder} placeholder="~/.bt/recorder-ca" /></label>
       <button onclick={async()=>{const folder=await api?.pickFolder(caFolder || undefined); if(folder)caFolder=folder;}}>Choose folder…</button>
       {#if caFolder}<button onclick={()=>caFolder=""}>Use default folder</button>{/if}
