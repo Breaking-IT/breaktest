@@ -170,6 +170,13 @@ bt import-curl 'curl https://shop.example.com/api/cart -H "accept: application/j
 bt record --port 8888 --out breaktest.config.ts --host .shop.example.com
 ```
 
+The proxy reuses a valid recorder CA and its matching signing key from the configured folder. In desktop Studio, select **Proxy Record** and choose
+**Open certificate folder**. Import the recording’s `.cer` file into the browser or system certificate settings and approve it for websites. Studio settings let you choose the certificate folder and lifetime
+(defaults are `~/.bt/recorder-ca` and 365 days). Desktop Studio saves those preferences in `~/.bt/recorder-settings.json`
+(macOS and Linux) or `%USERPROFILE%\.bt\recorder-settings.json` (Windows). The CLI equivalents are `--ca-dir` and
+`--ca-days`. New signing keys are kept in the folder’s hidden `.breaktest-private` directory. Share only the public `.cer` file. A client already using the proxy can
+download the same file from `http://bt.recorder/ca.cer`.
+
 HAR transactions come from the BreakTest HAR recorder's markers, or else from idle gaps;
 requests that overlapped in the recording run in `vu.parallel`.
 
