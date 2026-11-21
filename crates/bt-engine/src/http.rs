@@ -393,7 +393,7 @@ pub struct Wire {
     pub response: String,
 }
 
-fn fields(pseudo: &[(&str, &str)], headers: &HeaderMap) -> String {
+pub(crate) fn fields(pseudo: &[(&str, &str)], headers: &HeaderMap) -> String {
     let mut out = String::new();
     for (name, value) in pseudo {
         out.push_str(&format!("{name}: {value}\n"));
@@ -1328,7 +1328,17 @@ impl Client {
         if out.is_empty() { None } else { Some(out) }
     }
 
+    pub(crate) fn store_websocket_cookies(&self, url: &Url, headers: &HeaderMap) {
+        if self.use_cookies && let Some(host) = url.host_str() {
+            self.store_cookies_for(host, url.path(), headers);
+        }
+    }
+
     fn store_cookies(&self, origin: &Origin, request_path: &str, headers: &HeaderMap) {
+        self.store_cookies_for(&origin.host, request_path, headers);
+    }
+
+    fn store_cookies_for(&self, host: &str, request_path: &str, headers: &HeaderMap) {
         for header in headers.get_all(SET_COOKIE) {
             let Ok(text) = header.to_str() else { continue };
             let mut parts = text.split(';');
@@ -1336,7 +1346,7 @@ impl Client {
             let mut cookie = Cookie {
                 name: name.trim().to_owned(),
                 value: value.trim().to_owned(),
-                domain: origin.host.to_string(),
+                domain: host.to_owned(),
                 host_only: true,
                 path: request_path.rsplit_once('/').map(|(dir, _)| if dir.is_empty() { "/" } else { dir }).unwrap_or("/").to_owned(),
                 secure: false,

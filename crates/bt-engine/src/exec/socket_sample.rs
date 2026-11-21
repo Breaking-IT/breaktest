@@ -14,7 +14,7 @@ struct SocketSample<'a, 'p> {
     url: Option<&'a str>,
     id: Option<&'a str>,
     ws_sent: Option<Rc<Cell<usize>>>,
-    handshake: Option<std::sync::Arc<std::sync::Mutex<crate::websocket::Handshake>>>,
+    handshake: Option<crate::websocket::Handshake>,
     tx: Option<&'a Tx>,
     started: Instant,
     transfer: Transfer,
@@ -55,41 +55,16 @@ impl SocketSample<'_, '_> {
         });
         let request = show.then(|| self.payload.map(display_body)).flatten();
         let response = show.then(|| body.map(display_body)).flatten();
-        let handshake = self.handshake.as_ref().map(|h| h.lock().unwrap());
-        let request_head = handshake
-            .as_ref()
-            .map(|h| String::from_utf8_lossy(&h.request).into_owned())
-            .unwrap_or_default();
-        let response_head = handshake
-            .as_ref()
-            .map(|h| {
-                let bytes = &h.response;
-                let end = bytes
-                    .windows(4)
-                    .position(|w| w == b"\r\n\r\n")
-                    .map_or(bytes.len(), |i| i + 4);
-                String::from_utf8_lossy(&bytes[..end]).into_owned()
-            })
-            .unwrap_or_default();
-        let handshake_body = handshake
-            .as_ref()
-            .and_then(|h| {
-                h.response
-                    .windows(4)
-                    .position(|w| w == b"\r\n\r\n")
-                    .map(|i| &h.response[i + 4..])
-            })
-            .filter(|b| status != 101 && !b.is_empty())
-            .map(display_body);
+        let wire = self.handshake.as_ref().and_then(|h| h.wire.as_ref());
         let detail = url.as_ref().map(|url| bt_writer_db::ErrorDetail {
             url,
             protocol: self.protocol,
             message: error.unwrap_or(""),
             assertions: "",
-            request_headers: &request_head,
-            response_headers: &response_head,
+            request_headers: wire.map_or("", |w| w.request.as_str()),
+            response_headers: wire.map_or("", |w| w.response.as_str()),
             request_body: request.as_deref(),
-            response_body: response.as_deref().or(handshake_body.as_deref()),
+            response_body: response.as_deref(),
         });
         recorder.record(&Sample {
             kind: Kind::Request,
@@ -158,7 +133,12 @@ impl User<'_> {
         if self.run_stopped() {
             return None;
         }
-        let inspect = self.verbose && self.recorder.borrow().json;
+        let recorder = self.recorder.borrow();
+        let inspect = self.verbose && recorder.json;
+        let capture_handshake = inspect
+            || recorder.studio_details
+            || recorder.rows.as_ref().is_some_and(|rows| rows.records_errors());
+        drop(recorder);
         let (protocol, name, payload, url, id, keep, read_once, optional_timeout, empty_status) =
             match op {
                 SocketOperation::Udp(u) => (
@@ -217,9 +197,8 @@ impl User<'_> {
             url,
             id,
             ws_sent: None,
-            handshake: ((inspect || self.recorder.borrow().studio_details)
-                && matches!(op, SocketOperation::Ws(w) if w.action == Action::Connect))
-            .then(|| Default::default()),
+            handshake: matches!(op, SocketOperation::Ws(w) if w.action == Action::Connect)
+                .then(|| crate::websocket::Handshake::new(capture_handshake)),
             tx,
             started: Instant::now(),
             transfer: Transfer::default(),
@@ -264,8 +243,7 @@ impl User<'_> {
                             w,
                             sent,
                             &self.client,
-                            sample.handshake.clone(),
-                            &mut status_code,
+                            sample.handshake.as_mut(),
                             &self.recorder,
                             self.validation_flow,
                         )
@@ -279,6 +257,10 @@ impl User<'_> {
             }
             None => exchange.await,
         };
+        if let Some(handshake) = sample.handshake.as_mut() {
+            status_code = handshake.status;
+            headers = std::mem::take(&mut handshake.headers);
+        }
         if status_code != 0 {
             // The stream opening request received HTTP response headers.
             sample.transfer.sent = payload.map_or(0, <[u8]>::len);
@@ -296,8 +278,13 @@ impl User<'_> {
             }
             Err(e) => (None, status_code, Some(format!("{protocol}: {e}"))),
         };
-        let size = packet.as_ref().map_or(0, |p| p.size as u64);
-        let body = packet.and_then(|p| p.body);
+        let (size, body) = match packet {
+            Some(packet) => (packet.size as u64, packet.body),
+            None => {
+                let body = sample.handshake.as_mut().and_then(|h| h.body.take());
+                (body.as_ref().map_or(0, |b| b.len() as u64), body)
+            }
+        };
         sample.record(elapsed, status, size, body.as_deref(), error.as_deref());
         sample.finished = true;
         let ms = elapsed.as_secs_f64() * 1000.0;

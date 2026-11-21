@@ -20,6 +20,9 @@ use tokio::{
 };
 use yawc::{Frame, close::CloseCode, frame::OpCode};
 
+mod handshake;
+pub(crate) use handshake::Handshake;
+
 const MIB: usize = 1024 * 1024;
 const MAX_SOCKETS: usize = 64;
 const MAX_WAITS: usize = 64;
@@ -460,8 +463,7 @@ impl Sessions {
         op: &Operation,
         sent: Rc<Cell<usize>>,
         client: &crate::http::Client,
-        capture: Option<std::sync::Arc<std::sync::Mutex<Handshake>>>,
-        status: &mut u16,
+        handshake: Option<&mut Handshake>,
         recorder: &Rc<RefCell<Recorder>>,
         flow: Option<(&str, &str)>,
     ) -> io::Result<Option<Datagram>> {
@@ -500,10 +502,11 @@ impl Sessions {
                 slot: slot.clone(),
                 armed: true,
             };
-            let url = url::Url::parse(op.url.as_deref().unwrap_or("")).map_err(io::Error::other)?;
+            let mut url = url::Url::parse(op.url.as_deref().unwrap_or("")).map_err(io::Error::other)?;
             if !matches!(url.scheme(), "ws" | "wss") {
                 return Err(io::Error::other("expected ws:// or wss:// URL"));
             }
+            url.set_fragment(None);
             if op.handlers.len() > 16 {
                 return Err(io::Error::other(
                     "at most 16 WebSocket Match handlers per socket",
@@ -514,13 +517,6 @@ impl Sessions {
                 .iter()
                 .map(|pattern| Ok((Matcher::compile(Some(pattern))?, Inbox::default())))
                 .collect::<io::Result<Vec<_>>>()?;
-            let mut options = yawc::Options::default()
-                .with_utf8()
-                .with_limits(MIB, 2 * MIB)
-                .with_no_delay();
-            if op.compression {
-                options = options.with_low_latency_compression();
-            }
             let mut builder = http::Request::builder();
             for (k, v) in &op.headers {
                 if matches!(
@@ -568,25 +564,10 @@ impl Sessions {
             } else {
                 Box::new(tcp)
             };
-            let stream = CapturedIo {
-                inner: stream,
-                capture: capture.clone(),
-            };
-            let result = timeout_at(
-                deadline,
-                yawc::WebSocket::handshake_with_request(url, stream, options, builder),
-            )
-            .await
-            .map_err(timeout)?;
-            let ws = match result {
-                Ok(ws) => ws,
-                Err(error) => {
-                    if let yawc::WebSocketError::InvalidStatusCode(code) = error {
-                        *status = code;
-                    }
-                    return Err(io::Error::other(error));
-                }
-            };
+            let ws = handshake
+                .expect("WebSocket connects have handshake results")
+                .open(client, &url, stream, builder, op.compression, deadline)
+                .await?;
             let (tx, rx) = mpsc::channel(64);
             let dead = Rc::new(Cell::new(false));
             let arrivals = op.count_incoming.unwrap_or(true).then(|| Arrivals {
@@ -686,69 +667,6 @@ fn disconnected() -> io::Error {
 
 trait HandshakeIo: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> HandshakeIo for T {}
-
-#[derive(Default)]
-pub struct Handshake {
-    pub request: Vec<u8>,
-    pub response: Vec<u8>,
-}
-struct CapturedIo {
-    inner: Box<dyn HandshakeIo>,
-    capture: Option<std::sync::Arc<std::sync::Mutex<Handshake>>>,
-}
-fn capture_head(target: &mut Vec<u8>, bytes: &[u8]) {
-    if target.windows(4).any(|w| w == b"\r\n\r\n") {
-        return;
-    }
-    let remaining = (64 * 1024usize).saturating_sub(target.len());
-    target.extend_from_slice(&bytes[..bytes.len().min(remaining)]);
-}
-impl tokio::io::AsyncRead for CapturedIo {
-    fn poll_read(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        buf: &mut tokio::io::ReadBuf<'_>,
-    ) -> std::task::Poll<io::Result<()>> {
-        let before = buf.filled().len();
-        let result = std::pin::Pin::new(&mut self.inner).poll_read(cx, buf);
-        if result.is_ready()
-            && let Some(capture) = &self.capture
-        {
-            capture_head(
-                &mut capture.lock().unwrap().response,
-                &buf.filled()[before..],
-            );
-        }
-        result
-    }
-}
-impl tokio::io::AsyncWrite for CapturedIo {
-    fn poll_write(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-        bytes: &[u8],
-    ) -> std::task::Poll<io::Result<usize>> {
-        let result = std::pin::Pin::new(&mut self.inner).poll_write(cx, bytes);
-        if let std::task::Poll::Ready(Ok(n)) = result
-            && let Some(capture) = &self.capture
-        {
-            capture_head(&mut capture.lock().unwrap().request, &bytes[..n]);
-        }
-        result
-    }
-    fn poll_flush(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<io::Result<()>> {
-        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
-    }
-    fn poll_shutdown(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<io::Result<()>> {
-        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
-    }
-}
 
 #[cfg(test)]
 mod tests {
