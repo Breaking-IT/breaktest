@@ -10,8 +10,7 @@ repository.workspace = true
 yawc.workspace = true
 serde = { workspace = true, features = ["derive"] }
 bt-plan.workspace = true
-bt-writer-db.workspace = true
-bt-writer-csv.workspace = true
+bt-sink.workspace = true
 bytes.workspace = true
 encoding_rs.workspace = true
 fastrand.workspace = true
@@ -60,6 +59,9 @@ libc.workspace = true
 socket2 = "0.6"
 
 [dev-dependencies]
+# The engine integration tests write through the real sinks.
+bt-writer-db.workspace = true
+bt-writer-csv.workspace = true
 rcgen.workspace = true
 ureq.workspace = true
 hyper = { workspace = true, features = ["server"] }

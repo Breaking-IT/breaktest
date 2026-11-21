@@ -1,20 +1,15 @@
 //! Executes a flow's asynchronous JavaScript through the native HTTP, check and report path.
 use super::*;
+use crate::program::{OnError, Phase};
 use crate::script::{Extracted, FlowOps, FlowState, NativeResponse, Op, Resolver, Settle};
 use futures_util::stream::FuturesUnordered;
 use serde_json::Value;
 type Waiting<'a> = Pin<Box<dyn Future<Output = (Resolver, Settle, Option<Abort>)> + 'a>>;
 fn flow_error_abort(flow: &JsFlow, ops: &FlowOps, fallback: Option<Abort>) -> Option<Abort> {
-    if flow.phase == "setup" {
+    if flow.phase == Phase::Setup {
         return Some(Abort::StopUser);
     }
-    match ops.policy.get() {
-        Some(0) => None,
-        Some(1) => Some(Abort::NextIteration),
-        Some(2) => Some(Abort::StopUser),
-        Some(3) => Some(Abort::StopTest),
-        _ => fallback,
-    }
+    ops.policy.get().map_or(fallback, OnError::abort)
 }
 
 struct FlowCleanup<'a, 'p> {
@@ -60,7 +55,7 @@ impl<'p> User<'p> {
         let promise = engine.borrow_mut().flow_start(
             flow.script,
             if callback.is_some() {
-                "background"
+                Phase::Background
             } else {
                 flow.phase
             },
@@ -79,7 +74,7 @@ impl<'p> User<'p> {
                     || e.contains("StateInitializationError")
                 {
                     Err(Abort::StopTest)
-                } else if flow.phase == "setup" {
+                } else if flow.phase == Phase::Setup {
                     Err(Abort::StopUser)
                 } else {
                     Ok(())
@@ -282,7 +277,7 @@ impl<'p> User<'p> {
                             tx.sent.set(tx.sent.get() + sent);
                             tx.received.set(tx.received.get() + received);
                         }
-                        let detail = error.as_ref().map(|message| bt_writer_db::ErrorDetail {
+                        let detail = error.as_ref().map(|message| bt_sink::ErrorDetail {
                             message,
                             protocol: "custom",
                             url: "",
@@ -295,14 +290,9 @@ impl<'p> User<'p> {
                         let record = || {
                             self.recorder.borrow_mut().record_at(
                                 &Sample {
-                                    kind: Kind::Custom,
-                                    name: &name,
                                     elapsed,
                                     ok,
                                     flow: self.validation_flow,
-                                    transaction_id: parent.map(|t| t.id.as_str()),
-                                    transaction_started: parent.map(|t| t.started),
-                                    parent: parent.map(|t| t.name.as_str()),
                                     latency: Duration::from_secs_f64(fields.latency_ms / 1000.0),
                                     connect: fields
                                         .connect_ms
@@ -310,11 +300,9 @@ impl<'p> User<'p> {
                                     sent,
                                     received,
                                     status,
-                                    recording_id: None,
-                                    source_path: None,
-                                    response_stats: None,
                                     detail: detail.as_ref(),
                                     error: error.as_deref(),
+                                    ..Sample::new(Kind::Custom, &name).in_transaction(parent)
                                 },
                                 end,
                             )
@@ -551,8 +539,8 @@ impl<'p> User<'p> {
                 }
                 if stop.is_none() {
                     stop = Some(match ops.policy.get() {
-                        Some(2) => Abort::StopUser,
-                        Some(3) => Abort::StopTest,
+                        Some(OnError::StopUser) => Abort::StopUser,
+                        Some(OnError::StopTest) => Abort::StopTest,
                         _ => Abort::NextIteration,
                     });
                 }
@@ -576,12 +564,12 @@ impl<'p> User<'p> {
                                 self.recorder
                                     .borrow_mut()
                                     .diagnostic("TypeScript flow", &e, None);
-                                if flow.phase == "setup" {
+                                if flow.phase == Phase::Setup {
                                     Err(Abort::StopUser)
                                 } else {
                                     match ops.policy.get() {
-                                        Some(2) => Err(Abort::StopUser),
-                                        Some(3) => Err(Abort::StopTest),
+                                        Some(OnError::StopUser) => Err(Abort::StopUser),
+                                        Some(OnError::StopTest) => Err(Abort::StopTest),
                                         _ => Ok(()),
                                     }
                                 }
@@ -651,7 +639,7 @@ impl<'p> User<'p> {
     /// variable it has (its profile's files and variables, the flow's overrides, the first row
     /// of its profile's CSV files), and at each later iteration the next CSV row. Once per
     /// user and per iteration, never per request.
-    fn seed_vars(&self, new_user: bool, phase: &str, ops: &FlowOps) {
+    fn seed_vars(&self, new_user: bool, phase: Phase, ops: &FlowOps) {
         let vars = self.vars.borrow();
         let mut seed = ops.vars.borrow_mut();
         let mut add = |slot: usize| {
@@ -661,7 +649,7 @@ impl<'p> User<'p> {
         };
         if new_user {
             (0..self.program.vars.len()).for_each(&mut add);
-        } else if phase == "iteration" && self.iteration.get() > 0 {
+        } else if phase == Phase::Iteration && self.iteration.get() > 0 {
             self.profile_data
                 .iter()
                 .flat_map(|source| source.slots.iter().copied())
@@ -686,24 +674,15 @@ impl<'p> User<'p> {
         let up = up.as_deref().or(outer);
         let record = || {
             self.recorder.borrow_mut().record(&Sample {
-                recording_id: None,
                 flow: self.validation_flow,
                 transaction_id: Some(&inner.id),
                 transaction_started: Some(inner.started),
-                response_stats: None,
-                source_path: None,
-                kind: Kind::Transaction,
-                name: &inner.name,
                 parent: up.map(|p| p.name.as_str()),
-                detail: None,
                 ok: !inner.failed.get(),
                 elapsed: inner.started.elapsed(),
-                latency: Duration::ZERO,
-                connect: None,
                 sent: inner.sent.get(),
                 received: inner.received.get(),
-                status: 0,
-                error: None,
+                ..Sample::new(Kind::Transaction, &inner.name)
             })
         };
         if let Some(a) = attempt {
@@ -726,7 +705,7 @@ impl<'p> User<'p> {
         &self,
         flow: &JsFlow,
         site: u32,
-        mode: u8,
+        mode: crate::script::SiteMode,
         method: &str,
         path: &str,
         options: Option<Value>,
@@ -734,7 +713,7 @@ impl<'p> User<'p> {
         changing: Vec<Option<Value>>,
     ) -> Result<(Rc<Shape>, bool), String> {
         let discards = |o: &Value| o.get("__discard").and_then(Value::as_bool).unwrap_or(false);
-        if mode == 0 {
+        if mode == crate::script::SiteMode::Unprepared {
             let o = options.ok_or("request options are missing")?;
             return Ok((
                 Rc::new(self.flow_shape(flow, method, path, &o)?),

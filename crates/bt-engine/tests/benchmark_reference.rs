@@ -48,8 +48,8 @@ fn load(path: &Path, inputs: &[(&str, &str)]) -> bt_plan::Loaded {
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
-    let json = bt_engine::script::evaluate_project(&project.evaluation_script_with_inputs(&inputs))
-        .unwrap();
+    let json =
+        bt_engine::evaluate_project(&project.evaluation_script_with_inputs(&inputs)).unwrap();
     let loaded = project.resolve(&json).unwrap_or_else(|e| panic!("{e:?}"));
     assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
     loaded

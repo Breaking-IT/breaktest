@@ -43,10 +43,8 @@ impl SocketSample<'_, '_> {
         }
         let mut recorder = self.user.recorder.borrow_mut();
         let inspect = self.user.verbose && recorder.json;
-        let show = inspect
-            || error.is_some()
-                && (recorder.studio_details
-                    || recorder.rows.as_ref().is_some_and(|r| r.records_errors()));
+        let show =
+            inspect || error.is_some() && (recorder.studio_details || recorder.wants.error_details);
         let url = show.then(|| {
             self.url
                 .map(str::to_owned)
@@ -56,7 +54,7 @@ impl SocketSample<'_, '_> {
         let request = show.then(|| self.payload.map(display_body)).flatten();
         let response = show.then(|| body.map(display_body)).flatten();
         let wire = self.handshake.as_ref().and_then(|h| h.wire.as_ref());
-        let detail = url.as_ref().map(|url| bt_writer_db::ErrorDetail {
+        let detail = url.as_ref().map(|url| bt_sink::ErrorDetail {
             url,
             protocol: self.protocol,
             message: error.unwrap_or(""),
@@ -67,24 +65,17 @@ impl SocketSample<'_, '_> {
             response_body: response.as_deref(),
         });
         recorder.record(&Sample {
-            kind: Kind::Request,
-            name: self.name,
             elapsed,
             ok: error.is_none(),
             status,
             error,
             latency: elapsed,
-            connect: None,
             sent,
             received,
             flow: self.user.validation_flow,
-            parent: self.tx.map(|tx| tx.name.as_str()),
-            transaction_id: self.tx.map(|tx| tx.id.as_str()),
-            transaction_started: self.tx.map(|tx| tx.started),
             detail: detail.as_ref(),
-            response_stats: None,
             recording_id: self.id,
-            source_path: None,
+            ..Sample::new(Kind::Request, self.name).in_transaction(self.tx)
         });
     }
 }
@@ -135,12 +126,7 @@ impl User<'_> {
         }
         let recorder = self.recorder.borrow();
         let inspect = self.verbose && recorder.json;
-        let capture_handshake = inspect
-            || recorder.studio_details
-            || recorder
-                .rows
-                .as_ref()
-                .is_some_and(|rows| rows.records_errors());
+        let capture_handshake = inspect || recorder.studio_details || recorder.wants.error_details;
         drop(recorder);
         let (protocol, name, payload, url, id, keep, read_once, optional_timeout, empty_status) =
             match op {

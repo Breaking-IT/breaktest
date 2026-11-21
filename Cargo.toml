@@ -8,6 +8,7 @@ members = [
     "crates/bt-engine",
     "crates/bt-writer-db",
     "crates/bt-writer-csv",
+    "crates/bt-sink",
     "crates/bt-recorder",
     "crates/bt-import",
     "crates/bt-codegen",
@@ -29,6 +30,7 @@ bt-engine = { path = "crates/bt-engine" }
 bt-import = { path = "crates/bt-import" }
 bt-plan = { path = "crates/bt-plan" }
 bt-recorder = { path = "crates/bt-recorder" }
+bt-sink = { path = "crates/bt-sink" }
 bt-writer-csv = { path = "crates/bt-writer-csv" }
 bt-writer-db = { path = "crates/bt-writer-db" }
 

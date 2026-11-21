@@ -1,7 +1,7 @@
 //! Extract and assert (WP4), end to end against a local server.
 
+use bt_engine::Kind;
 use bt_engine::Summary;
-use bt_engine::metrics::Kind;
 use serde_json::json;
 
 mod common;

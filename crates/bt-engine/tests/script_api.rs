@@ -1,9 +1,9 @@
-//! WP6: the script API of flows, end to end against an in-process HTTP server.
+//! The script API of flows, end to end against an in-process HTTP server.
 //!
 //! Most checks run inside the flows: `check(condition, what)` fails the flow with `what`,
 //! which shows up in the summary's error reasons.
-use bt_engine::metrics::Kind;
-use bt_engine::{Options, Summary};
+use bt_engine::Kind;
+use bt_engine::Summary;
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper::{Response, service::service_fn};
@@ -406,10 +406,7 @@ fn shared_values_cross_users_and_threads() {
         json!({"setup": ["prepare"], "duration": "1m", "flows": [{"flow": "main", "stages": [{"users": 4}], "loops": 1}]}),
         json!({}),
     );
-    let options = Options {
-        workers: Some(2),
-        ..common::options("test")
-    };
+    let options = common::options("test").workers(2);
     let s = bt_engine::run(Arc::new(bt_engine::compile(&f.loaded).unwrap()), &options).unwrap();
     assert_clean(&s);
     assert_eq!(paths(&f), vec!["/use/abc/true"; 4]);

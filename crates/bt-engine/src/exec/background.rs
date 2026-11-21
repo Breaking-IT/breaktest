@@ -230,12 +230,7 @@ impl<'p> User<'p> {
             branch.failed.set(true);
             return Err(Abort::StopUser);
         }
-        match self.on_error {
-            OnError::Continue => Ok(()),
-            OnError::NextIteration => Err(Abort::NextIteration),
-            OnError::StopUser => Err(Abort::StopUser),
-            OnError::StopTest => Err(Abort::StopTest),
-        }
+        self.on_error.abort().map_or(Ok(()), Err)
     }
 
     /// Sleeps, or in a branch until the branch is told to stop.

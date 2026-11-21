@@ -1,26 +1,12 @@
-//! WP5 acceptance: real HTTP, data scopes and deterministic streams, as TypeScript flows see them.
-#[path = "../examples/shop_server.rs"]
-mod shop_server;
+//! Data files: real HTTP, data scopes and deterministic streams, as TypeScript flows see them.
+use bt_engine::Kind;
 use bt_engine::Summary;
-use bt_engine::metrics::Kind;
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
 
 mod common;
 fn server() -> String {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap()
-            .block_on(async {
-                let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-                tx.send(l.local_addr().unwrap()).unwrap();
-                shop_server::serve(l).await;
-            })
-    });
-    format!("http://{}", rx.recv().unwrap())
+    common::shop_server()
 }
 /// A plan whose flow `main` runs `body`; `data.csv` holds `csv`; the profile has one variable
 /// that uses a template function. `workloads` are the test's flows.
@@ -37,10 +23,7 @@ fn fixture(body: &str, workloads: Value, csv: &str) -> (PathBuf, bt_plan::load::
     (dir, loaded)
 }
 fn options() -> bt_engine::Options {
-    bt_engine::Options {
-        workers: Some(2),
-        ..common::options("test")
-    }
+    common::options("test").workers(2)
 }
 fn run_unchecked(loaded: &bt_plan::load::Loaded) -> Summary {
     let p = bt_engine::compile(loaded).unwrap_or_else(|e| panic!("{e:?}"));

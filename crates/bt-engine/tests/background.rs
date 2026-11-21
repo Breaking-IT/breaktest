@@ -1,7 +1,7 @@
 //! `vu.background` (JMeter's fork controller) against an in-process HTTP server.
 //! `/slow…` answers after 50 ms, `/fail…` with 500, anything else at once with 200.
-use bt_engine::metrics::Kind;
-use bt_engine::{Options, Summary};
+use bt_engine::Kind;
+use bt_engine::Summary;
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper::{Response, StatusCode, service::service_fn};
@@ -321,10 +321,7 @@ fn validation_runs_backgrounds_and_ends_them_with_the_iteration() {
         validate: true,
         ..Default::default()
     };
-    let options = Options {
-        validate: true,
-        ..common::options("test")
-    };
+    let options = common::options("test").validate(true);
     let s = bt_engine::run(
         Arc::new(bt_engine::compile_for(&p, &target).unwrap()),
         &options,

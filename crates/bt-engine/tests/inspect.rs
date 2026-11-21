@@ -30,19 +30,15 @@ fn only_a_validation_run_that_prints_events_takes_variable_snapshots() {
             serde_json::json!({"duration": "30s", "flows": [{"flow": "main", "loops": 3}]}),
         ),
     );
-    let options = |validate: bool, events: bool| Options {
-        run_details: false,
-        test: Some("test".into()),
-        workers: Some(1),
-        insecure: false,
-        validate,
-        quiet: true,
-        writer: None,
-        events,
-        csv: None,
-        stop: None,
+    let options = |validate: bool, events: bool| {
+        Options::new()
+            .test("test")
+            .workers(1)
+            .validate(validate)
+            .quiet(true)
+            .events(events)
     };
-    let snapshots = || bt_engine::exec::SNAPSHOTS.load(Ordering::Relaxed);
+    let snapshots = || bt_engine::testing::SNAPSHOTS.load(Ordering::Relaxed);
 
     // A load run, with and without events for the Studio, and with failing requests: none.
     for events in [false, true] {

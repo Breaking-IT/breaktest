@@ -305,11 +305,6 @@ impl LeanConn {
         }
     }
 
-    /// Writes `data` (encrypted when this is TLS). Returns the bytes on the wire.
-    pub async fn send(&mut self, data: &[u8]) -> Result<u64, String> {
-        self.write(data).await
-    }
-
     /// Waits for data, reads what has arrived and hands the plaintext to `feed`, in pieces.
     pub async fn receive(
         &mut self,

@@ -15,6 +15,7 @@ bt-agent.workspace = true
 bt-plan.workspace = true
 bt-engine.workspace = true
 bt-writer-db.workspace = true
+bt-writer-csv.workspace = true
 bt-recorder.workspace = true
 bt-import.workspace = true
 clap = { version = "4", features = ["derive", "env"] }

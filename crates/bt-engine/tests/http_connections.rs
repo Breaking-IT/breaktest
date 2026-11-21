@@ -1,6 +1,6 @@
 //! Request parity: wire bytes, connection queues, response retention and reporting.
 mod common;
-use bt_engine::metrics::Kind;
+use bt_engine::Kind;
 use bt_engine::{Options, Summary};
 use serde_json::{Value, json};
 use std::{
@@ -57,18 +57,11 @@ fn run(plan: &Value) -> Summary {
     let loaded = common::load(&common::temp_dir("wp1"), plan);
     bt_engine::run(
         Arc::new(bt_engine::compile(&loaded).unwrap_or_else(|e| panic!("{e:?}"))),
-        &Options {
-            run_details: false,
-            test: Some("test".into()),
-            workers: Some(1),
-            insecure: true,
-            validate: false,
-            quiet: true,
-            writer: None,
-            events: false,
-            csv: None,
-            stop: None,
-        },
+        &Options::new()
+            .test("test")
+            .workers(1)
+            .insecure(true)
+            .quiet(true),
     )
     .unwrap()
 }
@@ -212,7 +205,7 @@ fn an_invalid_connection_limit_is_rejected_before_running() {
 
 #[test]
 fn keep_on_error_buffers_only_error_status_when_no_analysis_needs_the_body() {
-    use bt_engine::http::{BodyMode, Client, Prepared, Tls, Versions};
+    use bt_engine::testing::{BodyMode, Client, Prepared, Tls, Versions};
     let ok = server(Duration::ZERO, "successful body", 200);
     let bad = server(Duration::ZERO, "error body", 503);
     tokio::runtime::Builder::new_current_thread()
@@ -344,11 +337,11 @@ fn parallel_http2_uses_one_connection_and_is_not_limited_to_h1_slots() {
         .build()
         .unwrap();
     tokio::task::LocalSet::new().block_on(&runtime, async {
-        use bt_engine::http::{BodyMode, Client, Prepared, Tls, Versions};
+        use bt_engine::testing::{BodyMode, Client, Prepared, Tls, Versions};
         let client = Client::new(
             Arc::new(Tls::new(Versions::Http2, true, None).unwrap()),
             Default::default(),
-            Arc::new(bt_engine::settings::HttpSettings {
+            Arc::new(bt_engine::testing::HttpSettings {
                 max_connections_per_host: 2,
                 ..Default::default()
             }),
@@ -466,7 +459,7 @@ fn ignored_failure_still_stops_the_user_when_requested() {
 
 #[test]
 fn tls_h1_fragmented_records_keep_discard_and_both_eof_styles() {
-    use bt_engine::http::{BodyMode, Client, Prepared, Tls, Versions};
+    use bt_engine::testing::{BodyMode, Client, Prepared, Tls, Versions};
     use bytes::Bytes;
     // Non-compressible binary data exercises many TLS records and rejects accidental text copying.
     let mut state = 123456789u32;

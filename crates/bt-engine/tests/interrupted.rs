@@ -4,8 +4,8 @@
 //!
 //! The in-process server answers `/slow/<ms>` after that many milliseconds, `/fail…` with 500,
 //! anything else at once with 200.
+use bt_engine::Kind;
 use bt_engine::Summary;
-use bt_engine::metrics::Kind;
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper::{Response, StatusCode, service::service_fn};

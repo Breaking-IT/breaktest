@@ -79,21 +79,13 @@ fn run(dir: &Path, file: &str, text: &str, address: &str) {
     let path = dir.join(file);
     std::fs::write(&path, text.replace("http://shop.test", address)).unwrap();
     let project = bt_plan::typescript::prepare(&path).unwrap_or_else(|e| panic!("{e:?}"));
-    let json = bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    let json = bt_engine::evaluate_project(&project.evaluation_script()).unwrap();
     let loaded = project.resolve(&json).unwrap_or_else(|e| panic!("{e:?}"));
     assert!(!loaded.has_errors(), "{:?}", loaded.diagnostics);
-    let options = bt_engine::Options {
-        run_details: false,
-        test: Some("recorded".into()),
-        workers: Some(1),
-        insecure: false,
-        validate: false,
-        quiet: true,
-        writer: None,
-        events: false,
-        csv: None,
-        stop: None,
-    };
+    let options = bt_engine::Options::new()
+        .test("recorded")
+        .workers(1)
+        .quiet(true);
     let summary = bt_engine::run(Arc::new(bt_engine::compile(&loaded).unwrap()), &options).unwrap();
     assert_eq!((summary.errors(), summary.script_errors), (0, 0), "{file}");
     assert_eq!(summary.requests(), 20, "{file}");

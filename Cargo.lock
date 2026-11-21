@@ -370,6 +370,7 @@ dependencies = [
  "bt-local-db",
  "bt-plan",
  "bt-recorder",
+ "bt-writer-csv",
  "bt-writer-db",
  "clap",
  "getrandom 0.4.3",
@@ -408,6 +409,7 @@ dependencies = [
  "base64 0.22.1",
  "brotli",
  "bt-plan",
+ "bt-sink",
  "bt-writer-csv",
  "bt-writer-db",
  "bytes",
@@ -555,6 +557,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "bt-sink"
+version = "0.0.0"
+
+[[package]]
 name = "bt-studio"
 version = "0.0.0"
 dependencies = [
@@ -577,11 +583,15 @@ dependencies = [
 [[package]]
 name = "bt-writer-csv"
 version = "0.0.0"
+dependencies = [
+ "bt-sink",
+]
 
 [[package]]
 name = "bt-writer-db"
 version = "0.0.0"
 dependencies = [
+ "bt-sink",
  "fastrand",
  "libc",
  "serde_json",

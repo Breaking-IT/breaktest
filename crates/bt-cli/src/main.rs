@@ -835,7 +835,7 @@ fn main() -> ExitCode {
             load,
         } => {
             target.events |= matches!(format, Format::Json);
-            let overrides = bt_engine::program::Overrides {
+            let overrides = bt_engine::Overrides {
                 users: load.users,
                 ramp_up: load.ramp_up,
                 duration: load.duration,
@@ -1524,7 +1524,7 @@ fn execute(
     validate: bool,
     quiet: bool,
     store: Option<Store>,
-    overrides: bt_engine::program::Overrides,
+    overrides: bt_engine::Overrides,
     think_time: bool,
     flow: Option<String>,
     parallel: bool,
@@ -1626,7 +1626,7 @@ fn execute(
                     .map(|(k, v)| (format!("__bt_secret_{k}"), v.clone())),
             );
             if let Some(policy) = &target.on_error {
-                use bt_engine::program::OnError;
+                use bt_engine::OnError;
                 let policy = match policy.as_str() {
                     "continue" => OnError::Continue,
                     "stop" => OnError::NextIteration,
@@ -1656,9 +1656,9 @@ fn execute(
             program.info_log = studio_info_log;
             std::sync::Arc::new(program)
         }
-        Err(errors) => {
-            for error in errors {
-                eprintln!("error: {error}");
+        Err(error) => {
+            for message in error.messages() {
+                eprintln!("error: {message}");
             }
             return ExitCode::FAILURE;
         }
@@ -1698,7 +1698,7 @@ fn execute(
         eprintln!("Cannot handle terminal stop: {error}");
         return ExitCode::FAILURE;
     }
-    let (scatter, subscription) = bt_engine::runner::scatter_channel();
+    let (scatter, subscription) = bt_engine::scatter_channel();
     if target.control {
         let history = local_run.as_ref().map(results::Run::scatter_history);
         let flag = stop.clone();
@@ -1711,9 +1711,8 @@ fn execute(
                 }
                 if let Ok(value) = serde_json::from_str::<serde_json::Value>(&line)
                     && let Some(series) = value.get("scatter")
-                    && let Ok(selected) = serde_json::from_value::<
-                        Option<bt_engine::runner::ScatterSeries>,
-                    >(series.clone())
+                    && let Ok(selected) =
+                        serde_json::from_value::<Option<bt_engine::ScatterSeries>>(series.clone())
                 {
                     scatter.send_replace(selected.clone());
                     if let Some(history) = &history {
@@ -1724,18 +1723,21 @@ fn execute(
         });
     }
     let events = target.events;
-    let options = bt_engine::Options {
-        test: target.test,
-        workers,
-        insecure: target.insecure,
-        validate,
-        quiet,
-        writer,
-        events,
-        csv: target.csv,
-        stop: Some(stop.clone()),
-        run_details: studio_run_details,
-    };
+    let mut options = bt_engine::Options::new()
+        .insecure(target.insecure)
+        .validate(validate)
+        .quiet(quiet)
+        .events(events)
+        .stop(stop.clone())
+        .run_details(studio_run_details);
+    options.test = target.test;
+    options.workers = workers;
+    if let Some(config) = writer {
+        options = options.sink(std::sync::Arc::new(bt_writer_db::Sink::new(config)));
+    }
+    if let Some(path) = target.csv {
+        options = options.sink(std::sync::Arc::new(bt_writer_csv::Sink::new(path)));
+    }
     let flow = flow.map(|id| {
         if program.flows.contains_key(&id) {
             id
@@ -1743,7 +1745,7 @@ fn execute(
             loaded.flow_sources.get(&id).cloned().unwrap_or(id)
         }
     });
-    let outcome = bt_engine::runner::run_controlled(
+    let outcome = bt_engine::run_controlled(
         program,
         &options,
         flow.as_deref(),
@@ -1757,7 +1759,11 @@ fn execute(
         {
             unfinalized = true;
             // The catalog records an engine failure too; it is reported once, below.
-            if outcome.as_ref().err() != Some(&message) {
+            if outcome
+                .as_ref()
+                .err()
+                .is_none_or(|error| error.to_string() != message)
+            {
                 eprintln!("Cannot finalize local results: {message}");
             }
         } else if let Some(event) = saved {
@@ -1775,9 +1781,13 @@ fn execute(
             }
             let unwritten = matches!(summary.written, Some(Err(_)))
                 || matches!(summary.csv_written, Some(Err(_)));
+            if let Some(failure) = &summary.failure {
+                eprintln!("error: {failure}");
+            }
             if summary.thresholds.results.iter().any(|rule| !rule.passed)
                 || (validate && summary.errors() > 0)
                 || summary.script_errors > 0
+                || summary.failure.is_some()
                 || unwritten
             {
                 ExitCode::FAILURE
@@ -1785,8 +1795,10 @@ fn execute(
                 ExitCode::SUCCESS
             }
         }
-        Err(message) => {
-            eprintln!("error: {message}");
+        Err(error) => {
+            for message in error.messages() {
+                eprintln!("error: {message}");
+            }
             ExitCode::FAILURE
         }
     };

@@ -67,18 +67,7 @@ fn write(dir: &Path, name: &str, contents: impl AsRef<[u8]>) {
 }
 
 fn options() -> Options {
-    Options {
-        run_details: false,
-        test: None,
-        workers: Some(1),
-        insecure: false,
-        validate: true,
-        quiet: true,
-        writer: None,
-        events: false,
-        csv: None,
-        stop: None,
-    }
+    Options::new().workers(1).validate(true).quiet(true)
 }
 
 /// Packs the TypeScript project at `project` (a folder or its manifest) as `bt pack` does.
@@ -90,7 +79,7 @@ fn pack(project: &Path, output: &Path) -> Result<bt_plan::pack::Packed, String> 
             .collect::<Vec<_>>()
             .join("\n")
     })?;
-    let json = bt_engine::script::evaluate_project(&project.evaluation_script())?;
+    let json = bt_engine::evaluate_project(&project.evaluation_script())?;
     project.pack(&json, output)
 }
 

@@ -1,7 +1,7 @@
 //! `vu.retry` against an in-process HTTP server.
 //! `/fail…` answers 500, `/flaky<N>-<key>` answers 500 the first N times that exact path is
 //! asked for and 200 after, `/slow…` answers after 50 ms; anything else answers 200 at once.
-use bt_engine::metrics::Kind;
+use bt_engine::Kind;
 use bt_engine::{Options, Summary};
 use bytes::Bytes;
 use http_body_util::Full;
@@ -100,9 +100,12 @@ fn fixture(body: &str, loops: u64) -> (PathBuf, bt_plan::Loaded, Seen) {
 }
 
 fn options(csv: Option<PathBuf>) -> Options {
-    Options {
-        csv,
-        ..common::options("test")
+    {
+        let mut options = common::options("test");
+        if let Some(path) = csv {
+            options = options.sink(std::sync::Arc::new(bt_writer_csv::Sink::new(path)));
+        }
+        options
     }
 }
 
@@ -156,7 +159,7 @@ fn times(seen: &Seen, prefix: &str) -> Vec<Instant> {
         .collect()
 }
 
-fn stats<'s>(s: &'s Summary, kind: Kind, name: &str) -> Option<&'s bt_engine::metrics::Stats> {
+fn stats<'s>(s: &'s Summary, kind: Kind, name: &str) -> Option<&'s bt_engine::Stats> {
     s.entries.get(&(kind, name.to_owned()))
 }
 

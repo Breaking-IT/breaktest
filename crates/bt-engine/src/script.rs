@@ -18,7 +18,7 @@ mod runtime;
 mod web;
 
 pub use flow::{
-    Extracted, FlatHeaders, FlowOps, FlowState, NativeResponse, Op, Resolver, Settle,
+    Extracted, FlatHeaders, FlowOps, FlowState, NativeResponse, Op, Resolver, Settle, SiteMode,
     SocketOperation,
 };
 

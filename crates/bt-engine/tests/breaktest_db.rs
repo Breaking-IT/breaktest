@@ -6,8 +6,6 @@
 //! test passes without doing anything, and says so.
 
 mod common;
-#[path = "../examples/shop_server.rs"]
-mod shop_server;
 
 use bt_engine::Options;
 use std::process::{Child, Command, Stdio};
@@ -85,19 +83,7 @@ fn a_run_arrives_complete_in_breaktest_db() {
         return;
     };
 
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        runtime.block_on(async {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            tx.send(listener.local_addr().unwrap()).unwrap();
-            shop_server::serve(listener).await;
-        });
-    });
-    let shop = format!("http://{}", rx.recv().unwrap());
+    let shop = common::shop_server();
 
     // Two of every five requests fail: one with a wrong status, one on a check.
     let main = common::flow_on_error(
@@ -150,18 +136,11 @@ fn a_run_arrives_complete_in_breaktest_db() {
     };
     let summary = bt_engine::run(
         program,
-        &Options {
-            run_details: false,
-            test: Some("test".into()),
-            workers: Some(3),
-            insecure: false,
-            validate: false,
-            quiet: true,
-            writer: Some(writer),
-            events: false,
-            csv: None,
-            stop: None,
-        },
+        &Options::new()
+            .test("test")
+            .workers(3)
+            .quiet(true)
+            .sink(std::sync::Arc::new(bt_writer_db::Sink::new(writer))),
     )
     .unwrap();
 
@@ -199,7 +178,7 @@ fn a_run_arrives_complete_in_breaktest_db() {
             .map(|r| r[field].as_u64().unwrap_or(0))
             .sum::<u64>()
     };
-    assert_eq!(sum(0, "count"), totals.request_rows, "samples in the store");
+    assert_eq!(sum(0, "count"), totals.rows, "samples in the store");
     assert_eq!(
         sum(0, "errors"),
         summary.errors(),
@@ -278,7 +257,7 @@ fn a_run_arrives_complete_in_breaktest_db() {
         .count() as u64;
     assert_eq!(failed_visits, rejected);
     assert_eq!(
-        totals.request_rows,
+        totals.rows,
         summary.requests() + custom_rows.len() as u64 + rejected
     );
     let timestamps: std::collections::HashSet<_> =

@@ -7,6 +7,8 @@
 //! ```
 #![allow(dead_code)]
 
+pub mod shop;
+
 use bt_engine::{Options, Summary};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -74,18 +76,11 @@ pub fn load(dir: &Path, plan: &Value) -> bt_plan::Loaded {
 
 /// Options for a quiet run of test `test` on one worker.
 pub fn options(test: &str) -> Options {
-    Options {
-        run_details: false,
-        test: Some(test.into()),
-        workers: Some(1),
-        insecure: true,
-        validate: false,
-        quiet: true,
-        writer: None,
-        events: false,
-        csv: None,
-        stop: None,
-    }
+    Options::new()
+        .test(test)
+        .workers(1)
+        .insecure(true)
+        .quiet(true)
 }
 
 /// Runs test `test` of the plan.
@@ -103,4 +98,21 @@ pub fn reasons(s: &Summary) -> Vec<String> {
         .iter()
         .flat_map(|((_, name), stats)| stats.reasons.keys().map(move |r| format!("{name}: {r}")))
         .collect()
+}
+
+/// Starts the shop server ([`shop`]) on a free port and returns its base URL.
+pub fn shop_server() -> String {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            tx.send(listener.local_addr().unwrap()).unwrap();
+            shop::serve(listener).await;
+        });
+    });
+    format!("http://{}", rx.recv().unwrap())
 }

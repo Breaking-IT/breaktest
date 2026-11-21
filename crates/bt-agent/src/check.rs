@@ -26,21 +26,20 @@ pub fn project(
     };
     let mut checked = project.static_loaded();
     checked.diagnostics.extend(orphaned_recordings(&project));
-    let evaluated =
-        bt_engine::script::evaluate_project(&project.evaluation_script_with_inputs(inputs))
-            .map_err(|error| {
-                let mut d = Diagnostic {
-                    severity: Severity::Error,
-                    code: "ts-config",
-                    message: format!("configuration evaluation failed: {error}"),
-                    file: project.root.join(&project.entry),
-                    line: 0,
-                    column: 0,
-                    path: String::new(),
-                };
-                project.locate(&mut d);
-                vec![d]
-            });
+    let evaluated = bt_engine::evaluate_project(&project.evaluation_script_with_inputs(inputs))
+        .map_err(|error| {
+            let mut d = Diagnostic {
+                severity: Severity::Error,
+                code: "ts-config",
+                message: format!("configuration evaluation failed: {error}"),
+                file: project.root.join(&project.entry),
+                line: 0,
+                column: 0,
+                path: String::new(),
+            };
+            project.locate(&mut d);
+            vec![d]
+        });
     match evaluated.and_then(|json| project.resolve(&json)) {
         Ok(resolved) => {
             checked

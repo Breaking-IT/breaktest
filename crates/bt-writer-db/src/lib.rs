@@ -129,21 +129,8 @@ fn millis(duration: Duration) -> i32 {
     duration.as_millis().min(i32::MAX as u128) as i32
 }
 
-/// What is known about a failed request, for the error table.
-pub struct ErrorDetail<'a> {
-    pub url: &'a str,
-    /// Failed checks, one per line.
-    pub assertions: &'a str,
-    pub message: &'a str,
-    /// Request line and headers as sent.
-    pub request_headers: &'a str,
-    pub response_headers: &'a str,
-    pub response_body: Option<&'a str>,
-    /// Stored after the request headers in the same column, separated by a blank line as in a
-    /// raw HTTP request (the table has no body column). Only when error details are recorded.
-    pub request_body: Option<&'a str>,
-    pub protocol: &'a str,
-}
+pub use bt_sink::ErrorDetail;
+use bt_sink::{Batch, Handover, Kind, Role, RunInfo, RunSink, Users, Wants, WorkerSink, Written};
 
 pub struct RequestRow<'a> {
     pub end: SystemTime,
@@ -324,6 +311,47 @@ impl Rows {
         int32(out, millis(elapsed));
     }
 
+    /// Encodes one result of the engine.
+    pub fn add(&mut self, row: &bt_sink::Row<'_>) {
+        match row.kind {
+            Kind::Transaction => self.transaction(
+                row.end,
+                row.name,
+                row.ok,
+                row.sent,
+                row.received,
+                row.elapsed,
+            ),
+            Kind::Request | Kind::Custom => {
+                let mut digits = [0u8; 5];
+                let code = if row.kind == Kind::Custom && row.status == 0 {
+                    "CUSTOM"
+                } else if row.status == 0 {
+                    "error"
+                } else {
+                    status_text(row.status, &mut digits)
+                };
+                let request = RequestRow {
+                    end: row.end,
+                    transaction: row.transaction,
+                    name: row.name,
+                    ok: row.ok,
+                    sent: row.sent,
+                    received: row.received,
+                    code,
+                    connect: row.connect,
+                    latency: row.latency,
+                    elapsed: row.elapsed,
+                };
+                if row.kind == Kind::Custom {
+                    self.custom_metric(&request, row.detail);
+                } else {
+                    self.request(&request, row.detail);
+                }
+            }
+        }
+    }
+
     /// Hands over everything recorded so far. Future rows have a time at or after
     /// the returned `before_us`.
     pub fn take(&mut self) -> Chunk {
@@ -341,6 +369,21 @@ impl Rows {
             before_us: self.clock,
         }
     }
+}
+
+/// A status code as text, without allocating.
+fn status_text(status: u16, buffer: &mut [u8; 5]) -> &str {
+    let mut at = buffer.len();
+    let mut value = status;
+    loop {
+        at -= 1;
+        buffer[at] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    std::str::from_utf8(&buffer[at..]).unwrap_or("0")
 }
 
 /// A UUID version 7: time-ordered by the row's time, random otherwise.
@@ -925,6 +968,105 @@ impl Writer {
     }
 }
 
+/// Results to BreakTest DB: a remote store, or this machine's own through
+/// [`Config::local`].
+pub struct Sink {
+    config: Config,
+}
+
+impl Sink {
+    pub fn new(config: Config) -> Self {
+        Self { config }
+    }
+}
+
+impl bt_sink::Sink for Sink {
+    fn role(&self) -> Role {
+        Role::Database {
+            local: self.config.local.is_some(),
+        }
+    }
+    fn wants(&self) -> Wants {
+        Wants {
+            error_details: self.config.error_details,
+            response_bodies: self.config.error_details && self.config.response_bodies,
+        }
+    }
+    /// Registers every source, so a wrong URL or token stops the run before any load.
+    fn start(&self, run: &RunInfo) -> Result<Box<dyn RunSink>, String> {
+        let precision = match run.precision {
+            bt_sink::Precision::Milliseconds => TimestampPrecision::Milliseconds,
+            bt_sink::Precision::Microseconds => TimestampPrecision::Microseconds,
+        };
+        let writer = Writer::start_for_run(
+            self.config.clone(),
+            run.workers,
+            run.stop.clone(),
+            precision,
+            run.backdated_samples,
+        )?;
+        Ok(Box::new(Started {
+            writer,
+            config: self.config.clone(),
+            precision,
+        }))
+    }
+}
+
+struct Started {
+    writer: Writer,
+    config: Config,
+    precision: TimestampPrecision,
+}
+
+impl RunSink for Started {
+    fn worker(&self, index: usize) -> Box<dyn WorkerSink> {
+        Box::new(WorkerRows {
+            index,
+            rows: Rows::with_precision(&self.config, self.precision),
+            sender: self.writer.sender(),
+        })
+    }
+    fn users(&self, users: Users) {
+        let _ = self.writer.sender.send(Message::Users {
+            at: users.at,
+            active: users.active,
+            started: users.started,
+            finished: users.finished,
+        });
+    }
+    fn finish(self: Box<Self>) -> Result<Written, String> {
+        self.writer.finish().map(|totals| Written {
+            rows: totals.request_rows,
+            batches: totals.batches,
+            wire_bytes: totals.wire_bytes,
+            retries: totals.retries,
+        })
+    }
+}
+
+/// One worker's rows, encoded on its thread when it hands over a batch.
+struct WorkerRows {
+    index: usize,
+    rows: Rows,
+    sender: Sender,
+}
+
+impl WorkerSink for WorkerRows {
+    fn hand_over(&mut self, batch: &Batch, handover: Handover) {
+        batch.for_each(|row| self.rows.add(row));
+        let chunk = match handover {
+            Handover::FirstRequest => self.rows.take_pending(),
+            Handover::Periodic | Handover::Last => self.rows.take(),
+        };
+        let _ = self.sender.send(Message::Rows {
+            worker: self.index,
+            chunk,
+            last: handover == Handover::Last,
+        });
+    }
+}
+
 fn flush(
     lanes: &mut [Lane],
     next: &mut usize,
@@ -1188,6 +1330,59 @@ mod tests {
             elapsed: Duration::from_millis(15),
         };
         rows.request(&row, None);
+    }
+
+    #[test]
+    fn engine_rows_encode_like_the_direct_calls() {
+        let end = UNIX_EPOCH + Duration::from_millis(1_800_000_000_000);
+        let engine = |kind, status| bt_sink::Row {
+            kind,
+            end,
+            name: "pay",
+            transaction: Some("Buy"),
+            ok: false,
+            status,
+            elapsed: Duration::from_millis(7),
+            latency: Duration::from_millis(2),
+            connect: Some(Duration::from_millis(1)),
+            sent: 3,
+            received: 4,
+            error: Some("failed"),
+            attempt: None,
+            detail: None,
+        };
+        let direct = |code| RequestRow {
+            end,
+            transaction: Some("Buy"),
+            name: "pay",
+            ok: false,
+            sent: 3,
+            received: 4,
+            code,
+            connect: Some(Duration::from_millis(1)),
+            latency: Duration::from_millis(2),
+            elapsed: Duration::from_millis(7),
+        };
+        for (kind, status, code) in [
+            (Kind::Request, 404, "404"),
+            (Kind::Request, 0, "error"),
+            (Kind::Custom, 0, "CUSTOM"),
+            (Kind::Custom, 201, "201"),
+        ] {
+            let (mut via_engine, mut expected) = (Rows::new(&config()), Rows::new(&config()));
+            via_engine.add(&engine(kind, status));
+            if kind == Kind::Custom {
+                expected.custom_metric(&direct(code), None);
+            } else {
+                expected.request(&direct(code), None);
+            }
+            assert_eq!(via_engine.requests, expected.requests, "{code}");
+        }
+        let (mut via_engine, mut expected) = (Rows::new(&config()), Rows::new(&config()));
+        via_engine.add(&engine(Kind::Transaction, 0));
+        expected.transaction(end, "pay", false, 3, 4, Duration::from_millis(7));
+        assert_eq!(via_engine.transactions, expected.transactions);
+        assert!(via_engine.requests.is_empty());
     }
 
     #[test]

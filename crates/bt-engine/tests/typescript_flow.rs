@@ -193,17 +193,12 @@ fn run(f: &Fixture) -> Summary {
 }
 
 fn run_with_csv(f: &Fixture, csv: Option<PathBuf>) -> Summary {
-    let options = Options {
-        run_details: false,
-        test: Some("test".into()),
-        workers: Some(1),
-        insecure: false,
-        validate: false,
-        quiet: true,
-        writer: None,
-        events: false,
-        csv,
-        stop: None,
+    let options = {
+        let mut options = Options::new().test("test").workers(1).quiet(true);
+        if let Some(path) = csv {
+            options = options.sink(std::sync::Arc::new(bt_writer_csv::Sink::new(path)));
+        }
+        options
     };
     bt_engine::run(Arc::new(bt_engine::compile(&f.loaded).unwrap()), &options).unwrap()
 }
@@ -320,7 +315,7 @@ fn custom_fractional_milliseconds_follow_run_precision() {
 
 #[test]
 fn custom_metric_outcomes_and_optional_fields() {
-    use bt_engine::metrics::Kind;
+    use bt_engine::Kind;
     let f = js(r#"
         vu.sample("reported failure", 12, false, {error: "bad input", timestamp: new Date(1234)});
         vu.sample("override", 12, true, {status: 404});
@@ -465,18 +460,12 @@ fn validation_events_include_dynamic_extractions_without_panicking() {
     let f = js(
         r#"await vu.get('/json',{extract:{id:{jsonpath:'$.order.id'}},check:{equals:'42',in:{variable:'id'}}});"#,
     );
-    let options = Options {
-        run_details: false,
-        test: Some("test".into()),
-        workers: Some(1),
-        insecure: false,
-        validate: true,
-        quiet: true,
-        writer: None,
-        events: true,
-        csv: None,
-        stop: None,
-    };
+    let options = Options::new()
+        .test("test")
+        .workers(1)
+        .validate(true)
+        .quiet(true)
+        .events(true);
     let summary =
         bt_engine::run(Arc::new(bt_engine::compile(&f.loaded).unwrap()), &options).unwrap();
     assert_clean(&summary);
@@ -809,18 +798,11 @@ fn unsupported_gc_callbacks_cannot_escape_the_flow_scheduler() {
 /// the flow and stops the test. Valid pauses, and a retry's wait, are skipped in validation.
 #[test]
 fn shaped_sleeps_validate_ranges_and_skip_validation_pauses() {
-    let options = Options {
-        run_details: false,
-        test: Some("test".into()),
-        workers: Some(1),
-        insecure: false,
-        validate: true,
-        quiet: true,
-        writer: None,
-        events: false,
-        csv: None,
-        stop: None,
-    };
+    let options = Options::new()
+        .test("test")
+        .workers(1)
+        .validate(true)
+        .quiet(true);
     for shape in [
         "{random:{min:'2s',max:'1s'}}",
         "{gaussian:{min:'2s',max:'1s'}}",
@@ -919,7 +901,7 @@ fn compiled_unused_requests_skip_handles_but_used_results_and_after_remain_live(
     let path = f.dir.join("breaktest.config.ts");
     std::fs::write(&path, source).unwrap();
     let project = bt_plan::typescript::prepare(&path).unwrap();
-    let json = bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    let json = bt_engine::evaluate_project(&project.evaluation_script()).unwrap();
     f.loaded = project.resolve(&json).unwrap();
     let s = run(&f);
     assert_eq!(s.requests(), 6);
@@ -1010,7 +992,7 @@ fn call_sites_send_each_calls_own_values() {
     );
     assert!(code.contains(r#"2,["headers"])"#), "{code}");
     assert_eq!(code.matches("1,null)").count(), 2, "{code}");
-    let json = bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    let json = bt_engine::evaluate_project(&project.evaluation_script()).unwrap();
     f.loaded = project.resolve(&json).unwrap();
     let s = run(&f);
     assert_clean(&s);
@@ -1164,7 +1146,7 @@ fn pooled_call_site_requests_carry_only_their_own_values() {
     let path = f.dir.join("breaktest.config.ts");
     std::fs::write(&path, source).unwrap();
     let project = bt_plan::typescript::prepare(&path).unwrap();
-    let json = bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    let json = bt_engine::evaluate_project(&project.evaluation_script()).unwrap();
     f.loaded = project.resolve(&json).unwrap();
     let s = run(&f);
     assert_clean(&s);
@@ -1281,7 +1263,7 @@ fn extracted_values_are_kept_in_vu_vars_per_user() {
         "{}",
         project.files[0].code
     );
-    let json = bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    let json = bt_engine::evaluate_project(&project.evaluation_script()).unwrap();
     f.loaded = project.resolve(&json).unwrap();
     let s = run(&f);
     assert_clean(&s);
@@ -1349,22 +1331,11 @@ fn profile_variables_are_in_vu_vars_and_undefined_values_fail_the_request() {
     let path = f.dir.join("breaktest.config.ts");
     std::fs::write(&path, source).unwrap();
     let project = bt_plan::typescript::prepare(&path).unwrap();
-    let json = bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    let json = bt_engine::evaluate_project(&project.evaluation_script()).unwrap();
     f.loaded = project.resolve(&json).unwrap();
     let mut program = bt_engine::compile(&f.loaded).unwrap();
     program.params.insert("origin".into(), "cli".into());
-    let options = Options {
-        run_details: false,
-        test: Some("test".into()),
-        workers: Some(1),
-        insecure: false,
-        validate: false,
-        quiet: true,
-        writer: None,
-        events: false,
-        csv: None,
-        stop: None,
-    };
+    let options = Options::new().test("test").workers(1).quiet(true);
     let s = bt_engine::run(Arc::new(program), &options).unwrap();
     assert_clean(&s);
     let custom = f.custom.lock().unwrap().clone();
@@ -1413,7 +1384,7 @@ fn ts_flow_code(on_error: &str, body: &str) -> (Fixture, String) {
     let path = f.dir.join("breaktest.config.ts");
     std::fs::write(&path, source).unwrap();
     let project = bt_plan::typescript::prepare(&path).unwrap();
-    let json = bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    let json = bt_engine::evaluate_project(&project.evaluation_script()).unwrap();
     f.loaded = project.resolve(&json).unwrap();
     (f, project.files[0].code.clone())
 }
@@ -1637,7 +1608,7 @@ fn required_all_match_without_match_fails_and_gives_an_empty_array() {
 
 #[test]
 fn udp_named_sockets_are_per_vu_and_keep_datagrams_across_steps() {
-    use bt_engine::metrics::Kind;
+    use bt_engine::Kind;
     use std::net::UdpSocket;
     use std::time::Duration;
 
@@ -1690,7 +1661,7 @@ fn udp_named_sockets_are_per_vu_and_keep_datagrams_across_steps() {
     let path = f.dir.join("breaktest.config.ts");
     std::fs::write(&path, source).unwrap();
     let project = bt_plan::typescript::prepare(&path).unwrap();
-    let json = bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    let json = bt_engine::evaluate_project(&project.evaluation_script()).unwrap();
     f.loaded = project.resolve(&json).unwrap();
     let s = run(&f);
     assert_clean(&s);
@@ -1706,7 +1677,7 @@ fn udp_named_sockets_are_per_vu_and_keep_datagrams_across_steps() {
 
 #[test]
 fn udp_timeout_close_reuse_and_empty_datagrams() {
-    use bt_engine::metrics::Kind;
+    use bt_engine::Kind;
     use std::net::UdpSocket;
     use std::time::Duration;
 
@@ -1857,7 +1828,7 @@ fn udp_body_retention_preserves_match_metrics_and_transfers_once() {
     assert_clean(&s);
     for name in ["Discard send", "Discard receive"] {
         assert_eq!(
-            s.entries[&(bt_engine::metrics::Kind::Request, name.into())].received,
+            s.entries[&(bt_engine::Kind::Request, name.into())].received,
             7
         );
     }
@@ -1865,7 +1836,7 @@ fn udp_body_retention_preserves_match_metrics_and_transfers_once() {
 
 #[test]
 fn udp_option_values_from_test_data_fail_the_sample_not_the_script() {
-    use bt_engine::metrics::Kind;
+    use bt_engine::Kind;
     let code = r#"
         const endpoint = {host:"127.0.0.1", payload:"x", waitForResponse:false};
         const nan = await vu.udpSend({...endpoint, port:Number(vu.vars.missing), name:"No port"});
@@ -2082,7 +2053,7 @@ fn websocket_routes_pushes_replies_and_control_frames_independently() {
     std::fs::write(&path, src).unwrap();
     let project = bt_plan::typescript::prepare(&path).unwrap();
     f.loaded = project
-        .resolve(&bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap())
+        .resolve(&bt_engine::evaluate_project(&project.evaluation_script()).unwrap())
         .unwrap();
     let result = run(&f);
     assert_eq!(result.errors(), 24, "{:?}", reasons(&result));
@@ -2092,10 +2063,10 @@ fn websocket_routes_pushes_replies_and_control_frames_independently() {
         vec![("/handshake-cookie".into(), "feed=active".into()); 4]
     );
     assert_eq!(
-        result.entries[&(bt_engine::metrics::Kind::Request, "WS Close".into())].count,
+        result.entries[&(bt_engine::Kind::Request, "WS Close".into())].count,
         8
     );
-    use bt_engine::metrics::Kind;
+    use bt_engine::Kind;
     assert_eq!(
         result.entries[&(Kind::Custom, "Prices push".into())].count,
         28
@@ -2172,7 +2143,7 @@ fn sse_streams_match_independently_and_cancel_pending_reads_on_close() {
     assert_eq!(summary.script_errors, 0, "{:?}", reasons(&summary));
     assert_eq!(summary.errors(), 4, "{:?}", reasons(&summary));
     assert_eq!(
-        summary.entries[&(bt_engine::metrics::Kind::Custom, "Push".into())].count,
+        summary.entries[&(bt_engine::Kind::Custom, "Push".into())].count,
         2
     );
 }
@@ -2252,18 +2223,11 @@ fn sse_over_negotiated_http2_drains_complete_events_after_eof() {
         await vu.sseClose({{socketId}});
     "#
     ));
-    let options = Options {
-        run_details: false,
-        test: Some("test".into()),
-        workers: Some(1),
-        insecure: true,
-        validate: false,
-        quiet: true,
-        writer: None,
-        events: false,
-        csv: None,
-        stop: None,
-    };
+    let options = Options::new()
+        .test("test")
+        .workers(1)
+        .insecure(true)
+        .quiet(true);
     let result =
         bt_engine::run(Arc::new(bt_engine::compile(&f.loaded).unwrap()), &options).unwrap();
     peer.join().unwrap();
@@ -2298,13 +2262,13 @@ fn sse_each_vu_consumes_its_setup_streams_across_iterations() {
     let path = fixture.dir.join("breaktest.config.ts");
     std::fs::write(&path, source).unwrap();
     let project = bt_plan::typescript::prepare(&path).unwrap();
-    let json = bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    let json = bt_engine::evaluate_project(&project.evaluation_script()).unwrap();
     fixture.loaded = project.resolve(&json).unwrap();
     let summary = run(&fixture);
     assert_clean(&summary);
     assert_eq!(paths(&fixture).len(), 8);
     assert_eq!(
-        summary.entries[&(bt_engine::metrics::Kind::Request, "SSE Receive".into())].count,
+        summary.entries[&(bt_engine::Kind::Request, "SSE Receive".into())].count,
         24
     );
 }
@@ -2413,7 +2377,7 @@ fn websocket_proxy_connect_brackets_ipv6_literals() {
 
 #[test]
 fn sse_arrivals_are_custom_samples_with_a_run_wide_event_type_limit() {
-    use bt_engine::metrics::Kind;
+    use bt_engine::Kind;
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let peer = std::thread::spawn(move || {
@@ -2450,18 +2414,7 @@ fn sse_arrivals_are_custom_samples_with_a_run_wide_event_type_limit() {
         &bt_plan::json::flow_script(&code),
         serde_json::json!({"flow": "main", "loops": 2, "stages": [{"users": 3}]}),
     );
-    let options = Options {
-        run_details: false,
-        test: Some("test".into()),
-        workers: Some(2),
-        insecure: false,
-        validate: false,
-        quiet: true,
-        writer: None,
-        events: false,
-        csv: None,
-        stop: None,
-    };
+    let options = Options::new().test("test").workers(2).quiet(true);
     let summary = bt_engine::run(
         Arc::new(bt_engine::compile(&fixture.loaded).unwrap()),
         &options,

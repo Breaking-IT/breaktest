@@ -130,7 +130,7 @@ fn rows(answer: &Value) -> Result<&Vec<Value>> {
 pub(super) fn load(
     root: &Path,
     id: &str,
-    scatter: Option<&bt_engine::runner::ScatterSeries>,
+    scatter: Option<&bt_engine::ScatterSeries>,
     range: Option<[f64; 2]>,
     compact: bool,
 ) -> Result<Value> {

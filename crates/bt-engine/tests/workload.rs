@@ -2,30 +2,16 @@
 //! delays, rate limits and command-line overrides.
 
 mod common;
-#[path = "../examples/shop_server.rs"]
-mod shop_server;
 
-use bt_engine::metrics::Kind;
-use bt_engine::program::Overrides;
+use bt_engine::Kind;
+use bt_engine::Overrides;
 use bt_engine::{Options, Program, Summary};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::Duration;
 
 fn server() -> String {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        runtime.block_on(async {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            tx.send(listener.local_addr().unwrap()).unwrap();
-            shop_server::serve(listener).await;
-        });
-    });
-    format!("http://{}", rx.recv().unwrap())
+    common::shop_server()
 }
 
 /// A plan with profile `local` against a new shop server, the flows given and the tests given.
@@ -50,22 +36,11 @@ fn flow_with(body: &str, settings: Value) -> Value {
 
 fn compile(name: &str, plan: &Value) -> Program {
     let loaded = common::load(&common::temp_dir(&format!("workload-{name}")), plan);
-    bt_engine::compile(&loaded).unwrap_or_else(|errors| panic!("{}", errors.join("\n")))
+    bt_engine::compile(&loaded).unwrap_or_else(|error| panic!("{error}"))
 }
 
 fn options() -> Options {
-    Options {
-        run_details: false,
-        test: Some("load".into()),
-        workers: Some(2),
-        insecure: false,
-        validate: false,
-        quiet: true,
-        writer: None,
-        events: false,
-        csv: None,
-        stop: None,
-    }
+    Options::new().test("load").workers(2).quiet(true)
 }
 
 /// Runs test `load` of a plan whose flows are `flows` and whose test `load` is `test`.
@@ -360,8 +335,8 @@ fn overrides_change_users_duration_and_rate() {
                 ..Default::default()
             },
         )
-        .err()
-        .unwrap();
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("closed flows"), "{error}");
     let error = program
         .apply(
@@ -372,8 +347,8 @@ fn overrides_change_users_duration_and_rate() {
                 ..Default::default()
             },
         )
-        .err()
-        .unwrap();
+        .unwrap_err()
+        .to_string();
     assert!(
         error.contains("test `load` has no flow called `nope`; it has: `closed`, `open`"),
         "{error}"
@@ -396,8 +371,8 @@ fn overrides_apply_to_the_test_that_runs_only() {
         .workloads[index]
         .shape
     {
-        bt_engine::program::Shape::Closed { users, .. } => users.len(),
-        bt_engine::program::Shape::Open { .. } => 0,
+        bt_engine::Shape::Closed { users, .. } => users.len(),
+        bt_engine::Shape::Open { .. } => 0,
     };
     // An entry of another test is not one `--workload` can name.
     let mut program = compile("overrides-selected", &plan);
@@ -410,8 +385,8 @@ fn overrides_apply_to_the_test_that_runs_only() {
                 ..Default::default()
             },
         )
-        .err()
-        .unwrap();
+        .unwrap_err()
+        .to_string();
     assert!(
         error.contains("test `load` has no flow called `Elsewhere`; it has: `open`"),
         "{error}"
@@ -425,8 +400,8 @@ fn overrides_apply_to_the_test_that_runs_only() {
                 ..Default::default()
             },
         )
-        .err()
-        .unwrap();
+        .unwrap_err()
+        .to_string();
     assert!(
         error.contains("--users and --ramp-up apply to closed flows, and test `load` has none"),
         "{error}"
@@ -467,8 +442,8 @@ fn overrides_apply_to_the_test_that_runs_only() {
                 ..Default::default()
             },
         )
-        .err()
-        .unwrap();
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("test `nope` does not exist"), "{error}");
 }
 
@@ -508,14 +483,7 @@ fn max_users_holds_for_the_workload_whatever_the_number_of_workers() {
             json!({"load": {"duration": "30s", "flows": [{"flow": "arrive", "model": "open", "stages": [{"rate": 200, "ramp": "250ms"}, {"rate": 0}], "maxUsers": max_users}]}}),
         );
         let program = compile(&format!("max-users-{max_users}"), &plan);
-        let summary = bt_engine::run(
-            Arc::new(program),
-            &Options {
-                workers: Some(8),
-                ..options()
-            },
-        )
-        .unwrap();
+        let summary = bt_engine::run(Arc::new(program), &options().workers(8)).unwrap();
         assert_eq!(requests(&summary, "Arrive"), max_users, "{summary}");
         // About 50 arrivals; the exact number depends on timing, so the bounds are wide.
         assert!(
@@ -592,7 +560,7 @@ fn a_flows_own_profile_does_not_inherit_from_the_default_profile() {
             ..Default::default()
         },
     )
-    .unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
+    .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(
         (
             program.response_timeout,
@@ -629,7 +597,7 @@ fn a_flows_own_profile_does_not_inherit_from_the_default_profile() {
             ..Default::default()
         },
     )
-    .unwrap_or_else(|errors| panic!("{}", errors.join("\n")));
+    .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(settings(&program, "own"), (None, None, None));
 }
 
@@ -669,7 +637,7 @@ fn several_profiles_without_a_default_do_not_run_without_a_profile() {
     let compile = |target: bt_engine::Target| {
         bt_engine::compile_for(&loaded, &target)
             .map(|_| ())
-            .map_err(|errors| errors.join("\n"))
+            .map_err(|error| error.to_string())
     };
     let error = compile(bt_engine::Target {
         validate: true,
@@ -753,10 +721,7 @@ async function main(vu) {{
     });
     let loaded = common::load(&common::temp_dir("workload-profiles"), &plan);
     let compile = |target: bt_engine::Target| {
-        Arc::new(
-            bt_engine::compile_for(&loaded, &target)
-                .unwrap_or_else(|errors| panic!("{}", errors.join("\n"))),
-        )
+        Arc::new(bt_engine::compile_for(&loaded, &target).unwrap_or_else(|error| panic!("{error}")))
     };
     let names = |summary: &Summary| {
         let mut names: Vec<String> = summary
@@ -776,15 +741,14 @@ async function main(vu) {{
     };
 
     // No test named: a clear error that lists them.
-    let error = bt_engine::run(
-        compile(Default::default()),
-        &Options {
-            test: None,
-            ..options()
-        },
-    )
+    let error = bt_engine::run(compile(Default::default()), &{
+        let mut options = options();
+        options.test = None;
+        options
+    })
     .err()
-    .unwrap();
+    .unwrap()
+    .to_string();
     assert!(
         error.contains("--test") && error.contains("`load`") && error.contains("`plain`"),
         "{error}"
@@ -802,7 +766,8 @@ async function main(vu) {{
     // A program compiled without knowing the test would use the wrong profile: refused.
     let error = bt_engine::run(compile(Default::default()), &options())
         .err()
-        .unwrap();
+        .unwrap()
+        .to_string();
     assert!(error.contains("profile `other`"), "{error}");
     // Compiled for `load`, the flows hold profile `other`: `plain` runs with the default one.
     let error = bt_engine::run(
@@ -810,13 +775,11 @@ async function main(vu) {{
             test: Some("load"),
             ..Default::default()
         }),
-        &Options {
-            test: Some("plain".into()),
-            ..options()
-        },
+        &options().test("plain"),
     )
     .err()
-    .unwrap();
+    .unwrap()
+    .to_string();
     assert!(
         error.contains(
             "test `plain` runs with profile `local`, and the plan was compiled for profile `other`"
@@ -830,10 +793,7 @@ async function main(vu) {{
             test: Some("plain"),
             ..Default::default()
         }),
-        &Options {
-            test: Some("plain".into()),
-            ..options()
-        },
+        &options().test("plain"),
     )
     .unwrap();
     assert_eq!(
