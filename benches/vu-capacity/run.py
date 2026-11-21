@@ -115,8 +115,12 @@ def search(binary, folder, profile, measure_trial=measure, report=None, origins_
         return trials[users]
 
     for budget in BUDGETS:
-        if brackets.get(budget, {}).get("overBudgetVUs") is not None:
-            continue
+        if budget in brackets:
+            edge = brackets[budget]
+            upper = edge.get("overBudgetVUs")
+            lower = edge["fitVUs"]
+            if upper is not None and upper - lower <= max(1, lower // 20):
+                continue
         low = max((n for n, rss in trials.items() if rss <= budget), default=0)
         high = min((n for n, rss in trials.items() if n > low and rss > budget), default=None)
         while high is None and (ceiling is None or low < ceiling):

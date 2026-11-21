@@ -102,6 +102,20 @@ class CapacityTests(unittest.TestCase):
         self.assertLessEqual(max(calls), 180)
         self.assertIsNotNone(second["budgets"][1_000_000_000]["overBudgetVUs"])
 
+    def test_resume_refines_bracket_after_temporary_descriptor_limit(self):
+        def measure(tool, folder, users, profile, urls):
+            return users * 6_000_000
+
+        partial = {"peakBytes": {"64": 384_000_000, "128": 768_000_000}}
+        limited = run.search(None, None, "loaded", measure, known=partial, max_loaded=70)
+        self.assertEqual(limited["budgets"][500_000_000],
+                         {"fitVUs": 70, "overBudgetVUs": 128})
+        resumed = run.search(None, None, "loaded", measure, known=limited, max_loaded=200)
+        edge = resumed["budgets"][500_000_000]
+        self.assertLessEqual(edge["fitVUs"], 83)
+        self.assertGreaterEqual(edge["overBudgetVUs"], 84)
+        self.assertLessEqual(edge["overBudgetVUs"] - edge["fitVUs"], edge["fitVUs"] // 20)
+
     def test_ceiling_below_initial_probe(self):
         for ceiling in (0, 7):
             with self.subTest(ceiling=ceiling):
