@@ -630,7 +630,7 @@ fn entry(command: &Command, url: &str, index: usize, _connection: &Connection, n
         if has_data {
             notes.push("`-d` and `-F` together: curl refuses this; the `-d` data is left out".into());
         }
-        post = Some(Post { mime: "multipart/form-data".into(), text: None, params: command.form.clone() });
+        post = Some(Post { base64_encoded: false, mime: "multipart/form-data".into(), text: None, params: command.form.clone() });
     } else if has_data {
         method = "POST".into();
         if command.json {
@@ -644,11 +644,11 @@ fn entry(command: &Command, url: &str, index: usize, _connection: &Connection, n
             headers.push(("Content-Type".into(), "application/x-www-form-urlencoded".into()));
         }
         let mime = headers.iter().find(|(n, _)| n.eq_ignore_ascii_case("content-type")).map(|(_, v)| v.clone()).unwrap_or_default();
-        post = Some(Post { mime, text: Some(body), params: Vec::new() });
+        post = Some(Post { base64_encoded: false, mime, text: Some(body), params: Vec::new() });
     } else if let Some(file) = &command.upload {
         method = "PUT".into();
         notes.push(format!("`-T {file}`: the file is sent as the body; it is referred to as `body: {{file: {file}}}` only after you change the request"));
-        post = Some(Post { mime: String::new(), text: None, params: Vec::new() });
+        post = Some(Post { base64_encoded: false, mime: String::new(), text: None, params: Vec::new() });
     }
     if let Some(explicit) = &command.method {
         method = explicit.clone();
@@ -679,7 +679,7 @@ fn entry(command: &Command, url: &str, index: usize, _connection: &Connection, n
         has_timing: true,
         transaction_id: "curl".into(),
         transaction_name: String::new(),
-        streaming: false,
+        streaming: false, websocket:None, websocket_truncated:false, sse:None,sse_truncated:false,
         response_headers: Vec::new(),
         response_body: None,
         response_mime: String::new(),

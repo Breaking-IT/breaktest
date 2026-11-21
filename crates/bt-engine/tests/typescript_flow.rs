@@ -36,6 +36,10 @@ impl Drop for Fixture {
 }
 
 fn respond(path: &str) -> hyper::Response<Full<Bytes>> {
+    if let Some(owner) = path.strip_prefix("/events/") {
+        let events = (0..3).map(|i| format!("id: {i}\ndata: {owner}\n\n")).collect::<String>();
+        return Response::builder().header("content-type","text/event-stream").body(Full::new(Bytes::from(events))).unwrap();
+    }
     let mut response = Response::builder();
     let body: &'static [u8] = match path {
         "/xml" => b"<shop><item id=\"1\" kind=\"book\"><name>Dune</name><price>9.50</price></item><item id=\"2\"><name>Emma</name><price>4</price></item></shop>",
@@ -1523,4 +1527,519 @@ fn udp_option_values_from_test_data_fail_the_sample_not_the_script() {
         assert_eq!(s.entries[&(Kind::Request, name.into())].errors, 1);
     }
     assert!(reasons(&s).iter().any(|r| r.contains("port must be an integer") && r.contains("NaN")), "{:?}", reasons(&s));
+}
+
+#[test]
+fn websocket_routes_pushes_replies_and_control_frames_independently() {
+    use futures_util::SinkExt;
+    use yawc::{Frame, OpCode, WebSocket};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let peer = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                let (done, mut completed) = tokio::sync::mpsc::unbounded_channel();
+                let service = hyper::service::service_fn(move |mut req: hyper::Request<hyper::body::Incoming>| {
+                    let done = done.clone();
+                    async move {
+                        let (mut response, upgrade) = WebSocket::upgrade_with_options(
+                            &mut req,
+                            yawc::Options::default().with_low_latency_compression(),
+                        )
+                        .unwrap();
+                        response.headers_mut().insert("sec-websocket-protocol", http::HeaderValue::from_static("market"));
+                        response.headers_mut().insert("set-cookie", http::HeaderValue::from_static("feed=active; Path=/"));
+                        tokio::spawn(async move {
+                            let mut ws = upgrade.await.unwrap();
+                            let mut request = Bytes::new();
+                            let mut pair = Vec::new();
+                            let mut pong_seen = false;
+                            while let Ok(f) = ws.next_frame().await {
+                                match f.opcode() {
+                                    OpCode::Text if f.payload().starts_with(b"order/") => {
+                                        request = f.into_payload();
+                                        ws.send(Frame::ping("wire-ping")).await.unwrap();
+                                        ws.send(Frame::text("market noise")).await.unwrap();
+                                        ws.send(Frame::text("challenge:123")).await.unwrap();
+                                    }
+                                    OpCode::Text if f.payload().as_ref() == b"answer:123" => {
+                                        assert!(pong_seen, "incoming ping must get an automatic pong");
+                                        ws.send(Frame::text(format!(
+                                            "receipt:{}",
+                                            std::str::from_utf8(&request).unwrap()
+                                        )))
+                                        .await
+                                        .unwrap();
+                                    }
+                                    OpCode::Text if f.payload().starts_with(b"pair/") => {
+                                        pair.push(f.into_payload());
+                                        if pair.len() == 2 {
+                                            ws.send(Frame::pong("unrelated pong")).await.unwrap();
+                                            for payload in pair.drain(..).rev() {
+                                                ws.send(Frame::text(payload)).await.unwrap();
+                                            }
+                                        }
+                                    }
+                                    OpCode::Pong if f.payload().as_ref() == b"wire-ping" => {
+                                        pong_seen = true;
+                                    }
+                                    OpCode::Text if f.payload().as_ref() == b"finish" => {
+                                        ws.send(Frame::text("final notification")).await.unwrap();
+                                        ws.send(Frame::close(yawc::close::CloseCode::Normal, b"done"))
+                                            .await
+                                            .unwrap();
+                                    }
+                                    OpCode::Binary => ws.send(Frame::binary(f.into_payload())).await.unwrap(),
+                                    OpCode::Close => {
+                                        let _ = ws.next_frame().await;
+                                        break;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            done.send(()).unwrap();
+                        });
+                        Ok::<_, std::convert::Infallible>(response)
+                    }
+                });
+                let mut jobs = tokio::task::JoinSet::new();
+                for _ in 0..16 {
+                    let (tcp, _) = tokio::time::timeout(std::time::Duration::from_secs(6), listener.accept())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                    jobs.spawn(
+                        hyper::server::conn::http1::Builder::new()
+                            .serve_connection(TokioIo::new(tcp), service.clone())
+                            .with_upgrades(),
+                    );
+                }
+                while jobs.join_next().await.is_some() {}
+                // Upgraded connections outlive Hyper's HTTP connection drivers.
+                for _ in 0..16 {
+                    tokio::time::timeout(std::time::Duration::from_secs(6), completed.recv())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                }
+            });
+    });
+    let mut f = js("");
+    let src=r#"
+        import {flow,defineProject} from "breaktest";
+        export const main=flow({name:"market",onError:"continue"},async vu=>{
+            const options={url:"ws://ADDRESS",compression:true,headers:{"Sec-WebSocket-Protocol":"market"}};
+            const connections = await vu.parallel([
+                vu.wsConnect({...options,socketId:"prices"}),
+                vu.wsConnect({...options,socketId:"orders"}),
+            ]);
+            for (const connection of connections) {
+                if (connection.header("Sec-WebSocket-Protocol") !== "market" ||
+                    !connection.header("Sec-WebSocket-Extensions")?.includes("permessage-deflate")) {
+                    throw Error("missing upgrade response headers");
+                }
+            }
+            await vu.get("COOKIE_CHECK_URL/handshake-cookie");
+            async function exercise(socketId) {
+                // Replay can encounter the same ID when recording stopped before a close.
+                await vu.wsConnect({...options,socketId,countIncoming:socketId==="prices",incomingSampleName:"Prices push",on:[
+                    {name:"Answer challenge",match:{regex:"^challenge:"},handle:async (vu, message)=>{
+                        const reply=message.text().replace("challenge:","answer:");
+                        await vu.wsSend({socketId,payload:reply});
+                        vu.sample("Handler answered",0);
+                    }},
+                    {match:{exact:"challenge:123"},handle:async (vu,message)=>{
+                        if(message.text()!=="challenge:123") throw Error("wrong exact match");
+                        vu.sample("Exact match",0);
+                    }},
+                    {match:"receipt:order/",handle:async (vu,message)=>{
+                        if(!message.text().endsWith("/"+socketId)) throw Error("wrong receipt in handler");
+                        vu.sample("Audited reply",0);
+                    }},
+                    {match:new Uint8Array([0,128]),handle:async (vu,message)=>{
+                        if(message.bytes()[1]!==128) throw Error("wrong binary match");
+                        vu.sample("Binary match",0);
+                    }},
+                ]});
+                const reused=await vu.wsConnect({...options,socketId,existingSessionAction:"reuse",on:[
+                    {match:{exact:"challenge:123"},handle:async()=>{throw Error("reuse replaced the handlers");}}
+                ]});
+                if(!reused.ok || reused.status!==200)throw Error("a reused socket reports no handshake");
+                const duplicate=await vu.wsConnect({...options,socketId,existingSessionAction:"fail"});
+                if(duplicate.ok)throw Error("duplicate connection accepted");
+                const id=vu.id+"/"+vu.iteration+"/"+socketId;
+                const want="receipt:order/"+id;
+                const reply=await vu.wsSend({socketId,payload:"order/"+id,match:{exact:want},timeout:"1s"});
+                if(reply.text()!==want)throw Error("wrong receipt");
+                if((await vu.wsReceive({socketId,match:"challenge:"})).text()!=="challenge:123")throw Error("handler consumed the receive copy");
+                if((await vu.wsReceive({socketId,match:"market"})).text()!=="market noise")throw Error("lost queued push");
+                const b=new Uint8Array(16384).fill(255);b.set([0,128],2);
+                const r=await vu.wsSend({socketId,payload:b.subarray(2),match:new Uint8Array([0,128])});
+                if(r.size!==16382 || r.bytes()[1]!==128)throw Error("corrupted binary");
+                async function roundTrip(key) {
+                    const payload="pair/"+id+"/"+key;
+                    const reply=await vu.wsSend({socketId,payload,match:{exact:payload},timeout:"2s"});
+                    if(reply.text()!==payload)throw Error("misrouted out-of-order reply");
+                }
+                await vu.parallel([()=>roundTrip("first"),()=>roundTrip("second")]);
+                const miss=await vu.wsReceive({socketId,match:"missing",timeout:"5ms"});
+                if(miss.ok || miss.status!==408)throw Error("timeout");
+                const closed=await vu.wsSend({socketId,payload:"finish",match:{exact:"no more receipts"}});
+                if(closed.ok || closed.status===408)throw Error("expected disconnect");
+                if((await vu.wsReceive({socketId,match:"final"})).text()!=="final notification")throw Error("lost final message");
+                await vu.wsClose({socketId});
+            }
+            await vu.parallel([()=>exercise("orders"),()=>exercise("prices")]);
+        });
+        export default defineProject({name:"ws",profiles:{local:{cookies:true}},tests:{test:{profile:"local",duration:"10s",flows:[{flow:main,loops:2,stages:[{users:2}]}]}}});
+    "#.replace("ADDRESS",&address.to_string()).replace("COOKIE_CHECK_URL", &f.base);
+    let path = f.dir.join("breaktest.config.ts");
+    std::fs::write(&path, src).unwrap();
+    let project = bt_plan::typescript::prepare(&path).unwrap();
+    f.loaded = project
+        .resolve(&bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap())
+        .unwrap();
+    let result = run(&f);
+    assert_eq!(result.errors(), 24, "{:?}", reasons(&result));
+    assert_eq!(result.script_errors, 0);
+    assert_eq!(*f.seen.lock().unwrap(), vec![("/handshake-cookie".into(), "feed=active".into()); 4]);
+    assert_eq!(
+        result.entries[&(bt_engine::metrics::Kind::Request, "WS Close".into())].count,
+        8
+    );
+    use bt_engine::metrics::Kind;
+    assert_eq!(result.entries[&(Kind::Custom, "Prices push".into())].count, 28);
+    assert!(!result.entries.contains_key(&(Kind::Custom, "WS Connect / message".into())));
+    for name in ["Handler answered", "Exact match", "Audited reply", "Binary match"] {
+        assert_eq!(result.entries[&(Kind::Custom, name.into())].count, 8, "{name}");
+    }
+    peer.join().unwrap();
+}
+
+#[test]
+fn sse_streams_match_independently_and_cancel_pending_reads_on_close() {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let peer = std::thread::spawn(move || {
+        for n in 0..2 {
+            let (mut tcp, _) = listener.accept().unwrap();
+            tcp.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            let mut r = BufReader::new(tcp.try_clone().unwrap());
+            let mut line = String::new();
+            while r.read_line(&mut line).unwrap() > 0 && !line.ends_with("\r\n\r\n") {}
+            if n == 1 {
+                tcp.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+                    .unwrap();
+                break;
+            }
+            tcp.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=UTF-8\r\nConnection: close\r\n\r\n: heartbeat\r\nevent: noise\ndata: first\n\nevent: receipt\nid: 42\ndata: hello\ndata: world\n\n").unwrap();
+            line.clear();
+            assert_eq!(
+                r.read_line(&mut line).unwrap(),
+                0,
+                "closing a session must close its HTTP connection"
+            );
+        }
+    });
+    let src=r#"
+        const socketId="feed", url="http://127.0.0.1:PORT/feed";
+        const open=await vu.sseConnect({socketId,url,listeners:{audit:{eventName:"receipt"}},incomingSampleName:"Push"});
+        if(open.status!==200 || !open.header("content-type").startsWith("text/event-stream"))throw Error("handshake");
+        if(!(await vu.sseConnect({socketId,url,existingSessionAction:"reuse"})).ok)throw Error("reuse");
+        if((await vu.sseConnect({socketId,url,existingSessionAction:"fail"})).ok)throw Error("duplicate");
+        const receipt=await vu.sseReceive({socketId,match:{eventId:"42",regex:"^hello"}});
+        if(receipt.extracted.eventName!=="receipt" || receipt.text()!=="hello\nworld")throw Error("wrong reply");
+        if((await vu.sseReceive({socketId,listener:"audit"})).extracted.eventId!=="42")throw Error("fanout");
+        if((await vu.sseReceive({socketId})).text()!=="first")throw Error("lost unrelated event");
+        const timeout=await vu.sseReceive({socketId,match:"missing",timeout:"5ms",failOnTimeout:false});
+        if(timeout.status!==204 || !timeout.ok)throw Error("optional timeout");
+        const required=await vu.sseReceive({socketId,timeout:"5ms"});
+        if(required.status!==408)throw Error("required timeout");
+        await vu.parallel([
+            async()=>{const r=await vu.sseReceive({socketId,timeout:"2s"});if(r.status!==0 || r.ok)throw Error("close did not wake receive");},
+            async()=>{await vu.sleep("10ms");await vu.sseClose({socketId});}
+        ]);
+        if((await vu.sseConnect({socketId,url})).status!==403)throw Error("lost handshake status");
+    "#.replace("PORT",&port.to_string());
+    let summary = run(&js(&src));
+    peer.join().unwrap();
+    assert_eq!(summary.script_errors, 0, "{:?}", reasons(&summary));
+    assert_eq!(summary.errors(), 4, "{:?}", reasons(&summary));
+    assert_eq!(
+        summary.entries[&(bt_engine::metrics::Kind::Custom, "Push".into())].count,
+        2
+    );
+}
+
+#[test]
+fn sse_over_negotiated_http2_drains_complete_events_after_eof() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    listener.set_nonblocking(true).unwrap();
+    let peer = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async move {
+                let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+                let key = rustls::pki_types::PrivateKeyDer::try_from(certified.signing_key.serialize_der()).unwrap();
+                let mut config =
+                    rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+                        .with_safe_default_protocol_versions()
+                        .unwrap()
+                        .with_no_client_auth()
+                        .with_single_cert(vec![certified.cert.der().clone()], key)
+                        .unwrap();
+                config.alpn_protocols = vec![b"h2".to_vec()];
+                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                let (tcp, _) = listener.accept().await.unwrap();
+                let tls = tokio_rustls::TlsAcceptor::from(Arc::new(config))
+                    .accept(tcp)
+                    .await
+                    .unwrap();
+                assert_eq!(tls.get_ref().1.alpn_protocol(), Some(b"h2".as_slice()));
+                let service = service_fn(|req: hyper::Request<hyper::body::Incoming>| async move {
+                    assert_eq!(req.version(), http::Version::HTTP_2);
+                    assert_eq!(req.into_body().collect().await.unwrap().to_bytes().as_ref(), &[0, 255]);
+                    let mut burst = String::new();
+                    for id in 0..1500 {
+                        burst.push_str(&format!("id: {id}\ndata: complete\n\n"));
+                    }
+                    burst.push_str("event: done\ndata: end\n\ndata: partial");
+                    Ok::<_, std::convert::Infallible>(
+                        Response::builder()
+                            .header("content-type", "text/event-stream")
+                            .body(Full::new(Bytes::from(burst)))
+                            .unwrap(),
+                    )
+                });
+                let _ = hyper::server::conn::http2::Builder::new(hyper_util::rt::TokioExecutor::new())
+                    .serve_connection(TokioIo::new(tls), service)
+                    .await;
+            });
+    });
+    let f = js(&format!(
+        r#"
+        const socketId="h2";
+        await vu.sseConnect({{socketId,url:"https://127.0.0.1:{port}/feed",method:"POST",body:new Uint8Array([0,255]),countIncoming:false,listeners:{{done:{{eventName:"done"}}}}}});
+        // Wait for the whole burst to be queued before draining the default inbox.
+        const done = await vu.sseReceive({{socketId,listener:"done"}});
+        if (!done.ok) throw Error("burst did not finish");
+        for(let i = 0; i < 1500; i++) {{
+            const next=await vu.sseReceive({{socketId}});
+            if(next.text()!=="complete" || next.extracted.eventId!==String(i))throw Error("corrupt burst at " + i);
+        }}
+        const queuedDone=await vu.sseReceive({{socketId}});
+        if (queuedDone.extracted.eventName!=="done") throw Error("missing final event");
+        const eof=await vu.sseReceive({{socketId,timeout:"2s"}});
+        if(eof.ok || eof.status===408)throw Error("expected EOF");
+        await vu.sseClose({{socketId}});
+    "#
+    ));
+    let options = Options {
+        test: Some("test".into()),
+        workers: Some(1),
+        insecure: true,
+        validate: false,
+        quiet: true,
+        writer: None,
+        events: false,
+        csv: None,
+        stop: None,
+    };
+    let result = bt_engine::run(Arc::new(bt_engine::compile(&f.loaded).unwrap()), &options).unwrap();
+    peer.join().unwrap();
+    assert_eq!(result.script_errors, 0, "{:?}", reasons(&result));
+    assert_eq!(result.errors(), 1, "{:?}", reasons(&result));
+}
+
+#[test]
+fn sse_each_vu_consumes_its_setup_streams_across_iterations() {
+    let mut fixture = js("");
+    let source = r#"
+        import { flow, defineProject } from "breaktest";
+        const ids = ["alerts", "catalog"];
+        export const main = flow({
+            name: "Streams",
+            setup: async vu => {
+                for (const socketId of ids)
+                    await vu.sseConnect({ socketId, url: BASE + "/events/" + vu.id + "-" + socketId });
+            },
+            teardown: async vu => {
+                for (const socketId of ids) await vu.sseClose({socketId});
+            }
+        }, async vu => {
+            for (const socketId of ids) {
+                const event = await vu.sseReceive({socketId});
+                if (event.text() !== vu.id + "-" + socketId || event.extracted.eventId !== String(vu.iteration))
+                    throw Error("event crossed a VU, stream, or iteration");
+            }
+        });
+        export default defineProject({tests:{test:{duration:"5s",flows:[{flow:main,stages:[{users:4}],loops:3}]}}});
+    "#.replace("BASE",&serde_json::to_string(&fixture.base).unwrap());
+    let path = fixture.dir.join("breaktest.config.ts");
+    std::fs::write(&path, source).unwrap();
+    let project = bt_plan::typescript::prepare(&path).unwrap();
+    let json = bt_engine::script::evaluate_project(&project.evaluation_script()).unwrap();
+    fixture.loaded = project.resolve(&json).unwrap();
+    let summary = run(&fixture);
+    assert_clean(&summary);
+    assert_eq!(paths(&fixture).len(), 8);
+    assert_eq!(summary.entries[&(bt_engine::metrics::Kind::Request, "SSE Receive".into())].count, 24);
+}
+
+#[test]
+fn websocket_connects_through_the_plans_host_addresses_and_to_ipv6_literals() {
+    // A name only the plan's `hosts` can resolve: the fixture's HTTP server answers the upgrade.
+    let f = fixture_of(|dir, address| {
+        let code = format!(r#"
+            const named = await vu.wsConnect({{socketId:"named", url:"ws://ws.test:{port}/named", timeout:"2s"}});
+            if (named.ok || named.status === 0) throw Error("host address ignored: " + named.status);
+        "#, port = address.port());
+        let mut main = bt_plan::json::script_flow(&bt_plan::json::flow_script(&code));
+        main["onError"] = serde_json::json!("continue");
+        let plan = serde_json::json!({
+            "version": 3,
+            "name": "WebSocket addresses",
+            "profiles": {"local": {"http": {"baseUrl": format!("http://{address}"), "hosts": {"ws.test": "127.0.0.1"}}}},
+            "flows": {"main": main},
+            "tests": {"test": {"duration": "1m", "flows": [{"flow": "main", "loops": 1}]}},
+        });
+        bt_plan::from_json(&dir.join("plan.json"), &plan)
+    });
+    let s = run(&f);
+    assert_eq!(s.script_errors, 0, "{:?}", reasons(&s));
+    assert!(paths(&f).contains(&"/named".to_owned()), "{:?}", paths(&f));
+
+    let Ok(listener) = std::net::TcpListener::bind("[::1]:0") else { return };
+    let port = listener.local_addr().unwrap().port();
+    let peer = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let (mut tcp, _) = listener.accept().unwrap();
+        let mut head = [0; 1024];
+        let _ = tcp.read(&mut head).unwrap();
+        tcp.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").unwrap();
+    });
+    let code = r#"
+        const literal = await vu.wsConnect({socketId:"v6", url:"ws://[::1]:PORT/", timeout:"2s"});
+        if (literal.status !== 403) throw Error("IPv6 literal not reached: " + literal.status);
+    "#.replace("PORT", &port.to_string());
+    let s = run(&js(&code));
+    peer.join().unwrap();
+    assert_eq!(s.script_errors, 0, "{:?}", reasons(&s));
+}
+
+#[test]
+fn websocket_proxy_connect_brackets_ipv6_literals() {
+    use std::io::{BufRead, BufReader, Write};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy = listener.local_addr().unwrap();
+    let peer = std::thread::spawn(move || {
+        let (mut tcp, _) = listener.accept().unwrap();
+        tcp.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+        let mut tcp = BufReader::new(tcp);
+        let mut line = String::new();
+        tcp.read_line(&mut line).unwrap();
+        assert_eq!(line, "CONNECT [::1]:80 HTTP/1.1\r\n");
+        line.clear();
+        tcp.read_line(&mut line).unwrap();
+        assert_eq!(line, "Host: [::1]:80\r\n");
+        line.clear();
+        tcp.read_line(&mut line).unwrap();
+        assert_eq!(line, "\r\n");
+        tcp.get_mut().write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").unwrap();
+        line.clear();
+        tcp.read_line(&mut line).unwrap();
+        assert_eq!(line, "GET /stream HTTP/1.1\r\n");
+        tcp.get_mut().write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n").unwrap();
+    });
+    let fixture = fixture_of(|dir, address| {
+        let code = r#"
+            const reply = await vu.wsConnect({socketId:"proxied",url:"ws://[::1]/stream",timeout:"2s"});
+            if (reply.status !== 403) throw Error("upgrade did not reach the tunnel");
+        "#;
+        let mut flow = bt_plan::json::script_flow(&bt_plan::json::flow_script(code));
+        flow["onError"] = serde_json::json!("continue");
+        let plan = serde_json::json!({
+            "version": 3,
+            "name": "Proxied IPv6 WebSocket",
+            "profiles": {"local": {"http": {
+                "baseUrl": format!("http://{address}"),
+                "proxy": {"url": format!("http://{proxy}")},
+            }}},
+            "flows": {"main": flow},
+            "tests": {"test": {"duration": "5s", "flows": [{"flow": "main", "loops": 1}]}},
+        });
+        bt_plan::from_json(&dir.join("plan.json"), &plan)
+    });
+    let summary = run(&fixture);
+    peer.join().unwrap();
+    assert_eq!(summary.script_errors, 0, "{:?}", reasons(&summary));
+}
+
+#[test]
+fn sse_arrivals_are_custom_samples_with_a_run_wide_event_type_limit() {
+    use bt_engine::metrics::Kind;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let peer = std::thread::spawn(move || {
+        use std::io::{BufRead, BufReader, Write};
+        for connection in 0..6 {
+            let (mut tcp, _) = listener.accept().unwrap();
+            let mut request = BufReader::new(&mut tcp);
+            loop {
+                let mut line = String::new();
+                assert!(request.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let mut body = String::from("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n");
+            for n in 0..40 {
+                body.push_str(&format!("event: order-{connection}-{n}\ndata: {n}\n\n"));
+            }
+            body.push_str("event: done\ndata: end\n\n");
+            tcp.write_all(body.as_bytes()).unwrap();
+        }
+    });
+    let code = r#"
+        const socketId = "feed";
+        await vu.sseConnect({socketId, url:"http://127.0.0.1:PORT/feed", name:"Feed"});
+        const done = await vu.sseReceive({socketId, match:{eventName:"done"}, timeout:"2s"});
+        if (!done.ok) throw Error("stream not read");
+        await vu.sseClose({socketId});
+    "#.replace("PORT", &port.to_string());
+    let fixture = flow_fixture(
+        &bt_plan::json::flow_script(&code),
+        serde_json::json!({"flow": "main", "loops": 2, "stages": [{"users": 3}]}),
+    );
+    let options = Options {
+        test: Some("test".into()),
+        workers: Some(2),
+        insecure: false,
+        validate: false,
+        quiet: true,
+        writer: None,
+        events: false,
+        csv: None,
+        stop: None,
+    };
+    let summary = bt_engine::run(Arc::new(bt_engine::compile(&fixture.loaded).unwrap()), &options).unwrap();
+    assert_clean(&summary);
+    peer.join().unwrap();
+    assert_eq!(summary.requests(), 18);
+    let arrivals: Vec<_> = summary.entries.iter()
+        .filter(|((kind, name), _)| *kind == Kind::Custom && name.starts_with("Feed / "))
+        .collect();
+    assert_eq!(arrivals.len(), 33);
+    assert_eq!(arrivals.iter().map(|(_, stats)| stats.count).sum::<u64>(), 6 * 41);
+    assert_eq!(summary.entries[&(Kind::Custom, "Feed / other".into())].count, 6 * 41 - 32);
 }

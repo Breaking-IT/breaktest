@@ -296,7 +296,26 @@ impl<'p> User<'p> {
                             (resolver, Settle::Undefined, None)
                         }));
                     }
-                    Op::Udp { resolver, operation, tx, retry } => {
+                    Op::WebSocketMatch { resolver, socket_id, generation, handler } => {
+                        let engine = engine.clone();
+                        let ops = &ops;
+                        waiting.push(Box::pin(async move {
+                            let value = match self.next_websocket_match(&socket_id, generation, handler).await {
+                                Ok(Some(body)) => {
+                                    let response = NativeResponse {
+                                        ok: true, status: 200, size: body.len() as u64, latency: 0.0, duration: 0.0,
+                                        headers: Default::default(), body: Some(body), read_once: false, extracted: Default::default(),
+                                    };
+                                    engine.borrow_mut().flow_response(response, None, &self.script_call(), ops, &mut Vec::new())
+                                        .unwrap_or_else(Settle::Reject)
+                                }
+                                Ok(None) => Settle::Undefined,
+                                Err(error) => Settle::Reject(error.to_string()),
+                            };
+                            (resolver, value, None)
+                        }));
+                    }
+                    Op::Socket { resolver, operation, tx, retry } => {
                         if stop.is_some() {
                             engine.borrow_mut().flow_resume(resolver, Settle::Reject("ScopeClosedError: flow stopped".into()), &self.script_call(), &ops);
                             continue;
@@ -306,7 +325,7 @@ impl<'p> User<'p> {
                         let engine = engine.clone();
                         let ops = &ops;
                         waiting.push(Box::pin(async move {
-                            let sample = self.udp_sample(&operation, tx.as_deref().or(outer));
+                            let sample = self.socket_sample(&operation, tx.as_deref().or(outer));
                             let result = match &attempt {
                                 Some(attempt) => attempt.clone().scope(sample).await,
                                 None => sample.await,

@@ -1,5 +1,6 @@
 <script lang="ts">
   // What was recorded for a request: its response and its request, as they were stored.
+  import RecordedStreamTrail from "./RecordedStreamTrail.svelte";
   import RecordedMessage from "./RecordedMessage.svelte";
   import type { Backend, Sample } from "./backend";
   import type { Recorded } from "./recorded";
@@ -43,6 +44,7 @@
       {:else if !recorded}
         <p class="dim" role="status">Reading the recording…</p>
       {:else}
+        <RecordedStreamTrail {recorded} />
         <RecordedMessage {recorded} side={view} {actions} />
       {/if}
     </div>
